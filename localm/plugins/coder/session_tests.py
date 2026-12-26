@@ -1163,7 +1163,7 @@ def _python_patterns(rel: str) -> tuple[re.Pattern, re.Pattern]:
     if len(parts) > 1:
         package = re.escape(".".join(parts[:-1]))
         taken = rf"from\s+{package}\s+import\s+"
-        imports.append(rf"{taken}(?:\((?:(?!{taken})[^)])*|(?:(?!{taken})[^\n(])*)\b{re.escape(stem)}\b")
+        imports.append(rf"{taken}(?:\((?:(?!{taken}\()[^)])*|(?:(?!{taken})[^\n(])*)\b{re.escape(stem)}\b")
     return name, re.compile("|".join(imports))
 
 

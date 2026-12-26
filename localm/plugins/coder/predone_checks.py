@@ -87,9 +87,9 @@ def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[st
             continue
         if task and (rel in task or Path(rel).name in task):
             continue
-        stem = re.escape(Path(rel).stem)
-        pattern = re.compile(rf"(?<![\w]){stem}(?![\w])")
-        if any(pattern.search(text) for other, text in texts.items() if other != rel):
+        stem = Path(rel).stem
+        pattern = re.compile(rf"(?<![\w]){re.escape(stem)}(?![\w])")
+        if any(stem in text and pattern.search(text) for other, text in texts.items() if other != rel):
             continue
         found.append(rel)
     return found

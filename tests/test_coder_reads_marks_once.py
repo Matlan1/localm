@@ -95,7 +95,7 @@ def _gives(key: str):
         ("cpp", _lines(".cpp", "asserts"), ("assert",)), ("rust", _lines(".rs", "asserts"), ("assert",)),
         ("rust off", _lines(".rs", "switches_off"), ("#[cfg_attr(",)), ("java off", _lines(".java", "switches_off"), ("@a(",)),
         ("cs off", _lines(".cs", "switches_off"), ("[",)), ("js off", _lines(".js", "switches_off"), ("it(",)),
-        ("cs gives", _gives("csharp"), ("class a(",)),
+        ("cs gives", _gives("csharp"), ("class a(", "class a(foo ", "class b " * 60 + "class a(", "class b x(foo ", "class a" + "a" * 190 + "(" + "foo " * 400)),
         ("js gives", _gives("javascript"), ("const {foo,foo,foo,foo,", "module.exports={")), ("php gives", _gives("php"), ("public ",)),
         ("python gives", _gives("python"), ("foo, ", "self.foo:")),
     ) for n, part in enumerate(parts)])
@@ -201,7 +201,7 @@ def test_the_outline_of_rust_still_names_an_impl():
 
 @pytest.mark.parametrize("key, before, parts", [
     ("csharp", r"\b(?:class|record|struct)\s+\w+[^{;(]{0,200}\([^)]{0,2000}\bfoo\s*[,):=]",
-     "record User(|int id, |string foo|foo|)| {}|;|{|// class of |record in the table\n|/* struct with (|: B(|, |\n| = f(|class A|<T>|("),
+     "record User(|int id, |string foo|foo|xfoo|)| {}|;|{|// class of |record in the table\n|/* struct with (|: B(|, |\n| = f(|class A|<T>|("),
     ("javascript", r"\b(?:const|let|var)\s*[\[{][^=]{0,500}\bfoo\b[^=]{0,500}[\]}]\s*=|\bmodule\.exports\s*=\s*\{[^}]{0,2000}\bfoo\s*[:,}]",
      "const {|let [|const {foo|foo} =|foo|, |a|}| =|]|// const {\n|// const \n|module.exports = {|module.exports =|: |f(|;|\n"),
     ("php", r"\b(?:public|private|protected|readonly)\b[^;(){}]*\$foo\b", "public |private |readonly |int |$foo|, |// public\n|;|(|)|{|\n|$fo"),
@@ -261,7 +261,8 @@ def _long(folder, name: str, mark: str, end: str) -> str:
 def test_a_test_that_names_a_file_far_down_covers_it(tmp_path):
     (tmp_path / "shop").mkdir()
     (tmp_path / "shop" / "cart.py").write_text("def total(): pass\n", encoding="utf-8")
-    for last in ("from shop.cart import total\n", "from shop import (basket,  # why\n    cart)\n", "from shop import basket, cart\n"):
+    for last in ("from shop.cart import total\n", "from shop import (basket,  # why\n    cart)\n", "from shop import basket, cart\n",
+                 "from shop import (\n    basket,  # from shop import basket\n    cart,\n)\n"):
         _long(tmp_path, "tests/test_money.py", "#", last)
         assert session_tests.covering_tests(tmp_path, ["shop/cart.py"]) == (["tests/test_money.py"], []), last
     _long(tmp_path, "tests/test_money.py", "#", "from shop import (basket)\ncart = 1\n")

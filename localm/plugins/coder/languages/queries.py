@@ -95,12 +95,9 @@ _TS = _JS + _named(
 (public_field_definition name:(_) @name value:[(arrow_function)(function_expression)]) @t
 """
 
-# The head of a class up to its bracket, with no other use of the name in between.
-_HEAD = r"\b(?:class|record|struct)\s+\w++(?:(?!\b@\b)[^{;(]){0,200}\("
-_HEAD_GIVES = (rf"\b(?:class|record|struct)\s+\w++[^{{;(]{{0,200}}"
-               rf"\((?:(?!{_HEAD})[^)]){{0,2000}}\b@\s*[,):=]")
+_HEAD_GIVES = r"\b(?:class|record|struct)\s+\w++[^{;(]{0,200}\([^)]{0,2000}@(?<!\w@)\s*[,):=]"
 _JS_GIVES = (r"\b(?:const|let|var)\s*[\[{](?:(?!\b(?:const|let|var)\s*[\[{])[^=]){0,500}\b@\b[^=]{0,500}[\]}]\s*=|\bas\s+@\b|\b(?:exports|prototype)\.@\s*=(?!=)"
-            r"|\bmodule\.exports\s*=\s*\{(?:(?!\bmodule\.exports\s*=\s*\{)[^}]){0,2000}\b@\s*[:,}]")
+            r"|\bmodule\.exports\s*=\s*\{[^}]{0,2000}@(?<!\w@)\s*[:,}]")
 _TS_GIVES = _JS_GIVES + r"|\b(?:public|private|protected|readonly)\s+@\??\s*[:,)=]"
 
 QUERIES = {
