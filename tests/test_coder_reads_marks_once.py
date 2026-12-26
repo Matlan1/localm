@@ -194,7 +194,7 @@ def test_the_outline_of_rust_still_names_an_impl():
     assert [pattern.match(line)[2] for line in ("impl<T> Shape for Circle<T> {", "  impl Square", "unsafe impl Send for A {  ")] == [
         "Shape for Circle<T>", "Square", "Send for A"]
     assert not pattern.match("impl A { fn b() }")
-    line = " impl " * 65 + "{ x"
+    line = " impl" + " " * 390 + "{ x"
     for lines, most in ((1, 0.05), (1_000, 1)):
         quick(lambda: [pattern.match(line) for _ in range(lines)], most)
 
@@ -203,7 +203,7 @@ def test_the_outline_of_rust_still_names_an_impl():
     ("csharp", r"\b(?:class|record|struct)\s+\w+[^{;(]{0,200}\([^)]{0,2000}\bfoo\s*[,):=]",
      "record User(|int id, |string foo|foo|)| {}|;|{|// class of |record in the table\n|/* struct with (|: B(|, |\n| = f(|class A|<T>|("),
     ("javascript", r"\b(?:const|let|var)\s*[\[{][^=]{0,500}\bfoo\b[^=]{0,500}[\]}]\s*=|\bmodule\.exports\s*=\s*\{[^}]{0,2000}\bfoo\s*[:,}]",
-     "const {|let [|foo|, |a|}| =|]|// const {\n|// const \n|module.exports = {|module.exports =|: |f(|;|\n"),
+     "const {|let [|const {foo|foo} =|foo|, |a|}| =|]|// const {\n|// const \n|module.exports = {|module.exports =|: |f(|;|\n"),
     ("php", r"\b(?:public|private|protected|readonly)\b[^;(){}]*\$foo\b", "public |private |readonly |int |$foo|, |// public\n|;|(|)|{|\n|$fo"),
 ])
 def test_what_gives_a_name_is_what_it_was(key, before, parts):
