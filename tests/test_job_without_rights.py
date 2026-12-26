@@ -117,6 +117,12 @@ def test_what_the_model_reads(tmp_path, monkeypatch):
     assert "Look at files with read_file" in seen[1][-1]
 
 
+def test_what_was_written_after_a_call_nobody_could_allow_is_named(tmp_path):
+    agent = _agent(tmp_path, _Canned([_shell("python report.py"), _MADE_UP, _SAYS_DONE]), always_confirm={"run_shell"})
+    assert ("[not finished: run_shell needed a yes and nobody could give it; report.txt was written without it]"
+            in agent.run_task(_TASK))
+
+
 def test_changed_code_is_read_again_and_not_run(tmp_path):
     (tmp_path / "calc.py").write_text("x = 1\n", encoding="utf-8")
     model = _Canned([_xml("read_file", path="calc.py"), _xml("edit_file", path="calc.py", old="x = 1", new="x = 2"), "Corrected.", "Checked."])
@@ -211,6 +217,6 @@ def test_the_terminal_says_it_and_offers_the_right(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(job_prompt, "_read", lambda prompt: asked.append(prompt) or (answer if len(asked) == 1 else ""))
     job_prompt.ask_schedules(agent)
     assert ("[p] yes, and let it run programs" in asked[0]) is offered
-    assert ("The task starts a program, but this job may not run any." in " ".join(capsys.readouterr().out.split())) is offered
+    assert ("This task needs to run a program, but the job may not run any." in " ".join(capsys.readouterr().out.split())) is offered
     saved = JobStore().get(job.id)
     assert (saved.enabled, saved.allow_shell) == (True, programs)

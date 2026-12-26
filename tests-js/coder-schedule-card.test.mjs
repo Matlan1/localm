@@ -218,7 +218,7 @@ test("a job whose task starts a program without the right says so and offers it"
   let job = { ...JOB, programs: false, needs_programs: true };
   const { card, calls } = await cardFor((method) => (method === "POST" ? (job = { ...JOB }) : job));
   assert.match(seen(card, ".sched-what"), /Only reads and changes files in its folder\.$/);
-  assert.equal(seen(card, ".sched-needs"), "The task starts a program, but this job may not run any. It would not finish.");
+  assert.equal(seen(card, ".sched-needs"), "This task needs to run a program, but the job may not run any. It would not finish.");
   assert.deepEqual(buttons(card), ["programs", "on", "remove"]);
   await click(card, "programs");
   assert.deepEqual([calls.at(-1).method, calls.at(-1).url.endsWith("/schedules/j1/programs")], ["POST", true]);

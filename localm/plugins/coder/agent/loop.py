@@ -1078,7 +1078,7 @@ class _LoopMixin:
         @property
         def hidden_tools(self) -> frozenset: ...
 
-        def barred(self, request: str, changed: list, written: list) -> tuple[str, ...]: ...
+        def barred(self, request: str, changed: list, written: list, denied: bool = False) -> tuple[str, ...]: ...
 
         def _refused_rights(self) -> list: ...
 
@@ -3778,7 +3778,7 @@ class _LoopMixin:
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
-                     by_check=by_check, barred=self.barred(request, changed, written),
+                     by_check=by_check, barred=self.barred(request, changed, written, bool(denied)),
                      unneeded=tuple(self.schedules.leftovers(self)) if self.schedules else (),
                      not_built="" if later else not_built, not_checked=(*getattr(st, "not_checked", ()), *(
                          [f"{' and '.join(st.built_by)} did not check the last changes in {', '.join(later[:3])}, and before them the code did not compile"] if later else ())))

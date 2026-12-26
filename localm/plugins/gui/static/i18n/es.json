@@ -858,7 +858,7 @@
   "coder.schedule.seconds.other": "Cada {count} segundos.",
   "coder.schedule.programs": "Puede ejecutar programas.",
   "coder.schedule.files": "Solo lee y cambia archivos de su carpeta.",
-  "coder.schedule.needsPrograms": "La tarea inicia un programa, pero este trabajo no puede ejecutar ninguno. No terminaría.",
+  "coder.schedule.needsPrograms": "Este trabajo tiene que ejecutar un programa, pero no tiene permiso. No podría terminar.",
   "coder.schedule.allowPrograms": "Permitir programas",
   "coder.schedule.paid": "Puede costar dinero: {provider} revisa sus cambios.",
   "coder.schedule.off": "Desactivado hasta que lo actives.",

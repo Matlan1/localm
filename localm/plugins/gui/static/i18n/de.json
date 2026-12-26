@@ -845,7 +845,7 @@
   "coder.schedule.seconds.other": "Alle {count} Sekunden.",
   "coder.schedule.programs": "Kann Programme ausführen.",
   "coder.schedule.files": "Liest und ändert nur Dateien in seinem Ordner.",
-  "coder.schedule.needsPrograms": "Die Aufgabe startet ein Programm, aber dieser Job darf keine ausführen. Er würde nicht fertig.",
+  "coder.schedule.needsPrograms": "Für diese Aufgabe muss ein Programm laufen, aber der Job darf keine Programme starten. So wird er nicht fertig.",
   "coder.schedule.allowPrograms": "Programme erlauben",
   "coder.schedule.paid": "Kann Geld kosten: {provider} prüft seine Änderungen.",
   "coder.schedule.off": "Aus, bis Sie ihn einschalten.",

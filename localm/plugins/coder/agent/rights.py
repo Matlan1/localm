@@ -115,9 +115,9 @@ class _RightsMixin:
         return (self.restricted is True and not self.plan_mode and "run_shell" in self.disabled_tools
                 and starts(request))
 
-    def barred(self, request: str, changed: list, written: list) -> tuple[str, ...]:
+    def barred(self, request: str, changed: list, written: list, denied: bool = False) -> tuple[str, ...]:
         """What kept this run from doing what *request* needed, for its end. *changed* are the files that changed,
-        *written* those the run wrote. A test run refused after code changed counts only when *request* orders a program."""
+        *written* those the run wrote, which are named also when another call was *denied*. A test run refused after code changed counts only when *request* orders a program."""
         from ..session_tests import is_code
         from .execution import denied_test
         ordered, commands, said = self._orders_what_it_may_not(request), [], []
@@ -136,6 +136,6 @@ class _RightsMixin:
         elif ordered:
             said.insert(0, f"the task starts a program, but {self.run_name} may not run programs")
         said = list(dict.fromkeys(said))
-        if said and written:
+        if (said or denied) and written:
             said.append(f"{_names(written)} {'was' if len(written) == 1 else 'were'} written without it")
         return tuple(said)

@@ -161,7 +161,7 @@ def _print_schedule(job: dict) -> None:
                   else "Only reads and changes files in its folder.")
                  + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""))
     if job["needs_programs"]:
-        lines.append("The task starts a program, but this job may not run any. It would not finish.")
+        lines.append("This task needs to run a program, but the job may not run any. It would not finish.")
     if job["why"]:
         lines.append(_WHY[job["why"]])
     if job["replaces"]:
