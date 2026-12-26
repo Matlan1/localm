@@ -232,6 +232,10 @@ class TestGrowCheckUsesAccurateKv:
     overflow VRAM is placed in system RAM (False) even when the under-counting
     heuristic would have called it a fit (True)."""
 
+    @pytest.fixture(autouse=True)
+    def _no_margin(self, monkeypatch):
+        monkeypatch.setattr("localm.inference.backends.llamacpp._sizing.ENGINE_DECODE_BYTES", 0)
+
     def test_accurate_kv_flips_a_heuristic_fit_to_ram(self, tmp_path):
         # 9 GB model -> heuristic per_token 90_000; delta(4096->8192)=~369 MB.
         # Free = 500 MB: the heuristic alone says True (the shipped behaviour).

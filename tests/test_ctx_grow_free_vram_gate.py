@@ -58,6 +58,7 @@ def _free(monkeypatch, value):
 def _free_vram_is_plenty(monkeypatch):
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
     monkeypatch.setattr(GgufBackend, "_VRAM_OVERHEAD_BYTES", 15_000_000)
+    monkeypatch.setattr("localm.inference.backends.llamacpp._sizing.ENGINE_DECODE_BYTES", 0)
     monkeypatch.setattr(VramSizingMixin, "_torch_rocm_init_broken", False)
     monkeypatch.setattr(GgufBackend, "_split_free_total_bytes",
                         classmethod(lambda cls: (None, None, 0)))
