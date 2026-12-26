@@ -36,14 +36,14 @@ class Setting(NamedTuple):
 # Sections and keys whose value git does not open while it only looks at the
 # repository or commits: where to push to, and programs (shell_guard judges those).
 _NOT_OPENED = frozenset({
-    "remote", "url", "branch", "submodule", "http", "credential", "gui", "guitool", "difftool", "mergetool",
+    "remote", "url", "branch", "http", "credential", "gui", "guitool", "difftool", "mergetool",
     "merge", "filter", "hook", "pager", "alias", "lfs", "svn-remote", "svn", "safe", "browser", "man", "web",
     "instaweb", "sendemail", "sequence"})
 _PROGRAM_KEYS = frozenset({
     ("core", "sshcommand"), ("core", "gitproxy"), ("core", "askpass"), ("core", "editor"), ("core", "pager"),
     ("core", "fsmonitor"), ("core", "alternaterefscommand"), ("core", "hookspath"), ("diff", "command"),
     ("diff", "textconv"), ("diff", "external"), ("diff", "xfuncname"), ("diff", "wordregex"),
-    ("gpg", "program"), ("gpg", "defaultkeycommand")})
+    ("gpg", "program"), ("gpg", "defaultkeycommand"), ("submodule", "url")})
 _PATH_KEYS = frozenset({("core", "excludesfile"), ("core", "attributesfile"), ("core", "worktree"),
                         ("mailmap", "file"), ("diff", "orderfile")})
 # A value that names a share or a device, where the key is not known to hold a path.
@@ -110,7 +110,7 @@ def _read(text: str) -> tuple[tuple[str, str, str, Optional[str]], ...]:
     return tuple(found)
 
 
-def _written_path(value: str, base: str) -> tuple[str, str]:
+def written_path(value: str, base: str) -> tuple[str, str]:
     """The path git reads in the setting *value*, and the folder it is relative to."""
     while value.startswith((":(optional)", "%(prefix)/")):
         value = value.removeprefix(":(optional)").removeprefix("%(prefix)/")
@@ -126,7 +126,7 @@ def _settings_in(path: str, root: str, read: list[str]) -> Iterator[Setting]:
     for section, name, key, value in _read(text_of(path, root, mapped=True)):
         yield Setting(section, name, key, value, path)
         if section in ("include", "includeif") and key == "path" and value:
-            included = local_path(*_written_path(value, os.path.dirname(path)), root, mapped=True)
+            included = local_path(*written_path(value, os.path.dirname(path)), root, mapped=True)
             if included is None:
                 raise FarPath(f"{section}.path")
             yield from _settings_in(included, root, read)
@@ -144,7 +144,7 @@ def own_settings(folder: str, common: str, root: str) -> list[Setting]:
 def _far_value(setting: Setting, base: str, root: str) -> bool:
     if not setting.value:
         return False
-    value, base = _written_path(setting.value, base)
+    value, base = written_path(setting.value, base)
     if (setting.section, setting.key) in _PATH_KEYS:
         return local_path(value, base, root, mapped=True) is None
     value = re.sub(r"^\w+://", "", value)
@@ -167,17 +167,18 @@ def _check_alternates(objects: str, root: str) -> None:
                 folders.append(other)
 
 
-def _modules(common: str) -> Iterator[str]:
-    """The git folders of submodules kept in the git folder *common*."""
-    for top, folders, files in os.walk(os.path.join(common, "modules")):
-        folders[:] = [name for name in folders if name not in ("objects", "refs", "logs", "hooks")]
+def _modules(folder: str) -> Iterator[str]:
+    """The git folders of submodules kept in the git folder *folder*."""
+    for top, folders, files in os.walk(os.path.join(folder, "modules")):
         if "HEAD" in files or "commondir" in files:
+            folders[:] = [name for name in folders if name not in ("objects", "refs", "logs", "hooks")]
             yield top
 
 
-def _check(dot_git: str, root: str, look: bool) -> None:
-    """Raise :class:`FarPath` when the repository of *dot_git* leads to another computer, with
-    *look* also when one of its submodules does."""
+def _check(dot_git: str, root: str, look: bool) -> bool:
+    """Whether git takes *dot_git* for a valid repository, True only when that is certain. Raises
+    :class:`FarPath` when it leads to another computer, with *look* also when one of its
+    submodules does."""
     base = os.path.dirname(dot_git)
     folder, common = git_folders(dot_git, root, mapped=True)
     for name in ("HEAD", "index", "objects", "refs", "info"):
@@ -194,8 +195,21 @@ def _check(dot_git: str, root: str, look: bool) -> None:
         if _far_value(s, base, root):
             raise FarPath(full)
     _check_alternates(os.path.join(common, "objects"), root)
-    for module in _modules(common) if look else ():
+    for module in (one for place in {folder, common} for one in _modules(place)) if look else ():
         _check(module, root, False)
+    return (re.match(r"ref:[ \t]*refs/|[0-9a-f]{40}", text_of(os.path.join(folder, "HEAD"), root, mapped=True)) is not None
+            and all(os.path.isdir(os.path.join(common, name)) for name in ("objects", "refs")))
+
+
+def _may_be_bare(folder: str) -> bool:
+    """Whether git may take *folder* itself for a repository."""
+    head = os.path.join(folder, "HEAD")
+    if os.path.islink(head):
+        return True
+    if not os.path.isfile(head):
+        return False
+    with open(head, encoding="utf-8", errors="replace") as fh:
+        return re.match(r"ref:\s*refs/|[0-9a-f]{40}", fh.read(256)) is not None
 
 
 def _below(top: str) -> Iterator[str]:
@@ -225,21 +239,20 @@ def far_setting(cwd: str, look: bool = False) -> Optional[str]:
     are none. *look* also counts what only a look at the work tree opens: the hooks folder and,
     on Windows, the repositories in folders below. Every folder above *cwd* is judged, because
     git goes on to the next one where it finds no valid repository. Settings that cannot be read
-    are answered like one that leads away."""
-    folder, seen = os.path.realpath(cwd), False
+    are answered like one that leads away, but not those above a valid repository."""
+    folder, seen, valid = os.path.realpath(cwd), False, False
     while True:
         dot_git = os.path.join(folder, ".git")
         try:
-            here = {name for name in (".git", "HEAD", "objects", "commondir") if os.path.lexists(os.path.join(folder, name))}
-            for place in (dot_git,) * (".git" in here) + (folder,) * ("HEAD" in here and len(here - {".git"}) > 1):
-                _check(place, folder, look)
+            for place in (dot_git,) * os.path.lexists(dot_git) + (folder,) * _may_be_bare(folder):
                 seen = True
+                valid |= _check(place, folder, look)
         except FileNotFoundError:       # no git, so none can be started either
             return None
         except FarPath as e:
             return str(e)
         except (OSError, ValueError, RecursionError) as e:
-            if not (seen and isinstance(e, PermissionError)):
+            if not valid:
                 return f"unreadable ({e})"
         parent = os.path.dirname(folder)
         if parent == folder:
@@ -248,7 +261,10 @@ def far_setting(cwd: str, look: bool = False) -> Optional[str]:
     if not (look and seen and sys.platform == "win32"):
         return None
     from .shell_guard import _ask_git
-    top = _ask_git(cwd, "rev-parse", "--show-toplevel")
+    try:
+        top = _ask_git(cwd, "rev-parse", "--show-toplevel")
+    except OSError as e:
+        return f"unreadable ({e})"
     return _far_below(os.path.realpath(top.rstrip("\n"))) if top and top.strip() else None
 
 

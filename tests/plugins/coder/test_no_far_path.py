@@ -185,14 +185,38 @@ def test_a_folder_that_git_passes_over_hides_nothing(tmp_path, inner):
 
 
 @needs_git
-def test_the_git_folder_of_a_submodule_is_looked_at(tmp_path):
+@pytest.mark.parametrize("name", ["modules/group/lib", "modules/logs", "worktrees/wt/modules/lib"])
+def test_the_git_folder_of_a_submodule_is_looked_at(tmp_path, name):
     repo = _repo(tmp_path, "")
-    module = repo / ".git" / "modules" / "group" / "lib"
+    _run(repo, "worktree", "add", "-q", str(tmp_path / "wt"))
+    module = repo / ".git" / name
+    repo = tmp_path / "wt" if "wt" in name else repo
     (module / "objects" / "info").mkdir(parents=True)
     (module / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")
     assert far_setting(str(repo), look=True) is None
     (module / "objects" / "info" / "alternates").write_text(f"{FAR}/objects\n", encoding="utf-8")
     assert "alternates" in str(far_setting(str(repo), look=True))
+
+
+@needs_git
+def test_what_git_cannot_read_above_a_repository_does_not_matter(tmp_path, monkeypatch):
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    _run(outer, "init", "-q")
+    (outer / "objects").mkdir()
+    (outer / "HEAD").write_text("the head of the project\n", encoding="utf-8")
+    (outer / "config").write_text("a: [b\n", encoding="utf-8")
+    assert far_setting(str(outer), look=True) is None
+    inner = _repo(outer, "")
+    (outer / ".git" / "config").write_text("[core\n", encoding="utf-8")
+    assert far_setting(str(inner), look=True) is None
+    assert str(far_setting(str(outer))).startswith("unreadable")
+
+    def late(*_args):
+        raise OSError("git did not answer")
+    monkeypatch.setattr(near_git.sys, "platform", "win32")
+    monkeypatch.setattr(shell_guard, "_ask_git", late)
+    assert "cannot be judged" in git_tools.tool_git_status(inner).output
 
 
 @needs_git

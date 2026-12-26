@@ -1812,7 +1812,7 @@ def _target_programs(target: str) -> list[str]:
     hooks as one entry, and the programs its own settings name. A folder on another computer is
     not looked at and counts as one with hooks."""
     from .data_guard import local_path
-    from .near_git import git_folders, own_settings
+    from .near_git import git_folders, own_settings, written_path
     found: list[str] = []
     target = os.path.normpath(target)
     for place in (os.path.join(target, ".git"), target, target + ".git", os.path.join(target + ".git", ".git")):
@@ -1825,7 +1825,7 @@ def _target_programs(target: str) -> list[str]:
         checks_out = any(s.key == "denycurrentbranch" and (s.value or "").lower() == "updateinstead" for s in settings)
         started = _PUSH_HOOKS | (_CHECKOUT_HOOKS if checks_out else set())
         named = [s.value for s in settings if (s.section, s.key) == ("core", "hookspath") and s.value]
-        for hooks in (os.path.join(common, "hooks"), *(os.path.join(folder, os.path.expanduser(n)) for n in named)):
+        for hooks in (os.path.join(common, "hooks"), *(os.path.join(*reversed(written_path(n, folder))) for n in named)):
             if local_path(hooks, target, mapped=True) is None or os.path.isdir(hooks) and any(
                     name.lower().removesuffix(".exe") in started and os.access(os.path.join(hooks, name), os.X_OK)
                     for name in os.listdir(hooks)):
@@ -1862,17 +1862,18 @@ def push_programs(start: str, remote: Optional[str], depth: int = 0) -> list[str
     if used is None:
         return []
     own, everybody = _git_settings(start), _git_settings(start, everybody=True)
-    old_form = [os.path.join(folder, kind, remote or "") for kind in ("remotes", "branches")
-                for folder in git_folders(used[0], start, mapped=True)]
-    if any(section == "remotes" and key == str(remote).lower() for section, _n, key, _v in everybody):
-        remote = None       # a group of remotes
+    if remote and any(section == "remotes" and f"{name}.{key}".lstrip(".").lower() == remote.lower()
+                      for section, name, key, _v in everybody):
+        raise ValueError("this name stands for a group of remotes")
     signed = any(key == "gpgsign" and section == "push" and _on(value) for section, _n, key, value in everybody)
     into = any(_on(value) for section, _n, key, value in everybody
                if (section, key) in (("push", "recursesubmodules"), ("submodule", "recurse")))
     urls = [value for section, name, key, value in everybody if value and section == "remote"
             and remote in (None, name) and key in ("url", "pushurl")]
     if not urls and remote is not None:
-        if any(map(os.path.isfile, old_form)):
+        if not re.search(r"[\\/:]", remote) and any(
+                os.path.isfile(os.path.join(folder, kind, remote)) for kind in ("remotes", "branches")
+                for folder in git_folders(used[0], start, mapped=True)):
             raise ValueError("this remote is kept in an old form")
         urls = [remote]
     found = []

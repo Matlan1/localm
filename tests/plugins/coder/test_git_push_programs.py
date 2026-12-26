@@ -90,9 +90,11 @@ def test_the_hooks_of_a_target_on_this_computer_are_named(tmp_path, way):
     assert (tmp_path / "MARK").exists(), "git runs the hook"
 
 
+@pytest.mark.parametrize("prefix", ["", ":(optional)", "%(prefix)/"])
 @pytest.mark.parametrize("after", ['[includeIf "onbranch:never"]\n\tpath = more\n', ""])
-def test_every_hooks_folder_a_target_names_counts(tmp_path, after):
-    repo, bare = _with_target(tmp_path, target="[core]\n\thooksPath = real\n" + after)
+def test_every_hooks_folder_a_target_names_counts(tmp_path, after, prefix):
+    real = (tmp_path / "remote.git" / "real").as_posix()
+    repo, bare = _with_target(tmp_path, target=f"[core]\n\thooksPath = {prefix}{real}\n" + after)
     (bare / ("more" if after else "config.worktree")).write_text("[core]\n\thooksPath = empty\n", encoding="utf-8")
     _hook(bare / "real", "pre-receive", tmp_path / "MARK")
     assert [p.replace("\\", "/") for p in git_tools.git_programs(repo, "origin")] == [f"hooks in {bare.as_posix()}/real"]
@@ -103,8 +105,9 @@ def test_a_group_of_remotes_and_a_remote_in_an_old_form_are_judged(tmp_path):
     _hook(bare / "hooks", "update", tmp_path / "MARK")
     _run(repo, "config", "--rename-section", "remote.origin", "remote.other")
     _run(repo, "config", "remote.origin.prune", "true")
-    _run(repo, "config", "remotes.origin", "other")
-    assert "hooks in" in "".join(git_tools.git_programs(repo, "origin"))
+    for group in ("origin", "my.x"):
+        _run(repo, "config", f"remotes.{group}", bare.as_posix())
+        assert "could not be read" in git_tools.git_programs(repo, group)[0]
     _run(repo, "config", "--unset", "remotes.origin")
     _run(repo, "worktree", "add", "-q", str(tmp_path / "wt"))
     (repo / ".git" / "remotes").mkdir(exist_ok=True)
