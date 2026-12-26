@@ -347,6 +347,8 @@ def main(argv: list[str]) -> int:
         if count != 1:
             raise Wrong("the key of the last release was not found")
         trust.write_text(text, encoding="utf-8")
+        # An hour older than the file the update puts in its place: Python then compiles that one anew.
+        os.utime(trust, (time.time() - 3600,) * 2)
         Updates.version, Updates.build = version, new
         install.update()
         nothing_taken_for_the_persons(install)
