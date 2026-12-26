@@ -50,14 +50,16 @@ def _identify(words: str) -> str:
     return _TRAINING_LABELS.get(label, label)
 
 
+def _words(lyrics: str) -> str:
+    """*lyrics* without their [section] tags."""
+    tagged, end, rest = (lyrics or "").rpartition("]")
+    return (re.sub(r"\[[^\]]*\]", " ", tagged + end) + rest).strip()
+
+
 def language_of(lyrics: str) -> str:
     """``zxx`` when *lyrics* has no words outside [section] tags, else the identified language."""
-    words = re.sub(r"\[[^\]]*\]", " ", lyrics or "").strip()
+    words = _words(lyrics)
     return _identify(words) if words else "zxx"
-
-
-def _has_words(lyrics: str) -> bool:
-    return bool(re.sub(r"\[[^\]]*\]", " ", lyrics or "").strip())
 
 
 def optional_modules(lyrics: str, is_importable) -> list:
@@ -65,7 +67,7 @@ def optional_modules(lyrics: str, is_importable) -> list:
     does not find: py3langid when the lyrics have words, and pypinyin when a line that
     :func:`lyric_ids` converts is Chinese (which needs py3langid's answer, so it is named
     only once py3langid is there)."""
-    if not _has_words(lyrics):
+    if not _words(lyrics):
         return []
     if not is_importable("py3langid"):
         return ["py3langid"]
@@ -102,7 +104,7 @@ def lyric_ids(tokenizer, lyrics: str) -> list:
     if not lyrics.strip():
         return [0]
     language = language_of(lyrics)
-    ids = [261]
+    ids, knows_men = [261], False
     for line in lyrics.split("\n"):
         line = line.strip().lower().replace('"', "")
         if line:
@@ -114,16 +116,17 @@ def lyric_ids(tokenizer, lyrics: str) -> list:
                     raise V1Error("ACE-Step v1 music with Chinese lyrics needs the Python package "
                                   "pypinyin; " + INSTALL_STEP) from e
                 # 們 is read with the neutral tone first. See test_traditional_men_keeps_the_neutral_tone.
-                load_single_dict({ord("們"): "men,mèn,mén"})
+                if not knows_men:
+                    load_single_dict({ord("們"): "men,mèn,mén"})
+                    knows_men = True
                 line = "".join(lazy_pinyin(line, style=Style.TONE3, neutral_tone_with_five=True))
                 lang = "zh-cn"
             elif lang == "zh":
                 lang = "en"
             ids.extend(tokenizer.encode(f"[{lang}]" + re.sub(r"\s+", "[SPACE]", line)).ids)
         ids.append(2)
-    if len(ids) > MAX_LYRIC_TOKENS:
-        raise V1Error(f"The lyrics are too long for ACE-Step v1 ({len(ids)} tokens, "
-                      f"at most {MAX_LYRIC_TOKENS}); shorten them")
+        if len(ids) > MAX_LYRIC_TOKENS:
+            raise V1Error(f"The lyrics are too long for ACE-Step v1 (more than {MAX_LYRIC_TOKENS} tokens); shorten them")
     return ids
 
 

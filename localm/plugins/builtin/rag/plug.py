@@ -477,7 +477,7 @@ def _joined(parts: list) -> str:
     out = ""
     for piece in parts:
         if out and piece:
-            tail = re.search(r"\S+$", out)
+            tail = re.search(r"(?<!\S)\S+$", out)
             head = re.match(r"\s*(\S+)", piece)
             if tail and head and head.group(1).startswith(tail.group(0)):
                 out = out[:tail.start()] + piece.lstrip()

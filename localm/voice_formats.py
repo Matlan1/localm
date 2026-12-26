@@ -60,7 +60,7 @@ def _stamp(seconds: float, sep: str) -> str:
 
 
 def _one_line(text: str) -> str:
-    return re.sub(r"\s*[\r\n]+\s*", " ", text).strip()
+    return re.sub(r"(?<!\s)\s*[\r\n]\s*", " ", text).strip()
 
 
 def to_srt(segments: Iterable[dict]) -> str:

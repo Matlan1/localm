@@ -91,7 +91,7 @@ def platform_label(plat: Optional[str] = None, machine: Optional[str] = None) ->
     arch = _ARCH_NAMES.get(machine.lower(), machine)
     return f"{os_name} {arch}".strip()
 
-_PIP_SENTENCE = re.compile(r"\s*(?:Run|Please run|Try running)?\s*`?pip install[^`.\n]*`?\.?",
+_PIP_SENTENCE = re.compile(r"(?:(?<!\s)\s+)?(?:(?:Run|Please run|Try running)\s*)?`?pip install[^`.\n]*`?\.?",
                            re.IGNORECASE)
 _REQUIRES_PACKAGES = re.compile(
     r"requires the following packages that were not found in your environment:\s*"

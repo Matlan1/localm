@@ -14,6 +14,7 @@ either side. ``split_foreign`` takes out what the user quotes or pastes.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
 
 from localm.textlang import SMALL_WORDS, without_accents
 
@@ -373,9 +374,9 @@ def self_statement_stems(user_text: str, lang: str = "") -> dict:
 
 # --- text in a user's turn that is not theirs --------------------------------- #
 _QUOTED = re.compile(
-    "```.*?(?:```|\\Z)|^>.*$|\u201c[^\u201d\n]*\u201d|\u201e[^\u201c-\u201e\"]*[\u201c\u201d\"]|"
+    "```.*?(?:```|\\Z)|^>.*$|\u201c[^\u201d\n]*\u201d|\u201e[^\u201c-\u201e\"\ue001]*[\u201c\u201d\"\ue001]|"
     "\u00ab[^\u00bb]*\u00bb|(?<!\\d)\"[^\"]*\"", re.DOTALL | re.MULTILINE)
-_HANDED_OVER = re.compile(
+_ASKED_OF = (
     r"(?:\b(?:this|these|that|diese\w?|ce|cet|cette|est[ea])\s+(?:\w+\s+)?(?:texte?|texto|e-?mail|mail|message|"
     r"nachricht|mensaje|letter|brief|lettre|carta|correo|courriel|post|beitrag|song|lied|chanson|cancion|"
     r"article|artikel|articulo|para\w*graphe?|absatz|parrafo|phrase|satz|frase|review|applicant|candidat\w*|annonce|anzeige|anuncio)\b|"
@@ -384,7 +385,10 @@ _HANDED_OVER = re.compile(
     r"(?P<known>\b(?:reddit|foro|forum|bewerber\w*|grammar)\b)|"
     r"(?P<work>\b(?:translate|proofread|rephrase|rewrite|shorten|improve|ubersetz|korrigier|kurze|verbesser|"
     r"tradui[rs]|corrige|reli[rs]|raccourci|ameliore|traduc|acorta|mejora)\w*|(?<!to )\bsummari[sz]e\b|(?<!en )\bresumez?\b|\bfass\w*\b[^:\n]{0,60}\bzusammen\b|\b(?:write|schreib|ecri|escrib)\w*"
-    r"[^:\n]{0,60}?(?:story|novel|character|geschichte|figur|histoire|personnage|cuento|personaje)))[^:\n]*(?::(?=\s)|\n)(?!\s*\"\")")
+    r"[^:\n]{0,60}?(?:story|novel|character|geschichte|figur|histoire|personnage|cuento|personaje)))")
+_HANDED_OVER = re.compile(_ASKED_OF + r"[^:\n]*(?::(?=\s)|\n)(?!\s*\"\")")
+_ASKED_OF_A_TEXT = re.compile(_ASKED_OF)
+_UP_TO_A_STOP = re.compile(r"[^:\n]*")
 _SPEAKER = re.compile(r"^(?:\[[^\]\n]*\] ?|[\d/.,: ]{6,}- )?(\w+(?: \w+)?)(?: ?:(?=\s)| \d\d?:\d\d\b).*$", re.MULTILINE)
 _NO_SPEAKER = frozenset(
     "monday tuesday wednesday thursday friday saturday sunday montag dienstag mittwoch donnerstag freitag "
@@ -395,22 +399,44 @@ _THE_USER = re.compile(
     re.IGNORECASE | re.MULTILINE)
 
 
+def _without_quotes(turn: str, instead: Callable[[str], str]) -> str:
+    """*turn* with what *instead* gives for each quoted text in it. A mark that nothing ends quotes nothing."""
+    ended, end, rest = turn.rpartition("\u00bb")
+    lines = [line.rpartition("\u201d") for line in (ended + end + rest.replace("\u00ab", "\ue000")).split("\n")]
+    marked = "\n".join(quoted + end + rest.replace("\u201c", "\ue001") for quoted, end, rest in lines)
+
+    def unmarked(text: str) -> str:
+        return text.replace("\ue000", "\u00ab").replace("\ue001", "\u201c")
+    return unmarked(_QUOTED.sub(lambda m: instead(unmarked(m.group())), marked))
+
+
+def _handed_over(flat: str) -> Iterator[re.Match]:
+    """The matches of ``_HANDED_OVER`` in *flat*. Where one does not fit, none up to the same colon or line end does."""
+    at = 0
+    for asked in _ASKED_OF_A_TEXT.finditer(flat):
+        if asked.start() >= at:
+            found = _HANDED_OVER.match(flat, asked.start())
+            at = (found or _UP_TO_A_STOP.match(flat, asked.end()) or asked).end()
+            if found:
+                yield found
+
+
 def split_foreign(turn: str, lang: str = "") -> tuple:
     """``(own, foreign)``: the user's words of *turn*, and what it quotes or pastes: a quoted
     text in the first person, the lines of a speaker with two or more, a sentence on "the
     user", and what follows a request about a text ("shorten this mail: ...")."""
     foreign: list = []
 
-    def cut(m: re.Match) -> str:
-        foreign.append(m.group())
+    def cut(m) -> str:
+        foreign.append(m[0])
         return ' "" '
-    own = _QUOTED.sub(lambda m: cut(m) if m.group()[0] in "`>" or (_I | _MY | _ME).intersection(
-        _tokens(m.group(), lang)) else m.group(), turn)
+    own = _without_quotes(turn, lambda said: cut([said]) if said[0] in "`>" or (_I | _MY | _ME).intersection(
+        _tokens(said, lang)) else said)
     speakers = [m.group(1) for m in _SPEAKER.finditer(own) if without_accents(m.group(1).lower()) not in _NO_SPEAKER]
     own = _SPEAKER.sub(lambda m: cut(m) if speakers.count(m.group(1)) > 1 else m.group(), own)
     own = _THE_USER.sub(cut, own)
     flat = "".join((without_accents(c.lower()) or " ")[0] for c in own)
-    for m in _HANDED_OVER.finditer(flat):
+    for m in _handed_over(flat):
         words = _opening(own[flat.rfind("\n", 0, m.start()) + 1:m.end()], lang)[1]
         colon, asks = m.group()[-1] == ":", _is_request(words)
         mine = _I.intersection(words) or not (colon and m.group("work")) and any(
