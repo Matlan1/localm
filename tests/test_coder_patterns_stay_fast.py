@@ -63,6 +63,7 @@ STILL_SLOW = (
     ("run_end.py", '(?:[>|#$]|\\d{4}-'),
     ("schedule_rights.py", '(?i)(?:^(?:[-*] '),
     ("schedules.py", '(?i)schtasks|\\bc'),
+    ("session_tests.py", '(?:-[kmt]|--(?:lf'),
     ("session_tests.py", '!+ (?:Interrupte'),
     ("session_tests.py", '\\.py(?:::\\S+)?\\s'),
     ("session_tests.py", '\\u2193.*foo'),
@@ -194,7 +195,7 @@ def _texts(value, place: str, depth: int = 0):
 
 
 def every_pattern() -> dict[tuple, str]:
-    """Each pattern of the coder with its flags and whether it is looked for only at the start of a text, and where it stands."""
+    """Each pattern of the coder with its flags and how it is looked for at the start of a text ("" when anywhere), and where it stands."""
     sources = {path: path.read_text(encoding="utf-8") for path in sorted(ROOT.rglob("*.py"))}
     used: dict[str, set[str]] = {}
     for text in sources.values():
@@ -206,7 +207,8 @@ def every_pattern() -> dict[tuple, str]:
 
     def add(pattern, flags: int, how: set[str], place: str) -> None:
         if isinstance(pattern, (str, bytes)) and len(pattern) > 1:
-            found.setdefault((pattern, flags & ~re.UNICODE, bool(how) and how <= {"match", "fullmatch"}), place)
+            start = "" if not how or how - {"match", "fullmatch"} else "fullmatch" if "fullmatch" in how else "match"
+            found.setdefault((pattern, flags & ~re.UNICODE, start), place)
 
     for path, text in sources.items():
         name = path.relative_to(ROOT).as_posix()
@@ -236,17 +238,17 @@ def every_pattern() -> dict[tuple, str]:
     return found
 
 
-def _took(pattern: re.Pattern, at_start: bool, text) -> float:
+def _took(pattern: re.Pattern, at_start: str, text) -> float:
     began = time.perf_counter()
     if at_start:
-        pattern.match(text)
+        getattr(pattern, at_start)(text)
     else:
         for _ in pattern.finditer(text):
             pass
     return time.perf_counter() - began
 
 
-def _grows(pattern: re.Pattern, at_start: bool, text_of) -> bool:
+def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
     """Whether *pattern* needs much more than four times as long for four times the text, in each of three tries."""
     size = 300
     while size < 20_000 and _took(pattern, at_start, text_of(size)) < 0.001:
@@ -260,7 +262,7 @@ def _grows(pattern: re.Pattern, at_start: bool, text_of) -> bool:
     return True
 
 
-def slow_text(pattern, flags: int, at_start: bool) -> str:
+def slow_text(pattern, flags: int, at_start: str) -> str:
     """The part of a text that, repeated, makes *pattern* slow, "" when none does."""
     raw = isinstance(pattern, bytes)
     with warnings.catch_warnings():

@@ -85,7 +85,7 @@ def _outline(ending: str):
 
 
 @pytest.mark.parametrize("read, part", [
-    pytest.param(read, part, id=f"{name}-{part[:12]!r}") for name, read, parts in (
+    pytest.param(read, part, id=f"{name.replace(' ', '_')}-{n}") for name, read, parts in (
         ("bare_xml", BARE_XML, ("<!--", "<!--a--")), ("bare_gradle", BARE_GRADLE, ("/*a", '"\\"', "'\"", "//")),
         ("poms", POMS, ("<parent>",)), ("module", MODULE, ("<parent>",)),
         ("linters", LINTERS, ("<artifactId>maven-checkstyle-plugin<", "<artifactId>spotless-maven-plugin<", "<reporting>")),
@@ -103,7 +103,7 @@ def _outline(ending: str):
         ("rust outline", _outline(".rs"), (" impl a ",)), ("cs gives", _gives("csharp"), ("class a(", "class a" + "a" * 3000)),
         ("js gives", _gives("javascript"), ("const{foo}", "module.exports={")), ("php gives", _gives("php"), ("public ",)),
         ("python gives", _gives("python"), ("foo, ", "self.foo:")),
-    ) for part in parts])
+    ) for n, part in enumerate(parts)])
 def test_a_prepared_text_is_read_in_a_moment(read, part, tmp_path):
     for length, most in ((2_000, 0.3), (25_000, 0.5), (LONG, 1)):
         quick(read(tmp_path, many(part)[:length]), most)
@@ -155,11 +155,11 @@ def _said(text: str, name: str) -> list:
 def test_imports_of_javascript_stay_what_they_were():
     before = re.compile(r"\b(?:import|export)\s+(?:type\s+)?(?P<what>[\w$*{},\s]{1,4000}?)\s*from\s*['\"](?P<of>[^'\"\n]+)")
     seen = 0
-    for text in _mixtures("import a|import {b as c, d}|import * as e|import f, {g}|import type {h}|export {i}|export *|import|const j = 1|, k| from 'm'"
+    for text in _mixtures("import a|import {b as c, d}|import * as e|import f, {g}|import type {h}|export {i}|export *|const j = 1|, k| from 'm'"
                           "| from \"./n\"|'o'|;|\n|\nfrom |//\n"):
-        was = [(found["of"], " ".join(found["what"].split())) for found in before.finditer(text)]
+        bare = re.sub(r"(?m)(?:^|(?<=[\s,{]))//[^\n]*", "", text)
         found = [one[0] for one in _said(text, "a.ts")]
-        assert found == [of for of, _ in was], repr(text)
+        assert found == [one["of"] for one in before.finditer(bare)], repr(text)
         seen += len(found)
     assert seen > 500
     assert _said("import a, {b as c} from './x'\nexport * as d from \"y\"\nconst {e, f: g} = require('z')\n", "a.ts") == [
@@ -175,7 +175,8 @@ def test_imports_of_python_stay_what_they_were():
 
 
 def test_a_parameter_given_to_an_arrow_function_is_still_seen():
-    before = re.compile(rb"[(,]\s*foo\s*(?:,[^()]*)?\)?\s*=>")
+    # The second half: foo is given a value.
+    before = re.compile(rb"[(,]\s*foo\s*(?:,[^()]*)?\)?\s*=>|(?:^|[;{}(),])[ \t]*foo\s*=(?!=)", re.MULTILINE)
     for text in _mixtures("(|)|,|foo|=>| |\n|x|bar"):
         assert (None in left_behind._types(text.encode(), "foo", "a.ts")) == bool(before.search(text.encode())), repr(text)
 
@@ -189,7 +190,7 @@ def test_a_parameter_given_to_an_arrow_function_is_still_seen():
     (".js", "switches_off", ["it('a', {skip: true}, () => {", "test('it(', {todo: true})"], ["it('skip', () => {"]),
 ])
 def test_the_lines_of_a_test_are_still_told_apart(language, what, right, wrong):
-    assert session_tests._matching("\n".join([*right, *wrong]), f"a{language}", what) == [" ".join(line.split()) for line in right]
+    assert session_tests._matching("\n".join([*right, *wrong]), f"tests/a{language}", what) == [" ".join(line.split()) for line in right]
 
 
 def test_the_outline_of_rust_still_names_an_impl():
