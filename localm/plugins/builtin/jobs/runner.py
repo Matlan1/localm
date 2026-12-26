@@ -63,6 +63,10 @@ _NO_MODEL = ("No model to run this job. Add one on the Models page, or with "
              "'localm pull'.")
 
 
+_NOT_STARTED = ("This job was not started, and nothing was changed: its task needs to run a program, but the job "
+                "may not run any. Allow it to run programs, or change the task.")
+
+
 class _Skipped(Exception):
     """A run that deliberately did nothing; its message is the run's output."""
 
@@ -1306,6 +1310,10 @@ def _run_coder(job: Job, *, engine=None) -> str:
             "repair it automatically, or re-create it with a live key.",
             job.id, _SHELL_DOWNGRADE_REASON)
 
+    from localm.plugins.coder.schedule_rights import only_files, starts
+    if restricted and starts(job.prompt):
+        raise JobError(_NOT_STARTED + (f" It was allowed to, but {_SHELL_DOWNGRADE_REASON}." if downgraded else ""))
+
     # A project may give a job fewer turns; more, or no limit, only once it is trusted.
     turns = demands.values.pop("max_turns", None)
     if turns is not None and not 0 < turns <= DEFAULT_MAX_TURNS:
@@ -1313,7 +1321,6 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if hooks is None or not (hooks.needs_trust() and hooks.trusted):
             turns = None
     from localm.plugins.coder.agent import Agent
-    from localm.plugins.coder.schedule_rights import only_files
     agent = Agent(
         backend,
         cwd.resolve(),

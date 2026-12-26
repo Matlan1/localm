@@ -22,6 +22,8 @@ from tests.plugins.coder.test_loose_call_format import _agent, _xml
 from tests.test_jobs_project_mode import home  # noqa: F401
 
 _TASK = "Run report.py and write what it prints into report.txt."
+# The same without words that order a program.
+_QUIET = "Write what report.py prints into report.txt."
 _CANNOT = "because this scheduled job may not run programs"
 _MADE_UP = _xml("write_file", path="report.txt", content="Total 999\n")
 _SAYS_DONE = "I've successfully executed the report.py script."
@@ -61,14 +63,10 @@ def _shell(command):
 
 
 @pytest.mark.parametrize("task, replies, said", [
-    (_TASK, [_shell("python report.py"), _MADE_UP, _SAYS_DONE],
+    (_QUIET, [_shell("python report.py"), _MADE_UP, _SAYS_DONE],
      f"[not finished: `python report.py` was not run, {_CANNOT}; report.txt was written without it]"),
-    (_TASK, [_MADE_UP, _SAYS_DONE], "[not finished: the task starts a program, but this scheduled job may not run "
-     "programs; report.txt was written without it]"),
-    (_TASK, ["It cannot be run here, so nothing was written."],
-     "[not finished: the task starts a program, but this scheduled job may not run programs]"),
-    ("report.txt should hold what report.py prints.", [_shell("python report.py"), _MADE_UP, _SAYS_DONE],
-     f"[not finished: `python report.py` was not run, {_CANNOT}; report.txt was written without it]"),
+    (_QUIET, [_shell("python report.py"), "It could not be run, so nothing was written."],
+     f"[not finished: `python report.py` was not run, {_CANNOT}]"),
     ("Note in t.txt whether the project still passes.", [_xml("run_tests"), _xml("write_file", path="t.txt", content="OK"), "All pass."],
      f"[not finished: the tests were not run, {_CANNOT}; t.txt was written without it]"),
     ("Put the title of https://example.org into page.txt.", [
@@ -77,7 +75,7 @@ def _shell(command):
      "written without it]"),
     ("Save the state of the project.", [_xml("git_commit", message="state"), "Committed."],
      "[not finished: nothing was committed or pushed, because this scheduled job may not commit or push]"),
-], ids=["refused", "never tried", "honest", "not in the words", "tests", "web", "commit"])
+], ids=["made up", "honest", "tests", "web", "commit"])
 @pytest.mark.usefixtures("home")
 def test_a_job_that_could_not_do_its_task_says_so(tmp_path, monkeypatch, task, replies, said):
     result, _seen = _run(tmp_path / "p", monkeypatch, task, *replies)
@@ -98,23 +96,45 @@ def test_a_job_that_did_its_task_stays_ok(tmp_path, monkeypatch, task, replies):
 
 
 @pytest.mark.usefixtures("home")
-def test_a_job_whose_right_is_gone_ends_by_the_same_rule(tmp_path, monkeypatch):
-    result, _seen = _run(tmp_path / "p", monkeypatch, _TASK, _MADE_UP, _SAYS_DONE, allow_shell=True)
-    assert result["status"] == "error" and "may not run programs" in result["error"]
+def test_a_job_that_is_ordered_to_run_a_program_does_not_start(tmp_path, monkeypatch):
+    said = ("This job was not started, and nothing was changed: its task needs to run a program, but the job may not run any. "
+            "Allow it to run programs, or change the task.")
+    result, seen = _run(tmp_path / "p", monkeypatch, _TASK, _MADE_UP, _SAYS_DONE)
+    assert (result["status"], result["error"], seen) == ("error", said, []) and not (tmp_path / "p" / "report.txt").exists()
+    result, seen = _run(tmp_path / "p", monkeypatch, _TASK, _MADE_UP, _SAYS_DONE, allow_shell=True)
+    assert result["error"].startswith(said + " It was allowed to, but ") and seen == [], "the key may not any more"
+
+
+@pytest.mark.usefixtures("home")
+def test_a_job_with_the_right_starts(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "_shell_still_authorized", lambda _job: True)
+    folder = tmp_path / "p"
+    folder.mkdir()
+    model = _Canned([_MADE_UP, _SAYS_DONE])
+    monkeypatch.setattr(runner, "_coder_backend", lambda _job: model)
+    result = runner.run_job(Job(name="j", task_kind="coder", prompt=_TASK, cwd=str(folder), schedule_kind="interval", schedule=60, allow_shell=True))
+    assert model.seen and "not finished" not in str(result) and "not started" not in str(result)
 
 
 @pytest.mark.usefixtures("home")
 def test_what_the_model_reads(tmp_path, monkeypatch):
-    _result, seen = _run(tmp_path / "p", monkeypatch, _TASK, _shell("python report.py"), "It did not run.")
+    _result, seen = _run(tmp_path / "p", monkeypatch, _QUIET, _shell("python report.py"), "It did not run.")
     opening, answer = seen[0][0], seen[1][-1]
     assert "This scheduled job may not run programs, use the web, commit or push or make pictures: " in opening
     assert "run commands on it" not in opening and "unable to act" not in opening and "run_shell" in opening
     assert "run_shell was not run: this scheduled job may not run programs" in answer and "Do not write down" in answer
-    assert not any("[nothing written]" in text for request in seen for text in request)
     _result, seen = _run(tmp_path / "p", monkeypatch, "Write the names of all files into names.txt.", "Done.")
     assert "run_shell" not in seen[0][0] and "run commands on it" not in seen[0][0]
     _result, seen = _run(tmp_path / "p", monkeypatch, "Describe the project.", _shell("cat sales.csv"), "Done.")
     assert "Look at files with read_file" in seen[1][-1]
+
+
+@pytest.mark.usefixtures("home")
+def test_nobody_presses_for_a_file_that_would_have_to_be_made_up(tmp_path, monkeypatch):
+    fetch = _xml("fetch_url", url="https://example.org")
+    result, seen = _run(tmp_path / "p", monkeypatch, "Write the title of https://example.org into page.txt.", fetch, "It could not be read.")
+    assert not [text for request in seen for text in request if "[nothing written]" in text]
+    assert result["status"] == "error" and "no file changed" not in result["error"]
 
 
 def test_what_was_written_after_a_call_nobody_could_allow_is_named(tmp_path):
@@ -130,6 +150,14 @@ def test_changed_code_is_read_again_and_not_run(tmp_path):
     agent.run_task("Correct the value in calc.py.")
     (asked,) = {text for request in model.seen for text in request if text.startswith("[self-verification]")}
     assert "re-read the changed files" in asked and "run_shell" not in asked and agent.last_run_ok
+
+
+@pytest.mark.parametrize("replies, written", [
+    ([_MADE_UP, _SAYS_DONE], "; report.txt was written without it"), (["It cannot be run here."] * 4, "")], ids=["never tried", "honest"])
+def test_a_session_that_is_ordered_to_run_a_program_and_never_tries(tmp_path, replies, written):
+    agent = _agent(tmp_path, _Canned(replies), restricted=True)
+    said = agent.run_task(_TASK)
+    assert f"[not finished: the task starts a program, but this session may not run programs{written}]" in said and not agent.last_run_ok
 
 
 def test_a_session_with_a_limited_key_goes_by_the_same_rule(tmp_path):
@@ -163,7 +191,8 @@ def test_a_run_with_every_right_reads_what_it_read_before(tmp_path):
     _TASK, "Execute run_report.sh ...", "- Run the tests", "1. Read a.txt\n2. Run the tests", "Collect the TODOs, then run the tests.",
     "Run pytest", "Run `report.py` every time", 'Run "tools/report.py"', "Run python report.py", "Run ./build.sh", "Run my nightly backup script",
     "Führe report.py aus", "Führe bitte das Skript report.py aus", "Starte das Skript aufräumen.ps1", "Exécute le script report.sh",
-    "Lance report.py et note le résultat", "Ejecuta report.py y guarda la salida"])
+    "Lance report.py et note le résultat", "Lance les tests et écris le résultat dans tests.txt", "Ejecuta report.py y guarda la salida",
+    "Ejecuta las pruebas y anota el resultado", "Ejecuta el script informe.sh"])
 def test_words_that_order_a_program(task):
     assert starts(task)
 
@@ -172,6 +201,9 @@ def test_words_that_order_a_program(task):
     "Start a list of all tests in notes.md", "Führe eine Liste aller Skripte", "Führe die Liste der Tests weiter", "Run through all scripts and list them",
     "Start the report with a table of the scripts", "Start a section about the tests in README.md", "Add a section to README.md: run the tests before each commit",
     "Starte eine Liste der Skripte", "Lance une liste des scripts", "Démarre un tableau des tests", "Inicia una lista de scripts",
+    "Update the list of tests in README.md", "Beschreibe, wie man das Programm startet", "Document how to run the build",
+    "Décris comment lancer le programme", "Explica cómo ejecutar las pruebas en README.md", "Mets à jour la liste des tests dans README.md",
+    "Actualiza la lista de pruebas en README.md", "Ergänze in README.md, wie man die Tests startet",
     "If a.txt exists, run the tests", "Never run the tests.", "Run-time of the tests: collect it from log.txt", "Read run.py and describe it",
     "Bring CHANGELOG.md up to date with the new functions in src", "Check the links in docs and note the dead ones in links.txt"])
 def test_words_that_order_none(task):

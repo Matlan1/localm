@@ -121,8 +121,9 @@ files, run commands or send data away. Use `--allow-web` only for a job that nee
   `--allow-web`. The coding agent sets up its jobs without it.
 
 A run in which the project's tests fail is marked `tests fail`. One that did not finish, or was refused a step, is marked
-`error`, and its result names the refused steps. That holds for a job whose task starts a program while the job may not run any: it
-never ends as `ok`, and its result says what was not run and which files were written without it.
+`error`, and its result names the refused steps. A job whose task orders a program ("Run report.py") while the job may not run
+any is not started, and its result says so. When it only turns out during the run that a program is needed, the result says what was
+not run and which files were written without it.
 
 ## Jobs the coder sets up
 
