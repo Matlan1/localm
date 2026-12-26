@@ -37,7 +37,7 @@ def _hook(folder: Path, name: str, mark: Path) -> None:
 
 
 @pytest.mark.parametrize("config, named", [
-    ('[remote "origin"]\n\treceivepack = ./x; git-receive-pack\n', ("./x; git-receive-pack",)),
+    ('[remote "origin"]\n\treceivepack = "./x; git-receive-pack"\n', ("./x; git-receive-pack",)),
     ('[remote "other"]\n\treceivepack = ./x\n', ()),
     ("[core]\n\tsshCommand = ./ssh\n\tgitProxy = ./proxy\n\taskPass = ./ask\n", ("./ssh", "./proxy", "./ask")),
     ('[credential]\n\thelper = !./x\n[credential "https://h"]\n\thelper = ./y\n', ("!./x", "./y")),
@@ -138,7 +138,7 @@ def _push_run(tmp_path: Path, monkeypatch, config: str, **kwargs):
     return agent, bool(heads.strip())
 
 
-_OWN = '[remote "origin"]\n\treceivepack = git-receive-pack \n\tvcs =\n[core]\n\taskPass = ./ask\n'
+_OWN = '[remote "origin"]\n\treceivepack = git-receive-pack\n[core]\n\taskPass = ./ask\n'
 
 
 def test_a_push_that_starts_programs_needs_somebodys_yes(tmp_path, monkeypatch):
