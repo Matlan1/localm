@@ -2963,7 +2963,8 @@ def read_choice(reply: str) -> Optional[str]:
     """``"A"`` or ``"B"`` when *reply*, without its reasoning block (and
     anything up to a ``</think>`` left without its opening), is that one
     letter; else None (the reply is a rewritten call, or no answer)."""
-    answer = _THINK_BLOCK_RE.sub("", reply or "").rpartition("</think>")[2].strip()
+    thought, end, rest = (reply or "").rpartition("</think>")
+    answer = (_THINK_BLOCK_RE.sub("", thought + end) + rest).rpartition("</think>")[2].strip()
     return answer if answer in ("A", "B") else None
 
 

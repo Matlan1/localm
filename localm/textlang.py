@@ -228,7 +228,7 @@ def foreign_language(telling: frozenset[str]) -> Optional[str]:
 
 
 #: A word with a hyphen or an apostrophe in it ("après-midi", "aujourd'hui").
-_JOINED_RE = re.compile(r"\w+(?:['\u2019\u2010\u2011-]\w+)+")
+_JOINED_RE = re.compile(r"(?<!\w)\w++(?:['\u2019\u2010\u2011-]\w++)+")
 
 
 def as_one(words: Iterable[str], text: str) -> list[frozenset[str]]:
