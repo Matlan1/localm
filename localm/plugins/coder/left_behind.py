@@ -32,9 +32,12 @@ _WORDS = re.compile(r"[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]")        # in a name
 _PROSE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|log|csv|lock)$")
 _TEST = re.compile(r"test|(?<![a-z])tests?$|Tests?$", re.I)
 _EVERY = frozenset("toString equals hashCode clone ToString Equals GetHashCode Clone to_s inspect description".split())  # in every object
-_IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+(?P<what>\((?:[^)#]|#[^\n]*\n){0,4000}\)|[^\n#]*)|^[ \t]*import[ \t]+(?P<all>[^\n#]+)", re.M),
-            False: re.compile(r"\b(?:import|export)\s+(?:type\s+)?(?P<what>[\w$*{},\s]{1,4000}?)\s*from\s*['\"](?P<of>[^'\"\n]+)"
-                              r"|\b(?:const|let|var)\s+(?P<all>[\w$]+|\{[^}]*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
+_IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+(?P<what>\((?:[^)#\n]++|#[^\n]*+|\n(?![ \t]*from[ \t]))*+\)|[^\n#]*)|^[ \t]*import[ \t]+(?P<all>[^\n#]+)", re.M),
+            False: re.compile(r"\b(?:const|let|var)\s+(?P<all>[\w$]+|\{(?:(?!\b(?:const|let|var)\s+\{)[^}])*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
+# In JavaScript the names in front of a quote, an import that takes them from what the quote holds, and where one starts on a line of its own.
+_NAMES = re.compile(r"(?<![\w$*{},\s])[\w$*{},\s]++(?=['\"]([^'\"\n]+))")
+_FROM = re.compile(r"\b(?:import|export)\s++(?:type\s++)?(?P<what>[\w$*{},\s]+)(?<!\s)\s*+from\s*['\"](?P<of>[^'\"\n]+)")
+_STARTS = re.compile(r"^[ \t]*(?=(?:import|export)\s)", re.M)
 _OPEN = re.compile(r"__getattr__|method_missing|\b__call\b|\b__get\b|\[ObservableProperty|\bpub\s+use\b[^;]{0,200}\*|@(?:Getter|Setter|Data|Value)\b"
                    r"|^[ \t]*\*?(?:\w+\.)?[A-Z]\w*[ \t]*$", re.M)
 
@@ -140,18 +143,20 @@ def _imported(text: str, importer: str) -> Iterator[_Import]:
     python = importer.endswith(".py")
     text = text if python else re.sub(r"(?m)(?:^|(?<=[\s,{]))//[^\n]*", "", text)
     line, seen = 1, 0
-    for found in _IMPORTS[python].finditer(text):
+    froms = () if python else (_FROM.search(text, max([names.start(), *(one.end() for one in _STARTS.finditer(text, *names.span()))]), names.end(1))
+                               for names in _NAMES.finditer(text) if names.group().rstrip().endswith("from"))
+    for found in sorted([*filter(None, froms), *_IMPORTS[python].finditer(text)], key=re.Match.start):
         line, seen = line + text.count("\n", seen, found.start()), found.start()
         lines = range(line, line + found.group().count("\n") + 1)
         parts = found.groupdict()
         said = re.sub(r"\btype\s", " ", re.sub(r"#[^\n]*", "", parts.get("what") or parts.get("all") or ""))
         main, brace, inner = ("", "{", said) if python else said.partition("{")
-        pairs = [pair for word in re.sub(r"[(){}]", " ", inner).split(",") if (pair := re.split(r"\s+as\s+|\s*:\s*", word.strip())) and pair[0]]
+        pairs = [pair for word in re.sub(r"[(){}]", " ", inner).split(",") if (pair := re.split(r"(?<!\s)\s+as\s+|(?<!\s)\s+:\s*|:\s*", word.strip())) and pair[0]]
         named = {pair[0]: pair[-1] for pair in pairs}
         if python and parts["all"]:
             yield from (_Import(pair[0], {}, pair[-1] if len(pair) > 1 else pair[0].split(".")[-1], lines, True) for pair in pairs)
             continue
-        mains = [re.split(r"\s+as\s+", word.strip()) for word in main.split(",") if word.strip()]
+        mains = [re.split(r"(?<!\s)\s+as\s+", word.strip()) for word in main.split(",") if word.strip()]
         whole = next((word[-1] for word in mains if word[0] == "*" and len(word) > 1), mains[0][0] if parts.get("at") and mains else "")
         named.update({"*": "*"} if ["*"] in mains else {})
         if not parts.get("at") and (main_one := next((word[0] for word in mains if len(word) == 1 and word[0] != "*"), "")):
@@ -183,12 +188,13 @@ def _types(data: bytes, word: str, path: str) -> set[Optional[str]]:
     it is not declared there."""
     name = re.escape(word.encode())
     kind = rb"(?!(?:return|const|else|new|delete|throw|case|goto|struct|auto|typedef|in|not)\b)[A-Za-z_]\w*" if "headed" in _of(path).traits else rb"[A-Z]\w*"
-    said = re.findall(rb"(?<![\w.:])(" + kind + rb")(?:<[^<>;\n]*>)?[ \t]*[*&?]*[ \t]+[*&$]*" + name + rb"\b(?=\s*[=;,)({:]|\s+in\b)", data)
+    said = re.findall(rb"(?<![\w.:])(" + kind + rb")(?:<[^<>;\n]*>)?(?:[ \t]*[*&?]+)?[ \t]+[*&$]*" + name + rb"\b(?=\s*[=;,)({:]|\s+in\b)", data)
     said += re.findall(rb"(?<![\w.])" + name + rb"\s*\??:\s*(?:&|\*|mut\s|'\w+\s)*([A-Za-z_]\w*)(?!\s*[(.\w])", data)
     said += re.findall(rb"(?<![\w.])" + name + rb"\s+[*&]?([A-Z]\w*)\b", data) if path.endswith(".go") else []
     made = re.findall(rb"(?:^|[;{}(),]|\b(?:const|let|var|val|auto|final|mut|if|while|with))[ \t]*[$]?" + name + rb"\s*:?=(?!=)\s*(?:new\s+|&)?(?:([A-Z]\w*)(?:\.new\b|\s*[({<]))?", data, re.M)
-    unknown = (b"" in made or re.search(rb"\b(?:def|function|fn|func)\b[^\n]*[(,]\s*[*&$]*" + name + rb"\s*[,)=]"
-                                                      rb"|[(,]\s*" + name + rb"\s*(?:,[^()]*)?\)?\s*=>|(?<![\w.])" + name + rb"\s*:?=[^\n;]{0,300}\)\s*[.{]\s*\w|\bfor\b[^\n]*\b" + name + rb"\s+(?:in|of)\b", data))
+    unknown = (b"" in made or re.search(rb"^(?>[^\n]*?\b(?:def|function|fn|func)\b)[^\n]*[(,]\s*[*&$]*" + name + rb"\s*[,)=]"
+                                                      rb"|(?<![\w.])" + name + rb"\s*:?=[^\n;]{0,300}\)\s*[.{]\s*\w|^(?>[^\n]*?\bfor\b)[^\n]*\b" + name + rb"\s+(?:in|of)\b", data, re.M)
+               or any(b"=>" in given + arrow for given, arrow in re.findall(rb"[(,]\s*" + name + rb"\s*+((?:,[^()]*+)?)((?:\)?\s*+=>)?)", data)))
     return {word.decode("utf-8", "replace") for word in [*said, *made] if word} | ({None} if unknown else set())
 
 
@@ -244,7 +250,7 @@ def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
         if use.word == "import":
             return NAMES if use.line in here.linked or path == one.path and not here.own else ""
         if text:
-            spelled = re.search(rf"([\w.]+)\.{re.escape(one.name)}(?!\w)", use.line_text)
+            spelled = re.search(rf"(?<![\w.])([\w.]+)\.{re.escape(one.name)}(?!\w)", use.line_text)
             return NAMES if spelled and path.endswith(".py") and _reaches(spelled.group(1), "a.py", one) else ""
         if bare and (here.linked or path == one.path):
             return MAY if here.own or here.bound else NAMES

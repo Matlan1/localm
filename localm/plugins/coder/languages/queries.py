@@ -95,9 +95,9 @@ _TS = _JS + _named(
 (public_field_definition name:(_) @name value:[(arrow_function)(function_expression)]) @t
 """
 
-_HEAD_GIVES = r"\b(?:class|record|struct)\s+\w+[^{;(]{0,200}\([^)]{0,2000}\b@\s*[,):=]"
-_JS_GIVES = (r"\b(?:const|let|var)\s*[\[{][^=]{0,500}\b@\b[^=]{0,500}[\]}]\s*=|\bas\s+@\b|\b(?:exports|prototype)\.@\s*=(?!=)"
-            r"|\bmodule\.exports\s*=\s*\{[^}]{0,2000}\b@\s*[:,}]")
+_HEAD_GIVES = r"\b(?:class|record|struct)\s+\w++[^{;(]{0,200}\([^)]{0,2000}@(?<!\w@)\s*[,):=]"
+_JS_GIVES = (r"\b(?:const|let|var)\s*[\[{](?:(?!\b(?:const|let|var)\s*[\[{])[^=]){0,500}\b@\b[^=]{0,500}[\]}]\s*=|\bas\s+@\b|\b(?:exports|prototype)\.@\s*=(?!=)"
+            r"|\bmodule\.exports\s*=\s*\{[^}]{0,2000}@(?<!\w@)\s*[:,}]")
 _TS_GIVES = _JS_GIVES + r"|\b(?:public|private|protected|readonly)\s+@\??\s*[:,)=]"
 
 QUERIES = {
@@ -189,11 +189,11 @@ QUERIES = {
 (nullsafe_member_call_expression name:(_) @f)
 (scoped_call_expression name:(_) @f)
 (object_creation_expression [(name)(qualified_name)] @f)
-""", traits="one_space", gives=r"\b(?:public|private|protected|readonly)\b[^;(){}]*\$@\b"),
+""", traits="one_space", gives=r"\b(?:public|private|protected|readonly)\b(?:(?!\b(?:public|private|protected|readonly)\b)[^;(){}])*\$@\b"),
     "python": Queries(_named("function_definition", "class_definition"), """
 (module (expression_statement (assignment left:(identifier) @name) @t))
 (class_definition body:(block (expression_statement (assignment left:(identifier) @name) @t)))
-""", "(call function:(_) @f)", also=("private",), traits="modules", gives=r"\bself\.@\s*(?::[^=\n]+)?=(?!=)|^\w+\.@\s*=(?!=)|^[ \t]*(?:[\w, ]*,\s*)?@\s*(?:,[\w, ]*)?=(?!=)"),
+""", "(call function:(_) @f)", also=("private",), traits="modules", gives=r"\bself\.@\s*(?::(?:(?!\bself\.@\s*:)[^=\n])+)?=(?!=)|^\w+\.@\s*=(?!=)|^[ \t]*+(?>(?:[\w, ]*?,\s*)?@\s*(?=[,=]))(?:,[\w, ]*+)?=(?!=)"),
     "ruby": Queries(_named("class", "module", "method", "singleton_method", "alias") + """
 (assignment left:(constant) @name right:(call method:(identifier) @m) (#eq? @m "new")) @t
 (call method:(identifier) @m arguments:(argument_list (simple_symbol) @name)

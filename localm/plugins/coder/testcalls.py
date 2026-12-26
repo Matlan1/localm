@@ -668,7 +668,7 @@ _RUNS_NONE = re.compile(
     r"(?:\S*[/\\])?(?:test|\[\[?|test-(?:path|connection|json)|ruff|black|isort|mypy|pyright|flake8|pylint|bandit|eslint|prettier|stylelint|biome"
     r"|tsc|py_compile|compileall|cargo (?:clippy|fmt|check|build)|diff|cmp|fc|wc|sort|stat|file|du|tar|zip|unzip|rimraf|createdb|dropdb|psql|mysql|sqlite3|gcc|javac|dotnet build|json\.tool"
     r"|code|cursor|subl|vim?|nvim|nano|emacs|notepad(?:\+\+)?|open|xdg-open|explorer"
-    r"|(?:docker|podman)(?:[\s-]compose)?(?:\s+-\S+(?:\s+\S+\.ya?ml)?)*\s+(?:up|down|build|pull|push|ps|stop|rm|images))(?:\.exe|\.cmd)?(?=\s|$)",
+    r"|(?:docker|podman)(?:[\s-]compose)?(?:\s+-\S+(?:\s+(?!-)\S+\.ya?ml)?)*\s+(?:up|down|build|pull|push|ps|stop|rm|images))(?:\.exe|\.cmd)?(?=\s|$)",
     re.IGNORECASE)
 
 

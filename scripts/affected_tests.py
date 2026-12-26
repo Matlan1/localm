@@ -272,6 +272,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_language_table.py": (
         ("localm/plugins/coder/*.py",),
         "searches every module of the coder for a second list of languages"),
+    "tests/test_coder_patterns_stay_fast.py": (
+        ("localm/plugins/coder/*.py",),
+        "looks at every search pattern in the modules of the coder"),
     "tests/plugins/coder/test_step_outcomes.py": (
         ("localm/plugins/coder/agent/*.py",),
         "searches the coding agent's modules for the calls that tell the page of a tool call"),

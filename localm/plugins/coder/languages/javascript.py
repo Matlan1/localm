@@ -7,13 +7,13 @@ _MODS = r"(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
 _OUTLINE = (
     ("class", rf"^(\s*){_MODS}class\s+({IDENT})"),
     ("interface", rf"^(\s*){_MODS}interface\s+({IDENT})"),
-    ("type", rf"^(\s*){_MODS}type\s+({IDENT})\s*(?:<[^=]*>)?\s*="),
+    ("type", rf"^(\s*){_MODS}type\s+({IDENT})\s*(?:<[^=]*>\s*)?="),
     ("enum", rf"^(\s*){_MODS}(?:const\s+)?enum\s+({IDENT})"),
-    ("function", rf"^(\s*){_MODS}(?:async\s+)?function\s*\*?\s*({IDENT})"),
+    ("function", rf"^(\s*){_MODS}(?:async\s+)?function\s*(?:\*\s*)?({IDENT})"),
     ("function", rf"^(\s*)(?:export\s+)?(?:const|let|var)\s+({IDENT})\s*(?::[^=]+)?=\s*"
                  rf"(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|{IDENT}\s*=>)"),
     ("method", rf"^(\s+)(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*"
-               rf"({IDENT})\s*(?:<[^>()]*>)?\([^()]*\)\s*(?::\s*[^{{;=()]+)?\{{\s*$"),
+               rf"({IDENT})\s*(?:<[^>()]*>)?\([^()]*\)\s*(?::[^{{;=()]+)?\{{\s*$"),
 )
 _VERSION = (("--version",), r"^v(\d+\.\d+\.\d+)")
 _LEXER = Lexer(squote="string", backtick="template", regex=True)
@@ -21,7 +21,7 @@ _JSX = Lexer(squote="string", backtick="template", regex=True, jsx=True)
 _TESTS = r"\.(?:test|spec)\.[mc]?[jt]sx?$|(?:^|[/_])test\.[mc]?[jt]sx?$"
 _ASSERTS = r"\bassert\w*\b|\bexpect\s*\(|\.should\b|\.to(?:Be|Equal|Throw|Match|Contain|Have)\w*\("
 _OFF = (r"\b(?:it|test|describe)\.(?:skip|todo|ignore)\b|\b(?:xit|xtest|xdescribe)\s*\("
-        r"|\b(?:it|test|describe)\s*\(.*\b(?:skip|todo|ignore)\s*:\s*(?:true|['\"`])|^\s*(?:skip|todo|ignore)\s*:\s*true,?\s*$" + NEVER)
+        r"|\b(?:it|test|describe)\s*\((?:(?!\b(?:it|test|describe)\s*\().)*\b(?:skip|todo|ignore)\s*:\s*(?:true|['\"`])|^\s*(?:skip|todo|ignore)\s*:\s*true,?\s*$" + NEVER)
 
 JAVASCRIPT = Language(
     name="javascript", tests_in="*.test.js, *.spec.js and __tests__/", shown="JavaScript", endings=(".js", ".mjs", ".cjs", ".jsx"),

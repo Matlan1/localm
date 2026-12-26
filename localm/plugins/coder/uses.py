@@ -77,7 +77,7 @@ _FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "paramete
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
-_MIXED = re.compile(rb"^[ \t]*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
+_MIXED = re.compile(rb"^[ \t]*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*+)\s*[;\n{]", re.M)
 # What a type of F# takes over or implements, looked for there as well.
 _TAKES = re.compile(rb"^[ \t]*(?:inherit|interface(?=[^\n{]*\bwith\b))[ \t]+([\w.]+)", re.M)
 _BODY = 20_000

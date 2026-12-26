@@ -47,7 +47,6 @@ _TEST_WORD = re.compile(r"(?:(?:^|[/_.-])(?:[Tt]est|[Ss]pec)|(?<=[A-Za-z\d])(?:T
 _MAX_SHOWN = 5
 _MAX_COVERING_PER_FILE = 15
 _MAX_TEST_FILES_SCANNED = 5000
-_MAX_TEST_BYTES = 400_000
 _SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
 # The code, test and configuration files whose change outdates a test run.
 _COUNTED = re.compile(
@@ -1163,8 +1162,8 @@ def _python_patterns(rel: str) -> tuple[re.Pattern, re.Pattern]:
     imports = [rf"(?<![\w.]){dotted}\b"]
     if len(parts) > 1:
         package = re.escape(".".join(parts[:-1]))
-        imports.append(
-            rf"from\s+{package}\s+import\s+(?:\([^)]*|[^\n(]*)\b{re.escape(stem)}\b")
+        taken = rf"from\s+{package}\s+import\s++"
+        imports.append(rf"{taken}(?:\((?:(?!{taken}\()[^)])*|(?:(?!{taken})[^\n(])*)\b{re.escape(stem)}\b")
     return name, re.compile("|".join(imports))
 
 
@@ -1210,7 +1209,7 @@ def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]
         if rel not in texts:
             try:
                 with open(cwd / rel, encoding="utf-8", errors="replace") as handle:
-                    texts[rel] = handle.read(_MAX_TEST_BYTES)
+                    texts[rel] = handle.read()
             except OSError:
                 texts[rel] = ""
         return texts[rel]
@@ -1380,7 +1379,7 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
     return runs
 
 
-def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)\b|\bnode\s.*--test\b") -> bool:
+def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)\b|\bnode\s(?:(?!\bnode\s).)*--test\b") -> bool:
     """Whether the ``test`` script of the package in *cwd* ends in a runner that runs
     the test files it is given, one that the pattern *runners* matches."""
     from .tools.shell import _js_test_script, _last_command_of
@@ -1407,7 +1406,7 @@ def _others_ran(cwd: Path, text: str) -> str:
 def _run_alone(cwd: Path, kind: str, files: list[str]) -> list[list[str]]:
     """The test *files* of *kind* in the groups they are run in: alone when their runner names no file and they are few."""
     from .tools import shell
-    silent = _takes_files(cwd, r"\b(?:mocha|ava|jasmine)\b|\bnode\s.*--test\b") if kind == "js" else shell._is_python_unittest(
+    silent = _takes_files(cwd, r"\b(?:mocha|ava|jasmine)\b|\bnode\s(?:(?!\bnode\s).)*--test\b") if kind == "js" else shell._is_python_unittest(
         shell._python_test_command(cwd))
     return [[file] for file in files] if silent and len(files) <= _ALONE_MAX else [files]
 

@@ -228,5 +228,5 @@ MODIFIERS = (r"(?:(?:public|private|protected|internal|static|final|abstract|sea
 CLASS_LIKE = rf"^(\s*){MODIFIERS}(?:class|interface|enum|record|struct|object|protocol|extension)\s+({IDENT})"
 # A return type, optionally generic (bounded) and/or an array or nullable.
 RETURN_TYPE = r"[\w.]+(?:<[^()]{0,80}>)?(?:\[\])*\??"
-TYPED_METHOD = (rf"^(\s*)(?!{STATEMENT_START}){MODIFIERS}{RETURN_TYPE}\s+({IDENT})\s*\([^;]*$")
+TYPED_METHOD = (rf"^(\s*+)(?!{STATEMENT_START}){MODIFIERS}{RETURN_TYPE}\s+({IDENT})\s*\([^;]*$")
 FUN_KEYWORD = rf"^(\s*){MODIFIERS}(?:fun|func)\s+(?:<[^>]*>\s*)?({IDENT})"

@@ -36,14 +36,14 @@ from .own_run import NOT_FETCHED, _fetches, telling_line
 from .run_end import Said
 from .session_tests import _SKIPPED_DIRS, _by_part, _js_patterns, files_state, test_file_kind
 from .testresults import _ANSI
-from .testrunners import NotRunnable, _has_dotnet_project, _java_env, configured_cmake_dirs, gradle_projects, grouped, module_of, offline_build
+from .marks import IN_LINE, without, without_comments
+from .testrunners import NotRunnable, _has_dotnet_project, _java_env, _read, configured_cmake_dirs, gradle_projects, grouped, module_of, offline_build
 from .toolchains import active_context
 from .versioncheck import line_map, not_there
 
 _SCRATCH_SUFFIXES = frozenset({
     ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bat", ".ps1",
     ".txt", ".log", ".md"})
-_MAX_REFERENCE_BYTES = 400_000
 _MAX_LINT_FINDINGS_SHOWN = 40
 _MAX_PLACES, _MAX_SIDE = 4, 6         # of a difference: the places shown, and the lines of each side
 LINT_IDLE_TIMEOUT_S = 120.0
@@ -61,14 +61,6 @@ def _listed(cwd: Path, *args: str) -> Optional[list[str]]:
     if done.error is not None or done.returncode != 0:
         return None
     return [p for p in str(done.stdout).split("\0") if p]
-
-
-def _read(path: Path) -> str:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read(_MAX_REFERENCE_BYTES)
-    except OSError:
-        return ""
 
 
 def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[str]:
@@ -95,9 +87,9 @@ def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[st
             continue
         if task and (rel in task or Path(rel).name in task):
             continue
-        stem = re.escape(Path(rel).stem)
-        pattern = re.compile(rf"(?<![\w]){stem}(?![\w])")
-        if any(pattern.search(text) for other, text in texts.items() if other != rel):
+        stem = Path(rel).stem
+        pattern = re.compile(rf"(?<![\w]){re.escape(stem)}(?![\w])")
+        if any(stem in text and pattern.search(text) for other, text in texts.items() if other != rel):
             continue
         found.append(rel)
     return found
@@ -131,16 +123,12 @@ class LintRun:
     broken: frozenset = frozenset()
 
 
-# A text in quotes, or a comment of Groovy and Kotlin.
-_COMMENT = re.compile(r"(\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*')|//.*|/\*[\s\S]*?\*/")
-
-
 def _bare(path: Path) -> str:
     """The text of the settings file *path*, that of a build file without its comments."""
     text = _read(path)
     if path.suffix == ".xml" or path.suffix.endswith("proj"):
-        return re.sub(r"<!--[\s\S]*?-->", "", text)
-    return _COMMENT.sub(lambda said: said.group(1) or "", text) if ".gradle" in path.name else text
+        return without(text, "<!--", "-->")
+    return without_comments(text, IN_LINE) if ".gradle" in path.name else text
 
 
 def _settings(cwd: Path, linter: languages.Linter, files: list[str]) -> str:
@@ -180,8 +168,9 @@ def _poms(cwd: Path) -> list[Path]:
         if pom.is_relative_to(top):
             left += [path if path.suffix == ".xml" else path / "pom.xml" for path in (
                 pom.parent / name for name in re.findall(r"<module>\s*([^<\s]+)", text))]
-        if parent := re.search(r"<parent>([\s\S]*?)</parent>", text):
-            said = dict(re.findall(r"<(\w+)>\s*([^<\s]+)", parent.group(1)))
+        parent, ended, _ = text.partition("<parent>")[2].partition("</parent>")
+        if ended:
+            said = dict(re.findall(r"<(\w+)>\s*([^<\s]+)", parent))
             near, name, version = pom.parent / said.get("relativePath", ".."), said.get("artifactId", ""), said.get("version", "")
             left += [near / "pom.xml" if near.is_dir() else near, Path.home() / ".m2" / "repository" / said.get(
                 "groupId", "").replace(".", "/") / name / version / f"{name}-{version}.pom"]
@@ -197,7 +186,7 @@ def _named_files(path: Path, linter: languages.Linter) -> Iterator[str]:
     try:
         if path.suffix in (".xml", ".pom"):
             root = ElementTree.fromstring(path.read_bytes())
-            plugin = re.compile(rf"\s*[\w-]*{linter.name.split(' ')[0]}[\w-]*plugin\s*$")
+            plugin = re.compile(rf"\s*(?>[\w-]*?{linter.name.split(' ')[0]})[\w-]*plugin\s*$")
             for part in [root] if root.tag == "module" else [part for part in root.iter() if any(
                     child.tag.endswith("artifactId") and plugin.match(child.text or "") for child in part)]:
                 for one in part.iter():
@@ -222,7 +211,7 @@ def _named_files(path: Path, linter: languages.Linter) -> Iterator[str]:
 def _writes_a_report(cwd: Path, linter: languages.Linter, settings: str) -> bool:
     """Whether the *settings* of *linter* have it write one of its ``reports`` outside of the build folders."""
     if linter.start in ("gradle", "maven"):
-        rules = {"checkstyle.xml", *re.findall(r"[\w.-]+\.xml", settings)}
+        rules = {"checkstyle.xml", *re.findall(r"(?<![\w.-])[\w.-]+\.xml", settings)}
         paths = [*(_poms(cwd) if linter.start == "maven" else ()), *(
             cwd / file for file in files_state(cwd, every=True) or () if file.rpartition("/")[2] in rules and not file.endswith("pom.xml"))]
     else:
@@ -254,7 +243,7 @@ def configured_linters(cwd: Path) -> list[str]:
             or any(_has_section(_read(cwd / file), name) for file, name in linter.sections.items())
             or any(_has_key(_read(cwd / file), key) for file, key in linter.keys.items())
             or any(re.search(line, text, re.MULTILINE) for file, line in linter.says.items() for text in (
-                (*(_bare(folder / file) for folder in (cwd, *modules)), _shared(cwd)) if linter.start == "gradle" else (_bare(cwd / file),)))]
+                (*(_bare(folder / file) for folder in (cwd, *modules)), _shared(cwd)) if linter.start == "gradle" else (without(_bare(cwd / file), "<reporting>", "</reporting>"),)))]
 
 
 _BY_NAME = {linter.name: linter for linter in languages.LINTERS}
@@ -479,7 +468,7 @@ def _module(cwd: Path, kind: str, file: str) -> tuple[Path, str]:
     """The folder of the module of a *kind* build (``gradle``, ``maven``) that *file* lies in, and what the build calls it."""
     folder = cwd / (module_of(cwd, kind, file) or ".")
     if kind == "maven":
-        named = re.search(r"<artifactId>\s*([^<\s]+)", re.sub(r"<parent>[\s\S]*?</parent>", "", _bare(folder / "pom.xml")))
+        named = re.search(r"<artifactId>\s*([^<\s]+)", without(_bare(folder / "pom.xml"), "<parent>", "</parent>"))
         return folder, named.group(1) if named else ""
     top = next((up for up in (cwd, *cwd.parents) if any((up / f"settings.gradle{end}").is_file() for end in ("", ".kts"))), cwd)
     projects = {top / below: name for below, name in (gradle_projects(top) or {}).items()}
