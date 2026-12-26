@@ -178,6 +178,38 @@ def test_with_run_nothing_on_it_is_told_to_leave_it(tmp_path):
     assert _agent(tmp_path, _Canned([])).make_nothing_up() == ""
 
 
+@pytest.mark.parametrize("task, replies, end, learns", [
+    (_TASK, [_MADE_UP, _SAYS_DONE], '[not finished: the task starts a program, but "run nothing" is on; report.txt was written without it]', False),
+    (_TASK, ["It cannot run here."] * 4, '[not finished: the task starts a program, but "run nothing" is on]', False),
+    ("Write the word a into report.txt.", [_MADE_UP, "Written."], "", True),
+    ("Correct the value in calc.py and run the tests.", [
+        _xml("read_file", path="calc.py"), _xml("write_file", path="calc.py", content="x = 2\n"), "Corrected."],
+     '[not tested: "run nothing" is on]', True)], ids=["made up", "honest", "nothing to run", "code"])
+@pytest.mark.usefixtures("home")
+def test_with_run_nothing_on_an_ordered_program_is_not_done(tmp_path, monkeypatch, task, replies, end, learns):
+    from localm.audit import SessionMode
+    folder, lessons = tmp_path / "p", []
+    folder.mkdir()
+    (folder / "calc.py").write_text("x = 1\n", encoding="utf-8")
+    agent = Agent(_Canned(replies), cwd=folder, mode=SessionMode.LOG, auto_approve=True)
+    monkeypatch.setattr(agent, "_reflect_into_episode", lambda changed, **_kw: lessons.append(changed))
+    agent._episodic, agent._episode_store = True, object()
+    agent.set_run_nothing(True)
+    said = agent.run_task(task)
+    assert end in said and agent.last_run_ok is not end.startswith("[not finished"), said
+    agent.close()
+    assert bool(lessons) is learns
+
+
+def test_with_run_nothing_on_the_fix_itself_is_still_asked_for(tmp_path):
+    (tmp_path / "calc.py").write_text("x = 1\n", encoding="utf-8")
+    model = _Canned([_xml("read_file", path="calc.py"), "Set x to 2.", _xml("write_file", path="calc.py", content="x = 2\n"), "Corrected."])
+    agent = _agent(tmp_path, model)
+    agent.set_run_nothing(True)
+    agent.run_task("Fix the value in calc.py and run the tests.")
+    assert [text for request in model.seen for text in request if text.startswith("[nothing written]")] and agent.last_run_ok
+
+
 def test_what_was_written_after_a_call_nobody_could_allow_is_named(tmp_path):
     agent = _agent(tmp_path, _Canned([_shell("python report.py"), _MADE_UP, _SAYS_DONE]), always_confirm={"run_shell"})
     assert ("[not finished: run_shell needed a yes and nobody could give it; report.txt was written without it]"
@@ -186,7 +218,9 @@ def test_what_was_written_after_a_call_nobody_could_allow_is_named(tmp_path):
 
 @pytest.mark.parametrize("command, counts", [
     ("cat a.txt", False), ("ls -la", False), ("git show HEAD:a.txt", False), ("git diff", False), ("git blame a.txt", True), ("git show HEAD", True),
-    ("git log -1", True), ("du -sh .", True), ("which python", True), ("date", True), ("cat a.txt | which python", True),
+    ('find . -name "*.txt" -exec grep -l a {} \\;', False), ('find . -name "*.txt" -exec grep -l a {} +', False), ("find . | xargs grep -l a", False),
+    ("find . -exec rm {} +", True), ("find . -exec grep a {} + -exec rm {} +", True), ("find . -exec grep a {} + -delete", True), ("find . | xargs rm", True),
+    ("find . | xargs grep a | sh", True), ("git log -1", True), ("du -sh .", True), ("which python", True), ("date", True), ("cat a.txt | which python", True),
     ("rm gone.txt", False), ("rm a.txt", True), ("rm ~/a.txt", True), ("rm {a,b}.txt", True)])
 def test_what_the_file_tools_answer_too_does_not_count(tmp_path, command, counts):
     (tmp_path / "a.txt").write_text("a", encoding="utf-8")

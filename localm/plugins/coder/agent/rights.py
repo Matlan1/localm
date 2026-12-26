@@ -29,6 +29,9 @@ _NOTHING = {"web": "nothing was read from the web", "git": "nothing was committe
 _SHOWN_COMMAND = 60
 # What git_status, git_diff and git_log tell too, or read_file does, and commands whose answer no file tool gives.
 _GIT_LOOK = re.compile(r"git (?:status|diff|log --oneline|show [^\s:]+:\S+)(?: [^;&|<>`$\n]*)?")
+# A look at what find or another look found: the part that hands it to a program that only reads.
+_LOOKS_ON = re.compile(r" -exec (?:grep|cat|head|tail|wc) [^;&|<>`$\n]*?(?:\\;|';'|\+)(?=\s|$)"
+                       r"|\s*\|\s*xargs (?:-\S+ )*(?:grep|cat|head|tail|wc)(?: [^;&|<>`$\n]*)?$")
 _NO_FILE_TOOL = re.compile(r"(?:^|[;&|(]\s*)(?:git|which|where|du|stat|file)\b")
 
 
@@ -39,8 +42,9 @@ def _only_looks(call, cwd: Path) -> bool:
         return False
     from ..shell_guard import is_read_only
     from ..tools.shell import executed_forms
-    if _NO_FILE_TOOL.search(command.strip()):
-        return bool(_GIT_LOOK.fullmatch(command.strip()))
+    command = _LOOKS_ON.sub("", command.strip())
+    if _NO_FILE_TOOL.search(command):
+        return bool(_GIT_LOOK.fullmatch(command))
     return all(is_read_only(form, cwd) for form in executed_forms(command))
 
 
@@ -95,6 +99,7 @@ class _RightsMixin:
 
     run_name: str = "this session"
     hide_refused: bool = False
+    _nothing_to_learn: bool = False       # a task of the session ordered a program and "run nothing" was on
 
     @property
     def refused_tools(self) -> frozenset:
@@ -150,13 +155,15 @@ class _RightsMixin:
                 if reason == NO_RIGHT and name in RIGHT_OF]
 
     def _orders_what_it_may_not(self, request: str) -> bool:
-        """Whether *request* orders to start a program and this run may start none."""
-        return (self.restricted is True and not self.plan_mode and "run_shell" in self.disabled_tools
-                and starts(request))
+        """Whether *request* orders to start a program and this run may start none, for want of the right or with
+        "run nothing" on."""
+        may_not = self.run_nothing or self.restricted is True and "run_shell" in self.disabled_tools
+        return bool(may_not) and not self.plan_mode and starts(request)
 
     def barred(self, request: str, changed: list, written: list, denied: bool = False) -> tuple[str, ...]:
         """What kept this run from doing what *request* needed, for its end. *changed* are the files that changed,
-        *written* those the run wrote, which are named also when another call was *denied*. A test run refused after code changed counts only when *request* orders a program."""
+        *written* those the run wrote, which are named also when another call was *denied*. A test run refused after code changed counts only when *request* orders a program.
+        With "run nothing" on a run that changed code says so in its line about the tests (``Facts.not_tested``)."""
         from ..session_tests import is_code
         from .execution import denied_test
         ordered, commands, said = self._orders_what_it_may_not(request), [], []
@@ -172,8 +179,11 @@ class _RightsMixin:
         if commands:
             were = "were" if len(commands) > 1 or commands == ["the tests"] else "was"
             said.insert(0, f"{_names(commands)} {were} not run, because {self.run_name} may not run programs")
-        elif ordered:
+        elif ordered and self.restricted is True:
             said.insert(0, f"the task starts a program, but {self.run_name} may not run programs")
+        elif ordered and not any(map(is_code, changed)):
+            said.insert(0, 'the task starts a program, but "run nothing" is on')
+            self._nothing_to_learn = True
         said = list(dict.fromkeys(said))
         if (said or denied) and written:
             said.append(f"{_names(written)} {'was' if len(written) == 1 else 'were'} written without it")
