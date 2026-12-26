@@ -110,13 +110,13 @@ def test_other_prepared_texts_are_read_in_a_moment(tmp_path):
     for size, most in ((2_000, 0.3), (12_000, 0.5), (190_000, 1)):
         (tmp_path / "a.csproj").write_text(f'<PackageReference Include="a" Version="1{".0" * size}x"/>', encoding="utf-8")
         quick(lambda: own_run._not_restored(tmp_path), most)
-        quick(lambda: own_run._missing_sdk(f"<Sdk {'a' * 2 * size}>", tmp_path), most)
-        quick(lambda: list(left_behind._imported(f"import {{a{' ' * 2 * size}b}} from 'x'", "a.ts")), most)
-        quick(lambda: list(left_behind._imported("import " * (size // 3) + "'x", "a.ts")), most)
+        quick(lambda size=size: own_run._missing_sdk(f"<Sdk {'a' * 2 * size}>", tmp_path), most)
+        quick(lambda size=size: list(left_behind._imported(f"import {{a{' ' * 2 * size}b}} from 'x'", "a.ts")), most)
+        quick(lambda size=size: list(left_behind._imported("import " * (size // 3) + "'x", "a.ts")), most)
         (tmp_path / "a.xml").write_text(f"<a><b><artifactId>{'checkstyle' * (size // 5)}</artifactId></b></a>", encoding="utf-8")
         quick(lambda: list(predone_checks._named_files(tmp_path / "a.xml", predone_checks._BY_NAME["checkstyle"])), most)
     for pairs in (18, 20, 22, 4000):
-        quick(lambda: testcalls.speaks_of_tests("docker" + " -.yml -!" * pairs + " test"), 0.5)
+        quick(lambda pairs=pairs: testcalls.speaks_of_tests("docker" + " -.yml -!" * pairs + " test"), 0.5)
 
 
 def _mixtures(parts: str, count: int = 4000):
@@ -196,7 +196,7 @@ def test_the_outline_of_rust_still_names_an_impl():
     assert not pattern.match("impl A { fn b() }")
     line = " impl" + " " * 390 + "{ x"
     for lines, most in ((1, 0.05), (1_000, 1)):
-        quick(lambda: [pattern.match(line) for _ in range(lines)], most)
+        quick(lambda lines=lines: [pattern.match(line) for _ in range(lines)], most)
 
 
 @pytest.mark.parametrize("key, before, parts", [

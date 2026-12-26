@@ -182,7 +182,7 @@ def _value(node: ast.expr, names: dict):
     calls = {getattr(one.func, "attr", getattr(one.func, "id", "")) for one in ast.walk(node) if isinstance(one, ast.Call)}
     if calls <= {"escape", "join", "map", "sorted", "encode", "replace"}:
         try:
-            return eval(compile(ast.Expression(node), "pattern", "eval"), dict(names))
+            return eval(compile(ast.Expression(node), "pattern", "eval"), dict(names))  # noqa: S307
         except Exception:
             pass
     if isinstance(node, ast.JoinedStr):
@@ -297,7 +297,7 @@ def slow_text(pattern, flags: int, at_start: str) -> str:
             return ""
     for before, body in sorted(_hostile(tree, "", set())):
         for end in ("", "\n\x00"):
-            def text_of(size: int):
+            def text_of(size: int, before=before, body=body, end=end):
                 text = before + body * (size // len(body) + 1) + end
                 return text.encode("latin-1", "replace") if raw else text
             if not body:
