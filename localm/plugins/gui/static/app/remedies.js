@@ -53,7 +53,7 @@ export const REMEDIES = {
       "Retry with localm setup-llama --backend {backend} --force",
       "localm setup-llama --backend {backend} --force"] },
     { "to": "said.cardMemoryFull", "says": [
-      "The graphics card had no free memory left, so the model stopped in the middle of this reply"] },
+      "The graphics card had no free memory left, so the model stopped in the middle of this reply. It loads again with your next message"] },
     { "to": "said.modelNotChecked", "says": [
       "loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page"] },
     { "to": "said.modelInCheck", "says": [

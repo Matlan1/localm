@@ -393,7 +393,8 @@ def test_one_batch_never_holds_two_long_parts_of_the_same_length():
 # -- a full card is named --------------------------------------------------- #
 
 VULKAN_FULL = "ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
-FULL = "The graphics card had no free memory left, so the model stopped in the middle of this reply"
+FULL = ("The graphics card had no free memory left, so the model stopped in the middle of this "
+        "reply. It loads again with your next message.")
 
 
 @pytest.mark.parametrize("line, fault, memory", [
@@ -424,6 +425,9 @@ def _lost_reply(monkeypatch, fault, mode, mux, before=0):
             list(r.chat_stream(messages=[{"role": "user", "content": "hi"}]))
     finally:
         r.shutdown(grace=0)
+    from localm.debuglog import GPU_FAULT_RE
+    assert failed.value.exit_reason
+    assert bool(GPU_FAULT_RE.search(failed.value.fault_text)) is (fault == "card-full")
     return str(failed.value)
 
 
@@ -431,8 +435,7 @@ def _lost_reply(monkeypatch, fault, mode, mux, before=0):
 @pytest.mark.parametrize("mode", ["privacy", "log"])
 def test_a_reply_lost_to_a_full_card_says_so(monkeypatch, mode, mux):
     text = _lost_reply(monkeypatch, "card-full", mode, mux)
-    assert FULL + ". Its process ended (worker exit" in text and "will reload on the next request" in text
-    assert "Native inference fault" not in text
+    assert text == FULL
 
 
 @pytest.mark.parametrize("mux", [False, True], ids=["single", "slots"])

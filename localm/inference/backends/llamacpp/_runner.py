@@ -863,14 +863,17 @@ def _load_crash_advice(phase: Optional[str]) -> str:
     return " Retry the load, or repair the runtime with 'localm setup-llama'."
 
 
-def _death_opening(native: bool, card_full: bool) -> str:
-    """The first words of the error for a worker that died during a reply:
-    that the GPU ran out of memory (*card_full*), else whether it was a native
-    fault (*native*)."""
+def _death_text(card_full: bool, native: bool, exit_reason: str, clause: str,
+                detail: str) -> str:
+    """The error for a worker that died during a reply. When the GPU ran out of
+    memory (*card_full*) it says only that and what comes next. Else it names a
+    native fault (*native*) or not, *exit_reason*, *clause* and *detail*."""
     if card_full:
         return ("The graphics card had no free memory left, so the model stopped in the "
-                "middle of this reply. Its process ended")
-    return "Native inference fault" if native else "The model process exited unexpectedly"
+                "middle of this reply. It loads again with your next message.")
+    opening = "Native inference fault" if native else "The model process exited unexpectedly"
+    return (f"{opening} (worker exit {exit_reason}).{clause} The model has been unloaded "
+            f"and will reload on the next request.{detail}")
 
 
 def _stream_death(crash_phase: Optional[str], awaiting_first: bool,
@@ -1008,6 +1011,11 @@ class ModelRunner:
         so far (``debuglog.set_gpu_memory_counter``), 0 with no child."""
         counter = getattr(self, "_gpu_memory_faults", None)
         return int(counter.value) if counter is not None else 0
+
+    def _fault_text(self, card_full: bool) -> str:
+        """The captured trace and fault lines of the child that died, or, with
+        *card_full* and none captured, words that name the memory fault."""
+        return getattr(self, "_last_fault_text", "") or ("out of gpu memory" if card_full else "")
 
     def _native_fault_lines(self) -> str:
         """The native lines naming a GPU memory or device fault this child
@@ -1389,22 +1397,20 @@ class ModelRunner:
                                 # false in every clause (no native fault, no
                                 # native trace, model unharmed).
                                 native, detail = self._death_report()
-                                opening = _death_opening(
-                                    native, self._gpu_memory_fault_count() > faults_before)
+                                card_full = self._gpu_memory_fault_count() > faults_before
                                 phase, clause = _stream_death(
                                     self._last_crash_phase, awaiting_first,
                                     chunks_received)
-                                logger.error(
-                                    "gguf worker: died mid-stream during %s", phase)
+                                logger.error("gguf worker: died mid-stream during %s, exit %s%s",
+                                             phase, self._exit_reason(),
+                                             ", the GPU was out of memory" if card_full else "")
                                 raise WorkerDiedError(
-                                    f"{opening} (worker exit "
-                                    f"{self._exit_reason()}).{clause} The model has "
-                                    "been unloaded and will reload on the next "
-                                    "request." + detail,
+                                    _death_text(card_full, native, self._exit_reason(),
+                                                clause, detail),
                                     before_reply=(awaiting_first
                                                   or self._last_crash_phase == "context"),
                                     exit_reason=self._exit_reason(),
-                                    fault_text=getattr(self, "_last_fault_text", ""),
+                                    fault_text=self._fault_text(card_full),
                                 ) from e
                             if time.monotonic() > deadline:
                                 self.shutdown(grace=0)
@@ -1636,19 +1642,18 @@ class ModelRunner:
                             raise self._mux_unloaded_error() from e
                         if not self.is_alive():
                             native, detail = self._death_report()
-                            opening = _death_opening(
-                                native, self._gpu_memory_fault_count() > faults_before)
+                            card_full = self._gpu_memory_fault_count() > faults_before
                             phase, clause = _stream_death(
                                 self._last_crash_phase, awaiting_first, chunks_received)
-                            logger.error("gguf worker: died mid-stream during %s", phase)
+                            logger.error("gguf worker: died mid-stream during %s, exit %s%s",
+                                         phase, self._exit_reason(),
+                                         ", the GPU was out of memory" if card_full else "")
                             raise WorkerDiedError(
-                                f"{opening} (worker exit {self._exit_reason()}).{clause} "
-                                "The model has been unloaded and will reload on the next "
-                                "request." + detail,
+                                _death_text(card_full, native, self._exit_reason(), clause, detail),
                                 before_reply=(awaiting_first
                                               or self._last_crash_phase == "context"),
                                 exit_reason=self._exit_reason(),
-                                fault_text=getattr(self, "_last_fault_text", "")) from e
+                                fault_text=self._fault_text(card_full)) from e
                         if time.monotonic() > deadline:
                             self.shutdown(grace=0)
                             if awaiting_first:

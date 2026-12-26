@@ -32,19 +32,16 @@ async function page(lang = "en", may = ALL, network_bind = false, load = loadApp
 }
 
 const CARD_FULL = {
-  en: "The graphics card had no free memory left, so the model stopped in the middle of this reply",
-  de: "Der Grafikspeicher war voll, deshalb ist das Modell mitten in dieser Antwort stehen geblieben",
-  es: "La tarjeta gráfica se quedó sin memoria libre, por eso el modelo se detuvo en mitad de esta respuesta",
-  fr: "La carte graphique n'avait plus de mémoire libre, le modèle s'est donc arrêté au milieu de cette réponse",
+  en: "The graphics card had no free memory left, so the model stopped in the middle of this reply. It loads again with your next message.",
+  de: "Der Grafikspeicher war voll, deshalb ist das Modell mitten in dieser Antwort stehen geblieben. Mit Ihrer nächsten Nachricht wird es wieder geladen.",
+  es: "La tarjeta gráfica se quedó sin memoria libre, por eso el modelo se detuvo en mitad de esta respuesta. Se vuelve a cargar con tu próximo mensaje.",
+  fr: "La carte graphique n'avait plus de mémoire libre, le modèle s'est donc arrêté au milieu de cette réponse. Il se recharge avec votre prochain message.",
 };
 for (const [lang, said] of Object.entries(CARD_FULL)) {
   test(`${lang}: a reply lost to a full graphics card says so`, async () => {
     const { __p: p } = await page(lang);
-    const rest = ". Its process ended (worker exit -6 (killed by signal SIGABRT)). The model has been unloaded and will reload on the next request.]";
-    const shown = p.pageInferenceError(`Half an answer\n[inference error: ${CARD_FULL.en}${rest}`);
-    assert.ok(shown.startsWith(`Half an answer\n[inference error: ${said}`), shown);
-    assert.ok(shown.endsWith(rest), shown);
-    assert.equal(shown.includes(CARD_FULL.en), lang === "en", shown);
+    const shown = p.pageInferenceError(`Half an answer\n[inference error: ${CARD_FULL.en}]`);
+    assert.equal(shown, `Half an answer\n[inference error: ${said}]`);
   });
 }
 
