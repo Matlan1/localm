@@ -220,8 +220,9 @@ class TestSubAgentAttributionSurvives:
         assert "run_shell" in out
         # The LABEL itself must survive too, not just the surrounding words: a
         # label eaten by the markup parser leaves a line that still says
-        # "sub-agent ... is asking to run run_shell" while naming nobody.
-        _assert_inert(out, "child" + payload)
+        # "sub-agent ... is asking to run run_shell" while naming nobody. What
+        # cannot be seen in it is written out.
+        _assert_inert(out, display.visible("child" + payload))
 
 
 # ---------------------------------------------------------------------------

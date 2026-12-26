@@ -1800,7 +1800,7 @@ _CHECKOUT_HOOKS = frozenset({"push-to-checkout", _INDEX_HOOK})
 _TARGET_KEYS = frozenset({("hook", "command"), ("core", "alternaterefscommand"), ("gpg", "program"),
                           ("gpg", "defaultkeycommand"), ("gc", "recentobjectshook")})
 _CHECKOUT_KEYS = frozenset({("filter", "smudge"), ("filter", "clean"), ("filter", "process"), ("core", "fsmonitor")})
-_HELPER_NAME = re.compile(r"[\w-]+(?: --timeout[= ]\d+)?")
+_HELPER_NAME = re.compile(r"[\w-]+(?: -{2}timeout[= ]\d+)?")
 
 
 def _on(value: Optional[str]) -> bool:

@@ -94,11 +94,12 @@ def test_the_switch_wins_over_a_command_that_is_always_allowed(tmp_path):
 @pytest.mark.parametrize("name, args, programs, said", [
     ("schedule_job", {"programs": True}, [], "may run programs"), ("schedule_job", {"programs": False}, [], None),
     ("git_status", {}, [], None), ("git_commit", {}, ["core.fsmonitor"], "a program that git would start"),
+    ("git_push", {}, ["core.sshcommand"], "a program that git would start"),
     ("dispatch_parallel", {}, ["a filter"], "a program that git would start"), ("dispatch_parallel", {}, [], None),
     ("spawn_agent_background", {}, ["a filter"], "a program that git would start"), ("spawn_agent", {}, ["a filter"], None),
     ("run_tests", {}, [], "starts a program"), ("a_tool_nobody_classed", {}, [], "starts a program")])
 def test_what_is_refused(tmp_path, monkeypatch, name, args, programs, said):
-    monkeypatch.setattr("localm.plugins.coder.tools.git.git_programs", lambda _cwd: programs)
+    monkeypatch.setattr("localm.plugins.coder.tools.git.git_programs", lambda *_a: programs)
     told = refusal(name, args, TOOL_REGISTRY.get(name, object()), tmp_path, True)
     assert told is None if said is None else said in told
 
@@ -177,8 +178,8 @@ def test_every_tool_is_classed():
 # The places under localm/plugins/coder that start a process. A new one has to ask the switch, or start
 # nothing the model or the project chose.
 _STARTS = {
-    "background.py": 1, "cli/_main.py": 1, "hooks.py": 1, "mcp_watch.py": 1, "predone_checks.py": 2, "pyenv.py": 1,
-    "server.py": 1, "shell_guard.py": 1, "syntaxcheck.py": 1, "toolchains.py": 2, "tools/base.py": 2,
+    "background.py": 1, "cli/_main.py": 1, "hooks.py": 1, "mcp_watch.py": 1, "near_git.py": 1, "predone_checks.py": 2,
+    "pyenv.py": 1, "server.py": 1, "shell_guard.py": 1, "syntaxcheck.py": 1, "toolchains.py": 2, "tools/base.py": 2,
     "tools/diagnostics.py": 3, "versioncheck.py": 1}
 
 

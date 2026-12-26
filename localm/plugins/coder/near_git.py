@@ -71,14 +71,19 @@ def text_of(path: str, root: str, mapped: bool = False) -> str:
     return data.decode("utf-8", "surrogateescape")
 
 
-def git_folders(dot_git: str, root: str, mapped: bool = False) -> tuple[str, str]:
-    """The git folder that *dot_git* (a ``.git`` folder or file) of the project at *root*
-    stands for and the one its worktrees share, the same for an ordinary project. Raises
-    OSError when one is not on this machine; none is opened then."""
+def _git_folder(dot_git: str, root: str, mapped: bool) -> str:
     pointer = text_of(dot_git, root, mapped).rstrip("\r\n").removeprefix("gitdir: ")
     folder = local_path(pointer or dot_git, os.path.dirname(dot_git), root, mapped)
     if folder is None:
         raise FarPath(".git")
+    return folder
+
+
+def git_folders(dot_git: str, root: str, mapped: bool = False) -> tuple[str, str]:
+    """The git folder that *dot_git* (a ``.git`` folder or file) of the project at *root*
+    stands for and the one its worktrees share, the same for an ordinary project. Raises
+    OSError when one is not on this machine; none is opened then."""
+    folder = _git_folder(dot_git, root, mapped)
     shared = local_path(text_of(os.path.join(folder, "commondir"), root, mapped).rstrip("\r\n"), folder, root, mapped)
     if shared is None:
         raise FarPath("commondir")
@@ -174,11 +179,13 @@ def _modules(folder: str) -> Iterator[str]:
             yield top
 
 
-def _check(dot_git: str, root: str, look: bool) -> bool:
-    """Whether git takes *dot_git* for a valid repository, True only when that is certain. Raises
-    :class:`FarPath` when it leads to another computer, with *look* also when one of its
-    submodules does."""
+def _check(dot_git: str, root: str, look: bool) -> Optional[bool]:
+    """Whether git takes *dot_git* for a valid repository, True only when that is certain. None,
+    with nothing but its HEAD read, when git goes no further either. Raises :class:`FarPath` when it
+    leads to another computer, with *look* also when one of its submodules does."""
     base = os.path.dirname(dot_git)
+    if not _may_be_repository(_git_folder(dot_git, root, mapped=True)):
+        return None
     folder, common = git_folders(dot_git, root, mapped=True)
     for name in ("HEAD", "index", "objects", "refs", "info"):
         if real_local(os.path.join(folder, name), root, mapped=True) is None:
@@ -200,8 +207,8 @@ def _check(dot_git: str, root: str, look: bool) -> bool:
             and all(os.path.isdir(os.path.join(common, name)) for name in ("objects", "refs")))
 
 
-def _may_be_bare(folder: str) -> bool:
-    """Whether git may take *folder* itself for a repository."""
+def _may_be_repository(folder: str) -> bool:
+    """Whether *folder* has a HEAD that git accepts, without which it reads nothing else there."""
     head = os.path.join(folder, "HEAD")
     if os.path.islink(head):
         return True
@@ -243,9 +250,9 @@ def far_setting(cwd: str, look: bool = False) -> Optional[str]:
     while True:
         dot_git = os.path.join(folder, ".git")
         try:
-            for place in (dot_git,) * os.path.lexists(dot_git) + (folder,) * _may_be_bare(folder):
-                seen = True
-                valid |= _check(place, folder, look)
+            for place in (dot_git,) * os.path.lexists(dot_git) + (folder,):
+                found = _check(place, folder, look)
+                seen, valid = seen or found is not None, valid or bool(found)
         except FileNotFoundError:       # no git, so none can be started either
             return None
         except FarPath as e:
