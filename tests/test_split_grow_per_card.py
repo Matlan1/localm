@@ -79,6 +79,7 @@ def _cards(monkeypatch, free_mib):
 
 @pytest.fixture(autouse=True)
 def _inside_the_worker(monkeypatch):
+    monkeypatch.setattr(_sizing, "ENGINE_DECODE_BYTES", 0)
     monkeypatch.setattr(_loader, "native_lib_loaded", lambda: True)
     monkeypatch.setattr(_loader, "gpu_memory_isolated", lambda: None)
     monkeypatch.setattr("localm.discover.load_device_memory_isolated", lambda *a, **k: None)

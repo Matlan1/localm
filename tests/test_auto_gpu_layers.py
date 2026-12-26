@@ -413,6 +413,10 @@ class TestCheckVramPartial:
 # --------------------------------------------------------------------------- #
 
 class TestCheckContextFitAutoAware:
+    @pytest.fixture(autouse=True)
+    def _no_margin(self, monkeypatch):
+        monkeypatch.setattr("localm.inference.backends.llamacpp._sizing.ENGINE_DECODE_BYTES", 0)
+
     def test_auto_resolved_cpu_load_does_not_act_on_grow(self, tmp_path):
         # An auto-sized CPU-only load (effective 0) still carries
         # n_gpu_layers==99, so the grow check gates on effective_gpu_layers and

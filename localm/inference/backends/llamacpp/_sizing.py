@@ -68,6 +68,13 @@ HOST_RAM_HEADROOM_BYTES = 2 * 1024 ** 3
 # what they take.
 CTX_RAM_MARGIN_BYTES = 256 * 1024 ** 2
 
+# Free VRAM a growing context leaves on Linux for what llama.cpp takes itself
+# while it decodes, which no figure of it names: kernels and compute graphs, and a
+# scratch buffer of 36/32 bytes per value of the widest batch (2048 tokens times
+# the experts used per token times the embedding width). It does not grow with the
+# context. An allocation of these that fails ends the process.
+ENGINE_DECODE_BYTES = 192 * 1024 ** 2
+
 # Compute buffer bytes released below their reserved size from which the growth
 # check logs a WARNING; below it the log line is DEBUG.
 COMPUTE_RELEASED_WARN_BYTES = 64 * 1024 ** 2
@@ -427,11 +434,25 @@ class _AutoLayerBudget(NamedTuple):
     n_ubatch: int = 0
 
 
+def grow_margin() -> int:
+    """Bytes of free VRAM a growing context leaves on each GPU:
+    :data:`ENGINE_DECODE_BYTES` on Linux, 0 on Windows and macOS."""
+    return ENGINE_DECODE_BYTES if sys.platform.startswith("linux") else 0
+
+
 def grow_fits(charge: int, free: int) -> bool:
     """True when growing a context by *charge* bytes of VRAM fits *free* bytes
-    of free VRAM: the one rule the context-growth gate and the expert-move plan
-    share. Free VRAM is the only limit."""
-    return charge <= free
+    of free VRAM and leaves :func:`grow_margin` of them: the one rule the
+    context-growth gate, each GPU of a split and the context window of a model
+    on one GPU share. A *charge* of zero or less always fits."""
+    return charge <= 0 or charge + grow_margin() <= free
+
+
+def _need_words(charge: int, free: int) -> str:
+    """What a growth that does not fit needs against *free*, in GB, naming the
+    margin when the growth alone would fit."""
+    kept = " + %.2f GB kept free for the engine" % (grow_margin() / 1024**3) if charge <= free else ""
+    return "need %.2f GB%s > %.2f GB free" % (charge / 1024**3, kept, free / 1024**3)
 
 
 class VramSizingMixin:
@@ -2503,7 +2524,8 @@ class VramSizingMixin:
         A charge of zero or less (a shrink, or a same-size recreate with the KV
         cache in VRAM and no larger compute buffer) answers True. The only limit
         is the free VRAM read now less what Windows moved of this model out of
-        VRAM (:meth:`_free_vram_to_grow`, :func:`grow_fits`); this process's
+        VRAM and less the margin for the engine on Linux
+        (:meth:`_free_vram_to_grow`, :func:`grow_fits`); this process's
         Windows video memory budget is not consulted.
 
         The charge depends on WHERE the currently-resident KV lives. When it is
@@ -2559,8 +2581,9 @@ class VramSizingMixin:
             from localm.gpu_usage import process_vram_budget
             reading = process_vram_budget()
             _dbg.debug("ctx-grow fit: target=%d free=%d per_token=%d kv=%d compute=%d "
-                       "(measured %s) charge=%d kv_in_ram=%s budget=%s usage=%s -> KV in %s",
-                       n_ctx, free, per_token, kv_charge, compute, measured, charge, kv_in_ram,
+                       "(measured %s) charge=%d margin=%d kv_in_ram=%s budget=%s usage=%s -> KV in %s",
+                       n_ctx, free, per_token, kv_charge, compute, measured, charge,
+                       grow_margin(), kv_in_ram,
                        reading[0] if reading else None, reading[1] if reading else None,
                        "VRAM" if in_vram else "system RAM")
         if in_vram:
@@ -2575,10 +2598,10 @@ class VramSizingMixin:
                           if self._free_reading_may_be_blind() else "")
             _dbg.warning(
                 "large context (%s tokens): the KV cache does not fit free VRAM "
-                "(need %.2f GB > %.2f GB free)%s, so it is kept in system RAM and "
+                "(%s)%s, so it is kept in system RAM and "
                 "generation will be slower. Free VRAM or lower n_ctx_max for "
                 "full-speed GPU KV cache.",
-                f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
+                f"{n_ctx:,}", _need_words(charge, free), blind_note)
         return False
 
     def _split_load_cards(self) -> list[str]:
@@ -2870,7 +2893,8 @@ class VramSizingMixin:
         """:meth:`_check_context_fit` for a load spread over several GPUs:
         True when every card's growth (*charges*, :meth:`_split_grow_by_card`)
         fits that card's free VRAM (:meth:`_split_cards_now`) less what Windows
-        moved of this model out of that card (:meth:`_split_pushed_out`), False
+        moved of this model out of that card (:meth:`_split_pushed_out`) by
+        :func:`grow_fits`, False
         when any card's does not, with the once-per-session system-RAM warning
         naming that card unless *hint* is False. None, with one WARNING per
         load, when a card's free VRAM cannot be read, or when every card fits
@@ -2890,7 +2914,7 @@ class VramSizingMixin:
         in_vram = not short
         self._grow_prediction = (int(n_ctx), int(sum(room.values())),
                                  int(sum(charges.values())), bool(in_vram))
-        _dbg.debug("ctx-grow fit per card: target=%d %s -> KV in %s", n_ctx,
+        _dbg.debug("ctx-grow fit per card: target=%d margin=%d %s -> KV in %s", n_ctx, grow_margin(),
                    " ".join(f"{n}:charge={charges[n]},free={free[n]},pushed_out={out[n]}"
                             for n in names),
                    "VRAM" if in_vram else "system RAM")
@@ -2906,10 +2930,10 @@ class VramSizingMixin:
             first = short[0]
             _dbg.warning(
                 "large context (%s tokens): the KV cache does not fit free VRAM on %s "
-                "(need %.2f GB > %.2f GB free on that GPU), so it is kept in system RAM "
+                "(%s on that GPU), so it is kept in system RAM "
                 "and generation will be slower. Free VRAM or lower n_ctx_max for "
                 "full-speed GPU KV cache.",
-                f"{n_ctx:,}", first, charges[first] / 1024**3, room[first] / 1024**3)
+                f"{n_ctx:,}", first, _need_words(charges[first], room[first]))
         return False
 
     def log_grow_outcome(self, n_ctx: int) -> None:
@@ -3321,8 +3345,8 @@ class VramSizingMixin:
         live one is in system RAM) plus the compute buffer growth measured for
         it (:meth:`_compute_growth_bytes`) within the free VRAM read now less
         what Windows moved of this model out of VRAM (:meth:`_free_vram_to_grow`,
-        :func:`grow_fits`). The first window tried is the
-        free VRAM over the bytes per token; one that does not fit is lowered by
+        :func:`grow_fits`). The first window tried is the free VRAM less
+        :func:`grow_margin` over the bytes per token; one that does not fit is lowered by
         its excess over those bytes, at most four times, and *live_n_ctx* is
         answered when none fits. None with no layer on a GPU, when free VRAM
         cannot be read or when the model keeps no per-token KV on the GPU."""
@@ -3339,7 +3363,8 @@ class VramSizingMixin:
         per_token = parts[1]
         live = int(live_n_ctx)
         base = live if live_offload_kqv else 0
-        window = ((base + max(0, int(free)) // per_token) // 1024) * 1024
+        room = max(0, int(free) - grow_margin())
+        window = ((base + room // per_token) // 1024) * 1024
         for _ in range(4):
             if window <= live:
                 return max(0, window)
@@ -3352,7 +3377,7 @@ class VramSizingMixin:
             charge = kv_charge + self._compute_growth_bytes(window, measure=False)
             if grow_fits(charge, int(free)):
                 return window
-            over = charge - int(free)
+            over = charge - room
             window = ((window - (over + per_token - 1) // per_token) // 1024) * 1024
         return live
 

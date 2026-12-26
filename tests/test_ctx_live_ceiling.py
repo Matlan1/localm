@@ -24,6 +24,7 @@ def ram(monkeypatch):
     state = {"available": 40 * GIB, "vram": None}
     monkeypatch.setattr("localm.sysstats.system_ram", lambda: (64 * GIB, state["available"]))
     monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)
+    monkeypatch.setattr(_sizing, "ENGINE_DECODE_BYTES", 0)
     monkeypatch.setattr(_sizing.VramSizingMixin, "_free_vram_bytes",
                         classmethod(lambda cls: state["vram"]))
     monkeypatch.setattr(_sizing.VramSizingMixin, "_split_free_total_bytes",
