@@ -415,6 +415,8 @@ def _lost_reply(monkeypatch, fault, mode, mux, before=0):
     mode *mode*, after *before* memory faults that were got over."""
     monkeypatch.setenv(_runner._FAULT_ENV, fault)
     monkeypatch.setenv("LOCALM_MODE", mode)
+    # The system's crash report is logged by a thread of its own, after this test.
+    monkeypatch.setattr("localm.bugreport.coredump.log_worker_crash", lambda *a, **k: None)
     r = ModelRunner()
     r._spawn()
     r._gpu_memory_faults.value = before
