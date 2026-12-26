@@ -89,6 +89,7 @@ def test_the_other_questions_are_not_cut_either(capsys, ask, monkeypatch):
     assert "END" in question
     monkeypatch.setattr("localm.plugins.coder.schedules.when_text", lambda when: "Every hour")
     _print_schedule({"name": "Job\u202e", "when": {"kind": "interval", "seconds": 3600}, "folder": "C:/x", "scope": "",
-                     "task": "do\u200b this", "stored": True, "programs": True, "paid": "", "why": "", "replaces": ""})
+                     "task": "do\u200b this", "stored": True, "programs": True, "needs_programs": False,
+                     "paid": "", "why": "", "replaces": ""})
     out = capsys.readouterr().out
     assert "Job\\u202e" in out and "do\\u200b this" in out
