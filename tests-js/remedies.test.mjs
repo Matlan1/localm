@@ -40,7 +40,7 @@ const CARD_FULL = {
 for (const [lang, said] of Object.entries(CARD_FULL)) {
   test(`${lang}: a reply lost to a full graphics card says so`, async () => {
     const { __p: p } = await page(lang);
-    const rest = " (worker exit -6 (killed by signal SIGABRT)). The model has been unloaded and will reload on the next request.]";
+    const rest = ". Its process ended (worker exit -6 (killed by signal SIGABRT)). The model has been unloaded and will reload on the next request.]";
     const shown = p.pageInferenceError(`Half an answer\n[inference error: ${CARD_FULL.en}${rest}`);
     assert.ok(shown.startsWith(`Half an answer\n[inference error: ${said}`), shown);
     assert.ok(shown.endsWith(rest), shown);

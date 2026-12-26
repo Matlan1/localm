@@ -260,6 +260,7 @@ def test_the_share_of_each_gpu_keeps_room_for_the_copy(box, tmp_path, monkeypatc
     from tests.test_projector_vram_sizing import _backend as plain
     from tests.test_projector_vram_sizing import _two_gpu_model
     b = plain(_two_gpu_model(tmp_path))
+    b.parallel_copies = 4
     monkeypatch.setattr(discover, "implicit_split_devices", lambda *a, **k: [
         {"index": i, "source_index": i, "free": 10**7, "total": 2 * 10**7} for i in range(2)])
     monkeypatch.setattr(_loader, "native_lib_loaded", lambda: False)
@@ -422,7 +423,7 @@ def _lost_reply(monkeypatch, fault, mode, mux, before=0):
 @pytest.mark.parametrize("mode", ["privacy", "log"])
 def test_a_reply_lost_to_a_full_card_says_so(monkeypatch, mode, mux):
     text = _lost_reply(monkeypatch, "card-full", mode, mux)
-    assert FULL + " (worker exit" in text and "will reload on the next request" in text
+    assert FULL + ". Its process ended (worker exit" in text and "will reload on the next request" in text
     assert "Native inference fault" not in text
 
 

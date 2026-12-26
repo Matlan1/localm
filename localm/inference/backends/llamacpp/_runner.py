@@ -869,7 +869,7 @@ def _death_opening(native: bool, card_full: bool) -> str:
     fault (*native*)."""
     if card_full:
         return ("The graphics card had no free memory left, so the model stopped in the "
-                "middle of this reply")
+                "middle of this reply. Its process ended")
     return "Native inference fault" if native else "The model process exited unexpectedly"
 
 
