@@ -216,6 +216,14 @@ class _SessionMixin:
         @property
         def tool_format(self) -> Any: ...
 
+        @property
+        def hidden_tools(self) -> frozenset: ...
+
+        @property
+        def refused_tools(self) -> frozenset: ...
+
+        def rights_text(self) -> Optional[str]: ...
+
     def _keeps_something(self) -> bool:
         """Whether something of the conversation outlives :meth:`reset`: the task list, or
         a background job whose output can still be read."""

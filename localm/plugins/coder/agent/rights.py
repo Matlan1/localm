@@ -59,8 +59,10 @@ class _RightsMixin:
     if TYPE_CHECKING:
         cwd: Path
         restricted: bool
-        plan_mode: bool
         _denied_unconfirmed: list
+
+        @property
+        def plan_mode(self) -> bool: ...
 
         @property
         def disabled_tools(self) -> frozenset: ...
