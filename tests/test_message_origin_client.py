@@ -226,7 +226,7 @@ def test_route_does_not_audit_the_summarise_prompt_as_the_user_s_line(
     real = hs._audit_exchange
 
     def _spy(audit, transcript, messages, reply, outcome="success"):
-        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_: None,
+        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_, **_kw: None,
                                     notice=lambda *_: None)
         real(spy, None, messages, reply, outcome=outcome)
 
