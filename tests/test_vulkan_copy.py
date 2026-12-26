@@ -235,7 +235,6 @@ def test_the_window_named_at_a_load_leaves_the_copy_out(box, big, monkeypatch):
     assert windows["vulkan"] / windows["cuda"] == pytest.approx(48 / 49, abs=0.02)
 
 
-@pytest.mark.parametrize("gpus", [1, 2])
 def test_the_window_named_after_a_load_is_the_one_the_gate_grants(box, tmp_path, monkeypatch):
     """The readings of a 30B with a q8_0 cache and 36 GiB free: before the load
     219,136 tokens came out for the card, and 204,800 did not fit it."""
@@ -272,6 +271,7 @@ def test_the_window_named_after_a_load_is_the_one_the_gate_grants(box, tmp_path,
                        f"up to {named:,}, past it in free RAM)[/dim]"]
 
 
+@pytest.mark.parametrize("gpus", [1, 2])
 def test_the_window_over_several_gpus_counts_a_copy_and_a_margin_on_each(
         box, big, monkeypatch, gpus):
     free = 20 * 1024 * MIB
