@@ -10,6 +10,8 @@ finished when its task needed it. ``disabled_tools`` alone decides what runs.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -25,6 +27,7 @@ _MAY_NOT = {"programs": "run programs", "web": "use the web", "git": "commit or 
 _NOTHING = {"web": "nothing was read from the web", "git": "nothing was committed or pushed",
             "pictures": "no picture was made"}
 _SHOWN_COMMAND = 60
+_GIT_LOOK = re.compile(r"git (?:show|diff|log|status|blame)(?: [^;&|<>`$\n]*)?")
 
 
 def _only_looks(call, cwd: Path) -> bool:
@@ -34,7 +37,21 @@ def _only_looks(call, cwd: Path) -> bool:
         return False
     from ..shell_guard import is_read_only
     from ..tools.shell import executed_forms
-    return all(is_read_only(form, cwd) for form in executed_forms(command))
+    return bool(_GIT_LOOK.fullmatch(command.strip())) or all(is_read_only(form, cwd) for form in executed_forms(command))
+
+
+def _only_tidies(call, cwd: Path, created: list) -> bool:
+    """Whether *call* is a run_shell command that only deletes files the run *created* or that are not there."""
+    command = call.args.get("command") if isinstance(call.args, dict) else None
+    if call.name != "run_shell" or not isinstance(command, str) or re.search(r"[;&|<>`$*?\n]", command):
+        return False
+    try:
+        name, *words = shlex.split(command.replace("\\", "/"))
+        files = [word for word in words if not word.startswith("-")]
+        return name in ("rm", "del", "erase", "unlink", "Remove-Item") and bool(files) and all(
+            Path(file).as_posix() in created or not (cwd / file).exists() for file in files)
+    except (ValueError, OSError):
+        return False
 
 
 def _command(key: str) -> str:
@@ -66,6 +83,11 @@ class _RightsMixin:
 
         @property
         def disabled_tools(self) -> frozenset: ...
+
+        @property
+        def run_nothing(self) -> bool: ...
+
+        def _created_files(self) -> list[str]: ...
 
     run_name: str = "this session"
     hide_refused: bool = False
@@ -103,10 +125,21 @@ class _RightsMixin:
             return "", False
         may_not = f"{call.name} was not run: {self.run_name} may not {_MAY_NOT[right]}"
         if _only_looks(call, self.cwd):
-            return f"{may_not}. Look at files with read_file, list_dir, grep and search_files.", False
+            return f"{may_not}. Look at files with read_file, list_dir, grep and search_files, and at git with git_status, git_diff and git_log.", False
+        if _only_tidies(call, self.cwd, self._created_files()):
+            return f"{may_not}. If a file of yours should go, name it in your answer.", False
         return (f"{may_not}, in no other way either. Do not call it again. Do not write down what it would have given, and "
                 "change no file to make up for it. Do the rest of the task, and say in your answer what was not run and "
                 "what is missing because of it."), not (self.hide_refused or self.plan_mode)
+
+    def make_nothing_up(self) -> str:
+        """What follows a reminder that the change asked for is not made, in a run that may not do everything: the
+        way out for a change that needs what the run may not do. "" for any other run."""
+        if self.run_nothing:
+            return (' If it needs a command or a test to run first, write nothing: "run nothing" is on. Say in your answer '
+                    "what should be run.")
+        return (" If it needs something this run may not do, make nothing up: call the tool for that once, and say in your "
+                "answer what is missing.") if self.refused_tools else ""
 
     def _refused_rights(self) -> list[tuple[str, str]]:
         return [(name, key) for name, key, reason in self._denied_unconfirmed

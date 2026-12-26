@@ -1080,6 +1080,8 @@ class _LoopMixin:
 
         def barred(self, request: str, changed: list, written: list, denied: bool = False) -> tuple[str, ...]: ...
 
+        def make_nothing_up(self) -> str: ...
+
         def _refused_rights(self) -> list: ...
 
         def _orders_what_it_may_not(self, request: str) -> bool: ...
@@ -3338,7 +3340,7 @@ class _LoopMixin:
             return (False, "")
         if self._change_still_owed(request, st) and not _asks_a_question(response):
             escalated = st.nocall_escalation and not self._used_tools_this_task(st)
-            if (st.code_nudged and not st.code_forced and turns_left
+            if (st.code_nudged and not st.code_forced and turns_left and not self.run_nothing
                     and "```" in response and self._arm_forced_call()):
                 # It shows the change again instead of making it.
                 st.code_forced = True
@@ -3368,7 +3370,7 @@ class _LoopMixin:
                           "was written or edited in this task, so nothing on disk "
                           "changed. If the code belongs in the project, write it now "
                           "with a tool call: write_file for a new file or a complete "
-                          "rewrite, edit_file to change part of a file.")
+                          "rewrite, edit_file to change part of a file." + self.make_nothing_up())
                 info = "the reply showed code but wrote no file - asking the agent to write it"
             else:
                 self._audit.notice("change_not_made",
@@ -3377,7 +3379,7 @@ class _LoopMixin:
                           "project, but nothing has been written in this task, so "
                           "nothing on disk changed. Make the change now with a tool "
                           "call: write_file for a new file or a complete rewrite, "
-                          "edit_file to change part of a file.")
+                          "edit_file to change part of a file." + self.make_nothing_up())
                 info = "the request asked for a change and nothing was written - asking the agent to make it"
             self._add_assistant(response)
             self._add_user(prompt)
@@ -3624,6 +3626,7 @@ class _LoopMixin:
                    ' If this genuinely needs no tool at all, begin your reply '
                    'with "[no tool needed]" and answer in plain text, and I will '
                    "accept that as your answer.")
+                + self.make_nothing_up()
             )
             if interactive:
                 print_info("(no tool call: re-prompting with the tool-call format)")

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import re
 
+from .languages import LINTERS, TEST_TOOLS
 from .mcp_launch import _BATCH, _SCRIPTS
+from .shell_guard import _INTERPRETERS
 
 _LONGEST = 4000
 # Every word a task may have that is work on files alone, in the page's four languages.
@@ -71,8 +73,12 @@ _NO_OBJECT = (r"(?:of|with|about|for|on|in|over|through|into|like|by|to|list|tab
               r"|von|mit|über|für|zu|wie|ob|liste|tabelle|abschnitt|bericht|datei"
               r"|de|des|du|sur|avec|pour|dans|tableau|section|rapport|fichier"
               r"|del|sobre|con|para|en|lista|tabla|sección|informe|archivo)")
+# The programs of the languages by name, those of one word that is no short everyday one.
+_TOOLS = "|".join(sorted({re.escape(name) for name in (
+    "pytest", "docker", *_INTERPRETERS, *(linter.name for linter in LINTERS), *(program for tool in TEST_TOOLS for program in tool.programs))
+    if len(name) > 3 and " " not in name} | {"npm"}))
 _PROGRAM = (r"(?:[\"'(`]?(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?s?|commandes?|pruebas?|comandos?"
-            r"|programas?|pytest|npm|make|cargo|gradle|mvn|docker|python3?|node|bash|ruff|mypy|eslint"
+            rf"|programas?|{_TOOLS}"
             rf"|[^\s,;:`\"']*(?:{_SCRIPT_ENDING}))(?![\w-])(?! (?:lists?|tables?|sections?|pages?|folders?|files?|names?)\b))")
 _WORDS_BETWEEN = rf"(?:all of )?(?:(?!{_NO_OBJECT} )[^\s.;:,`]+ ){{0,4}}"
 _ARTICLE = (r"(?:(?:the|all|my|our|your|das|die|den|der|alle|mein|meine|unser|unsere|le|la|les|mon|mes|el|los|las|mi|mis)"

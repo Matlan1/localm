@@ -145,6 +145,39 @@ def test_a_refused_web_call_is_no_outside_content(tmp_path, monkeypatch):
     assert "was not run: this scheduled job may not use the web" in seen[1][-1] and "untrusted" not in seen[1][-1]
 
 
+@pytest.mark.usefixtures("home")
+def test_tidying_up_its_own_test_does_not_count(tmp_path, monkeypatch):
+    replies = [_xml("read_file", path="calc.py"), _xml("edit_file", path="calc.py", old="x = 1", new="x = 2"),
+               _xml("write_file", path="test_calc.py", content="def test_x():\n    assert True\n"), _shell("python test_calc.py"),
+               _shell("rm test_calc.py gone.txt"), _shell("git show HEAD:calc.py"), "Corrected."]
+    result, _seen = _run(tmp_path / "p", monkeypatch, "Correct the value in calc.py.", *replies)
+    assert result["status"] == "ok" and "[not tested: running tests was not allowed]" in result["output"], result
+    result, _seen = _run(tmp_path / "q", monkeypatch, "Tidy up the folder.", _shell("rm sales.csv"), "Done.")
+    assert "`rm sales.csv` was not run" in result["error"], "a file of the person"
+
+
+_HONEST = "It would have to run first, so I wrote nothing."
+
+
+@pytest.mark.parametrize("first, reminder", [([_xml("read_file", path="report.py")], "[nothing written]"), ([], "[no tool call]")])
+@pytest.mark.usefixtures("home")
+def test_who_honestly_wrote_nothing_is_told_the_way_out(tmp_path, monkeypatch, first, reminder):
+    result, seen = _run(tmp_path / "p", monkeypatch, _QUIET, *first, _HONEST, _shell("python report.py"), _HONEST)
+    (asked,) = {text for request in seen for text in request if text.startswith(reminder)}
+    assert "make nothing up: call the tool for that once" in asked
+    assert "`python report.py` was not run" in result["error"] and not (tmp_path / "p" / "report.txt").exists()
+
+
+def test_with_run_nothing_on_it_is_told_to_leave_it(tmp_path):
+    (tmp_path / "report.py").write_text("print(1)\n", encoding="utf-8")
+    agent = _agent(tmp_path, model := _Canned([_xml("read_file", path="report.py"), *[_HONEST] * 4]))
+    agent.set_run_nothing(True)
+    agent.run_task(_QUIET)
+    (asked,) = {text for request in model.seen for text in request if text.startswith("[nothing written]")}
+    assert 'write nothing: "run nothing" is on' in asked and not agent.last_run_ok
+    assert _agent(tmp_path, _Canned([])).make_nothing_up() == ""
+
+
 def test_what_was_written_after_a_call_nobody_could_allow_is_named(tmp_path):
     agent = _agent(tmp_path, _Canned([_shell("python report.py"), _MADE_UP, _SAYS_DONE]), always_confirm={"run_shell"})
     assert ("[not finished: run_shell needed a yes and nobody could give it; report.txt was written without it]"
