@@ -39,7 +39,7 @@ def home(tmp_path, monkeypatch):
         {"t": now + 1, "turn": 0, "type": "llm", "data": {"content": "Good to know."}})), encoding="utf-8")
     monkeypatch.setattr(plug, "_LOADED_MS", now - 60_000)
     monkeypatch.setattr("localm.inference.background_generation.background_complete",
-                        lambda eng, prompt, **kw: json.dumps([FACT]))
+                        lambda eng, prompt, **kw: json.dumps({"facts": [FACT]}))
     return tmp_path
 
 

@@ -11,6 +11,7 @@ import sys
 import textwrap
 import venv
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,7 +119,7 @@ def test_an_install_reads_no_settings_from_there_and_keeps_a_relative_path(elsew
 def test_the_runtime_package_goes_into_the_running_environment(elsewhere, installed, python, tmp_path, monkeypatch):
     ours, other = tmp_path / "ours", elsewhere / ".venv"
     venv.create(other, with_pip=False)
-    monkeypatch.setattr(sys, "executable", python)
+    monkeypatch.setattr(setup_llama.runtime_dir, "sys", SimpleNamespace(executable=python, platform=sys.platform))
     uv = _uv()
     monkeypatch.setattr(uv_tool, "own_uv", lambda root: uv)
     monkeypatch.setitem(sys.modules, "localm_llama_runtime", None)
