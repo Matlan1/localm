@@ -33,7 +33,7 @@ With no key set, every program on this computer can use LocaLM.
   forwarder that carries every port, such as a SOCKS proxy, opens everything.
 
 When the page is opened without a key, LocaLM, unless it is open to the network, also listens on a second port on `127.0.0.1`,
-20000 above the main one or a free one. The page gets its token there.
+20000 or 10000 above the main one, or a free one. The page gets its token there.
 
 If other programs or users on this computer must not have this access, set a key.
 
@@ -101,8 +101,8 @@ localm config require_auth true
 
 Its browsers are signed out, and its coding sessions, open answers and running jobs end. Its scheduled jobs are skipped.
 
-These run to their end: an update of llama.cpp or ComfyUI, the removal of a model, and the download of the embedding or speech
-model.
+These run to their end: an update of llama.cpp or ComfyUI, the setup for a new graphics card, the removal of a model, and the
+download of the embedding or speech model.
 
 ### Browser login
 
@@ -289,13 +289,13 @@ A project from somebody else can contain things that run programs or steer the a
 - **`LOCALCODER.md`** is given to the model without asking, and LocaLM says so. If the project has something to trust and you have
   not trusted it, the model is told to read the file as information.
 - **Tests and linters of the project** run after a task only if you agreed, once per folder. Your yes also covers checks that are
-  added later, for example by `git pull`. A run that nobody watches starts them only with `--yes`. If you said no, they do not run
-  even then, until you change it with `/verify ask`.
+  added later, for example by `git pull`. A run that nobody watches starts them only with `--yes`, or as a scheduled job that
+  may run commands. If you said no, they do not run even then, until you change it with `/verify ask`.
 - **Git settings of the project** can start programs, for example a filter such as `git-crypt`. A clone does not bring them, but a
   downloaded archive with its `.git` folder does.
   - LocaLM's own look at a repository starts none of them. The question before a commit, a push or parallel sub-agents names them. For a
     push this includes the hooks of a target folder on this computer or on a network drive.
-  - A run that nobody watches commits or pushes in such a repository only with `--yes`.
+  - A run that nobody watches commits or pushes in such a repository only with `--yes`, or as a scheduled job that may run commands.
 - **Network paths that the settings or build files of a project name**, for example a build folder on another computer, are not opened
   by LocaLM's own look at the project. If the git settings of a project lead there, LocaLM does not run git in it and says which setting it is. The share the
   project itself is on works as usual.

@@ -55,7 +55,7 @@ The mode decides what LocaLM writes on its own. Folders are inside the [data fol
 | Mode | What is saved |
 |---|---|
 | **Keep nothing** (`privacy`) | Nothing from your conversations: no chat history, no log, no transcript, no new [memory](memory.md). See the [exceptions](#what-privacy-mode-does-not-cover). |
-| **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; long texts are cut at 2,000 characters. Generated images, music and video, each with a `.json` file that holds the prompt. |
+| **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; a message or a reply is cut at 2,000 characters, a text of a tool step at 200. Generated images, music and video, each with a `.json` file that holds the prompt. |
 | **Keep everything** (`full`) | The same as `log`, plus a readable Markdown transcript of each session. |
 
 The defaults:
@@ -289,7 +289,7 @@ Saving a report does not send it. See [bug reports](#3-bug-reports-and-feedback)
 
 If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded keeps
 the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own unless
-**Keep diagnostics** is on. The freeze trace follows the server's mode.
+**Keep diagnostics** is on. The freeze trace follows the mode the server started with.
 
 ### Keep diagnostics in privacy mode
 
@@ -390,7 +390,7 @@ take files, the whole report goes into the issue when it fits. Otherwise nothing
 | Removed | Not removed |
 |---|---|
 | Your home folder and the account name in it, such as `C:\Users\NAME` | The same name elsewhere, for example in `D:\NAME\localm` |
-| Passwords and tokens in addresses, headers and settings-like text; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence; a saved key shorter than 8 characters |
+| Passwords and tokens in addresses, in the lines `Authorization`, `X-Api-Key` and `Auth-Token`, and in settings written as `name=value` or JSON; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence, or written as `password: x`, `Cookie: x` or `--api-key x`; a saved key shorter than 8 characters |
 | Email addresses | The maintainer's address |
 | Machine names in network paths, in `.local`, `.lan` and similar names, and this computer's name | A computer name made of letters only, such as `server`, where it stands in a sentence |
 | Chat text in the log | In a log from an older version, chat text is recognised by its wording only |
