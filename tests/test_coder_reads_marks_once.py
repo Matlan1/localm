@@ -88,7 +88,7 @@ def _gives(key: str):
         ("project", PROJECT, ("<ItemGroup", "<ProjectReference", "<PackageReference", "<Sdk ")),
         ("deno", DENO, ("/*a", '\\"')), ("settings", SETTINGS, ("/*a",)), ("cmake", CMAKE, ("#[=[", "#[[")),
         ("maven", MAVEN, ("<module> ", "<module>" + " " * 3000)),
-        ("ts", TS, ("import type ", "import ", "import " + " " * 3000, "const {", "const import ")),
+        ("ts", TS, ("import type ", "import ", "import " + " " * 3000, "const {", "const import ", "import a\n", "const {}")),
         ("py", PY, ("from a import (#\n", "from a import (")),
         ("types", TYPES, ("Foo ", "Foo" + " " * 3000, "(foo,", ",foo", "def ", "for ")), ("mixed", MIXED, ("include A" + " " * 3000,)),
         ("suite", SUITE, ("<testsuite ",)),
@@ -160,6 +160,13 @@ def test_imports_of_javascript_stay_what_they_were():
     assert seen > 500
     assert _said("import a, {b as c} from './x'\nexport * as d from \"y\"\nconst {e, f: g} = require('z')\n", "a.ts") == [
         ("./x", {"b": "c", "default": "a"}, "", [1], False), ("y", {}, "d", [2], True), ("z", {"e": "e", "f": "g"}, "", [3], False)]
+    names = ", ".join(f"a_long_name_{n}" for n in range(400))
+    for listed in ("a, b", names):
+        for text, taken in (("import b from './x'", {"default": "b"}), ("export * from './x'", {"*": "*"}), ("import {\n  c\n} from './x'", {"c": "c"})):
+            assert [one[:2] for one in _said(f"export {{ {listed} }}\n{text}\n", "a.ts")] == [("./x", taken)]
+    for text in ("const {sep = '{'} = require('./x')", "const {\n  a, /* like { this */ sep\n} = require('./x')", "let {a = {}, sep} = require('./x')"):
+        assert [one[0] for one in _said(text, "a.js")] == [found["of"] for found in re.finditer(
+            r"\b(?:const|let|var)\s+(?:[\w$]+|\{[^}]*\})\s*=\s*require\(\s*['\"](?P<of>[^'\"\n]+)", text)]
     long = "import {" + ", ".join(f"name{n}" for n in range(1000)) + "} from './all'"
     assert len(_said(long, "a.ts")[0][1]) == 1000
 
@@ -267,7 +274,7 @@ def test_a_test_that_names_a_file_far_down_covers_it(tmp_path):
         assert session_tests.covering_tests(tmp_path, ["shop/cart.py"]) == (["tests/test_money.py"], []), last
     _long(tmp_path, "tests/test_money.py", "#", "from shop import (basket)\ncart = 1\n")
     assert session_tests.covering_tests(tmp_path, ["shop/cart.py"]) == ([], ["shop/cart.py"])
-    for part in ("from shop import (", "from shop import "):
+    for part in ("from shop import (", "from shop import ", "from shop import" + " " * LONG, "from shop import (" + " " * LONG):
         for length, most in ((2_000, 0.3), (25_000, 0.5), (LONG, 1)):
             (tmp_path / "tests" / "test_money.py").write_text(many(part)[:length], encoding="utf-8")
             quick(lambda: session_tests.covering_tests(tmp_path, ["shop/cart.py"]), most)

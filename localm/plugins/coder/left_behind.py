@@ -33,10 +33,11 @@ _PROSE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|log|csv|lock)$")
 _TEST = re.compile(r"test|(?<![a-z])tests?$|Tests?$", re.I)
 _EVERY = frozenset("toString equals hashCode clone ToString Equals GetHashCode Clone to_s inspect description".split())  # in every object
 _IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+(?P<what>\((?:[^)#\n]++|#[^\n]*+|\n(?![ \t]*from[ \t]))*+\)|[^\n#]*)|^[ \t]*import[ \t]+(?P<all>[^\n#]+)", re.M),
-            False: re.compile(r"\b(?:const|let|var)\s+(?P<all>[\w$]+|\{[^{}]*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
-# In JavaScript the names in front of a quote, and an import that takes them from what the quote holds.
+            False: re.compile(r"\b(?:const|let|var)\s+(?P<all>[\w$]+|\{(?:(?!\b(?:const|let|var)\s+\{)[^}])*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
+# In JavaScript the names in front of a quote, an import that takes them from what the quote holds, and where one starts on a line of its own.
 _NAMES = re.compile(r"(?<![\w$*{},\s])[\w$*{},\s]++(?=['\"]([^'\"\n]+))")
 _FROM = re.compile(r"\b(?:import|export)\s++(?:type\s++)?(?P<what>[\w$*{},\s]+)(?<!\s)\s*+from\s*['\"](?P<of>[^'\"\n]+)")
+_STARTS = re.compile(r"^[ \t]*(?=(?:import|export)\s)", re.M)
 _OPEN = re.compile(r"__getattr__|method_missing|\b__call\b|\b__get\b|\[ObservableProperty|\bpub\s+use\b[^;]{0,200}\*|@(?:Getter|Setter|Data|Value)\b"
                    r"|^[ \t]*\*?(?:\w+\.)?[A-Z]\w*[ \t]*$", re.M)
 
@@ -142,7 +143,7 @@ def _imported(text: str, importer: str) -> Iterator[_Import]:
     python = importer.endswith(".py")
     text = text if python else re.sub(r"(?m)(?:^|(?<=[\s,{]))//[^\n]*", "", text)
     line, seen = 1, 0
-    froms = () if python else (_FROM.search(text, names.start(), names.end(1))
+    froms = () if python else (_FROM.search(text, max([names.start(), *(one.end() for one in _STARTS.finditer(text, *names.span()))]), names.end(1))
                                for names in _NAMES.finditer(text) if names.group().rstrip().endswith("from"))
     for found in sorted([*filter(None, froms), *_IMPORTS[python].finditer(text)], key=re.Match.start):
         line, seen = line + text.count("\n", seen, found.start()), found.start()

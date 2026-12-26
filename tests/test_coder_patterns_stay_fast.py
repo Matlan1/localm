@@ -90,6 +90,8 @@ STILL_SLOW = (
     ("shown_tests.py", '^(?P<unittest>\\w+ \\([\\w.]+\\)) \\.\\.\\. (?P<unittest_end>ok|skipped'),
     ("shown_tests.py", '^  (?P<dotnet_en'),
     ("testcalls.py", '\\s*(?:set|export'),
+    ("testcalls.py", '^(?:=*\\s*(?:\\d+ [a-z]+, ){0,8}[1-9]\\d* ('),
+    ("testcalls.py", '^(?:=*\\s*(?:\\d+ [a-z]+, ){0,8}[1-9]\\d* p'),
     ("testcalls.py", '(\\"[^\\"]*\\"|(?<!'),
     ("testcalls.py", '^(?:&\\s*|[({]\\s*'),
     ("testcalls.py", '[\\"\']?(?:[^\\s\\"\''),
@@ -164,6 +166,7 @@ def _hostile(tree, before: str, found: set[tuple[str, str]]) -> set[tuple[str, s
                 found |= {(before[-40:], body), ("", before[-40:] + body), ("", body), ("", before[-40:] or body)}
             _hostile(av[2], before, found)
             before += _sample(av[2]) * max(1, av[0]) if av[0] else ""
+            found.add((before[-40:], " "))
         elif op is sc.BRANCH:
             for one in av[1]:
                 _hostile(one, before, found)
@@ -194,6 +197,21 @@ def _value(node: ast.expr, names: dict):
             left, right = (one if isinstance(one, bytes) else str(one).encode() for one in (left, right))
         return left + right if type(left) is type(right) and isinstance(left, (str, bytes)) else "foo"
     return "foo"
+
+
+def _local_texts(tree: ast.Module, module: dict) -> dict[int, dict]:
+    """For each expression in a function the names of *module* with the texts the function puts together before."""
+    known: dict[int, dict] = {}
+    for function in ast.walk(tree):
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names = dict(module)
+            for node in ast.walk(function):
+                known[id(node)] = names
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                    said = _value(node.value, names)
+                    if isinstance(said, (str, bytes)) and said not in ("foo", b"foo"):
+                        names[node.targets[0].id] = said
+    return known
 
 
 def _texts(value, place: str, depth: int = 0):
@@ -234,6 +252,7 @@ def every_pattern() -> dict[tuple, str]:
         tree = ast.parse(text)
         holders = {id(node.value): node.targets[0].id for node in ast.walk(tree)
                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+        local = _local_texts(tree, module)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args and node.func.attr in CALLS \
                     and isinstance(node.func.value, ast.Name) and node.func.value.id in ("re", "_re"):
@@ -241,11 +260,11 @@ def every_pattern() -> dict[tuple, str]:
                 for one in ast.walk(ast.Module([ast.Expr(arg) for arg in (*node.args[1:], *(k.value for k in node.keywords))], [])):
                     flags |= getattr(re, one.attr, 0) if isinstance(one, ast.Attribute) and one.attr.isupper() else 0
                 how = {node.func.attr} if node.func.attr != "compile" else used.get(holders.get(id(node), ""), set())
-                add(_value(node.args[0], module), int(flags), how, f"{name}:{node.lineno}")
+                add(_value(node.args[0], local.get(id(node), module)), int(flags), how, f"{name}:{node.lineno}")
         inside = {id(part) for node in ast.walk(tree) if isinstance(node, (ast.JoinedStr, ast.BinOp)) for part in ast.walk(node) if part is not node}
         for node in ast.walk(tree):
             if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)) and id(node) not in inside:
-                said = _value(node, module)
+                said = _value(node, local.get(id(node), module))
                 if isinstance(said, (str, bytes)) and re.search(LIKE_A_PATTERN, said if isinstance(said, str) else said.decode("latin-1")) \
                         and not any(said == pattern for pattern, _, _ in found):
                     add(said, int(re.MULTILINE), set(), f"{name}:{node.lineno}")
