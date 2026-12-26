@@ -94,7 +94,7 @@ _WHEN = (r"(?:(?:(?:every|each|jede[nrs]?|chaque|cada) (?:\d+ )?[^\W\d_]+|daily|
 _STARTS = re.compile(
     r"(?i)(?:^(?:[-*] )?|[.;!?\n][ \t]*(?:[-*] )?|\b(?:and|then|und|dann|et|puis|y|luego) )"
     rf"{_WHEN}(?:(?:please|then|bitte|por favor),? |(?:can|could|would) you (?:please )?)?(?:"
-    rf"(?:run|execute|launch|exécuter?|ejecuta\w*|corre) (?:{_WORDS_BETWEEN}{_PROGRAM}|(?:the (?:command|script|program) )?`[^`\n]+`)"
+    rf"(?:run|execute|launch|exécuter?|ejecuta\w*|corre) (?:{_WORDS_BETWEEN}{_PROGRAM}|(?:the (?:command|script|program) )?`(?!git (?:log|status|diff)\b)[^`\n]+`)"
     rf"|(?:start|starte|lancer?|démarrer?|lanza|inicia) {_ARTICLE}{_PROGRAM}{_WHOLE}"
     rf"|führe? (?:bitte )?(?:jede[nrs]? [^\W\d_]+ )?{_ARTICLE}{_PROGRAM}[^.;:\n]{{0,60}}\baus\b"
     rf"|(?:(?!{_NO_OBJECT} )[^\W\d_]+ ){{0,3}}{_PROGRAM} (?:ausführen|starten|laufen lassen)\b)")

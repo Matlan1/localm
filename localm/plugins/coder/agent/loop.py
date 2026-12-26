@@ -3450,7 +3450,8 @@ class _LoopMixin:
                     or self.dry_run or st.possible_write
                     or bool(self._unverified_writes)
                     or self._user_declines > st.declines_at_start
-                    or bool(self._refused_rights()) or self._orders_what_it_may_not(request)
+                    or bool(self._refused_rights())
+                    or self.restricted is True and self._orders_what_it_may_not(request)
                     or self._scheduled_instead(request, st))
 
     def _jobs_set_up(self) -> list:

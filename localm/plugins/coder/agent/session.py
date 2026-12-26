@@ -224,6 +224,8 @@ class _SessionMixin:
 
         def rights_text(self) -> Optional[str]: ...
 
+        _nothing_to_learn: bool
+
     def _keeps_something(self) -> bool:
         """Whether something of the conversation outlives :meth:`reset`: the task list, or
         a background job whose output can still be read."""
@@ -272,6 +274,7 @@ class _SessionMixin:
         # be built from (history, error trace), so the session-level failure marker
         # goes with it and /clear leaves no close-time reflection armed.
         self._had_any_failure = False
+        self._nothing_to_learn = False
         self._writes_were_tested()
         self._durable_notes = []
         self._pinned_requests = []
@@ -673,14 +676,15 @@ class _SessionMixin:
         session changed files (via the write-tool tracker, OR via run_shell detected
         against a git baseline), or when it FAILED (incomplete, or repeated tool /
         command errors) even with no file change. A clean read-only / no-op
-        session adds nothing. GUI/web sessions (event sink,
+        session adds nothing, and neither does one in which a task ended as not finished
+        because "run nothing" was on: its result was not seen. GUI/web sessions (event sink,
         still-running server) run the reflection in a background thread so the model
         call never blocks the close path / event loop; CLI runs reflect synchronously
         because the process is about to exit and a daemon thread might not finish.
         """
         if not self._episodic or self._episode_store is None:
             return
-        if self.mode == SessionMode.PRIVACY or self.restricted:
+        if self.mode == SessionMode.PRIVACY or self.restricted or self._nothing_to_learn:
             return
         changed = self.changed_files()
         changed = [f for f in changed if not f.get("captured")]
