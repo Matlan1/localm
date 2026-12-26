@@ -185,6 +185,8 @@ Which choice counts:
 - The chat page with a [limited key](security.md): the more private of the two. `/remember` and the memory window follow the same
   choice as your own chats.
 - Other programs, with your key or a limited one: the same as your own chats.
+- A web page from another address, while no API key is set: it gets answers without memory, and nothing it sends is learned, until you
+  name its address in [`cors_origins`](security.md#other-web-pages-in-your-browser).
 
 A private chat of yours counts as private even on a server that runs in `log` or `full`. So does a chat of yours that is kept in one
 tab only. With a limited key, only the server's own choices count.

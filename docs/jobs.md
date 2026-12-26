@@ -300,6 +300,7 @@ once it was turned on), `session_mode` and `next_run`. Its line on the page uses
 ### What a key may do
 
 - Creating a job also needs the scope of its task: `chat`, `coder`, `memory` or `rag`.
+- A memory job works on the memory of the key that created it. Jobs of the owner key and of `admin` keys share your memory.
 - A key sees only its own jobs, others answer `404`. The owner key and `admin` keys see all.
 - Setting `allow_shell` or `allow_web`, and editing, running, stopping or deleting a job that has it, needs the owner key or `coder:full`.
 - Without one of those, `cwd` is replaced by the server's project folder. The answer shows the folder that will be used.
