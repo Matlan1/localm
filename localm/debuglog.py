@@ -1201,8 +1201,9 @@ def set_gpu_memory_counter(counter) -> None:
 def note_native_line(text: str) -> None:
     """Count and keep a native line that names a GPU fault, as
     :func:`set_gpu_memory_counter` and :func:`set_native_fault_sink` say.
-    Called with each line as it is read, before it is grouped. A failed write
-    is logged at DEBUG."""
+    Called with each line before it is grouped, and never with one that holds
+    chat or generated text (:class:`_GrammarTraceFolder`). A failed write is
+    logged at DEBUG."""
     counter, sink = _gpu_memory_counter, _native_fault_sink
     if counter is None and sink is None or not GPU_FAULT_RE.search(text):
         return
@@ -1211,7 +1212,8 @@ def note_native_line(text: str) -> None:
     if sink is not None:
         try:
             with open_log_stream(sink) as fh:
-                fh.write(text[:400].rstrip("\n") + "\n")
+                fh.write(str(text)[:400].encode("utf-8", errors="replace").decode("utf-8")
+                         .rstrip("\r\n") + "\n")
         except OSError as exc:
             logger.debug("native fault sink %s not written (%s)", sink, exc)
 
@@ -1744,6 +1746,7 @@ def dedup_native_stderr(swap_lock=None):
         _write_debug(data if isinstance(line, _Unterminated) else data + b"\n")
 
     def _forward(line: str) -> None:
+        note_native_line(line)
         if not isinstance(line, _Written):
             _debug_line(line)
         grouper.feed(
@@ -1759,7 +1762,6 @@ def dedup_native_stderr(swap_lock=None):
 
     def _take(raw: bytes, end: bytes) -> None:
         nonlocal feeding_written
-        note_native_line(raw.decode("utf-8", errors="replace"))
         text = raw.decode("utf-8", errors="surrogateescape")
         with _dedup_scopes_lock:
             redact = scope.redact

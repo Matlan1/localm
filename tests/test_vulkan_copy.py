@@ -286,13 +286,20 @@ def test_the_window_of_a_split_counts_the_copy():
 
 def test_only_batches_large_enough_to_make_a_copy_count():
     llm = make_bare_llama(_ctx_ptr=1, _offload_kqv=True)
-    llm.note_batch(5000, 255)
+    llm.copying_batch = 64
+    llm.note_batch(5000, 63)
     assert llm.copied_cells == 0
-    llm.note_batch(5000, 256)
+    llm.note_batch(5000, 64)
     llm.note_batch(3000, 2048)
     assert llm.copied_cells == 5000
     llm._place_kv(8192, True)
     assert llm.copied_cells == 0
+
+
+@pytest.mark.parametrize("slots, cache, indexed, tokens", [
+    (4, "f16", False, 64), (1, "q8_0", False, 64), (1, "f16", True, 64), (1, "f16", False, 256)])
+def test_the_smallest_batch_that_makes_a_copy(slots, cache, indexed, tokens):
+    assert _vulkan_copy.copying_batch(slots, cache, indexed) == tokens
 
 
 def test_a_decoded_batch_is_counted_per_conversation(monkeypatch):
@@ -339,6 +346,7 @@ def test_the_worker_says_whether_prompts_need_unlike_parts(box, big, runtime, co
             patch.dict(sys.modules, {"localm.inference.backends.llamacpp": module}):
         _worker(str(big)).load()
     assert llm.engine_copies is copies
+    assert llm.copying_batch == 64
 
 
 # -- prompts read together -------------------------------------------------- #

@@ -2,8 +2,7 @@
 """The video memory ggml-vulkan takes for itself while a context fills: a copy
 of the K and V of one layer, as f16, for the cells the attention reads. It
 grows in steps of :data:`STEP_BYTES`, is made by batches of at least
-:data:`MIN_BATCH_TOKENS` tokens (:data:`SURE_BATCH_TOKENS` for some cards and
-caches), stays until the context is freed and is in no figure the runtime
+:data:`MIN_BATCH_TOKENS` tokens (:func:`copying_batch`), stays until the context is freed and is in no figure the runtime
 reports. Each GPU of a split has one of its own.
 """
 
@@ -42,6 +41,14 @@ def makes_copy(conversations: int, kv_cache_type: Optional[str], indexed: bool,
         return True
     names = list(gpus)
     return not names or not all(_NO_COPY.search(name or "") for name in names)
+
+
+def copying_batch(conversations: int, kv_cache_type: Optional[str], indexed: bool) -> int:
+    """The fewest tokens a batch needs to make the copy, for a context as in
+    :func:`makes_copy`: 256 for one conversation with an f16 cache read in
+    place, else :data:`MIN_BATCH_TOKENS`."""
+    rows = conversations > 1 or indexed or (kv_cache_type or KV_CACHE_F16) != KV_CACHE_F16
+    return MIN_BATCH_TOKENS if rows else SURE_BATCH_TOKENS
 
 
 def copy_bytes(per_token: int, cells: int) -> int:

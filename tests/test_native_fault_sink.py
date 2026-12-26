@@ -38,6 +38,23 @@ def test_a_line_is_kept_before_it_is_grouped(tmp_path, monkeypatch, capfd):
     assert len(sink.read_text(encoding="utf-8").splitlines()) == 2
 
 
+def test_what_a_model_or_a_person_wrote_is_neither_kept_nor_counted(tmp_path, monkeypatch, capfd):
+    import os
+    from types import SimpleNamespace
+    from localm import _log_digest
+    sink, counter = tmp_path / "trace.gpu-faults", SimpleNamespace(value=0)
+    monkeypatch.setattr(debuglog, "_native_fault_sink", str(sink))
+    monkeypatch.setattr(debuglog, "_gpu_memory_counter", counter)
+    written = [
+        "Grammar still awaiting trigger after token 12 (` out of memory`)",
+        "Grammar triggered on regex: 'my card is out of memory'",
+        f"{_log_digest.CONTENT_LINE_PREFIX} the driver says ErrorOutOfDeviceMemory"]
+    with debuglog.dedup_native_stderr():
+        os.write(2, ("\n".join(written) + "\n").encode("utf-8"))
+    assert counter.value == 0
+    assert not sink.exists()
+
+
 def test_the_parent_reads_the_fault_lines_and_removes_them(tmp_path):
     from localm.inference.backends.llamacpp._runner import ModelRunner
     trace = tmp_path / "gguf-worker.trace"

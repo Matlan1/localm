@@ -5065,8 +5065,10 @@ class LlamaCpp:
         self.copied_cells = 0
 
     # Cells of the longest conversation read by a batch of at least
-    # _vulkan_copy.SURE_BATCH_TOKENS tokens since the live context was created.
+    # copying_batch tokens since the live context was created.
     copied_cells = 0
+    # _vulkan_copy.copying_batch of the loaded model; set by the worker after a load.
+    copying_batch = 256
     # Whether the runtime copies a layer of the KV cache for such a batch
     # (VramSizingMixin._engine_copy_per_token); set by the worker after a load.
     engine_copies = False
@@ -5074,8 +5076,7 @@ class LlamaCpp:
     def note_batch(self, cells: int, tokens: int) -> None:
         """Count a decoded batch of *tokens* tokens of one conversation that
         then holds *cells* cells (:attr:`copied_cells`)."""
-        from ._vulkan_copy import SURE_BATCH_TOKENS
-        if tokens >= SURE_BATCH_TOKENS:
+        if tokens >= self.copying_batch:
             self.copied_cells = max(self.copied_cells, int(cells))
 
     def take_kv_ram_notice(self) -> Optional[int]:

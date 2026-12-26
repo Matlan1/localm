@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 from localm.inference.backends.base import PerThread
 
-from . import _loader
+from . import _loader, _vulkan_copy
 from ._budget_drop import BudgetDropTracker
 from ._sizing import VramSizingMixin
 
@@ -599,6 +599,8 @@ class GgufWorker(VramSizingMixin):
             return {}
         self._report_released_pages()
         self._llm.engine_copies = self._engine_copy_per_token() > 0
+        self._llm.copying_batch = _vulkan_copy.copying_batch(
+            self.parallel_slots, self.kv_cache_type, bool((self._largest_kv_layer or (0, False))[1]))
         self._start_budget_watch()
         self._measure_two_compute_sizes()
         meta = {
