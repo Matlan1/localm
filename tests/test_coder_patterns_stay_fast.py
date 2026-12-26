@@ -219,6 +219,8 @@ def every_pattern() -> dict[tuple, str]:
                         and not any(said == pattern for pattern, _, _ in found):
                     add(said, int(re.MULTILINE), set(), f"{name}:{node.lineno}")
         for key, value in module.items():
+            if "CACHE" in key:                  # filled while the coder runs
+                continue
             for one in value.values() if isinstance(value, dict) else value if isinstance(value, (tuple, list)) else (value,):
                 for pattern in one if isinstance(one, tuple) else (one,):
                     if isinstance(pattern, re.Pattern) and not any(pattern.pattern == p for p, _, _ in found):
