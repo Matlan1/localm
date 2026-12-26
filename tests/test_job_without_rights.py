@@ -137,6 +137,14 @@ def test_nobody_presses_for_a_file_that_would_have_to_be_made_up(tmp_path, monke
     assert result["status"] == "error" and "no file changed" not in result["error"]
 
 
+@pytest.mark.usefixtures("home")
+def test_a_refused_web_call_is_no_outside_content(tmp_path, monkeypatch):
+    task, fetch = "Describe https://example.org in a.md.", _xml("fetch_url", url="https://example.org")
+    result, seen = _run(tmp_path / "p", monkeypatch, task, fetch, _xml("write_file", path="a.md", content="It could not be read."), "Done.")
+    assert (tmp_path / "p" / "a.md").exists() and "needed a yes" not in result["error"]
+    assert "was not run: this scheduled job may not use the web" in seen[1][-1] and "untrusted" not in seen[1][-1]
+
+
 def test_what_was_written_after_a_call_nobody_could_allow_is_named(tmp_path):
     agent = _agent(tmp_path, _Canned([_shell("python report.py"), _MADE_UP, _SAYS_DONE]), always_confirm={"run_shell"})
     assert ("[not finished: run_shell needed a yes and nobody could give it; report.txt was written without it]"
@@ -232,7 +240,8 @@ def _set_up(folder, task, monkeypatch, **changes):
 @pytest.mark.usefixtures("home")
 def test_such_a_job_says_so_and_never_starts_by_itself(tmp_path, monkeypatch, task, needs):
     monkeypatch.setattr("localm.plugins.coder.schedule_choices.answer", lambda folder: {"choice": "start", "of": "all", "chosen": True})
-    agent, job = _set_up(tmp_path, task, monkeypatch)
+    (tmp_path / "p").mkdir()
+    agent, job = _set_up(tmp_path / "p", task, monkeypatch)
     card = agent.schedules.get(job.id)
     assert (card["needs_programs"], card["on"]) == (needs, not needs)
 

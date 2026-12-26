@@ -535,7 +535,7 @@ class TestJsonFormatIsTodaysCoder:
         today = (f"root ::= opt-think tc-ws {root.removeprefix('root ::= ')}\n"
                  + gbnf.OPT_THINK_RULES + rest)
         assert J.forced_grammar(tools) == today
-        stub = types.SimpleNamespace(disabled_tools=frozenset(), _always_denied=lambda: [],
+        stub = types.SimpleNamespace(hidden_tools=frozenset(), _always_denied=lambda: [],
                                      _force_not=frozenset(), tool_format=J)
         stub._callable_tools = lambda but_not=frozenset(): (
             ctx._ContextMixin._callable_tools(stub, but_not))

@@ -5083,7 +5083,8 @@ class _LoopMixin:
 
         A result that :func:`provenance.taints_session` names sets
         ``_untrusted_in_context`` on this agent and every agent above it, which
-        re-arms confirmation until each one's next user message.
+        re-arms confirmation until each one's next user message. The answer to a call of a
+        tool this run may not use (``refused_tools``) is LocaLM's own text and does neither.
 
         Results from untrusted (network / MCP) tools are re-framed as
         data-not-instructions with a hardened boundary (provenance.py); trusted
@@ -5095,8 +5096,9 @@ class _LoopMixin:
         from ..provenance import build_result_block, is_untrusted_tool, reads_network, taints_session
         if id(call) not in self._answered_with_example:
             self._note_foreign_text(result.output)
-        taints = taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
-        if taints or (result.outcome not in (NOT_RUN, DECLINED) and reads_network(call.name, call.args)):
+        refused = call.name in getattr(self, "refused_tools", ())
+        taints = not refused and taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
+        if taints or (not refused and result.outcome not in (NOT_RUN, DECLINED) and reads_network(call.name, call.args)):
             agent = self
             while agent is not None:
                 agent._untrusted_in_context = taints or agent._untrusted_in_context
@@ -5105,7 +5107,7 @@ class _LoopMixin:
         if not getattr(self, "_untrusted_provenance", True):
             block = result.to_xml(call.name)
         else:
-            untrusted = is_untrusted_tool(call.name, TOOL_REGISTRY.get(call.name), result)
+            untrusted = not refused and is_untrusted_tool(call.name, TOOL_REGISTRY.get(call.name), result)
             block = build_result_block(call.name, result, untrusted)
         record = self.__dict__.get("_provider_rec")
         if record is not None:
