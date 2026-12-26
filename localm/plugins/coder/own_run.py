@@ -126,7 +126,7 @@ def _not_restored(root: Path) -> str:
         if missing := _missing_sdk(text, project.parent):
             return missing
         left += [project.parent / other.replace("\\", "/") for other in re.findall(r"<ProjectReference\b[^<>]*\bInclude=\"([^\"$]+)\"", text)]
-        assets = _read(project.parent / "obj" / "project.assets.json", None)
+        assets = _read(project.parent / "obj" / "project.assets.json")
         for name, version in re.findall(r"<PackageReference\b(?![^<>]*\bCondition=)[^<>]*?\bInclude=\"([^\"$]+)\"(?:[^<>]*?\bVersion=\"([\w.+-]+)\")?",
                                         text) if assets else ():
             exact = re.escape(re.sub(r"(?<!\.0)(?:\.0)+$", "", version))

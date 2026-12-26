@@ -423,14 +423,9 @@ def module_of(cwd: Path, kind: str, path: str) -> Optional[str]:
     return None
 
 
-_MAX_READ = 400_000
-
-
-def _read(path: Path, at_most: Optional[int] = _MAX_READ) -> str:
-    """The text of the file *path*, of a longer one its first *at_most* characters."""
+def _read(path: Path) -> str:
     try:
-        with open(path, encoding="utf-8", errors="replace") as file:
-            return file.read(at_most)
+        return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
 

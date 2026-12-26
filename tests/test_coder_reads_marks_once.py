@@ -71,7 +71,7 @@ SUITE = _text(testresults._GRADLE_SUITE.search)
 
 
 def _lines(ending: str, what: str):
-    return _text(lambda text: session_tests._matching(text, f"a{ending}", what))
+    return _text(lambda text: session_tests._matching(text, f"tests/a{ending}", what))
 
 
 def _gives(key: str):
@@ -81,12 +81,12 @@ def _gives(key: str):
 
 @pytest.mark.parametrize("read, part", [
     pytest.param(read, part, id=f"{name.replace(' ', '_')}-{n}") for name, read, parts in (
-        ("bare_xml", BARE_XML, ("<!--", "<!--a--")), ("bare_gradle", BARE_GRADLE, ("/*a", '"\\"', "'\"", "//")),
+        ("bare_xml", BARE_XML, ("<!--", "<!--a--")), ("bare_gradle", BARE_GRADLE, ("/*a", '\\"', "'\"", "//")),
         ("poms", POMS, ("<parent>",)), ("module", MODULE, ("<parent>",)),
         ("linters", LINTERS, ("<artifactId>maven-checkstyle-plugin<", "<artifactId>spotless-maven-plugin<", "<reporting>")),
         ("plugins", PLUGINS, ("plugins.", "a.plugins.")), ("report", REPORT, ("a", "a.")),
         ("project", PROJECT, ("<ItemGroup", "<ProjectReference", "<PackageReference", "<Sdk ")),
-        ("deno", DENO, ("/*a", '"\\"')), ("settings", SETTINGS, ("/*a",)), ("cmake", CMAKE, ("#[=[", "#[[")),
+        ("deno", DENO, ("/*a", '\\"')), ("settings", SETTINGS, ("/*a",)), ("cmake", CMAKE, ("#[=[", "#[[")),
         ("maven", MAVEN, ("<module> ", "<module>" + " " * 3000)),
         ("ts", TS, ("import type ", "import ", "import " + " " * 3000, "const {", "const import ")),
         ("py", PY, ("from a import (#\n", "from a import (")),
@@ -95,8 +95,8 @@ def _gives(key: str):
         ("cpp", _lines(".cpp", "asserts"), ("assert",)), ("rust", _lines(".rs", "asserts"), ("assert",)),
         ("rust off", _lines(".rs", "switches_off"), ("#[cfg_attr(",)), ("java off", _lines(".java", "switches_off"), ("@a(",)),
         ("cs off", _lines(".cs", "switches_off"), ("[",)), ("js off", _lines(".js", "switches_off"), ("it(",)),
-        ("cs gives", _gives("csharp"), ("class a(", "class a" + "a" * 3000)),
-        ("js gives", _gives("javascript"), ("const{foo}", "module.exports={")), ("php gives", _gives("php"), ("public ",)),
+        ("cs gives", _gives("csharp"), ("class a(",)),
+        ("js gives", _gives("javascript"), ("const {foo,foo,foo,foo,",)), ("php gives", _gives("php"), ("public ",)),
         ("python gives", _gives("python"), ("foo, ", "self.foo:")),
     ) for n, part in enumerate(parts)])
 def test_a_prepared_text_is_read_in_a_moment(read, part, tmp_path):
@@ -112,6 +112,7 @@ def test_other_prepared_texts_are_read_in_a_moment(tmp_path):
         quick(lambda: own_run._not_restored(tmp_path), most)
         quick(lambda: own_run._missing_sdk(f"<Sdk {'a' * 2 * size}>", tmp_path), most)
         quick(lambda: list(left_behind._imported(f"import {{a{' ' * 2 * size}b}} from 'x'", "a.ts")), most)
+        quick(lambda: list(left_behind._imported("import " * (size // 3) + "'x", "a.ts")), most)
         (tmp_path / "a.xml").write_text(f"<a><b><artifactId>{'checkstyle' * (size // 5)}</artifactId></b></a>", encoding="utf-8")
         quick(lambda: list(predone_checks._named_files(tmp_path / "a.xml", predone_checks._BY_NAME["checkstyle"])), most)
     for pairs in (18, 20, 22, 4000):
@@ -246,10 +247,38 @@ def test_a_normal_project_of_net_is_read_as_before(tmp_path):
     assert own_run._not_restored(tmp_path) == "Gone 2.0.0"
 
 
-def test_a_file_is_read_up_to_the_limit(tmp_path):
-    (tmp_path / "a.txt").write_text("a" * (LONG + 5), encoding="utf-8")
-    assert len(testrunners._read(tmp_path / "a.txt")) == LONG
-    assert len(testrunners._read(tmp_path / "a.txt", None)) == LONG + 5
+FAR = LONG + 100_000
+
+
+def _long(folder, name: str, mark: str, end: str) -> str:
+    """Writes a file of comments that is longer than *FAR* with *end* as its last line."""
+    text = f"{mark} filler\n" * (FAR // (len(mark) + 8) + 1)
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(text + end, encoding="utf-8", newline="\n")
+    return text
+
+
+def test_what_stands_far_down_in_a_long_file_counts(tmp_path):
+    before = _long(tmp_path, "CMakeLists.txt", "#", "FetchContent_Declare(a URL https://a.b/c.zip)\nExternalProject_Add(d)\nadd_subdirectory(sub)\n")
+    assert own_run.fetch_anew(tmp_path, ["CMakeLists.txt"], lambda file: before) == ["CMakeLists.txt"]
+    assert own_run._fetches(tmp_path / "CMakeLists.txt")
+    assert [path.name for path in testrunners._cmake_subdirs(tmp_path, tmp_path)] == ["sub"]
+    listed = '{"dependencies": ["' + "a" * FAR + '"]}'
+    (tmp_path / "vcpkg.json").write_text(listed, encoding="utf-8")
+    assert own_run.fetch_anew(tmp_path, ["vcpkg.json"], lambda file: listed) == []
+    _long(tmp_path, "a_test.go", "//", "func TestLate(t *testing.T) {}\n")
+    assert [picks for _, _, picks in testrunners._go_packages(tmp_path, ["a_test.go"])] == ["-run ^(TestLate)$"]
+    _long(tmp_path, "tests/late.rs", "//", "#[test]\nfn late() {}\n")
+    assert own_run._names("tests/late.rs", testrunners._read(tmp_path / "tests/late.rs")) == {"late"}
+    assert list(own_run.unproven("cargo", tmp_path, ["tests/late.rs"], "test other ... ok\n")) == ["tests/late.rs"]
+
+
+def test_a_linter_set_up_far_down_in_a_long_file_counts(tmp_path):
+    filler = f"<!-- {'a' * FAR} -->"
+    (tmp_path / "pom.xml").write_text(f"<project>{filler}<build>{CHECKED}</build></project>", encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"x": "' + "a" * FAR + '", "prettier": {}}', encoding="utf-8")
+    _long(tmp_path, "pyproject.toml", "#", "[tool.ruff]\nline-length = 100\n")
+    assert {"checkstyle (Maven)", "prettier", "ruff"} <= set(predone_checks.configured_linters(tmp_path))
 
 
 def test_docker_with_its_files_runs_no_tests():

@@ -37,14 +37,13 @@ from .run_end import Said
 from .session_tests import _SKIPPED_DIRS, _by_part, _js_patterns, files_state, test_file_kind
 from .testresults import _ANSI
 from .marks import IN_LINE, without, without_comments
-from .testrunners import NotRunnable, _has_dotnet_project, _java_env, configured_cmake_dirs, gradle_projects, grouped, module_of, offline_build
+from .testrunners import NotRunnable, _has_dotnet_project, _java_env, _read, configured_cmake_dirs, gradle_projects, grouped, module_of, offline_build
 from .toolchains import active_context
 from .versioncheck import line_map, not_there
 
 _SCRATCH_SUFFIXES = frozenset({
     ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bat", ".ps1",
     ".txt", ".log", ".md"})
-_MAX_REFERENCE_BYTES = 400_000
 _MAX_LINT_FINDINGS_SHOWN = 40
 _MAX_PLACES, _MAX_SIDE = 4, 6         # of a difference: the places shown, and the lines of each side
 LINT_IDLE_TIMEOUT_S = 120.0
@@ -62,14 +61,6 @@ def _listed(cwd: Path, *args: str) -> Optional[list[str]]:
     if done.error is not None or done.returncode != 0:
         return None
     return [p for p in str(done.stdout).split("\0") if p]
-
-
-def _read(path: Path) -> str:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read(_MAX_REFERENCE_BYTES)
-    except OSError:
-        return ""
 
 
 def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[str]:
