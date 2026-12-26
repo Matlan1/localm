@@ -892,6 +892,9 @@ class SessionRecorder:
 # and its own resolved session mode.
 CLIENT_ID_HEADER = "X-Client-Id"
 SESSION_MODE_HEADER = "X-Localm-Session-Mode"
+# Set on a chat that one localm passes on to another for a page that
+# http_server.other_page names.
+OTHER_PAGE_HEADER = "X-Localm-Other-Page"
 
 # X-Client-Id values that name a surface with its own persistence override.
 _CALLER_SURFACES = ("chat", "coder")

@@ -193,8 +193,8 @@ def start_folder() -> str:
     it that has some; the empty ``uv.toml`` in the second ends that search. What the person
     set for uv and pip themselves counts in both.
     Raises :class:`InstallRefused` when that folder cannot be written."""
-    from localm import config, uv_tool
-    root = uv_tool.install_root()
+    from localm import config, runtime_location
+    root = runtime_location.install_root()
     try:
         if re.search(r"(?m)^\[tool\.uv\]", (root / "pyproject.toml").read_text(encoding="utf-8")):
             return str(root)

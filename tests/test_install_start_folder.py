@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from localm import config, pyinstall, selfcmd, setup_llama, uv_tool
+from localm import config, pyinstall, runtime_location, selfcmd, setup_llama, uv_tool
 from localm.plugins import deps
 
 REPO = Path(__file__).resolve().parent.parent
@@ -81,11 +81,18 @@ def installed(request, tmp_path, monkeypatch):
     if request.param != "a checkout":
         site = tmp_path / "person" / ".venv" / "site-packages"
         site.mkdir(parents=True)
-        monkeypatch.setattr(uv_tool, "install_root", lambda: site)
+        monkeypatch.setattr(runtime_location, "install_root", lambda: site)
         if request.param == "beside a foreign pyproject.toml":
             (site / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "1"\n', encoding="utf-8")
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "person" / "data"))
     return request.param
+
+
+@pytest.fixture
+def python(tmp_path):
+    """The interpreter of an environment of its own."""
+    venv.create(tmp_path / "ours", with_pip=False)
+    return str(tmp_path / "ours" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
 
 
 def _uv() -> str:
@@ -94,26 +101,24 @@ def _uv() -> str:
     return uv
 
 
-def test_the_folder_s_settings_are_what_a_uv_started_there_reads(elsewhere):
-    done = subprocess.run([_uv(), "pip", "install", "--target", str(elsewhere / "out"), "./smallpack"],
+def test_the_folder_s_settings_are_what_a_uv_started_there_reads(elsewhere, python):
+    done = subprocess.run([_uv(), "pip", "install", "--python", python, "./smallpack"],
                           capture_output=True, text=True)
     assert done.returncode != 0 and "uv.toml" in done.stderr
 
 
-def test_an_install_reads_no_settings_from_there_and_keeps_a_relative_path(elsewhere, installed):
+def test_an_install_reads_no_settings_from_there_and_keeps_a_relative_path(elsewhere, installed, python):
     ok, out = deps._run_attempts(
-        [[_uv(), "pip", "install", "--python", sys.executable, "--no-deps", "--target", "out", "./smallpack"]],
+        [[_uv(), "pip", "install", "--python", python, "--no-deps", "--target", "out", "./smallpack"]],
         config.contained_pip_env(), None)
     assert ok, out
     assert (elsewhere / "out" / "smallpack.py").is_file()
 
 
-def test_the_runtime_package_goes_into_the_running_environment(elsewhere, installed, package, tmp_path, monkeypatch):
+def test_the_runtime_package_goes_into_the_running_environment(elsewhere, installed, python, tmp_path, monkeypatch):
     ours, other = tmp_path / "ours", elsewhere / ".venv"
-    venv.create(ours, with_pip=False)
     venv.create(other, with_pip=False)
-    python = ours / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(sys, "executable", python)
     uv = _uv()
     monkeypatch.setattr(uv_tool, "own_uv", lambda root: uv)
     monkeypatch.setitem(sys.modules, "localm_llama_runtime", None)
@@ -122,19 +127,19 @@ def test_the_runtime_package_goes_into_the_running_environment(elsewhere, instal
     assert not list(other.rglob("smallpack*"))
 
 
-def test_a_person_s_own_uv_settings_still_count(elsewhere, installed, tmp_path, monkeypatch):
+def test_a_person_s_own_uv_settings_still_count(elsewhere, installed, python, tmp_path, monkeypatch):
     own = tmp_path / "settings"
     (own / "uv").mkdir(parents=True)
     (own / "uv" / "uv.toml").write_text('index-url = "https://packages.company.example/simple"\n', encoding="utf-8")
     monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(own))
-    cmd, env, folder = pyinstall.placed([_uv(), "pip", "install", "--show-settings", "x"],
+    cmd, env, folder = pyinstall.placed([_uv(), "pip", "install", "--python", python, "--show-settings", "x"],
                                         config.contained_pip_env())
     done = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True)
     assert "packages.company.example" in done.stdout, done.stderr
 
 
 def test_a_folder_that_cannot_be_written_is_said_and_nothing_starts(tmp_path, monkeypatch):
-    monkeypatch.setattr(uv_tool, "install_root", lambda: tmp_path)
+    monkeypatch.setattr(runtime_location, "install_root", lambda: tmp_path)
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "data"))
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "cache").write_text("in the way", encoding="utf-8")

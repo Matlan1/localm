@@ -2549,7 +2549,7 @@ def _message_end(messages, *, max_chars: int = 400) -> str:
 
 
 def _of_another_page(ctx) -> bool:
-    """Whether the turn comes from another program's web page (``security.other_page``)."""
+    """Whether the turn comes from another program's web page (``http_server.other_page``)."""
     return bool((getattr(ctx, "state", None) or {}).get("other_page"))
 
 

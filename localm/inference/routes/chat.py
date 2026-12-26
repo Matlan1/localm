@@ -30,7 +30,6 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
 import localm.inference.http_server as _hs
 from localm import scopes
-from localm.inference.app_assembly.security import other_page
 from localm.inference.backends.base import (
     RAW_PROMPT_UNSUPPORTED_MESSAGE, EmbedBatchTooLargeError,
     GrammarUnsupportedError,
@@ -354,7 +353,7 @@ def register(app: FastAPI, ctx) -> None:
                     scopes=tuple(caller_scopes(request) or ()),
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
-                ctx.state["other_page"] = other_page(request)
+                ctx.state["other_page"] = _hs.other_page(request)
                 ctx.state["capacity"] = engine.context_capacity()
                 live = getattr(engine, "live_context", None)
                 ctx.state["window"] = (live.get("n_ctx") if isinstance(live, dict)
@@ -1138,7 +1137,7 @@ def register(app: FastAPI, ctx) -> None:
                     scopes=tuple(caller_scopes(request) or ()),
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
-                ctx.state["other_page"] = other_page(request)
+                ctx.state["other_page"] = _hs.other_page(request)
                 ctx.state["capacity"] = engine.context_capacity()
             n_logprobs = logprobs_of(req)
             if n_logprobs is not None:

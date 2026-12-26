@@ -58,29 +58,6 @@ def simple_request_origin_allowed(request: Any) -> bool:
     return configured == "*" or (isinstance(configured, list) and origin in configured)
 
 
-OTHER_PAGE_HEADER = "X-Localm-Other-Page"
-"""Set on a request that one localm passes on to another for a page that
-:func:`other_page` names."""
-
-
-def other_page(request: Any) -> bool:
-    """True when no key is set and *request* comes from a web page that is neither
-    this server's own (its Origin is the address the request was sent to) nor named in
-    ``cors_origins``; ``"*"`` names none. Also True for a request passed on for such a
-    page (:data:`OTHER_PAGE_HEADER`), with a key too. False without an Origin and for one
-    that is no web address (a browser extension, a desktop app)."""
-    if request.headers.get(OTHER_PAGE_HEADER):
-        return True
-    origin = request.headers.get("origin")
-    if not origin or not _hs.request_is_open(request):
-        return False
-    scheme, _, address = origin.rpartition("://")
-    if scheme.lower() not in ("", "http", "https", "file"):
-        return False
-    return (address != request.headers.get("host", "")
-            and origin not in getattr(request.app.state, "named_origins", ()))
-
-
 SHELL_REJECTED_HEADER = "X-Localm-Shell-Rejected"
 """Set on the open-mode gate's 403 when the presented shell or instance token
 was missing or wrong, so the GUI can tell a rejected token from a route's own

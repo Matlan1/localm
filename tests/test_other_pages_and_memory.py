@@ -173,7 +173,7 @@ def test_a_request_passed_on_to_another_localm_says_so(monkeypatch):
     import asyncio
 
     from localm import peer_routing
-    from localm.inference.app_assembly.security import other_page
+    from localm.inference.http_server import other_page
     sent = {}
 
     class Reply:

@@ -40,10 +40,14 @@ from localm.debuglog import logger
 _CONNECT_TIMEOUT = 5.0
 _READ_TIMEOUT = 300.0
 
+def _http_server():
+    from localm.inference import http_server
+    return http_server
+
+
 def _local_request_mode(request):
     """The session mode this instance records *request* under."""
-    from localm.inference.http_server import request_session_mode
-    return request_session_mode(request)
+    return _http_server().request_session_mode(request)
 
 
 def chat_route_mode():
@@ -610,7 +614,7 @@ async def forward(route: PeerRoute, request, path: str, *,
     the credential, the route is CLEARED and ``HTTPException(502, ...)`` is
     raised, as for a failed forward. The forwarded request carries the mode in
     the session-mode header, and says when it comes from another program's web
-    page (``security.other_page``)."""
+    page (``http_server.other_page``)."""
     from fastapi import HTTPException
     from localm.streaming_response import StreamingResponse
 
@@ -653,10 +657,9 @@ async def forward(route: PeerRoute, request, path: str, *,
     if body is None:
         body = await request.body()
     fwd_headers = _auth_headers(route.api_key)
-    from localm.audit import SESSION_MODE_HEADER
+    from localm.audit import OTHER_PAGE_HEADER, SESSION_MODE_HEADER
     fwd_headers[SESSION_MODE_HEADER] = mode.value
-    from localm.inference.app_assembly.security import OTHER_PAGE_HEADER, other_page
-    if other_page(request):
+    if _http_server().other_page(request):
         fwd_headers[OTHER_PAGE_HEADER] = "1"
     content_type = request.headers.get("content-type")
     if content_type:

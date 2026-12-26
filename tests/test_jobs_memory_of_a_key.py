@@ -30,6 +30,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cfg, "HOME_DIR", tmp_path)
     monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(plug, "_embed_fn", lambda: None)
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: name == "memory")
     logs = tmp_path / "sessions"
     logs.mkdir()
     now = time.time() * 1000
@@ -53,7 +54,7 @@ def _knows(principal) -> bool:
 
 def _key(*scopes):
     from localm import auth
-    return auth._hash_key(auth.create_key("k", list(scopes))["key"])
+    return auth._hash_key(auth.create_key("k", list(scopes), allow_privileged=True)["key"])
 
 
 def test_a_limited_key_s_job_fills_that_key_s_memory(home):
