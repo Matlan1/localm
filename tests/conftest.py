@@ -1002,7 +1002,7 @@ def _reset_coder_privacy_registry():
 
 
 @pytest.fixture(autouse=True)
-def _reset_http_server_model_name_state():
+def _reset_http_server_state():
     """http_server.create_app(engine) publishes engine.display_name into the
     module globals _default_model_name and _active_model_name for the life of
     the process, not the life of one create_app() call, and switch_engine /
@@ -1011,12 +1011,15 @@ def _reset_http_server_model_name_state():
     None of that is reset when a test ends. Clears all three to None before and
     after every test, so a named engine from one test's create_app() call can
     never be read back by _resolve_unnamed_model_name() in a later test that
-    never named an engine of its own."""
+    never named an engine of its own. Clears _gui_mounted_live too, which
+    mount_gui_surface() sets and a restart hands on in the environment."""
     from localm.inference import http_server as hs
+    hs._gui_mounted_live = False
     hs._default_model_name = None
     hs._active_model_name = None
     hs._last_active_model_name = None
     yield
+    hs._gui_mounted_live = False
     hs._default_model_name = None
     hs._active_model_name = None
     hs._last_active_model_name = None
