@@ -31,6 +31,7 @@ LIKE_A_PATTERN = r"\\[sSwWdDb](?![a-z])|\[\^[^\]]+\][*+]|\(\?[:=!<]"
 # looked for only at the start of one, or is a part that never stands alone.
 SHORT = (
     ("shown_tests.py", '^(?P<unittest>'),
+    ("shown_tests.py", '^  (?P<dotnet_end>'),
     ("agent/loop.py", '(?:(?:when|once|after)'),
     ("own_run.py", '::.* (?:SKIPPED'),
     ("run_end.py", '(?:[>|#$]|\\d{4}-'),
