@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent / "localm"
 _REDIRECT = "dedup_native_stderr"
 _ALLOWED_REDIRECT_USERS = {
     "inference/backends/llamacpp/llama.py",
+    "inference/backends/llamacpp/_runner.py",   # _simulate_fault only, see below
     "inference/embedder.py",
     "inference/_embedder_runner.py",
 }
@@ -61,6 +62,18 @@ def test_fd2_redirect_is_entered_only_from_worker_process_code():
     users, _ = _scan()
     users.pop("debuglog.py", None)
     assert set(users) == _ALLOWED_REDIRECT_USERS
+
+
+def test_the_runner_redirects_fd2_only_in_the_fault_its_child_simulates():
+    tree = ast.parse((ROOT / "inference/backends/llamacpp/_runner.py").read_text(encoding="utf-8"))
+
+    def inside(node, names):
+        return [f.name for f in ast.walk(node) if isinstance(f, ast.FunctionDef)
+                if any(_name_of(n) in names for n in ast.walk(f)
+                       if isinstance(n, (ast.Name, ast.Attribute)))]
+
+    assert inside(tree, {_REDIRECT}) == ["_simulate_fault"]
+    assert inside(tree, {"_simulate_fault"}) == ["_runner_main"]
 
 
 def test_redirecting_classes_are_constructed_only_in_worker_processes():

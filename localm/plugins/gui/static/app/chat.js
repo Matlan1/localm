@@ -13,7 +13,7 @@ import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal } from "./memory-window.js";
-import { askReasonText, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { askReasonText, lostToFullCard, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
@@ -4676,7 +4676,7 @@ export function renderChat() {
         ? t("chat.input.refusedNote", { detail: m.refused })
         : t("chat.input.refusedNoteBare")) + "]*"
       : m.failed
-      ? "\n\n*[" + t("chat.reply.failedNote") + "]*"
+      ? (lostToFullCard(msgText(m)) ? "" : "\n\n*[" + t("chat.reply.failedNote") + "]*")
       : m.truncated
       ? "\n\n*[" + t("chat.reply.maxTokensNote") + "]*"
       : m.stopped

@@ -1529,11 +1529,24 @@ const _TOOL_CALL_TAGS = new RegExp(TOOL_CALL_DELIM, "g");
 // localm/inference/http_server.py).
 const _INFERENCE_ERROR_MARK = "[inference error:";
 
+const _CARD_FULL_MARK = _INFERENCE_ERROR_MARK + " The graphics card had no free memory left";
+
+/** Whether the failed reply *text* was lost to a full graphics card, which its
+ *  own words say in full. */
+export function lostToFullCard(text) {
+  return String(text || "").includes(_CARD_FULL_MARK);
+}
+
 /** *text* of a failed reply with its last "[inference error: ...]" block as
- *  pageText() says it; what the model wrote before it stays as it is. */
+ *  pageText() says it; what the model wrote before it stays as it is. A reply
+ *  lost to a full graphics card shows the words alone, as a paragraph. */
 export function pageInferenceError(text) {
   const at = text.lastIndexOf(_INFERENCE_ERROR_MARK);
-  return at < 0 ? text : text.slice(0, at) + pageText(text.slice(at));
+  if (at < 0) return text;
+  const said = pageText(text.slice(at));
+  if (!lostToFullCard(text.slice(at))) return text.slice(0, at) + said;
+  const words = said.slice(_INFERENCE_ERROR_MARK.length).replace(/\]\s*$/, "").trim();
+  return (text.slice(0, at).trimEnd() + "\n\n" + words).trim();
 }
 
 /** *text* without its last "[inference error: ...]" block and anything after
@@ -3826,7 +3839,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     conv.messages.push(failedReply);
     saveConversations(conv);
     renderChat();
-    toast(t("chat.reply.failedPartwayToast"), true);
+    if (!lostToFullCard(full)) toast(t("chat.reply.failedPartwayToast"), true);
     return outcome;
   }
 

@@ -236,6 +236,42 @@ def test_the_window_named_at_a_load_leaves_the_copy_out(box, big, monkeypatch):
 
 
 @pytest.mark.parametrize("gpus", [1, 2])
+def test_the_window_named_after_a_load_is_the_one_the_gate_grants(box, tmp_path, monkeypatch):
+    """The readings of a 30B with a q8_0 cache and 36 GiB free: before the load
+    219,136 tokens came out for the card, and 204,800 did not fit it."""
+    from localm.inference.backends.llamacpp._worker import GgufWorker
+    b = _backend(_model(tmp_path / "30b.gguf", 4, 128), cache="q8_0")
+    sizes = {4096: 1_513_220_997, 204_800: 2_388_855_357, 215_040: 2_430_955_683}
+    slope = (sizes[215_040] - sizes[204_800]) / 10_240
+
+    def size(n):
+        return sizes.get(n) or int(sizes[204_800] + (n - 204_800) * slope)
+
+    b._llm = SimpleNamespace(
+        _ctx_ptr=1, _ctx_capacity=4096, _offload_kqv=True, copied_cells=0, n_parallel=4,
+        compute_buffer_bytes=lambda: sizes[4096], measure_compute_buffer=size,
+        compute_buffer_estimate=size, kv_bytes_per_token=52_224)
+    monkeypatch.setattr(b, "_kv_bytes_per_token", lambda: 52_224)
+    monkeypatch.setattr(b, "_spec_kv_per_token", lambda: 0)
+    monkeypatch.setattr(b, "_trained_ctx", lambda: 262_144)
+    monkeypatch.setattr(_sizing, "ram_reading", lambda: (50 * 10 ** 9, 11_630_000_000))
+    box.free = 11_666_980_864
+    b.ctx_auto, b.ctx_vram_window = True, 219_136
+    b._ctx_source, b._mapped_weights = "from free VRAM", lambda: None
+    b._refresh_ctx_ceiling = lambda: b.live_ctx_ceiling(4096, True)
+    b._vram_margin = lambda: 0
+
+    b.live_context = GgufWorker.live_context(b)
+    named = b.live_context["ctx_in_vram"]
+    assert b._check_context_fit(named, 4096, hint=False) is True
+    assert b._check_context_fit(204_800, 4096, hint=False) is False
+    printed = []
+    monkeypatch.setattr(_sizing.console, "print", lambda s, *a, **k: printed.append(s))
+    b._say_ctx_window(b.live_context["ctx_ceiling"])
+    assert printed == [f"[dim]  ctx auto : window may grow to 217,088 tokens (from free VRAM "
+                       f"up to {named:,}, past it in free RAM)[/dim]"]
+
+
 def test_the_window_over_several_gpus_counts_a_copy_and_a_margin_on_each(
         box, big, monkeypatch, gpus):
     free = 20 * 1024 * MIB

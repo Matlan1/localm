@@ -11,6 +11,7 @@ parts byte by byte (header, KV block, tensor-info block, padding, data) and
 drive the real parsers and the real sizing code.
 """
 
+import multiprocessing
 import struct
 from unittest.mock import patch
 
@@ -392,6 +393,7 @@ class _FakeProcess:
 
 class _FakeContext:
     Process = _FakeProcess
+    RawValue = staticmethod(multiprocessing.RawValue)
 
     @staticmethod
     def Queue():

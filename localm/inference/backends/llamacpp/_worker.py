@@ -299,7 +299,8 @@ class GgufWorker(VramSizingMixin):
         VRAM). With ``ctx_auto``, for a model that is neither a diffusion nor
         an encoder-decoder model, it carries ``ctx_ceiling``, the context
         ceiling recomputed now (:meth:`live_ctx_ceiling`), and the live model
-        grows up to it. For a memory-mapped load it carries
+        grows up to it, and with a layer on the GPU ``ctx_in_vram``, the part of
+        it whose KV cache VRAM holds. For a memory-mapped load it carries
         ``mapped_cpu``, ``lazy``, ``resident`` and ``weights_to_load``
         (:meth:`_mapped_weights`)."""
         llm = self._llm
@@ -352,6 +353,8 @@ class GgufWorker(VramSizingMixin):
         ceiling = self._refresh_ctx_ceiling()
         if ceiling is not None:
             live["ctx_ceiling"] = ceiling
+            if self.ctx_vram_now is not None:
+                live["ctx_in_vram"] = self.ctx_vram_now
         weights = self._mapped_weights()
         if weights is not None:
             live.update(weights)

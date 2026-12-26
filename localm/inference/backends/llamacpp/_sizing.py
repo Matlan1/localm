@@ -1585,9 +1585,8 @@ class VramSizingMixin:
                     source += " and free RAM"
         tokens = (tokens // 1024) * 1024
         tokens = int(max(self._AUTO_CTX_MIN, floor, tokens))
-        tokens, source = self._ceiling_past_vram(tokens, placement.n_gpu_layers, source)
-        console.print(f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
-                      f"({source})[/dim]")
+        tokens, self._ctx_source = self._ceiling_past_vram(
+            tokens, placement.n_gpu_layers, source)
         return tokens
 
     @staticmethod
@@ -3473,7 +3472,8 @@ class VramSizingMixin:
         layer on a GPU (or ``runtime_has_no_gpu``), that system-RAM window
         alone. None without ``ctx_auto``,
         without :attr:`ctx_vram_window`, when available RAM cannot be read, or
-        when the model keeps no KV per token."""
+        when the model keeps no KV per token. Sets :attr:`ctx_vram_now` to the
+        VRAM window, None with no layer on a GPU."""
         if not getattr(self, "ctx_auto", False) or self.ctx_vram_window is None:
             return None
         per_token = (self._kv_bytes_per_token() + self._spec_kv_per_token()
@@ -3492,8 +3492,10 @@ class VramSizingMixin:
             vram = self._vram_window_now(live_n_ctx, live_offload_kqv)
             if vram is None:
                 vram = int(self.ctx_vram_window)
+            self.ctx_vram_now = vram
             ceiling = max(vram, spill)
         else:
+            self.ctx_vram_now = None
             ceiling = spill
         trained = self._trained_ctx()
         if trained:
@@ -3504,6 +3506,28 @@ class VramSizingMixin:
     # load places it, before the system-RAM window was compared
     # (_ceiling_past_vram); None before any.
     ctx_vram_window: Optional[int] = None
+    # The window VRAM holds, as live_ctx_ceiling last worked it out.
+    ctx_vram_now: Optional[int] = None
+    # Where the automatic ceiling of this load came from, for _say_ctx_window.
+    _ctx_source: Optional[str] = None
+
+    def _say_ctx_window(self, tokens: Optional[int]) -> None:
+        """Print the automatic context ceiling *tokens* of the loaded model and
+        which memory it comes from. With a VRAM window reported by the worker
+        (``live_context`` ``ctx_in_vram``) that is the window the growth gate
+        grants in VRAM; without one, the source of the ceiling sized before the
+        load. Prints nothing with ctx_auto off or no ceiling."""
+        source = self._ctx_source if getattr(self, "ctx_auto", False) else None
+        if not source or not tokens:
+            return
+        context = getattr(self, "live_context", None)
+        vram = context.get("ctx_in_vram") if isinstance(context, dict) else None
+        if isinstance(vram, int):
+            source = source.removesuffix(", past it in free RAM")
+            if tokens > vram:
+                source += f" up to {vram:,}, past it in free RAM"
+        console.print(f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
+                      f"({source})[/dim]")
 
     def _ceiling_past_vram(self, window: int, gpu_layers: int,
                            source: str) -> tuple[int, str]:
@@ -3626,8 +3650,8 @@ class VramSizingMixin:
         ctx_auto sizes the ceiling from the free memory the KV cache can use:
         the window where the load places the KV cache (:meth:`_auto_ctx_sized`,
         without its _AUTO_CTX_MAX clamp) or, when larger, the window whose whole
-        KV cache fits free system RAM (:meth:`_ceiling_past_vram`), and prints
-        where it came from; n_ctx_max is not read then. When ctx_auto is off,
+        KV cache fits free system RAM (:meth:`_ceiling_past_vram`), and keeps
+        where it came from for :meth:`_say_ctx_window`; n_ctx_max is not read then. When ctx_auto is off,
         n_ctx_max is used verbatim (0/None already mean unlimited downstream).
         ``split_budget`` is passed to :meth:`_auto_ctx_sized`. A model that
         keeps no KV cache (a diffusion model) gets None: its fixed window is
@@ -3636,11 +3660,8 @@ class VramSizingMixin:
             return None
         if self.ctx_auto:
             window, source = self._auto_ctx_sized(capped=False, split_budget=split_budget)
-            auto, source = self._ceiling_past_vram(window, self._ctx_gpu_layers(), source)
-            console.print(
-                f"[dim]  ctx auto : window may grow to {auto:,} tokens "
-                f"({source})[/dim]"
-            )
+            auto, self._ctx_source = self._ceiling_past_vram(
+                window, self._ctx_gpu_layers(), source)
             return self._within_window(auto)
         return self._within_window(self.n_ctx_max)
 
