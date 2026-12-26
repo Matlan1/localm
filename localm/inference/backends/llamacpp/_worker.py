@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 from localm.inference.backends.base import PerThread
 
-from . import _loader
+from . import _loader, _vulkan_copy
 from ._budget_drop import BudgetDropTracker
 from ._sizing import VramSizingMixin
 
@@ -299,7 +299,8 @@ class GgufWorker(VramSizingMixin):
         VRAM). With ``ctx_auto``, for a model that is neither a diffusion nor
         an encoder-decoder model, it carries ``ctx_ceiling``, the context
         ceiling recomputed now (:meth:`live_ctx_ceiling`), and the live model
-        grows up to it. For a memory-mapped load it carries
+        grows up to it, and with a layer on the GPU ``ctx_in_vram``, the part of
+        it whose KV cache VRAM holds. For a memory-mapped load it carries
         ``mapped_cpu``, ``lazy``, ``resident`` and ``weights_to_load``
         (:meth:`_mapped_weights`)."""
         llm = self._llm
@@ -352,6 +353,8 @@ class GgufWorker(VramSizingMixin):
         ceiling = self._refresh_ctx_ceiling()
         if ceiling is not None:
             live["ctx_ceiling"] = ceiling
+            if self.ctx_vram_now is not None:
+                live["ctx_in_vram"] = self.ctx_vram_now
         weights = self._mapped_weights()
         if weights is not None:
             live.update(weights)
@@ -598,6 +601,9 @@ class GgufWorker(VramSizingMixin):
         if metadata_only:
             return {}
         self._report_released_pages()
+        self._llm.engine_copies = self._engine_copy_per_token() > 0
+        self._llm.copying_batch = _vulkan_copy.copying_batch(
+            self.parallel_slots, self.kv_cache_type, bool((self._largest_kv_layer or (0, False))[1]))
         self._start_budget_watch()
         self._measure_two_compute_sizes()
         meta = {

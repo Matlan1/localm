@@ -70,6 +70,7 @@ A driver fault in a llama.cpp call can end the process. Only the child process h
 | `_sizing.py` | How many layers and how much context fit |
 | `_split_fit.py` | Whether llama.cpp's own split over several GPUs fits |
 | `_gpu_plan.py` | Which GPU gets which layers |
+| `_vulkan_copy.py` | How much video memory the Vulkan runtime's copy of one layer of the context takes |
 | `_measured.py` | The video memory a load needs, read from the runtime and kept for the next load |
 | `_breakdown.py` | Reads the memory use of a context per device |
 | `_alloc_guard.py` | Refuses a context that would not fit in the video memory left |

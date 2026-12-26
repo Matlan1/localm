@@ -16,6 +16,7 @@ parent-side, decided before ``ctx.Process(...)`` is even constructed.
 
 from __future__ import annotations
 
+import multiprocessing
 import queue as _queue
 
 
@@ -51,6 +52,8 @@ class _FakeContext:
 
     def __init__(self) -> None:
         self.processes: list[_FakeProcess] = []
+
+    RawValue = staticmethod(multiprocessing.RawValue)
 
     def Queue(self):
         return _queue.Queue()

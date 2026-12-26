@@ -81,6 +81,17 @@ def kv_bytes_for_type(f16_bytes: int, kv_cache_type: Optional[str]) -> int:
     return -((-f16_bytes * num) // (2 * den))
 
 
+def f16_bytes_of(kv_bytes: int, kv_cache_type: Optional[str]) -> int:
+    """The f16 size, rounded up, of a KV cache that takes *kv_bytes* in
+    *kv_cache_type* (None means f16). Raises ValueError for a value that is not
+    one of :data:`KV_CACHE_TYPES`."""
+    if kv_cache_type is None:
+        return int(kv_bytes)
+    ggml_type_id(kv_cache_type)
+    num, den = _BYTES_PER_ELEMENT[kv_cache_type]
+    return -((-int(kv_bytes) * 2 * den) // num)
+
+
 def apply_kv_cache_type(cp: Any, kv_cache_type: Optional[str]) -> None:
     """Set *cp*'s ``type_k`` and ``type_v`` for *kv_cache_type*. None or ``f16``
     leaves *cp* untouched (llama.cpp's own default is f16). Raises ValueError

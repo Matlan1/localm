@@ -1573,6 +1573,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         context = meta.get("context")
         self.live_context = context if isinstance(context, dict) else None
         self._follow_ctx_ceiling(self.live_context)
+        if not (self.encoder_decoder or getattr(self, "_diffusion_loaded", False)):
+            self._say_ctx_window(self.effective_ctx_max)
         n_layers = meta.get("n_layers")
         if isinstance(n_layers, int) and n_layers > 0:
             from localm.model_meta import store_n_layers

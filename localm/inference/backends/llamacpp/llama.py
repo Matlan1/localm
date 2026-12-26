@@ -5062,6 +5062,22 @@ class LlamaCpp:
         elif offload_kqv:
             self._kv_ram_notice = None
         self._offload_kqv = offload_kqv
+        self.copied_cells = 0
+
+    # Cells of the longest conversation read by a batch of at least
+    # copying_batch tokens since the live context was created.
+    copied_cells = 0
+    # _vulkan_copy.copying_batch of the loaded model; set by the worker after a load.
+    copying_batch = 256
+    # Whether the runtime copies a layer of the KV cache for such a batch
+    # (VramSizingMixin._engine_copy_per_token); set by the worker after a load.
+    engine_copies = False
+
+    def note_batch(self, cells: int, tokens: int) -> None:
+        """Count a decoded batch of *tokens* tokens of one conversation that
+        then holds *cells* cells (:attr:`copied_cells`)."""
+        if tokens >= self.copying_batch:
+            self.copied_cells = max(self.copied_cells, int(cells))
 
     def take_kv_ram_notice(self) -> Optional[int]:
         """The cells of the context that last moved the KV cache from VRAM to
@@ -6299,6 +6315,7 @@ class LlamaCpp:
                 if check is not None and self._stop_check_says_stop(check):
                     self._prefill_stopped(i, n)
                 return ret
+            self.note_batch(end, len(chunk))
             self._after_prefill_chunk(chunk, i)
             if end == cut:
                 self._save_checkpoint(prompt_tokens[:cut])

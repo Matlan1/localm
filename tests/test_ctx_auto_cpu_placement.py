@@ -94,7 +94,7 @@ class TestCpuOnly:
         printed = []
         monkeypatch.setattr(_sizing.console, "print", lambda s, *a, **k: printed.append(s))
         b, _ = make(0, vram=80 * GIB, ram=8 * GIB)
-        assert b._effective_ctx_max() == 40960
+        b._say_ctx_window(b._effective_ctx_max())
         assert printed == ["[dim]  ctx auto : window may grow to 40,960 tokens "
                            "(from free RAM)[/dim]"]
 
@@ -250,6 +250,7 @@ class TestFullOffloadUnchanged:
         b, _ = make(99, vram=8 * GIB, ram=1 * GIB)
         window = b._auto_ctx_sized(capped=False)[0]
         assert b._effective_ctx_max() == window
+        b._say_ctx_window(window)
         assert printed == [f"[dim]  ctx auto : window may grow to {window:,} tokens "
                            "(from free VRAM)[/dim]"]
 
@@ -273,6 +274,7 @@ class TestCeilingPastVram:
         assert spill > max(vram_window, 65536)
         assert b._effective_ctx_max() == spill
         assert b.ctx_vram_window == vram_window
+        b._say_ctx_window(spill)
         assert printed == [f"[dim]  ctx auto : window may grow to {spill:,} tokens "
                            "(from free VRAM, past it in free RAM)[/dim]"]
 
@@ -358,6 +360,7 @@ class TestMultiGpuPlacement:
         assert tokens == _ceiling(6 * GIB - cpu_held - CTX_RAM_MARGIN_BYTES,
                                   PER_TOKEN // 2)
         assert readers.ram_calls == 2
+        b._say_ctx_window(tokens)
         assert printed == [f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
                            "(from the free VRAM of each GPU and free RAM)[/dim]"]
 

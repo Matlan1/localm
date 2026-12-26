@@ -25,10 +25,40 @@ async function page(lang = "en", may = ALL, network_bind = false, load = loadApp
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
   await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, scanText, updateText, REMEDIES, setRights, toast, showInlineError,
-    streamJob, pageInferenceError, t };`);
+    streamJob, pageInferenceError, renderChat, chat, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
   return window;
+}
+
+const CARD_FULL = {
+  en: "The graphics card had no free memory left, so the model stopped in the middle of this reply. It loads again with your next message.",
+  de: "Der Grafikspeicher war voll, deshalb ist das Modell mitten in dieser Antwort stehen geblieben. Mit Ihrer nächsten Nachricht wird es wieder geladen.",
+  es: "La tarjeta gráfica se quedó sin memoria libre, por eso el modelo se detuvo en mitad de esta respuesta. Se vuelve a cargar con tu próximo mensaje.",
+  fr: "La carte graphique n'avait plus de mémoire libre, le modèle s'est donc arrêté au milieu de cette réponse. Il se recharge avec votre prochain message.",
+};
+for (const [lang, said] of Object.entries(CARD_FULL)) {
+  test(`${lang}: a reply lost to a full graphics card says so`, async () => {
+    const { __p: p } = await page(lang);
+    const shown = p.pageInferenceError(`Half an answer\n[inference error: ${CARD_FULL.en}]`);
+    assert.equal(shown, `Half an answer\n\n${said}`);
+    assert.equal(p.pageInferenceError(`\n[inference error: ${CARD_FULL.en}]`), said);
+  });
+}
+
+for (const [text, notes] of [[CARD_FULL.en, 0], ["the model process died", 1]]) {
+  test(`a failed reply says it failed ${notes ? "beside" : "only in"} its own words: ${text.slice(0, 25)}`, async () => {
+    const window = await page("de");
+    const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" },
+      { role: "assistant", failed: true, content: `Half\n[inference error: ${text}]` }] };
+    window.__p.chat.conversations = [conv];
+    window.__p.chat.activeId = "c1";
+    window.__p.renderChat();
+    const shown = window.document.getElementById("chat-messages").textContent;
+    assert.equal(shown.split("Generierung fehlgeschlagen").length - 1, notes);
+    assert.equal(shown.includes("[inference error"), !!notes);
+    if (!notes) assert.ok(shown.includes(CARD_FULL.de));
+  });
 }
 
 for (const lang of Object.keys(LANGS)) {

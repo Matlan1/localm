@@ -139,6 +139,9 @@ def test_spawn_hands_the_shared_value_to_the_worker_entry(monkeypatch):
         def Queue(self):
             return real_ctx.Queue()
 
+        def RawValue(self, kind, value):
+            return real_ctx.RawValue(kind, value)
+
         def Process(self, target, args, name, daemon):
             seen["target"], seen["args"] = target, args
             return types.SimpleNamespace(start=lambda: None)
