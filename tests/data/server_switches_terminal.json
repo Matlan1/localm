@@ -19,6 +19,7 @@
  "localm/model_manager/registry.py": 5,
  "localm/netname.py": 1,
  "localm/plugins/coder/agent/execution.py": 1,
+ "localm/plugins/coder/agent/rights.py": 1,
  "localm/plugins/coder/display.py": 1,
  "localm/plugins/coder/doctor.py": 3,
  "localm/plugins/coder/languages/linters.py": 2,
