@@ -104,7 +104,7 @@ window.fetch = async function (input, init) {
       const url = _requestUrl(input);
       if (_sameOriginUrl(url) && !_isSessionLogin(url)) {
         dropSignedOut();
-        lockUI(t(sentShellToken(hdrs) ? "keygate.keyCreated" : "keygate.sessionEnded"));
+        lockUI(sentShellToken(hdrs) ? "keygate.keyCreated" : "keygate.sessionEnded");
       }
     }
   } catch { /* fall through with the original response */ }
@@ -146,14 +146,13 @@ if ($("install-gate-install")) $("install-gate-install").onclick = () => {
 // none that works, show ONLY the onboarding - do NOT reveal the app shell or
 // load any /api data behind an unsatisfied gate. window.__localmLocked lets late
 // boot steps (deep-link restore, pages.js) bail too.
-export function lockUI(message) {
+// *key* names the sentence the gate shows (showKeyGate).
+export function lockUI(key = "keygate.required") {
   window.__localmLocked = true;
   setLanguageReloadOpen(false);
   const app = $("app");
   if (app) app.style.display = "none";          // nothing of localm behind the gate
-  showKeyGate(message || t("keygate.required"));
-  // The default message follows a language change, like the rest of the gate.
-  if (!message && $("key-gate-msg")) $("key-gate-msg").dataset.i18n = "keygate.required";
+  showKeyGate(key);
 }
 export function unlockUI() {
   window.__localmLocked = false;
@@ -702,7 +701,7 @@ export async function bootAuthProbe() {
   if (status === 403 && window.__LOCALM_DOOR__) {
     if (_onLoopback() && !(_shellResetTried() && window.__LOCALM_DOOR__.port)) {
       await onShellTokenRejected();
-    } else lockUI(t("keygate.otherComputer"));
+    } else lockUI("keygate.otherComputer");
     return false;
   }
   if (status === 401) {
@@ -717,7 +716,7 @@ export async function bootAuthProbe() {
       await reloadApp();
       return false;
     }
-    lockUI(configUnreadable ? t("keygate.configUnreadable") : undefined);
+    lockUI(configUnreadable ? "keygate.configUnreadable" : undefined);
     return false;
   }
   // Authed (or open / loopback mode): clear recovery flags and reveal the app.

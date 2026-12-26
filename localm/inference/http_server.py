@@ -6127,8 +6127,10 @@ def caller_recorder(recorder, request: Request):
     caller of *request*: its ``X-Client-Id`` surface and
     ``X-Localm-Session-Mode`` apply only to an owner caller (open mode, or an
     ADMIN key or session); any other caller is recorded under the server's
-    mode. Returns a :class:`localm.audit.CallerRecorder`."""
-    return recorder.for_caller(*_owner_caller_headers(request))
+    mode. Returns a :class:`localm.audit.CallerRecorder`, which knows whether the
+    request comes from another program's web page (``security.other_page``)."""
+    from localm.inference.app_assembly.security import other_page
+    return recorder.for_caller(*_owner_caller_headers(request), other_page=other_page(request))
 
 
 def request_session_mode(request: Request):
@@ -8214,6 +8216,7 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     log and transcript of the session mode in force when it is recorded, and
     *transcript* is ignored."""
     from localm.audit import CallerRecorder, SessionRecorder
+    page = {"page": True} if getattr(audit, "other_page", False) is True else {}
     if isinstance(audit, (SessionRecorder, CallerRecorder)):
         audit, transcript, _mode = audit.current()
     if audit is None:
@@ -8224,8 +8227,8 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
         user_text = _last_user_text(messages)
         last = next((m for m in reversed(messages) if is_user_written(m)), {})
         audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
-                   again=bool(last.get("again")), learn=last.get("learn"))
-        audit.llm(reply)
+                   again=bool(last.get("again")), learn=last.get("learn"), **page)
+        audit.llm(reply, **page)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
         if transcript is not None:

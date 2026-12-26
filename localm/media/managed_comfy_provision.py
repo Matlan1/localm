@@ -223,11 +223,14 @@ def _run(cmd: list, *, cwd: Optional[Path] = None, on_progress: ProgressCb = Non
     is killed.
 
     A ``pip install`` whose package indexes the network policy refuses
-    (:func:`localm.pyinstall.check_command`) is not started: (False, reason)."""
+    (:func:`localm.pyinstall.check_command`) is not started: (False, reason). One
+    without a *cwd* starts where :func:`localm.pyinstall.placed` says."""
     from localm import pyinstall
     if pyinstall.is_install_command(cmd):
         try:
             pyinstall.check_command(cmd, cwd)
+            if cwd is None:
+                cmd, cwd = pyinstall.placed(cmd)
         except pyinstall.InstallRefused as e:
             _emit(on_progress, str(e))
             return False, str(e)

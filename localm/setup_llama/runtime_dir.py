@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from localm import config, hwdetect, runtime_location, selfcmd, uv_tool
+from localm import config, hwdetect, pyinstall, runtime_location, selfcmd, uv_tool
 from localm.debuglog import logger
 from localm.setup_llama._common import _net_allowed, console
 from localm.setup_llama.library_files import RUNTIME_SUBDIRS
@@ -354,7 +354,8 @@ def _install_runtime_wheel(pkg_dir: Path) -> bool:
     local dir is a smaller leak than a full torch download, but build isolation still
     pulls the build backend (setuptools/wheel) into the tool's cache, and either tool
     would otherwise put it in a per-user location OUTSIDE the data dir. See
-    ``config.contained_pip_env``."""
+    ``config.contained_pip_env``. ``--python`` names the environment uv installs
+    into, whatever folder it starts in (:func:`localm.pyinstall.placed`)."""
     # Already importable means the package ships in this install (a wheel built
     # with runtime/localm_llama_runtime in it), so its lib/ is provisioned in
     # place and there is nothing to install. Running the editable install here
@@ -372,10 +373,15 @@ def _install_runtime_wheel(pkg_dir: Path) -> bool:
     uv = uv_tool.own_uv(uv_tool.install_root())
     commands = [selfcmd.module_argv("pip", "install", "-e", str(pkg_dir))]
     if uv:
-        commands.insert(0, [uv, "pip", "install", "-e", str(pkg_dir)])
+        commands.insert(0, [uv, "pip", "install", "--python", sys.executable, "-e", str(pkg_dir)])
     for cmd in commands:
         try:
-            r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", env=env)
+            cmd, folder = pyinstall.placed(cmd)
+        except pyinstall.InstallRefused as e:
+            last_err = str(e)
+            break
+        try:
+            r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, cwd=folder)
             if r.returncode == 0:
                 return True
             # Keep the real pip/uv failure instead of discarding it, so the user

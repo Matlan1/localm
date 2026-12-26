@@ -3682,6 +3682,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 
 /* Text filter above the Registered-models table. */
 .models-search-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;

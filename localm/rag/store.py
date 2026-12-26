@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from localm.jsonl import split_jsonl  # noqa: F401
+from localm.pathsafe import is_unc_or_device_path
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
 from .bm25 import BM25
 from .collection_lock import (CollectionLockedError, collection_write_lock,
@@ -600,12 +601,14 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored
         spelling, the path resolved the way ``add_paths`` stores it, or a
-        spelling that differs only in separators and (on Windows) case."""
+        spelling that differs only in separators and (on Windows) case. A UNC or
+        device path is compared as text and never opened."""
         docs = self._meta.get("docs", {})
         if source in docs:
             return source
         try:
-            resolved = str(Path(source).expanduser().resolve())
+            path = Path(source).expanduser()
+            resolved = str(path if is_unc_or_device_path(str(path)) else path.resolve())
         except (OSError, RuntimeError, ValueError):
             resolved = source
         if resolved in docs:

@@ -26,7 +26,7 @@ function gateWith(fetchImpl) {
   let reloads = 0;
   try { Object.defineProperty(window.location, "reload", { configurable: true, value: () => { reloads++; } }); }
   catch { /* jsdom */ }
-  window.showKeyGate("This LocaLM server requires an API key.");
+  window.showKeyGate("keygate.required");
   return { window, reloads: () => reloads };
 }
 
@@ -70,7 +70,7 @@ test("showing the sign-in screen again hides a revealed key", () => {
   const { window } = gateWith(async () => res(200, {}));
   const input = window.document.getElementById("key-gate-input");
   input.type = "text";
-  window.showKeyGate("again");
+  window.showKeyGate("keygate.required");
   assert.equal(input.type, "password");
 });
 
