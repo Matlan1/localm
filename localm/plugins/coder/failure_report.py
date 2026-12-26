@@ -27,8 +27,8 @@ _PYTEST_GROUP = re.compile(r"^=+ (?:FAILURES|ERRORS) =+$")
 _PYTEST_ANY_GROUP = re.compile(r"^={3,} .+ ={3,}$")
 _PYTEST_ITEM = re.compile(r"^_{2,} (.+?) _{2,}$")
 _PYTEST_SUMMARY = re.compile(
-    r"^[\s=]*(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
-    r"[^\n]*? in [\d.]+s[^=\n]*?)\s*=*\s*$")
+    r"^[\s=]*+((?>\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
+    r"[^\n]* in [\d.]+s)[^=\n]*+)=*+\s*$")
 _PYTEST_KEY = re.compile(r"^(?:>|E\s|\S+\.\w+:\d+)")
 _PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?=\S*(?:::|\.py))([^\s\[]+(?:\[.*?\](?= - |$)|\S*))")
 _UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S.*)$")
@@ -104,7 +104,7 @@ class _Tool(NamedTuple):
 
 
 _MAVEN_END = re.compile(r"^\[(?:INFO|ERROR|WARNING)\]")
-_JAVA_KEY = re.compile(r"Error|Exception|expected|\bat .+\.(?:java|kt|kts|groovy):\d+")
+_JAVA_KEY = re.compile(r"Error|Exception|expected|\bat (?:(?!\bat ).)+\.(?:java|kt|kts|groovy):\d+")
 _TOOLS = (
     # cargo nextest
     _Tool(re.compile(r"^ +(?:TRY \d+ )?(?:FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG\w+) \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$"),
@@ -117,16 +117,16 @@ _TOOLS = (
           re.compile(r"^(?:test (?:\S.* \.\.\. |result: )|failures:$)"), re.compile(r"^test result: FAILED\..*"),
           re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion")),
     # Maven, Surefire 3 and 2
-    _Tool(re.compile(r"^(?:\[ERROR\] )?(?!Tests run:)(\S.*?)(?: --|  ) ?Time elapsed: .*<<< (?:FAILURE|ERROR)!"),
+    _Tool(re.compile(r"^(?:\[ERROR\] )?(?!Tests run:)(?>(\S.*?)(?: --|  ) ?Time elapsed: ).*<<< (?:FAILURE|ERROR)!"),
           _MAVEN_END, re.compile(r"^(?:\[ERROR\] )?(Tests run: \d+, .*\d)$"), _JAVA_KEY,
           passed=re.compile(r"^\[WARNING\] ([\w.$]+)$")),
     # Gradle
     _Tool(re.compile(r"^(?!> )(?=.* > )(\S.*\S) FAILED$"),
-          re.compile(r"^(?:> Task |\d+ (?:tests? completed|actionable tasks?)|FAILURE: |BUILD )|^\S.* > .* (?:PASSED|SKIPPED)$"),
+          re.compile(r"^(?:> Task |\d+ (?:tests? completed|actionable tasks?)|FAILURE: |BUILD )|^\S(?>.*? > ).* (?:PASSED|SKIPPED)$"),
           re.compile(r"^\d+ tests? completed, .*"), _JAVA_KEY,
           has=re.compile(r"^(?:> Task :|\d+ tests? completed, |BUILD FAILED|FAILURE: Build )")),
     # .NET with VSTest; the line of xUnit is the same in every language
-    _Tool(re.compile(r"^(?:  Failed (\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
+    _Tool(re.compile(r"^(?:  Failed (?=.*\]$)(\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
           re.compile(r"^  (?:Passed|Skipped) \S|^\S+!\s+[-:] "), re.compile(r"^\S+!\s+[-:] .*"),
           re.compile(r"Error|Exception|Expected|Actual|\.(?:cs|fs|vb):line \d+")),
     # .NET with Microsoft.Testing.Platform

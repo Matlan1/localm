@@ -160,7 +160,7 @@ def _cargo(text: str) -> tuple[str, str]:
 
 
 # Maven's line for a plugin that runs: --- plugin:version:goal (id) @ project ---
-_MAVEN_STEP = re.compile(r"--- ([\w.-]+):[\w.-]+:([\w.-]+) \(([^)\n]*)\) @ ")
+_MAVEN_STEP = re.compile(r"--- ([\w.-]+):[\w.-]+:([\w.-]+) \(((?:(?!--- )[^)\n])*)\) @ ")
 # Goals with "test" in their name or id that only prepare or package.
 _MAVEN_BUILDS = re.compile(r"compile|resource|source|jar|generate|stubs|javadoc|report|check|prepare",
                            re.IGNORECASE)
@@ -421,7 +421,7 @@ def _js(text: str) -> tuple[str, str]:
 _MAKE_IGNORED = re.compile(
     r"^\S*make(?:\.exe)?(?:\[\d+\])?: (?!.*clean\]).*\(ignored\)[ \t]*$", re.M | re.IGNORECASE)
 _MAKE_FAILED = re.compile(
-    r"^\S*make.*(?:Error 13[2-9]|core dumped|Segmentation fault|Aborted|Bus error|Illegal instruction|Floating point)"
+    r"^(?>\S*?make)(?>.*?(?:Error 13[2-9]|core dumped|Segmentation fault|Aborted|Bus error|Illegal instruction|Floating point))"
     r".*\(ignored\)|^[ \t]*FAIL(?:ED)?\b", re.M)
 # make's lines for a target that needed no work, the second for the target of the tests.
 _MAKE_IDLE = re.compile(
@@ -496,13 +496,13 @@ _NOT_BUILT = {
                re.compile(r"^(?:> Task :\S*[tT]est|\d+ tests? completed, .*)$", re.M),
                re.compile(r"^\d+ tests? completed, [1-9]\d* failed", re.M)),
     # A line of MSBuild ends in the project file, unlike a compiler message that a test quotes.
-    "dotnet": (re.compile(r": error (?:CS|FS|BC)\d+: [^\n]*\.\w*proj(?:::[^\]\n]*)?\][ \t]*$", re.M), _DOTNET_TOTAL,
+    "dotnet": (re.compile(r": error (?:CS|FS|BC)\d+: (?:(?!: error (?:CS|FS|BC)\d)[^\n])*\.\w*proj(?:::(?:(?!\.\w*proj::)[^\]\n])*)?\][ \t]*$", re.M), _DOTNET_TOTAL,
                re.compile(r"^[ \t]*\S+![ \t]+[-:] [^:,\n]+: +[1-9]", re.M)),
 }
 # A part of a command line that only enters a folder or sets a variable.
 _ENTERS_ONLY = re.compile(r"[\s(]*(?:cd|pushd|export|set)\s")
 _GRADLE_NO_MATCH = re.compile(r"^(Execution failed for task .*)\n> No tests found for given includes", re.M)
-_NO_MATCH = re.compile(r"No tests matching pattern .* were executed|^> No tests found for given includes"
+_NO_MATCH = re.compile(r"No tests matching pattern (?:(?!No tests matching pattern ).)* were executed|^> No tests found for given includes"
                        r"|^> There are test sources present and .* did not discover any tests|^Test run summary: Zero tests ran", re.M)
 
 
@@ -521,7 +521,7 @@ def not_there(output: str, names: list[str]) -> list[str]:
 def _asked_as(shown: str) -> set[str]:
     """The whole names by which the test that a run shows as *shown* can be asked for."""
     if re.match(r"[^:]*\.py::", shown):                        # pytest: without its values, its file, its class
-        parts = re.sub(r"\[.*\]$", "", shown).split("::")
+        parts = re.sub(r"^([^\[]*+)\[.*\]$", r"\1", shown).split("::")
         return {shown, parts[-1], shown.split("::")[-1], *("::".join(parts[:end]) for end in range(1, len(parts) + 1))}
     if "::" in shown:                                          # cargo: without its modules
         return {shown, shown.rpartition("::")[2]}

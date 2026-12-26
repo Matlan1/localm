@@ -28,7 +28,7 @@ NOT_FETCHED = re.compile(
     r"|--offline was specified|was not found in any of the following sources|No cached version of|\berror NU1\d{3}\b"
     r"|\bNETSDK10(?:04|05|47|64)\b|\bENOTCACHED\b|Network access disabled by the environment|npx canceled due to missing packages"
     r"|; GOTOOLCHAIN=local\)|^error: toolchain '.*' is not installed|No matching distribution found for |network was disabled"
-    r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency .* not found"
+    r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency (?:(?!ERROR: Dependency ).)* not found"
     r"|missing go\.sum entry|no required module provides|Could not (?:resolve|GET) |no matching package named", re.M)
 
 # The lines with which a compiler, an interpreter or a build tool places an error in FILE.
@@ -39,7 +39,7 @@ _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Z
     r"^e: FILE:(?:\d+:\d+| \(\d+, \d+\))", r"^\[ERROR\] FILE: ?[\[(]\d+, ?\d+[\])]",                    # Kotlin, Maven
     r"^error(?:\[E\d+\])?: .*\n(?:[ |].*\n){0,3}? *--> FILE:\d+:\d+",                                   # rustc
     r"^# \S.*\n(?:(?!# |FAIL|ok ).*\n)*?(?:vet: )?FILE:\d+:\d+: ", r"^(?P<file>go\.mod):\d+: ",         # Go
-    r"^(?:E +)? *File \"FILE\", line \d+\n(?:.*\n){1,3}?(?:E +)?(?:Syntax|Indentation|Tab)Error: ",     # Python
+    r"^(?:E ++)? *File \"FILE\", line \d+\n(?:.*\n){1,3}?(?:E +)?(?:Syntax|Indentation|Tab)Error: ",     # Python
     r"^(?: ?Exception during run: )?FILE:\d+\n(?:.*\n){1,4}?SyntaxError: ",                            # Node
     r"^error: (?:SyntaxError|The module's source|Module not found|Relative import|Expected|Unexpected)"
     r"(?:(?!\nerror: )[\s\S]){0,1500}?\bat FILE:\d+:\d+",                                               # Deno, bun
@@ -49,7 +49,7 @@ _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Z
     r"^error: .{0,300}\bconfig.{0,300}?FILE(?![\w./\\-])", r"^npm (?:error|ERR!) code EJSONPARSE\nnpm (?:error|ERR!) path FILE$"))
 _NO_PLACE = re.compile(r"^(?:CSC|FSC|VBC) : error [A-Z]+\d+: |undefined reference to |unresolved external symbol |multiple definition of "
                        r"|Undefined symbols for |duplicate symbol ", re.M)
-_ENTERED = re.compile(r"Entering directory [`'\"](.+?)['\"]$", re.M)
+_ENTERED = re.compile(r"Entering directory [`'\"]((?:(?!Entering directory ).)+?)['\"]$", re.M)
 # A module that code asks for when it is loaded and that is not there, or not what the code expects.
 _NO_MODULE = re.compile(r"^(?:E +\w+: (?:No module named|cannot import name '.*' from)|(?: ?Exception during run: )?\w*Error\b.*: Cannot find "
                         r"(?:module|package)) '(?:file://)?([^'\n]{1,500})'", re.M)
@@ -64,7 +64,7 @@ _CRASHED = re.compile(
     rf"|finished with non-zero exit value {_CODES}|Process Exit Code: {_CODES}", re.M)
 # The lines of C test programs about a failed test: its place or its name; and how many failed.
 _FAILED_AT = re.compile(r"^(?:.{0,200}: )?(?P<file>[^\s:]+\.\w+):\d+: (?:Failure$|FAILED:|.{0,300}Assertion\b.*\bfailed)"
-                        r"|^(?P<place>[^\s:]+\.\w+):\d+:\w+:FAIL\b|Assertion failed: .*\bfile (?P<name>[^\s,]+), line \d", re.M)
+                        r"|^(?P<place>[^\s:]+\.\w+):\d+:\w+:FAIL\b|Assertion failed: (?:(?!Assertion failed: ).)*\bfile (?P<name>[^\s,]+), line \d", re.M)
 _FAILED_TEST = re.compile(r"^(?:\[  FAILED  \] (?=[\w/]+\.)|FAIL: +|thread '(?=.* has overflowed its stack))([^\s']+)", re.M)
 _SOME_FAILED = re.compile(r"^\D{0,20}[1-9]\d* (?:of|/|out of) \d+ tests? failed\b|^ +Errors +[1-9]\d* errors?$", re.M)
 
@@ -343,7 +343,7 @@ def named_for(root: Path, file: str, passed: Iterable[str]) -> bool:
     stem = re.sub(r"(?i)^(?:unit)?tests?(?:[_-]|(?=[A-Z])|$)|(?:^|[_-])(?:unit)?tests?$|(?<=[a-z\d])Tests?$", "", Path(file).stem)
     word = re.compile(rf"(?i)(?<![a-z\d]){re.escape(stem)}(?![a-z\d])|{re.escape(stem) if len(stem) > 3 else '(?!)'}")
     declared = set(re.findall(r"TEST(?:_F|_P|_CASE|_SUITE)?\s*\(\s*\"?((?<=\")[^\"]*|\w+)", _read(root / file)))
-    return any(word.search(name) or name in declared or any(part in declared for part in re.findall(r"(\w+)\.\w+(?:/\w+)*$", name)) for name in passed)
+    return any(word.search(name) or name in declared or any(part in declared for part in re.findall(r"(?<!\w)(\w+)\.\w+(?:/\w+)*$", name)) for name in passed)
 
 
 def _file_word(file: str) -> re.Pattern:

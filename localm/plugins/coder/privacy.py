@@ -250,11 +250,30 @@ _ZSH_PREFIX = re.compile(rb"^: \d+:\d+;")
 _BASH_TIME = re.compile(rb"^#\d+\r?\n?$")
 _BETWEEN_COMMANDS = "|&;()\n"
 _HEREDOC = re.compile(rb"(?<![<\d])<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*)")
-# The text of a here-document or here-string, from behind its first line to its end.
-_HERE_TEXT = re.compile(r"(?<![<\d])<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*)['\"]?([^\n]*)\n(?:[^\n]*\n)*?"
-                        r"[ \t]*\1[ \t]*(?=\n|$)|@(['\"])[ \t]*\n(?:[^\n]*\n)*?\3@")
+# The start of a here-document or here-string.
+_HERE_STARTS = re.compile(r"(?<![<\d])<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*+)['\"]?|@(['\"])[ \t]*(?=\n)")
 _QUOTE = {b"": re.compile(rb"(?s)\\.|(?:^|(?<=\s))#[^\n]*|['\"]"),
           b"'": re.compile(rb"'"), b'"': re.compile(rb'(?s)\\.|"')}
+
+
+def _without_here_texts(command: str) -> str:
+    """*command* without its here-documents and here-strings; what stands behind the start of one in the same line stays."""
+    ends: dict[str, list[int]] = {}
+    lines = list(re.finditer(r"^[^\n]*$", command, re.M))
+    for line in lines:
+        if line[0].startswith(("'@", '"@')):
+            ends.setdefault(line[0][:2], []).append(line.start() + 2)
+        elif (name := line[0].strip(" \t")).isidentifier():
+            ends.setdefault(name, []).append(line.end())
+    kept, at, breaks = [], 0, [line.end() for line in lines]
+    for start in _HERE_STARTS.finditer(command):
+        first_line = breaks[bisect.bisect_left(breaks, start.end())]
+        places = ends.get(start[1] or f"{start[2]}@", [])
+        found = bisect.bisect_right(places, first_line)
+        if start.start() >= at and found < len(places):
+            kept += [command[at:start.start()], command[start.end():first_line]]
+            at = places[found]
+    return "".join(kept) + command[at:]
 
 
 def _history_kind(path: Path, data: bytes) -> str:
@@ -340,7 +359,7 @@ def _starts_coder(command: str, binary_name: str) -> bool:
         return program == binary_name.lower() or program == "localm" and next(
             (word.lower() for word in rest if not word.startswith("-")), "") == "coder"
 
-    lexer = shlex.shlex(_HERE_TEXT.sub(lambda m: m[2] or "", command), posix=True, punctuation_chars=_BETWEEN_COMMANDS)
+    lexer = shlex.shlex(_without_here_texts(command), posix=True, punctuation_chars=_BETWEEN_COMMANDS)
     lexer.whitespace, lexer.whitespace_split = " \t\r", True
     words: list[str] = []
     try:

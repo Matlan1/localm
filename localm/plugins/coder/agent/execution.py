@@ -387,7 +387,7 @@ class _WriteLoopState:
 
 
 _KIND_QUOTED_RE = re.compile(r"`[^`]*`|\"[^\"]*\"|'[^']*'")
-_KIND_PATH_RE = re.compile(r"\S*[/\\]\S*|\S+\.\w+\b")
+_KIND_PATH_RE = re.compile(r"(?<!\S)(?:\S*[/\\]\S*|\S+\.\w+\b)")
 
 
 def _write_failure_kind(output: str) -> str:

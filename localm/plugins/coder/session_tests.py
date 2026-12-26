@@ -625,7 +625,7 @@ class SessionTests:
         return self._test_files_in("\n".join(
             ln for ln in printed.splitlines()
             if not re.match(r"\s*(?:>|\$|\+)\s", ln) and not re.search(r"skip|deselect|warn|no tests|not found", ln, re.I)
-            and re.search(r"\.py(?:::\S+)?\s+(?:PASSED|FAILED|[.FEsxX]+(?:\s|$))|\b(?:PASS|FAIL)\b|[\u2713\u2714\u221a\u276f\u00d7]",
+            and re.search(r"\.py(?:::(?:(?!\.py::)\S)+)?\s+(?:PASSED|FAILED|[.FEsxX]+(?:\s|$))|\b(?:PASS|FAIL)\b|[\u2713\u2714\u221a\u276f\u00d7]",
                           ln)), base)
 
     def _test_files_in(self, text: str, base: Path) -> set[str]:
@@ -752,7 +752,7 @@ class SessionTests:
         new.unnamed = not listed.passed and any(tool.hides_passed and re.match(tool.labels, runner) for tool in languages.TEST_TOOLS)
         new.whole = listed.whole and "|" not in command
         early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
-            r"!+ (?:Interrupted|stopping after)|INTERNALERROR", text))
+            r"! (?:Interrupted|stopping after)|INTERNALERROR", text))
         new.exact = bool(early) or words is None and bool(runner) or any(w.startswith("-") or _ASSIGNMENT.match(w) for w in kept)
         if new.state == "failed":
             shown = self._test_files_in("\n".join(
@@ -1492,7 +1492,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             others = _others_ran(at, text) if kind == "js" and len(members) == 1 and _takes_files(at) else ""
             named = [inside[file] for file in own_run.shown_files(list(inside), text)] or (
                 members if len(members) == 1 and (kind == "python" or _takes_files(at) and others != "named") and (state == RAN or verdict(text) == PASSED) and not re.search(
-                    rf"\u2193.*{re.escape(Path(members[0]).name)}", text) else [])
+                    rf"\u2193[^\u2193\n]*{re.escape(Path(members[0]).name)}", text) else [])
             if left := [m for m in members if m not in named]:
                 outputs.append(outcome.leave(left, "nothing shows that it ran"))
             states += ["passed"] if named else []

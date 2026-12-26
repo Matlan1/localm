@@ -25,7 +25,7 @@ KOTLIN = Language(
     name="kotlin", tests_in="src/test/kotlin", shown="Kotlin", endings=(".kt", ".kts"), aliases=("kt",),
     not_in=left_out((".kts",), "text"),
     grammar="kotlin", lexer=Lexer(nested_comments=True, triple=True),
-    version_program=(("-version",), r"(?:kotlinc-jvm|Kotlin)\D*(\d+\.\d+(?:\.\d+)?)"),
+    version_program=(("-version",), r"(?:kotlinc-jvm|Kotlin)(?:(?!kotlin)\D)*(\d+\.\d+(?:\.\d+)?)"),
     outline=(("class", CLASS_LIKE), ("function", FUN_KEYWORD)),
     folders=(".kotlin",), test_tools=("gradle", "maven"),
     test_family="jvm", test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,

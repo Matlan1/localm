@@ -318,13 +318,15 @@ class _Found(NamedTuple):
 
 def _without_redirect(part: str) -> str:
     """*part* of a command line up to the redirection of its output."""
-    return re.sub(rf"({_QUOTED})|(?<!\s)\s*(?:\d|&)?>.*$", lambda m: m.group(1) or "", part)
+    last_line = part.rstrip("\r\n").rfind("\n")
+    return next((part[:found.start()] for found in re.finditer(rf"{_QUOTED}|(?<!\s)\s*(?:\d|&)?(>)", part)
+                 if found[1] and found.end() > last_line), part)
 
 
 def _part_call(part: str) -> Optional[_Found]:
     """The test run in one part of a command line, also one inside the command a
     shell is given there."""
-    bare = re.sub(r"^(?:&\s*|[({]\s*)+|\s*[)}]\s*$", "", part)
+    bare = re.sub(r"^(?:&\s*|[({]\s*)+|(?<!\s)\s+[)}]\s*$|[)}]\s*$", "", part)
     words: Optional[list[str]] = _WORD.findall(_without_redirect(bare))
     given: list[str] = []
     while words:
@@ -422,7 +424,7 @@ _PICKS_BARE = re.compile(
 _PICKS_SHORT = re.compile(r"(?:jest|npm|yarn|pnpm) -[of]|pnpm -r|mvnw? -N")
 # What may stand before a test run: entering a folder, setting a variable.
 _ENTERS = re.compile(r"\s*cd\s+(?:/d\s+)?(\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*")
-_SETS = re.compile(r"\s*(?:set|export)\s+\"?([A-Za-z_]\w*=[^&;|\"\r\n]*)\"?\s*&&\s*")
+_SETS = re.compile(r"\s*(?:set|export)\s+\"?([A-Za-z_]\w*=[^&;|\"\r\n]*+)\"?\s*&&\s*")
 # Programs that pass on or shorten what a test run prints.
 _SHORTENS = re.compile(r"(?:tail|head|grep|findstr|Select-(?:Object|String))(?:\.exe)?(?=\s|$)", re.IGNORECASE)
 

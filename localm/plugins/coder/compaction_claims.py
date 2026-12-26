@@ -25,7 +25,7 @@ _PASS_CLAIM = re.compile(
     r"\b(?:tests?\s+(?:all\s+)?pass(?:es|ed|ing)?|all\s+tests\s+pass|passes|passing|"
     r"verified|green)\b", re.IGNORECASE)
 
-_MARK = re.compile(r"\s*\[(?:claim|not confirmed:[^\]]*)\]\s*$")
+_MARK = re.compile(r"(?<!\s)\s*\[(?:claim|not confirmed:(?:(?!\[not confirmed:)[^\]])*)\]\s*$")
 
 CLAIM_NOTE = (
     "(Written by the model from the earlier part of the session. A line that says work "

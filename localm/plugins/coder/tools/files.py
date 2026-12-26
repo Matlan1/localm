@@ -1441,7 +1441,7 @@ def _write_refusal(rel, existed: bool, reason: str, content: str = "") -> str:
                                              if existed else "does not exist."))
 
 
-_HEADER_LINE_RE = re.compile(r"^(\s*)(?:async\s+def|def|class)\s+\w+.*:\s*(?:#.*)?$")
+_HEADER_LINE_RE = re.compile(r"^(\s*)(?:async\s+def|def|class)\s+\w.*:\s*(?:#.*)?$")
 _ERROR_CONTEXT_BEFORE = 3
 _ERROR_CONTEXT_AFTER = 2
 _TRIPLE_QUOTES = ('"' * 3, "'" * 3)

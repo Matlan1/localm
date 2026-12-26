@@ -30,8 +30,8 @@ _SHOWN_COMMAND = 60
 # What git_status, git_diff and git_log tell too, or read_file does, and commands whose answer no file tool gives.
 _GIT_LOOK = re.compile(r"git (?:status|diff|log --oneline|show [^\s:]+:\S+)(?: [^;&|<>`$\n]*)?")
 # A look at what find or another look found: the part that hands it to a program that only reads.
-_LOOKS_ON = re.compile(r" -exec (?:grep|cat|head|tail|wc) [^;&|<>`$\n]*?(?:\\;|';'|\+)(?=\s|$)"
-                       r"|\s*\|\s*xargs (?:-(?:0|r|n ?\d+) )*(?:grep|cat|head|tail|wc)(?: [^;&|<>`$\n]*)?$")
+_LOOKS_ON = re.compile(r" -exec (?:grep|cat|head|tail|wc) (?:(?! -exec )[^;&|<>`$\n])*?(?:\\;|';'|\+)(?=\s|$)"
+                       r"|(?<!\s)\s*\|\s*xargs (?:-(?:0|r|n ?\d+) )*(?:grep|cat|head|tail|wc)(?: [^;&|<>`$\n]*)?$")
 _ELSEWHERE = re.compile(r"[\s\"'=](?:/|~|\\(?!;)|[A-Za-z]:|\.\.)")
 _NO_FILE_TOOL = re.compile(r"(?:^|[;&|(]\s*)(?:git|which|where|du|stat|file)\b")
 

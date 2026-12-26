@@ -84,7 +84,7 @@ class TestTool:
 
 
 # How linters report a problem: with the file on the same line, or on lines below the name of the file.
-PLACED = (r"^[ \t]*(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):\d+[: -]+(?!\W*note: )(?P<rest>\S.*)$",
+PLACED = (r"^[ \t]*(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):\d+[: -]++(?!\W*note: )(?P<rest>\S.*)$",
           r"^[ \t]+(?P<line>\d+):\d+[ \t]+(?P<rest>(?:error|warning)[ \t].+)$")
 
 

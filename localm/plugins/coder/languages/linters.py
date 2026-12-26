@@ -22,7 +22,7 @@ _AT_LINE = r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+): "
 _NOT_READ = r"^Config file .* could not be parsed"
 _CHECKED = r"^Total files checked: (?P<count>\d+)$"
 # A problem as the .NET tools print it.
-_DOTNET = r"^[ \t]*(?P<file>\S.*?)\((?P<line>\d+),\d+\): (?P<rest>(?:error|warning) .+?)(?: \[[^\]\n]*\])?$"
+_DOTNET = r"^[ \t]*(?P<file>\S.*?)\((?P<line>\d+),\d+\): (?P<rest>(?:error|warning) .+?)(?: \[[^\[\]\n]*\])?$"
 # A file spotless would write another way with what it would change, and one that has a mistake.
 _SPOTLESS = (r"^(?:\[ERROR\])? {4,6}(?P<file>\S.*\.\w+)$(?:\n(?:\[ERROR\])? {8}.*)*",
              r"^(?:\[ERROR\])? *(?P<file>\S.*?\.\w+):L(?P<line>\d+) (?P<rest>.+)$")
@@ -73,7 +73,7 @@ LINTERS = (
            env={"JITI_FS_CACHE": "false"}, finding=(r"^[ \t]+(?P<line>\d+):\d+[ \t]+(?P<rest>error[ \t].+)$",),
            skips=r"^[ \t]+\d+:\d+[ \t]+warning[ \t]+(?P<rest>File ignored [^.\n]*)", names=r"^(?P<file>(?:[A-Za-z]:)?[\\/].*)$"),
     Linter("biome", _JS, "node", ("lint", "--diagnostic-level=error"), _BIOME, over="each", code="inside",
-           finding=(r"^(?P<file>\S.*?):(?P<line>\d+):\d+ (?P<rule>\S+) .*\u2501$\n[ \t]*\n[ \t]+\S (?P<rest>.+)$",),
+           finding=(r"^(?>(?P<file>\S.*?):(?P<line>\d+):\d+ (?P<rule>\S+) ).*\u2501$\n[ \t]*\n[ \t]+\S (?P<rest>.+)$",),
            count=r"^Checked (?P<count>\d+) files? in "),
     Linter("biome format", _JS, "node", ("format", "--stdin-file-path={file}"), _BIOME, formats=True, code="inside"),
     Linter("prettier", _JS, "node", ("--stdin-filepath", "{file}"),
@@ -149,7 +149,7 @@ LINTERS = (
            finding=(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*):(?P<line>\d+):\d+: (?P<rest>error.+)$",)),
     Linter("dotnet build", ("csharp", "fsharp"), "dotnet", ("build", "--no-restore", "-v:q", "-clp:NoSummary"), over="project",
            compiles="build", builds=True, reads=("*.??proj", "*.sln*", "Directory.Build.*"), env={"DOTNET_CLI_UI_LANGUAGE": "en"},
-           finding=(r"^[ \t]*(?P<file>\S.*?)\((?P<line>\d+),\d+\): error (?P<rest>(?:CS|FS|BC)\d+: .+?)(?: \[[^\]\n]*\])?$",)),
+           finding=(r"^[ \t]*(?P<file>\S.*?)\((?P<line>\d+),\d+\): error (?P<rest>(?:CS|FS|BC)\d+: .+?)(?: \[[^\[\]\n]*\])?$",)),
     Linter("Maven compile", ("java", "kotlin"), "maven", ("test-compile",), ("pom.xml",), over="project", compiles="build", builds=True,
            finding=(r"^\[ERROR\] (?P<file>\S.*?):\[(?P<line>\d+),\d+\] (?P<rest>.+)$",)),
     Linter("Gradle compile", ("java", "kotlin"), "gradle", ("testClasses",),
@@ -158,5 +158,5 @@ LINTERS = (
     Linter("CMake build", ("c", "cpp"), "cmake", ("--build", "{build}"), ("CMakeLists.txt",), over="project", compiles="build", builds=True,
            reads=("*.cmake", "vcpkg.json", "conanfile.*"),
            finding=(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*):(?P<line>\d+):\d+: (?:fatal )?(?P<rest>error: .+)$",   # gcc, clang
-                    r"^[ \t]*(?:\d+>)?(?P<file>\S.*?)\((?P<line>\d+)(?:,\d+)?\) ?: (?:fatal )?(?P<rest>error C\d+: .+?)(?: \[[^\]\n]*\])?$")),
+                    r"^[ \t]*(?:\d+>)?(?P<file>\S.*?)\((?P<line>\d+)(?:,\d+)?\) ?: (?:fatal )?(?P<rest>error C\d+: .+?)(?: \[[^\[\]\n]*\])?$")),
 )
