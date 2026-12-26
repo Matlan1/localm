@@ -331,6 +331,11 @@ def _paid_by(job) -> Optional[str]:
     return PROVIDERS[str(load_config().get("coder_reviewer")).strip().lower()].label
 
 
+def needs_programs(job) -> bool:
+    """Whether the task of *job* orders to start a program and the job may run none."""
+    return not job.allow_shell and schedule_rights.starts(job.prompt)
+
+
 def facts(job, stored: bool) -> dict:
     """What the card and the terminal say about *job*. *stored* False: it is only in
     the memory of its session."""
@@ -341,6 +346,7 @@ def facts(job, stored: bool) -> dict:
     return {
         "id": job.id, "name": job.name, "task": job.prompt, "folder": job.cwd,
         "scope": job.scope, "programs": job.allow_shell, "when": when(job),
+        "needs_programs": needs_programs(job),
         "utc_offset": _jobs("scheduler").utc_offset(),
         "paid": _paid_by(job), "private": not mode_writes(job.session_mode),
         "stored": stored, "on": job.enabled, "ran_at": store.ran_at(job),
@@ -435,9 +441,10 @@ class Schedules:
 
     def _decide(self, agent, job) -> dict:
         """Whether *job* is turned on without asking (``started``), and ``why`` it waits
-        although the user chose otherwise."""
+        although the user chose otherwise. One that needs programs and may run none waits."""
         decided = schedule_choices.Decision(False)
-        if self.owner is None and mode_writes(agent.mode) and not self._on_with_other_rights(job):
+        if (self.owner is None and mode_writes(agent.mode) and not needs_programs(job)
+                and not self._on_with_other_rights(job)):
             decided = schedule_choices.decide(
                 job.cwd, risky=job.allow_shell or _paid_by(job) is not None,
                 outside=getattr(agent, "_read_outside", True))
@@ -643,6 +650,23 @@ class Schedules:
         same = [] if job.enabled else self._on_with_other_rights(job)
         return {**facts(job, stored=unsaved is None), **said, "replaces": same[0].name if same else None,
                 "answer": schedule_choices.answer(job.cwd) if may_choose else None}
+
+    def allow_programs(self, job_id: str) -> Optional[dict]:
+        """Give a job of this session the right to run programs, as the user chose. It stays on or off as it is.
+        Returns :meth:`get`'s answer and raises what the store raises. The caller checks that the user may."""
+        with self._lock:
+            job = self._unsaved.get(job_id)
+            if job is not None:
+                job.allow_shell = True
+            elif job_id not in self._made:
+                return None
+            else:
+                try:
+                    _store().update(job_id, allow_shell=True)
+                except KeyError:
+                    return None
+            self._may_start = True
+        return self.get(job_id)
 
     def turn(self, job_id: str, on: bool) -> Optional[dict]:
         """Turn a job of this session on or off, saving it first when it is only in

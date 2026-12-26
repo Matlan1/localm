@@ -1313,6 +1313,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if hooks is None or not (hooks.needs_trust() and hooks.trusted):
             turns = None
     from localm.plugins.coder.agent import Agent
+    from localm.plugins.coder.schedule_rights import only_files
     agent = Agent(
         backend,
         cwd.resolve(),
@@ -1322,6 +1323,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
         restricted=restricted,
         server_side=True,
         payer=_payer(job),
+        run_name="this scheduled job",
+        hide_refused=only_files(job.prompt),
         max_turns=DEFAULT_MAX_TURNS if turns is None else turns,
         **demands.values,
     )

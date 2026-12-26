@@ -66,11 +66,21 @@ _MAY_START = re.compile(
     r"|mid[ea]|disco|ordenador)")
 _OTHER_LETTERS = re.compile(r"[^\W\d_a-zA-ZÀ-ɏ]")
 _SCRIPT_ENDING = "|".join(re.escape(ending) for ending in sorted({*_BATCH, *_SCRIPTS, ".exe"}))
-# A sentence, or a part after "and", that orders to start something.
+# Words between the verb and its object with which the sentence orders something else: "start a list of the scripts".
+_NO_OBJECT = (r"(?:of|with|about|for|on|in|over|through|into|like|list|table|section|page|chapter|note|report|file"
+              r"|von|mit|über|für|zu|liste|tabelle|abschnitt|bericht|datei"
+              r"|de|des|du|sur|avec|pour|dans|tableau|section|rapport|fichier"
+              r"|del|sobre|con|para|en|lista|tabla|sección|informe|archivo)")
+_PROGRAM = (r"(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?s?|commandes?|pruebas?|comandos?|programas?"
+            r"|pytest|npm|make|cargo|gradle|mvn|docker|python3?|node|bash|ruff|mypy|eslint"
+            rf"|[\"'(`]?[^\s,;:`\"']*(?:{_SCRIPT_ENDING}))")
+_WORDS_BETWEEN = rf"(?:(?!{_NO_OBJECT} )[^\s.;:,]+ ){{0,4}}"
+# A sentence, or a part after "and", that orders to start something. "führe" counts only with its "aus".
 _STARTS = re.compile(
-    r"(?i)(?:^|[.;:!?\n][ \t]*|\b(?:and|then|und|dann|et|puis|y|luego) )(?:please |then |bitte )?(?:"
-    r"(?:run|execute|start|launch|starte|führe?|lancer?|exécuter?|démarrer?|ejecuta\w*|corre|lanza|inicia)\b[^.;:,\n]{0,40}?"
-    rf"(?<![\w.])(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?|commandes?|pruebas?|comandos?|programas?|\S+(?:{_SCRIPT_ENDING}))\b"
+    r"(?i)(?:^(?:[-*] )?|[.;!?\n][ \t]*(?:[-*] )?|\b(?:and|then|und|dann|et|puis|y|luego) )(?:please |then |bitte )?(?:"
+    r"(?:run|execute|start|launch|starte|lancer?|exécuter?|démarrer?|ejecuta\w*|corre|lanza|inicia) "
+    rf"{_WORDS_BETWEEN}{_PROGRAM}(?![\w-])"
+    rf"|führe? {_WORDS_BETWEEN}{_PROGRAM}(?![\w-])[^.;:\n]{{0,60}}\baus\b"
     r"|(?:[^\W\d_]+ ){0,3}(?:tests?|skripte?|programme?) (?:ausführen|starten|laufen lassen)\b)")
 
 

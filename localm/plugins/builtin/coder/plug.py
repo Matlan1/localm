@@ -20,6 +20,7 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   GET    /api/coder/sessions/{id}/background    - this session's background jobs
   GET    /api/coder/sessions/{id}/schedules/{job} - a scheduled job this session set up
   POST   /api/coder/sessions/{id}/schedules/{job} - turn it on or off
+  POST   /api/coder/sessions/{id}/schedules/{job}/programs - let it run programs
   DELETE /api/coder/sessions/{id}/schedules/{job} - remove it
   GET    /api/coder/sessions/{id}/log           - parsed JSONL audit log (log/full)
   GET    /api/coder/sessions/{id}/result        - last finished task, as JSON
@@ -1852,6 +1853,16 @@ async def session_schedule_turn(session_id: str, job_id: str, req: ScheduleReque
                                 request: Request):
     """Turn the job on or off. The job of a private session is saved by turning it on."""
     return await _on_schedules(request, lambda s: s.turn(job_id, req.on))
+
+
+@_session_router.post("/api/coder/sessions/{session_id}/schedules/{job_id}/programs")
+async def session_schedule_programs(session_id: str, job_id: str, request: Request):
+    """Let the job run programs. 403 unless the caller holds ``coder:full``."""
+    from localm import scopes as _S
+    from localm.inference.http_server import caller_grants
+    if not caller_grants(request, _S.CODER_FULL):
+        raise HTTPException(403, "This key may not let a job run programs.")
+    return await _on_schedules(request, lambda s: s.allow_programs(job_id))
 
 
 @_session_router.delete("/api/coder/sessions/{session_id}/schedules/{job_id}")

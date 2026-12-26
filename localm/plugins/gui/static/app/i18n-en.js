@@ -1004,6 +1004,8 @@ export const I18N_EN = {
   "coder.schedule.seconds.other": "Every {count} seconds.",
   "coder.schedule.programs": "Can run programs.",
   "coder.schedule.files": "Only reads and changes files in its folder.",
+  "coder.schedule.needsPrograms": "The task starts a program, but this job may not run any. It would not finish.",
+  "coder.schedule.allowPrograms": "Allow programs",
   "coder.schedule.paid": "Can cost money: {provider} checks its changes.",
   "coder.schedule.off": "Off until you turn it on.",
   "coder.schedule.unsaved": "This is a private session, so the job is saved only when you turn it on.",

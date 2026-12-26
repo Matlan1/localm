@@ -311,6 +311,8 @@ class _SessionMixin:
                 d for d in (self._mcp_docs, self._plugin_docs, self._skill_docs) if d
             ]),
             disabled_tools=self.disabled_tools,
+            refused_tools=self.refused_tools,
+            rights=self.rights_text(),
             untrusted_provenance=self._untrusted_provenance,
             custom_instructions=self._custom_instructions,
             role_brief=self._role_brief(),
@@ -883,7 +885,7 @@ class _SessionMixin:
         # json/bare-JSON call shapes are recognised here as they were when the
         # model called them. Computed once, not per message: neither operand
         # changes while this method runs.
-        tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        tool_names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         schemas = self._call_schemas()
 
         # The transcript strips every recognised tool-call shape with the

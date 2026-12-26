@@ -214,6 +214,20 @@ test("a card that is drawn again keeps the focus on the same button, never on an
   card.remove();
 });
 
+test("a job whose task starts a program without the right says so and offers it", async () => {
+  let job = { ...JOB, programs: false, needs_programs: true };
+  const { card, calls } = await cardFor((method) => (method === "POST" ? (job = { ...JOB }) : job));
+  assert.match(seen(card, ".sched-what"), /Only reads and changes files in its folder\.$/);
+  assert.equal(seen(card, ".sched-needs"), "The task starts a program, but this job may not run any. It would not finish.");
+  assert.deepEqual(buttons(card), ["programs", "on", "remove"]);
+  await click(card, "programs");
+  assert.deepEqual([calls.at(-1).method, calls.at(-1).url.endsWith("/schedules/j1/programs")], ["POST", true]);
+  assert.match(seen(card, ".sched-what"), /Can run programs\.$/);
+  assert.ok(card.querySelector(".sched-needs").hidden);
+  assert.deepEqual(buttons(card), ["on", "remove"]);
+  assert.match(seen(card, ".sched-state"), /^Off until/);
+});
+
 test("a change that fails is said and leaves the card as it was", async () => {
   const { card } = await cardFor((method) => (
     method === "POST" ? { status: 500, detail: "disk full" } : JOB));

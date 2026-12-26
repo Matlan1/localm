@@ -38,6 +38,7 @@ from .execution import _ExecutionMixin
 from .context import _ContextMixin
 from .persistence import _PersistenceMixin
 from .planmode import INTERACTION_TOOLS, _PlanModeMixin
+from .rights import _RightsMixin
 from .run_nothing import _RunNothingMixin
 from .session import _SessionMixin
 from .tooldefs import _build_openai_tool_defs
@@ -108,6 +109,7 @@ class Agent(
     _SessionMixin,
     _PlanModeMixin,
     _RunNothingMixin,
+    _RightsMixin,
 ):
     """
     Stateful agentic loop.
@@ -181,6 +183,8 @@ class Agent(
         server_side: bool = False,
         language_context=None,
         payer: Optional[Payer] = None,
+        run_name: Optional[str] = None,
+        hide_refused: bool = False,
         **gen_kwargs,
     ) -> None:
         # Live-attribute access, so a patched agent.load_memory /
@@ -263,6 +267,9 @@ class Agent(
         # network, env, or sub-agents) and given no external (MCP/plugin/skill)
         # tools. The effective disabled set is finalised after tool registration.
         self.restricted = restricted
+        # What the run calls itself when it says what it may not do (rights.py).
+        self.run_name = run_name or ("this sub-agent" if parent is not None else "this session")
+        self.hide_refused = hide_refused
         # Whose Claude and OpenAI keys this agent may spend: its reviewer uses
         # no provider key without one, and a payer not allowed the owner's keys
         # keeps the server's provider variables out of the programs it starts.
@@ -1575,7 +1582,7 @@ class Agent(
         matching its system prompt."""
         from ..prompts import deferred_tool_names, detect_model_family
         family_id = getattr(self, "_family_id", "") or self._model_name
-        disabled = self.disabled_tools
+        disabled = self.hidden_tools
         hidden = deferred_tool_names(disabled, family_id) - self._activated_tools
         if family_id and detect_model_family(family_id) == "small":
             hidden = hidden | {"search_tools"}

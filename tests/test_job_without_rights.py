@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A coder run that may not run programs, use the web or commit: the model is told so when it tries, and the run does
+not count as finished when its task needed it, whatever the answer says. Real jobs and agents, only the model's
+replies are scripted."""
+
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from localm.plugins.builtin.jobs import runner
+from localm.plugins.builtin.jobs.store import Job, JobStore
+from localm.plugins.coder.agent import Agent
+from localm.plugins.coder.agent.rights import RIGHT_OF
+from localm.plugins.coder.cli import job_prompt
+from localm.plugins.coder.parser import ToolCall
+from localm.plugins.coder.prompts import build_system_prompt
+from localm.plugins.coder.schedule_rights import starts
+from localm.plugins.coder.schedules import Schedules
+from tests.plugins.coder.test_loose_call_format import _agent, _xml
+from tests.test_jobs_project_mode import home  # noqa: F401
+
+_TASK = "Run report.py and write what it prints into report.txt."
+_CANNOT = "because this scheduled job may not run programs"
+_MADE_UP = _xml("write_file", path="report.txt", content="Total 999\n")
+_SAYS_DONE = "I've successfully executed the report.py script."
+
+
+class _Canned:
+    model_id, native_tools, supports_grammar, last_usage = "stub-model", False, False, {}
+
+    def __init__(self, replies):
+        self.replies, self.seen = list(replies), []
+
+    def set_tools(self, defs):
+        pass
+
+    def chat(self, messages, **_kw):
+        self.seen.append([str(m["content"]) for m in messages])
+        return self.replies.pop(0) if self.replies else "Done."
+
+    def chat_stream(self, messages, **kw):
+        yield self.chat(messages, **kw)
+
+
+def _run(folder, monkeypatch, task, *replies, **job):
+    """The result of a job with *task* in *folder* whose model answers *replies*, and what that model was sent."""
+    folder.mkdir(exist_ok=True)
+    for name, text in (("report.py", "print(245)\n"), ("sales.csv", "a,245\n"), ("calc.py", "x = 1\n")):
+        (folder / name).write_text(text, encoding="utf-8")
+    model = _Canned(replies)
+    monkeypatch.setattr(runner, "_coder_backend", lambda _job: model)
+    monkeypatch.setattr(runner, "_shell_still_authorized", lambda _job: False)
+    return runner.run_job(Job(name="j", task_kind="coder", prompt=task, cwd=str(folder), schedule_kind="interval",
+                              schedule=60, **job)), model.seen
+
+
+def _shell(command):
+    return _xml("run_shell", command=command)
+
+
+@pytest.mark.parametrize("task, replies, said", [
+    (_TASK, [_shell("python report.py"), _MADE_UP, _SAYS_DONE],
+     f"[not finished: `python report.py` was not run, {_CANNOT}; report.txt was written without it]"),
+    (_TASK, [_MADE_UP, _SAYS_DONE], "[not finished: the task starts a program, but this scheduled job may not run "
+     "programs; report.txt was written without it]"),
+    (_TASK, ["It cannot be run here, so nothing was written."],
+     "[not finished: the task starts a program, but this scheduled job may not run programs]"),
+    ("report.txt should hold what report.py prints.", [_shell("python report.py"), _MADE_UP, _SAYS_DONE],
+     f"[not finished: `python report.py` was not run, {_CANNOT}; report.txt was written without it]"),
+    ("Note in t.txt whether the project still passes.", [_xml("run_tests"), _xml("write_file", path="t.txt", content="OK"), "All pass."],
+     f"[not finished: the tests were not run, {_CANNOT}; t.txt was written without it]"),
+    ("Put the title of https://example.org into page.txt.", [
+        _xml("fetch_url", url="https://example.org"), _xml("write_file", path="page.txt", content="Example"), "Done."],
+     "[not finished: nothing was read from the web, because this scheduled job may not use the web; page.txt was "
+     "written without it]"),
+    ("Save the state of the project.", [_xml("git_commit", message="state"), "Committed."],
+     "[not finished: nothing was committed or pushed, because this scheduled job may not commit or push]"),
+], ids=["refused", "never tried", "honest", "not in the words", "tests", "web", "commit"])
+@pytest.mark.usefixtures("home")
+def test_a_job_that_could_not_do_its_task_says_so(tmp_path, monkeypatch, task, replies, said):
+    result, _seen = _run(tmp_path / "p", monkeypatch, task, *replies)
+    assert result["status"] == "error" and said in result["error"], result
+
+
+@pytest.mark.parametrize("task, replies", [
+    ("Write the names of all files into names.txt.", [_shell("python -c 1"), _xml("write_file", path="names.txt", content="a"), "Written."]),
+    ("Describe the project in about.md.", [_shell("cat sales.csv"), _xml("write_file", path="about.md", content="a"), "Written."]),
+    ("Correct the value in calc.py.", [
+        _xml("read_file", path="calc.py"), _xml("edit_file", path="calc.py", old="x = 1", new="x = 2"), _xml("run_tests"), "Corrected."]),
+    ("Start a list of all tests in notes.md.", [_xml("write_file", path="notes.md", content="a"), "Written."]),
+], ids=["files alone", "only looks", "its own test run", "no order"])
+@pytest.mark.usefixtures("home")
+def test_a_job_that_did_its_task_stays_ok(tmp_path, monkeypatch, task, replies):
+    result, _seen = _run(tmp_path / "p", monkeypatch, task, *replies)
+    assert result["status"] == "ok" and "not finished" not in result["output"], result
+
+
+@pytest.mark.usefixtures("home")
+def test_a_job_whose_right_is_gone_ends_by_the_same_rule(tmp_path, monkeypatch):
+    result, _seen = _run(tmp_path / "p", monkeypatch, _TASK, _MADE_UP, _SAYS_DONE, allow_shell=True)
+    assert result["status"] == "error" and "may not run programs" in result["error"]
+
+
+@pytest.mark.usefixtures("home")
+def test_what_the_model_reads(tmp_path, monkeypatch):
+    _result, seen = _run(tmp_path / "p", monkeypatch, _TASK, _shell("python report.py"), "It did not run.")
+    opening, answer = seen[0][0], seen[1][-1]
+    assert "This scheduled job may not run programs, use the web, commit or push or make pictures: " in opening
+    assert "run commands on it" not in opening and "unable to act" not in opening and "run_shell" in opening
+    assert "run_shell was not run: this scheduled job may not run programs" in answer and "Do not write down" in answer
+    assert not any("[nothing written]" in text for request in seen for text in request)
+    _result, seen = _run(tmp_path / "p", monkeypatch, "Write the names of all files into names.txt.", "Done.")
+    assert "run_shell" not in seen[0][0] and "run commands on it" not in seen[0][0]
+    _result, seen = _run(tmp_path / "p", monkeypatch, "Describe the project.", _shell("cat sales.csv"), "Done.")
+    assert "Look at files with read_file" in seen[1][-1]
+
+
+def test_changed_code_is_read_again_and_not_run(tmp_path):
+    (tmp_path / "calc.py").write_text("x = 1\n", encoding="utf-8")
+    model = _Canned([_xml("read_file", path="calc.py"), _xml("edit_file", path="calc.py", old="x = 1", new="x = 2"), "Corrected.", "Checked."])
+    agent = _agent(tmp_path, model, restricted=True, self_verify=True)
+    agent.run_task("Correct the value in calc.py.")
+    (asked,) = {text for request in model.seen for text in request if text.startswith("[self-verification]")}
+    assert "re-read the changed files" in asked and "run_shell" not in asked and agent.last_run_ok
+
+
+def test_a_session_with_a_limited_key_goes_by_the_same_rule(tmp_path):
+    agent = _agent(tmp_path, _Canned([_shell("make all"), "Built."]), restricted=True)
+    said = agent.run_task("Build the project.")
+    assert "[not finished: `make all` was not run, because this session may not run programs]" in said
+    assert agent.denied_unconfirmed == [("run_shell", "no-right")] and not agent.last_run_ok
+
+
+def test_nothing_that_was_refused_runs_and_every_tool_stays_refused(tmp_path, monkeypatch):
+    agent = _agent(tmp_path, _Canned([]), restricted=True)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_kw: pytest.fail("a program was started"))
+    assert agent.refused_tools == frozenset(RIGHT_OF) and agent.refused_tools <= agent.disabled_tools
+    assert not agent.refused_tools & agent.hidden_tools and "spawn_agent" in agent.hidden_tools
+    for name in RIGHT_OF:
+        result = agent._execute_tool(ToolCall(name=name, args={"command": "echo x > a.txt"}, raw="", start=0, end=0), interactive=False)
+        assert not result.ok and "was not run: this session may not" in result.output
+    assert not (tmp_path / "a.txt").exists()
+
+
+def test_a_run_with_every_right_reads_what_it_read_before(tmp_path):
+    agent = _agent(tmp_path, _Canned([]))
+    assert agent.rights_text() is None and not agent.refused_tools and agent.hidden_tools == agent.disabled_tools
+    text = str(build_system_prompt(tmp_path))
+    assert "modify files on this machine and run commands on it. When a request needs one, call it - do not answer that you are unable to act" in text
+    small = str(build_system_prompt(tmp_path, model_name="gemma-2b-it"))
+    assert "3. Run tests after changes" in small or "run commands on it" in small
+
+
+@pytest.mark.parametrize("task", [
+    _TASK, "Execute run_report.sh ...", "- Run the tests", "1. Read a.txt\n2. Run the tests", "Collect the TODOs, then run the tests.",
+    "Run pytest", "Run `report.py` every time", 'Run "tools/report.py"', "Run python report.py", "Run ./build.sh", "Run my nightly backup script",
+    "Führe report.py aus", "Führe bitte das Skript report.py aus", "Starte das Skript aufräumen.ps1", "Exécute le script report.sh",
+    "Lance report.py et note le résultat", "Ejecuta report.py y guarda la salida"])
+def test_words_that_order_a_program(task):
+    assert starts(task)
+
+
+@pytest.mark.parametrize("task", [
+    "Start a list of all tests in notes.md", "Führe eine Liste aller Skripte", "Führe die Liste der Tests weiter", "Run through all scripts and list them",
+    "Start the report with a table of the scripts", "Start a section about the tests in README.md", "Add a section to README.md: run the tests before each commit",
+    "Starte eine Liste der Skripte", "Lance une liste des scripts", "Démarre un tableau des tests", "Inicia una lista de scripts",
+    "If a.txt exists, run the tests", "Never run the tests.", "Run-time of the tests: collect it from log.txt", "Read run.py and describe it",
+    "Bring CHANGELOG.md up to date with the new functions in src", "Check the links in docs and note the dead ones in links.txt"])
+def test_words_that_order_none(task):
+    assert not starts(task)
+
+
+def _set_up(folder, task, monkeypatch, **changes):
+    """A session in *folder* that set up a job with *task* and without the right to programs, and that job."""
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
+    from localm.audit import SessionMode
+    agent = Agent(_Canned([]), cwd=folder, mode=changes.pop("mode", SessionMode.LOG), schedules=Schedules())
+    job, _new = agent.schedules.propose(agent, "Report", task, "every day at 09:00", programs=False)
+    return agent, job
+
+
+@pytest.mark.parametrize("task, needs", [(_TASK, True), ("Write the names of all files into names.txt.", False)])
+@pytest.mark.usefixtures("home")
+def test_such_a_job_says_so_and_never_starts_by_itself(tmp_path, monkeypatch, task, needs):
+    monkeypatch.setattr("localm.plugins.coder.schedule_choices.answer", lambda folder: {"choice": "start", "of": "all", "chosen": True})
+    agent, job = _set_up(tmp_path, task, monkeypatch)
+    card = agent.schedules.get(job.id)
+    assert (card["needs_programs"], card["on"]) == (needs, not needs)
+
+
+@pytest.mark.parametrize("mode", ["log", "privacy"])
+@pytest.mark.usefixtures("home")
+def test_the_person_gives_the_right_and_the_job_stays_off(tmp_path, monkeypatch, mode):
+    from localm.audit import SessionMode
+    agent, job = _set_up(tmp_path, _TASK, monkeypatch, mode=SessionMode(mode))
+    for _twice in range(2):
+        card = agent.schedules.allow_programs(job.id)
+        assert (card["programs"], card["needs_programs"], card["on"]) == (True, False, False)
+    assert agent.schedules.turn(job.id, True)["programs"] and JobStore().get(job.id).allow_shell
+    agent.schedules.remove(job.id)
+    assert agent.schedules.allow_programs(job.id) is None
+
+
+@pytest.mark.parametrize("task, answer, offered, programs", [(_TASK, "p", True, True), (_TASK, "y", True, False), ("Describe the project", "y", False, False)])
+@pytest.mark.usefixtures("home")
+def test_the_terminal_says_it_and_offers_the_right(tmp_path, monkeypatch, capsys, task, answer, offered, programs):
+    agent, job = _set_up(tmp_path, task, monkeypatch)
+    asked = []
+    monkeypatch.setattr(job_prompt, "_read", lambda prompt: asked.append(prompt) or (answer if len(asked) == 1 else ""))
+    job_prompt.ask_schedules(agent)
+    assert ("[p] yes, and let it run programs" in asked[0]) is offered
+    assert ("The task starts a program, but this job may not run any." in " ".join(capsys.readouterr().out.split())) is offered
+    saved = JobStore().get(job.id)
+    assert (saved.enabled, saved.allow_shell) == (True, programs)
