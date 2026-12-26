@@ -96,7 +96,7 @@ def _gives(key: str):
         ("rust off", _lines(".rs", "switches_off"), ("#[cfg_attr(",)), ("java off", _lines(".java", "switches_off"), ("@a(",)),
         ("cs off", _lines(".cs", "switches_off"), ("[",)), ("js off", _lines(".js", "switches_off"), ("it(",)),
         ("cs gives", _gives("csharp"), ("class a(",)),
-        ("js gives", _gives("javascript"), ("const {foo,foo,foo,foo,",)), ("php gives", _gives("php"), ("public ",)),
+        ("js gives", _gives("javascript"), ("const {foo,foo,foo,foo,", "module.exports={")), ("php gives", _gives("php"), ("public ",)),
         ("python gives", _gives("python"), ("foo, ", "self.foo:")),
     ) for n, part in enumerate(parts)])
 def test_a_prepared_text_is_read_in_a_moment(read, part, tmp_path):
@@ -256,6 +256,29 @@ def _long(folder, name: str, mark: str, end: str) -> str:
     (folder / name).parent.mkdir(parents=True, exist_ok=True)
     (folder / name).write_text(text + end, encoding="utf-8", newline="\n")
     return text
+
+
+def test_a_test_that_names_a_file_far_down_covers_it(tmp_path):
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / "cart.py").write_text("def total(): pass\n", encoding="utf-8")
+    for last in ("from shop.cart import total\n", "from shop import (basket,  # why\n    cart)\n", "from shop import basket, cart\n"):
+        _long(tmp_path, "tests/test_money.py", "#", last)
+        assert session_tests.covering_tests(tmp_path, ["shop/cart.py"]) == (["tests/test_money.py"], []), last
+    _long(tmp_path, "tests/test_money.py", "#", "from shop import (basket)\ncart = 1\n")
+    assert session_tests.covering_tests(tmp_path, ["shop/cart.py"]) == ([], ["shop/cart.py"])
+    for part in ("from shop import (", "from shop import "):
+        for length, most in ((2_000, 0.3), (25_000, 0.5), (LONG, 1)):
+            (tmp_path / "tests" / "test_money.py").write_text(many(part)[:length], encoding="utf-8")
+            quick(lambda: session_tests.covering_tests(tmp_path, ["shop/cart.py"]), most)
+
+
+def test_the_test_script_of_a_package_is_read_in_a_moment(tmp_path):
+    for script, takes in (("node --import tsx --test", True), ("node a.js && node --test", True), ("node a.js", False)):
+        (tmp_path / "package.json").write_text(f'{{"scripts": {{"test": "{script}"}}}}', encoding="utf-8")
+        assert session_tests._takes_files(tmp_path) is takes, script
+    for length, most in ((2_000, 0.3), (25_000, 0.5), (LONG, 1)):
+        (tmp_path / "package.json").write_text(f'{{"scripts": {{"test": "{many("node ")[:length]}"}}}}', encoding="utf-8")
+        quick(lambda: session_tests._takes_files(tmp_path), most)
 
 
 def test_what_stands_far_down_in_a_long_file_counts(tmp_path):

@@ -24,10 +24,16 @@ ROOT = Path(coder.__file__).parent
 CALLS = ("compile", "search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split")
 REPEATS = (sc.MAX_REPEAT, sc.MIN_REPEAT, sc.POSSESSIVE_REPEAT)
 SIGNS = "a0 -_.\n/\\\"'<>*(){}[]:;,=!@#$%&|+?~^`\tAzZ9\u2714"
+# A text of the code that is a search pattern or a part of one.
+LIKE_A_PATTERN = r"\\[sSwWdDb](?![a-z])|\[\^[^\]]+\][*+]|\(\?[:=!<]"
 
-# What may grow, by its file and the start of the pattern: it gets a short piece of a text or is looked for only at the start of one.
+# What may grow, by its file and the start of the pattern: it gets a short piece of a text, is
+# looked for only at the start of one, or is a part that never stands alone.
 SHORT = (
+    ("agent/scope.py", '(?:[^/]+/)*'),
+    ("languages/spec.py", '\\s*(?:return|thr'),
     ("left_behind.py", '\\b(?:import|expo'),
+    ("patch_overlay.py", '(?:.*/)?'),
     ("predone_checks.py", '\\s*(?>[\\w-]*?foo'),
     ("skills.py", '^([A-Za-z0-9_-]+'),
     ("uses.py", '([\\w$]+)\\s*(?:\\('),
@@ -46,6 +52,14 @@ STILL_SLOW = (
     ("failure_report.py", '^(?:\\[ERROR\\] )?(?!T'),
     ("failure_report.py", '^(?:> Task |\\d+ '),
     ("failure_report.py", '^(?:  Failed (\\S'),
+    ("languages/c_family.py", '(?:gcc|clang|cc|'),
+    ("languages/c_family.py", '(?:g\\+\\+|clang|c'),
+    ("languages/jvm.py", '(?:kotlinc-jvm|K'),
+    ("languages/linters.py", '^[ \\t]*(?P<file>\\S.*?)\\((?P<line>\\d+),\\d+\\): (?P'),
+    ("languages/linters.py", '^(?P<file>\\S.*?)'),
+    ("languages/linters.py", '^[ \\t]*(?P<file>\\S.*?)\\((?P<line>\\d+),\\d+\\): err'),
+    ("languages/linters.py", '^[ \\t]*(?:\\d+>)?'),
+    ("languages/spec.py", '^[ \\t]*(?P<file>'),
     ("languages/testpicks.py", ' ?"(?:before|aft'),
     ("languages/testpicks.py", ' - (?:.*\\(line \\'),
     ("languages/testpicks.py", '(?<=[\\w>]) ?\\((?'),
@@ -54,24 +68,31 @@ STILL_SLOW = (
     ("own_run.py", '^(?:.{0,200}: )?'),
     ("own_run.py", '::.* (?:SKIPPED|'),
     ("own_run.py", '(\\w+)\\.\\w+(?:/\\w'),
-    ("own_run.py", '^(?:E +)? *File '),
+    ("own_run.py", '^(?:E +)? *File \\"FI'),
+    ("own_run.py", '^(?:E +)? *File \\"(?'),
     ("parser.py", '```[ \\t]*(?:json'),
     ("parser.py", '<\\|?tool_call(?:'),
     ("privacy.py", '(?<![<\\d])<<-?[ \\t]*[\\\\\'\\"]?([A-Za-z_]\\w*)[\''),
     ("requirements.py", '^#{1,6}\\s*(.+?)\\'),
     ("requirements.py", '[A-Za-z_]\\w*(?:['),
     ("run_end.py", '(?:[>|#$]|\\d{4}-'),
+    ("run_end.py", '(?=\\s*(?:$|[.!?;'),
     ("schedule_rights.py", '(?i)(?:^(?:[-*] '),
+    ("schedule_rights.py", '(?:[\\"\'(`]?(?:te'),
+    ("schedule_rights.py", '(?:all of )?(?:a'),
+    ("schedule_rights.py", '(?=[\\"\'`)]?(?:\\s'),
     ("schedules.py", '(?i)schtasks|\\bc'),
-    ("session_tests.py", '(?:-[kmt]|--(?:lf'),
+    ("session_tests.py", '(?:-[kmt]|--(?:l'),
     ("session_tests.py", '!+ (?:Interrupte'),
     ("session_tests.py", '\\.py(?:::\\S+)?\\s'),
     ("session_tests.py", '\\u2193.*foo'),
     ("shown_tests.py", '^(?P<pytest>\\S+:'),
-    ("shown_tests.py", '^(?P<unittest>\\w'),
+    ("shown_tests.py", '^(?P<unittest>\\w+ \\([\\w.]+\\)) \\.\\.\\. (?P<unittest_end>ok|skipped'),
+    ("shown_tests.py", '^  (?P<dotnet_en'),
     ("testcalls.py", '\\s*(?:set|export'),
     ("testcalls.py", '(\\"[^\\"]*\\"|(?<!'),
     ("testcalls.py", '^(?:&\\s*|[({]\\s*'),
+    ("testcalls.py", '[\\"\']?(?:[^\\s\\"\''),
     ("testresults.py", '--- ([\\w.-]+):[\\'),
     ("testresults.py", '^\\S*make.*(?:Err'),
     ("testresults.py", '[\\s(]*(?:cd|push'),
@@ -86,12 +107,6 @@ STILL_SLOW = (
     ("tools/references.py", '(?:(?:export|def'),
     ("tools/shell.py", '\\s+2>&1$'),
     ("tools/shell.py", '[&|]*\\s*@?\\s*(?:'),
-    ("languages.languages.version_program", '(?:kotlinc-jvm|K'),
-    ("languages.languages.version_program", '(?:gcc|clang|cc|'),
-    ("languages.languages.version_program", '(?:g\\+\\+|clang|c'),
-    ("languages.linters.finding", '^[ \\t]*(?P<file>'),
-    ("languages.linters.finding", '^(?P<file>\\S.*?)'),
-    ("languages.linters.finding", '^[ \\t]*(?:\\d+>)?'),
 )
 ALLOWED = (*SHORT, *STILL_SLOW)
 
@@ -164,18 +179,20 @@ def _hostile(tree, before: str, found: set[tuple[str, str]]) -> set[tuple[str, s
 
 def _value(node: ast.expr, names: dict):
     """The pattern the expression *node* gives, with ``foo`` for what is known only while the coder runs."""
-    try:
-        return eval(compile(ast.Expression(node), "pattern", "eval"), dict(names))
-    except Exception:
-        pass
+    calls = {getattr(one.func, "attr", getattr(one.func, "id", "")) for one in ast.walk(node) if isinstance(one, ast.Call)}
+    if calls <= {"escape", "join", "map", "sorted", "encode", "replace"}:
+        try:
+            return eval(compile(ast.Expression(node), "pattern", "eval"), dict(names))
+        except Exception:
+            pass
     if isinstance(node, ast.JoinedStr):
         parts = [part.value if isinstance(part, ast.Constant) else _value(part.value, names) for part in node.values]
         return "".join(part if isinstance(part, str) else "foo" for part in parts)
-    if isinstance(node, ast.BinOp):
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = _value(node.left, names), _value(node.right, names)
         if isinstance(left, bytes) != isinstance(right, bytes):
             left, right = (one if isinstance(one, bytes) else str(one).encode() for one in (left, right))
-        return left + right if isinstance(left, (str, bytes)) else "foo"
+        return left + right if type(left) is type(right) and isinstance(left, (str, bytes)) else "foo"
     return "foo"
 
 
@@ -225,6 +242,13 @@ def every_pattern() -> dict[tuple, str]:
                     flags |= getattr(re, one.attr, 0) if isinstance(one, ast.Attribute) and one.attr.isupper() else 0
                 how = {node.func.attr} if node.func.attr != "compile" else used.get(holders.get(id(node), ""), set())
                 add(_value(node.args[0], module), int(flags), how, f"{name}:{node.lineno}")
+        inside = {id(part) for node in ast.walk(tree) if isinstance(node, (ast.JoinedStr, ast.BinOp)) for part in ast.walk(node) if part is not node}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)) and id(node) not in inside:
+                said = _value(node, module)
+                if isinstance(said, (str, bytes)) and re.search(LIKE_A_PATTERN, said if isinstance(said, str) else said.decode("latin-1")) \
+                        and not any(said == pattern for pattern, _, _ in found):
+                    add(said, int(re.MULTILINE), set(), f"{name}:{node.lineno}")
         for key, value in module.items():
             for one in value.values() if isinstance(value, dict) else value if isinstance(value, (tuple, list)) else (value,):
                 for pattern in one if isinstance(one, tuple) else (one,):
