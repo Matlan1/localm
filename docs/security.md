@@ -296,8 +296,8 @@ A project from somebody else can contain things that run programs or steer the a
   - LocaLM's own look at a repository starts none of them. The question before a commit, a push or parallel sub-agents names them. For a
     push this includes the hooks of a target folder on this computer or on a network drive.
   - A run that nobody watches commits or pushes in such a repository only with `--yes`.
-- **Network paths in the files of a project**, for example a build folder on another computer, are not opened by LocaLM's own look at
-  the project. If the git settings of a project lead there, LocaLM does not run git in it and says which setting it is. The share the
+- **Network paths that the settings or build files of a project name**, for example a build folder on another computer, are not opened
+  by LocaLM's own look at the project. If the git settings of a project lead there, LocaLM does not run git in it and says which setting it is. The share the
   project itself is on works as usual.
 
 [The coding agent](coder.md) has the details.
