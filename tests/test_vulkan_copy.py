@@ -260,7 +260,7 @@ def test_the_window_named_after_a_load_is_the_one_the_gate_grants(box, tmp_path,
     b._refresh_ctx_ceiling = lambda: b.live_ctx_ceiling(4096, True)
     b._vram_margin = lambda: 0
 
-    b.live_context = GgufWorker.live_context(b)
+    b.live_context = GgufWorker.live_context.fget(b)
     named = b.live_context["ctx_in_vram"]
     assert b._check_context_fit(named, 4096, hint=False) is True
     assert b._check_context_fit(204_800, 4096, hint=False) is False
