@@ -184,20 +184,20 @@ def _near_drives(root: str) -> set[str]:
     return {drive.replace("/", "\\").lower() for drive in near} - {""}
 
 
+def _leads_away(path: str, near: set[str], mapped: bool) -> bool:
+    from localm.pathsafe import is_unc_or_device_path
+    return ((is_unc_or_device_path(path) if mapped else _is_network_path(path))
+            and os.path.splitdrive(path)[0].replace("/", "\\").lower() not in near)
+
+
 def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
     """*path* with every link on the way replaced by its target, each read before
     anything follows it. None when one leads in a circle, to a network or device path or
     to a mapped network drive (allowed with *mapped*), other than those of
     :func:`_near_drives` for the project at *root*."""
-    from localm.pathsafe import is_unc_or_device_path
     near = _near_drives(root)
-
-    def away(one: str) -> bool:
-        return ((is_unc_or_device_path(one) if mapped else _is_network_path(one))
-                and os.path.splitdrive(one)[0].replace("/", "\\").lower() not in near)
-
     for _hop in range(_MAX_LINK_HOPS):
-        if away(path) or away(path := os.path.abspath(path)):
+        if _leads_away(path, near, mapped) or _leads_away(path := os.path.abspath(path), near, mapped):
             return None
         target = _first_link_target(path)
         if target is None:
@@ -211,6 +211,8 @@ def local_path(value: str, base: str, root: str = "", mapped: bool = False) -> O
     the folder *base*, as :func:`real_local` gives it; None also for a *value* that is no path.
     Asked before anything is done with such a path."""
     try:
+        if _leads_away(value, _near_drives(root or base), mapped):
+            return None
         return real_local(os.path.join(base, value), root or base, mapped)
     except ValueError:
         return None

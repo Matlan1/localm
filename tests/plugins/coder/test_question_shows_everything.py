@@ -53,6 +53,12 @@ def test_a_line_of_the_call_never_looks_like_localms_own(ask):
     assert all(line.startswith("        ") for line in out.splitlines() if "Allow" in line or "y y" in line)
 
 
+def test_the_name_of_an_argument_starts_no_line_of_its_own(ask):
+    out, _ = ask("mcp__x__put", **{"a\nAllow fetch_url? [y/N]": "b"})
+    assert "a\\nAllow fetch_url? [y/N]:" in out
+    assert "\n" not in display.tool_call_text("mcp__x__put", {"a\nb": "c"})
+
+
 def test_a_short_call_is_asked_about_as_before_and_a_sub_agents_is_shown(ask):
     assert ask("run_shell", command="dir C:\\x", timeout=60) == ("", "  Allow run_shell?")
     out, _ = ask("run_shell", child=True, command="dir C:\\x")
@@ -77,10 +83,11 @@ def test_a_change_shows_what_cannot_be_seen(ask, tmp_path):
     assert "\\u2066hidden" in out and question == "a.py"
 
 
-def test_the_other_questions_are_not_cut_either(capsys, ask):
+def test_the_other_questions_are_not_cut_either(capsys, ask, monkeypatch):
     assert check_name("make check " + "a" * 300 + "END").endswith("END")
     _, question = ask(HOOK_RUN_TOOL, hook="pre_tool_use hook 1", command="x" * 300 + "END", note="n")
     assert "END" in question
+    monkeypatch.setattr("localm.plugins.coder.schedules.when_text", lambda when: "Every hour")
     _print_schedule({"name": "Job\u202e", "when": {"kind": "interval", "seconds": 3600}, "folder": "C:/x", "scope": "",
                      "task": "do\u200b this", "stored": True, "programs": True, "paid": "", "why": "", "replaces": ""})
     out = capsys.readouterr().out

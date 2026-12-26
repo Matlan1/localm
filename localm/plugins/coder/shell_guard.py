@@ -1825,11 +1825,11 @@ def _target_programs(target: str) -> list[str]:
         checks_out = any(s.key == "denycurrentbranch" and (s.value or "").lower() == "updateinstead" for s in settings)
         started = _PUSH_HOOKS | (_CHECKOUT_HOOKS if checks_out else set())
         named = [s.value for s in settings if (s.section, s.key) == ("core", "hookspath") and s.value]
-        hooks = os.path.join(folder, os.path.expanduser(named[-1])) if named else os.path.join(common, "hooks")
-        if local_path(hooks, target, mapped=True) is None or os.path.isdir(hooks) and any(
-                name.lower().removesuffix(".exe") in started and os.access(os.path.join(hooks, name), os.X_OK)
-                for name in os.listdir(hooks)):
-            found.append(f"hooks in {hooks}")
+        for hooks in (os.path.join(common, "hooks"), *(os.path.join(folder, os.path.expanduser(n)) for n in named)):
+            if local_path(hooks, target, mapped=True) is None or os.path.isdir(hooks) and any(
+                    name.lower().removesuffix(".exe") in started and os.access(os.path.join(hooks, name), os.X_OK)
+                    for name in os.listdir(hooks)):
+                found.append(f"hooks in {hooks}")
         found += [s.value for s in settings if s.value and s.value.lower() not in _GIT_BOOL and (
             s.section, s.key) in (_TARGET_KEYS | _CHECKOUT_KEYS if checks_out else _TARGET_KEYS)]
     return found
@@ -1856,18 +1856,23 @@ def push_programs(start: str, remote: Optional[str], depth: int = 0) -> list[str
     when a push goes into them. A credential or remote helper given by its bare name is an
     installed program and is left out, unless the repository has an alias for it. Raises OSError
     or ValueError when that cannot be told."""
+    from .near_git import git_folders
     start = os.path.realpath(start)
     used = _git_repository(start)
     if used is None:
         return []
     own, everybody = _git_settings(start), _git_settings(start, everybody=True)
+    old_form = [os.path.join(folder, kind, remote or "") for kind in ("remotes", "branches")
+                for folder in git_folders(used[0], start, mapped=True)]
+    if any(section == "remotes" and key == str(remote).lower() for section, _n, key, _v in everybody):
+        remote = None       # a group of remotes
     signed = any(key == "gpgsign" and section == "push" and _on(value) for section, _n, key, value in everybody)
     into = any(_on(value) for section, _n, key, value in everybody
                if (section, key) in (("push", "recursesubmodules"), ("submodule", "recurse")))
     urls = [value for section, name, key, value in everybody if value and section == "remote"
             and remote in (None, name) and key in ("url", "pushurl")]
     if not urls and remote is not None:
-        if any(os.path.isfile(os.path.join(used[0], kind, remote)) for kind in ("remotes", "branches")):
+        if any(map(os.path.isfile, old_form)):
             raise ValueError("this remote is kept in an old form")
         urls = [remote]
     found = []

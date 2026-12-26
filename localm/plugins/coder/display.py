@@ -320,13 +320,17 @@ def visible(text: str) -> str:
                    for ch in text.replace("\r\n", "\n"))
 
 
+def _shown_name(name) -> str:
+    return visible(str(name)).replace("\n", "\\n").replace("\t", "\\t")
+
+
 def _whole_value(value) -> str:
     return visible(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=1, default=str))
 
 
 def shown_whole(args: dict) -> bool:
     """Whether the line of :func:`print_tool_call` shows everything there is in *args*."""
-    return all(k not in _BULKY and visible(str(k)) == k and len(str(v)) <= _LINE_VALUE
+    return all(k not in _BULKY and _shown_name(k) == k and len(k) <= _LINE_VALUE and len(str(v)) <= _LINE_VALUE
                and "\n" not in str(v) and visible(str(v)) == str(v) for k, v in args.items())
 
 
@@ -334,9 +338,9 @@ def print_whole_call(tool_name: str, args: dict) -> int:
     """Print the whole call for the question about it: every argument under its name, further in
     than LocaLM's own text also where the window breaks a line. Returns its number of lines when
     they do not fit the window, else 0."""
-    parts = [Padding(Text(f"{visible(tool_name)}:", style="bold"), (0, 0, 0, 2))]
+    parts = [Padding(Text(f"{_shown_name(tool_name)}:", style="bold"), (0, 0, 0, 2))]
     for name, value in args.items():
-        parts += [Padding(Text(f"{visible(str(name))}:", style="cyan"), (0, 0, 0, 4)),
+        parts += [Padding(Text(f"{_shown_name(name)}:", style="cyan"), (0, 0, 0, 4)),
                   Padding(Text(_whole_value(value), overflow="fold"), (0, 0, 0, 8))]
     console.print(Group(*parts))
     lines = len(console.render_lines(Group(*parts)))
@@ -357,7 +361,7 @@ def _tool_call_line(tool_name: str, args: dict) -> Text:
         if not first:
             line.append(", ")
         first = False
-        line.append(_strip_esc(k), style="cyan")
+        line.append(_shown_name(k), style="cyan")
         line.append("=")
         if k in ("old", "new") and isinstance(v, str) and ("\n" in v or len(v) > 48):
             n = len(v.splitlines()) or 1

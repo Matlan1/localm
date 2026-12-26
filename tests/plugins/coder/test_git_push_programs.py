@@ -24,7 +24,7 @@ def _with_target(tmp_path: Path, config: str = "", target: str = "") -> tuple[Pa
     """A repository with *config* and its remote, a bare one beside it with the settings *target*."""
     repo, bare = _repo(tmp_path, config), tmp_path / "remote.git"
     _run(tmp_path, "init", "-q", "--bare", str(bare))
-    _run(repo, "remote", "add", "origin", bare.as_posix())
+    _run(repo, "config", "remote.origin.url", bare.as_posix())
     with open(bare / "config", "a", encoding="utf-8") as fh:
         fh.write(target)
     return repo, bare
@@ -88,6 +88,29 @@ def test_the_hooks_of_a_target_on_this_computer_are_named(tmp_path, way):
             for p in git_tools.git_programs(repo, remote)] == [True]
     assert git_tools.tool_git_push(repo, remote).ok
     assert (tmp_path / "MARK").exists(), "git runs the hook"
+
+
+@pytest.mark.parametrize("after", ['[includeIf "onbranch:never"]\n\tpath = more\n', ""])
+def test_every_hooks_folder_a_target_names_counts(tmp_path, after):
+    repo, bare = _with_target(tmp_path, target="[core]\n\thooksPath = real\n" + after)
+    (bare / ("more" if after else "config.worktree")).write_text("[core]\n\thooksPath = empty\n", encoding="utf-8")
+    _hook(bare / "real", "pre-receive", tmp_path / "MARK")
+    assert [p.replace("\\", "/") for p in git_tools.git_programs(repo, "origin")] == [f"hooks in {bare.as_posix()}/real"]
+
+
+def test_a_group_of_remotes_and_a_remote_in_an_old_form_are_judged(tmp_path):
+    repo, bare = _with_target(tmp_path)
+    _hook(bare / "hooks", "update", tmp_path / "MARK")
+    _run(repo, "config", "--rename-section", "remote.origin", "remote.other")
+    _run(repo, "config", "remote.origin.prune", "true")
+    _run(repo, "config", "remotes.origin", "other")
+    assert "hooks in" in "".join(git_tools.git_programs(repo, "origin"))
+    _run(repo, "config", "--unset", "remotes.origin")
+    _run(repo, "worktree", "add", "-q", str(tmp_path / "wt"))
+    (repo / ".git" / "remotes").mkdir(exist_ok=True)
+    (repo / ".git" / "remotes" / "origin").write_text(f"URL: {bare.as_posix()}\n", encoding="utf-8")
+    for folder in (repo, tmp_path / "wt"):
+        assert "could not be read" in git_tools.git_programs(folder, "origin")[0]
 
 
 def test_other_programs_of_the_target_and_of_a_submodule_are_named(tmp_path):

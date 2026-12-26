@@ -107,6 +107,8 @@ def _quoted(path: str) -> str:
     (f'[includeIf "onbranch:never"]\n\tpath = {FAR}/x\n', "includeif.path"),
     ("[include]\n\tpath = m\u00f6re\n", "core.excludesfile"),
     (f'[remote "o"]\n\turl = {FAR}/x\n\tpromisor = true\n', "remote.o.url"),
+    (f"[user]\n\tsigningKey = {FAR}/key\n", "user.signingkey"),
+    (f'[gpg "ssh"]\n\tallowedSignersFile = {FAR}/x\n', "gpg.ssh.allowedsignersfile"),
 ])
 def test_git_is_not_started_where_its_settings_lead_away(tmp_path, monkeypatch, config, named):
     repo = _repo(tmp_path, "")
@@ -131,7 +133,8 @@ def test_git_is_not_started_where_its_settings_lead_away(tmp_path, monkeypatch, 
 @needs_git
 @pytest.mark.parametrize("file, text, named", [
     ("objects/info/alternates", f"{FAR}/objects\n", "objects/info/alternates"),
-    ("objects/info/alternates", f'"\\057{FAR[1:]}/objects"\n', "objects/info/alternates"),
+    ("objects/info/alternates", f'"a"x{FAR}/objects\n', "objects/info/alternates"),
+    ("objects/info/alternates", f"../../far/objects\n#\n{FAR}/objects", "objects/info/alternates"),
     ("commondir", f"{FAR}\n", "commondir"),
     ("config.worktree", f"[core]\n\tworktree = {FAR}\n", "core.worktree"),
 ])
@@ -152,6 +155,56 @@ def test_a_git_file_that_leads_away_is_found_in_folders_below_too(tmp_path, monk
     assert far_setting(str(repo)) is None
     assert far_setting(str(repo), look=True) == f"{os.path.join('a', 'b')}: .git"
     assert far_setting(str(repo / "a" / "b")) == ".git"
+
+
+@needs_git
+@pytest.mark.parametrize("inner", ["plain folder", "not valid", "no target"])
+def test_a_folder_that_git_passes_over_hides_nothing(tmp_path, inner):
+    top = tmp_path / "top"
+    (top / "pkg").mkdir(parents=True)
+    if inner == "plain folder":
+        (top / "pkg" / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")
+        (top / "pkg" / "commondir").write_text(f"{FAR}/x\n", encoding="utf-8")
+        assert far_setting(str(top / "pkg")) == "commondir"
+        return
+    _run(top, "init", "-q")
+    _run(top, "config", "core.excludesFile", f"{FAR}/x")
+    dot_git = top / "pkg" / ".git"
+    if inner == "not valid":
+        for name in ("objects", "refs"):
+            (dot_git / name).mkdir(parents=True)
+        (dot_git / "HEAD").write_bytes(b"ref:\x0brefs/heads/x\n")
+    elif os.name == "nt":
+        import _winapi
+        (tmp_path / "gone").mkdir()
+        _winapi.CreateJunction(str(tmp_path / "gone"), str(dot_git))
+        (tmp_path / "gone").rmdir()
+    else:
+        dot_git.symlink_to(tmp_path / "gone")
+    assert far_setting(str(top / "pkg")) == "core.excludesfile"
+
+
+@needs_git
+def test_the_git_folder_of_a_submodule_is_looked_at(tmp_path):
+    repo = _repo(tmp_path, "")
+    module = repo / ".git" / "modules" / "group" / "lib"
+    (module / "objects" / "info").mkdir(parents=True)
+    (module / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")
+    assert far_setting(str(repo), look=True) is None
+    (module / "objects" / "info" / "alternates").write_text(f"{FAR}/objects\n", encoding="utf-8")
+    assert "alternates" in str(far_setting(str(repo), look=True))
+
+
+@needs_git
+def test_files_that_name_each_other_without_end_are_given_up(tmp_path):
+    repo = _repo(tmp_path, "")
+    (repo / ".git" / "objects" / "info" / "alternates").write_text("../objects\n" * 4, encoding="utf-8")
+    assert far_setting(str(repo)) is None
+    for n in range(9):
+        (repo / ".git" / f"i{n}").write_text(f"[include]\n\tpath = i{n + 1}\n" * 3, encoding="utf-8")
+    _run(repo, "config", "include.path", "i0")
+    assert far_setting(str(repo)) == "unreadable (too many settings files)"
+    assert "cannot be judged" in git_tools.tool_git_status(repo).output
 
 
 _SETTINGS = {
@@ -191,7 +244,8 @@ def test_ordinary_repositories_and_the_persons_own_settings_keep_git(tmp_path, m
     (tmp_path / "x").mkdir()
     inner = _repo(tmp_path / "x", "")
     repo = _repo(tmp_path, f'[remote "nas"]\n\turl = {FAR}/a.git\n\tpushurl = {FAR}/b.git\n[url "{FAR}/"]\n\tinsteadOf = n:\n'
-                           "[core]\n\texcludesFile = .git/info/mine\n")
+                           "[core]\n\texcludesFile = .git/info/mine\n\tcommentString = //\n"
+                           '[svn-remote "svn"]\n\turl = file:////nas/svn/x\n[diff "x"]\n\txfuncname = "//.*"\n')
     _run(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "lib")
     _run(repo, "worktree", "add", "-q", str(tmp_path / "wt"))
     for folder in (repo, repo / "lib", tmp_path / "wt", tmp_path):
