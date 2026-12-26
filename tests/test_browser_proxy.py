@@ -210,7 +210,15 @@ def test_the_address_that_answered_is_tried_first_the_next_time(serve, monkeypat
     assert tried[:before] == ["127.0.0.77", "127.0.0.1"] and tried[before] == "127.0.0.1"
 
 
-@pytest.mark.skipif(not socket.has_ipv6, reason="this machine has no IPv6")
+def _ipv6_loopback() -> bool:
+    try:
+        with socket.create_server(("::1", 0), family=socket.AF_INET6):
+            return True
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not _ipv6_loopback(), reason="this machine has no IPv6 loopback")
 def test_an_ipv6_address_is_reached(serve):
     port = serve(_echo, "::1")
     rules = _Rules()
