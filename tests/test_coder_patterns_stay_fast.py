@@ -244,17 +244,20 @@ def _took(pattern: re.Pattern, at_start: str, text) -> float:
 
 
 def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
-    """Whether *pattern* needs much more than four times as long for four times the text, in each of three tries."""
+    """Whether *pattern* needs much more than four times as long for four times the text, in two of three tries, also behind the
+    greatest number of repetitions it allows."""
+    def much_longer(size: int) -> bool:
+        return sum(min(_took(pattern, at_start, text_of(4 * size)) for _ in range(2)) >= 9 * min(
+            _took(pattern, at_start, text_of(size)) for _ in range(3)) for _ in range(3)) >= 2
+
     size = 300
     while size < 20_000 and _took(pattern, at_start, text_of(size)) < 0.001:
         size *= 2
-    if _took(pattern, at_start, text_of(size)) < 0.001:
+    if _took(pattern, at_start, text_of(size)) < 0.001 or not much_longer(size):
         return False
-    for _ in range(3):
-        short = min(_took(pattern, at_start, text_of(size)) for _ in range(3))
-        if min(_took(pattern, at_start, text_of(4 * size)) for _ in range(2)) < 9 * short:
-            return False
-    return True
+    said = pattern.pattern if isinstance(pattern.pattern, str) else pattern.pattern.decode("latin-1")
+    behind = 4 * max(map(int, re.findall(r"\{\d*,(\d+)\}", said)), default=0)
+    return behind <= size or much_longer(behind)
 
 
 def slow_text(pattern, flags: int, at_start: str, ends: tuple = ("", "\n\x00")) -> str:
