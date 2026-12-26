@@ -119,6 +119,8 @@ class _PersistenceMixin:
         @property
         def disabled_tools(self) -> frozenset: ...
 
+        _nothing_to_learn: bool
+
     _activated_tools: frozenset
     _activated_lock: threading.Lock
 
@@ -698,6 +700,7 @@ class _PersistenceMixin:
             "plan_mode": bool(self._plan_mode),
             # The switch "run nothing". An older checkpoint restores as off.
             "run_nothing": self._run_nothing,
+            "nothing_to_learn": self._nothing_to_learn,
             # Outside content was read. An older checkpoint restores as "yes".
             "read_outside": self._read_outside,
             # The tools search_tools activated, so a resumed native-tools session
@@ -888,6 +891,7 @@ class _PersistenceMixin:
         if data.get("plan_mode") is True and "exit_plan_mode" not in self.disabled_tools:
             self._plan_mode = True
         self._run_nothing = self._run_nothing or data.get("run_nothing") is True
+        self._nothing_to_learn = self._nothing_to_learn or data.get("nothing_to_learn") is True
         self._read_outside = data.get("read_outside") is not False or (
             self._read_outside and self._keeps_something())
         self._restore_activated_tools(data.get("activated_tools"))
