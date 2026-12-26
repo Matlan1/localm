@@ -375,7 +375,7 @@ def _parse_results(raw: str) -> list[dict]:
 
 
 _IDENT = re.compile(
-    r"(?<!\w)\d*([A-Za-z_]\w*(?:[._/-]\w+)+|[A-Za-z_]\w*_\w+)"
+    r"(?<!\w)[^\WA-Za-z_]*([A-Za-z_]\w*(?:[._/-]\w+)+|[A-Za-z_]\w*_\w+)"
     r"|((?<![a-z])[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|[A-Z][A-Z0-9_]{2,})")
 
 

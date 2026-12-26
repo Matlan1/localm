@@ -106,8 +106,9 @@ def test_words_of_a_requirement_are_what_they_were():
     before = re.compile(r"[A-Za-z_]\w*(?:[._/-]\w+)+|[A-Za-z_]\w*_\w+|[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|[A-Z][A-Z0-9_]{2,}")
     chance = random.Random(1)
     for _ in range(6000):
-        text = "".join(chance.choices("a|B|1|_|.|-|/|HTTP|fooBar| |x_y|Q2|ab".split("|"), k=chance.randint(1, 9)))
+        text = "".join(chance.choices("a|B|1|_|.|-|/|HTTP|fooBar| |x_y|Q2|ab|\u00c4|\u00fc|\u4fee".split("|"), k=chance.randint(1, 9)))
         assert [word or part for word, part in requirements._IDENT.findall(text)] == before.findall(text), repr(text)
+    assert requirements._key_tokens("Fix \u00fcbergr\u00f6\u00dfen_check() in Pr\u00fcf_datei.py") == ["bergr\u00f6\u00dfen_check", "pr\u00fcf_datei.py"]
 
 
 def test_here_texts_are_taken_out_as_before():
@@ -133,7 +134,8 @@ def test_the_lines_of_normal_output_are_read_as_before():
     assert testpicks.cargo(["src/a.rs - a::b (line 3)", "c::d - should panic", "e::f"])[-3:] == ["src/a.rs", "c::d", "e::f"]
     assert "FullyQualifiedName=A.B" in testpicks.dotnet(["A.B(x: 1, (2))"])[-1]
     assert testresults._asked_as("a.py::B::c[x[1]-2]") >= {"a.py::B::c", "c"}
-    assert references._name_of("export default class Cart")[0] == references._name_of("def Cart")[0] == "Cart"
+    for symbol in ("export default class total", "def total", "shop.py:async def total", "cart.js:export  function total", "Cart::static function total"):
+        assert references._name_of(symbol) == ("total", "Cart" if "::" in symbol else ""), symbol
     assert testcalls._part_call("( pytest )").runner == testcalls._part_call("{ pytest }").runner == "pytest"
     assert own_run._ENTERED.findall("make[1]: Entering directory '/a/b'\nx\n") == ["/a/b"]
     assert {one.group("name") for one in own_run._FAILED_AT.finditer("Assertion failed: x > 1, function main, file t/a.c, line 3.")} == {"t/a.c"}
@@ -158,7 +160,8 @@ READS = {
     "fence": (loop._has_file_code_block, ["```" + many("a"), "```" + many(" "), many("```a\n")]),
     "looks_on": (lambda text: rights._LOOKS_ON.sub("", text), [many(" "), many(" -exec cat ")]),
     "claims": (lambda text: compaction_claims._MARK.sub("", text), [many(" "), many("[not confirmed:")]),
-    "report": (failure_report.failure_report, OUTPUTS), "shown": (shown_tests.shown_tests, OUTPUTS), "verdict": (testcalls.verdict, OUTPUTS),
+    "report": (failure_report.failure_report, OUTPUTS), "shown": (shown_tests.shown_tests, [text for text in OUTPUTS if "\n" in text]),
+    "verdict": (testcalls.verdict, [_lines("1 passed, ", 500), _lines("9 passed in 0s ", 500), _lines("1 failed ", 500)]),
     "maven": (lambda text: testresults.read_run("mvn test", text), BUILDS), "make": (lambda text: testresults.read_run("make test", text), BUILDS),
     "not_built": (lambda text: testresults.read_failed("dotnet test", text), BUILDS), "no_match": (lambda text: testresults.read_failed("gradle test", text), BUILDS),
     "broken": (lambda text: own_run._broken(text, Path("no-folder"), Path("no-folder"), [], []), BUILDS), "failing": (own_run._failing, BUILDS),
