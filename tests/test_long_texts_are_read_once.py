@@ -29,8 +29,8 @@ def _words(lyrics: str) -> str:
     (missing_packages.strip_pip_instructions, " ", "x"), (missing_packages.strip_pip_instructions, "Run ", ""),
     (lambda text: plug._joined([f"{text} ", "a", "b"]), "a", ""),
     (clauses.split_foreign, "translate ", ""), (clauses.split_foreign, "translate a:b ", ""), (clauses.split_foreign, "\u00ab", ""), (clauses.split_foreign, "\u201c", ""),
-    (clauses.split_foreign, "a: x\n", ""), (clauses.split_foreign, "this\nmail reddit ", ""),
-], ids=["word", "umlaut", "hyphens", "blanks", "tags", "thought", "pip", "run", "answer", "translate", "colon", "angles", "quotes", "speakers", "two_lines"])
+    (clauses.split_foreign, "a: x\n", ""), (clauses.split_foreign, "this\nmail reddit ", ""), (clauses.split_foreign, "write a translate story ", ""),
+], ids=["word", "umlaut", "hyphens", "blanks", "tags", "thought", "pip", "run", "answer", "translate", "colon", "angles", "quotes", "speakers", "two_lines", "one_in_another"])
 def test_a_prepared_text_is_read_in_a_moment(read, part, end):
     for length, most in ((1_500, 0.3), (20_000, 0.5), (LONG, 1)):
         quick(lambda length=length: read(many(part)[:length] + end), most)
@@ -39,7 +39,7 @@ def test_a_prepared_text_is_read_in_a_moment(read, part, end):
 def _mixtures(parts: list[str], count: int = 6000):
     chance = random.Random("".join(parts))
     for _ in range(count):
-        yield "".join(chance.choices(parts + LETTERS, k=chance.randint(1, 12)))
+        yield "".join(chance.choices(parts + LETTERS, k=chance.randint(1, 14)))
 
 
 BEFORE = {
@@ -82,6 +82,7 @@ def test_pip_instructions_are_taken_out(text, left):
     ("A \u201cmy cat\u201d and \u201c my dog", 'A  ""  and \u201c my dog', "\u201cmy cat\u201d"),
     ("How can I improve this\nReddit post: I am a nurse and I hate my job", "How can I improve this\nReddit post:", " I am a nurse and I hate my job"),
     ("Wie k\u00fcrze ich diesen\nText: Ich wohne in K\u00f6ln", "Wie k\u00fcrze ich diesen\nText: Ich wohne in K\u00f6ln", ""),
+    ("Can you check this grammar\nparagraph I has two dogs", "Can you check this grammar\n", "paragraph I has two dogs"),
     ("I like green tea", "I like green tea", "")])
 def test_what_is_quoted_or_handed_over_is_told_apart(turn, own, foreign):
     assert clauses.split_foreign(turn) == (own, foreign)
@@ -89,7 +90,7 @@ def test_what_is_quoted_or_handed_over_is_told_apart(turn, own, foreign):
 
 def test_requests_about_a_text_are_found_as_before():
     seen = 0
-    for text in _mixtures(["translate ", "this", "\n", " ", "reddit post", "mail", ":", ": ", "a:b", "write a ", "story", "diesen text", "grammar ", ' ""', "answer ", "? "], 20_000):
+    for text in _mixtures(["translate ", "this", "\n", " ", "reddit post", "mail", ":", ": ", "a:b", "write a ", "story", "diesen text", "grammar ", "cet ", "article", "\n", ' ""', "answer ", "? "], 20_000):
         before = [one.span() for one in clauses._HANDED_OVER.finditer(text)]
         assert [one.span() for one in clauses._handed_over(text)] == before, repr(text)
         seen += len(before)

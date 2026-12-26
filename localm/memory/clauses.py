@@ -413,16 +413,16 @@ def _without_quotes(turn: str, instead: Callable[[str], str]) -> str:
 
 def _handed_over(flat: str) -> Iterator[re.Match]:
     """The matches of ``_HANDED_OVER`` in *flat*. Where one does not fit, none up to the same colon or line end does."""
-    at = stop = 0
+    at, since, stop = 0, 0, -1
     while asked := _ASKED_OF_A_TEXT.search(flat, at):
         at = asked.start() + 1
-        if asked.end() <= stop:
+        if since <= asked.end() <= stop:
             continue
         if found := _HANDED_OVER.match(flat, asked.start()):
             at = found.end()
             yield found
         else:
-            stop = (_UP_TO_A_STOP.match(flat, asked.end()) or asked).end()
+            since, stop = (_UP_TO_A_STOP.match(flat, asked.end()) or asked).span()
 
 
 def split_foreign(turn: str, lang: str = "") -> tuple:
