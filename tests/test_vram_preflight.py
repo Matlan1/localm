@@ -22,8 +22,9 @@ def _backend(tmp_path, size_bytes=80_000_000, n_gpu_layers=99, n_ctx=4096):
 
 @pytest.fixture(autouse=True)
 def _small_overhead(monkeypatch):
-    """Scale the fixed KV/buffer overhead down to match the MB-scale files."""
+    """Scale the fixed KV/buffer overhead and the growth margin down to match the MB-scale files."""
     monkeypatch.setattr(GgufBackend, "_VRAM_OVERHEAD_BYTES", 15_000_000)
+    monkeypatch.setattr("localm.inference.backends.llamacpp._sizing.ENGINE_DECODE_BYTES", 0)
 
 
 @pytest.fixture(autouse=True)

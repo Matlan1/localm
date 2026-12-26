@@ -1935,7 +1935,9 @@ def test_the_auto_ceiling_budgets_the_draft_attention_scores_per_token():
     assert need <= 40 * 1024 ** 3
 
 
-def test_a_context_growth_charges_the_draft_contexts_kv_too():
+def test_a_context_growth_charges_the_draft_contexts_kv_too(monkeypatch):
+    monkeypatch.setattr("localm.inference.backends.llamacpp._sizing.ENGINE_DECODE_BYTES", 0)
+
     def decision(draft_per_token):
         b = _mtp_sizing_backend(n_ctx=4096)
         b.effective_gpu_layers = 99

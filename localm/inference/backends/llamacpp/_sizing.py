@@ -441,8 +441,8 @@ def grow_margin() -> int:
 def grow_fits(charge: int, free: int) -> bool:
     """True when growing a context by *charge* bytes of VRAM fits *free* bytes
     of free VRAM and leaves :func:`grow_margin` of them: the one rule the
-    context-growth gate, each GPU of a split and the context window share. A
-    *charge* of zero or less always fits."""
+    context-growth gate, each GPU of a split and the context window of a model
+    on one GPU share. A *charge* of zero or less always fits."""
     return charge <= 0 or charge + grow_margin() <= free
 
 

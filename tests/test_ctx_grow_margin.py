@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """On Linux a growing context leaves each GPU a margin of free VRAM for what
 llama.cpp takes itself while it decodes; on Windows and macOS it may take all of
-the free VRAM. The gate, each GPU of a split and the context window use the one
-rule (``grow_fits``)."""
+the free VRAM. The gate, each GPU of a split and the context window of a model
+on one GPU use the one rule (``grow_fits``)."""
 
 import logging
 import sys
@@ -19,6 +19,7 @@ from tests.test_split_grow_per_card import _worker as _split_worker
 
 MIB = 1024 ** 2
 MARGIN = 128 * MIB
+SHIPPED = _sizing.ENGINE_DECODE_BYTES
 
 
 def _on(monkeypatch, platform):
@@ -40,7 +41,7 @@ def gate(tmp_path, monkeypatch):
 
 
 def test_the_margin_is_a_small_part_of_a_card():
-    assert 64 * MIB <= _sizing.ENGINE_DECODE_BYTES <= 512 * MIB
+    assert 64 * MIB <= SHIPPED <= 512 * MIB
 
 
 @pytest.mark.parametrize("platform, margin", [("linux", MARGIN), ("win32", 0), ("darwin", 0)])
@@ -94,12 +95,12 @@ def test_the_warning_leaves_the_margin_out_when_the_growth_alone_is_too_large(
 
 
 def test_every_gpu_of_a_split_keeps_the_margin(linux, monkeypatch, caplog):
-    # 4096 -> 16384 cells adds 768 MiB of KV cache and 100 MiB of compute buffer on each GPU.
-    _cards(monkeypatch, [8000, 868 + 127])
+    # 4096 -> 16384 cells adds 768 MiB of KV cache on each GPU.
+    _cards(monkeypatch, [8000, 768 + 127])
     with caplog.at_level(logging.WARNING, logger="localm"):
         assert _split_worker(_Llm())._check_context_fit(16384, current_ctx=4096) is False
-    assert "on ROCm1 (need 0.85 GB + 0.12 GB kept free for the engine" in caplog.text
-    _cards(monkeypatch, [868 + 128, 868 + 128])
+    assert "on ROCm1 (need 0.75 GB + 0.12 GB kept free for the engine" in caplog.text
+    _cards(monkeypatch, [768 + 128, 768 + 128])
     assert _split_worker(_Llm())._check_context_fit(16384, current_ctx=4096) is True
 
 
