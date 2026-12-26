@@ -35,7 +35,8 @@ def without_comments(text: str, strings: dict[str, re.Pattern[str]]) -> str:
         if start < ended.get(mark, 0):
             continue
         if mark in strings:
-            stop = strings[mark].match(text, here).end()
+            quoted = strings[mark].match(text, here)
+            stop = quoted.end() if quoted else here
             if text.startswith(mark, stop):
                 here = stop + 1
             else:
