@@ -1181,6 +1181,15 @@ def _turn(who: str, text: str) -> str:
     return f"{who}: " + "\n".join(re.sub(r"^(?=(?:User|Assistant): )", " ", line) for line in text.splitlines())
 
 
+def _is_turn(rec) -> bool:
+    """Whether *rec*, a line of a session log, is a message or a reply the memory may read:
+    not one of another program's web page (``page``)."""
+    if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
+        return False
+    data = rec.get("data")
+    return not (isinstance(data, dict) and data.get("page"))
+
+
 def _was_learned(principal: str | None, marks: list) -> None:
     """The button learned from the turns with these *marks*. What is kept holds the same
     words: the next pass does not read them again."""
@@ -1240,7 +1249,7 @@ def _read_in_logs(store, *, or_silent: bool = False) -> set:
         for line in lines:
             try:
                 rec = json.loads(line)
-                if rec["type"] != "user":
+                if rec["type"] != "user" or not _is_turn(rec):
                     continue
                 learn = rec["data"].get("learn") is not False
                 if was_read(rec["t"], learn) or (or_silent and not learn):
@@ -1263,7 +1272,7 @@ def _stay_silent(messages) -> None:
         known = mark((turn := user_turns(messages)[-1]).text, turn.reply)
         for path in sorted((_home() / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
             for line in reversed(split_jsonl(path.read_bytes().decode("utf-8", "replace"))):
-                if known in line and (data := json.loads(line)["data"]).get("mark") == known:
+                if known in line and (data := json.loads(line)["data"]).get("mark") == known and not data.get("page"):
                     last["learn"] = data.get("learn") is not False
                     return
     except (OSError, ValueError, LookupError, AttributeError, RecursionError) as e:
@@ -1364,7 +1373,7 @@ def _recent_sessions_text(max_chars: int = 8000) -> str:
                 rec = json.loads(line)
             except (ValueError, TypeError, RecursionError):
                 continue
-            if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
+            if not _is_turn(rec):
                 continue
             data = rec.get("data") or {}
             content = data.get("content", "") if isinstance(data, dict) else ""
@@ -1433,7 +1442,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
                 rec = json.loads(line)
             except (ValueError, TypeError, RecursionError):
                 continue
-            if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
+            if not _is_turn(rec):
                 continue
             t, data = rec.get("t"), rec.get("data")
             at = float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else min(changed, now)
@@ -1747,7 +1756,7 @@ def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False)
             rec = json.loads(line)
         except (ValueError, TypeError, RecursionError):
             continue
-        if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
+        if not _is_turn(rec):
             continue
         data = rec.get("data")
         data = data if isinstance(data, dict) else {}
@@ -2539,6 +2548,11 @@ def _message_end(messages, *, max_chars: int = 400) -> str:
     return end[cut.end():] if cut else end
 
 
+def _of_another_page(ctx) -> bool:
+    """Whether the turn comes from another program's web page (``http_server.other_page``)."""
+    return bool((getattr(ctx, "state", None) or {}).get("other_page"))
+
+
 def _ctx_outcome(ctx) -> str:
     """The turn's terminal outcome from a chat-pipeline ctx ("success" when the
     ctx carries none, so a pipeline-less caller counts as a completed turn)."""
@@ -2550,8 +2564,9 @@ def _memory_outlet(text, messages, ctx):
     """After a completed turn, opportunistically grow the memory in the background
     (debounced). Side-effect only: returns the text unchanged. Any failure is
     contained so it can never affect the reply. A turn whose generation failed
-    (ctx.outcome "error") or that never completed ("abort") triggers nothing."""
-    if _ctx_outcome(ctx) in ("error", "abort"):
+    (ctx.outcome "error") or that never completed ("abort") triggers nothing, nor
+    does one of another program's web page."""
+    if _ctx_outcome(ctx) in ("error", "abort") or _of_another_page(ctx):
         return text
     try:
         # Owner (ADMIN scope) collapses to the shared "owner" namespace, matching
@@ -3023,7 +3038,13 @@ async def _memory_inlet_hook(messages, ctx):
     ``RECALLING_MEMORY_STATUS``. ``DOWNLOADING_EMBEDDER_STATUS`` is reported
     before the turn first downloads the embedding model (for a remember request,
     a legacy import or the recall).
+
+    A turn of another program's web page neither uses nor changes the memory.
     """
+    if _of_another_page(ctx):
+        from localm.debuglog import logger
+        logger.debug("memory: not used for a web page of another program")
+        return None
     announce = None
     on_status = getattr(ctx, "on_status", None)
     if on_status is not None:

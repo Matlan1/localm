@@ -527,10 +527,11 @@ class NullAuditLog:
         pass
 
     def user(self, content: str, mark: str = "", again: bool = False,
-             learn: bool | None = None) -> None:
+             learn: bool | None = None, page: bool = False) -> None:
         pass
 
-    def llm(self, content: str, tokens: int = 0, reasoning: str = "") -> None:
+    def llm(self, content: str, tokens: int = 0, reasoning: str = "",
+            page: bool = False) -> None:
         pass
 
     def tool_call(self, name: str, args: dict) -> None:
@@ -617,24 +618,29 @@ class AuditLog:
         self._turn = turn
 
     def user(self, content: str, mark: str = "", again: bool = False,
-             learn: bool | None = None) -> None:
+             learn: bool | None = None, page: bool = False) -> None:
         """Record what the user wrote. *mark* (``memory.position.mark``) is what the memory
         knows the whole turn by, and *again* says that it was sent before. *learn* is what
-        :func:`memory_learns` said when the message came; None asks it now."""
+        :func:`memory_learns` said when the message came; None asks it now. *page*: it came
+        from another program's web page, and no memory reads it."""
         learn = memory_learns() if learn is None else learn
         self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {}),
                              **({"again": True} if again else {}),
-                             **({} if learn else {"learn": False})})
+                             **({} if learn else {"learn": False}),
+                             **({"page": True} if page else {})})
 
-    def llm(self, content: str, tokens: int = 0, reasoning: str = "") -> None:
+    def llm(self, content: str, tokens: int = 0, reasoning: str = "",
+            page: bool = False) -> None:
         """Record one LLM turn. ``reasoning`` (the separated
         ``reasoning_content``, when the caller's backend/consumer provides it) is
         stored in its OWN field, never appended to ``content``, so the
-        visible-answer field stays exactly what was shown or resent."""
+        visible-answer field stays exactly what was shown or resent. *page*: as in
+        :meth:`user`, for the answer to it."""
         self._write("llm", {
             "content": content[:2000],
             "reasoning": reasoning[:2000] if reasoning else "",
             "tokens": tokens,
+            **({"page": True} if page else {}),
         })
 
     def tool_call(self, name: str, args: dict) -> None:
@@ -876,15 +882,19 @@ class SessionRecorder:
         old.close()
 
     def for_caller(self, client_id: Optional[str] = None,
-                   caller_mode: Optional[str] = None) -> CallerRecorder:
+                   caller_mode: Optional[str] = None, *,
+                   other_page: bool = False) -> CallerRecorder:
         """This recorder as seen by one request; see :class:`CallerRecorder`."""
-        return CallerRecorder(self, client_id, caller_mode)
+        return CallerRecorder(self, client_id, caller_mode, other_page=other_page)
 
 
 # Request headers a caller of the server's chat routes uses to name its surface
 # and its own resolved session mode.
 CLIENT_ID_HEADER = "X-Client-Id"
 SESSION_MODE_HEADER = "X-Localm-Session-Mode"
+# Set on a chat that one localm passes on to another for a page that
+# http_server.other_page names.
+OTHER_PAGE_HEADER = "X-Localm-Other-Page"
 
 # X-Client-Id values that name a surface with its own persistence override.
 _CALLER_SURFACES = ("chat", "coder")
@@ -932,10 +942,12 @@ class CallerRecorder:
     resolved on every call. A cap of ``log`` drops the transcript; ``privacy``
     drops both. An empty or absent *caller_mode* adds no cap; an unknown one caps
     at ``privacy``. The result is never less private than the server's mode.
+    ``other_page`` says that the request comes from another program's web page.
     """
 
     def __init__(self, recorder: SessionRecorder, client_id: Optional[str] = None,
-                 caller_mode: Optional[str] = None) -> None:
+                 caller_mode: Optional[str] = None, *, other_page: bool = False) -> None:
+        self.other_page = other_page
         self._recorder = recorder
         self._client_id = client_id
         self._caller_mode = caller_mode

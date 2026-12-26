@@ -465,7 +465,7 @@ export async function refreshModelsPage() {
       // Expired or absent session. Show the in-page key gate rather than falling
       // through to the models=[] path, which would read as "No models yet". Not
       // gated on myGen.
-      if (window.__localmLocked !== true) showKeyGate(t("models.keyRequired"));
+      if (window.__localmLocked !== true) showKeyGate("models.keyRequired");
       return;
     }
     if (!r.ok) {

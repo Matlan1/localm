@@ -231,7 +231,7 @@ def test_audit_records_non_success_outcome():
     transcript = MagicMock()
     msgs = [{"role": "user", "content": "hi"}]
     _audit_exchange(audit, transcript, msgs, "part[inference error: x]", outcome="error")
-    audit.llm.assert_called_once_with("part[inference error: x]")
+    audit.llm.assert_called_once_with("part[inference error: x]", page=False)
     audit.notice.assert_called_once_with("finish_reason", "error")
     transcript.exchange.assert_called_once_with(
         "hi", "part[inference error: x]\n\n[finish_reason: error]")

@@ -154,6 +154,7 @@ def add_origin_guard(app: FastAPI, cors_cfg: Any) -> None:
 
     _cors_allowlist = frozenset(cors_cfg) if isinstance(cors_cfg, list) else frozenset()
     _cors_wildcard = cors_cfg == "*"
+    app.state.named_origins = _cors_allowlist
 
     # CWE-200: a short list of UNAUTHENTICATED GETs that disclose host
     # detail and, unlike the /api,/v1 metadata reads below, have NO route-level

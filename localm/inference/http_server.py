@@ -6110,6 +6110,25 @@ def principal_id(request: Request) -> Optional[str]:
     return prin[1]
 
 
+def other_page(request: Request) -> bool:
+    """True when no key is set and *request* comes from a web page that is neither
+    this server's own (its Origin is the address the request was sent to) nor named in
+    ``cors_origins``; ``"*"`` names none. Also True for a request passed on for such a
+    page (``audit.OTHER_PAGE_HEADER``), with a key too. False without an Origin and for one
+    that is no web address (a browser extension, a desktop app)."""
+    from localm.audit import OTHER_PAGE_HEADER
+    if request.headers.get(OTHER_PAGE_HEADER):
+        return True
+    origin = request.headers.get("origin")
+    if not origin or not request_is_open(request):
+        return False
+    scheme, _, address = origin.rpartition("://")
+    if scheme.lower() not in ("", "http", "https", "file"):
+        return False
+    return (address != request.headers.get("host", "")
+            and origin not in getattr(request.app.state, "named_origins", ()))
+
+
 def _owner_caller_headers(request: Request) -> tuple:
     """``(X-Client-Id, X-Localm-Session-Mode)`` of *request* when its caller is
     the owner (open mode, or an ADMIN key or session), else ``(None, None)``.
@@ -6127,8 +6146,9 @@ def caller_recorder(recorder, request: Request):
     caller of *request*: its ``X-Client-Id`` surface and
     ``X-Localm-Session-Mode`` apply only to an owner caller (open mode, or an
     ADMIN key or session); any other caller is recorded under the server's
-    mode. Returns a :class:`localm.audit.CallerRecorder`."""
-    return recorder.for_caller(*_owner_caller_headers(request))
+    mode. Returns a :class:`localm.audit.CallerRecorder`, which knows whether the
+    request comes from another program's web page (:func:`other_page`)."""
+    return recorder.for_caller(*_owner_caller_headers(request), other_page=other_page(request))
 
 
 def request_session_mode(request: Request):
@@ -8214,6 +8234,7 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     log and transcript of the session mode in force when it is recorded, and
     *transcript* is ignored."""
     from localm.audit import CallerRecorder, SessionRecorder
+    page = getattr(audit, "other_page", False) is True
     if isinstance(audit, (SessionRecorder, CallerRecorder)):
         audit, transcript, _mode = audit.current()
     if audit is None:
@@ -8224,8 +8245,8 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
         user_text = _last_user_text(messages)
         last = next((m for m in reversed(messages) if is_user_written(m)), {})
         audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
-                   again=bool(last.get("again")), learn=last.get("learn"))
-        audit.llm(reply)
+                   again=bool(last.get("again")), learn=last.get("learn"), page=page)
+        audit.llm(reply, page=page)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
         if transcript is not None:

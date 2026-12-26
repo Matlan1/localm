@@ -926,13 +926,11 @@ export async function reattachActivity() {
 // has no working key - the network/phone case, where the loopback key is never
 // auto-seeded. Replaces window.prompt() (suppressed by mobile/PWA browsers, the
 // NET-1 white-page cause). Idempotent.
-export function showKeyGate(message) {
+export function showKeyGate(key) {
   const gate = $("key-gate");
   if (!gate) return;
-  if (message) {
-    const m = $("key-gate-msg");
-    if (m) { m.textContent = message; delete m.dataset.i18n; }
-  }
+  const m = $("key-gate-msg");
+  if (m && key) { m.textContent = t(key); m.dataset.i18n = key; }
   gate.style.display = "flex";
   // Show the "Install certificate" step only when the local CA is genuinely NOT
   // trusted yet (see updateKeyGateCertStep), so a returning trusted device is
@@ -1577,7 +1575,7 @@ export async function refreshModels() {
       // (NET-1). After a first successful read the key had been accepted, so
       // the gate says the session ended.
       if (window.__localmLocked !== true) {
-        showKeyGate(t(_modelsEverRefreshed ? "keygate.sessionEnded" : "models.keyRequired"));
+        showKeyGate(_modelsEverRefreshed ? "keygate.sessionEnded" : "models.keyRequired");
       }
       return;
     }

@@ -6,6 +6,8 @@ from the ``uv.lock`` that ships with localm.
 - :func:`check_command` refuses an install command whose package indexes the
   network policy refuses (``net_mode = off`` refuses unless
   ``net_allow_model_downloads`` is set).
+- :func:`placed` gives every install command the folder it starts in, so that uv
+  takes no settings from the folder localm was started in.
 - :func:`sync_command` is the dependency step of an update: ``uv sync`` from
   the shipped lock, which verifies every downloaded file against the lock's
   sha256.
@@ -22,7 +24,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Mapping, Optional
 
 #: The package index and its file host every pip or uv install reaches.
 PYPI_URLS = ("https://pypi.org/simple/", "https://files.pythonhosted.org/")
@@ -76,6 +78,12 @@ def check_network(urls: Iterable[str] = PYPI_URLS) -> None:
 
 
 _REQ_OPTIONS = ("-r", "--requirement", "-c", "--constraint")
+_PATH_OPTIONS = (*_REQ_OPTIONS, "-e", "--editable", "-t", "--target", "-f", "--find-links")
+#: The variables of uv and pip that name one file or folder, and those that list several.
+_PATH_VARIABLES = frozenset({"PIP_CONFIG_FILE", "PIP_CERT", "PIP_CLIENT_CERT", "UV_CONFIG_FILE", "SSL_CERT_FILE",
+                             "SSL_CERT_DIR", "SSL_CLIENT_CERT", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"})
+_PATH_LIST_VARIABLES = frozenset({"PIP_CONSTRAINT", "PIP_BUILD_CONSTRAINT", "PIP_REQUIREMENT", "PIP_FIND_LINKS",
+                                  "UV_CONSTRAINT", "UV_BUILD_CONSTRAINT", "UV_OVERRIDE", "UV_FIND_LINKS"})
 _URL_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*)://[^\s\"']+")
 _MAX_REQ_DEPTH = 8
 
@@ -176,6 +184,73 @@ def check_command(cmd: Iterable, cwd=None) -> None:
     for f in requirement_files(cmd):
         _read_requirement_urls(f, cwd, 0, seen, urls)
     check_network(urls)
+
+
+def start_folder() -> str:
+    """The folder uv and pip start in: the one localm is installed in when the
+    ``pyproject.toml`` there has settings for uv, as localm's own has, else one of localm's
+    in the data folder. uv takes settings from the folder it starts in or the next one above
+    it that has some; the empty ``uv.toml`` in the second ends that search. What the person
+    set for uv and pip themselves counts in both.
+    Raises :class:`InstallRefused` when that folder cannot be written."""
+    from localm import config, runtime_location
+    root = runtime_location.install_root()
+    try:
+        if re.search(r"(?m)^\[tool\.uv\]", (root / "pyproject.toml").read_text(encoding="utf-8")):
+            return str(root)
+    except (OSError, UnicodeError):
+        pass    # none that uv could read
+    own = config.cache_dir() / "install"
+    try:
+        own.mkdir(parents=True, exist_ok=True)
+        (own / "uv.toml").write_text("", encoding="utf-8")
+    except OSError as e:
+        raise InstallRefused(f"Nothing was installed: LocaLM cannot write to its folder {own} "
+                             f"({e.strerror or e}).") from e
+    return str(own)
+
+
+def _absolute(value: str, named: bool = False) -> str:
+    """*value* as an absolute path when it is a relative one: by its form (it starts with a
+    dot or holds a separator), or because its option takes a path (*named*). Returned as it is:
+    a URL, a requirement and a version."""
+    path = named or value.startswith(".") or "/" in value or os.sep in value
+    if not path or value.startswith("-") or "://" in value or re.search(r"\s@\s|[<>=~!]=", value):
+        return value
+    return os.path.abspath(value)
+
+
+def _absolute_variables(env: Mapping) -> dict:
+    """*env* with every relative path that its uv, pip and certificate variables name, and that
+    is there, made absolute against the current folder. ``os.devnull``, which tells pip to read
+    no settings file, stays as it is."""
+    def there(value: str) -> str:
+        return os.path.abspath(value) if value not in ("", os.devnull) and os.path.exists(value) else value
+
+    out = dict(env)
+    for name, value in env.items():
+        if name.upper() in _PATH_VARIABLES:
+            out[name] = there(value)
+        elif name.upper() in _PATH_LIST_VARIABLES:
+            out[name] = "".join(there(part) for part in re.split(r"([\s,]+)", value))
+    return out
+
+
+def placed(cmd: Iterable, env: Mapping) -> tuple:
+    """``(command, environment, folder)``: the install command *cmd* with its program and every
+    relative path made absolute against the current folder, *env* with the paths of its
+    variables made absolute the same way, and the :func:`start_folder` to run it in. Raises
+    what ``start_folder`` raises."""
+    args = [str(a) for a in cmd]
+    args[0] = _absolute(args[0])
+    after = args.index("pip") + 1 if "pip" in args else len(args)
+    for i in range(after, len(args)):
+        name, sep, value = args[i].partition("=")
+        if sep and name in _PATH_OPTIONS:
+            args[i] = f"{name}={_absolute(value, True)}"
+        else:
+            args[i] = _absolute(args[i], args[i - 1] in _PATH_OPTIONS)
+    return args, _absolute_variables(env), start_folder()
 
 
 def is_install_command(cmd: Iterable) -> bool:

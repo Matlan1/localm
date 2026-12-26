@@ -244,10 +244,14 @@ def _uv() -> str:
 
 
 def _run_kwargs() -> dict:
-    from localm import config, selfcmd
+    from localm import config, pyinstall, selfcmd
+    try:
+        folder = pyinstall.start_folder()
+    except pyinstall.InstallRefused as e:
+        raise PlanError(str(e)) from e
     env = {k: v for k, v in config.contained_pip_env().items()
            if not k.upper().startswith("UV_") or k.upper() in ("UV_CACHE_DIR", *selfcmd.UV_CERTIFICATES)}
-    kw: dict = {"env": env, "stdin": subprocess.DEVNULL}
+    kw: dict = {"env": env, "cwd": folder, "stdin": subprocess.DEVNULL}
     if os.name == "nt":
         kw["creationflags"] = subprocess.CREATE_NO_WINDOW
     return kw
@@ -452,6 +456,8 @@ def _install(p: Plan, on_progress: ProgressCb) -> InstallResult:
                    *_index_args(p.torch_backend), "-r", str(reqs)]
             try:
                 rc, out = _stream(cmd, on_progress)
+            except PlanError as e:
+                return InstallResult(ok=False, error=str(e))
             except OSError as e:
                 return InstallResult(ok=False, error=f"uv could not be started: {e}"
                                      + _remove_added(uv, p, on_progress))
@@ -484,7 +490,7 @@ def _remove_added(uv: str, p: Plan, on_progress: ProgressCb) -> str:
     try:
         rc, out = _stream([uv, "pip", "uninstall", "--no-config", "--python", sys.executable,
                            *names], on_progress)
-    except OSError as e:
+    except (OSError, PlanError) as e:
         return f"; removing the packages added failed too: {e}"
     return ("; the packages added were removed again" if rc == 0
             else "; removing the packages added failed too: " + _tail(out))

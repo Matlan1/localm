@@ -236,7 +236,7 @@ computer to get past the browser's protection.
 
 A page from another site, or from another program on this computer, cannot change anything in LocaLM. The model functions are the
 exception: pages served from this computer (`localhost`, `127.0.0.1`) may use them, so that local web apps work. They still need the
-key if you set one.
+key if you set one. While no key is set, they get answers without your memory.
 
 To let a web app at another address use LocaLM, or a local one do more, name its address:
 
@@ -435,7 +435,7 @@ Pages served from this computer may call these, with the key if you set one. A p
 
 ### What other web pages may read while no key is set
 
-Pages of other local programs get no settings, keys, files or chats. They can read:
+Pages of other local programs get no settings, keys, files, chats or [memory](memory.md#privacy). They can read:
 
 - the list of models: `GET /v1/models`, `GET /v1/models/{id}`, `GET /v1/models/{id}/hold`, `GET /v1/models/{id}/peer-offer`
 - the Ollama lists: `GET /api/tags`, `GET /api/ps`, `GET /api/version`

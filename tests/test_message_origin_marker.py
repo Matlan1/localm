@@ -213,7 +213,7 @@ def test_route_audits_the_user_s_words_not_the_gui_note(isolated_home, monkeypat
     real = hs._audit_exchange
 
     def _spy(audit, transcript, messages, reply, outcome="success"):
-        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_: None,
+        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_, **_kw: None,
                                     notice=lambda *_: None)
         real(spy, None, messages, reply, outcome=outcome)
 
@@ -301,7 +301,7 @@ def test_a_merged_row_logs_only_the_user_s_words():
 def test_a_message_that_was_sent_before_says_so_up_to_the_log():
     from localm.inference.http_server import _audit_exchange
     lines = []
-    log = types.SimpleNamespace(llm=lambda *_a: None, user=lambda text, mark, again, learn: lines.append((text, bool(mark), again)))
+    log = types.SimpleNamespace(llm=lambda *_a, **_kw: None, user=lambda text, mark, again, learn, page: lines.append((text, bool(mark), again)))
     for again in (None, True):
         rows = _protocol_messages_to_dicts([Message(role="user", content="I'm a nurse", again=again),
                                             Message(role="user", content="[page]", origin="tool")])
@@ -367,7 +367,7 @@ def test_route_audits_only_the_user_s_part_of_a_merged_row(isolated_home, monkey
     real = hs._audit_exchange
 
     def _spy(audit, transcript, messages, reply, outcome="success"):
-        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_: None,
+        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_, **_kw: None,
                                     notice=lambda *_: None)
         real(spy, None, messages, reply, outcome=outcome)
 

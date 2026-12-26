@@ -791,6 +791,45 @@ class TestRagAddRoute:
         assert not any(_is_unc_or_device(s) for s in seen), (
             "the UNC/device string reached Path.resolve() via the HTTP route")
 
+    @pytest.mark.parametrize("bad", [_UNC, _UNC_FWD, _DEVICE])
+    def test_removing_a_document_opens_no_network_or_device_path(self, rag_route_app, monkeypatch, bad):
+        """POST /api/rag/collections/{name}/remove-doc compares such a path as text only, and still
+        removes a document that is stored under one."""
+        from localm.rag import Collection
+        app, _ = rag_route_app
+        opened: list = []
+        for name in ("resolve", "stat", "exists", "is_file"):
+            real = getattr(Path, name)
+
+            def spy(self, *a, _real=real, **kw):
+                if _is_unc_or_device(str(self)):
+                    opened.append(str(self))
+                return _real(self, *a, **kw)
+
+            monkeypatch.setattr(Path, name, spy)
+        with TestClient(app) as client:
+            client.post("/api/rag/collections", json={"name": "kb"})
+            r = client.post("/api/rag/collections/kb/remove-doc", json={"path": bad})
+            assert r.status_code == 404, r.text
+            coll = Collection("kb", cache=False)
+            coll._meta.setdefault("docs", {})[bad] = {"chunks": 0}
+            coll._save()
+            r = client.post("/api/rag/collections/kb/remove-doc", json={"path": bad})
+            assert r.status_code == 200, r.text
+        assert opened == []
+
+    @pytest.mark.skipif(os.name != "nt", reason="case and slashes of a Windows path")
+    def test_a_document_on_a_share_is_found_in_another_spelling(self, rag_route_app):
+        from localm.rag import Collection
+        app, _ = rag_route_app
+        with TestClient(app) as client:
+            client.post("/api/rag/collections", json={"name": "kb"})
+            coll = Collection("kb", cache=False)
+            coll._meta.setdefault("docs", {})[r"\\nas\Files\Plan.txt"] = {"chunks": 0}
+            coll._save()
+            r = client.post("/api/rag/collections/kb/remove-doc", json={"path": "//NAS/files/plan.txt"})
+            assert r.status_code == 200, r.text
+
     def test_blacklist_allows_outside_but_denies_listed(self, rag_route_app,
                                                         tmp_path_factory):
         app, _ = rag_route_app

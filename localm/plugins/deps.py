@@ -301,14 +301,20 @@ def _run_attempts(attempts: list, env: dict, on_progress: ProgressCb):
     output to *on_progress*. Returns ``(ok, output)``: of the attempt that
     worked, or of the one that failed; when two failed, the last lines of both,
     each named ``uv:`` or ``pip:``. A program that is not found moves on to the
-    next."""
+    next. Each starts where :func:`localm.pyinstall.placed` says; when that folder
+    cannot be written, nothing runs and the output is the sentence that says so."""
     failed: list = []
     for cmd in attempts:
+        try:
+            cmd, placed_env, folder = pyinstall.placed(cmd, env)
+        except pyinstall.InstallRefused as e:
+            _emit(on_progress, str(e))
+            return False, str(e)
         _emit(on_progress, "$ " + " ".join(cmd))
         try:
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                encoding="utf-8", errors="replace", bufsize=1, env=env)
+                encoding="utf-8", errors="replace", bufsize=1, env=placed_env, cwd=folder)
         except FileNotFoundError:
             _emit(on_progress, f"{cmd[0]} not found, trying next installer...")
             continue

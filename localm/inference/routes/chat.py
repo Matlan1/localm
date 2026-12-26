@@ -353,6 +353,7 @@ def register(app: FastAPI, ctx) -> None:
                     scopes=tuple(caller_scopes(request) or ()),
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
+                ctx.state["other_page"] = _hs.other_page(request)
                 ctx.state["capacity"] = engine.context_capacity()
                 live = getattr(engine, "live_context", None)
                 ctx.state["window"] = (live.get("n_ctx") if isinstance(live, dict)
@@ -1136,6 +1137,7 @@ def register(app: FastAPI, ctx) -> None:
                     scopes=tuple(caller_scopes(request) or ()),
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
+                ctx.state["other_page"] = _hs.other_page(request)
                 ctx.state["capacity"] = engine.context_capacity()
             n_logprobs = logprobs_of(req)
             if n_logprobs is not None:
