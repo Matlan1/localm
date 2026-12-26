@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "scripts" / "ci_scope.py"
 WINDOWS, LINUX = "windows-latest", "ubuntu-latest"
 # A Linux job of a branch of this repository runs on the runner the repository variable names, else at GitHub.
-OWN_LINUX = ("${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER"
+OWN_LINUX = ("${{ (github.event.pull_request.head.repo.full_name == github.repository || inputs.own_linux) && vars.LINUX_RUNNER"
              " || 'ubuntu-latest' }}")
 GUI = "localm/plugins/gui/static/app/chat.js"
 GGUF = "localm/inference/backends/gguf.py"
@@ -281,3 +281,13 @@ def test_every_job_in_the_table_is_the_one_in_the_workflow(cs):
         else:
             assert job["runs-on"] in (LINUX, OWN_LINUX)
         assert not any("scope" in str(s.get("if", "")) for s in job["steps"])
+
+
+def test_the_full_check_uses_our_runner_only_when_asked_and_the_night_never_asks():
+    flow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    asked = flow[True]["workflow_dispatch"]["inputs"]["own_linux"]      # yaml reads the key "on" as True
+    assert (asked["type"], asked["default"]) == ("boolean", False)
+    for key in ("test-shard", "test", "native-decode", "real-update"):
+        assert flow["jobs"][key]["runs-on"] == (
+            "${{ matrix.os == 'ubuntu-latest' && inputs.own_linux && vars.LINUX_RUNNER || matrix.os }}")
+    assert "own_linux" not in (REPO_ROOT / "scripts" / "night_plan.py").read_text(encoding="utf-8")

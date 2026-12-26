@@ -1226,7 +1226,7 @@ _GATE_IF = _norm("""
 
 
 # Only a branch of this repository reaches the runner the repository variable names.
-_OWN_LINUX = "${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER"
+_OWN_LINUX = "${{ (github.event.pull_request.head.repo.full_name == github.repository || inputs.own_linux) && vars.LINUX_RUNNER"
 
 
 def _by_name(job, name):
