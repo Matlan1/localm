@@ -8234,7 +8234,7 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     log and transcript of the session mode in force when it is recorded, and
     *transcript* is ignored."""
     from localm.audit import CallerRecorder, SessionRecorder
-    page: dict[str, Any] = {"page": True} if getattr(audit, "other_page", False) is True else {}
+    page = getattr(audit, "other_page", False) is True
     if isinstance(audit, (SessionRecorder, CallerRecorder)):
         audit, transcript, _mode = audit.current()
     if audit is None:
@@ -8245,8 +8245,8 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
         user_text = _last_user_text(messages)
         last = next((m for m in reversed(messages) if is_user_written(m)), {})
         audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
-                   again=bool(last.get("again")), learn=last.get("learn"), **page)
-        audit.llm(reply, **page)
+                   again=bool(last.get("again")), learn=last.get("learn"), page=page)
+        audit.llm(reply, page=page)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
         if transcript is not None:

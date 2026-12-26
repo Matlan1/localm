@@ -296,6 +296,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_embedding_model_writers_refuse_a_chat_model.py": (
         _LOCALM_PY, "reads every localm/*.py for embedding_model config writers"),
     "tests/test_streaming_response_closes_body.py": (_LOCALM_PY, "reads every localm/*.py for StreamingResponse uses"),
+    "tests/test_install_start_folder.py": (_LOCALM_PY, "walks the AST of every localm .py for pip install commands"),
     "tests/test_process_start_sites.py": (
         ("localm/*.py", "installer/*.py", "runtime/*.py", "launcher.pyw", "hatch_build.py",
          "localm.py", "scripts/crash_recovery_watchdog.py", "scripts/report_issue.py",

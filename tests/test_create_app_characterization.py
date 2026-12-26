@@ -698,7 +698,7 @@ def test_assembly_sets_exactly_these_state_fields():
 
     app = create_app(None)
     assert set(app.state._state) == {
-        "chat_pipeline", "csrf_secret", "jobs", "plugin_manager", "shell_token"}
+        "chat_pipeline", "csrf_secret", "jobs", "named_origins", "plugin_manager", "shell_token"}
     assert isinstance(app.state.chat_pipeline, ChatPipeline)
     assert isinstance(app.state.plugin_manager, PluginManager)
     assert isinstance(app.state.jobs, JobManager)
@@ -840,7 +840,7 @@ def test_plugin_attach_failure_keeps_the_kernel_serving(monkeypatch, caplog, bre
 
     assert app.state.plugin_engine_error == error
     assert set(app.state._state) == {
-        "chat_pipeline", "csrf_secret", "shell_token", "plugin_engine_error"}
+        "chat_pipeline", "csrf_secret", "named_origins", "shell_token", "plugin_engine_error"}
     logged = [(r.levelno, r.getMessage(), r.exc_info[0] if r.exc_info else None)
               for r in caplog.records
               if r.name == "localm" or r.name.startswith("localm.")]
