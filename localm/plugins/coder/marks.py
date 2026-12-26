@@ -49,3 +49,34 @@ def without_comments(text: str, strings: dict[str, re.Pattern[str]]) -> str:
         kept.append(text[at:start])
         at = here = stop if stop >= 0 else len(text)
     return "".join(kept) + text[at:]
+
+
+# The parts of the pattern of a glob that stand for a star of it, each with the form that takes as little as it can.
+_STARS = {"[^/]*": "[^/]*?", ".*": ".*?", "(?:.*/)?": "(?:.*?/)??", "(?:[^/]+/)*": "(?:[^/]+/)*?"}
+_FOLDERS = ("(?:.*/)?", "(?:[^/]+/)*")
+
+
+def _whole_folders(parts: list[str]) -> bool:
+    """Whether *parts* stand for whole folders of a path, each with a character that is no star."""
+    folders: list[list[str]] = [[]]
+    for part in parts:
+        folders += [[]] if part == "/" else []
+        folders[-1] += [part] if part != "/" else []
+    return not folders.pop() and all(any(part not in _STARS for part in folder) for folder in folders)
+
+
+def stars_once(parts: list[str]) -> str:
+    """The *parts* of the pattern of a glob as one pattern. A star keeps the first place that fits when a later star can
+    take everything in between."""
+    said, at = [], 0
+    while at < len(parts):
+        part, ends = parts[at], tuple(_STARS) if parts[at] == "[^/]*" else (*_FOLDERS, ".*")
+        stop = next((n for n in range(at + 1, len(parts)) if parts[n] in ends), None)
+        between = parts[at + 1:stop]
+        if part in _STARS and stop and (parts[stop] == ".*" or part == parts[stop] and (part not in _FOLDERS or _whole_folders(between))):
+            said.append("(?>" + "".join(_STARS.get(one, one) for one in (part, *between)) + ")")
+            at = stop
+        else:
+            said.append(part)
+            at += 1
+    return "".join(said)

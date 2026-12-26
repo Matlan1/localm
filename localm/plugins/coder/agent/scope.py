@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import re
 
+from ..marks import stars_once
+
 # Compiled scope patterns, keyed by the scope string.
 _SCOPE_RE_CACHE: dict[str, re.Pattern[str]] = {}
 
@@ -51,7 +53,7 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
             out.append(re.escape(c))
             i += 1
     out.append(r")\Z")
-    return re.compile("".join(out))
+    return re.compile(stars_once(out))
 
 def _scope_pattern(scope: str) -> re.Pattern[str]:
     rx = _SCOPE_RE_CACHE.get(scope)
