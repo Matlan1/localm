@@ -222,9 +222,9 @@ def _announce_asker(child_label: str, call) -> None:
     asking on the approval card itself.
     """
     try:
-        from ..display import console, safe_markup
+        from ..display import console, safe_markup, visible
         console.print(
-            f"    [cyan]sub-agent '{safe_markup(child_label)}' is asking to run "
+            f"    [cyan]sub-agent '{safe_markup(visible(child_label))}' is asking to run "
             f"{safe_markup(getattr(call, 'name', 'a tool'))}[/cyan]"
         )
     except Exception:

@@ -172,6 +172,50 @@ def _is_network_path(path: str) -> bool:
     return is_unc_or_device_path(path) or is_mapped_network_drive(path)
 
 
+def _near_drives(root: str) -> set[str]:
+    """The drives and shares, in lower case with ``\\\\``, that a path of the project at *root* may
+    lie on although they are on the network: the project's own, with the share behind it when that is
+    a mapped drive, and the one of the user's home folder. Empty on a system without drives."""
+    from localm.pathsafe import is_mapped_network_drive
+    own = os.path.splitdrive(os.path.abspath(root))[0]
+    near = {own, os.path.splitdrive(os.path.expanduser("~"))[0]}
+    if own and is_mapped_network_drive(own + os.sep):
+        near.add(os.path.splitdrive(os.path.realpath(own + os.sep))[0])
+    return {drive.replace("/", "\\").lower() for drive in near} - {""}
+
+
+def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
+    """*path* with every link on the way replaced by its target, each read before
+    anything follows it. None when one leads in a circle, to a network or device path or
+    to a mapped network drive (allowed with *mapped*), other than those of
+    :func:`_near_drives` for the project at *root*."""
+    from localm.pathsafe import is_unc_or_device_path
+    near = _near_drives(root)
+
+    def away(one: str) -> bool:
+        return ((is_unc_or_device_path(one) if mapped else _is_network_path(one))
+                and os.path.splitdrive(one)[0].replace("/", "\\").lower() not in near)
+
+    for _hop in range(_MAX_LINK_HOPS):
+        if away(path) or away(path := os.path.abspath(path)):
+            return None
+        target = _first_link_target(path)
+        if target is None:
+            return path
+        path = target
+    return None
+
+
+def local_path(value: str, base: str, root: str = "", mapped: bool = False) -> Optional[str]:
+    """The path *value* that a file of the project at *root* (default *base*) names, taken from
+    the folder *base*, as :func:`real_local` gives it; None also for a *value* that is no path.
+    Asked before anything is done with such a path."""
+    try:
+        return real_local(os.path.join(base, value), root or base, mapped)
+    except ValueError:
+        return None
+
+
 def _posix_resolve(path: str) -> Optional[str]:
     """*path* resolved the way a POSIX tool does: a ``..`` after a link steps
     back from the link's target, where :func:`os.path.realpath` and

@@ -55,6 +55,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
+from urllib.parse import unquote
 
 from localm.config import user_command_env
 
@@ -1709,8 +1710,12 @@ def _ask_git(start: str, *args: str) -> Optional[str]:
     """What ``git *args`` prints in *start*, or None when git or *start* is
     missing or git fails. For the questions this module asks only: ``rev-parse`` and
     ``config --list`` start no program a repository names. Raises OSError
-    when git does not finish."""
+    when git does not finish or the repository leads it to another computer
+    (near_git.far_setting)."""
+    from .near_git import far_setting
     try:
+        if (far := far_setting(start)) is not None:
+            raise OSError(far)
         done = subprocess.run(["git", *args], cwd=start, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=10, env=user_command_env(),
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1721,6 +1726,31 @@ def _ask_git(start: str, *args: str) -> Optional[str]:
     return None if done.returncode else done.stdout.decode("utf-8", "surrogateescape")
 
 
+def _git_settings(start: str, everybody: bool = False) -> list[tuple[str, str, str, Optional[str]]]:
+    """The settings git reads in *start* from the repository's own files, with *everybody*
+    also those of the user and the system, as ``(section, name, key, value)``, the value None
+    for a key without one. Raises OSError when git cannot list them."""
+    said = _ask_git(start, "config", "--list", "-z", "--show-scope")
+    if said is not None:
+        parts = said.split("\0")
+        listed = [e for scope, e in zip(parts[::2], parts[1::2], strict=False)
+                  if everybody or scope not in ("system", "global")]
+    else:
+        said = _ask_git(start, "config", "--list", "-z", "--includes", *(() if everybody else ("--local",)))
+        if said is None:
+            raise OSError(f"git cannot list the settings for {start}")
+        if not everybody:
+            said += _ask_git(start, "config", "--list", "-z", "--worktree", "--includes") or ""
+        listed = said.split("\0")[:-1]
+    settings = []
+    for entry in listed:
+        full, eq, value = entry.partition("\n")
+        section, _, rest = full.partition(".")
+        name, _, key = rest.rpartition(".")
+        settings.append((section.lower(), name, key.lower(), value if eq else None))
+    return settings
+
+
 def _risky_git_settings(start: str) -> list[tuple[str, str, str]]:
     """The settings that make git run a program (:func:`_git_config_risky`)
     among those git itself reads in *start* from the repository's own files
@@ -1729,22 +1759,7 @@ def _risky_git_settings(start: str) -> list[tuple[str, str, str]]:
     or not its condition holds now. In a partial clone, whose read commands may
     fetch, a setting that names a program for the connection counts too. Raises
     OSError when git cannot list them."""
-    said = _ask_git(start, "config", "--list", "-z", "--show-scope")
-    if said is None:
-        said = _ask_git(start, "config", "--list", "-z", "--local", "--includes")
-        if said is None:
-            raise OSError(f"git cannot list the settings for {start}")
-        said += _ask_git(start, "config", "--list", "-z", "--worktree", "--includes") or ""
-        own = said.split("\0")[:-1]
-    else:
-        parts = said.split("\0")
-        own = [e for scope, e in zip(parts[::2], parts[1::2], strict=False)
-               if scope not in ("system", "global")]
-    settings = []
-    for entry in own:
-        key, eq, value = entry.partition("\n")
-        section, _, rest = key.lower().partition(".")
-        settings.append((section, rest.rpartition(".")[2], value if eq else None))
+    settings = [(section, key, value) for section, _name, key, value in _git_settings(start)]
     partial = any(key in ("promisor", "partialclone") for _s, key, _v in settings)
     return [
         (section, key, value or "") for section, key, value in settings
@@ -1778,15 +1793,121 @@ def commit_programs(start: str, depth: int = 0) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+_PUSH_HOOKS = frozenset({"pre-receive", "update", "post-receive", "post-update", "reference-transaction",
+                         "proc-receive", "pre-auto-gc"})
+_CHECKOUT_HOOKS = frozenset({"push-to-checkout", _INDEX_HOOK})
+# (section, key) of the programs of the target, those of a checkout only where a push checks files out.
+_TARGET_KEYS = frozenset({("hook", "command"), ("core", "alternaterefscommand"), ("gpg", "program"),
+                          ("gpg", "defaultkeycommand"), ("gc", "recentobjectshook")})
+_CHECKOUT_KEYS = frozenset({("filter", "smudge"), ("filter", "clean"), ("filter", "process"), ("core", "fsmonitor")})
+_HELPER_NAME = re.compile(r"[\w-]+(?: --timeout[= ]\d+)?")
+
+
+def _on(value: Optional[str]) -> bool:
+    return value is None or value.strip().lower() not in _GIT_FALSE | {"", "check"}
+
+
+def _target_programs(target: str) -> list[str]:
+    """What a push to the repository in the folder *target* on this computer starts there: its
+    hooks as one entry, and the programs its own settings name. A folder on another computer is
+    not looked at and counts as one with hooks."""
+    from .data_guard import local_path
+    from .near_git import git_folders, own_settings
+    found: list[str] = []
+    target = os.path.normpath(target)
+    for place in (os.path.join(target, ".git"), target, target + ".git", os.path.join(target + ".git", ".git")):
+        if local_path(place, target, mapped=True) is None or _network_path(place):
+            return [f"hooks in {target}"]
+        if not os.path.isfile(os.path.join(place, "HEAD")) and not os.path.isfile(place):
+            continue
+        folder, common = git_folders(place, target, mapped=True)
+        settings = own_settings(folder, common, target)
+        checks_out = any(s.key == "denycurrentbranch" and (s.value or "").lower() == "updateinstead" for s in settings)
+        started = _PUSH_HOOKS | (_CHECKOUT_HOOKS if checks_out else set())
+        named = [s.value for s in settings if (s.section, s.key) == ("core", "hookspath") and s.value]
+        hooks = os.path.join(folder, os.path.expanduser(named[-1])) if named else os.path.join(common, "hooks")
+        if local_path(hooks, target, mapped=True) is None or os.path.isdir(hooks) and any(
+                name.lower().removesuffix(".exe") in started and os.access(os.path.join(hooks, name), os.X_OK)
+                for name in os.listdir(hooks)):
+            found.append(f"hooks in {hooks}")
+        found += [s.value for s in settings if s.value and s.value.lower() not in _GIT_BOOL and (
+            s.section, s.key) in (_TARGET_KEYS | _CHECKOUT_KEYS if checks_out else _TARGET_KEYS)]
+    return found
+
+
+def _local_target(url: str) -> Optional[str]:
+    """The folder on this computer that *url* means as the target of a push, None for any other."""
+    if url.lower().startswith("file://"):
+        path = unquote(url[7:])
+        if re.match(r"/?[A-Za-z]:", path):
+            return path.lstrip("/")
+        return path if path.startswith("/") else "//" + path
+    if re.match(r"[\w+.-]+:(?::|//)", url):
+        return None
+    colon, slash = url.find(":"), url.find("/")
+    here = colon < 0 or 0 <= slash < colon or os.name == "nt" and colon == 1
+    return os.path.expanduser(url) if here else None
+
+
+def push_programs(start: str, remote: Optional[str], depth: int = 0) -> list[str]:
+    """The programs the repository of folder *start* names that git may start when it is pushed
+    to *remote* (None: any of its remotes), each once: those for the connection, for a signed
+    push, its hook commands, and what runs in a target on this computer. Submodules count
+    when a push goes into them. A credential or remote helper given by its bare name is an
+    installed program and is left out, unless the repository has an alias for it. Raises OSError
+    or ValueError when that cannot be told."""
+    start = os.path.realpath(start)
+    used = _git_repository(start)
+    if used is None:
+        return []
+    own, everybody = _git_settings(start), _git_settings(start, everybody=True)
+    signed = any(key == "gpgsign" and section == "push" and _on(value) for section, _n, key, value in everybody)
+    into = any(_on(value) for section, _n, key, value in everybody
+               if (section, key) in (("push", "recursesubmodules"), ("submodule", "recurse")))
+    urls = [value for section, name, key, value in everybody if value and section == "remote"
+            and remote in (None, name) and key in ("url", "pushurl")]
+    if not urls and remote is not None:
+        if any(os.path.isfile(os.path.join(used[0], kind, remote)) for kind in ("remotes", "branches")):
+            raise ValueError("this remote is kept in an old form")
+        urls = [remote]
+    found = []
+    for section, name, key, value in own:
+        if not value or not value.strip() or section == "remote" and remote not in (None, name):
+            continue
+        if (key in ("receivepack", "sshcommand", "gitproxy", "askpass") and value != "git-receive-pack"
+              or key in ("helper", "vcs") and not _HELPER_NAME.fullmatch(value)
+              or section == "alias" and re.match(r"(?i)(credential|remote)-", name or key)
+              or section == "hook" and key == "command"
+              or signed and section == "gpg" and key in ("program", "defaultkeycommand")):
+            found.append(value)
+        elif section == "includeif" and key == "path":
+            found.append(f"settings from {value}")
+    urls += [name + url[len(value):] for section, name, key, value in everybody
+             if section == "url" and key in ("insteadof", "pushinsteadof") and value
+             for url in urls if url.startswith(value)]
+    for path in filter(None, map(_local_target, dict.fromkeys(urls))):
+        found += _target_programs(os.path.join(used[1], path))
+    for rel in _index_gitlinks(used[0]) if into else ():
+        if not _plain_gitlink(rel) or depth >= _MAX_SUBMODULE_DEPTH:
+            raise ValueError(f"submodule {rel!r} cannot be judged")
+        sub = os.path.join(used[1], *rel.split("/"))
+        if os.path.lexists(os.path.join(sub, ".git")):
+            found += push_programs(sub, None, depth + 1)
+    return list(dict.fromkeys(found))
+
+
 def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
     """True when the local configuration or hook scripts of the repository git
     uses for a command run in *start* can make a read command run a program,
     or cannot be read. The repositories found inside the project *root* are
     judged first, without starting git (:func:`_git_runs_programs_below`), then
     the one git names and its submodules, wherever they lie."""
+    from .near_git import far_setting
     if depth > _MAX_SUBMODULE_DEPTH or _git_runs_programs_below(start, root):
         return True
     try:
+        if depth == 0 and far_setting(start, look=True):
+            return True
         start = os.path.realpath(start)
         used = _git_repository(start)
         if used is None:

@@ -33,6 +33,7 @@ from typing import Callable, Iterable, Optional
 from localm.config import user_command_env
 from localm.debuglog import logger
 
+from .data_guard import _is_link, local_path
 from .toolchains import LanguageContext
 
 COMPILE_TIMEOUT_S = 10.0
@@ -265,10 +266,15 @@ def _load_compile_commands(root: Path) -> dict:
         if cached is not None and cached[0] == st.st_mtime:
             return cached[1]
         entries: dict = {}
+        near: dict[str, bool] = {}
         try:
             for entry in json.loads(cc.read_text(encoding="utf-8")):
-                file = Path(entry.get("directory", str(folder))) / entry.get("file", "")
-                entries[os.path.normcase(os.path.realpath(file))] = entry
+                file = os.path.join(entry.get("directory", str(folder)), entry.get("file", ""))
+                inside, name = os.path.split(file)
+                if inside not in near:
+                    near[inside] = local_path(inside, str(folder), str(root)) is not None
+                if near[inside] and (not _is_link(file) or local_path(file, inside, str(root))):
+                    entries[os.path.normcase(os.path.realpath(file))] = entry
         except (OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
             logger.debug("version check: %s is not readable (%s)", cc, e)
             entries = {}
@@ -278,9 +284,10 @@ def _load_compile_commands(root: Path) -> dict:
     return {}
 
 
-def _entry_flags(entry: dict) -> list[str]:
-    """The include paths and macro definitions of a compile command, the only
-    flags of it that are used."""
+def _entry_flags(entry: dict, root: Path) -> list[str]:
+    """The include paths, those that lead from the project at *root* to another
+    computer left out, and the macro definitions of a compile command, the only flags
+    of it that are used."""
     args = entry.get("arguments")
     if not isinstance(args, list):
         try:
@@ -296,10 +303,9 @@ def _entry_flags(entry: dict) -> list[str]:
                 arg = prefix + next(it, "")
             if arg.startswith(prefix) and len(arg) > len(prefix):
                 folder = arg[len(prefix):].strip('"')
-                if folder.startswith(("\\\\", "//")):
-                    break
                 full = folder if os.path.isabs(folder) else str(base / folder)
-                flags.append(prefix + full)
+                if local_path(folder, str(base), str(root)) is not None:
+                    flags.append(prefix + full)
                 break
         else:
             if arg == "-D":
@@ -328,7 +334,7 @@ def _c_family_note(language: str, path: Path, text: str,
     extra = ["-I" + folder]
     entry = _load_compile_commands(ctx.cwd).get(os.path.normcase(os.path.realpath(path)))
     if entry is not None:
-        extra += _entry_flags(entry)
+        extra += _entry_flags(entry, ctx.cwd)
     lang_flag = "c++" if language == "cpp" else "c"
 
     def compile_for(standard: str, source: str = text) -> tuple[list[tuple[int, str]], bool]:

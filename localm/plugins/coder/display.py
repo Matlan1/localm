@@ -9,20 +9,29 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import re
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from localm.console import SafeConsole as Console, strip_controls
+from rich.console import Group
 from rich.markdown import Markdown
 from rich.markup import escape as _markup_escape
+from rich.padding import Padding
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.text import Text
 
 console = Console(highlight=False)
 err_console = Console(stderr=True, highlight=False)
+
+_LINE_VALUE = 60        # characters of an argument in the line of a call
+_BULKY = frozenset({"content", "diff", "old", "new", "edits", "items"})
+# Printable characters that show as nothing or as a gap.
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\U000e0100-\U000e01ef]")
 
 _SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
@@ -303,6 +312,37 @@ def print_progress_tool_call(tool_name: str, args: dict) -> None:
     err_console.print(_tool_call_line(tool_name, args))
 
 
+def visible(text: str) -> str:
+    """*text* with every character that cannot be seen or that turns the direction of writing shown
+    as its number (``\\u202e``); line breaks, tabs and spaces of every width stay."""
+    return "".join(ch if ch in "\n\t" or (ch.isprintable() or unicodedata.category(ch) == "Zs") and not _BLANK.match(ch)
+                   else f"\\u{ord(ch):04x}" if ord(ch) < 0x10000 else f"\\U{ord(ch):08x}"
+                   for ch in text.replace("\r\n", "\n"))
+
+
+def _whole_value(value) -> str:
+    return visible(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=1, default=str))
+
+
+def shown_whole(args: dict) -> bool:
+    """Whether the line of :func:`print_tool_call` shows everything there is in *args*."""
+    return all(k not in _BULKY and visible(str(k)) == k and len(str(v)) <= _LINE_VALUE
+               and "\n" not in str(v) and visible(str(v)) == str(v) for k, v in args.items())
+
+
+def print_whole_call(tool_name: str, args: dict) -> int:
+    """Print the whole call for the question about it: every argument under its name, further in
+    than LocaLM's own text also where the window breaks a line. Returns its number of lines when
+    they do not fit the window, else 0."""
+    parts = [Padding(Text(f"{visible(tool_name)}:", style="bold"), (0, 0, 0, 2))]
+    for name, value in args.items():
+        parts += [Padding(Text(f"{visible(str(name))}:", style="cyan"), (0, 0, 0, 4)),
+                  Padding(Text(_whole_value(value), overflow="fold"), (0, 0, 0, 8))]
+    console.print(Group(*parts))
+    lines = len(console.render_lines(Group(*parts)))
+    return lines if lines > console.size.height - 4 else 0
+
+
 def _tool_call_line(tool_name: str, args: dict) -> Text:
     # The tool name and every argument key/value are model-generated text,
     # composed via Text so none of it is parsed as Rich markup.
@@ -327,7 +367,10 @@ def _tool_call_line(tool_name: str, args: dict) -> Text:
         elif k == "items" and isinstance(v, list):
             line.append(f"<{len(v)} items>", style="dim")
         else:
-            line.append(_strip_esc(repr(str(v)[:60])), style="dim")
+            text = str(v)
+            line.append(_strip_esc(repr(text[:_LINE_VALUE])), style="dim")
+            if len(text) > _LINE_VALUE:
+                line.append(f" ... {len(text) - _LINE_VALUE} more characters", style="yellow")
     for bulk_key in ("content", "diff"):
         if bulk_key in args and isinstance(args[bulk_key], str):
             n = len(args[bulk_key].splitlines())
@@ -624,14 +667,14 @@ def print_diff_preview(
     header = Text("\n  ")
     if not old_text:
         header.append("+ new file ", style="bold green")
-        header.append(_strip_esc(path_label or "proposed"), style="bold")
+        header.append(visible(path_label or "proposed"), style="bold")
         header.append(f" ({added} lines)", style="dim")
     else:
         header.append("Δ ", style="bold cyan")
-        header.append(_strip_esc(path_label or "proposed"), style="bold")
+        header.append(visible(path_label or "proposed"), style="bold")
         header.append(f" (+{added} -{removed} lines)", style="dim")
 
-    diff_text = "".join(diff_lines[:max_lines])
+    diff_text = visible("".join(diff_lines[:max_lines]))
     if truncated:
         rem = len(diff_lines) - max_lines
         diff_text += f"\n... ({rem} more lines truncated - press [f] at prompt for full diff)\n"
@@ -699,7 +742,7 @@ def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
     answers = {"a": (True, True), "y": (True, False), "n": (False, True), "": (False, False)}
     answers |= {"always": answers["a"], "yes": answers["y"], "no": answers["n"]}
     for text in (
-            f"This project has its own checks: {', '.join(names)}",
+            f"This project has its own checks: {visible(', '.join(names))}",
             "LocaLM can run them, and checks added later, after each task that changes "
             "files. They are programs from this project: they can do anything you can do "
             "on this PC.",
@@ -812,7 +855,7 @@ def confirm_diff(path_label: str) -> bool:
             preview = _last_diff_preview
             has_full = bool(preview and preview[3] and preview[2] == path_label)
             prompt = Text("Apply changes to ", style="yellow")
-            prompt.append(_strip_esc(path_label), style="bold yellow")
+            prompt.append(visible(path_label), style="bold yellow")
             prompt.append(f"? {_answer_hint(full=has_full)}", style="yellow")
             raw = console.input(prompt)
             action, reason = _parse_confirm_answer(raw)

@@ -9,7 +9,7 @@ from typing import Optional
 from rich.markup import escape
 from rich.padding import Padding
 
-from ..display import console, print_info, print_warning, safe_markup
+from ..display import console, print_info, print_warning, safe_markup, visible
 
 _CHOICES = {"k": "keep", "s": "with_run", "": "with_run", "n": "stop"}
 _SCOPES = {"": "job", "j": "job", "s": "session", "p": "project"}
@@ -30,7 +30,7 @@ def ask_on_terminal(rec: dict) -> Optional[tuple[str, str]]:
                      if isinstance(p, dict))
     console.print(
         f"\n[bold]{safe_markup(str(rec.get('id')))}[/bold] "
-        f"[cyan]{safe_markup(str(rec.get('label') or '')[:80])}[/cyan] is listening "
+        f"[cyan]{safe_markup(visible(str(rec.get('label') or '')))}[/cyan] is listening "
         f"on {safe_markup(urls)}.\nKeep it running until localm stops, or stop it "
         "when this run ends?")
     while True:
@@ -149,12 +149,12 @@ def _ask_next_time(folder: str) -> None:
 def _print_schedule(job: dict) -> None:
     from ..schedules import when_text
     folder = " ".join((job["folder"] + (f" ({job['scope']})" if job["scope"] else "")).splitlines())
-    console.print(f"\n[bold]New scheduled job: {safe_markup(job['name'])}[/bold]\n"
+    console.print(f"\n[bold]New scheduled job: {safe_markup(visible(job['name']))}[/bold]\n"
                   f"  {safe_markup(when_text(job['when']))}\n  Task:")
     # Each line of the task, also one the window breaks, stands further in than LocaLM's own.
     task = "\n".join(line for line in job["task"].splitlines() if line.strip())
-    console.print(Padding(safe_markup(task), (0, 0, 0, 6)))
-    lines = [f"Folder: {safe_markup(folder)}"]
+    console.print(Padding(safe_markup(visible(task)), (0, 0, 0, 6)))
+    lines = [f"Folder: {safe_markup(visible(folder))}"]
     if not job["stored"]:
         lines.append("This is a private session: the job is saved only if you turn it on.")
     lines.append(("Can run programs." if job["programs"]
@@ -163,7 +163,7 @@ def _print_schedule(job: dict) -> None:
     if job["why"]:
         lines.append(_WHY[job["why"]])
     if job["replaces"]:
-        lines.append(f'Takes the place of the job "{safe_markup(job["replaces"])}", which is on with other rights.')
+        lines.append(f'Takes the place of the job "{safe_markup(visible(job["replaces"]))}", which is on with other rights.')
     console.print("  " + "\n  ".join(lines))
 
 

@@ -29,10 +29,10 @@ from ..display import (
     print_info, print_progress_tool_call,
     exact_approval_reason,
     requiring_exact_approval,
-    print_tool_call, print_tool_error, print_tool_result, reset_diff_preview,
+    print_tool_call, print_tool_error, print_tool_result, print_whole_call, reset_diff_preview, shown_whole,
     tool_call_text,
     SEARCH_WIKIPEDIA, SearchQuestion, confirm_search, offering_search_choice,
-    search_question,
+    search_question, visible,
 )
 from .. import textfile
 from ..diffutil import (
@@ -198,9 +198,11 @@ def current_call_id() -> Optional[str]:
     return getattr(_CALL_CONTEXT, "call_id", None)
 
 
-# Tools whose git call checks files in or out, which starts the filters the
-# repository names.
-_GIT_START_TOOLS = frozenset({"git_commit", "spawn_agent_background", "dispatch_parallel"})
+# Tools whose git call checks files in or out or connects to a remote, which starts
+# programs the repository names.
+_GIT_START_TOOLS = frozenset({"git_commit", "git_push", "spawn_agent_background", "dispatch_parallel"})
+# Tools whose question shows the change they make.
+_SHOWN_AS_DIFF = frozenset({"write_file", "edit_file", "edit_files", "patch_file"})
 # Shown with each hook-run approval.
 _HOOK_RUN_NOTE = ("file writes run without confirmation in this session, so each "
                   "hook run is asked about and an approval covers that run only")
@@ -1682,7 +1684,8 @@ class _ExecutionMixin:
         git_note = ""
         if call.name in _GIT_START_TOOLS:
             from ..tools.git import git_programs, git_start_note
-            programs = git_programs(self.cwd)
+            programs = git_programs(self.cwd, str(call.args.get("remote") or "origin")
+                                    if call.name == "git_push" else None)
             if not self.git_programs_allowed(programs, self.cwd):
                 git_note = git_start_note(programs)
         # A tool that runs project code beside the shell pair faces the hook-run
@@ -2441,6 +2444,9 @@ class _ExecutionMixin:
                 # The call goes on to the tool, which raises and reports the same.
                 from localm.debuglog import logger
                 logger.debug("coder: %s was not checked before approval: %r", call.name, e)
+        if call.name in ("git_commit", "git_push", "git_create_branch"):
+            from ..tools.git import far_refusal
+            return far_refusal(self.cwd)
         if call.name == "spawn_agent_background":
             from ..tools.agents import background_terminal_refusal
             return background_terminal_refusal(self)
@@ -3386,6 +3392,10 @@ class _ExecutionMixin:
         print_diff_preview = _agent.print_diff_preview
         reset_diff_preview()
         question = search_question()
+        lines = 0
+        if call.name not in _SHOWN_AS_DIFF and call.name != HOOK_RUN_TOOL and (
+                current_asker() not in (None, self) or not shown_whole(call.args)):
+            lines = print_whole_call(call.name, call.args)
         if question is not None and call.name == "web_search":
             question.choice = confirm_search()
             return bool(question.choice)
@@ -3421,7 +3431,9 @@ class _ExecutionMixin:
                 from ..display import console as _con
                 from rich.syntax import Syntax
                 _con.print()
-                _con.print(Syntax(diff, "diff", theme="monokai", line_numbers=False))
+                _con.print(Syntax(visible(diff), "diff", theme="monokai", line_numbers=False))
+            else:
+                print_whole_call(call.name, call.args)
             return confirm_diff(label)
 
         if call.name == "patch_file":
@@ -3434,7 +3446,7 @@ class _ExecutionMixin:
             from ..display import console as _con
             from rich.syntax import Syntax
             _con.print()
-            _con.print(Syntax(patch, "diff", theme="monokai", line_numbers=False))
+            _con.print(Syntax(visible(patch), "diff", theme="monokai", line_numbers=False))
             return confirm_diff(path_arg or "file")
 
         if call.name == HOOK_RUN_TOOL:
@@ -3445,7 +3457,7 @@ class _ExecutionMixin:
         reason = exact_approval_reason()
         if reason and call.name in _GIT_START_TOOLS:
             print_info(f"  ({reason})")
-        return confirm(f"  Allow {call.name}?")
+        return confirm(f"  Allow {call.name}{f' ({lines} lines above)' if lines else ''}?")
 
     def _refresh_map_for_tool(self, call: ToolCall,
                               result: ToolResult | None = None) -> None:

@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What the files of a git repository say, read before any git starts in it, and
+whether they lead git to another computer.
+
+Each settings file is read by git's own reader (``git config --file -``), which is
+given the text and opens nothing; the files it includes are followed here. Only the
+repository's own settings are looked at, never those of the user or the system."""
+
+from __future__ import annotations
+
+import functools
+import os
+import re
+import subprocess
+import sys
+import time
+from typing import Iterator, NamedTuple, Optional
+
+from localm.debuglog import logger
+
+from .data_guard import local_path, real_local
+
+
+class FarPath(OSError):
+    """A file of the repository leads to another computer; the text says which."""
+
+
+class Setting(NamedTuple):
+    section: str        # in lower case, as is ``key``
+    name: str           # the part in quotes, "" without one
+    key: str
+    value: Optional[str]
+    file: str
+
+
+# Sections and keys whose value git does not open while it only looks at the
+# repository or commits: where to push to, and programs (shell_guard judges those).
+_NOT_OPENED = frozenset({
+    "remote", "url", "branch", "submodule", "http", "credential", "gui", "guitool", "difftool", "mergetool",
+    "merge", "filter", "hook", "pager", "alias", "lfs", "user", "author", "committer", "safe", "gpg", "browser",
+    "man", "web", "instaweb", "sendemail", "sequence"})
+_PROGRAM_KEYS = frozenset({
+    ("core", "sshcommand"), ("core", "gitproxy"), ("core", "askpass"), ("core", "editor"), ("core", "pager"),
+    ("core", "fsmonitor"), ("core", "alternaterefscommand"), ("core", "hookspath"), ("diff", "command"),
+    ("diff", "textconv"), ("diff", "external")})
+_PATH_KEYS = frozenset({("core", "excludesfile"), ("core", "attributesfile"), ("core", "worktree"),
+                        ("mailmap", "file"), ("diff", "orderfile")})
+_MAX_FILE = 1 << 20
+_MAX_DEPTH = 10
+_LOOK_S = 5.0
+_KEEP_S = 60.0
+_looked: dict[str, tuple[float, Optional[str]]] = {}
+
+
+def text_of(path: str, root: str, mapped: bool = False) -> str:
+    """The text of the file *path* of the project at *root*, "" when there is none. Raises
+    OSError when it is larger than git accepts such a file or not on this machine
+    (:func:`data_guard.real_local`)."""
+    real = real_local(path, root, mapped)
+    if real is None:
+        raise FarPath(os.path.basename(path))
+    if not os.path.isfile(real):
+        return ""
+    with open(real, "rb") as fh:
+        data = fh.read(_MAX_FILE + 1)
+    if len(data) > _MAX_FILE:
+        raise OSError(f"{os.path.basename(path)} is too large")
+    return data.decode("utf-8", "surrogateescape")
+
+
+def git_folders(dot_git: str, root: str, mapped: bool = False) -> tuple[str, str]:
+    """The git folder that *dot_git* (a ``.git`` folder or file) of the project at *root*
+    stands for and the one its worktrees share, the same for an ordinary project. Raises
+    OSError when one is not on this machine; none is opened then."""
+    pointer = text_of(dot_git, root, mapped).strip().removeprefix("gitdir:").strip()
+    folder = local_path(pointer or dot_git, os.path.dirname(dot_git), root, mapped)
+    if folder is None:
+        raise FarPath(".git")
+    shared = local_path(text_of(os.path.join(folder, "commondir"), root, mapped).strip(), folder, root, mapped)
+    if shared is None:
+        raise FarPath("commondir")
+    return folder, shared
+
+
+@functools.lru_cache(maxsize=512)
+def _read(text: str) -> tuple[tuple[str, str, str, Optional[str]], ...]:
+    """The settings in *text* as ``(section, name, key, value)``, read by git, which includes
+    nothing and gets a folder that is no repository. Raises OSError when git cannot read them."""
+    if not text.strip():
+        return ()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        done = subprocess.run(["git", "config", "--file", "-", "--no-includes", "--list", "-z"],
+                              input=text.encode("utf-8", "surrogateescape"), capture_output=True, timeout=10,
+                              cwd=os.path.dirname(os.path.abspath(__file__)), env={**env, "GIT_DIR": os.devnull},
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired as e:
+        raise OSError("git did not answer") from e
+    if done.returncode:
+        raise OSError("git cannot read these settings")
+    found = []
+    for entry in done.stdout.decode("utf-8", "surrogateescape").split("\0")[:-1]:
+        full, eq, value = entry.partition("\n")
+        section, _, rest = full.partition(".")
+        name, _, key = rest.rpartition(".")
+        found.append((section.lower(), name, key.lower(), value if eq else None))
+    return tuple(found)
+
+
+def _written_path(value: str, base: str) -> tuple[str, str]:
+    """The path git reads in the setting *value*, and the folder it is relative to."""
+    while value.startswith((":(optional)", "%(prefix)/")):
+        value = value.removeprefix(":(optional)").removeprefix("%(prefix)/")
+    return (value[2:].lstrip("/\\"), os.path.expanduser("~")) if value.startswith("~/") else (value, base)
+
+
+def _settings_in(path: str, root: str, depth: int = 0) -> Iterator[Setting]:
+    """The settings of the file *path* and of the files it includes, a conditional include
+    whether or not its condition holds."""
+    if depth > _MAX_DEPTH:
+        raise OSError("too many includes")
+    for section, name, key, value in _read(text_of(path, root, mapped=True)):
+        yield Setting(section, name, key, value, path)
+        if section in ("include", "includeif") and key == "path" and value:
+            included = local_path(*_written_path(value, os.path.dirname(path)), root, mapped=True)
+            if included is None:
+                raise FarPath(f"{section}.path")
+            yield from _settings_in(included, root, depth + 1)
+
+
+def own_settings(folder: str, common: str, root: str) -> list[Setting]:
+    """The settings of the repository with the git folders *folder* and *common*
+    (:func:`git_folders`) itself, its includes too. Raises OSError when they cannot be read,
+    :class:`FarPath` when one leads to another computer."""
+    return [*_settings_in(os.path.join(common, "config"), root),
+            *_settings_in(os.path.join(folder, "config.worktree"), root)]
+
+
+def _far_value(setting: Setting, base: str, root: str) -> bool:
+    if not setting.value:
+        return False
+    value, base = _written_path(setting.value, base)
+    if (setting.section, setting.key) in _PATH_KEYS:
+        return local_path(value, base, root, mapped=True) is None
+    value = re.sub(r"^\w+://", "", value)
+    return value[:1] in ("/", "\\") and local_path(value, base, root, mapped=True) is None
+
+
+def _check_alternates(objects: str, root: str, depth: int = 0) -> None:
+    for line in text_of(os.path.join(objects, "info", "alternates"), root, mapped=True).split("\n"):
+        line = line.rstrip("\r")
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith('"'):
+            line = line[1:-1].encode("utf-8", "surrogateescape").decode("unicode_escape")
+        other = local_path(line, objects, root, mapped=True)
+        if other is None:
+            raise FarPath("objects/info/alternates")
+        if depth < _MAX_DEPTH:
+            _check_alternates(other, root, depth + 1)
+
+
+def _check(dot_git: str, root: str, look: bool) -> None:
+    """Raise :class:`FarPath` when the repository of *dot_git* leads to another computer."""
+    base = os.path.dirname(dot_git)
+    folder, common = git_folders(dot_git, root, mapped=True)
+    for name in ("HEAD", "index", "objects", "refs", "info"):
+        if real_local(os.path.join(folder, name), root, mapped=True) is None:
+            raise FarPath(name)
+    settings = own_settings(folder, common, root)
+    partial = any(s.key in ("promisor", "partialclone") for s in settings)
+    for s in settings:
+        full = ".".join(filter(None, (s.section, s.name, s.key)))
+        if partial and s.section == "remote" and s.key in ("url", "pushurl") and _far_value(s, base, root):
+            raise FarPath(full)
+        if s.section in _NOT_OPENED or (s.section, s.key) in _PROGRAM_KEYS and not (look and s.key == "hookspath"):
+            continue
+        if _far_value(s, base, root):
+            raise FarPath(full)
+    _check_alternates(os.path.join(common, "objects"), root)
+
+
+def _is_repository(dot_git: str) -> bool:
+    """Whether git stops at *dot_git* when it looks for the repository of a folder."""
+    if not os.path.isdir(dot_git):
+        return True
+    try:
+        with open(os.path.join(dot_git, "HEAD"), encoding="utf-8", errors="replace") as fh:
+            head = fh.read(200)
+    except OSError:
+        return False
+    return bool(re.match(r"ref:\s*refs/|[0-9a-f]{40}", head)) and all(
+        os.path.isdir(os.path.join(dot_git, name)) for name in ("objects", "refs"))
+
+
+def _below(top: str) -> Iterator[str]:
+    """Every ``.git`` below the folder *top*, the nearest first, without following links and
+    for at most ``_LOOK_S`` seconds."""
+    start, folders = time.monotonic(), [top]
+    for folder in folders:
+        if time.monotonic() - start > _LOOK_S:
+            logger.warning("coder: %d folders were looked through for repositories, then it was too slow",
+                           len(folders))
+            return
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.name.lower() == ".git":
+                        if folder != top:
+                            yield entry.path
+                    elif entry.is_dir(follow_symlinks=False) and not entry.is_junction():
+                        folders.append(entry.path)
+        except OSError:
+            continue
+
+
+def far_setting(cwd: str, look: bool = False) -> Optional[str]:
+    """Which file or setting of the repository git uses in *cwd* leads git to another computer,
+    or None. The share or mapped drive the project lies on and that of the user's home folder
+    are none. *look* also counts what only a look at the work tree opens: the hooks folder and,
+    on Windows, the repositories in folders below. Settings that cannot be read are answered
+    like one that leads away."""
+    folder = os.path.realpath(cwd)
+    while True:
+        dot_git = os.path.join(folder, ".git")
+        try:
+            if os.path.lexists(dot_git):
+                _check(dot_git, folder, look)
+                if _is_repository(dot_git):
+                    break
+            elif os.path.isfile(os.path.join(folder, "HEAD")) and os.path.isdir(os.path.join(folder, "objects")):
+                _check(folder, folder, look)
+                if _is_repository(folder):
+                    break
+        except FileNotFoundError:       # no git, so none can be started either
+            return None
+        except FarPath as e:
+            return str(e)
+        except (OSError, ValueError, RecursionError) as e:
+            return f"unreadable ({e})"
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    return _far_below(folder) if look and sys.platform == "win32" else None
+
+
+def _far_below(top: str) -> Optional[str]:
+    kept = _looked.get(top)
+    if kept is not None and time.monotonic() - kept[0] < _KEEP_S:
+        return kept[1]
+    found = None
+    for dot_git in _below(top):
+        try:
+            _check(dot_git, top, True)
+        except FarPath as e:
+            found = f"{os.path.relpath(os.path.dirname(dot_git), top)}: {e}"
+            break
+        except (OSError, ValueError, RecursionError):
+            continue
+    _looked[top] = (time.monotonic(), found)
+    return found

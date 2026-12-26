@@ -41,7 +41,7 @@ def check_name(command) -> str:
     """The text of a str *command*, else a name after the program the list starts."""
     from .hooks import display_safe
     if isinstance(command, str):
-        return display_safe(command)[:200]
+        return display_safe(command)
     words = [str(part) for part in command]
     if "-m" in words[:-1]:
         return display_safe(words[words.index("-m") + 1])
