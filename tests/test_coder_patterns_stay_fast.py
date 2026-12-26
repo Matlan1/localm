@@ -30,6 +30,7 @@ LIKE_A_PATTERN = r"\\[sSwWdDb](?![a-z])|\[\^[^\]]+\][*+]|\(\?[:=!<]"
 # What may grow, by its file and the start of the pattern: it gets a short piece of a text, is
 # looked for only at the start of one, or is a part that never stands alone.
 SHORT = (
+    ("shown_tests.py", '^(?P<unittest>'),
     ("agent/loop.py", '(?:(?:when|once|after)'),
     ("own_run.py", '::.* (?:SKIPPED'),
     ("run_end.py", '(?:[>|#$]|\\d{4}-'),
@@ -51,7 +52,6 @@ SHORT = (
 )
 # What gets one line at a time: it is looked at without line ends.
 LINES = (
-    ("shown_tests.py", '^(?P<unittest>'),
     ("tools/files.py", '^(\\s*)(?:async\\s+def'),
     ("failure_report.py", '^\\s*(Tests:.*|Te'),
     ("failure_report.py", '^\\s*FAIL {1,4}(\\'),

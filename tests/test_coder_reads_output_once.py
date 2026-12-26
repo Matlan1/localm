@@ -149,7 +149,7 @@ def _lines(part: str, length: int, before: str = "", end: str = "") -> str:
 OUTPUTS = [many(part) for part in (
     "0 failed in 0s ", "0 failed in 0s =a", "at ", "aa --Time elapsed: ", "a > ", "FAIL a>", "a::a PASSED (", "0/0 Test #0: a aa  ***", "0/1 a a OK 0s ", " - ")] + [
     "  Failed " + many("aa [0 ms "), "  Passed " + many("a [0 ms "), _lines("a::aa PASSED (", 4000), _lines("a [0 ms ", 4000, "  Failed "), _lines("a > ", 4000),
-    _lines("a -- Time elapsed: ", 4000), _lines(" ", 4000, end="x"), _lines("1 passed, ", 500)]
+    _lines("a -- Time elapsed: ", 4000), _lines(" ", 4000, end="x"), _lines("1 passed, ", 500), _lines("::", 4000, end=" PASSED x")]
 BUILDS = [many(part) for part in ("--- a:a:a (", "make", "make Error 139 ", ": error CS0: ", ": error CS0: .proj::", "No tests matching pattern ", "ERROR: Dependency ",
                                   "Entering directory 'a", "Assertion failed: ", 'File "/a:a.a", line 0\n', "[")] + ["E" + many(" ")]
 FINDINGS = [many("a:aa.a:0:0 "), "a.a:0:0" + many(" "), many("aa:0:0 "), many("aa(0,0): error a ["), many("aa(0,0): error CS0: a ["), many("aa(0): error C0: a [")]
