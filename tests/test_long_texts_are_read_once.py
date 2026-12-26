@@ -106,7 +106,6 @@ def test_a_mark_that_nothing_ends_quotes_nothing():
 
 
 def test_long_lyrics_are_refused_before_all_of_them_are_read(monkeypatch):
-    pytest.importorskip("tokenizers")
     from localm.media.acestep_v1 import V1Error, text
     read = []
     monkeypatch.setattr(text, "language_of", lambda lyrics: "en")
