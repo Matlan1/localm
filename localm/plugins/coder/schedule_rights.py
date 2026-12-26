@@ -66,22 +66,35 @@ _MAY_START = re.compile(
     r"|mid[ea]|disco|ordenador)")
 _OTHER_LETTERS = re.compile(r"[^\W\d_a-zA-ZÀ-ɏ]")
 _SCRIPT_ENDING = "|".join(re.escape(ending) for ending in sorted({*_BATCH, *_SCRIPTS, ".exe"}))
-# Words between the verb and its object with which the sentence orders something else: "start a list of the scripts".
-_NO_OBJECT = (r"(?:of|with|about|for|on|in|over|through|into|like|list|table|section|page|chapter|note|report|file"
-              r"|von|mit|über|für|zu|liste|tabelle|abschnitt|bericht|datei"
+# Words between the verb and its object with which the sentence orders something else: "run through the scripts".
+_NO_OBJECT = (r"(?:of|with|about|for|on|in|over|through|into|like|by|to|list|table|section|page|chapter|note|report|file"
+              r"|von|mit|über|für|zu|wie|ob|liste|tabelle|abschnitt|bericht|datei"
               r"|de|des|du|sur|avec|pour|dans|tableau|section|rapport|fichier"
               r"|del|sobre|con|para|en|lista|tabla|sección|informe|archivo)")
-_PROGRAM = (r"(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?s?|commandes?|pruebas?|comandos?|programas?"
-            r"|pytest|npm|make|cargo|gradle|mvn|docker|python3?|node|bash|ruff|mypy|eslint"
-            rf"|[\"'(`]?[^\s,;:`\"']*(?:{_SCRIPT_ENDING}))")
-_WORDS_BETWEEN = rf"(?:(?!{_NO_OBJECT} )[^\s.;:,]+ ){{0,4}}"
-# A sentence, or a part after "and", that orders to start something. "führe" counts only with its "aus".
+_PROGRAM = (r"(?:[\"'(`]?(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?s?|commandes?|pruebas?|comandos?"
+            r"|programas?|pytest|npm|make|cargo|gradle|mvn|docker|python3?|node|bash|ruff|mypy|eslint"
+            rf"|[^\s,;:`\"']*(?:{_SCRIPT_ENDING}))(?![\w-])(?! (?:lists?|tables?|sections?|pages?|folders?|files?|names?)\b))")
+_WORDS_BETWEEN = rf"(?:all of )?(?:(?!{_NO_OBJECT} )[^\s.;:,`]+ ){{0,4}}"
+_ARTICLE = (r"(?:(?:the|all|my|our|your|das|die|den|der|alle|mein|meine|unser|unsere|le|la|les|mon|mes|el|los|las|mi|mis)"
+            r" (?:(?!\w+ing )[^\W\d_]+ )?)?")
+# What follows a program that is started and not only named: "start the program description" orders none.
+_WHOLE = (r"(?=[\"'`)]?(?:\s*(?:$|[.,;:!?(\n])| (?:and|und|et|y|then|in|with|mit|avec|con|again|every|at|once|now)\b| \S+\.\w))")
+# When the work is to be done, before the verb.
+_WHEN = (r"(?:(?:(?:every|each|jede[nrs]?|chaque|cada) (?:\d+ )?[^\W\d_]+|daily|nightly|weekly|täglich|wöchentlich"
+         r"|tous les (?:jours|matins|soirs)|todos los días)(?: (?:at|um|à|a las?) \d[\d:]*(?: ?(?:[ap]m|uhr|h))?)?[,:]? )?")
+# A sentence, or a part after "and", that orders to start something. "Start" counts only right before a program,
+# "führe" only with its "aus".
 _STARTS = re.compile(
-    r"(?i)(?:^(?:[-*] )?|[.;!?\n][ \t]*(?:[-*] )?|\b(?:and|then|und|dann|et|puis|y|luego) )(?:please |then |bitte )?(?:"
-    r"(?:run|execute|start|launch|starte|lancer?|exécuter?|démarrer?|ejecuta\w*|corre|lanza|inicia) "
-    rf"{_WORDS_BETWEEN}{_PROGRAM}(?![\w-])"
-    rf"|führe? {_WORDS_BETWEEN}{_PROGRAM}(?![\w-])[^.;:\n]{{0,60}}\baus\b"
-    r"|(?:[^\W\d_]+ ){0,3}(?:tests?|skripte?|programme?) (?:ausführen|starten|laufen lassen)\b)")
+    r"(?i)(?:^(?:[-*] )?|[.;!?\n][ \t]*(?:[-*] )?|\b(?:and|then|und|dann|et|puis|y|luego) )"
+    rf"{_WHEN}(?:(?:please|then|bitte|por favor),? |(?:can|could|would) you (?:please )?)?(?:"
+    rf"(?:run|execute|launch|exécuter?|ejecuta\w*|corre) {_WORDS_BETWEEN}(?:{_PROGRAM}|`[^`\n]+`)"
+    rf"|(?:start|starte|lancer?|démarrer?|lanza|inicia) {_ARTICLE}{_PROGRAM}{_WHOLE}"
+    rf"|führe? {_WORDS_BETWEEN}{_PROGRAM}[^.;:\n]{{0,60}}\baus\b"
+    rf"|(?:(?!{_NO_OBJECT} )[^\W\d_]+ ){{0,3}}{_PROGRAM} (?:ausführen|starten|laufen lassen)\b)")
+# Before the order in the same sentence: it is only spoken about, or it depends on something.
+_SPOKEN_OF = re.compile(
+    r"(?i)\b(?:how|why|whether|if|when|whenever|unless|that|which|never|not|don't|wie|warum|ob|wenn|nicht|nie|comment|pourquoi"
+    r"|quand|jamais|pas|cómo|cuando|nunca|no)\b")
 
 
 def only_files(task: str, others: frozenset = frozenset()) -> bool:
@@ -107,4 +120,5 @@ def plain(request: str) -> bool:
 
 def starts(task: str) -> bool:
     """Whether *task* orders to start tests, a script or another program."""
-    return bool(_STARTS.search(task[:_LONGEST]))
+    task = task[:_LONGEST]
+    return any(not _SPOKEN_OF.search(re.split(r"[.;!?]\s|\n", task[:found.start()])[-1]) for found in _STARTS.finditer(task))

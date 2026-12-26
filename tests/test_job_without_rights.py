@@ -192,7 +192,11 @@ def test_a_run_with_every_right_reads_what_it_read_before(tmp_path):
     "Run pytest", "Run `report.py` every time", 'Run "tools/report.py"', "Run python report.py", "Run ./build.sh", "Run my nightly backup script",
     "Führe report.py aus", "Führe bitte das Skript report.py aus", "Starte das Skript aufräumen.ps1", "Exécute le script report.sh",
     "Lance report.py et note le résultat", "Lance les tests et écris le résultat dans tests.txt", "Ejecuta report.py y guarda la salida",
-    "Ejecuta las pruebas y anota el resultado", "Ejecuta el script informe.sh"])
+    "Ejecuta las pruebas y anota el resultado", "Ejecuta el script informe.sh",
+    "Every morning, run report.py and write the output into report.txt", "Every day at 9:00, run the tests", "Daily: run report.py", "Please, run report.py",
+    "Run `make`", "Run `npm run lint` and note it", "Run all of the tests", "Can you run report.py?", "Every 30 minutes run check.sh", "Start the program again",
+    "Read a.txt, note its size, and run the tests", "Jeden Morgen um 9 Uhr, starte report.py", "Führe jeden Morgen report.py aus", "Bitte report.py ausführen",
+    "Chaque matin, lance report.py", "Cada mañana, ejecuta report.py"])
 def test_words_that_order_a_program(task):
     assert starts(task)
 
@@ -204,7 +208,12 @@ def test_words_that_order_a_program(task):
     "Update the list of tests in README.md", "Beschreibe, wie man das Programm startet", "Document how to run the build",
     "Décris comment lancer le programme", "Explica cómo ejecutar las pruebas en README.md", "Mets à jour la liste des tests dans README.md",
     "Actualiza la lista de pruebas en README.md", "Ergänze in README.md, wie man die Tests startet",
-    "If a.txt exists, run the tests", "Never run the tests.", "Run-time of the tests: collect it from log.txt", "Read run.py and describe it",
+    "Start by reading the scripts in tools and describe each one in notes.md", "Read the notes and start to make a summary in s.md",
+    "Start reviewing the tests and note gaps in gaps.md", "Read it and start documenting every script in DOCS.md", "Start the test list in tests.md",
+    "Every time you run the tests, a log is written: read it", "Every day the tests run and write log.txt: read it and note the failures",
+    "Explain how to install and run the program in README.md", "Read the notes and start the program description in p.md", "Notiere wie wir Tests starten",
+    "Explique comment installer et lancer le programme", "Explica cómo instalar y ejecutar el programa", "Lancer un débat sur les tests",
+    "If a.txt exists, run the tests", "If a.txt is new, read it and run the tests", "Never run the tests.", "Run-time of the tests: collect it from log.txt", "Read run.py and describe it",
     "Bring CHANGELOG.md up to date with the new functions in src", "Check the links in docs and note the dead ones in links.txt"])
 def test_words_that_order_none(task):
     assert not starts(task)
