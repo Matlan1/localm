@@ -213,7 +213,7 @@ def _gradle(text: str) -> tuple[str, str]:
     return UNREAD, ""
 
 
-_GRADLE_SUITE = re.compile(r'<testsuite [^>]*?\btests="(\d+)" skipped="(\d+)"')
+_GRADLE_SUITE = re.compile(r'<testsuite [^<>]*?\btests="(\d+)" skipped="(\d+)"')
 
 
 def _result_folders(cwd: Path, task: str) -> list[Path]:

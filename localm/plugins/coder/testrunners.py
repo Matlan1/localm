@@ -29,6 +29,7 @@ from localm.pathsafe import is_unc_or_device_path
 from . import languages
 from .data_guard import local_path
 from .languages.getting import comes_from
+from .marks import without, without_comments
 from .testcalls import is_test_command, runs_tests  # noqa: F401
 from .toolchains import LanguageContext, active_context
 
@@ -422,9 +423,14 @@ def module_of(cwd: Path, kind: str, path: str) -> Optional[str]:
     return None
 
 
-def _read(path: Path) -> str:
+_MAX_READ = 400_000
+
+
+def _read(path: Path, at_most: Optional[int] = _MAX_READ) -> str:
+    """The text of the file *path*, of a longer one its first *at_most* characters."""
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        with open(path, encoding="utf-8", errors="replace") as file:
+            return file.read(at_most)
     except OSError:
         return ""
 
@@ -492,7 +498,7 @@ def gradle_projects(root: Path) -> Optional[dict[str, str]]:
     settings = _gradle_settings(root)
     if settings is None:
         return None
-    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", _read(settings), flags=re.S)
+    text = without_comments(_read(settings), {})
     paths: list[str] = []
     for call in re.finditer(r"\binclude\b", text):
         found = _include_args(text, call.end())
@@ -545,8 +551,7 @@ def _cmake_subdirs(folder: Path, root: Path) -> Optional[list[Path]]:
     argument keeps a variable that cannot be expanded, has more than
     ``_CMAKE_EXPANSIONS`` forms, or does not finish expanding (a variable set
     to a value that holds itself)."""
-    text = _read(folder / "CMakeLists.txt")
-    text = re.sub(r"#\[(=*)\[.*?\]\1\]", "", text, flags=re.S)
+    text = without(_read(folder / "CMakeLists.txt"), r"#\[(=*)\[", r"]\1]")
     text = re.sub(r"#[^\n]*", "", text)
     names: dict[str, set[str]] = {v: {str(root)} for v in _CMAKE_ROOT_VARS}
     names.update({v: {str(folder)} for v in _CMAKE_HERE_VARS})
@@ -611,9 +616,9 @@ def _not_a_module(cwd: Path, kind: str, subdir: str) -> Optional[str]:
     folder = target.parent
     while True:
         if kind == "maven" and (folder / "pom.xml").is_file():
-            for value in re.findall(r"<module>\s*([^<]+?)\s*</module>",
+            for value in re.findall(r"<module>([^<]+)</module>",
                                     _read(folder / "pom.xml")):
-                if (folder / value).resolve() == target:
+                if (folder / value.strip()).resolve() == target:
                     return None
         if kind == "cmake" and (folder / "CMakeLists.txt").is_file():
             subdirs = _cmake_subdirs(folder, base)

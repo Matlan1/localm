@@ -39,7 +39,7 @@ SWIFT = Language(
     name="swift", shown="Swift", endings=(".swift",), partly=True,
     not_in=_none_in((".swift",), "reminded"),
     grammar="swift",
-    lexer=Lexer(nested_comments=True, triple=True, bail=re.compile(r"#+\"")),
+    lexer=Lexer(nested_comments=True, triple=True, bail=re.compile(r"(?<!#)#+\"")),
     outline=(("class", CLASS_LIKE), ("function", FUN_KEYWORD)),
     without=_NO_TOOLS,
 )

@@ -8,7 +8,7 @@ from .spec import CLASS_LIKE, IDENT, TYPED_METHOD, Language, Lexer, left_out
 _VERSION = (("--version",), r"^(\d+\.\d+\.\d+)")
 _TESTS = r"(?:Tests?|Specs?|Facts)\d*\.(?:cs|fs)$"
 _ASSERTS = r"Assert\.(?!Skip|Ignore)|\.Should\w*\(|\|>\s*should\b|\btest\s*<@|=!|\bExpect\.|\.Verify\("
-_OFF = (r"\[[^\]]*\bSkip\s*=|[\[<,]\s*(?:Ignore|Explicit)\b|\bptest\w*\b|\bAssert\.(?:Skip|Ignore)\w*|^\s*#\s*if\s+false\b"
+_OFF = (r"\[[^\[\]]*\bSkip\s*=|[\[<,]\s*(?:Ignore|Explicit)\b|\bptest\w*\b|\bAssert\.(?:Skip|Ignore)\w*|^\s*#\s*if\s+false\b"
         r"|^\s*if\b[\s(]*false\s*(?:\)|then\b)")
 
 CSHARP = Language(

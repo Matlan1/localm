@@ -31,13 +31,11 @@ _FETCHES = "one of its steps (the formatter of Eclipse, Biome) downloads what it
 
 def _plugin(name: str, identity: str) -> dict[str, str]:
     """The build files of Gradle with the pattern of a line that applies or sets up the plugin *name*."""
-    line = (rf"\b(?:id|plugin|apply)\b[\s(:=]*[\"']{identity}[\"']|\bplugins\.(?:[\w.]+\.)?{name}\w*\b"
+    line = (rf"\b(?:id|plugin|apply)\b[\s(:=]*[\"']{identity}[\"']|(?<![\w.])(?>[\w.]*?\bplugins\.)(?:[\w.]+\.)?{name}\w*\b"
             rf"|(?:^|[{{;])[ \t]*{name}[ \t]*(?:[{{;}}]|$)")
     return {"build.gradle": line, "build.gradle.kts": line}
 
 
-# Not a part of the reports in a pom.xml.
-_BUILT = r"(?!(?:(?!<reporting>)[\s\S])*</reporting>)"
 # The elements with which a plugin of Maven names a file it writes, and how the report of Checkstyle names a file.
 _WRITTEN = ("outputFile", "cacheFile", "rulesFiles", "indexFile")
 _AUDITED = r"<file name=\"(?P<file>[^\"]+)\""
@@ -47,7 +45,7 @@ _REPORTS = ("-Dcheckstyle.output.file=${project.build.directory}/checkstyle-resu
 _LOGGED = (r"^[ \t]*(?:-\S+[ \t]+(?:[^-\s]\S*[ \t]+)?)*(?:-l(?!lr\b)|--log-file)", "its settings send what Maven prints into a file")
 # The arguments with which clang writes a file although it only checks. clang-tidy takes the usual -o and -M out of
 # compile_commands.json, and none out of its own settings.
-WRITTEN_BY_CLANG = (r"-serialize-diagnostics|-Wp,(?:[^\s,\"]*,)*-MM?D|-dependency-(?:file|dot)|-module-dependency-dir"
+WRITTEN_BY_CLANG = (r"-serialize-diagnostics|-Wp,(?:[^\s,\"]*(?<!-Wp),)*-MM?D|-dependency-(?:file|dot)|-module-dependency-dir"
                     r"|-header-include-file|-diagnostic-log-file|-save-stats|-stats-file|-gen-cdb-fragment-path"
                     r"|-fmodules-cache-path|/clang:-M")
 LINTERS = (
@@ -106,8 +104,8 @@ LINTERS = (
            record=("build/reports/checkstyle/*.xml",), reports=("cacheFile",), strict=r"\bmaxWarnings\b",
            finding=(r"^\[ant:checkstyle\] \[(?:ERROR|(?P<mild>\w+))\] (?P<file>\S.*?):(?P<line>\d+)(?::\d+)?: (?P<rest>.+)$",)),
     Linter("checkstyle (Maven)", ("java",), "maven", ("checkstyle:check{execution}", *_REPORTS), over="project", builds=True,
-           says={"pom.xml": r"<artifactId>\s*maven-checkstyle-plugin\s*<(?:(?!</plugin>)[\s\S])*?<(?:configLocation|checkstyleRules)>"
-                            + _BUILT + r"|<checkstyle\.config\.location>"}, reports=_WRITTEN,
+           says={"pom.xml": r"<artifactId>\s*maven-checkstyle-plugin\s*<(?:(?!</plugin>|<artifactId>\s*maven-checkstyle-plugin\s*<)[\s\S])*?"
+                            r"<(?:configLocation|checkstyleRules)>|<checkstyle\.config\.location>"}, reports=_WRITTEN,
            unless=((r"<(?:configLocation|checkstyle\.config\.location)>\s*https?:", "its rules come from the network"), _LOGGED),
            idle=r"with (?P<own>sun_checks\.xml) ruleset", strict=r"(?i)violationSeverity>\s*(?:warning|info)",
            names=_AUDITED, record=("target/checkstyle-result.xml",),
@@ -116,7 +114,7 @@ LINTERS = (
            says=_plugin("spotless", r"com\.diffplug\.spotless"),
            unless=((r"(?<![\"'.\w])(?:(?:gr)?eclipse\w*[ \t]*[(\"']|biome[ \t]*\((?![\s\S]{0,200}?pathToExe))", _FETCHES),)),
     Linter("spotless (Maven)", ("java", "kotlin"), "maven", ("spotless:check", "-DspotlessFiles={patterns}"), over="project", builds=True,
-           env=dict(_JS_ENV), says={"pom.xml": r"<artifactId>\s*spotless-maven-plugin\s*<" + _BUILT}, reports=_WRITTEN,
+           env=dict(_JS_ENV), says={"pom.xml": r"<artifactId>\s*spotless-maven-plugin\s*<"}, reports=_WRITTEN,
            unless=((r"<(?:gr)?eclipse(?:Cdt|Wtp)?\s*/?>|<biome>(?![\s\S]{0,400}?<pathToExe>)", _FETCHES), _LOGGED),
            count=r"^\[INFO\] Spotless\.(?:Java|Kotlin) is keeping (?P<count>\d+)",
            finding=(*_SPOTLESS, r"(?P<rest>Unable to format) file (?P<file>\S.*)$")),
@@ -128,7 +126,7 @@ LINTERS = (
            says=_plugin("detekt", r"(?:io\.gitlab\.arturbosch|dev)\.detekt")),
     Linter("dotnet format", ("csharp",), "dotnet", ("format", "--verify-no-changes", "--no-restore", "--include"), builds=True,
            says={".editorconfig": r"^[ \t]*(?:dotnet|csharp)_\w+"}, reads=("*.??proj", "global.json", "Directory.Build.*"),
-           unless=((r"\bSdk=\"[^\"/]+/\d|<Sdk\s[^>]*\bVersion=|\"msbuild-sdks\"",
+           unless=((r"\bSdk=\"[^\"/]+/\d|<Sdk\s[^<>]*\bVersion=|\"msbuild-sdks\"",
                     "an SDK its project names comes from NuGet and could be downloaded"),),
            finding=(_DOTNET,), env={"DOTNET_CLI_UI_LANGUAGE": "en"}, idle=r"^[ \t]*Could not format "),
     Linter("fantomas", ("fsharp",), "dotnet", ("fantomas", "--check"),

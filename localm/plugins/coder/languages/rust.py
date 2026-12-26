@@ -17,13 +17,13 @@ RUST = Language(
     outline=(("struct", rf"{_PUB}struct\s+({IDENT})"),
              ("enum", rf"{_PUB}enum\s+({IDENT})"),
              ("trait", rf"{_PUB}(?:unsafe\s+)?trait\s+({IDENT})"),
-             ("impl", r"^(\s*)(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([^{]+?)\s*\{?\s*$"),
+             ("impl", r"^(\s*)(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([^{\s](?:[^{]*[^{\s])?)\s*\{?\s*$"),
              ("mod", rf"{_PUB}mod\s+({IDENT})"),
              ("function", rf"{_PUB}(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+({IDENT})")),
     folders=("target",), test_tools=("cargo",),
     test_family="rust", test_files=r"(?:^|/)tests/(?:[^/]+|[^/]+/main)\.rs$|(?:^|/)tests?\.rs$",
-    test_inside=r"^\s*#\[(?:\w+::)*test\b", asserts=r"\w*assert\w*!|\bpanic!",
-    switches_off=r"#\[(?:ignore|should_panic|cfg_attr\(.*\bignore)\b" + NEVER,
+    test_inside=r"^\s*#\[(?:\w+::)*test\b", asserts=r"(?<!\w)(?=\w*assert)\w++!|\bpanic!",
+    switches_off=r"#\[(?:ignore|should_panic|cfg_attr\((?:(?!#\[cfg_attr\().)*\bignore)\b" + NEVER,
 )
 
 LANGUAGES = (RUST,)

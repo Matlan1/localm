@@ -14,7 +14,7 @@ _OUTLINE = (
 )
 _TOOLS = ("cmake", "meson", "make")
 _TESTS = r"(?:^|/)(?:(?:unit)?tests?[\w-]*|[\w-]+[_-](?:unit)?tests?|\w+Tests?)\.(?:c|cc|cpp|cxx)$"
-_ASSERTS = r"\b(?:EXPECT|ASSERT|CHECK|REQUIRE|TEST_ASSERT|BOOST_(?:TEST|CHECK|REQUIRE|WARN))\w*\s*\(|\b\w*assert\w*\s*\("
+_ASSERTS = r"\b(?:EXPECT|ASSERT|CHECK|REQUIRE|TEST_ASSERT|BOOST_(?:TEST|CHECK|REQUIRE|WARN))\w*\s*\(|\b(?=\w*assert)\w++\s*\("
 _OFF = r"\bGTEST_SKIP\b|\bDISABLED_\w+|^\s*#\s*if\s+0\b|\bSKIP\s*\(|\bTEST_IGNORE\w*\s*\(" + NEVER
 
 C = Language(
