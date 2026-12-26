@@ -7,7 +7,9 @@ layers)."""
 
 import ctypes
 import struct
+import sys
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -168,17 +170,16 @@ def test_only_vulkan_on_linux_is_charged(box, big, monkeypatch, platform, runtim
 # -- growing ---------------------------------------------------------------- #
 
 def test_a_long_chat_growing_step_by_step_stays_on_the_card(box, big):
-    """Each step frees the copy the smaller context made, so that is not charged again:
-    the last step fits when the card holds the larger context, its copy and the margin."""
-    card = 60_000 * 98_304 + 128 * MIB + MARGIN
+    """Each step frees the copy the smaller context made: it fits when the card holds
+    the larger context, the larger copy and the margin, and not with a byte less."""
     b = _backend(big)
-    grown = []
     for live in range(4096, 56_000, 4096):
-        copied = _vulkan_copy.copy_bytes(2048, live)
         b._llm.copied_cells = live
-        box.free = card - live * 98_304 - copied
-        grown.append(b._check_context_fit(live + 4096, current_ctx=live, hint=False))
-    assert grown == [True] * len(grown)
+        card = (live + 4096) * 98_304 + _vulkan_copy.copy_bytes(2048, live + 4096) + MARGIN
+        box.free = card - live * 98_304 - _vulkan_copy.copy_bytes(2048, live)
+        assert b._check_context_fit(live + 4096, current_ctx=live, hint=False) is True
+        box.free -= 1
+        assert b._check_context_fit(live + 4096, current_ctx=live, hint=False) is False
 
 
 def test_a_cache_in_system_ram_is_charged_the_whole_copy(box, big):
@@ -234,6 +235,43 @@ def test_the_window_named_at_a_load_leaves_the_copy_out(box, big, monkeypatch):
     assert windows["vulkan"] / windows["cuda"] == pytest.approx(48 / 49, abs=0.02)
 
 
+@pytest.mark.parametrize("gpus", [1, 2])
+def test_the_window_over_several_gpus_counts_a_copy_and_a_margin_on_each(
+        box, big, monkeypatch, gpus):
+    free = 20 * 1024 * MIB
+    monkeypatch.setattr(GgufBackend, "_split_free_total_bytes",
+                        classmethod(lambda cls: (free, 2 * free, gpus)))
+    monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda: 0)
+    b = _backend(big)
+    window = b._vram_window_now(8192, True)
+    copy = _vulkan_copy.copy_bytes(2048, window)
+    assert (window - 8192) * 98_304 + gpus * (copy + MARGIN) <= free
+    assert (window + 2048 - 8192) * 98_304 + gpus * (copy + MARGIN) > free
+    b._effective_model_bytes_for_vram = b._recurrent_state_vram_bytes = lambda: 0
+    b._projector_vram_bytes = lambda: 0
+    named = b._auto_ctx_sized(capped=False)[0]
+    room = free - b._split_overhead_bytes(gpus)
+    assert named == room // (98_304 + gpus * 2048) // 1024 * 1024
+
+
+def test_the_share_of_each_gpu_keeps_room_for_the_copy(box, tmp_path, monkeypatch):
+    from localm import discover
+    from localm.inference.backends.llamacpp import _loader
+    from tests.test_projector_vram_sizing import _backend as plain
+    from tests.test_projector_vram_sizing import _two_gpu_model
+    b = plain(_two_gpu_model(tmp_path))
+    monkeypatch.setattr(discover, "implicit_split_devices", lambda *a, **k: [
+        {"index": i, "source_index": i, "free": 10**7, "total": 2 * 10**7} for i in range(2)])
+    monkeypatch.setattr(_loader, "native_lib_loaded", lambda: False)
+    reserves = {}
+    for box.runtime in ("cuda", "vulkan"):
+        reserves[box.runtime] = (b._placement_units().reserve_bytes,
+                                 b._implicit_split_inputs(99)["fit_kw"]["reserve_bytes"])
+    copy = b._planned_copy_bytes()
+    assert copy >= 16 * MIB
+    assert reserves["vulkan"] == tuple(r + copy for r in reserves["cuda"])
+
+
 def test_the_window_of_a_split_counts_the_copy():
     load = DeviceLoad(device=PlanDevice(slot=0, index=0, name="Vulkan0", free=1000 * MIB,
                                         total=2000 * MIB), kv_per_token=1000)
@@ -247,9 +285,9 @@ def test_the_window_of_a_split_counts_the_copy():
 
 def test_only_batches_large_enough_to_make_a_copy_count():
     llm = make_bare_llama(_ctx_ptr=1, _offload_kqv=True)
-    llm.note_batch(5000, 63)
+    llm.note_batch(5000, 255)
     assert llm.copied_cells == 0
-    llm.note_batch(5000, 64)
+    llm.note_batch(5000, 256)
     llm.note_batch(3000, 2048)
     assert llm.copied_cells == 5000
     llm._place_kv(8192, True)
@@ -261,7 +299,7 @@ def test_a_decoded_batch_is_counted_per_conversation(monkeypatch):
     codes = [0]
     monkeypatch.setattr(_api, "llama_decode", lambda ctx, batch: codes[0], raising=False)
     monkeypatch.setattr(_api, "llama_batch_free", lambda batch: None, raising=False)
-    n = 200
+    n = 400
     seqs = [(ctypes.c_int32 * 1)() for _ in range(n)]
     batch = SimpleNamespace(
         n_tokens=0, token=(ctypes.c_int32 * n)(), pos=(ctypes.c_int32 * n)(),
@@ -271,13 +309,35 @@ def test_a_decoded_batch_is_counted_per_conversation(monkeypatch):
     monkeypatch.setattr(_api, "llama_batch_init", lambda *a: batch, raising=False)
     llm = make_bare_llama(_ctx_ptr=1, _offload_kqv=True)
     ops = _slots.LlamaSlotOps(llm)
-    part = [(7, 900 + i, 0, False) for i in range(100)] + [(7, 3000 + i, 1, False) for i in range(50)]
+    part = [(7, 700 + i, 0, False) for i in range(300)] + [(7, 3000 + i, 1, False) for i in range(50)]
     codes[0] = 1
     ops.decode(part)
     assert llm.copied_cells == 0
     codes[0] = 0
     ops.decode(part)
     assert llm.copied_cells == 1000
+
+
+def test_a_prompt_of_the_only_conversation_is_counted(monkeypatch):
+    from tests.test_prefill_progress import _fake_llama
+    llm = _fake_llama(monkeypatch)
+    llm.copied_cells = 0
+    assert llm._decode_prompt(list(range(2100)), 0, 2048) == 0
+    assert llm.copied_cells == 2048
+
+
+@pytest.mark.parametrize("runtime, copies", [("vulkan", True), ("cuda", False)])
+def test_the_worker_says_whether_prompts_need_unlike_parts(box, big, runtime, copies):
+    from tests.test_gguf_worker import _StubLlm, _worker
+    box.runtime = runtime
+    llm = _StubLlm()
+    llm.n_parallel = 4
+    module = MagicMock()
+    module.LlamaCpp.return_value = llm
+    with patch("localm.inference.backends.llamacpp._loader.load_lib"), \
+            patch.dict(sys.modules, {"localm.inference.backends.llamacpp": module}):
+        _worker(str(big)).load()
+    assert llm.engine_copies is copies
 
 
 # -- prompts read together -------------------------------------------------- #
@@ -340,32 +400,33 @@ def test_the_runtimes_own_words_for_a_full_card_are_known(line, fault, memory):
     assert bool(GPU_MEMORY_RE.search(line)) is memory
 
 
-@pytest.mark.parametrize("mux", [False, True], ids=["single", "slots"])
-@pytest.mark.parametrize("before, during, named", [
-    ("", VULKAN_FULL, True),
-    (VULKAN_FULL, "", False),
-    ("", "vk::Queue::submit: ErrorDeviceLost", False),
-])
-def test_a_reply_lost_to_a_full_card_says_so(monkeypatch, mux, before, during, named):
-    """A line from before the reply is not its cause."""
-    monkeypatch.setenv(_runner._FAULT_ENV, "abort")
-    monkeypatch.setenv("LOCALM_MODE", "log")
+def _lost_reply(monkeypatch, fault, mode, mux, before=0):
+    """The error of a reply whose real worker process dies by *fault* in session
+    mode *mode*, after *before* memory faults that were got over."""
+    monkeypatch.setenv(_runner._FAULT_ENV, fault)
+    monkeypatch.setenv("LOCALM_MODE", mode)
     r = ModelRunner()
     r._spawn()
+    r._gpu_memory_faults.value = before
     if mux:
         r._start_mux()
-    reads = []
-
-    def lines():
-        reads.append(1)
-        return before if len(reads) == 1 else "\n".join(x for x in (before, during) if x)
-    monkeypatch.setattr(r, "_native_fault_lines", lines)
     try:
         with pytest.raises(RuntimeError) as failed:
             list(r.chat_stream(messages=[{"role": "user", "content": "hi"}]))
     finally:
         r.shutdown(grace=0)
-    text = str(failed.value)
-    assert (FULL in text) is named
-    assert ("Native inference fault" in text) is not named
-    assert "(worker exit" in text and "will reload on the next request" in text
+    return str(failed.value)
+
+
+@pytest.mark.parametrize("mux", [False, True], ids=["single", "slots"])
+@pytest.mark.parametrize("mode", ["privacy", "log"])
+def test_a_reply_lost_to_a_full_card_says_so(monkeypatch, mode, mux):
+    text = _lost_reply(monkeypatch, "card-full", mode, mux)
+    assert FULL + " (worker exit" in text and "will reload on the next request" in text
+    assert "Native inference fault" not in text
+
+
+@pytest.mark.parametrize("mux", [False, True], ids=["single", "slots"])
+def test_a_memory_fault_from_before_the_reply_is_not_its_cause(monkeypatch, mux):
+    text = _lost_reply(monkeypatch, "abort", "log", mux, before=3)
+    assert "Native inference fault" in text and FULL not in text

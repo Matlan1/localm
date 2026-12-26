@@ -2,8 +2,9 @@
 """The video memory ggml-vulkan takes for itself while a context fills: a copy
 of the K and V of one layer, as f16, for the cells the attention reads. It
 grows in steps of :data:`STEP_BYTES`, is made by batches of at least
-:data:`MIN_BATCH_TOKENS` tokens, stays until the context is freed and is in no
-figure the runtime reports. Each GPU of a split has one of its own.
+:data:`MIN_BATCH_TOKENS` tokens (:data:`SURE_BATCH_TOKENS` for some cards and
+caches), stays until the context is freed and is in no figure the runtime
+reports. Each GPU of a split has one of its own.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from localm.kv_cache import KV_CACHE_F16
 
 STEP_BYTES = 16 * 1024 ** 2
 MIN_BATCH_TOKENS = 64
+SURE_BATCH_TOKENS = 256
 
 # Free VRAM a growing context leaves on each GPU beside the copy, on Linux with
 # the Vulkan runtime. See test_the_vulkan_margin_holds_what_was_measured.

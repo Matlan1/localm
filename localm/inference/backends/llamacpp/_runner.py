@@ -173,7 +173,8 @@ class RunnerBusy(Exception):
 # variable is set; never set in production. Values: "abort" (a genuine
 # uncatchable native abort), "exit" (a hard process exit, no Python traceback),
 # "hang" (a wedged native call), "abort-in-context" (an abort from a frame
-# named like the context-creation entry point). Checked at the top of every
+# named like the context-creation entry point), "card-full" (an abort after the
+# Vulkan runtime's line for a full card). Checked at the top of every
 # command dispatch.
 _FAULT_ENV = "LOCALM_GGUF_FAULT_FOR_TEST"
 
@@ -198,6 +199,12 @@ def _simulate_fault(mode: str) -> None:
             time.sleep(3600)
     if mode == "exit":
         os._exit(134)                            # vanish with no Python traceback
+    if mode == "card-full":                      # what a full card leaves behind
+        from localm.debuglog import dedup_native_stderr
+        with dedup_native_stderr():
+            os.write(2, b"ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n")
+            time.sleep(1)
+            os.abort()
     if mode == "abort-in-context":
         def llama_init_from_model() -> None:     # the frame name the trace shows
             os.abort()
@@ -259,7 +266,7 @@ def _arm_native_crash_trace(path) -> None:
 
 
 def _runner_entry(req_q, resp_q, ctrl_q, crash_trace_path=None,
-                  coder_privacy=None) -> None:
+                  coder_privacy=None, gpu_memory_faults=None) -> None:
     """Process target. Wraps the whole worker body so ANY exception escaping it
     - a bug anywhere in ``_runner_main``'s own dispatch code, or the
     let-a-native-fault-kill-the-process design in the "chat_stream" branch (see
@@ -291,6 +298,9 @@ def _runner_entry(req_q, resp_q, ctrl_q, crash_trace_path=None,
     if crash_trace_path is not None:
         from localm.debuglog import set_native_fault_sink
         set_native_fault_sink(f"{crash_trace_path}.gpu-faults")
+    if gpu_memory_faults is not None:
+        from localm.debuglog import set_gpu_memory_counter
+        set_gpu_memory_counter(gpu_memory_faults)
     if coder_privacy is not None:
         from localm.audit import adopt_shared_coder_privacy
         adopt_shared_coder_privacy(coder_privacy)
@@ -853,13 +863,11 @@ def _load_crash_advice(phase: Optional[str]) -> str:
     return " Retry the load, or repair the runtime with 'localm setup-llama'."
 
 
-def _death_opening(native: bool, faults: list) -> str:
+def _death_opening(native: bool, card_full: bool) -> str:
     """The first words of the error for a worker that died during a reply:
-    that the GPU ran out of memory when one of *faults*, the native lines
-    written since the reply began, names a memory fault, else whether it was a
-    native fault (*native*)."""
-    from localm.debuglog import GPU_MEMORY_RE
-    if any(GPU_MEMORY_RE.search(line) for line in faults):
+    that the GPU ran out of memory (*card_full*), else whether it was a native
+    fault (*native*)."""
+    if card_full:
         return ("The graphics card had no free memory left, so the model stopped in the "
                 "middle of this reply")
     return "Native inference fault" if native else "The model process exited unexpectedly"
@@ -920,7 +928,7 @@ class ModelRunner:
         # crash_phase_from_trace); None when none was captured.
         self._last_crash_phase = None
         self._last_fault_text = ""
-        self._last_faults: list = []
+        self._gpu_memory_faults: Any = None
         # The death report of the child it was read for, as (proc, report),
         # read once under _death_lock however many streams see the death.
         self._death_cache = None
@@ -995,6 +1003,12 @@ class ModelRunner:
             self._discard_native_crash_trace()
         return text
 
+    def _gpu_memory_fault_count(self) -> int:
+        """The native lines naming a GPU memory fault this child has written
+        so far (``debuglog.set_gpu_memory_counter``), 0 with no child."""
+        counter = getattr(self, "_gpu_memory_faults", None)
+        return int(counter.value) if counter is not None else 0
+
     def _native_fault_lines(self) -> str:
         """The native lines naming a GPU memory or device fault this child
         wrote beside its crash trace (``debuglog.set_native_fault_sink``),
@@ -1048,7 +1062,6 @@ class ModelRunner:
         faults = self._native_fault_lines()
         trace = self._native_crash_trace()
         self._last_fault_text = trace + ("\n" + faults if faults else "")
-        self._last_faults = faults.splitlines()
         self._last_crash_phase = crash_phase_from_trace(trace)
         native = self._exit_was_native_fault(trace_captured=bool(trace))
         if not trace:
@@ -1152,10 +1165,11 @@ class ModelRunner:
                 self._crash_trace_path = None
         else:
             self._crash_trace_path = None
+        self._gpu_memory_faults = ctx.RawValue("i", 0)
         self._proc = ctx.Process(
             target=_runner_entry,
             args=(self._req_q, self._resp_q, self._ctrl_q,
-                  self._crash_trace_path, coder_privacy),
+                  self._crash_trace_path, coder_privacy, self._gpu_memory_faults),
             name="localm-gguf-worker", daemon=True)
         self._proc.start()
 
@@ -1336,7 +1350,7 @@ class ModelRunner:
             chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
-        faults_before = len(self._native_fault_lines().splitlines())
+        faults_before = self._gpu_memory_fault_count()
         _stream_t0 = time.monotonic()
         with self._stream_turn():
             self._req_q.put(("chat_stream", _forward_native_console_pause(kwargs)))
@@ -1376,7 +1390,7 @@ class ModelRunner:
                                 # native trace, model unharmed).
                                 native, detail = self._death_report()
                                 opening = _death_opening(
-                                    native, getattr(self, "_last_faults", [])[faults_before:])
+                                    native, self._gpu_memory_fault_count() > faults_before)
                                 phase, clause = _stream_death(
                                     self._last_crash_phase, awaiting_first,
                                     chunks_received)
@@ -1589,7 +1603,7 @@ class ModelRunner:
             chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
-        faults_before = len(self._native_fault_lines().splitlines())
+        faults_before = self._gpu_memory_fault_count()
         last_status = None
         _stream_t0 = time.monotonic()
         self.last_done = None
@@ -1622,7 +1636,8 @@ class ModelRunner:
                             raise self._mux_unloaded_error() from e
                         if not self.is_alive():
                             native, detail = self._death_report()
-                            opening = _death_opening(native, getattr(self, "_last_faults", [])[faults_before:])
+                            opening = _death_opening(
+                                native, self._gpu_memory_fault_count() > faults_before)
                             phase, clause = _stream_death(
                                 self._last_crash_phase, awaiting_first, chunks_received)
                             logger.error("gguf worker: died mid-stream during %s", phase)

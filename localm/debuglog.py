@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 _ENV_VAR = "LOCALM_DEBUG"
 
@@ -1177,13 +1177,43 @@ GPU_FAULT_RE = re.compile(
 # (set_native_fault_sink), or None.
 _native_fault_sink: Optional[str] = None
 
+# Shared integer the native lines matching GPU_MEMORY_RE are counted in
+# (set_gpu_memory_counter), or None.
+_gpu_memory_counter: Any = None
+
 
 def set_native_fault_sink(path: Optional[str]) -> None:
-    """Append every later native line :func:`record_native_line` gets that
+    """Append every later native line :func:`note_native_line` gets that
     matches :data:`GPU_FAULT_RE` to the file *path* (at most 400 characters a
     line); None stops it."""
     global _native_fault_sink
     _native_fault_sink = path
+
+
+def set_gpu_memory_counter(counter) -> None:
+    """Add 1 to ``counter.value``, a ``multiprocessing`` integer without a lock,
+    for every later native line :func:`note_native_line` gets that matches
+    :data:`GPU_MEMORY_RE`; None stops it."""
+    global _gpu_memory_counter
+    _gpu_memory_counter = counter
+
+
+def note_native_line(text: str) -> None:
+    """Count and keep a native line that names a GPU fault, as
+    :func:`set_gpu_memory_counter` and :func:`set_native_fault_sink` say.
+    Called with each line as it is read, before it is grouped. A failed write
+    is logged at DEBUG."""
+    counter, sink = _gpu_memory_counter, _native_fault_sink
+    if counter is None and sink is None or not GPU_FAULT_RE.search(text):
+        return
+    if counter is not None and GPU_MEMORY_RE.search(text):
+        counter.value += 1
+    if sink is not None:
+        try:
+            with open_log_stream(sink) as fh:
+                fh.write(text[:400].rstrip("\n") + "\n")
+        except OSError as exc:
+            logger.debug("native fault sink %s not written (%s)", sink, exc)
 
 
 def record_native_line(text: str) -> None:
@@ -1197,17 +1227,7 @@ def record_native_line(text: str) -> None:
     routing native text through the same logger would print it a second time
     there. dedup_native_stderr() below writes the terminal copy itself
     directly, so this function's only job is the ring buffer / GUI side.
-    A line matching :data:`GPU_FAULT_RE` is also appended to the file
-    :func:`set_native_fault_sink` named, when one is set (a failed write is
-    logged at DEBUG).
     """
-    sink = _native_fault_sink
-    if sink is not None and GPU_FAULT_RE.search(text):
-        try:
-            with open_log_stream(sink) as fh:
-                fh.write(text[:400].rstrip("\n") + "\n")
-        except OSError as exc:
-            logger.debug("native fault sink %s not written (%s)", sink, exc)
     if _ring_handler is None:
         return
     from localm import typedtext
@@ -1739,6 +1759,7 @@ def dedup_native_stderr(swap_lock=None):
 
     def _take(raw: bytes, end: bytes) -> None:
         nonlocal feeding_written
+        note_native_line(raw.decode("utf-8", errors="replace"))
         text = raw.decode("utf-8", errors="surrogateescape")
         with _dedup_scopes_lock:
             redact = scope.redact

@@ -1195,7 +1195,8 @@ class VramSizingMixin:
                                layer_kv_bytes=layer_kv, n_gpu_layers=int(gpu_layers),
                                logits_bytes=logits,
                                reserve_bytes=int(self._VRAM_OVERHEAD_BYTES
-                                                 + self._projector_vram_bytes()),
+                                                 + self._projector_vram_bytes()
+                                                 + self._planned_copy_bytes()),
                                spread_bytes=int(self._draft_model_vram_bytes())),
             }
         except Exception as e:
@@ -1351,7 +1352,8 @@ class VramSizingMixin:
                 layer_bytes=layer_bytes, expert_bytes=expert_bytes,
                 layer_kv=layer_kv, kv_per_token=kv_per_token,
                 output_bytes=int(output), logits_bytes=int(logits),
-                reserve_bytes=int(self._VRAM_OVERHEAD_BYTES) + self._projector_vram_bytes(),
+                reserve_bytes=(int(self._VRAM_OVERHEAD_BYTES) + self._projector_vram_bytes()
+                               + self._planned_copy_bytes()),
                 spread_bytes=int(self._draft_model_vram_bytes()) + self._moe_cache_charge())
         except Exception as e:
             from localm.debuglog import logger as _dbg
@@ -1558,10 +1560,8 @@ class VramSizingMixin:
         if not getattr(self, "ctx_auto", False):
             return n_ctx_max
         share = -(-embedder_ctx_reservation_bytes() // max(1, len(placement.loads)))
-        copy = self._engine_copy_per_token()
-        tokens = placement.max_ctx(
-            self.n_ctx, reserve_each=share + _vulkan_copy.copy_bytes(copy, self.n_ctx),
-            extra_per_token=copy)
+        tokens = placement.max_ctx(self.n_ctx, reserve_each=share,
+                                   extra_per_token=self._engine_copy_per_token())
         if tokens is None:
             tokens = self._AUTO_CTX_FALLBACK
         source = "from the free VRAM of each GPU"
@@ -3385,12 +3385,16 @@ class VramSizingMixin:
         here; the GGUF worker answers it from its own readings."""
         return 0
 
+    # GPUs the last _free_vram_to_grow reading is summed over.
+    _grow_devices = 1
+
     def _free_vram_to_grow(self, settle: bool = False) -> Optional[int]:
         """Free VRAM a live context may grow into: the split budget first,
         else :meth:`_free_vram_bytes`, less :meth:`_vram_pushed_out` (read
         settled with *settle*; at least 0). None when free VRAM cannot be
         read. Logs the subtraction at DEBUG when something is pushed out."""
-        free, _total, _devices = self._split_free_total_bytes()
+        free, _total, devices = self._split_free_total_bytes()
+        self._grow_devices = max(1, int(devices or 1)) if free is not None else 1
         if free is None:
             free = self._free_vram_bytes()
         if free is None:
@@ -3410,7 +3414,8 @@ class VramSizingMixin:
         (:meth:`_ctx_grow_charge` for that window; the whole KV cache when the
         live one is in system RAM) plus the compute buffer growth measured for
         it (:meth:`_compute_growth_bytes`) and the growth of the Vulkan runtime's
-        copy (:meth:`_engine_copy_growth`) within the free VRAM read now less
+        copy (:meth:`_engine_copy_growth`), that and the margin once for each GPU
+        the free figure is summed over, within the free VRAM read now less
         what Windows moved of this model out of VRAM (:meth:`_free_vram_to_grow`,
         :func:`grow_fits`). The first window tried is the free VRAM less
         :func:`grow_margin` over the bytes per token; one that does not fit is lowered by
@@ -3431,8 +3436,10 @@ class VramSizingMixin:
         live = int(live_n_ctx)
         base = live if live_offload_kqv else 0
         vulkan = self._vulkan_grows()
-        room = max(0, int(free) - grow_margin(vulkan))
-        per_token += self._engine_copy_per_token()
+        gpus = self._grow_devices
+        free = max(0, int(free) - (gpus - 1) * grow_margin(vulkan))
+        room = max(0, free - grow_margin(vulkan))
+        per_token += self._engine_copy_per_token() * gpus
         window = ((base + room // per_token) // 1024) * 1024
         for _ in range(4):
             if window <= live:
@@ -3444,7 +3451,7 @@ class VramSizingMixin:
             if not live_offload_kqv and not charged_whole:
                 kv_charge += live * parts[1]
             charge = (kv_charge + self._compute_growth_bytes(window, measure=False)
-                      + self._engine_copy_growth(window, live_offload_kqv))
+                      + self._engine_copy_growth(window, live_offload_kqv) * gpus)
             if grow_fits(charge, int(free), vulkan):
                 return window
             over = charge - room
@@ -3585,7 +3592,7 @@ class VramSizingMixin:
                       - self._recurrent_state_vram_bytes()
                       - self._projector_vram_bytes())
             gpu_per_token = max(1, int(per_token * share) + spec_per_token
-                                + self._engine_copy_per_token())
+                                + self._engine_copy_per_token() * max(1, split_devices))
             limits.append(max(0, budget) // gpu_per_token)
         if ram_share > 0:
             ram_per_token = (per_token if ram_share >= 1.0

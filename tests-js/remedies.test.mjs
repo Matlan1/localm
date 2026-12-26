@@ -42,7 +42,9 @@ for (const [lang, said] of Object.entries(CARD_FULL)) {
     const { __p: p } = await page(lang);
     const rest = " (worker exit -6 (killed by signal SIGABRT)). The model has been unloaded and will reload on the next request.]";
     const shown = p.pageInferenceError(`Half an answer\n[inference error: ${CARD_FULL.en}${rest}`);
-    assert.equal(shown, `Half an answer\n[inference error: ${said}${rest}`);
+    assert.ok(shown.startsWith(`Half an answer\n[inference error: ${said}`), shown);
+    assert.ok(shown.endsWith(rest), shown);
+    assert.equal(shown.includes(CARD_FULL.en), lang === "en", shown);
   });
 }
 
