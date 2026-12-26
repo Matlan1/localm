@@ -158,14 +158,14 @@
   "session_tests": [".git", ".kotlin", ".localcoder", ".mypy_cache", ".pytest_cache", ".tox", ".venv", "__pycache__", "build", "dist", "env", "node_modules", "target", "venv"]
  },
  "version_programs": {
-  "c": [["--version"], "(?:gcc|clang|cc|GCC)[^\\n]*?(\\d+\\.\\d+(?:\\.\\d+)?)"],
-  "cpp": [["--version"], "(?:g\\+\\+|clang|c\\+\\+|GCC)[^\\n]*?(\\d+\\.\\d+(?:\\.\\d+)?)"],
+  "c": [["--version"], "(?:gcc|clang|cc|GCC)(?:(?!gcc|clang|cc)[^\\n])*?(?<!\\d)(\\d+\\.\\d+(?:\\.\\d+)?)"],
+  "cpp": [["--version"], "(?:g\\+\\+|clang|c\\+\\+|GCC)(?:(?!g\\+\\+|clang|c\\+\\+|gcc)[^\\n])*?(?<!\\d)(\\d+\\.\\d+(?:\\.\\d+)?)"],
   "csharp": [["--version"], "^(\\d+\\.\\d+\\.\\d+)"],
   "fsharp": [["--version"], "^(\\d+\\.\\d+\\.\\d+)"],
   "go": [["version"], "go version go(\\d+\\.\\d+(?:\\.\\d+)?)"],
   "java": [["-version"], "(?:javac|version)\\s+\\\"?(\\d+(?:\\.\\d+)*)"],
   "javascript": [["--version"], "^v(\\d+\\.\\d+\\.\\d+)"],
-  "kotlin": [["-version"], "(?:kotlinc-jvm|Kotlin)\\D*(\\d+\\.\\d+(?:\\.\\d+)?)"],
+  "kotlin": [["-version"], "(?:kotlinc-jvm|Kotlin)(?:(?!kotlin)\\D)*(\\d+\\.\\d+(?:\\.\\d+)?)"],
   "python": [["--version"], "Python\\s+(\\d+\\.\\d+(?:\\.\\d+)?)"],
   "rust": [["--version"], "^(?:rustc|rustfmt|cargo)\\s+(\\d+\\.\\d+\\.\\d+)"],
   "typescript": [["--version"], "^v(\\d+\\.\\d+\\.\\d+)"]

@@ -284,10 +284,10 @@ def _py_launcher(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
         return []
     found = []
     for line in out.splitlines():
-        m = re.match(r"\s*-V:(\S+)\s+\*?\s*(.+?)\s*$", line)
+        m = re.match(r"\s*-V:(\S+)\s+(?:\*\s*)?(\S(?:.*\S)?)\s*$", line)
         if not m:
             continue
-        vm = re.search(r"(\d+\.\d+(?:\.\d+)?)(t?)$", m.group(1))
+        vm = re.search(r"(?<!\d)(\d+\.\d+(?:\.\d+)?)(t?)$", m.group(1))
         if vm and not vm.group(2):
             found.append((vm.group(1), m.group(2)))
     return found

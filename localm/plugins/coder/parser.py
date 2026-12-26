@@ -296,7 +296,7 @@ def _in_spans(spans: list[tuple[int, int]], i: int) -> bool:
 
 
 # A reply that ends right after the line that opens a JSON or tool-call block.
-_RE_DANGLING_FENCE = re.compile(r"```[ \t]*(?:json|tool_call|tool_code)[ \t]*\s*\Z")
+_RE_DANGLING_FENCE = re.compile(r"```[ \t]*(?:json|tool_call|tool_code)\s*\Z")
 
 
 def ends_in_call_opener(text: str) -> bool:
@@ -1687,7 +1687,7 @@ def invented_result_without_call(text: str) -> int:
 
 _RE_ANY_OPENER = re.compile(
     r"<\|?tool_call(?:\s+name=['\"][^'\"]+['\"])?\|?>|\[tool_call\]"
-    r"|```[ \t]*(?:[\w+.-]+)?[ \t]*\r?\n",
+    r"|```[ \t]*+(?:[\w+.-]++[ \t]*+)?\r?\n",
     re.IGNORECASE)
 _RE_CALL_NAME_HEAD = re.compile(r"""(?:(?:#|//)[^\n]*\n\s*)*\{\s*["']name["']\s*:\s*["'](\w+)["']""")
 # Openers unfinished_call scans the body of; bounds a text that is all openers.

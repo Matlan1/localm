@@ -29,7 +29,7 @@ class Shown(NamedTuple):
 
 # The line of one test: its name and how it ended.
 _PYTEST_TEST = re.compile(
-    r"^(?P<pytest>\S+::\S.*?) (?P<pytest_end>PASSED|SKIPPED|FAILED|ERROR)(?: \(.*\))?(?: +\[ *\d+%\])?$"
+    r"^(?P<pytest>(?>\S+?::)\S.*?) (?P<pytest_end>PASSED|SKIPPED|FAILED|ERROR)(?: \(.*\))?(?: +\[ *\d+%\])?$"
     r"|^\[gw\d+\] \[ *\d+%\] (?P<xdist_end>PASSED|SKIPPED|FAILED|ERROR) (?P<xdist>\S+::\S.*)$")
 _PYTEST_END = re.compile(r"\b(?:PASSED|SKIPPED|FAILED|ERROR)\b")
 _ONE_TEST = re.compile("|".join((

@@ -216,7 +216,7 @@ def _shell_form(command: str) -> list[str] | str:
 # ``python -c`` call.
 _DASH_C_SYNTAX = frozenset('&|<>^()%!;*?{}$`')
 
-_RE_MERGE_STDERR = re.compile(r"\s+2>&1$")
+_RE_MERGE_STDERR = re.compile(r"(?<!\s)\s+2>&1$")
 
 _RE_PYTHON_NAME = re.compile(r"python(?:3(?:\.\d+)?)?(?:\.exe)?|py(?:\.exe)?",
                              re.IGNORECASE)
@@ -401,7 +401,7 @@ def _cmd_join_lines(command: str) -> str:
 _RE_CMD_COMMENT = re.compile(r"@?\s*(?:rem(?:\s|$)|:)", re.IGNORECASE)
 
 # What follows an ``&``, ``&&`` or ``||`` when the rest of the line is a comment.
-_RE_CMD_COMMENT_TAIL = re.compile(r"[&|]*\s*@?\s*(?:rem(?:\s|$)|::)", re.IGNORECASE)
+_RE_CMD_COMMENT_TAIL = re.compile(r"[&|]*\s*(?:@\s*)?(?:rem(?:\s|$)|::)", re.IGNORECASE)
 
 
 def _cmd_strip_comment_tail(line: str) -> str:

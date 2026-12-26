@@ -30,6 +30,19 @@ LIKE_A_PATTERN = r"\\[sSwWdDb](?![a-z])|\[\^[^\]]+\][*+]|\(\?[:=!<]"
 # What may grow, by its file and the start of the pattern: it gets a short piece of a text, is
 # looked for only at the start of one, or is a part that never stands alone.
 SHORT = (
+    ("shown_tests.py", '^(?P<unittest>'),
+    ("shown_tests.py", '^  (?P<dotnet_end>'),
+    ("agent/loop.py", '(?:(?:when|once|after)'),
+    ("own_run.py", '::.* (?:SKIPPED'),
+    ("run_end.py", '(?:[>|#$]|\\d{4}-'),
+    ("run_end.py", '(?=\\s*(?:$|[.!?;:'),
+    ("schedule_rights.py", '(?i)(?:^(?:[-*] )?'),
+    ("schedule_rights.py", '(?:[\\"\'(`]?(?:tests?'),
+    ("schedule_rights.py", '(?:all of )?(?:an? '),
+    ("schedule_rights.py", '(?=[\\"\'`)]?(?:\\s*(?:$'),
+    ("shown_tests.py", '^(?P<pytest>'),
+    ("testcalls.py", '[\\"\']?(?:[^\\s\\"\']*[/'),
+    ("tools/references.py", '(?i:main|init|setup'),
     ("agent/scope.py", '(?:[^/]+/)*'),
     ("languages/spec.py", '\\s*(?:return|thr'),
     ("left_behind.py", '\\b(?:import|expo'),
@@ -38,79 +51,16 @@ SHORT = (
     ("skills.py", '^([A-Za-z0-9_-]+'),
     ("uses.py", '([\\w$]+)\\s*(?:\\('),
 )
-# What grows and reads what a program printed, a model wrote or a person typed.
-STILL_SLOW = (
-    ("agent/execution.py", '\\S*[/\\\\]\\S*|\\S+\\'),
-    ("agent/loop.py", '(?:(?:when|once|'),
-    ("agent/loop.py", '```[ \\t]*([\\w+.-'),
-    ("agent/rights.py", ' -exec (?:grep|c'),
-    ("compaction_claims.py", '\\s*\\[(?:claim|no'),
-    ("failure_report.py", '^[\\s=]*(\\d+ (?:f'),
+# What gets one line at a time: it is looked at without line ends.
+LINES = (
+    ("tools/files.py", '^(\\s*)(?:async\\s+def'),
     ("failure_report.py", '^\\s*(Tests:.*|Te'),
     ("failure_report.py", '^\\s*FAIL {1,4}(\\'),
-    ("failure_report.py", 'Error|Exception|expe'),
-    ("failure_report.py", '^(?:\\[ERROR\\] )?(?!T'),
-    ("failure_report.py", '^(?:> Task |\\d+ '),
-    ("failure_report.py", '^(?:  Failed (\\S'),
-    ("languages/c_family.py", '(?:gcc|clang|cc|'),
-    ("languages/c_family.py", '(?:g\\+\\+|clang|c'),
-    ("languages/jvm.py", '(?:kotlinc-jvm|K'),
-    ("languages/linters.py", '^[ \\t]*(?P<file>\\S.*?)\\((?P<line>\\d+),\\d+\\): (?P'),
-    ("languages/linters.py", '^(?P<file>\\S.*?)'),
-    ("languages/linters.py", '^[ \\t]*(?P<file>\\S.*?)\\((?P<line>\\d+),\\d+\\): err'),
-    ("languages/linters.py", '^[ \\t]*(?:\\d+>)?'),
-    ("languages/spec.py", '^[ \\t]*(?P<file>'),
     ("languages/testpicks.py", ' ?"(?:before|aft'),
-    ("languages/testpicks.py", ' - (?:.*\\(line \\'),
-    ("languages/testpicks.py", '(?<=[\\w>]) ?\\((?'),
-    ("own_run.py", 'module lookup di'),
-    ("own_run.py", 'Entering directo'),
-    ("own_run.py", '^(?:.{0,200}: )?'),
-    ("own_run.py", '::.* (?:SKIPPED|'),
-    ("own_run.py", '(\\w+)\\.\\w+(?:/\\w'),
-    ("own_run.py", '^(?:E +)? *File \\"FI'),
-    ("own_run.py", '^(?:E +)? *File \\"(?'),
-    ("parser.py", '```[ \\t]*(?:json'),
-    ("parser.py", '<\\|?tool_call(?:'),
-    ("privacy.py", '(?<![<\\d])<<-?[ \\t]*[\\\\\'\\"]?([A-Za-z_]\\w*)[\''),
-    ("requirements.py", '^#{1,6}\\s*(.+?)\\'),
-    ("requirements.py", '[A-Za-z_]\\w*(?:['),
-    ("run_end.py", '(?:[>|#$]|\\d{4}-'),
-    ("run_end.py", '(?=\\s*(?:$|[.!?;'),
-    ("schedule_rights.py", '(?i)(?:^(?:[-*] '),
-    ("schedule_rights.py", '(?:[\\"\'(`]?(?:te'),
-    ("schedule_rights.py", '(?:all of )?(?:a'),
-    ("schedule_rights.py", '(?=[\\"\'`)]?(?:\\s'),
-    ("schedules.py", '(?i)schtasks|\\bc'),
-    ("session_tests.py", '(?:-[kmt]|--(?:l'),
-    ("session_tests.py", '!+ (?:Interrupte'),
-    ("session_tests.py", '\\.py(?:::\\S+)?\\s'),
-    ("session_tests.py", '\\u2193.*foo'),
-    ("shown_tests.py", '^(?P<pytest>\\S+:'),
-    ("shown_tests.py", '^(?P<unittest>\\w+ \\([\\w.]+\\)) \\.\\.\\. (?P<unittest_end>ok|skipped'),
-    ("shown_tests.py", '^  (?P<dotnet_en'),
-    ("testcalls.py", '\\s*(?:set|export'),
-    ("testcalls.py", '^(?:=*\\s*(?:\\d+ [a-z]+, ){0,8}[1-9]\\d* ('),
-    ("testcalls.py", '^(?:=*\\s*(?:\\d+ [a-z]+, ){0,8}[1-9]\\d* p'),
-    ("testcalls.py", '(\\"[^\\"]*\\"|(?<!'),
-    ("testcalls.py", '^(?:&\\s*|[({]\\s*'),
-    ("testcalls.py", '[\\"\']?(?:[^\\s\\"\''),
-    ("testresults.py", '--- ([\\w.-]+):[\\'),
-    ("testresults.py", '^\\S*make.*(?:Err'),
-    ("testresults.py", '[\\s(]*(?:cd|push'),
-    ("testresults.py", 'No tests matchin'),
-    ("testresults.py", ': error (?:CS|FS'),
-    ("testresults.py", '\\[.*\\]$'),
-    ("toolchains.py", '\\s*-V:(\\S+)\\s+\\*'),
-    ("toolchains.py", '(\\d+\\.\\d+(?:\\.\\d'),
-    ("tools/files.py", '^(\\s*)(?:async\\s'),
-    ("tools/references.py", 'node_modules|sit'),
-    ("tools/references.py", '(?i:main|init|se'),
-    ("tools/references.py", '(?:(?:export|def'),
-    ("tools/shell.py", '\\s+2>&1$'),
-    ("tools/shell.py", '[&|]*\\s*@?\\s*(?:'),
+    ("session_tests.py", '(?:-[kmt]|--(?:lf'),
+    ("testcalls.py", '^(?:=*\\s*(?:\\d+ [a-z]+, ){0,8}[1-9]\\d* (?:failed'),
+    ("testcalls.py", '^(?:=*\\s*(?:\\d+ [a-z]+, ){0,8}[1-9]\\d* passed'),
 )
-ALLOWED = (*SHORT, *STILL_SLOW)
 
 
 def _has(items, sign: str) -> bool:
@@ -236,7 +186,7 @@ def every_pattern() -> dict[tuple, str]:
     for text in sources.values():
         for name, how in re.findall(rf"\b(\w+)\.({'|'.join(CALLS[1:])})\b", text):
             used.setdefault(name, set()).add(how)
-        for name in re.findall(r"(?:\bmap|\bfilter|\bin)\W+(_?[A-Z][A-Z_]+)\b", text):
+        for name in re.findall(r"(?:\bmap|\bfilter|\bin)\W+(_?[A-Z][A-Z_]+)\b(?!\.)", text):
             used.setdefault(name, set()).add("search")
     found: dict[tuple, str] = {}
 
@@ -305,8 +255,8 @@ def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
     return True
 
 
-def slow_text(pattern, flags: int, at_start: str) -> str:
-    """The part of a text that, repeated, makes *pattern* slow, "" when none does."""
+def slow_text(pattern, flags: int, at_start: str, ends: tuple = ("", "\n\x00")) -> str:
+    """The part of a text that, repeated and with one of the *ends*, makes *pattern* slow, "" when none does."""
     raw = isinstance(pattern, bytes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -315,11 +265,11 @@ def slow_text(pattern, flags: int, at_start: str) -> str:
         except (re.error, ValueError):
             return ""
     for before, body in sorted(_hostile(tree, "", set())):
-        for end in ("", "\n\x00"):
+        for end in ends:
             def text_of(size: int, before=before, body=body, end=end):
                 text = before + body * (size // len(body) + 1) + end
                 return text.encode("latin-1", "replace") if raw else text
-            if not body:
+            if not body or "\n" not in "".join(ends) and "\n" in before + body:
                 continue
             short = min(_took(compiled, at_start, text_of(300)) for _ in range(2))
             if _took(compiled, at_start, text_of(2_400)) > max(0.000_1, 13 * short) and _grows(compiled, at_start, text_of):
@@ -328,13 +278,12 @@ def slow_text(pattern, flags: int, at_start: str) -> str:
 
 
 def test_no_pattern_grows_faster_than_its_text():
-    slow, left = [], set(ALLOWED)
+    slow, left = [], {*SHORT, *LINES}
     for (pattern, flags, at_start), place in every_pattern().items():
         said = str(pattern if isinstance(pattern, str) else pattern.decode("latin-1"))
-        key = next((key for key in ALLOWED if place.startswith(key[0]) and said.startswith(key[1])), None)
-        if key:
-            left.discard(key)
-        elif text := slow_text(pattern, flags, at_start):
+        key = next((key for key in (*SHORT, *LINES) if place.startswith(key[0]) and said.startswith(key[1])), None)
+        left.discard(key)
+        if key not in SHORT and (text := slow_text(pattern, flags, at_start, ("", "\x00") if key else ("", "\n\x00"))):
             slow.append(f"{place}: {said[:100]!r} is slow on many {text!r}")
     assert not slow, "\n".join(slow) + f"\n{__doc__}"
-    assert not left, f"no such pattern any more, take it off ALLOWED: {sorted(left)}"
+    assert not left, f"no such pattern any more, take it off SHORT or LINES: {sorted(left)}"

@@ -24,7 +24,7 @@ C = Language(
     project_files=("CMakeLists.txt", "meson.build"),
     helping_files=("Makefile", "makefile", "GNUmakefile", "compile_commands.json"),
     module_of={"CMakeLists.txt": ("CMakeLists.txt",)},
-    version_program=(("--version",), r"(?:gcc|clang|cc|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
+    version_program=(("--version",), r"(?:gcc|clang|cc|GCC)(?:(?!gcc|clang|cc)[^\n])*?(?<!\d)(\d+\.\d+(?:\.\d+)?)"),
     outline=_OUTLINE, folders=("build",), test_tools=_TOOLS,
     test_family="c", test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
 )
@@ -34,7 +34,7 @@ CPP = Language(
     name="cpp", tests_in="test_*.cpp, *_test.cc and tests/", shown="C++", endings=_CPP_FILES, aliases=("c++", "cxx", "cc"),
     not_in={"text": (".cc", ".cxx", ".hpp", ".hh", ".hxx")},
     grammar="cpp", lexer=_LEXER,
-    version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
+    version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)(?:(?!g\+\+|clang|c\+\+|gcc)[^\n])*?(?<!\d)(\d+\.\d+(?:\.\d+)?)"),
     outline=_OUTLINE, test_tools=_TOOLS,
     test_family="c", test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
     without={"project_files": "shares C's build files"},

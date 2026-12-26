@@ -40,7 +40,7 @@ def unittest(names: list[str]) -> list[str]:
 
 def cargo(names: list[str]) -> list[str]:
     """Exact names, but parts of names when one has no module or is a doc test, whose name cargo splits at its blanks."""
-    words = [re.split(r" - (?:.*\(line \d+\)|should panic)$", name)[0] for name in names]
+    words = [re.sub(r"^(?>(.*?) - ).*\(line \d+\)$|^(.*) - should panic$", r"\1\2", name) for name in names]
     exact = all("::" in word for word in words)
     return ["--no-fail-fast", "--", *(["--exact"] if exact else []), *dict.fromkeys(words)]
 
@@ -83,7 +83,7 @@ def dotnet(names: list[str]) -> list[str]:
     """Tests by their full name, a test without one by its ``Name``, F# names by what is shown."""
     terms = []
     for name in names:
-        test = re.sub(r"(?<=[\w>]) ?\((?:\w+: )?\W?.*\)$", "", name) if re.match(r"[\w.+`<>]+ ?\(", name) else name
+        test = re.sub(r"^(?>(.*?[\w>]) ?\().*\)$", r"\1", name) if re.match(r"[\w.+`<>]+ ?\(", name) else name
         full = re.sub(r"([\\()&|=!~])", r"\\\1", test)
         terms.append(f"FullyQualifiedName={full}" if "." in test else f"Name={full}")
         if re.search(r"\W", test.replace(".", "").replace("+", "")) and '"' not in name:

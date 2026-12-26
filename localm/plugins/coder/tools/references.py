@@ -41,7 +41,7 @@ _BUILT = (r"""\bgetattr\(\s*[\w.]+\s*,\s*(?:f["']|["']\w*["']\s*[+%]|[a-z]\w*\s*
 _BUILT_RUBY = r"""\b(?:public_)?send\(?\s*["':]?\w+["']?\s*[+)#]"""
 # Names that a test program, the start of a program or the language itself calls.
 _BY_NAME = re.compile(r"(?i:main|init|setup|teardown)|[Tt]est.*|.*(?:Tests?|TestCase|Spec)|__\w+__")
-_KEYWORD = re.compile(r"(?:(?:export|default|public|static|async)\s+)*(?:def|class|function|func|fn|fun|interface|struct|enum|trait)\s+")
+_KEYWORD = re.compile(r"(?<!export )(?<!default )(?<!public )(?<!static )(?<!async )(?:(?:export|default|public|static|async) )*(?:def|class|function|func|fn|fun|interface|struct|enum|trait)\s+")
 _NAME = re.compile(r"[\w$]+(?:-[\w$]+)*[!?]?")
 
 
@@ -50,7 +50,7 @@ def _name_of(symbol: str) -> tuple[str, str]:
     (``Cart::total()``, ``Shop\\format_price``, ``Apply<Order>``, "`total`") and what
     stands before it ("" for nothing). ("", "") when there is no name in it, as in
     ``operator+``."""
-    text = re.sub(r"\(.*", "", _KEYWORD.sub("", symbol.strip().split("\n")[0].strip("`'\" \r"), count=1))
+    text = re.sub(r"\(.*", "", _KEYWORD.sub("", " ".join(symbol.strip().split("\n")[0].strip("`'\" \r").split()), count=1))
     text = re.sub(r"^[\w./\\-]+\.\w+:(?=[^:])", "", text)              # file.py:name
     cut = 1
     while cut:

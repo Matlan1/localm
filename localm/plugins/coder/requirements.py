@@ -30,7 +30,7 @@ _MAX_GROUP_CHARS = 16_000
 _MIN_HUNK_CHARS = 6
 _MAX_FINDINGS_SHOWN = 8
 
-_HEADING = re.compile(r"^#{1,6}\s*(.+?)\s*$")
+_HEADING = re.compile(r"^#{1,6}\s*(\S(?:.*\S)?|\s)\s*$")
 _REQUIREMENT_HEADINGS = (
     "expected", "requirement", "acceptance", "constraint", "interface", "must",
     "behaviour", "behavior", "definition of done", "done when")
@@ -375,8 +375,8 @@ def _parse_results(raw: str) -> list[dict]:
 
 
 _IDENT = re.compile(
-    r"[A-Za-z_]\w*(?:[._/-]\w+)+|[A-Za-z_]\w*_\w+|[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|"
-    r"[A-Z][A-Z0-9_]{2,}")
+    r"(?<!\w)[^\WA-Za-z_]*([A-Za-z_]\w*(?:[._/-]\w+)+|[A-Za-z_]\w*_\w+)"
+    r"|((?<![a-z])[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|[A-Z][A-Z0-9_]{2,})")
 
 
 def _key_tokens(requirement: str) -> list[str]:
@@ -384,7 +384,7 @@ def _key_tokens(requirement: str) -> list[str]:
     its identifier-shaped or path-shaped words; its words of six letters or more
     when it has none."""
     tokens = [t.strip().strip("'\"").lower() for t in re.findall(r"`([^`]{1,120})`", requirement)]
-    tokens += [t.lower() for t in _IDENT.findall(requirement)]
+    tokens += [(word or part).lower() for word, part in _IDENT.findall(requirement)]
     if not tokens:
         tokens = [w.lower() for w in re.findall(r"[A-Za-z]{6,}", requirement)]
     return [t for t in dict.fromkeys(tokens) if t]

@@ -604,7 +604,7 @@ def unfounded_code(text: str, cwd, read_target=None) -> list[tuple[str, list[str
 
 
 # A fenced block's language tag and body.
-_RE_FENCE_WITH_LANG = re.compile(r"```[ \t]*([\w+.-]*)[^\n`]*\n(.*?)```", re.DOTALL)
+_RE_FENCE_WITH_LANG = re.compile(r"```[ \t]*+([\w+.-]*+)[^\n`]*\n(.*?)```", re.DOTALL)
 _SHELL_FENCE_LANGS = frozenset({
     "sh", "bash", "zsh", "shell", "console", "terminal", "powershell", "ps1",
     "pwsh", "cmd", "bat", "batch", "text", "txt", "plaintext", "output", "log",

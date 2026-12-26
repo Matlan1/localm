@@ -60,7 +60,7 @@ _SCHEDULING_FILE = re.compile(
 _SCHEDULER_NAMES = re.compile(
     r"(?i)schtasks|\bcron(?:tab|jobs?|s)?\b|ScheduledTask|task scheduler|task-?planer|aufgabenplanung"
     r"|planificateur de t|programador de tareas|windows[ -](?:scheduled )?(?:tasks?|aufgaben?)\b"
-    r"|regist\w+ (?:an? )?(?:new )?scheduled task|systemd[ -]timer|\.timer\b|OnCalendar|launchd")
+    r"|regist(?:(?!regist)\w)+ (?:an? )?(?:new )?scheduled task|systemd[ -]timer|\.timer\b|OnCalendar|launchd")
 # Words that say something is to happen again and again, in the same languages.
 _AGAIN = re.compile(
     r"(?i)\b(?:(?:every|each) (?:\w+ )?(?:minute|hour|day|night|morning|afternoon|evening|week|month"
