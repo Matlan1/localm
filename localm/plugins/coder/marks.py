@@ -73,8 +73,7 @@ def stars_once(parts: list[str]) -> str:
         part, ends = parts[at], tuple(_STARS) if parts[at] == "[^/]*" else (*_FOLDERS, ".*")
         stop = next((n for n in range(at + 1, len(parts)) if parts[n] in ends), None)
         between = parts[at + 1:stop]
-        if part in _STARS and stop and (parts[stop] == ".*" or part == parts[stop] and (
-                _whole_folders(between) if part in _FOLDERS else "/" not in between)):
+        if part in _STARS and stop and (parts[stop] == ".*" or part == parts[stop] and (part not in _FOLDERS or _whole_folders(between))):
             said.append("(?>" + "".join(_STARS.get(one, one) for one in (part, *between)) + ")")
             at = stop
         else:

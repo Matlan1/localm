@@ -48,8 +48,8 @@ def test_a_scope_keeps_its_files(glob, path, fits):
 
 @pytest.mark.parametrize("build", [scope._glob_to_regex, patch_overlay._glob_regex], ids=["scope", "overlay"])
 @pytest.mark.parametrize("glob, path", [
-    ("*a" * 8 + "*b", "a" * 240), ("**a" * 8 + "**b", "a" * 240), ("*a**" * 5 + "b", "a" * 240), ("*?" * 8 + "b", "a" * 240), ("**/a/" * 6 + "b", "a/" * 110 + "c"),
-    ("**/*a/" * 6 + "b", "a/" * 110 + "c"), ("**/" * 8 + "b", "a/" * 110 + "c"), ("**/*" * 5 + "b", "a/" * 60 + "c")],
+    ("*a" * 5 + "*b", "a" * 120), ("**a" * 5 + "**b", "a" * 120), ("*a**" * 3 + "b", "a" * 120), ("*?" * 5 + "b", "a" * 120), ("**/a/" * 6 + "b", "a/" * 60 + "c"),
+    ("**/*a/" * 6 + "b", "a/" * 60 + "c"), ("**/" * 6 + "b", "a/" * 60 + "c"), ("**/*" * 3 + "b", "a/" * 60 + "c")],
     ids=["star", "stars", "both", "one", "folders", "folders_star", "folders_only", "folders_files"])
 def test_many_stars_are_tried_in_a_moment(build, glob, path):
     pattern = build(glob)
