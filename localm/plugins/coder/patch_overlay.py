@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from .diffutil import read_old_content, unified_diff_lines
+from .marks import stars_once
 
 
 class PatchOverlay:
@@ -153,4 +154,4 @@ def _glob_regex(glob: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(g[i]))
             i += 1
-    return re.compile("".join(out))
+    return re.compile(stars_once(out), re.DOTALL)
