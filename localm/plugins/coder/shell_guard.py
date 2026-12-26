@@ -1862,20 +1862,19 @@ def push_programs(start: str, remote: Optional[str], depth: int = 0) -> list[str
     if used is None:
         return []
     own, everybody = _git_settings(start), _git_settings(start, everybody=True)
-    if remote and any(section == "remotes" and f"{name}.{key}".lstrip(".").lower() == remote.lower()
-                      for section, name, key, _v in everybody):
+    if any(section == "remotes" and (remote is None or f"{name}.{key}".lstrip(".").lower() == remote.lower())
+           for section, name, key, _v in everybody):
         raise ValueError("this name stands for a group of remotes")
     signed = any(key == "gpgsign" and section == "push" and _on(value) for section, _n, key, value in everybody)
     into = any(_on(value) for section, _n, key, value in everybody
                if (section, key) in (("push", "recursesubmodules"), ("submodule", "recurse")))
     urls = [value for section, name, key, value in everybody if value and section == "remote"
             and remote in (None, name) and key in ("url", "pushurl")]
-    if not urls and remote is not None:
-        if not re.search(r"[\\/:]", remote) and any(
-                os.path.isfile(os.path.join(folder, kind, remote)) for kind in ("remotes", "branches")
-                for folder in git_folders(used[0], start, mapped=True)):
-            raise ValueError("this remote is kept in an old form")
-        urls = [remote]
+    if (remote is None or not urls and not re.search(r"[\\/:]", remote)) and any(
+            glob.glob(os.path.join(glob.escape(folder), kind, glob.escape(remote or "") or "*"))
+            for kind in ("remotes", "branches") for folder in git_folders(used[0], start, mapped=True)):
+        raise ValueError("this remote is kept in an old form")
+    urls = urls or [remote or ""]
     found = []
     for section, name, key, value in own:
         if not value or not value.strip() or section == "remote" and remote not in (None, name):

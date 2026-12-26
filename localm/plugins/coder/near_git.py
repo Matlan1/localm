@@ -75,11 +75,11 @@ def git_folders(dot_git: str, root: str, mapped: bool = False) -> tuple[str, str
     """The git folder that *dot_git* (a ``.git`` folder or file) of the project at *root*
     stands for and the one its worktrees share, the same for an ordinary project. Raises
     OSError when one is not on this machine; none is opened then."""
-    pointer = text_of(dot_git, root, mapped).strip().removeprefix("gitdir:").strip()
+    pointer = text_of(dot_git, root, mapped).rstrip("\r\n").removeprefix("gitdir: ")
     folder = local_path(pointer or dot_git, os.path.dirname(dot_git), root, mapped)
     if folder is None:
         raise FarPath(".git")
-    shared = local_path(text_of(os.path.join(folder, "commondir"), root, mapped).strip(), folder, root, mapped)
+    shared = local_path(text_of(os.path.join(folder, "commondir"), root, mapped).rstrip("\r\n"), folder, root, mapped)
     if shared is None:
         raise FarPath("commondir")
     return folder, shared
@@ -169,9 +169,8 @@ def _check_alternates(objects: str, root: str) -> None:
 
 def _modules(folder: str) -> Iterator[str]:
     """The git folders of submodules kept in the git folder *folder*."""
-    for top, folders, files in os.walk(os.path.join(folder, "modules")):
-        if "HEAD" in files or "commondir" in files:
-            folders[:] = [name for name in folders if name not in ("objects", "refs", "logs", "hooks")]
+    for top, _folders, files in os.walk(os.path.join(folder, "modules")):
+        if {"head", "commondir"} & {name.lower() for name in files}:
             yield top
 
 
@@ -209,7 +208,7 @@ def _may_be_bare(folder: str) -> bool:
     if not os.path.isfile(head):
         return False
     with open(head, encoding="utf-8", errors="replace") as fh:
-        return re.match(r"ref:\s*refs/|[0-9a-f]{40}", fh.read(256)) is not None
+        return re.match(r"ref:\s*refs/|[0-9a-fA-F]{40}", fh.read(256)) is not None
 
 
 def _below(top: str) -> Iterator[str]:

@@ -163,9 +163,10 @@ def test_a_folder_that_git_passes_over_hides_nothing(tmp_path, inner):
     top = tmp_path / "top"
     (top / "pkg").mkdir(parents=True)
     if inner == "plain folder":
-        (top / "pkg" / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")
         (top / "pkg" / "commondir").write_text(f"{FAR}/x\n", encoding="utf-8")
-        assert far_setting(str(top / "pkg")) == "commondir"
+        for head in ("ref: refs/heads/master\n", "A" * 40 + "\n"):
+            (top / "pkg" / "HEAD").write_text(head, encoding="utf-8")
+            assert far_setting(str(top / "pkg")) == "commondir"
         return
     _run(top, "init", "-q")
     _run(top, "config", "core.excludesFile", f"{FAR}/x")
@@ -185,11 +186,14 @@ def test_a_folder_that_git_passes_over_hides_nothing(tmp_path, inner):
 
 
 @needs_git
-@pytest.mark.parametrize("name", ["modules/group/lib", "modules/logs", "worktrees/wt/modules/lib"])
+@pytest.mark.parametrize("name", ["modules/group/lib", "modules/logs", "modules/a/logs", "worktrees/wt/modules/lib"])
 def test_the_git_folder_of_a_submodule_is_looked_at(tmp_path, name):
     repo = _repo(tmp_path, "")
     _run(repo, "worktree", "add", "-q", str(tmp_path / "wt"))
     module = repo / ".git" / name
+    if name == "modules/a/logs":
+        module.parent.mkdir(parents=True)
+        (module.parent / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")
     repo = tmp_path / "wt" if "wt" in name else repo
     (module / "objects" / "info").mkdir(parents=True)
     (module / "HEAD").write_text("ref: refs/heads/master\n", encoding="utf-8")

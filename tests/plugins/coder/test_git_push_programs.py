@@ -127,6 +127,8 @@ def test_other_programs_of_the_target_and_of_a_submodule_are_named(tmp_path):
     assert "./below" not in git_tools.git_programs(repo, "origin")
     _run(repo, "config", "push.recurseSubmodules", "on-demand")
     assert "./below" in git_tools.git_programs(repo, "origin")
+    _run(repo / "lib", "config", "remotes.origin", "other")
+    assert "could not be read" in git_tools.git_programs(repo, "origin")[0]
 
 
 def _push_run(tmp_path: Path, monkeypatch, config: str, **kwargs):
