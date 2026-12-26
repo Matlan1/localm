@@ -90,6 +90,9 @@ def test_what_is_quoted_or_handed_over_is_told_apart(turn, own, foreign):
 
 def test_requests_about_a_text_are_found_as_before():
     seen = 0
+    for text in ("cet reddit\narticle", "this\ntranslate\nmail", "this\nreddit post: a", "this grammar\nparagraph a"):
+        before = [one.span() for one in clauses._HANDED_OVER.finditer(text)]
+        assert before and [one.span() for one in clauses._handed_over(text)] == before, repr(text)
     for text in _mixtures(["translate ", "this", "\n", " ", "reddit post", "mail", ":", ": ", "a:b", "write a ", "story", "diesen text", "grammar ", "cet ", "article", "\n", ' ""', "answer ", "? "], 20_000):
         before = [one.span() for one in clauses._HANDED_OVER.finditer(text)]
         assert [one.span() for one in clauses._handed_over(text)] == before, repr(text)
