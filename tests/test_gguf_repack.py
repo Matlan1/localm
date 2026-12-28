@@ -194,6 +194,51 @@ def test_a_copy_cut_short_is_not_taken(tmp_path):
         copy.unlink()
 
 
+def test_a_split_copy_whose_later_part_is_another_models_is_not_taken(tmp_path):
+    parts = [_model(tmp_path / f"s-0000{i}-of-00002.gguf", seed=i)[0] for i in (1, 2)]
+    first = gguf_repack.convert_to_copy(parts[0])
+    _model(parts[1], seed=3)
+    copy = gguf_repack.convert_to_copy(parts[0])
+    assert copy.name == "s-converted-Q2_0-2-00001-of-00002.gguf"
+    assert first.is_file()
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_file_that_appears_while_the_copy_is_written_is_kept(tmp_path, split):
+    names = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"] if split else ["m.gguf"]
+    sources = [_model(tmp_path / name, seed=i)[0] for i, name in enumerate(names)]
+    taken = gguf_repack.copy_path(sources[-1])
+    copy = gguf_repack.convert_to_copy(sources[0], announce=lambda _line: taken.write_bytes(b"theirs"))
+    assert taken.read_bytes() == b"theirs"
+    assert copy.name == gguf_repack.copy_path(sources[0], 2).name and copy.is_file()
+    assert _names(tmp_path) == sorted([*names, taken.name,
+                                       *(gguf_repack.copy_path(p, 2).name for p in sources)])
+
+
+def test_the_name_a_listed_model_has_for_its_missing_file_is_not_written(tmp_path):
+    from localm.config import load_registry
+    from localm.model_manager.convert import convert_registered
+    src, _ = _model(tmp_path / "pq.gguf")
+    _register("pq", src)
+    _register("gone", tmp_path / "pq-converted-Q2_0.gguf")
+    new = convert_registered("pq", "copy")
+    assert new not in ("gone", "pq")
+    assert load_registry()[new]["path"] == str(tmp_path / "pq-converted-Q2_0-2.gguf")
+    assert not (tmp_path / "pq-converted-Q2_0.gguf").exists()
+
+
+def test_a_model_that_cannot_be_read_while_compared_writes_no_second_copy(tmp_path, monkeypatch):
+    src, _ = _model(tmp_path / "m.gguf")
+    gguf_repack.convert_to_copy(src)
+
+    def _fails(_type, _data):
+        raise OSError("the drive went away")
+    monkeypatch.setattr(gguf_repack, "convert_blocks", _fails)
+    with pytest.raises(OSError, match="went away"):
+        gguf_repack.convert_to_copy(src)
+    assert _names(tmp_path) == ["m-converted-Q2_0.gguf", "m.gguf"]
+
+
 def test_cancelling_while_an_existing_copy_is_compared_writes_nothing(tmp_path):
     src, _ = _model(tmp_path / "m.gguf")
     gguf_repack.convert_to_copy(src)

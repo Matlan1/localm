@@ -393,16 +393,27 @@ def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
 def _holds_conversion_of(path: Path, src: Path, step: Callable[[int], None],
                          should_cancel: Optional[Callable[[], bool]]) -> bool:
     """Whether the file at *path* is, byte for byte, the converted form of the one GGUF file
-    *src*. False for what cannot be opened or read."""
-    try:
-        with open(path, "rb") as f:
-            for piece, _is_tensor_data in _converted(src, step, should_cancel):
-                if f.read(len(piece)) != piece:
-                    return False
-            return not f.read(1)
-    except OSError as exc:
+    *src*. False when *path* cannot be opened or read; an OSError of *src* is raised."""
+    def _not_read(exc: OSError) -> bool:
         logger.debug("gguf conversion: %s is not taken as the copy (%s)", path.name, exc)
         return False
+
+    try:
+        f = open(path, "rb")
+    except OSError as exc:
+        return _not_read(exc)
+    with f:
+        for piece, _is_tensor_data in _converted(src, step, should_cancel):
+            try:
+                found = f.read(len(piece))
+            except OSError as exc:
+                return _not_read(exc)
+            if found != piece:
+                return False
+        try:
+            return not f.read(1)
+        except OSError as exc:
+            return _not_read(exc)
 
 
 # ------------------------------------------------------------------ #
@@ -510,11 +521,13 @@ def _locked(src: Path, cancel):
         lock.release()
 
 
-def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: str) -> None:
+def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: str,
+                     place: Optional[Callable[[dict], dict]] = None) -> dict:
     """Write the converted form of each part of *src* to a file beside its target, check
     every one, then move each to ``targets[part]``. Nothing is moved, and every
     written file is deleted, unless all parts wrote and checked. *how* ends the
-    announced line."""
+    announced line. *place*, given the written files by part, moves them instead and
+    returns the paths they got by part. Returns the paths by part."""
     parts = list(targets)
     sizes = [p.stat().st_size for p in parts]
     total = sum(sizes)
@@ -547,7 +560,10 @@ def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: 
             digest = _convert_file(part, written[part], _step,
                                    cancel.is_set if cancel is not None else None)
             _check(written[part], part, digest)
+        if place is not None:
+            return place(written)
         _put_in_place(written, targets)
+        return targets
     finally:
         _running.pop(src.name, None)
         for tmp in written.values():
@@ -610,6 +626,44 @@ def _take_back(placed: list) -> list:
     return stuck
 
 
+def _listed_files() -> set:
+    """The files the models on the list have, present or not, as ``normcase`` of the real path."""
+    from ..config import load_registry
+    from .registry import _entry_path
+
+    return {os.path.normcase(os.path.realpath(path)) for path in map(_entry_path, load_registry().values()) if path}
+
+
+def _is_taken(path: Path, listed: set) -> bool:
+    return os.path.lexists(path) or os.path.normcase(os.path.realpath(path)) in listed
+
+
+def _place_new(written: dict, names: Callable[[int], dict], number: int, listed: set) -> dict:
+    """Move each written file of *written* to its path in ``names(n)``, for the first ``n`` from
+    *number* on at which no name is taken, and return those paths by part. No file is replaced.
+    All or none: raises ConversionImpossible when one cannot be moved."""
+    from . import placing
+
+    while True:
+        targets = names(number)
+        number += 1
+        if any(_is_taken(t, listed) for t in targets.values()):
+            continue
+        placed: list = []
+        try:
+            for part, tmp in written.items():
+                placing.move_new(tmp, targets[part])
+                placed.append(part)
+            return targets
+        except OSError as exc:
+            for part in placed:
+                placing.move_new(targets[part], written[part])
+            if not isinstance(exc, FileExistsError):
+                raise ConversionImpossible(
+                    f"{targets[part].name} could not be put in place ({exc}). No file of the model was "
+                    "changed. Close any program that has it open and convert again.") from exc
+
+
 def _existing_parts(src: Path) -> list[Path]:
     parts = _parts(src)
     missing = [p.name for p in parts if not p.is_file()]
@@ -652,9 +706,9 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
                     progress: Optional[Callable[[int, int], None]] = None,
                     folder: Optional[Path] = None) -> Path:
     """Write the converted copy of the GGUF model *src* into *folder*, or beside it (every
-    part of a split one), and return its path (named by :func:`copy_path`). No file that is
-    already there is touched: a taken name moves the copy to the next number, and files that are
-    byte for byte the converted form of *src* are returned as they are.
+    part of a split one), and return its path (named by :func:`copy_path`). No file is replaced:
+    a name that a file has, or that a model on the list has for its file, moves the copy to the
+    next number. Files that are byte for byte the converted form of *src* are returned as they are.
 
     *cancel* is an object with ``is_set()``; *announce* receives one line before
     writing starts; *progress* is called as ``(bytes_done, bytes_total)``.
@@ -663,19 +717,21 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
     src = Path(src)
     parts = _existing_parts(src)
     _refuse_unconvertible(src)
-    # Two models of one name can share the folder the copy goes into, so the name is held too.
-    with _locked(src, cancel), _locked(Path(folder or src.parent) / copy_path(src).name, cancel):
+    def _names(number: int) -> dict:
+        return {p: (folder or p.parent) / copy_path(p, number).name for p in parts}
+
+    with _locked(src, cancel):
+        listed = _listed_files()
         number = 1
         while True:
-            targets = {p: (folder or p.parent) / copy_path(p, number).name for p in parts}
-            there = [t for t in targets.values() if os.path.lexists(t)]
-            if not there:
+            targets = _names(number)
+            if not any(_is_taken(t, listed) for t in targets.values()):
                 break
-            if len(there) == len(parts) and _is_copy(targets, cancel, progress):
+            if all(os.path.lexists(t) for t in targets.values()) and _is_copy(targets, cancel, progress):
                 return targets[parts[0]]
             number += 1
-        _write_converted(src, targets, cancel, announce, progress,
-                         "Your file is not changed.")
+        targets = _write_converted(src, targets, cancel, announce, progress, "Your file is not changed.",
+                                   lambda written: _place_new(written, _names, number, listed))
     return targets[parts[0]]
 
 
