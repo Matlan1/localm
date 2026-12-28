@@ -805,9 +805,8 @@ def test_every_note_and_removal_line_has_the_words_of_the_page():
             for node in ast.walk(function):
                 if isinstance(node, ast.Call) and ast.unparse(node.func) in ("notes.append", "OSError"):
                     said.append(text_of(node.args[0], "x"))
-                elif isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "refused":
-                    said.append(text_of(node.value, "x"))
-                elif isinstance(node, ast.keyword) and node.arg == "error":
+                elif (isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "refused"
+                        or isinstance(node, ast.keyword) and node.arg == "error"):
                     said.append(text_of(node.value, "x"))
                 elif isinstance(node, ast.Return) and isinstance(node.value, ast.IfExp):
                     said += [text_of(item, "x") for item in getattr(node.value.body, "elts", [])]
