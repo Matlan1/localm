@@ -37,6 +37,8 @@ REPO = Path(__file__).resolve().parents[1]
 STATIC = "localm/plugins/gui/static/"
 ENGLISH, PAGE = STATIC + "app/i18n-en.js", STATIC + "index.html"
 EVERY = "EVERY"
+#: A single word that no more tests than this spell belongs to the tests that spell it.
+_RARE = 6
 HARNESS = ("tests-js/harness.mjs", "package.json", "package-lock.json")
 #: The tests that read every word of the page.
 WORD_CHECKS = ("tests-js/i18n.test.mjs", "tests-js/page-words.test.mjs")
@@ -60,10 +62,11 @@ _TOLD = re.compile(r'\b(title|placeholder|aria-label)="([^"]*)"')
 _DEFINED = re.compile(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([\w$]+)"
                       r"|^\$\(\"([\w-]+)\"\)|^(?:window|document)\.\w+", re.M)
 _QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'|`((?:[^`\\]|\\.)*)`')
-_IN_REGEX = re.compile(r"/((?:[^/\\\n*]|\\.)(?:[^/\\\n]|\\.)*)/([a-z]*)")
+_IN_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};])[ \t]*/((?:[^/\\\n*]|\\.)(?:[^/\\\n]|\\.)*)/([a-z]*)", re.M)
 
 
 _USED = re.compile(r"(?<![\w$.-])[A-Za-z_$][\w$]*(?:-[\w$]+)*")
+_KEY = re.compile(r"([\w-]+(?:\.[\w-]+)*\.?)([\"'`$\{]?)")
 _BUILT = re.compile(r"[`\"]([\w-]+\.(?:[\w-]+\.)*)(?:\$\{|\"\s*\+)")
 _ADDRESS = re.compile(r"/(?:api|v1)/[\w-]+(?:/[\w-]+)*")
 _SPELLED = re.compile(r"[\w$]+(?:-[\w$]+)*")
@@ -156,10 +159,11 @@ def _said(text: str) -> str:
 
 
 @functools.cache
-def _compared(text: str) -> tuple[frozenset[tuple[str, bool]], frozenset[tuple[str, bool]]]:
-    """The words a test compares with, each with whether capitals count: its texts, and the parts that have to be in the
-    page as they are."""
+def _compared(text: str) -> tuple[dict[str, set[tuple[str, bool]]], dict[str, set[tuple[str, bool]]]]:
+    """The words a test compares with, each with whether capitals count: its texts by every word in them, and the parts that
+    have to be in the page as they are by their first word."""
     whole, parts = set(), set()
+    text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
     for m in _QUOTED.finditer(text):
         said = next(part for part in m.groups() if part is not None)
         if " " in said.strip() or said[:1].isupper():
@@ -171,28 +175,58 @@ def _compared(text: str) -> tuple[frozenset[tuple[str, bool]], frozenset[tuple[s
         whole.add((_said(re.sub(r"\\[a-zA-Z]|[.()\[\]{}|*+?^$]", " ", plain)), strict))
         parts.update((_said(part), strict) for part in re.split(r"\\[a-zA-Z]|\.[*+?]|[()\[\]{}|*+?^$]", m[1]))
     split = {(f" {piece.strip()} ", strict) for part, strict in parts for piece in part.split(" 0 ")}
-    return (frozenset((one if strict else one.lower(), strict) for one, strict in whole if len(one) > 5),
-            frozenset((one if strict else one.lower(), strict) for one, strict in split if len(one) > 5))
+    texts: dict[str, set[tuple[str, bool]]] = {}
+    firsts: dict[str, set[tuple[str, bool]]] = {}
+    for said, strict in whole:
+        said = said if strict else said.lower()
+        for word in said.split():
+            texts.setdefault(word, set()).add((said, strict))
+    for said, strict in split:
+        said = said if strict else said.lower()
+        if len(said) > 5:
+            firsts.setdefault(said.split()[0], set()).add((said, strict))
+    return texts, firsts
 
 
-def _reads_words(text: str, words: Words, shows) -> str:
-    """Why the test *text* is about *words*, or an empty string. A single word counts only in a test that spells one of the
-    names *shows* gives for its key: the places that show it (None when they are not known)."""
+@functools.cache
+def _keys(text: str) -> tuple[frozenset[str], tuple[str, ...]]:
+    """The keys the test *text* spells, and the starts of keys it completes."""
+    found = _KEY.findall(text)
+    return frozenset(key for key, _ in found), tuple(sorted({key for key, more in found if key.endswith(".") and more}))
+
+
+@functools.cache
+def _change(before: str, after: str) -> tuple[str, str, frozenset[str], tuple[str, ...]]:
+    """The words of both texts, each single one of them, and the pieces of the old text between its places."""
+    one, other = _said(before), _said(after)
+    pieces = [_said(piece) for piece in re.split(r"\{\w+\}", before)]
+    words = {*one.split(), *other.split()}
+    return one, other, frozenset(words | {word.lower() for word in words}), tuple(
+        piece for piece in pieces if len(piece) > 5 and piece not in other)
+
+
+def _reads_words(text: str, words: Words, shows, rare=lambda said: False) -> str:
+    """Why the test *text* is about *words*, or an empty string. A single word that is not *rare* counts only in a test that
+    spells one of the names *shows* gives for its key: the places that show it (None when they are not known)."""
     def counts(said: str, key: str) -> bool:
-        return " " in said.strip() or (places := shows(key)) is None or bool(places & _spells(text))
-    for key in sorted(words.keys):
-        if key in text or any(f"{key[:dot.end()]}{after}" in text for dot in re.finditer(r"\.", key) for after in "\"'`${"):
-            return f"names {key}"
-    whole, parts = _compared(text)
+        return " " in said.strip() or rare(said) or (places := shows(key)) is None or bool(places & _spells(text))
+    keys, starts = _keys(text)
+    if named := words.keys & keys or {key for key in words.keys if key.startswith(starts)}:
+        return f"names {min(named)}"
+    texts, firsts = _compared(text)
     for key, before, after in sorted(words.texts):
-        one, other = _said(before), _said(after)
-        for part, strict in parts:
-            here, there = (one, other) if strict else (one.lower(), other.lower())
-            if (part in here) != (part in there) and counts(part, key):
-                return f"spells {part.strip()!r}"
-        for piece in map(_said, re.split(r"\{\w+\}", before)):
-            if len(piece) > 5 and piece not in other and any(
-                    (piece if strict else piece.lower()) in literal for literal, strict in whole) and counts(piece, key):
+        one, other, single, pieces = _change(before, after)
+        if before.isalpha() and f'"{before}"' in text and counts(one, key):
+            return f"spells {before!r}"
+        for word in single & firsts.keys():
+            for part, strict in firsts[word]:
+                here, there = (one, other) if strict else (one.lower(), other.lower())
+                if (part in here) != (part in there) and counts(part, key):
+                    return f"spells {part.strip()!r}"
+        for piece in pieces:
+            first = piece.split()[0]
+            if any((piece if strict else piece.lower()) in said
+                   for said, strict in texts.get(first, set()) | texts.get(first.lower(), set())) and counts(piece, key):
                 return f"spells {piece.strip()!r}"
     return ""
 
@@ -207,7 +241,6 @@ def words_a_python_test_reads(test: str, text: str, words: Words) -> str:
 
 def _changed_lines(old: str, new: str) -> tuple[set[int], set[int]]:
     """The numbers of the lines that differ, in *old* and in *new*."""
-
     a, b = old.splitlines(), new.splitlines()
     gone, come = set(), set()
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
@@ -260,7 +293,7 @@ class Page:
         found: dict[str, list[tuple[str, str]]] = {}
         for rel, text in self.text.items():
             starts = [(m.start(), m[1] or m[2] or "") for m in _DEFINED.finditer(text)]
-            for (at, name), (end, _) in zip(starts, [*starts[1:], (len(text), "")], strict=True):
+            for (at, name), (end, _) in zip(starts, [*starts[1:], (len(text), "")], strict=False):
                 if name:
                     found.setdefault(name, []).append((rel, text[at:end]))
         return found
@@ -357,6 +390,9 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
     @functools.cache
     def shows(key: str) -> frozenset[str] | None:
         return frozenset(_spelled_or_users(dict.fromkeys(now.showing(key), key), now, spelled)) or None
+    @functools.cache
+    def rare(said: str) -> bool:
+        return sum(any(said == one for one, _ in _compared(text)[0].get(said.strip(), ())) for text in tests.values()) <= _RARE
     if names:
         own = {name: names[name] for name in names if now.owns(name) or _ADDRESS.fullmatch(name)}
         used = {name for name in names if name in now.english}
@@ -365,7 +401,7 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
     for test, text in tests.items():
         if test in picked:
             continue
-        if why := _reads_words(text, words, shows) if words.keys else "":
+        if why := _reads_words(text, words, shows, rare) if words.keys else "":
             picked[test] = why
         elif found := _spells(text) & names.keys():
             one = min(found, key=lambda name: (-len(name), name))
