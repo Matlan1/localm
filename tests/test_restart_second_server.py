@@ -17,8 +17,6 @@ from pathlib import Path
 
 import pytest
 
-from localm.inference import http_server
-
 REPO = Path(__file__).resolve().parents[1]
 _NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
 _KEY = "second-server-test-key"
@@ -171,12 +169,3 @@ def test_a_restarted_server_does_not_look_for_a_server_to_attach_to(monkeypatch,
     assert looked == ([] if restarting else [True])
 
 
-def test_a_failed_exec_leaves_no_restart_variable(monkeypatch):
-    def refused(*_args):
-        raise OSError("refused")
-
-    monkeypatch.setenv("LOCALM_RESTART_IN_PROGRESS", "1")
-    monkeypatch.setattr(os, "execv", refused)
-    with pytest.raises(OSError):
-        http_server._execv_restart(None, None)
-    assert "LOCALM_RESTART_IN_PROGRESS" not in os.environ

@@ -953,6 +953,51 @@ def test_a_restart_without_drive_entries_starts_the_server_again(tmp_path):
     assert not lost, f"{len(lost)} of 10 restarts started nothing: {lost[:2]}"
 
 
+_RESTART_NAMES = ("LOCALM_RESTART_IN_PROGRESS", "LOCALM_RESTART_GUI_MOUNTED",
+                  "LOCALM_UPDATE_PRIMARY", "LOCALM_UPDATE_STEPS_DONE",
+                  "LOCALM_RESTARTED_FROM")
+
+
+@pytest.mark.parametrize("gui_mounted", [True, False], ids=["gui mounted", "no gui mounted"])
+@pytest.mark.parametrize("held", [None, "kept"], ids=["unset before", "set before"])
+def test_a_failed_restart_leaves_the_environment_as_it_was(monkeypatch, held, gui_mounted):
+    """A restart with an update to hand over, whose exec fails: the exec got every
+    variable of the restart, and the server that goes on has its environment from
+    before the restart."""
+    from localm import instances, procs, updater_handoff
+    monkeypatch.setattr(http_server, "_engine", None)
+    monkeypatch.setattr(http_server, "_restart_ui", None)
+    monkeypatch.setattr(http_server, "_restart_env_before", {})
+    monkeypatch.setattr(http_server, "_gui_mounted_live", gui_mounted)
+    monkeypatch.setattr(instances, "unregister_own", lambda iid: None)
+    monkeypatch.setattr(instances, "restore_own", lambda removed: None)
+    monkeypatch.setattr(procs, "current", lambda: SimpleNamespace(pid=11, start="22"))
+    monkeypatch.setattr(updater_handoff, "hand_off", lambda *a, **k: None)
+    for name in _RESTART_NAMES:
+        monkeypatch.setenv(name, "kept")
+        if held is None:
+            monkeypatch.delenv(name)
+    before = dict(os.environ)
+    seen = {}
+
+    def execv(exe, argv):
+        seen.update({name: os.environ.get(name) for name in _RESTART_NAMES})
+        raise OSError("not in a test")
+    monkeypatch.setattr(os, "execv", execv)
+
+    with pytest.raises(OSError):
+        http_server._do_restart(update=SimpleNamespace(
+            id="update-1", new="9.9.9", processes=[], watch=None))
+
+    after = dict(os.environ)
+    assert seen == {"LOCALM_RESTART_IN_PROGRESS": "1",
+                    "LOCALM_RESTART_GUI_MOUNTED": "1" if gui_mounted else None,
+                    "LOCALM_UPDATE_PRIMARY": "update-1",
+                    "LOCALM_UPDATE_STEPS_DONE": _version.read_version(),
+                    "LOCALM_RESTARTED_FROM": "11-22"}
+    assert after == before
+
+
 def test_a_restart_sets_both_variables_and_a_failed_exec_puts_the_environment_back(monkeypatch):
     from localm import instances, procs
     monkeypatch.setattr(instances, "unregister_own", lambda iid: None)
