@@ -899,17 +899,22 @@ class SessionRecorder:
 
     def reopen(self) -> None:
         """Record again after :meth:`close`, in the same audit log and transcript.
-        Nothing when the recorder is not closed. When the audit log file cannot be
-        opened, privacy mode is in force until the next :meth:`current` opens a new
-        one. Never raises."""
+        Nothing when the recorder is not closed. When the config now names privacy
+        mode, or the audit log file cannot be opened, nothing is written and privacy
+        mode is in force until a later :meth:`current` opens a new log. Never
+        raises."""
         with self._lock:
             if not self._closed:
                 return
             audit, transcript = self._kept
-            try:
-                audit.reopen()
-            except OSError as e:
-                logger.warning("the audit log could not be opened again: %s", e)
+            usable = effective_mode(self._surface) != SessionMode.PRIVACY
+            if usable:
+                try:
+                    audit.reopen()
+                except OSError as e:
+                    logger.warning("the audit log could not be opened again: %s", e)
+                    usable = False
+            if not usable:
                 audit, transcript, self._mode = NullAuditLog(), None, SessionMode.PRIVACY
             self._audit, self._transcript = audit, transcript
             self._closed = self._warned_closed = False

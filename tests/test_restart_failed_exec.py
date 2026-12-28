@@ -8,12 +8,15 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 import urllib.request
 
 import pytest
 
 from localm import audit, portmux
+from localm.inference import http_server
+from localm.vram import PROCESS_ENDING
 from tests.test_restart_second_server import _KEY, _Servers
 
 #: Starts the CLI in a process whose os.execv raises.
@@ -49,13 +52,14 @@ def _markers(servers) -> list:
 def _audit_records(servers) -> list:
     return [json.loads(line)["data"].get("msg")
             for f in (servers.home / "sessions").glob("*_server.jsonl")
-            for line in f.read_text(encoding="utf-8").splitlines()]
+            for line in f.read_text(encoding="utf-8").split("\n")[:-1]]
 
 
 def test_a_server_whose_restart_failed_records_and_is_guarded_again(servers):
     port = servers.start(launch=("-c", _REFUSED_EXEC))
     instance = servers.who(port)
     assert _mode(port) == "full" and len(_markers(servers)) == 1
+    time.sleep(servers.wd._MIN_UPTIME_TO_RELAUNCH_S + 3)
 
     servers.post(port, "/v1/server/restart")
     servers.wait(lambda: "session resumed" in _audit_records(servers), 90,
@@ -66,7 +70,6 @@ def test_a_server_whose_restart_failed_records_and_is_guarded_again(servers):
     assert _mode(port) == "full"
     assert _audit_records(servers) == ["session started", "session ended", "session resumed"]
 
-    time.sleep(servers.wd._MIN_UPTIME_TO_RELAUNCH_S + 3)
     os.kill(servers.pid_on(port), signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
     servers.wait(lambda: servers.who(port) not in (None, instance), 150,
                  "the crashed server was not started again")
@@ -92,14 +95,16 @@ class _Watchdog:
 
 
 @pytest.mark.parametrize("running, expected", [
-    (True, ["end", "waited", ("arm", ("args",))]), (False, [("arm", ("args",))]),
+    (True, ["end", "waited", ("arm", ("args",), True)]), (False, [("arm", ("args",), True)]),
 ], ids=["watchdog still running", "watchdog gone"])
 def test_arming_again_leaves_one_watchdog(monkeypatch, running, expected):
     calls: list = []
-    monkeypatch.setattr(portmux, "_guard", (("args",), _Watchdog(calls, running)))
+    monkeypatch.setattr(portmux, "_guard",
+                        (("args",), _Watchdog(calls, running), time.monotonic() - 100))
     monkeypatch.setattr(portmux, "_stopping", False)
     monkeypatch.setattr(portmux, "_stop_requested", False)
-    monkeypatch.setattr(portmux, "_arm_crash_guard", lambda *a: calls.append(("arm", a)))
+    monkeypatch.setattr(portmux, "_arm_crash_guard",
+                        lambda *a, up_for: calls.append(("arm", a, up_for >= 100)))
     portmux.rearm_crash_guard()
     assert calls == expected
 
@@ -107,13 +112,48 @@ def test_arming_again_leaves_one_watchdog(monkeypatch, running, expected):
 @pytest.mark.parametrize("state", ["_stopping", "_stop_requested", "not serving"])
 def test_nothing_is_armed_for_a_server_that_is_not_going_on(monkeypatch, state):
     calls: list = []
-    guard = None if state == "not serving" else (("args",), _Watchdog(calls, True))
+    guard = None if state == "not serving" else (("args",), _Watchdog(calls, True), 0.0)
     monkeypatch.setattr(portmux, "_guard", guard)
     monkeypatch.setattr(portmux, "_stopping", state == "_stopping")
     monkeypatch.setattr(portmux, "_stop_requested", state == "_stop_requested")
-    monkeypatch.setattr(portmux, "_arm_crash_guard", lambda *a: calls.append("arm"))
+    monkeypatch.setattr(portmux, "_arm_crash_guard", lambda *a, up_for: calls.append("arm"))
     portmux.rearm_crash_guard()
     assert calls == []
+
+
+def test_two_failed_restarts_at_once_leave_one_watchdog(monkeypatch):
+    started: list = []
+
+    def arm(*args, up_for):
+        time.sleep(0.5)
+        watchdog = _Watchdog([], True)
+        started.append(watchdog)
+        portmux._guard = (args, watchdog, 0.0)
+
+    monkeypatch.setattr(portmux, "_guard", (("args",), _Watchdog([], True), 0.0))
+    monkeypatch.setattr(portmux, "_stopping", False)
+    monkeypatch.setattr(portmux, "_stop_requested", False)
+    monkeypatch.setattr(portmux, "_arm_crash_guard", arm)
+    threads = [threading.Thread(target=portmux.rearm_crash_guard) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert [w.running for w in started] == [False, True]
+
+
+@pytest.mark.parametrize("ending", [True, False], ids=["ending", "going on"])
+def test_nothing_is_resumed_in_a_process_that_is_ending(monkeypatch, ending):
+    calls: list = []
+    monkeypatch.setattr(portmux, "rearm_crash_guard", lambda: calls.append("arm"))
+    monkeypatch.setattr(http_server, "_session_recorder", None)
+    was = PROCESS_ENDING.is_set()
+    PROCESS_ENDING.set() if ending else PROCESS_ENDING.clear()
+    try:
+        http_server._resume_after_failed_restart()
+    finally:
+        PROCESS_ENDING.set() if was else PROCESS_ENDING.clear()
+    assert calls == ([] if ending else ["arm"])
 
 
 @pytest.fixture
@@ -133,6 +173,16 @@ def test_a_reopened_recorder_writes_to_the_same_files(recorder):
     assert recorder.current() == (log, transcript, mode)
     recorder.current()[0].user("after the restart")
     assert "after the restart" in log.path.read_text(encoding="utf-8")
+
+
+def test_a_recorder_reopened_in_privacy_mode_writes_nothing(recorder, monkeypatch):
+    log = recorder.current()[0]
+    recorder.close()
+    lines = log.path.read_text(encoding="utf-8")
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
+    recorder.reopen()
+    assert recorder.current()[2] == audit.SessionMode.PRIVACY
+    assert log.path.read_text(encoding="utf-8") == lines
 
 
 def test_reopening_a_recorder_that_is_open_changes_nothing(recorder):

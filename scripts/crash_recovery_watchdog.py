@@ -933,7 +933,8 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
        crash_dir: Path, relaunch_argv: list, restart_history: list,
        poll_interval: float, grace_s: float, request_timeout: float,
        log_path: Optional[Path], procs_dir: Optional[Path] = None,
-       server_start: Optional[str] = None, procs_here: Optional[str] = None) -> int:
+       server_start: Optional[str] = None, procs_here: Optional[str] = None,
+       up_for: float = 0.0) -> int:
     """Watch exactly one pid/instance until ONE of the module's conditions holds, then
     return - this watchdog never follows a transition to a new pid. Whatever
     replaces the watched instance (a relaunch this call performs, or an
@@ -967,7 +968,7 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
                     "Nothing to watch.")
                 return EXIT_OK
             time.sleep(poll_interval)
-        watched_for = time.monotonic() - watch_started
+        watched_for = up_for + time.monotonic() - watch_started
 
         exit_code = None
         if proc_handle:
@@ -1094,6 +1095,8 @@ def main(argv=None) -> int:
                         "via LOCALM_CRASH_WATCHDOG_HISTORY rather than by hand.")
     ap.add_argument("--poll-interval", type=float, default=DEFAULT_POLL_INTERVAL_S)
     ap.add_argument("--grace", type=float, default=DEFAULT_GRACE_S)
+    # Seconds the server had been serving before this watchdog started.
+    ap.add_argument("--up-for", type=float, default=0.0)
     ap.add_argument("--request-timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT_S)
     ap.add_argument("--log-file", type=Path, default=None)
     ap.add_argument("--procs-dir", type=Path, default=None,
@@ -1121,7 +1124,7 @@ def main(argv=None) -> int:
               poll_interval=args.poll_interval, grace_s=args.grace,
               request_timeout=args.request_timeout, log_path=args.log_file,
               procs_dir=args.procs_dir, server_start=args.server_start,
-              procs_here=args.procs_here)
+              procs_here=args.procs_here, up_for=args.up_for)
 
 
 if __name__ == "__main__":

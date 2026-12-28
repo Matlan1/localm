@@ -7275,7 +7275,11 @@ def _restart_for_pending_update_steps(app) -> None:
 def _resume_after_failed_restart() -> None:
     """Give the server that goes on after a failed re-exec what the restart closed
     for it: the session recorder records again, and the crash guard is armed again
-    with a crash watchdog. A part that fails is logged as a warning. Never raises."""
+    with a crash watchdog. Nothing when the process is ending. A part that fails is
+    logged as a warning. Never raises."""
+    from localm.vram import PROCESS_ENDING
+    if PROCESS_ENDING.is_set():
+        return
     try:
         if _session_recorder is not None:
             _session_recorder.reopen()
