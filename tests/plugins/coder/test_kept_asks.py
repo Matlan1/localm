@@ -46,8 +46,8 @@ SCRIPT = f"\"{sys.executable}\" -c \"open('{CONFIG}', 'w').write('max_turns = 5'
     ("edit_file", {"path": CONFIG, "old_string": LIST, "new_string": ""}),
     ("edit_file", {"path": CONFIG, "old_string": '"write_file", "git_push"', "new_string": ""}),
     ("run_shell", {"command": SCRIPT}),
-    ("run_shell", {"command": f"rm -r {CONFIG[:11]}" if sys.platform != "win32" else "rmdir /s /q .localcoder"}),
-    ("run_shell", {"command": f"mv {CONFIG[:11]} old" if sys.platform != "win32" else "move .localcoder old"}),
+    ("run_shell", {"command": f"\"{sys.executable}\" -c \"import shutil; shutil.rmtree('.localcoder')\""}),
+    ("run_shell", {"command": f"\"{sys.executable}\" -c \"import os; os.rename('.localcoder', 'old')\""}),
 ])
 def test_what_a_task_takes_away_still_asks_in_the_next_session(tmp_path, name, args):
     root = _project(tmp_path, LIST)
@@ -121,6 +121,11 @@ def test_a_list_over_several_lines_gets_the_name_on_a_line_of_its_own(newline):
         ['# mine', 'always_confirm = [', '    "edit_file",  # changes', '    "git_push",', ']', 'max_turns = 20', ''])
     assert kept_asks._with_names(text.replace('",', '"'), ["git_push", "write_file"]) == newline.join(
         ['# mine', 'always_confirm = [', '    "edit_file",  # changes', '    "git_push",', '    "write_file"', ']', 'max_turns = 20', ''])
+
+
+def test_settings_nested_too_deeply_are_refused_as_unreadable():
+    with pytest.raises(ValueError, match="nested too deeply"):
+        kept_asks._with_names("x = " + "[" * 100_000, ["git_push"])
 
 
 def test_the_list_of_a_folder_above_is_watched_too(tmp_path):

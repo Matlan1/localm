@@ -180,10 +180,18 @@ def release(folder: Path, names, private: bool = False) -> None:
 _ASSIGNED = re.compile(r"""^[ \t]*(?:always_confirm|"always_confirm"|'always_confirm')[ \t]*=""")
 
 
+def _parsed(text: str) -> dict:
+    """The settings *text* as a dict. Raises ValueError when it is not valid or nested too deeply."""
+    try:
+        return tomllib.loads(text)
+    except RecursionError as e:
+        raise ValueError("the settings file is nested too deeply") from e
+
+
 def _with_names(text: str, names) -> str:
     """The settings *text* with *names* added at the end of its ``always_confirm``; everything
     else stays as it is. Raises ValueError when that cannot be done."""
-    before = tomllib.loads(text)
+    before = _parsed(text)
     old = before.get("always_confirm", [])
     names = [n for n in names if old != n and n not in (old if isinstance(old, list) else [])]
     want = [*(old if isinstance(old, list) else [old] if isinstance(old, str) else []), *names]
@@ -194,7 +202,7 @@ def _with_names(text: str, names) -> str:
 
     def good(new: str) -> bool:
         try:
-            after = tomllib.loads(new)
+            after = _parsed(new)
         except ValueError:
             return False
         return after.pop("always_confirm", None) == want and after == {k: v for k, v in before.items() if k != "always_confirm"}

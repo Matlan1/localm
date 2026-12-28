@@ -267,7 +267,7 @@ def _flat(text: str) -> str:
 
 def _repl_agent(tmp_path, owner="repl-run") -> Any:
     return SimpleNamespace(
-        cwd=tmp_path, job_owner=owner, job_host=None, job_choice=None,
+        cwd=tmp_path, job_owner=owner, job_host=None, job_choice=None, kept_asks=frozenset(),
         goal_cmd=None, plan_mode=False, quit_requested=False, scope=None, _run_end=None,
         _scope_allows=None, verbose=False)
 
