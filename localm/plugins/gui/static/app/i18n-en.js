@@ -5649,7 +5649,6 @@ export const I18N_EN = {
   "why.convSpace": "converting {file} needs about {need} MiB of free space in {into}, but only {free} MiB is free.",
   "why.convPlaceKept": "{file} could not be put in place ({any}); no file of the model was changed.",
   "why.convPlaceStuck": "{file} could not be put in place ({any}); not restored: {files}.",
-  "why.convExists": "{file} already exists in {folder}.",
   "why.convParts": "parts of {file} are missing: {files}.",
   "why.convNoFile": "{file} has no model file.",
   "why.unconvertible": "{file} holds PrismML {kinds} tensors, which the runtime in use cannot read and LocaLM cannot convert without losing values.",
