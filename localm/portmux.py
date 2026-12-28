@@ -46,6 +46,7 @@ import re
 import signal
 import sys
 import threading
+import time
 import traceback
 import weakref
 from typing import Callable, Optional
@@ -336,12 +337,14 @@ def _crash_watchdog_disabled() -> bool:
 
 
 def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
-                                   instance_id: Optional[str]) -> None:
+                                   instance_id: Optional[str], up_for: float = 0.0):
     """Spawn ``scripts/crash_recovery_watchdog.py`` DETACHED, watching this
     process's own pid, so it can relaunch the server if this process dies
     without reaching ``disarm_crash_guard``. Never raises: a watchdog that
     fails to spawn must not block or fail server startup. Set
-    ``LOCALM_CRASH_WATCHDOG=off`` to disable it."""
+    ``LOCALM_CRASH_WATCHDOG=off`` to disable it. *up_for* is the seconds this
+    server has been serving already; the watchdog counts them as time it watched.
+    Returns the watchdog's process, or None when none was started."""
     if not instance_id:
         return
     in_container = False
@@ -385,6 +388,8 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
         restart_history = os.environ.get("LOCALM_CRASH_WATCHDOG_HISTORY", "")
         if restart_history:
             argv += ["--restart-history", restart_history]
+        if up_for >= 1:
+            argv += ["--up-for", f"{up_for:.0f}"]
         me = procs.current()
         here = _procs_here()
         if me is not None and here:
@@ -405,7 +410,7 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
         else:
             kwargs["start_new_session"] = True
-        procs.start(argv, purpose="crash watchdog", **kwargs)
+        return procs.start(argv, purpose="crash watchdog", **kwargs)
     except Exception as e:
         try:
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)
@@ -503,6 +508,42 @@ def _stop_leftover_coder_jobs(crash_dir) -> int:
         return 0
 
 
+# What run_server armed for the server it is serving: (the arguments of
+# _arm_crash_guard, the crash watchdog's process, the time.monotonic() it began
+# serving), or None. _rearm_lock serialises arming it again.
+_guard: Optional[tuple] = None
+_rearm_lock = threading.Lock()
+
+
+def _arm_crash_guard(bugreport, host: str, port: int, tls: bool,
+                     instance_id: Optional[str], up_for: float = 0.0) -> None:
+    """Arm the crash guard of *bugreport* (``localm.bugreport``) for this server,
+    serving for *up_for* seconds so far, and start its crash watchdog."""
+    global _guard
+    bugreport.arm_crash_guard(context={"host": host, "port": port, "tls": tls,
+                                       "procs_start": _own_procs_start()},
+                              instance_id=instance_id)
+    watchdog = _spawn_crash_recovery_watchdog(host=host, port=port, tls=tls,
+                                              instance_id=instance_id, up_for=up_for)
+    _guard = ((bugreport, host, port, tls, instance_id), watchdog,
+              time.monotonic() - up_for)
+
+
+def rearm_crash_guard() -> None:
+    """Arm the crash guard again, with a new crash watchdog, for the server that
+    run_server is serving, for a caller that disarmed the guard and goes on serving.
+    The earlier watchdog, when it still runs, is ended first. Nothing when no server
+    is serving or it is stopping. Thread-safe."""
+    with _rearm_lock:
+        if _guard is None or _stopping or _stop_requested:
+            return
+        args, watchdog, since = _guard
+        if watchdog is not None and watchdog.poll() is None:
+            watchdog.terminate()
+            watchdog.wait(timeout=10)
+        _arm_crash_guard(*args, up_for=time.monotonic() - since)
+
+
 def run_server(
     app,
     host: str,
@@ -536,7 +577,7 @@ def run_server(
     import uvicorn
 
     from localm import bugreport
-    global _active_runs, _stop_requested, _stopping
+    global _active_runs, _stop_requested, _stopping, _guard
     # Report a prior hard crash, then arm the crash guard for this run. Disarmed
     # in the finally on a clean exit. instance_id scopes the marker to this
     # instance. *app* is a generic ASGI callable, so .state is read via getattr.
@@ -548,19 +589,14 @@ def run_server(
         with route_stop_signals():
             _stop_leftover_coder_jobs(bugreport._crash_dir(home=None))
             bugreport.check_and_report_prior_crash()
-            bugreport.arm_crash_guard(context={"host": host, "port": port,
-                                                "tls": bool(ssl_certfile),
-                                                "procs_start": _own_procs_start()},
-                                      instance_id=instance_id)
-            _spawn_crash_recovery_watchdog(host=host, port=port,
-                                           tls=bool(ssl_certfile),
-                                           instance_id=instance_id)
+            _arm_crash_guard(bugreport, host, port, bool(ssl_certfile), instance_id)
             try:
                 if not _stop_requested:
                     _serve(uvicorn, app, host, port, ssl_certfile, ssl_keyfile,
                            log_level)
             finally:
                 _stopping = True
+                _guard = None
                 bugreport.clear_crash_marker(instance_id=instance_id)
     finally:
         _active_runs -= 1
