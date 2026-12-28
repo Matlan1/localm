@@ -1506,7 +1506,7 @@ def test_a_version_only_change_to_the_package_init_selects_the_version_readers(v
 def test_any_other_change_to_the_package_init_still_selects_its_importers(version_repo):
     mod, root = version_repo
     _edit(root, "localm/__init__.py", '"1.0"', '"1.1"\nOTHER = 2')
-    selected = _select(mod, ["localm/__init__.py"])
+    selected = _by_file(mod, ["localm/__init__.py"])
     assert "names localm" in selected["tests/test_a.py"]
     assert "tests/test_names_version_file.py" not in selected
     assert "tests/test_spells_version.py" not in selected
