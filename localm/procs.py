@@ -282,13 +282,23 @@ def _linux_process(pid: int):
         return None if _posix_gone(pid) else _UNKNOWN
 
 
-def _read_table(pids, read) -> dict:
-    """{pid: row} of the processes *pids* () lists and *read* (pid) can look at. Lists again
-    when one had ended before it was read."""
-    rows: dict = {}
+#: How often :func:`_read_table` lists the processes at most.
+_LISTINGS = 20
+
+
+class _Table(dict):
+    """{pid: row}. *whole* is False when processes ended while each listing was read, so
+    one that these started may be missing."""
+    whole = True
+
+
+def _read_table(pids, read) -> _Table:
+    """The processes *pids* () lists and *read* (pid) can look at. Lists again when one had
+    ended before it was read, ``_LISTINGS`` times at most."""
+    rows = _Table()
     seen: set = set()
     gone = True
-    while gone:
+    for _ in range(_LISTINGS):
         gone = False
         for pid in [p for p in pids() if p not in seen]:
             seen.add(pid)
@@ -296,6 +306,9 @@ def _read_table(pids, read) -> dict:
             gone = gone or row is None
             if row and row != _UNKNOWN:
                 rows[pid] = row
+        if not gone:
+            break
+    rows.whole = not gone
     return rows
 
 
@@ -357,7 +370,7 @@ def _mac_table() -> dict:
     import ctypes
     lib = _mac_lib()
 
-    def listed() -> list:
+    def listed() -> "builtins.list":
         count = lib.proc_listallpids(None, 0)
         pids = (ctypes.c_int * (max(count, 0) + 256))()
         count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
@@ -1507,6 +1520,7 @@ class Descendants:
         self._handles: dict = {}
         self.above: dict = {}       # pid of a member -> pid of what started it
         self._ended: set = set()    # members dropped by the last adopt()
+        self._whole = True          # what the last list of the processes was
         self._spared: set = set()   # pids doomed() left out
         self.group = False
         if sys.platform != "win32":
@@ -1555,9 +1569,10 @@ class Descendants:
         self.above = {pid: self.above[pid] for pid, _ in tuple(self.members) if pid in self.above}
         self._take_in()
 
-    def _take_in(self) -> list:
+    def _take_in(self) -> "builtins.list":
         """The members this drops."""
         table = _table()
+        self._whole = getattr(table, "whole", True)
         children = _children(table)
         root, since = self.root[0], _number(self.root[1])
         todo = [pid for pid, start in tuple(self.members)
@@ -1613,7 +1628,8 @@ class Descendants:
                 _win_close(handle)
 
     def starters(self) -> tuple:
-        """The processes whose end makes the last look outdated (:func:`any_ended`): the
+        """The processes whose end makes the last look outdated (:func:`any_ended`), with
+        one that has ended when the list of the processes was not whole: the
         members and those its :meth:`adopt` dropped, without the root and without a
         program :meth:`doomed` left out and what is below it. Call it after doomed()."""
         def for_user(pid: int) -> bool:
@@ -1624,8 +1640,9 @@ class Descendants:
                 seen.add(pid)
                 pid = self.above[pid]
             return False
-        return tuple(key for key in {*tuple(self.members), *self._ended}
-                     if key != self.root and not for_user(key[0]))
+        return (*(key for key in {*tuple(self.members), *self._ended}
+                  if key != self.root and not for_user(key[0])),
+                *([] if self._whole else [(0, "")]))
 
     def adopt(self, keys) -> None:
         """Add the processes *keys* and what runs below them, to the look begun with
@@ -1791,7 +1808,7 @@ def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S, above: "dict
     since = min(starts.values())
     skip = {os.getpid(), *known}
     found: dict = {}
-    unread: list = []
+    unread: builtins.list = []
     while gone := _read_labels(starts, since, skip, user, deadline, found, unread,
                                 {} if above is None else above):
         if time.monotonic() >= deadline:
@@ -1801,7 +1818,7 @@ def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S, above: "dict
 
 
 def _read_labels(starts: dict, since: int, skip: set, user: str, deadline: float,
-                 found: dict, unread: list, above: dict) -> list:
+                 found: dict, unread: "builtins.list", above: dict) -> "builtins.list":
     """One pass of :func:`find_labelled` over the processes that are not in *skip*, which
     are added to it: fills *found*, *unread* and *above*. ``[(pid, name)]`` of those that
     ended before they were read."""
@@ -1809,7 +1826,8 @@ def _read_labels(starts: dict, since: int, skip: set, user: str, deadline: float
 
     import psutil
     table = _table()
-    watchers, gone = _watchers(table), []
+    watchers = _watchers(table)
+    gone = [] if getattr(table, "whole", True) else [(0, "programs that just started")]
     for pid, row in table.items():
         if pid in skip or pid in watchers or row[1] < since:
             continue
@@ -1823,7 +1841,8 @@ def _read_labels(starts: dict, since: int, skip: set, user: str, deadline: float
             if time.monotonic() >= deadline:
                 unread.append((pid, _program_name(pid, row)))
                 continue
-            carried = process.environ().get(LABEL_ENV, "").split(";")
+            env = process.environ()
+            carried = env.get(LABEL_ENV, "").split(";")
         except psutil.NoSuchProcess:
             gone.append((pid, row[2] or str(pid)))
             continue
@@ -1831,12 +1850,12 @@ def _read_labels(starts: dict, since: int, skip: set, user: str, deadline: float
             continue
         key = (pid, _text(row[1]))
         mine = [label for label in carried if label in starts and row[1] >= starts[label]]
-        if mine and key_of(pid) == key:     # still the process that was read
+        if (mine or not env) and key_of(pid) != key:    # not the process that was listed
+            gone.append((pid, row[2] or str(pid)))
+        elif mine:
             above[pid] = row[0]
             for label in mine:
                 found.setdefault(label, []).append(key)
-        elif mine:
-            gone.append((pid, row[2] or str(pid)))
     return gone
 
 

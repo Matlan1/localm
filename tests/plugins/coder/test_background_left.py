@@ -218,6 +218,33 @@ def test_the_list_holds_what_one_that_ended_meanwhile_started(monkeypatch, still
         ended.wait()
 
 
+def test_a_list_that_loses_one_on_every_pass_ends_and_is_not_trusted(monkeypatch):
+    import os
+
+    from localm import procs
+    asked: list = []
+
+    def pids():
+        asked.append(1)
+        return [os.getpid(), 999000000 + len(asked)]
+    own = procs.key_of(os.getpid())
+    table = procs._read_table(pids, lambda pid: (0, procs._number(own[1]), "") if pid == os.getpid() else None)
+    assert len(asked) == procs._LISTINGS and list(table) == [os.getpid()] and not table.whole
+    asked.clear()
+    calm = procs._read_table(lambda: asked.append(1) or [os.getpid(), *([999000000] if len(asked) == 1 else [])],
+                             lambda pid: (0, procs._number(own[1]), "") if pid == os.getpid() else None)
+    assert len(asked) == 2 and calm.whole
+    monkeypatch.setattr(procs, "_table", lambda: table)
+    tree = procs.Descendants(own)
+    tree.refresh()
+    assert procs.any_ended(tree.starters()), "such a look says that nothing runs"
+    assert procs.find_labelled({procs.new_label(): own[1]}, (), 0.05)[1]
+    monkeypatch.setattr(procs, "_table", lambda: calm)
+    tree.refresh()
+    assert not procs.any_ended(tree.starters())
+    tree.close()
+
+
 def test_a_label_is_found_on_what_one_that_ended_meanwhile_started(monkeypatch):
     import os
 
@@ -251,6 +278,30 @@ def test_a_label_is_found_on_what_one_that_ended_meanwhile_started(monkeypatch):
         import psutil
         for one in [*psutil.Process(pid).children(), psutil.Process(pid)]:
             one.kill()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a program that has ended stays listed there")
+def test_one_that_has_ended_and_is_still_listed_has_the_labels_read_again(monkeypatch):
+    import os
+
+    from localm import procs
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    own = procs.key_of(ended.pid) or procs.key_of(os.getpid())
+    _until(lambda: not _alive(ended.pid))
+    try:
+        real, asked = procs._table, []
+
+        def table():
+            asked.append(1)
+            rows = real()
+            if len(asked) == 1:
+                rows[ended.pid] = (os.getpid(), procs._number(own[1]), "")
+            return rows
+        monkeypatch.setattr(procs, "_table", table)
+        procs.find_labelled({procs.new_label(): own[1]}, ())
+        assert len(asked) == 2
+    finally:
+        ended.wait()
 
 
 def test_a_program_that_ends_before_it_is_taken_in_makes_the_look_outdated():
