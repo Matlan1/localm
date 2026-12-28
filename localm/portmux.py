@@ -504,21 +504,22 @@ def _stop_leftover_coder_jobs(crash_dir) -> int:
         return 0
 
 
-# What run_server armed for the server it is serving: (host, port, tls, instance_id,
-# the crash watchdog's process), or None.
+# What run_server armed for the server it is serving: (the arguments of
+# _arm_crash_guard, the crash watchdog's process), or None.
 _guard: Optional[tuple] = None
 
 
-def _arm_crash_guard(host: str, port: int, tls: bool, instance_id: Optional[str]) -> None:
-    """Arm the crash guard for this server and start its crash watchdog."""
+def _arm_crash_guard(bugreport, host: str, port: int, tls: bool,
+                     instance_id: Optional[str]) -> None:
+    """Arm the crash guard of *bugreport* (``localm.bugreport``) for this server and
+    start its crash watchdog."""
     global _guard
-    from localm import bugreport
     bugreport.arm_crash_guard(context={"host": host, "port": port, "tls": tls,
                                        "procs_start": _own_procs_start()},
                               instance_id=instance_id)
     watchdog = _spawn_crash_recovery_watchdog(host=host, port=port, tls=tls,
                                               instance_id=instance_id)
-    _guard = (host, port, tls, instance_id, watchdog)
+    _guard = ((bugreport, host, port, tls, instance_id), watchdog)
 
 
 def rearm_crash_guard() -> None:
@@ -528,11 +529,11 @@ def rearm_crash_guard() -> None:
     is serving or it is stopping."""
     if _guard is None or _stopping or _stop_requested:
         return
-    host, port, tls, instance_id, watchdog = _guard
+    args, watchdog = _guard
     if watchdog is not None and watchdog.poll() is None:
         watchdog.terminate()
         watchdog.wait(timeout=10)
-    _arm_crash_guard(host, port, tls, instance_id)
+    _arm_crash_guard(*args)
 
 
 def run_server(
@@ -580,7 +581,7 @@ def run_server(
         with route_stop_signals():
             _stop_leftover_coder_jobs(bugreport._crash_dir(home=None))
             bugreport.check_and_report_prior_crash()
-            _arm_crash_guard(host, port, bool(ssl_certfile), instance_id)
+            _arm_crash_guard(bugreport, host, port, bool(ssl_certfile), instance_id)
             try:
                 if not _stop_requested:
                     _serve(uvicorn, app, host, port, ssl_certfile, ssl_keyfile,

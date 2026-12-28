@@ -92,15 +92,14 @@ class _Watchdog:
 
 
 @pytest.mark.parametrize("running, expected", [
-    (True, ["end", "waited", "arm"]), (False, ["arm"]),
+    (True, ["end", "waited", ("arm", ("args",))]), (False, [("arm", ("args",))]),
 ], ids=["watchdog still running", "watchdog gone"])
 def test_arming_again_leaves_one_watchdog(monkeypatch, running, expected):
     calls: list = []
-    monkeypatch.setattr(portmux, "_guard",
-                        ("127.0.0.1", 9, False, "i", _Watchdog(calls, running)))
+    monkeypatch.setattr(portmux, "_guard", (("args",), _Watchdog(calls, running)))
     monkeypatch.setattr(portmux, "_stopping", False)
     monkeypatch.setattr(portmux, "_stop_requested", False)
-    monkeypatch.setattr(portmux, "_arm_crash_guard", lambda *a: calls.append("arm"))
+    monkeypatch.setattr(portmux, "_arm_crash_guard", lambda *a: calls.append(("arm", a)))
     portmux.rearm_crash_guard()
     assert calls == expected
 
@@ -108,8 +107,7 @@ def test_arming_again_leaves_one_watchdog(monkeypatch, running, expected):
 @pytest.mark.parametrize("state", ["_stopping", "_stop_requested", "not serving"])
 def test_nothing_is_armed_for_a_server_that_is_not_going_on(monkeypatch, state):
     calls: list = []
-    guard = None if state == "not serving" else (
-        "127.0.0.1", 9, False, "i", _Watchdog(calls, True))
+    guard = None if state == "not serving" else (("args",), _Watchdog(calls, True))
     monkeypatch.setattr(portmux, "_guard", guard)
     monkeypatch.setattr(portmux, "_stopping", state == "_stopping")
     monkeypatch.setattr(portmux, "_stop_requested", state == "_stop_requested")
