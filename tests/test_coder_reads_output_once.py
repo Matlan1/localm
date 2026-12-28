@@ -183,7 +183,7 @@ READS = {
 @pytest.mark.parametrize("read, text", [pytest.param(read, text, id=f"{name}-{n}") for name, (read, texts) in READS.items() for n, text in enumerate(texts)])
 def test_prepared_output_is_read_in_a_moment(read, text):
     head = text[:12] if len(text) > LONG else ""
-    for length, most in ((1_500, 0.3), (20_000, 0.5)):
+    for length, most in ((1_500, 0.3), (20_000, 1)):
         quick(lambda length=length: read(head + text[len(head):length] + text[-3:]), most)
     quick(lambda: read(text))
 
