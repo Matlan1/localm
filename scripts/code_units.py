@@ -33,7 +33,9 @@ _DEFINED = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)|^(\w+)[ 
 #: changed definition that no more than this many spell.
 HUB = 60
 #: How many levels of users above a definition that tests spell are followed too.
-EXTRA = 9
+EXTRA = 3
+#: A definition with more users than this is a tool of the whole program: its users are not followed.
+USERS = 25
 _IMPORT = "import "
 _ROUTE = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "api_route", "websocket", "route"})
 
@@ -354,7 +356,8 @@ class Reader:
                     found.setdefault(test, why if (home, name) == (mod, unit) else f"{why}, which uses {_called(unit)}")
                 if routes or wide or (here and more >= self.extra):
                     continue
-                for user in self.users(home, name):
+                users = self.users(home, name)
+                for user in users if len(users) <= USERS else ():
                     if user not in seen:
                         seen.add(user)
                         above.append((*user, more + bool(here)))

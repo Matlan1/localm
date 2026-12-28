@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""scripts/code_units.py: which test files a change inside a module needs."""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+STORE = '''"""The store."""
+import json
+from localm.paths import folder
+
+LIMIT = 5
+
+
+def _clean(text):
+    return text.strip()
+
+
+def save_note(text):
+    """Save it."""
+    return folder() / _clean(text)
+
+
+class Store:
+    def __init__(self, name):
+        self.name = name
+
+    def load(self, key):
+        return _clean(key)
+
+
+def _alone(value):
+    return value
+'''
+SERVER = '''from fastapi import FastAPI
+from localm import store
+from localm.store import save_note
+
+
+def build_server():
+    app = FastAPI()
+
+    def _guard(request):
+        return request
+
+    @app.get("/api/notes/{key}")
+    def read_note(key):
+        return store.Store("x").load(key)
+
+    @app.post("/api/notes")
+    def write_note(text):
+        return save_note(_guard(text))
+    return app
+'''
+OTHER = '''from localm import store
+
+
+def _clean(text):
+    return text
+
+
+def unrelated(text):
+    return _clean(text)
+'''
+SOURCES = {"localm.store": STORE, "localm.server": SERVER, "localm.other": OTHER, "localm.paths": "def folder():\n    return 1\n"}
+TESTS = {
+    "tests/test_save.py": "from localm.store import save_note\n\n\ndef test_a():\n    assert save_note('a')\n",
+    "tests/test_load.py": "from localm.store import Store\n\n\ndef test_a():\n    assert Store('n').load('a')\n",
+    "tests/test_words.py": "import localm.store\n\n\ndef test_a():\n    assert {'load': 1}['load']\n",
+    "tests/test_route.py": "def test_a(client):\n    assert client.get('/api/notes/x').ok\n",
+    "tests/test_post.py": "def test_a(client):\n    assert client.post('/api/notes', json={}).ok\n",
+    "tests/test_other.py": "from localm.other import unrelated\n\n\ndef test_a():\n    assert unrelated('a')\n",
+    "tests/test_own.py": "import localm.store\n\n\ndef save_note():\n    return 1\n\n\ndef test_a():\n    assert save_note()\n",
+    "tests/test_limit.py": "from localm import store\n\n\ndef test_a(monkeypatch):\n    monkeypatch.setattr(store, 'LIMIT', 1)\n",
+}
+
+
+@pytest.fixture(scope="module")
+def cu():
+    spec = importlib.util.spec_from_file_location("code_units_under_test", REPO_ROOT / "scripts" / "code_units.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def needs(cu):
+    def run(mod, before, after, tests=TESTS, sources=SOURCES, **settings):
+        """The names of the test files the change of *before* to *after* in *mod* needs."""
+        old, now = sources[mod], {**sources, mod: sources[mod].replace(before, after)}
+        assert old.count(before) == 1
+        changed = cu.changed_units(old, now[mod])
+        paths = {name: name for name in now}
+        imports = {test: {name for name in now if name in text or f"from localm import {name.split('.')[1]}" in text}
+                   for test, text in tests.items()}
+        importers = {name: {user for user, text in now.items() if user != name and
+                            (name in text or f"from localm import {name.split('.')[1]}" in text)} for name in now}
+        reader = cu.Reader(paths, now.__getitem__, lambda name: importers[name],
+                           cu.Tests(list(tests), tests.__getitem__, imports), {mod: old}, **settings)
+        return {Path(test).stem.removeprefix("test_") for unit in changed for test in reader.reach(mod, unit)}
+    return run
+
+
+@pytest.mark.parametrize("before,after,changed", [
+    ('"""Save it."""', '"""Save the note."""', set()),
+    ("LIMIT = 5", "LIMIT = 5  # five", set()),
+    ("LIMIT = 5", "LIMIT = 6", {"LIMIT"}),
+    ("return text.strip()", "return text", {"_clean"}),
+    ("self.name = name", "self.name = str(name)", {"Store.__init__"}),
+    ("def _alone(value):", "def _single(value):", {"_alone", "_single"}),
+    ("from localm.paths import folder", "from localm.files import folder", {"save_note"}),
+    ("import json\n", "", {"import json"}),
+    ("import json\n", "import json\nimport os\n", set()),
+    ("LIMIT = 5", "LIMIT = 5\nprint(LIMIT)", None),
+    ("return text.strip()", "return text.strip(", None),
+])
+def test_the_definitions_a_change_touches(cu, before, after, changed):
+    assert STORE.count(before) == 1
+    assert cu.changed_units(STORE, STORE.replace(before, after)) == changed
+
+
+def test_a_new_or_a_gone_module_is_read_as_a_whole(cu):
+    assert cu.changed_units("", STORE) is None and cu.changed_units(STORE, "") is None
+
+
+def test_a_function_inside_a_function_is_a_definition_of_its_own(cu):
+    changed = SERVER.replace("return request", "return request or 1")
+    assert cu.changed_units(SERVER, changed) == {"build_server._guard"}
+
+
+def test_a_change_needs_the_tests_that_name_the_definition_and_those_of_its_users(needs):
+    assert needs("localm.store", "folder() / _clean(text)", "folder() / text") == {"save", "post"}
+    assert needs("localm.store", "folder() / _clean(text)", "folder() / text", extra=0) == {"save"}
+
+
+def test_a_helper_no_test_names_needs_the_tests_of_its_users(needs):
+    """Not those of another module's helper with the same name."""
+    assert needs("localm.store", "return text.strip()", "return text") == {"save", "load", "route", "post"}
+
+
+def test_a_method_needs_the_tests_that_call_it_not_those_that_spell_the_word(needs):
+    assert needs("localm.store", "return _clean(key)", "return key") == {"load", "route"}
+
+
+def test_a_route_needs_the_tests_that_ask_it(needs):
+    assert needs("localm.server", 'return store.Store("x").load(key)', "return key") == {"route"}
+
+
+def test_a_function_inside_a_function_needs_the_tests_of_what_uses_it(needs):
+    assert needs("localm.server", "return request", "return request or 1") == {"post", "route"}
+
+
+def test_a_constant_a_test_sets_by_name_is_found(needs):
+    assert needs("localm.store", "LIMIT = 5", "LIMIT = 6") == {"limit"}
+
+
+def test_a_definition_nothing_uses_falls_back_to_the_tests_of_its_module(needs):
+    assert needs("localm.store", "    return value", "    return [value]") == {"save", "load", "words", "own", "limit"}
+
+
+def test_an_import_that_is_gone_needs_the_tests_that_reach_it_through_the_module(needs):
+    tests = {**TESTS, "tests/test_json.py": "def test_a(monkeypatch):\n    monkeypatch.setattr('localm.store.json', None)\n"}
+    assert needs("localm.store", "import json\n", "", tests) == {"json"}
+
+
+def test_of_a_name_many_tests_spell_count_those_that_spell_a_word_of_the_change(needs, cu, monkeypatch):
+    monkeypatch.setattr(cu, "HUB", 3)
+    tests = {f"tests/test_{n}.py": f"from localm.store import save_note\n\n\ndef test_a():\n    assert save_note('a{n}')\n" for n in range(8)}
+    tests["tests/test_3.py"] += "    assert 'umlaut'\n"
+    assert needs("localm.store", "folder() / _clean(text)", 'folder() / _clean(text, "umlaut")', tests) == {"3"}
+
+
+def test_the_users_of_a_tool_of_the_whole_program_are_not_followed(needs, cu, monkeypatch):
+    monkeypatch.setattr(cu, "USERS", 1)
+    assert needs("localm.store", "return text.strip()", "return text") == {"save", "load", "words", "own", "limit"}
