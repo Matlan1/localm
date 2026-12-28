@@ -75,38 +75,55 @@ test("models-set-type: changing the control POSTs the chosen type once", async (
     "the control posts the model name and the chosen type");
 });
 
-test("models-set-type: a type is shown by its name in the language of the page and sent as the registry writes it", async () => {
-  const de = JSON.parse(readFileSync(new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf8"));
-  const calls = [];
-  const models = [
-    { name: "flux", active: false, loaded: false, model_type: "diffusion-unet", size_bytes: 100 },
-  ];
-  const rest = makeFetch(models, calls);
-  const { window } = loadAppWithPages({ fetchImpl: async (url, opts) => (String(url).includes("/i18n/de.json")
-    ? { ok: true, status: 200, json: async () => de, text: async () => JSON.stringify(de) } : rest(url, opts)) });
-  const tick = () => new Promise((r) => setTimeout(r, 0));
-  await window.refreshModelsPage();
-  await tick();
-  const select = () => window.document.querySelector("#models-table tbody tr select");
-  const shown = () => Object.fromEntries([...select().options].map((o) => [o.value, o.textContent]));
-  assert.equal(shown()["diffusion-unet"], "Image, video and music");
-  runScript(window, 'window.__p = applyLanguage("de");');
-  await window.__p;
-  await window.refreshModelsPage();
-  await tick();
-  const names = shown();
-  assert.equal(select().value, "diffusion-unet");
-  assert.equal(names["diffusion-unet"], de["models.tab.diffusionUnet"], "the column uses the name of the tab");
-  assert.equal(names["text-encoder"], "Text-Encoder");
-  assert.equal(names.unknown, "Unbekannt");
-  for (const [type, name] of Object.entries(names)) {
-    const key = "models.type." + type.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    assert.equal(name, de[key], `${type} has a name of its own`);
-  }
+const REGISTRY = readFileSync(new URL("../localm/model_manager/registry.py", import.meta.url), "utf8");
+const MODEL_TYPES = [...REGISTRY.match(/^MODEL_TYPES = frozenset\(\{([^}]*)\}\)/m)[1].matchAll(/'([^']+)'/g)]
+  .map((found) => found[1]);
 
-  select().value = "text-encoder";
-  select().dispatchEvent(new window.Event("change"));
-  await tick();
-  assert.deepEqual(calls[0].body, { model: "flux", model_type: "text-encoder" });
-  assert.equal(window.document.getElementById("toast").textContent, "„flux“ ist jetzt vom Typ Text-Encoder");
-});
+for (const lang of ["en", "de", "es", "fr"]) {
+  test(`models-set-type: ${lang} shows each registry type as its plain name`, async () => {
+    const catalog = lang === "en" ? null
+      : JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf8"));
+    const calls = [];
+    const models = [
+      { name: "flux", active: false, loaded: false, model_type: "diffusion-unet", size_bytes: 100 },
+    ];
+    const list = makeFetch(models, calls);
+    let detailType = null;
+    const { window } = loadAppWithPages({ fetchImpl: async (url, opts) => {
+      const u = String(url);
+      if (catalog && u.includes(`/i18n/${lang}.json`)) {
+        return { ok: true, status: 200, json: async () => catalog, text: async () => JSON.stringify(catalog) };
+      }
+      if (u.startsWith("/v1/models/")) {
+        return { ok: true, status: 200, json: async () => ({ aliases: [], model_type: detailType }), text: async () => "" };
+      }
+      return list(url, opts);
+    } });
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    if (catalog) {
+      runScript(window, `window.__p = applyLanguage("${lang}");`);
+      await window.__p;
+    }
+    await window.refreshModelsPage();
+    await tick();
+    const select = () => window.document.querySelector("#models-table tbody tr select");
+    const names = [...select().options].map((o) => [o.value, o.textContent]);
+    assert.deepEqual(names.map(([value]) => value).sort(), [...MODEL_TYPES].sort());
+    for (const [value, name] of names) assert.equal(name, value, `the drop-down names ${value}`);
+
+    const tabbed = window.typesWithOwnTab();
+    for (const type of MODEL_TYPES) {
+      if (!tabbed.has(type)) assert.equal(window.typeLabel(type), type, `the group heading names ${type}`);
+      detailType = type;
+      await window.showModelDetail("flux");
+      await tick();
+      assert.equal(window.document.querySelector("#modal-body .type-badge").textContent, type, `the details name ${type}`);
+    }
+
+    select().value = "text-encoder";
+    select().dispatchEvent(new window.Event("change"));
+    await tick();
+    assert.deepEqual(calls[0].body, { model: "flux", model_type: "text-encoder" });
+    assert.match(window.document.getElementById("toast").textContent, / text-encoder$/);
+  });
+}

@@ -29,7 +29,7 @@ localm pull llama3.2-3b
 After a download in the terminal, `localm list` shows the full name, here `Llama-3.2-3B-Instruct-Q4_K_M`. `localm run`, `gui`,
 `serve` and the speed tests also take the short name. All other commands, the coding agent and other programs need the full one.
 
-On the **Models** page, choose one from **Recommended models** in the **Add a model** card and press **Add**.
+On the **Models** page, choose one from **Quick start** in the **Add a model** card and press **Add**.
 
 Any other model is named by where it comes from. This works in the terminal and in the text box of **Add a model**:
 
@@ -243,7 +243,7 @@ localm alias daily small-qwen
 - `alias` adds a name for the same file.
 
 Names can have letters, digits, dots, hyphens and underscores. Any other character becomes a hyphen. On the page, use **rename**
-and **other name** on the model's row.
+and **alias** on the model's row.
 
 ## Correct the type of a model
 

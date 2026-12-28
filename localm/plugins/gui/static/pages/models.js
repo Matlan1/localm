@@ -7,7 +7,7 @@ import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, r
 import { pickDirectory } from "../app/picker.js";
 import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
-import { hasKey, onLanguageReload, t, tn } from "../app/i18n.js";
+import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -65,14 +65,6 @@ const TYPE_HINT_KEYS = {
   "planner": "models.typeHint.planner",
 };
 
-// The name of a registry type in the language of the page. A type without a
-// name of its own is shown as the registry writes it.
-export function typeName(type) {
-  if (type === UNTAGGED_TYPE) return `(${t("models.typeSelect.notSet")})`;
-  const key = "models.type." + String(type).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-  return hasKey(key) ? t(key) : type;
-}
-
 // The type reported for a registry entry with no recorded model_type. The route
 // still sends `model_type: "llm"` for such an entry, plus
 // `model_type_recorded: false`; an absent flag means recorded. Not
@@ -116,7 +108,7 @@ export function typesWithOwnTab() {
 }
 
 // A group heading borrows the tab strip's own label. A type with no tab has no
-// label to borrow and shows the name of the type.
+// label to borrow and shows its raw registry value.
 export function typeLabel(type) {
   const nav = $("models-tab-nav");
   if (nav && /^[a-z0-9-]+$/i.test(type)) {
@@ -128,7 +120,7 @@ export function typeLabel(type) {
       if (text) return text;
     }
   }
-  return typeName(type);
+  return type === UNTAGGED_TYPE ? `(${t("models.typeSelect.notSet")})` : type;
 }
 
 // Heading order: the tab strip's order first, then any remaining known type,
@@ -670,7 +662,7 @@ export async function refreshModelsPage() {
       typeSel.appendChild(none);
     }
     for (const type of MODEL_TYPE_OPTIONS) {
-      const opt = el("option", "", typeName(type));
+      const opt = el("option", "", type);
       opt.value = type;
       if (!untagged && (m.model_type || "llm") === type) opt.selected = true;
       typeSel.appendChild(opt);
@@ -684,7 +676,7 @@ export async function refreshModelsPage() {
         });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) { toast(data.detail || t("models.setType.failed"), true); return; }
-        toast(t("models.setType.toast", { name: m.name, type: typeName(typeSel.value) }));
+        toast(t("models.setType.toast", { name: m.name, type: typeSel.value }));
         refreshModelsPage();
         refreshPerfEstimate();
       } finally { typeSel.disabled = false; }
@@ -1030,7 +1022,7 @@ export async function showModelDetail(name, wanted = () => true) {
       row.appendChild(el("span", "t", label));
       if (rowKind === "type") {
         row.appendChild(el("span", "type-badge type-" + modelType,
-                            modelUntagged ? t("models.typeSelect.notSet") : typeName(modelType)));
+                            modelUntagged ? t("models.typeSelect.notSet") : modelType));
         // Rendered beside the type, not as a row of its own, so an unconfirmed
         // capability renders nothing at all.
         const visBadge = visionBadge(data.vision);
@@ -1477,7 +1469,7 @@ function discRepoRow(m, gpus) {
   // Best-effort HF classification, DISPLAY ONLY - never gates whether a result
   // is shown.
   if (m.detected_type) {
-    head.appendChild(el("span", "type-badge type-" + m.detected_type, typeName(m.detected_type)));
+    head.appendChild(el("span", "type-badge type-" + m.detected_type, m.detected_type));
   }
   // Architecture family, MoE-ness and param count from discover.py's
   // classified-row fields - display only, never gating which results show, and
