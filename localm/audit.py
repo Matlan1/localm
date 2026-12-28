@@ -549,7 +549,7 @@ class NullAuditLog:
     def reopen(self) -> None:
         pass
 
-    def close(self) -> None:
+    def close(self, end_record: bool = True) -> None:
         pass
 
 
@@ -669,17 +669,18 @@ class AuditLog:
              "lesson": str(e.get("lesson", ""))[:200]}
             for e in (episodes or [])]})
 
-    def close(self) -> None:
-        """Write the "session ended" record and close the file, once. A second
-        close does nothing: the file is already closed, and writing to it would
-        log a failed write for a trail that is complete. A write that fails
-        for another reason still warns (``_write``)."""
+    def close(self, end_record: bool = True) -> None:
+        """Write the "session ended" record, unless *end_record* is False, and close
+        the file, once. A second close does nothing: the file is already closed, and
+        writing to it would log a failed write for a trail that is complete. A write
+        that fails for another reason still warns (``_write``)."""
         with self._close_lock:
             if self._close_started:
                 return
             self._close_started = True
         try:
-            self._write("system", {"msg": "session ended"})
+            if end_record:
+                self._write("system", {"msg": "session ended"})
             self._fh.close()
         except Exception as e:
             logger.warning("AuditLog close failed: %s", e)
@@ -812,7 +813,8 @@ class SessionRecorder:
 
     :meth:`current` resolves ``effective_mode(surface)`` on every call and,
     when it differs from the mode in force, switches: to privacy, the audit log
-    is closed and nothing is recorded; from privacy, a new audit log is opened;
+    is closed without writing to it and nothing is recorded; from privacy, a new
+    audit log is opened;
     between log and full, the same audit log stays open and only the transcript
     is added (full) or dropped (log). Nothing is recorded under a mode the user
     has left.
@@ -878,7 +880,7 @@ class SessionRecorder:
             self._failed_mode = None
             result = (audit, transcript, wanted)
         if old is not None:
-            old.close()
+            old.close(end_record=result[2] != SessionMode.PRIVACY)
         return result
 
     @property
@@ -887,7 +889,9 @@ class SessionRecorder:
         return self.current()[2]
 
     def close(self) -> None:
-        """Close the open audit log; later :meth:`current` calls record nothing."""
+        """Close the open audit log; later :meth:`current` calls record nothing.
+        The log gets its "session ended" record unless the config names privacy
+        mode."""
         with self._lock:
             if self._closed:
                 return
@@ -895,7 +899,7 @@ class SessionRecorder:
             old = self._audit
             self._kept = (self._audit, self._transcript)
             self._audit, self._transcript = NullAuditLog(), None
-        old.close()
+        old.close(end_record=effective_mode(self._surface) != SessionMode.PRIVACY)
 
     def reopen(self) -> None:
         """Record again after :meth:`close`, in the same audit log and transcript.

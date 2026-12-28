@@ -406,7 +406,7 @@ class TestServerModeFollowsTheConfig:
         md = _session_text(tmp_path, "*_server.md")
         assert "said in full" in log and "said in full" in md
         assert "said in privacy" not in log + md
-        assert log.rstrip().endswith('"data": {"msg": "session ended"}}')
+        assert "session ended" not in log
 
     def test_switching_full_to_privacy_mid_stream_does_not_record_that_reply(self, tmp_path):
         engine = _engine()
@@ -494,6 +494,25 @@ class TestSessionRecorder:
             assert transcript is not None and transcript is not transcript_full
             recorder.close()
         assert len(list(tmp_path.glob("*.jsonl"))) == 1
+
+    @pytest.mark.parametrize("seen_first", [True, False],
+                             ids=["switched by a read", "closed without a read"])
+    def test_nothing_is_written_to_the_log_after_privacy_is_switched_on(
+            self, tmp_path, seen_first):
+        from localm.audit import SessionRecorder
+        config = _Config("log")
+        with patch("localm.audit._SESSIONS_DIR", tmp_path), \
+             patch("localm.config.load_config", side_effect=config.load):
+            recorder = SessionRecorder("server", label="server")
+            log = recorder.current()[0]
+            before = log.path.read_bytes()
+            config.set_mode("privacy")
+            if seen_first:
+                assert recorder.current()[2] == SessionMode.PRIVACY
+            recorder.close()
+        assert log.path.read_bytes() == before
+        assert log._fh.closed
+        assert list(tmp_path.glob("*.jsonl")) == [log.path]
 
     def test_close_ends_the_log_and_reports_privacy_after(self, tmp_path, caplog):
         from localm.audit import SessionRecorder
