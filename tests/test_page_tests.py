@@ -224,7 +224,7 @@ def test_the_program_writes_that_every_test_is_needed(pt, monkeypatch, tmp_path)
 
 
 def test_a_text_with_its_places_filled_in_belongs_to_the_test_that_spells_it(needs):
-    german = json.dumps({"plugins.done": "{name}: fertig"}), json.dumps({"plugins.done": "{name} ist aus"})
+    german = json.dumps({"jobs.left": "{n}: fertig"}), json.dumps({"jobs.left": "{n} ist aus"})
     tests = {**TESTS, "tests-js/busy.test.mjs": 'assert.equal(toast.textContent, "Bilder (image): fertig");',
              "tests-js/near.test.mjs": 'assert.equal(toast.textContent, "fertig: alles");'}
     assert needs({DE: german}, tests) == WORDS | {"busy"}
