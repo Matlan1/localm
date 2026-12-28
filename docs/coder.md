@@ -444,6 +444,18 @@ A session on the page and a [scheduled job](jobs.md) follow the project too:
   `model` and `auto_approve` of the project.
 - In a job, a project can lower the turn limit. It can raise or remove it only when you [trusted](#trust-a-project) the project.
 
+When tools go missing from `always_confirm` during a task, whatever changed the file, the coder still asks each time before them, in
+this session and in later ones. What you change yourself between two tasks counts at once.
+
+A line under the task and at the start of each later session names these tools. On the page it has two buttons, in a terminal session
+two keys:
+
+- **Put them back** (`p`) writes them into the file again.
+- **Stop asking every time** (`s`) ends it.
+
+In privacy mode this holds until LocaLM is closed, because nothing is written then. Otherwise LocaLM keeps the tool names in its data
+folder, with a checksum of the project folder.
+
 A value that cannot be used, for example a tool name with a typing mistake in `always_confirm`, is named when the session starts. When
 the file itself cannot be read, nothing starts until you fix or remove it.
 

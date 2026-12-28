@@ -705,7 +705,7 @@ class CoderSession:
             elif replay or after is not None:
                 first = [] if after is None else [(None, {"type": "reset"})]
                 first += [(None, e) for e in self.history]
-                first.append((self._number, {"type": "replay_done"}))
+                first.append((self._number, {"type": "replay_done", "asks_kept": self._kept_asks()}))
             self._join(q, [e for _, e in first])
         return first, q
 
@@ -1223,6 +1223,7 @@ class CoderSession:
         self.cwd = cwd
         self._drop_offer()
         self._say_project_notes()
+        self._say_kept_asks()
         self.verify_cmd = self.agent.verify_cmd
         self.verify_reason = (
             None if self.restricted or self.verify_off or self.verify_cmd is not None
@@ -1548,6 +1549,8 @@ class CoderSession:
             "created_at": self.created_at,
             "pending_confirm": bool(self._pending),
             "allowed_tools": sorted(self.allowed_tools),
+            # The tools that went missing from the project's always_confirm and still ask.
+            "asks_kept": self._kept_asks(),
             "changed_files": len(self.agent.changed_files()),
             # What this session verifies with, so the GUI can show the real gate
             # instead of leaving the user to guess whether one is running.
@@ -1571,6 +1574,20 @@ class CoderSession:
             # has-it-or-not, never a file count.
             "has_patch": self.patch_mode and self.agent.has_patch(),
         }
+
+    def settle_kept_asks(self, put_back: bool, names: list[str]) -> list[str]:
+        """Agent.settle_kept_asks, and which tools are still kept."""
+        self.agent.settle_kept_asks(put_back, names)
+        return self._say_kept_asks()
+
+    def _say_kept_asks(self) -> list[str]:
+        """Tell the page which tools are kept now."""
+        names = self._kept_asks()
+        self._push({"type": "asks_settled", "names": names})
+        return names
+
+    def _kept_asks(self) -> list[str]:
+        return [] if self.restricted else sorted(getattr(self.agent, "kept_asks", ()))
 
     def current_patch(self) -> str:
         """The accumulated patch-mode diff, WITHOUT consuming it.

@@ -18,14 +18,16 @@ from .turn_limit import validate_max_turns
 class Demands(NamedTuple):
     """*always_confirm*: the tools that ask before every use. *values*: ``max_turns``,
     ``max_tokens``, ``temperature``, ``repeat_penalty`` and ``seed``, each only when the
-    project sets it. *mistakes*: one sentence per setting that cannot be used as it is."""
+    project sets it. *mistakes*: one sentence per setting that cannot be used as it is.
+    *kept*: those of *always_confirm* that the settings no longer name (kept_asks.py)."""
     always_confirm: frozenset[str]
     values: dict[str, Any]
     mistakes: tuple[str, ...]
+    kept: frozenset[str] = frozenset()
 
     def notes(self) -> list[str]:
-        """What the user is told at the start of a session."""
-        names = [name for name in self.always_confirm if _is_tool(name)]
+        """What the user is told at the start of a session, without :func:`kept_note`."""
+        names = [name for name in self.always_confirm - self.kept if _is_tool(name)]
         asks = [f"In this project the coder asks before each use of: {_names(names)}."] if names else []
         return [*asks, *self.mistakes]
 
@@ -73,17 +75,45 @@ def _is_tool(name: str) -> bool:
     return name in TOOL_REGISTRY or name.startswith(("mcp_", "plugin_"))
 
 
+def kept_note(names) -> str:
+    """What the user is told about the *names* that went missing from always_confirm."""
+    return (f"During a task these went missing from always_confirm: {_names(names)}. The coder "
+            "still asks each time before these tools.")
+
+
 def code_tools() -> frozenset[str]:
     """Every tool that runs code of the project."""
     from .tools.registry import TOOL_REGISTRY
     return frozenset(name for name, tool in TOOL_REGISTRY.items() if tool.executes_project_code)
 
 
+def with_code_tools(names) -> list[str]:
+    """*names* with code_tools() in place of the entry that stands for them."""
+    from .agent.constants import EXECUTES_PROJECT_CODE
+    names = list(names)
+    return names if EXECUTES_PROJECT_CODE not in names else [
+        *(name for name in names if name != EXECUTES_PROJECT_CODE), *sorted(code_tools())]
+
+
+def _name_list(asked) -> list[str] | None:
+    names = [asked] if isinstance(asked, str) else asked
+    return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else None
+
+
+def listed_tools(path: Path) -> tuple[str, ...]:
+    """The tools the ``always_confirm`` of the settings file *path* names, in their order,
+    none when it is no list of names. Raises ProjectConfigUnreadable."""
+    from .agent.constants import EXECUTES_PROJECT_CODE
+    names = _name_list(read_project_config_file(path).get("always_confirm", [])) or []
+    return tuple(dict.fromkeys(n for n in names if n == EXECUTES_PROJECT_CODE or _is_tool(n)))
+
+
 def project_demands(cwd: Path) -> Demands:
     """The demands of the project *cwd* belongs to. A value that cannot be used is left out
     and named in ``mistakes``; an ``always_confirm`` that is no list of names stands for
-    code_tools(). Raises ProjectConfigUnreadable."""
-    from .agent.constants import EXECUTES_PROJECT_CODE
+    code_tools(). What kept_asks.py keeps for the project is in force too. Raises
+    ProjectConfigUnreadable."""
+    from . import kept_asks
     from .tools.registry import TOOL_REGISTRY
     try:
         path = find_project_config(Path(cwd))
@@ -103,19 +133,19 @@ def project_demands(cwd: Path) -> Demands:
         except (ValueError, TypeError, OverflowError):
             mistakes.append(mistake)
     asked = config.get("always_confirm", [])
-    names = [asked] if isinstance(asked, str) else asked
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+    names = _name_list(asked)
+    if names is None:
         names = sorted(code_tools())
         mistakes.append("The project's always_confirm must be a list of tool names. Until it is, "
                         "every tool that runs commands or tests asks.")
-    if EXECUTES_PROJECT_CODE in names:
-        names = [name for name in names if name != EXECUTES_PROJECT_CODE] + sorted(code_tools())
+    names = with_code_tools(names)
     for name in names:
         if not _is_tool(name):
             near = difflib.get_close_matches(name, TOOL_REGISTRY, 1)
             mistakes.append(f"The project's always_confirm names {_names([name])}, but there is no "
                             "such tool." + (f" Did you mean {near[0]}?" if near else ""))
-    return Demands(frozenset(names), values, tuple(mistakes))
+    kept = frozenset(with_code_tools(kept_asks.kept(cwd))) - frozenset(names)
+    return Demands(frozenset(names) | kept, values, tuple(mistakes), kept)
 
 
 def unreadable(error: Exception) -> str:

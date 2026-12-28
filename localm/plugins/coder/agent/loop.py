@@ -1060,6 +1060,9 @@ class _LoopMixin:
         def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult: ...
 
         def _root_agent(self) -> Any: ...
+        def _look_at_list(self, begin: bool = False) -> None: ...
+        _gone_asks: frozenset
+        kept_asks: frozenset
 
         checks_asker: Any
 
@@ -1426,6 +1429,8 @@ class _LoopMixin:
         self._tests_not_begun = ""
         if again:
             return
+        if self.parent is None:
+            self._look_at_list(begin=True)
         self._checks_refused = self._hooks_left_out = False
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
@@ -1959,6 +1964,7 @@ class _LoopMixin:
             self.finish_checkpoint()
 
         finally:
+            self._root_agent()._look_at_list()
             # Auto-run from an approved plan lasts for this run only.
             self._end_plan_autorun()
             self._disarm_forced_call()
@@ -3689,6 +3695,13 @@ class _LoopMixin:
                 self._emit("info", text=rest.strip())
                 self._audit.notice("run_end", notes.strip())
             left = [self._review_partial, *self._hook_objections.still_open()]
+            if self.parent is None:
+                self._look_at_list()
+                if gone := self._gone_asks & self.kept_asks:
+                    from ..demands import kept_note
+                    left.append(kept_note(gone))
+                    if not self.restricted:
+                        self._emit("info", code="asks_kept", text=left[-1], names=sorted(self.kept_asks))
             text += notes + "".join(f"\n\n[{line}]" for line in left if line)
         return text
 

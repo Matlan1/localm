@@ -11,6 +11,7 @@ from typing import Any
 
 import localm.plugins.coder.cli as _cli
 from ..agent import Agent
+from ..demands import kept_note
 from ..display import print_error, print_info, print_success, print_warning
 from ..testcalls import RED, runs_tests, unknown_run
 from ..testresults import SAID
@@ -75,7 +76,13 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
                                   **mode)
     told = False
     for attempt in range(1, max_iters + 1):
-        outcome = _run_verify(until_cmd, work_dir)
+        said = agent._gone_asks
+        try:
+            outcome = _run_verify(until_cmd, work_dir)
+        finally:
+            agent._look_at_list()
+        if not interactive and (gone := agent._gone_asks - said):
+            print_info(kept_note(gone), to_stderr=True)
         code, output = outcome
         did_not_start = _launch_failed(outcome)
         if code == 0:

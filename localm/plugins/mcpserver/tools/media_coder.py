@@ -743,7 +743,10 @@ def build(engines: EngineCache, coder_shell: bool = False,
         note = routing_note(run.decision)
         if note:
             meta = "\n\n" + note + meta[1:]
-        said = "".join(f"\n\n[project] {note}" for note in run.agent.demand_notes)
+        from localm.plugins.coder.demands import kept_note
+        kept = run.agent.kept_asks - run.agent._gone_asks      # what went in this run is in its text
+        said = "".join(f"\n\n[project] {note}" for note in [
+            *run.agent.demand_notes, *([kept_note(kept)] if kept else [])])
         text = result.response + ("\n\n[denied] " + denied if denied else "") + said + meta
         return text, not (result.success or result.end == TESTS_FAIL), result.end
 

@@ -36,6 +36,7 @@ from .. import project_checks
 from ..review_guard import classify_sensitive_changes, render_warning
 from ..tools.git import ensure_private_state_ignored
 from .goal import _run_goal_loop
+from .kept_cli import say_kept_asks
 
 _AT_MENTION_RE = re.compile(
     r"(?:^|(?<=\s))@([A-Za-z0-9_./\\-]+(?::\d+(?:-\d+)?)?)(?=\s|$|[.,;!?])"
@@ -363,6 +364,7 @@ def _repl(agent: Agent) -> None:
             user_input, agent.cwd,
             scope_allows=agent._scope_allows if agent.scope else None)
         user_input = "\n".join([typed, *pasted]).strip()
+        kept = agent.kept_asks
 
         try:
             # The saved checkpoint is not cleared before the turn; the turn
@@ -409,6 +411,8 @@ def _repl(agent: Agent) -> None:
             break
 
         _ask_about_jobs(agent)
+        if agent.kept_asks - kept:
+            say_kept_asks(agent)
 
 
 def _ask_about_jobs(agent: Agent) -> None:
@@ -612,6 +616,7 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                     print_info(f"Working directory: {new_dir}")
                     for note in agent.demand_notes:
                         print_info(note)
+                    say_kept_asks(agent)
                     if had_goal is not None and agent.goal_cmd is None:
                         print_info("Goal mode off: the folder changed. Set it again with /goal.")
                     from .hooks_cli import resolve_hook_trust

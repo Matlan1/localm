@@ -1391,7 +1391,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
                          "creating key is not allowed to choose, so it ran in "
                          "the project root instead. Re-create it with the owner "
                          "key or a coder:full key to choose a directory.")
-        notes += [f"[jobs] {note}" for note in demands.mistakes]
+        from localm.plugins.coder.demands import kept_note
+        notes += [f"[jobs] {note}" for note in [
+            *demands.mistakes, *([kept_note(demands.kept)] if demands.kept else [])]]
         if notes:
             joined = "\n\n".join(notes)
             out = f"{joined}\n\n{out}" if out else joined
