@@ -234,6 +234,25 @@ def test_a_file_that_appears_between_two_parts_is_kept_and_no_part_stays_behind(
                                        *(gguf_repack.copy_path(p, 2).name for p in sources)])
 
 
+def test_a_part_that_cannot_be_taken_away_again_is_named(tmp_path, monkeypatch):
+    from localm.model_manager import placing
+    names = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]
+    sources = [_model(tmp_path / name, seed=i)[0] for i, name in enumerate(names)]
+    first, second = (gguf_repack.copy_path(source) for source in sources)
+    real = placing.move_new
+
+    def _move(src, dest):
+        if dest == second:
+            raise FileExistsError(str(dest))
+        if src == first:
+            raise PermissionError("in use")
+        real(src, dest)
+    monkeypatch.setattr(placing, "move_new", _move)
+    with pytest.raises(gguf_repack.ConversionImpossible, match=f"Not restored: {first.name}"):
+        gguf_repack.convert_to_copy(sources[0])
+    assert _names(tmp_path) == sorted([*names, first.name])
+
+
 def test_the_name_a_listed_model_has_for_its_missing_file_is_not_written(tmp_path):
     from localm.config import load_registry
     from localm.model_manager.convert import convert_registered
@@ -250,9 +269,15 @@ def test_a_model_that_cannot_be_read_while_compared_writes_no_second_copy(tmp_pa
     src, _ = _model(tmp_path / "m.gguf")
     gguf_repack.convert_to_copy(src)
 
-    def _fails(_type, _data):
-        raise OSError("the drive went away")
-    monkeypatch.setattr(gguf_repack, "convert_blocks", _fails)
+    real = gguf_repack.convert_blocks
+    calls = []
+
+    def _fails_once(kind, data):
+        calls.append(kind)
+        if len(calls) == 1:
+            raise OSError("the drive went away")
+        return real(kind, data)
+    monkeypatch.setattr(gguf_repack, "convert_blocks", _fails_once)
     with pytest.raises(OSError, match="went away"):
         gguf_repack.convert_to_copy(src)
     assert _names(tmp_path) == ["m-converted-Q2_0.gguf", "m.gguf"]

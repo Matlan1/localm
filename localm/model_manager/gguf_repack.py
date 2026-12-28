@@ -656,12 +656,18 @@ def _place_new(written: dict, names: Callable[[int], dict], number: int, listed:
                 placed.append(part)
             return targets
         except OSError as exc:
-            for part in placed:
-                placing.move_new(targets[part], written[part])
-            if not isinstance(exc, FileExistsError):
+            stuck = []
+            for back in placed:
+                try:
+                    placing.move_new(targets[back], written[back])
+                except OSError as failed:
+                    logger.warning("gguf conversion: could not take %s away again (%s)", targets[back], failed)
+                    stuck.append(targets[back].name)
+            if stuck or not isinstance(exc, FileExistsError):
+                left = f" Not restored: {', '.join(stuck)}." if stuck else " No file of the model was changed."
                 raise ConversionImpossible(
-                    f"{targets[part].name} could not be put in place ({exc}). No file of the model was "
-                    "changed. Close any program that has it open and convert again.") from exc
+                    f"{targets[part].name} could not be put in place ({exc}).{left} Close any program that has "
+                    "it open and convert again.") from exc
 
 
 def _existing_parts(src: Path) -> list[Path]:

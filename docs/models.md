@@ -90,7 +90,7 @@ If it does not, LocaLM can convert the model to Q2_0, the 2-bit format of llama.
 you load such a model on the page or with `localm run`, LocaLM asks how to convert it:
 
 - **As a copy:** a second file named `<name>-converted-Q2_0.gguf`, which is added to your list as its own model. If another
-  file has that name, the copy is named `<name>-converted-Q2_0-2.gguf` (then `-3` and so on) and the other file stays.
+  file, or a model on your list, has that name, the copy is named `<name>-converted-Q2_0-2.gguf` (then `-3` and so on) and the other file stays.
 - **In place:** the new file replaces yours.
 
 You can also press **Convert** on the model's row, or run one of these:
