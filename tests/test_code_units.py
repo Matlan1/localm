@@ -217,3 +217,42 @@ def test_a_new_entry_does_not_change_its_table(cu):
     assert cu.changed_units(listed, listed.replace("label=2", "label=3")) == {'FIELDS["two"]'}
     mixed = "SIZES = [1, 2, 3]\n"
     assert cu.changed_units(mixed, "SIZES = [1, 2, 4]\n") == {"SIZES"}
+
+
+COMMANDS = {"localm.keys": '''import click
+
+
+@click.group()
+def main():
+    pass
+
+
+@main.group("key")
+def key_group():
+    pass
+
+
+@key_group.command("list")
+def key_list():
+    return _rows()
+
+
+@main.command()
+def show_ports():
+    return 1
+
+
+def _rows():
+    return []
+'''}
+COMMAND_TESTS = {
+    "tests/test_key_list.py": "def test_a(runner, main):\n    assert runner.invoke(main, ['key', 'list'])\n",
+    "tests/test_list.py": "def test_a(runner, main):\n    assert runner.invoke(main, ['rag', 'list'])\n",
+    "tests/test_ports.py": "def test_a(run):\n    assert run([PYTHON, '-m', 'localm', 'show-ports'])\n",
+    "tests/test_word.py": "def test_a():\n    assert {'key': 'list'}\n",
+}
+
+
+def test_a_command_needs_the_tests_that_call_it_in_the_terminals_words(needs):
+    assert needs("localm.keys", "return []", "return [1]", COMMAND_TESTS, COMMANDS) == {"key_list"}
+    assert needs("localm.keys", "return 1", "return 2", COMMAND_TESTS, COMMANDS) == {"ports"}

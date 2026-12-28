@@ -46,7 +46,8 @@ class Unit(NamedTuple):
     string without a blank included), those it reads from an object as *attrs*, how it reaches
     each as *links* (``name``, ``.attribute``, ``owner.attribute``, ``module:name`` for an import, ``'word`` for a string), the *routes* it answers, whether it is a
     method, and whether it is *hidden* inside a function, where no other module reaches it. An
-    *entry* of a table is used by its key."""
+    *entry* of a table is used by its key. *commands* are the terminal commands it is registered for, each with the group
+    it is registered at."""
     dump: str
     names: frozenset[str]
     attrs: frozenset[str]
@@ -55,6 +56,7 @@ class Unit(NamedTuple):
     method: bool = False
     hidden: bool = False
     entry: bool = False
+    commands: tuple[tuple[str, str], ...] = ()
 
 
 def _spell(root: ast.AST, without: frozenset[int] = frozenset()) -> tuple[str, frozenset[str], frozenset[str], frozenset[str]]:
@@ -120,6 +122,18 @@ def _routes(node: ast.AST) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _commands(node: ast.AST) -> tuple[tuple[str, str], ...]:
+    """``(the name of the group function, the command)`` of every terminal command *node* is registered for."""
+    found = []
+    for dec in getattr(node, "decorator_list", ()):
+        if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr in ("command", "group"):
+            named = [arg.value for arg in dec.args[:1] if isinstance(arg, ast.Constant)] + [
+                kw.value.value for kw in dec.keywords if kw.arg == "name" and isinstance(kw.value, ast.Constant)]
+            group = dec.func.value.id if isinstance(dec.func.value, ast.Name) else ""
+            found.append((group, str(named[0]) if named else node.name.replace("_", "-")))
+    return tuple(found)
+
+
 def _assigned(stmt: ast.stmt) -> list[str]:
     targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, (ast.AnnAssign, ast.AugAssign)) else []
     return [one.id for one in targets if isinstance(one, ast.Name)] if all(isinstance(one, ast.Name) for one in targets) else []
@@ -154,10 +168,11 @@ def units(source: str) -> tuple[dict[str, Unit], str, frozenset[str]] | None:
     rest: list[ast.AST] = []
 
     def add(name: str, node: ast.AST, method: bool = False, hidden: bool = False) -> None:
-        new = Unit(*_spell(node), _routes(node), method, hidden)
+        new = Unit(*_spell(node), _routes(node), method, hidden, commands=_commands(node))
         if name in found:
             old = found[name]
-            new = Unit(old.dump + new.dump, old.names | new.names, old.attrs | new.attrs, old.links | new.links, old.routes + new.routes, method, hidden)
+            new = Unit(old.dump + new.dump, old.names | new.names, old.attrs | new.attrs, old.links | new.links, old.routes + new.routes, method, hidden,
+                       commands=old.commands + new.commands)
         found[name] = new
 
     def inside(node: ast.AST, prefix: str, of_class: bool, hidden: bool) -> None:
@@ -314,6 +329,19 @@ class Reader:
         return {test: f"names route {route} of {mod}" for route in routes if len(route) > 1 for test in self.tests.files
                 if route in self.tests.text(test)}
 
+    def calling(self, mod: str, commands: tuple[tuple[str, str], ...]) -> dict[str, str]:
+        """The test files that call one of *commands* in the terminal's words: ``["key", "list"]``."""
+        found = {}
+        for group, command in commands:
+            above = self._unit(mod, group)
+            before = rf"""["']{re.escape(above.commands[0][1])}["']\s*,\s*""" if above and above.commands else (
+                r"""(?:[\[(]\s*|localm["']\s*,\s*)""")
+            said = re.compile(rf"""{before}["']{re.escape(command)}["']""")
+            for test in self._tests_with.get(command.split("-")[0], ()):
+                if said.search(self.tests.text(test)):
+                    found[test] = f"calls the command {command} of {mod}"
+        return found
+
     def _index_of(self, mod: str) -> tuple[dict[str, set[str]], frozenset[str]]:
         """The units of *mod* by each of their links, and the links of its other statements."""
         read = units(self.read(self.sources[mod]))
@@ -385,8 +413,11 @@ class Reader:
             for home, name, more in open_:
                 if not name:
                     continue
-                routes = one.routes if (one := self._unit(home, name)) else ()
+                one = self._unit(home, name)
+                routes = one.routes if one else ()
                 here = self.answering(home, name, routes) if routes else self.spelling(home, name)
+                if one and one.commands:
+                    here = {**self.calling(home, one.commands), **here}
                 wide = len(here) > HUB
                 for test, why in self._about(here, mod, unit).items():
                     found.setdefault(test, why if (home, name) == (mod, unit) else f"{why}, which uses {_called(unit)}")
