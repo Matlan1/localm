@@ -108,16 +108,17 @@ def needs(cu):
 
 
 @pytest.mark.parametrize("before,after,changed", [
-    ('"""Save it."""', '"""Save the note."""', set()),
+    ('"""Save it."""', '"""Save the note."""', {"save_note"}),
     ("LIMIT = 5", "LIMIT = 5  # five", set()),
     ("LIMIT = 5", "LIMIT = 6", {"LIMIT"}),
     ("return text.strip()", "return text", {"_clean"}),
     ("self.name = name", "self.name = str(name)", {"Store.__init__"}),
     ("def _alone(value):", "def _single(value):", {"_alone", "_single"}),
-    ("from localm.paths import folder", "from localm.files import folder", {"save_note"}),
+    ("from localm.paths import folder", "from localm.files import folder", {"save_note", "import folder"}),
     ("import json\n", "", {"import json"}),
     ("import json\n", "import json\nimport os\n", set()),
     ("LIMIT = 5", "LIMIT = 5\nprint(LIMIT)", None),
+    ("import json\n", "import json\nfrom os import *\n", None),
     ("return text.strip()", "return text.strip(", None),
 ])
 def test_the_definitions_a_change_touches(cu, before, after, changed):
@@ -256,3 +257,51 @@ COMMAND_TESTS = {
 def test_a_command_needs_the_tests_that_call_it_in_the_terminals_words(needs):
     assert needs("localm.keys", "return []", "return [1]", COMMAND_TESTS, COMMANDS) == {"key_list"}
     assert needs("localm.keys", "return 1", "return 2", COMMAND_TESTS, COMMANDS) == {"ports"}
+
+
+@pytest.mark.parametrize("before,after,changed", [
+    ("def f():\n    return 1\n\n\nf = wrap(f)\n", "def f():\n    return 2\n\n\nf = wrap(f)\n", {"f"}),
+    ("X = {1}\nX |= {2}\n", "X = {3}\nX |= {2}\n", {"X"}),
+    ('F = [S("a", 1), S("b", 2), S("a", 3)]\n', 'F = [S("a", 9), S("b", 2), S("a", 3)]\n', {'F["a"]'}),
+    ('T = {"a": 1, "b": 2}\n', 'T = {"b": 2, "a": 1}\n', {"T"}),
+    ("if A:\n    def f():\n        return 1\n", "if A:\n    def f():\n        return 2\n", None),
+])
+def test_what_is_written_twice_reordered_or_inside_a_condition_counts(cu, before, after, changed):
+    assert cu.changed_units(before, after) == changed
+
+
+PASSED_ON = {
+    "localm.pack": "from localm.pack.deep import helper\n",
+    "localm.pack.deep": "def helper():\n    return 1\n",
+    "localm.user": "from localm.pack import helper\n\n\ndef consume():\n    return helper()\n",
+}
+PASSED_ON_TESTS = {
+    "tests/test_consume.py": "from localm.user import consume\n\n\ndef test_a():\n    assert consume()\n",
+    "tests/test_front.py": "from localm.pack import helper\n\n\ndef test_a():\n    assert helper()\n",
+    "tests/test_nothing.py": "import localm.pack\n\n\ndef test_a():\n    assert localm.pack\n",
+}
+
+
+def test_a_name_passed_on_by_another_module_is_followed_through_it(needs):
+    assert needs("localm.pack.deep", "return 1", "return 2", PASSED_ON_TESTS, PASSED_ON) == {"consume", "front"}
+    assert needs("localm.pack", "from localm.pack.deep import helper", "from localm.pack.other import helper",
+                 PASSED_ON_TESTS, PASSED_ON) == {"consume", "front"}
+    assert needs("localm.pack", "from localm.pack.deep import helper\n", "", PASSED_ON_TESTS, PASSED_ON) == {"consume", "front"}
+
+
+BUILT_ON = {
+    "localm.base": "class Base:\n    def run_it(self):\n        return 1\n\n\ndef drive(x):\n    return x.run_it()\n",
+    "localm.child": "from localm.base import Base\n\n\nclass Child(Base):\n    pass\n",
+}
+
+
+def test_a_method_needs_the_tests_of_the_classes_built_on_its_class(needs):
+    tests = {"tests/test_drive.py": "from localm.base import drive\n\n\ndef test_a():\n    assert drive(1)\n",
+             "tests/test_child.py": "from localm.child import Child\n\n\ndef test_a():\n    assert Child()\n"}
+    assert needs("localm.base", "return 1", "return 2", tests, BUILT_ON) == {"drive", "child"}
+
+
+def test_a_widely_used_name_keeps_its_tests_when_no_word_of_the_change_tells_them_apart(needs, cu, monkeypatch):
+    monkeypatch.setattr(cu, "HUB", 3)
+    tests = {f"tests/test_{n}.py": "from localm.store import save_note\n\n\ndef test_a():\n    assert save_note('a')\n" for n in range(5)}
+    assert needs("localm.store", "folder() / _clean(text)", "folder() / (brandnew := _clean(text))", tests) == set("01234")

@@ -2129,3 +2129,13 @@ def test_real_tree_a_settings_entry_addition_is_a_targeted_selection(monkeypatch
     monkeypatch.setattr(mod, "_read",
                         lambda rel: changed if rel == "localm/settings_schema.py" else real_read(rel))
     assert len(mod._by_file(["localm/settings_schema.py"], graph, depth=1)) > narrow
+
+
+def test_a_test_that_reaches_a_module_through_a_helper_of_the_tests_stays(repo):
+    mod, root = repo
+    (root / "tests/_maker.py").write_text("from localm.b import func\n\n\ndef made():\n    return func()\n", encoding="utf-8")
+    (root / "tests/test_made.py").write_text("from tests._maker import made\n\n\ndef test_m():\n    assert made()\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "maker")
+    _edit(root, "localm/b.py", "return 1", "return 2")
+    assert "tests/test_made.py" in _select(mod, ["localm/b.py"], depth=1)

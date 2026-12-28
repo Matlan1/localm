@@ -2134,6 +2134,8 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
         return reasons
     others = [rel for rel in changed if rel not in known]
     kept = set(_by_file(others, graph, depth, base_ref, max_share)) if others else set()
+    helpers = {user for mod in known.values() for user in graph.reverse.get(mod, ()) if not graph.sources[user].startswith("localm/")}
+    kept |= graph.tests_importing(helpers)
     reading = {t for t, (patterns, _) in _TREE_SCANNERS.items() for rel in known if any(fnmatch.fnmatchcase(rel, p) for p in patterns)}
     return {t: [about[t], *whys] if t in about else whys for t, whys in reasons.items() if t in kept or t in about or t in reading}
 
