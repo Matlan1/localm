@@ -34,7 +34,7 @@ _DEFINED = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)|^(\w+)[ 
 #: changed definition that no more than this many spell.
 HUB = 60
 #: How many levels of users above a definition that tests spell are followed too.
-EXTRA = 3
+EXTRA = 9
 #: A definition with more users than this is a tool of the whole program: its users are not followed.
 USERS = 25
 _IMPORT = "import "
