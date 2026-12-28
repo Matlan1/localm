@@ -286,7 +286,7 @@ def test_a_name_passed_on_by_another_module_is_followed_through_it(needs):
     assert needs("localm.pack.deep", "return 1", "return 2", PASSED_ON_TESTS, PASSED_ON) == {"consume", "front"}
     assert needs("localm.pack", "from localm.pack.deep import helper", "from localm.pack.other import helper",
                  PASSED_ON_TESTS, PASSED_ON) == {"consume", "front"}
-    assert needs("localm.pack", "from localm.pack.deep import helper\n", "", PASSED_ON_TESTS, PASSED_ON) == {"consume", "front"}
+    assert needs("localm.pack", "from localm.pack.deep import helper\n", "HERE = 1\n", PASSED_ON_TESTS, PASSED_ON) == {"consume", "front"}
 
 
 BUILT_ON = {

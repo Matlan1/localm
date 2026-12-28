@@ -328,9 +328,10 @@ class Reader:
                 return found[0][unit]
         return None
 
-    def _about(self, tests: dict[str, str], mod: str, unit: str) -> dict[str, str]:
+    def _about(self, tests: dict[str, str], mod: str, unit: str, own_tests: bool = True) -> dict[str, str]:
         """Of more than HUB *tests*, those that spell a word that came or went in *unit* (any word of it when none did) and that
-        no more than HUB test files spell."""
+        no more than HUB test files spell. Where none does, all of them when they are the *own_tests* of the unit, and none
+        when they are those of something that uses it."""
         if len(tests) <= HUB or (one := self._unit(mod, unit)) is None:
             return tests
         old = units(self.before.get(mod, ""))
@@ -339,7 +340,7 @@ class Reader:
             own = {word for word in some if len(word) > 4 and self._spread(word) <= HUB}
             if kept := {test: f"{why}, and {min(own & self._words[test])}" for test, why in tests.items() if own & self._words[test]}:
                 return kept
-        return tests
+        return tests if own_tests else {}
 
     def _spread_of(self, word: str) -> int:
         return len(self._tests_with.get(word, ()))
@@ -449,7 +450,7 @@ class Reader:
                 if one and one.commands:
                     here = {**self.calling(home, one.commands), **here}
                 wide = len(here) > HUB
-                for test, why in self._about(here, mod, unit).items():
+                for test, why in self._about(here, mod, unit, (home, name) == (mod, unit)).items():
                     found.setdefault(test, why if (home, name) == (mod, unit) else f"{why}, which uses {_called(unit)}")
                 if routes or wide or (here and more >= self.extra):
                     continue
