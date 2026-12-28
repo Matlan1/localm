@@ -118,6 +118,11 @@ def _select(mod, changed, depth=0, base_ref="HEAD"):
     return mod.select(changed, mod.Graph(), depth=depth, base_ref=base_ref)
 
 
+def _by_file(mod, changed, depth=0, base_ref="HEAD"):
+    """The first step of select(): by the changed files, before the definitions narrow it."""
+    return mod._by_file(changed, mod.Graph(), depth=depth, base_ref=base_ref)
+
+
 # --------------------------------------------------------------------------- #
 #  The answers the copies of the script share                                 #
 # --------------------------------------------------------------------------- #
@@ -1501,7 +1506,7 @@ def test_a_version_only_change_to_the_package_init_selects_the_version_readers(v
 def test_any_other_change_to_the_package_init_still_selects_its_importers(version_repo):
     mod, root = version_repo
     _edit(root, "localm/__init__.py", '"1.0"', '"1.1"\nOTHER = 2')
-    selected = _select(mod, ["localm/__init__.py"])
+    selected = _by_file(mod, ["localm/__init__.py"])
     assert "names localm" in selected["tests/test_a.py"]
     assert "tests/test_names_version_file.py" not in selected
     assert "tests/test_spells_version.py" not in selected
@@ -1749,32 +1754,57 @@ def test_a_config_key_addition_selects_the_table_readers_and_the_tests_naming_th
 def test_a_changed_config_default_selects_every_importer(config_repo):
     mod, root = config_repo
     _edit(root, "localm/config.py", '"alpha": 1,', '"alpha": 2,')
-    selected = _select(mod, ["localm/config.py"], depth=1)
+    selected = _by_file(mod, ["localm/config.py"], depth=1)
     assert _module_wide(selected)
     assert "tests/test_user.py" in selected
+
+
+def test_a_changed_config_default_needs_the_tests_of_that_key_and_the_table_readers(config_repo):
+    mod, root = config_repo
+    (root / "tests/test_names_alpha.py").write_text("def test_a():\n    assert {'alpha': 1}\n", encoding="utf-8")
+    (root / "localm/user.py").write_text("from localm import config\n\n\ndef first():\n    return config.load()['alpha']\n", encoding="utf-8")
+    (root / "tests/test_first.py").write_text("from localm.user import first\n\n\ndef test_a():\n    assert first()\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "readers")
+    _edit(root, "localm/config.py", '"alpha": 1,', '"alpha": 2,')
+    selected = _select(mod, ["localm/config.py"], depth=1)
+    assert "tests/test_first.py" in selected and "tests/test_imports_config.py" not in selected
+    assert "tests/test_reads_defaults.py" in selected
+
+
+def test_a_test_of_another_definition_of_the_module_is_not_needed(repo):
+    mod, root = repo
+    (root / "localm/b.py").write_text("def func():\n    return 1\n\n\ndef other():\n    return 2\n", encoding="utf-8")
+    (root / "tests/test_other.py").write_text("from localm.b import other\n\n\ndef test_o():\n    assert other() == 2\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "two")
+    (root / "localm/b.py").write_text("def func():\n    return 3\n\n\ndef other():\n    return 2\n", encoding="utf-8")
+    selected = _select(mod, ["localm/b.py"])
+    assert {"tests/test_b.py", "tests/test_patch.py"} <= set(selected) and "tests/test_other.py" not in selected
+    assert "tests/test_other.py" in _by_file(mod, ["localm/b.py"])
 
 
 def test_a_removed_config_key_selects_every_importer(config_repo):
     mod, root = config_repo
     _edit(root, "localm/config.py", '    "gamma": "x",\n', "")
-    assert _module_wide(_select(mod, ["localm/config.py"]))
+    assert _module_wide(_by_file(mod, ["localm/config.py"]))
     _edit(root, "localm/config.py", *_ADD_KEY)
-    assert _module_wide(_select(mod, ["localm/config.py"]))
+    assert _module_wide(_by_file(mod, ["localm/config.py"]))
 
 
 def test_a_code_change_in_the_config_module_selects_every_importer(config_repo):
     mod, root = config_repo
     _edit(root, "localm/config.py", "return dict(DEFAULT_CONFIG)", "return DEFAULT_CONFIG")
-    assert _module_wide(_select(mod, ["localm/config.py"]))
+    assert _module_wide(_by_file(mod, ["localm/config.py"]))
     _edit(root, "localm/config.py", *_ADD_KEY)
-    assert _module_wide(_select(mod, ["localm/config.py"]))
+    assert _module_wide(_by_file(mod, ["localm/config.py"]))
 
 
 def test_a_config_key_added_beside_a_changed_default_selects_every_importer(config_repo):
     mod, root = config_repo
     _edit(root, "localm/config.py", *_ADD_KEY)
     _edit(root, "localm/config.py", '"gamma": "x",', '"gamma": "y",')
-    assert _module_wide(_select(mod, ["localm/config.py"]))
+    assert _module_wide(_by_file(mod, ["localm/config.py"]))
 
 
 def test_a_config_key_addition_beside_another_change_keeps_that_changes_selection(config_repo):
@@ -1793,7 +1823,7 @@ def test_the_config_readers_never_make_max_share_leave_out_another_changes_impor
     graph = mod.Graph()
     assert len(graph.test_files) == 19
     held = {}
-    selected = mod.select(["localm/config.py", "localm/b.py"], graph, depth=1, max_share=0.45, held=held)
+    selected = mod._by_file(["localm/config.py", "localm/b.py"], graph, depth=1, max_share=0.45, held=held)
     assert selected["tests/test_a.py"] == ["imports localm.a (1 hop(s) from a change)"]
     assert held == {}
     assert _CONFIG_READERS <= set(selected)
@@ -1807,7 +1837,7 @@ def test_a_config_key_addition_already_committed_is_seen_from_its_base(config_re
     selected = _select(mod, ["localm/config.py"], base_ref=base)
     assert "tests/test_names_new_key.py" in selected
     assert "tests/test_imports_config.py" not in selected
-    assert _module_wide(_select(mod, ["localm/config.py"]))
+    assert _module_wide(_by_file(mod, ["localm/config.py"]))
 
 
 _ADDED_INSIDE = _CONFIG.replace('    "gamma": "x",\n', '    "gamma": "x",\n    # New.\n    "delta": 0,\n')
@@ -1878,7 +1908,13 @@ def test_real_tree_a_config_key_addition_is_a_targeted_selection(monkeypatch):
     assert 0 < len(selected) <= 0.25 * len(graph.test_files)
     changed = source.replace('"plugins_enabled": [],', '"plugins_enabled": ["chat"],')
     monkeypatch.setattr(mod, "_read", lambda rel: changed if rel == "localm/config.py" else real_read(rel))
-    assert len(mod.select(["localm/config.py"], graph)) > 0.25 * len(graph.test_files)
+    every = mod._by_file(["localm/config.py"], graph, depth=1)
+    assert len(every) > 0.25 * len(graph.test_files)
+    url = source.replace('"bugreport_upload_url": "', '"bugreport_upload_url": "x', 1)
+    assert url != source
+    monkeypatch.setattr(mod, "_read", lambda rel: url if rel == "localm/config.py" else real_read(rel))
+    selected = mod.select(["localm/config.py"], graph, depth=1)
+    assert "tests/test_config_validation.py" in selected and len(selected) < 0.6 * len(every)
 
 
 # --------------------------------------------------------------------------- #
@@ -1952,11 +1988,11 @@ def test_a_settings_entry_addition_selects_the_table_readers_and_the_tests_namin
 def test_a_changed_settings_entry_selects_every_importer(schema_repo):
     mod, root = schema_repo
     _edit(root, "localm/settings_schema.py", '"Alpha", options', '"Alpha two", options')
-    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+    assert _schema_wide(_by_file(mod, ["localm/settings_schema.py"], depth=1))
     _edit(root, "localm/settings_schema.py", '    SettingField("alpha", "Alpha two", options=LEVELS),\n',
           '    SettingField("alpha", "Alpha two", options=LEVELS),\n'
           '    SettingField("schema_probe_key", "Probe", options=LEVELS),\n')
-    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+    assert _schema_wide(_by_file(mod, ["localm/settings_schema.py"], depth=1))
 
 
 def test_a_settings_entry_added_beside_an_added_import_selects_every_importer(schema_repo):
@@ -1964,7 +2000,7 @@ def test_a_settings_entry_added_beside_an_added_import_selects_every_importer(sc
     _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
     _edit(root, "localm/settings_schema.py", "from dataclasses import dataclass\n",
           "import os\nfrom dataclasses import dataclass\n")
-    selected = _select(mod, ["localm/settings_schema.py"], depth=1)
+    selected = _by_file(mod, ["localm/settings_schema.py"], depth=1)
     assert _schema_wide(selected)
 
 
@@ -1972,20 +2008,20 @@ def test_a_settings_entry_added_beside_a_function_change_selects_every_importer(
     mod, root = schema_repo
     _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
     _edit(root, "localm/settings_schema.py", "return list(CORE_FIELDS)", "return CORE_FIELDS")
-    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+    assert _schema_wide(_by_file(mod, ["localm/settings_schema.py"], depth=1))
 
 
 def test_a_removed_settings_entry_selects_every_importer(schema_repo):
     mod, root = schema_repo
     _edit(root, "localm/settings_schema.py", '    SettingField("alpha", "Alpha", options=LEVELS),\n', "")
-    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+    assert _schema_wide(_by_file(mod, ["localm/settings_schema.py"], depth=1))
 
 
 def test_an_unparseable_settings_schema_selects_every_importer(schema_repo):
     mod, root = schema_repo
     _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
     _edit(root, "localm/settings_schema.py", "return list(CORE_FIELDS)", "return list(CORE_FIELDS")
-    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+    assert _schema_wide(_by_file(mod, ["localm/settings_schema.py"], depth=1))
 
 
 def test_a_config_key_and_a_settings_entry_addition_together_stay_targeted(schema_repo):
@@ -2003,7 +2039,7 @@ def test_a_config_key_addition_beside_a_changed_settings_entry_selects_every_imp
     mod, root = schema_repo
     _edit(root, "localm/config.py", *_ADD_KEY)
     _edit(root, "localm/settings_schema.py", '"Beta",', '"Beta two",')
-    selected = _select(mod, ["localm/config.py", "localm/settings_schema.py"], depth=1)
+    selected = _by_file(mod, ["localm/config.py", "localm/settings_schema.py"], depth=1)
     assert _schema_wide(selected)
     assert "tests/test_imports_config.py" not in selected
 
@@ -2093,4 +2129,14 @@ def test_real_tree_a_settings_entry_addition_is_a_targeted_selection(monkeypatch
     changed = added.replace("MAX_CORS_ORIGINS = 500", "MAX_CORS_ORIGINS = 501")
     monkeypatch.setattr(mod, "_read",
                         lambda rel: changed if rel == "localm/settings_schema.py" else real_read(rel))
-    assert len(mod.select(["localm/settings_schema.py"], graph, depth=1)) > narrow
+    assert len(mod._by_file(["localm/settings_schema.py"], graph, depth=1)) > narrow
+
+
+def test_a_test_that_reaches_a_module_through_a_helper_of_the_tests_stays(repo):
+    mod, root = repo
+    (root / "tests/_maker.py").write_text("from localm.b import func\n\n\ndef made():\n    return func()\n", encoding="utf-8")
+    (root / "tests/test_made.py").write_text("from tests._maker import made\n\n\ndef test_m():\n    assert made()\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "maker")
+    _edit(root, "localm/b.py", "return 1", "return 2")
+    assert "tests/test_made.py" in _select(mod, ["localm/b.py"], depth=1)

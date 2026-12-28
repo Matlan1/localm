@@ -49,6 +49,13 @@ A test file is selected when any of these holds:
     in, with the ones naming such a module; when no module uses it, the test
     files that name pyproject.toml or uv.lock, which read the dependency set.
 
+Of the test files that only changed modules of localm select, those stay that are
+about the definitions the change touches (code_units.py: functions, methods,
+classes, constants and the entries of a table, followed through the ones that
+use them); a module stands for all of its definitions when the change touches
+other statements at its top level. The scans of _TREE_SCANNERS stay. This never
+adds a test file.
+
 A version bump selects the tests that read the version instead of every test
 file: the files that spell the project version (VERSION, localm/__init__.py
 when only its __version__ string differs, the [project] version of
@@ -158,6 +165,7 @@ from typing import NamedTuple
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_units  # noqa: E402
 import page_tests  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -2079,7 +2087,60 @@ def _read_conftest(old_source: str, new_source: str, graph: Graph, test_text
     return None, tests, modules
 
 
+def _by_definition(changed: list[str], graph: Graph, base_ref: str) -> tuple[dict[str, str], dict[str, str]]:
+    """``{file: module}`` of the localm modules in *changed* whose change code_units can read by definition, and
+    ``{test file: reason}`` of the test files that are about those definitions."""
+    def inside(mods) -> dict[str, str]:
+        return {m: graph.sources[m] for m in mods if graph.sources[m].startswith("localm/")}
+    read = functools.cache(_read)
+    found: dict[str, tuple[str, set[str]]] = {}
+    before: dict[str, str] = {}
+    own = version_bump(changed, base_ref)[0]
+    for rel, additions in ((_CONFIG_MODULE, config_key_additions), (_SCHEMA_MODULE, schema_entry_additions)):
+        if rel in changed and additions(_read_at(base_ref, rel), read(rel)):
+            own.add(rel)
+    for rel in (rel for rel in changed if rel not in own):
+        mod = module_name(rel) if rel.startswith("localm/") and rel.endswith(".py") else ""
+        old = _read_at(base_ref, rel) if mod in graph.sources else ""
+        if old != read(rel) and (units := code_units.changed_units(old, read(rel))) is not None:
+            found[rel], before[mod] = (mod, units), old
+    about: dict[str, str] = {}
+    if found:
+        reader = code_units.Reader(inside(graph.sources), read, lambda mod: set(inside(graph.reverse.get(mod, ()))),
+                                   code_units.Tests(graph.test_files, read, graph.test_imports), before)
+        for mod, units in found.values():
+            for unit in sorted(units):
+                for test, why in reader.reach(mod, unit).items():
+                    about.setdefault(test, why)
+            keys = {unit.split('["', 1)[1][:-2] for unit in units if unit.endswith('"]')}
+            if keys and graph.sources[mod] in (_CONFIG_MODULE, _SCHEMA_MODULE):
+                for test, whys in config_key_readers(graph, keys, read, f"{graph.sources[mod]} changes these entries").items():
+                    about.setdefault(test, whys[0])
+    return {rel: mod for rel, (mod, _) in found.items()}, about
+
+
 def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HEAD",
+           max_share: float | None = None,
+           held: dict[str, float] | None = None,
+           reach: dict[str, int] | None = None,
+           forced: list[str] | None = None,
+           scanned: set[str] | None = None) -> dict[str, list[str]]:
+    """{test file: reasons} for the test files *changed* affects, as _by_file finds them. Of the test files that only
+    localm modules select whose change can be read by definition (_by_definition), those about the changed definitions."""
+    scans: set[str] = set() if scanned is None else scanned
+    reasons = _by_file(changed, graph, depth, base_ref, max_share, held, reach, forced, scans)
+    known, about = _by_definition(changed, graph, base_ref)
+    if not known or len(reasons) == len(graph.test_files):
+        return reasons
+    others = [rel for rel in changed if rel not in known]
+    kept = set(_by_file(others, graph, depth, base_ref, max_share)) if others else set()
+    helpers = {user for mod in known.values() for user in graph.reverse.get(mod, ()) if not graph.sources[user].startswith("localm/")}
+    kept |= graph.tests_importing(helpers)
+    reading = {t for t, (patterns, _) in _TREE_SCANNERS.items() for rel in known if any(fnmatch.fnmatchcase(rel, p) for p in patterns)}
+    return {t: [about[t], *whys] if t in about else whys for t, whys in reasons.items() if t in kept or t in about or t in reading}
+
+
+def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HEAD",
            max_share: float | None = None,
            held: dict[str, float] | None = None,
            reach: dict[str, int] | None = None,
