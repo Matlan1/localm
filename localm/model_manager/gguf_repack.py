@@ -295,19 +295,6 @@ def needs_conversion(path: Path) -> bool:
     return not all(runtime_reads_type(t) for t in _convertible_types(path))
 
 
-def _is_converted(path: Path) -> bool:
-    """Whether *path* (any part of a split model) reads as a GGUF file and holds
-    no tensor of a type in ``CONVERTIBLE_TYPES``. Never raises."""
-    try:
-        return not _parts_need_conversion(path)
-    except (ConversionImpossible, OSError):
-        return False
-
-
-def _parts_need_conversion(path: Path) -> bool:
-    return any(_file_growth(p) > 0 for p in _parts(Path(path)))
-
-
 def needs_conversion_message(path: str | Path, name: Optional[str] = None) -> str:
     """Why the model at *path*, registered as *name*, cannot be loaded as it is,
     and how to convert it."""
@@ -316,11 +303,11 @@ def needs_conversion_message(path: str | Path, name: Optional[str] = None) -> st
             f"the model's card on the Models page, or run: localm convert {name or '<model>'}")
 
 
-def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
-                  should_cancel: Optional[Callable[[], bool]]) -> str:
-    """Write *src* to *dst* with every convertible tensor stored as Q2_0 and
-    everything else unchanged, and return the sha256 of the tensor data written.
-    *step* gets the bytes of tensor data read."""
+def _converted(src: Path, step: Callable[[int], None],
+               should_cancel: Optional[Callable[[], bool]]):
+    """The converted form of the one GGUF file *src*, every convertible tensor stored as Q2_0 and
+    everything else unchanged: its bytes in order, as ``(piece, piece is tensor data)``. *step*
+    gets the bytes of tensor data read."""
     layout = _layout(src)
     if not layout.alignment_ok:
         raise ConversionImpossible(f"{src.name} has an unusable general.alignment")
@@ -339,8 +326,7 @@ def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
         if data_start + t.offset + sizes[-1] > kept_size:
             raise ConversionImpossible(f"{src.name} is shorter than its tensors "
                                        "(an incomplete download or a damaged file)")
-    digest = hashlib.sha256()
-    with open(src, "rb") as f, open(dst, "wb") as out:
+    with open(src, "rb") as f:
         kvs = bytearray()
         for key, start, end in layout.kv_spans:
             f.seek(start)
@@ -366,9 +352,11 @@ def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
                 + struct.pack("<QQ", len(layout.tensors), len(layout.kv_spans))
                 + bytes(kvs) + bytes(infos))
         out_start = _align_up(len(head), align)
-        out.write(head + bytes(out_start - len(head)))
+        yield head + bytes(out_start - len(head)), False
+        written = out_start
         for t, size, new_offset in zip(layout.tensors, sizes, offsets, strict=True):
-            out.write(bytes(out_start + new_offset - out.tell()))
+            yield bytes(out_start + new_offset - written), False
+            written = out_start + new_offset
             f.seek(data_start + t.offset)
             block = GGML_TYPE_BLOCKS[t.ggml_type][2]
             remaining = size
@@ -381,26 +369,66 @@ def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
                 remaining -= len(chunk)
                 data = (convert_blocks(t.ggml_type, chunk)
                         if t.ggml_type in CONVERTIBLE_TYPES else chunk)
-                digest.update(data)
-                out.write(data)
+                yield data, True
+                written += len(data)
                 step(len(chunk))
-        out.write(bytes(_align_up(out.tell(), align) - out.tell()))
+        yield bytes(_align_up(written, align) - written), False
+
+
+def _convert_file(src: Path, dst: Path, step: Callable[[int], None],
+                  should_cancel: Optional[Callable[[], bool]]) -> str:
+    """Write the converted form of *src* (:func:`_converted`) to *dst* and return the sha256
+    of the tensor data written."""
+    digest = hashlib.sha256()
+    with open(dst, "wb") as out:
+        for piece, is_tensor_data in _converted(src, step, should_cancel):
+            if is_tensor_data:
+                digest.update(piece)
+            out.write(piece)
         out.flush()
         os.fsync(out.fileno())
     return digest.hexdigest()
+
+
+def _holds_conversion_of(path: Path, src: Path, step: Callable[[int], None],
+                         should_cancel: Optional[Callable[[], bool]]) -> bool:
+    """Whether the file at *path* is, byte for byte, the converted form of the one GGUF file
+    *src*. False when *path* cannot be opened or read; an OSError of *src* is raised."""
+    def _not_read(exc: OSError) -> bool:
+        logger.debug("gguf conversion: %s is not taken as the copy (%s)", path.name, exc)
+        return False
+
+    try:
+        f = open(path, "rb")
+    except OSError as exc:
+        return _not_read(exc)
+    with f:
+        for piece, _is_tensor_data in _converted(src, step, should_cancel):
+            try:
+                found = f.read(len(piece))
+            except OSError as exc:
+                return _not_read(exc)
+            if found != piece:
+                return False
+        try:
+            return not f.read(1)
+        except OSError as exc:
+            return _not_read(exc)
 
 
 # ------------------------------------------------------------------ #
 #  Writing                                                            #
 # ------------------------------------------------------------------ #
 
-def copy_path(src: Path) -> Path:
+def copy_path(src: Path, number: int = 1) -> Path:
     """Where the converted copy of the GGUF model *src* goes: beside it, under
-    its name with ``-converted-Q2_0`` (ahead of a split model's part number)."""
+    its name with ``-converted-Q2_0`` (ahead of a split model's part number).
+    *number* 2 and up adds ``-<number>`` behind those words."""
     src = Path(src)
     part = re.search(r"-\d{5}-of-\d{5}$", src.stem)
     cut = part.start() if part else len(src.stem)
-    return src.with_name(src.stem[:cut] + _COPY_MARK + src.stem[cut:] + src.suffix)
+    mark = _COPY_MARK if number == 1 else f"{_COPY_MARK}-{number}"
+    return src.with_name(src.stem[:cut] + mark + src.stem[cut:] + src.suffix)
 
 
 def _data_digest(path: Path) -> str:
@@ -493,11 +521,13 @@ def _locked(src: Path, cancel):
         lock.release()
 
 
-def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: str) -> None:
+def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: str,
+                     place: Optional[Callable[[dict], dict]] = None) -> dict:
     """Write the converted form of each part of *src* to a file beside its target, check
     every one, then move each to ``targets[part]``. Nothing is moved, and every
     written file is deleted, unless all parts wrote and checked. *how* ends the
-    announced line."""
+    announced line. *place*, given the written files by part, moves them instead and
+    returns the paths they got by part. Returns the paths by part."""
     parts = list(targets)
     sizes = [p.stat().st_size for p in parts]
     total = sum(sizes)
@@ -530,7 +560,10 @@ def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: 
             digest = _convert_file(part, written[part], _step,
                                    cancel.is_set if cancel is not None else None)
             _check(written[part], part, digest)
+        if place is not None:
+            return place(written)
         _put_in_place(written, targets)
+        return targets
     finally:
         _running.pop(src.name, None)
         for tmp in written.values():
@@ -593,6 +626,52 @@ def _take_back(placed: list) -> list:
     return stuck
 
 
+def _listed_files() -> set:
+    """The files the models on the list have, present or not, as ``normcase`` of the real path."""
+    from localm.config import load_registry
+    from .registry import _entry_path
+
+    return {os.path.normcase(os.path.realpath(path)) for path in map(_entry_path, load_registry().values()) if path}
+
+
+def _is_taken(path: Path, listed: set) -> bool:
+    return os.path.lexists(path) or os.path.normcase(os.path.realpath(path)) in listed
+
+
+def _place_new(written: dict, names: Callable[[int], dict], number: int, listed: set) -> dict:
+    """Move each written file of *written* to its path in ``names(n)``, for the first ``n`` from
+    *number* on at which no name is taken, and return those paths by part. No file is replaced.
+    All or none: raises ConversionImpossible when one cannot be moved."""
+    from . import placing
+
+    while True:
+        targets = names(number)
+        number += 1
+        if any(_is_taken(t, listed) for t in targets.values()):
+            continue
+        placed: list = []
+        moving = next(iter(targets.values()))
+        try:
+            for part, tmp in written.items():
+                moving = targets[part]
+                placing.move_new(tmp, moving)
+                placed.append(part)
+            return targets
+        except OSError as exc:
+            stuck = []
+            for back in placed:
+                try:
+                    placing.move_new(targets[back], written[back])
+                except OSError as failed:
+                    logger.warning("gguf conversion: could not take %s away again (%s)", targets[back], failed)
+                    stuck.append(targets[back].name)
+            if stuck or not isinstance(exc, FileExistsError):
+                left = f" Not restored: {', '.join(stuck)}." if stuck else " No file of the model was changed."
+                raise ConversionImpossible(
+                    f"{moving.name} could not be put in place ({exc}).{left} Close any program that has "
+                    "it open and convert again.") from exc
+
+
 def _existing_parts(src: Path) -> list[Path]:
     parts = _parts(src)
     missing = [p.name for p in parts if not p.is_file()]
@@ -609,13 +688,35 @@ def _refuse_unconvertible(src: Path) -> None:
         raise ConversionImpossible(reason)
 
 
+def _is_copy(targets: dict, cancel, progress) -> bool:
+    """Whether every ``targets[part]`` is the converted form of that *part*. *progress* is
+    called as ``(bytes_done, bytes_total)`` of the parts read."""
+    total = sum(p.stat().st_size for p in targets)
+    done = 0
+    name = next(iter(targets)).name
+
+    def _step(n: int) -> None:
+        nonlocal done
+        done = min(total, done + n)
+        _running[name] = done * 100 // total if total else 100
+        if progress is not None:
+            progress(done, total)
+
+    _running[name] = 0
+    try:
+        return all(_holds_conversion_of(target, part, _step, cancel.is_set if cancel is not None else None)
+                   for part, target in targets.items())
+    finally:
+        _running.pop(name, None)
+
+
 def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,
                     progress: Optional[Callable[[int, int], None]] = None,
                     folder: Optional[Path] = None) -> Path:
     """Write the converted copy of the GGUF model *src* into *folder*, or beside it (every
-    part of a split one), and return its path (named by :func:`copy_path`). The model's own files
-    are not touched. A copy already there that needs no conversion is returned
-    as it is.
+    part of a split one), and return its path (named by :func:`copy_path`). No file is replaced:
+    a name that a file has, or that a model on the list has for its file, moves the copy to the
+    next number. Files that are byte for byte the converted form of *src* are returned as they are.
 
     *cancel* is an object with ``is_set()``; *announce* receives one line before
     writing starts; *progress* is called as ``(bytes_done, bytes_total)``.
@@ -624,18 +725,22 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
     src = Path(src)
     parts = _existing_parts(src)
     _refuse_unconvertible(src)
+    def _names(number: int) -> dict:
+        return {p: (folder or p.parent) / copy_path(p, number).name for p in parts}
+
     with _locked(src, cancel):
-        targets = {p: (folder or p.parent) / copy_path(p).name for p in parts}
-        first = targets[parts[0]]
-        there = [t for t in targets.values() if t.exists()]
-        if there:
-            if len(there) == len(parts) and _is_converted(first):
-                return first
-            raise ConversionImpossible(f"{there[0].name} already exists in {first.parent}; "
-                                       "move or delete it, then convert again")
-        _write_converted(src, targets, cancel, announce, progress,
-                         "Your file is not changed.")
-    return first
+        listed = _listed_files()
+        number = 1
+        while True:
+            targets = _names(number)
+            if not any(_is_taken(t, listed) for t in targets.values()):
+                break
+            if all(os.path.lexists(t) for t in targets.values()) and _is_copy(targets, cancel, progress):
+                return targets[parts[0]]
+            number += 1
+        targets = _write_converted(src, targets, cancel, announce, progress, "Your file is not changed.",
+                                   lambda written: _place_new(written, _names, number, listed))
+    return targets[parts[0]]
 
 
 def convert_in_place(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,

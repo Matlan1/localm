@@ -132,12 +132,164 @@ def test_converting_in_place_replaces_the_file_with_the_same_weights(tmp_path):
     assert _names(tmp_path) == ["m.gguf"]
 
 
-def test_another_file_under_the_copy_name_is_not_overwritten(tmp_path):
-    src, _ = _model(tmp_path / "m.gguf")
+def test_another_file_under_the_copy_name_is_kept_and_the_copy_takes_the_next_name(tmp_path):
+    src, tensors = _model(tmp_path / "m.gguf")
     (tmp_path / "m-converted-Q2_0.gguf").write_bytes(b"mine")
-    with pytest.raises(gguf_repack.ConversionImpossible, match="already exists"):
-        gguf_repack.convert_to_copy(src)
+    (tmp_path / "m-converted-Q2_0-2.gguf").mkdir()
+    copy = gguf_repack.convert_to_copy(src)
+    assert copy == tmp_path / "m-converted-Q2_0-3.gguf"
     assert (tmp_path / "m-converted-Q2_0.gguf").read_bytes() == b"mine"
+    _check_weights(copy, tensors)
+    assert gguf_repack.convert_to_copy(src) == copy
+
+
+def _variant(path, what: str):
+    """_model() with one thing changed that leaves every name and shape as it was."""
+    src, tensors = _model(path)
+    changed = dict.fromkeys(("converted weights", "unchanged weights", "metadata"), False)
+    changed[what] = True
+    rows = []
+    for name, dims, kind, data in tensors:
+        if changed["converted weights"] and name == "blk.0.ffn_up.weight":
+            data = data[:2] + bytes(b ^ 0xFF for b in data[2:4]) + data[4:]
+        if changed["unchanged weights"] and name == "output_norm.weight":
+            data = struct.pack("<8f", *range(1, 9))
+        rows.append((name, dims, kind, data))
+    kv = struct.pack("<Q", 17) + b"general.file_type" + struct.pack("<II", 4, 141)
+    extra = [kv]
+    if changed["metadata"]:
+        extra.append(struct.pack("<Q", 12) + b"general.name" + struct.pack("<IQ", 8, 5) + b"other")
+    return write_gguf(src, rows, extra_kvs=tuple(extra)), rows
+
+
+@pytest.mark.parametrize("what", ["converted weights", "unchanged weights", "metadata"])
+def test_two_models_of_one_name_and_shape_each_get_their_own_copy(tmp_path, what):
+    shared = tmp_path / "shared"
+    for folder in (tmp_path / "a", tmp_path / "b", shared):
+        folder.mkdir()
+    one, one_tensors = _model(tmp_path / "a" / "model.gguf")
+    other, other_tensors = _variant(tmp_path / "b" / "model.gguf", what)
+    first = gguf_repack.convert_to_copy(one, folder=shared)
+    before = first.read_bytes()
+    second = gguf_repack.convert_to_copy(other, folder=shared)
+    assert second.name == "model-converted-Q2_0-2.gguf"
+    assert first.read_bytes() == before
+    _check_weights(first, one_tensors)
+    _check_weights(second, other_tensors)
+    said = []
+    assert gguf_repack.convert_to_copy(one, folder=shared, announce=said.append) == first
+    assert gguf_repack.convert_to_copy(other, folder=shared, announce=said.append) == second
+    assert not said, "a finished copy is taken, not written again"
+    assert _names(shared) == ["model-converted-Q2_0-2.gguf", "model-converted-Q2_0.gguf"]
+
+
+def test_a_copy_cut_short_is_not_taken(tmp_path):
+    src, _ = _model(tmp_path / "m.gguf")
+    first = gguf_repack.convert_to_copy(src)
+    whole = first.read_bytes()
+    for content in (whole[:-40], whole + b"more"):
+        first.write_bytes(content)
+        copy = gguf_repack.convert_to_copy(src)
+        assert copy != first and copy.read_bytes() == whole
+        copy.unlink()
+
+
+def test_a_split_copy_whose_later_part_is_another_models_is_not_taken(tmp_path):
+    parts = [_model(tmp_path / f"s-0000{i}-of-00002.gguf", seed=i)[0] for i in (1, 2)]
+    first = gguf_repack.convert_to_copy(parts[0])
+    _model(parts[1], seed=3)
+    copy = gguf_repack.convert_to_copy(parts[0])
+    assert copy.name == "s-converted-Q2_0-2-00001-of-00002.gguf"
+    assert first.is_file()
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_file_that_appears_while_the_copy_is_written_is_kept(tmp_path, split):
+    names = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"] if split else ["m.gguf"]
+    sources = [_model(tmp_path / name, seed=i)[0] for i, name in enumerate(names)]
+    taken = gguf_repack.copy_path(sources[-1])
+    copy = gguf_repack.convert_to_copy(sources[0], announce=lambda _line: taken.write_bytes(b"theirs"))
+    assert taken.read_bytes() == b"theirs"
+    assert copy.name == gguf_repack.copy_path(sources[0], 2).name and copy.is_file()
+    assert _names(tmp_path) == sorted([*names, taken.name,
+                                       *(gguf_repack.copy_path(p, 2).name for p in sources)])
+
+
+def test_a_file_that_appears_between_two_parts_is_kept_and_no_part_stays_behind(tmp_path, monkeypatch):
+    from localm.model_manager import placing
+    names = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]
+    sources = [_model(tmp_path / name, seed=i)[0] for i, name in enumerate(names)]
+    theirs = gguf_repack.copy_path(sources[1])
+    real = placing.move_new
+
+    def _move(src, dest):
+        if dest == theirs and not theirs.exists():
+            theirs.write_bytes(b"theirs")
+        real(src, dest)
+    monkeypatch.setattr(placing, "move_new", _move)
+    copy = gguf_repack.convert_to_copy(sources[0])
+    assert theirs.read_bytes() == b"theirs"
+    assert copy == gguf_repack.copy_path(sources[0], 2)
+    assert _names(tmp_path) == sorted([*names, theirs.name,
+                                       *(gguf_repack.copy_path(p, 2).name for p in sources)])
+
+
+def test_a_part_that_cannot_be_taken_away_again_is_named(tmp_path, monkeypatch):
+    from localm.model_manager import placing
+    names = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]
+    sources = [_model(tmp_path / name, seed=i)[0] for i, name in enumerate(names)]
+    first, second = (gguf_repack.copy_path(source) for source in sources)
+    real = placing.move_new
+
+    def _move(src, dest):
+        if dest == second:
+            raise FileExistsError(str(dest))
+        if src == first:
+            raise PermissionError("in use")
+        real(src, dest)
+    monkeypatch.setattr(placing, "move_new", _move)
+    with pytest.raises(gguf_repack.ConversionImpossible, match=f"Not restored: {first.name}"):
+        gguf_repack.convert_to_copy(sources[0])
+    assert _names(tmp_path) == sorted([*names, first.name])
+
+
+def test_the_name_a_listed_model_has_for_its_missing_file_is_not_written(tmp_path):
+    from localm.config import load_registry
+    from localm.model_manager.convert import convert_registered
+    src, _ = _model(tmp_path / "pq.gguf")
+    _register("pq", src)
+    _register("gone", tmp_path / "pq-converted-Q2_0.gguf")
+    new = convert_registered("pq", "copy")
+    assert new not in ("gone", "pq")
+    assert load_registry()[new]["path"] == str(tmp_path / "pq-converted-Q2_0-2.gguf")
+    assert not (tmp_path / "pq-converted-Q2_0.gguf").exists()
+
+
+def test_a_model_that_cannot_be_read_while_compared_writes_no_second_copy(tmp_path, monkeypatch):
+    src, _ = _model(tmp_path / "m.gguf")
+    gguf_repack.convert_to_copy(src)
+
+    real = gguf_repack.convert_blocks
+    calls = []
+
+    def _fails_once(kind, data):
+        calls.append(kind)
+        if len(calls) == 1:
+            raise OSError("the drive went away")
+        return real(kind, data)
+    monkeypatch.setattr(gguf_repack, "convert_blocks", _fails_once)
+    with pytest.raises(OSError, match="went away"):
+        gguf_repack.convert_to_copy(src)
+    assert _names(tmp_path) == ["m-converted-Q2_0.gguf", "m.gguf"]
+
+
+def test_cancelling_while_an_existing_copy_is_compared_writes_nothing(tmp_path):
+    src, _ = _model(tmp_path / "m.gguf")
+    gguf_repack.convert_to_copy(src)
+    cancel = threading.Event()
+    with pytest.raises(gguf_repack.ConversionCancelled):
+        gguf_repack.convert_to_copy(src, cancel=cancel, progress=lambda _done, _total: cancel.set())
+    assert _names(tmp_path) == ["m-converted-Q2_0.gguf", "m.gguf"]
 
 
 def test_every_part_of_a_split_model_is_converted_under_the_split_name(tmp_path):
@@ -147,6 +299,17 @@ def test_every_part_of_a_split_model_is_converted_under_the_split_name(tmp_path)
     for i in (1, 2):
         written = tmp_path / f"s-converted-Q2_0-0000{i}-of-00002.gguf"
         assert written.is_file() and not gguf_repack.needs_conversion(written)
+
+
+def test_a_stale_part_of_a_split_copy_moves_every_part_to_the_next_name(tmp_path):
+    parts = [_model(tmp_path / f"s-0000{i}-of-00002.gguf", seed=i)[0] for i in (1, 2)]
+    (tmp_path / "s-converted-Q2_0-00002-of-00002.gguf").write_bytes(b"stale")
+    copy = gguf_repack.convert_to_copy(parts[0])
+    assert copy.name == "s-converted-Q2_0-2-00001-of-00002.gguf"
+    assert (tmp_path / "s-converted-Q2_0-2-00002-of-00002.gguf").is_file()
+    assert (tmp_path / "s-converted-Q2_0-00002-of-00002.gguf").read_bytes() == b"stale"
+    assert not (tmp_path / "s-converted-Q2_0-00001-of-00002.gguf").exists()
+    assert gguf_repack.convert_to_copy(parts[0]) == copy
 
 
 @pytest.mark.parametrize("how", ["convert_to_copy", "convert_in_place"])

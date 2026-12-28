@@ -5237,7 +5237,6 @@
   "why.convSpace": "convertir {file} necesita unos {need} MiB libres en {into}, pero solo hay {free} MiB.",
   "why.convPlaceKept": "no se pudo colocar {file} en su sitio ({any}); no se cambió ningún archivo del modelo.",
   "why.convPlaceStuck": "no se pudo colocar {file} en su sitio ({any}); sin restaurar: {files}.",
-  "why.convExists": "{file} ya existe en {folder}.",
   "why.convParts": "faltan partes de {file}: {files}.",
   "why.convNoFile": "{file} no tiene ningún archivo de modelo.",
   "why.unconvertible": "{file} contiene tensores PrismML {kinds} que el motor en uso no puede leer y LocaLM no puede convertir sin perder valores.",

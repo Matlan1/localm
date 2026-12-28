@@ -1538,8 +1538,6 @@ export const REMEDIES = {
       "{file} could not be put in place ({any}). No file of the model was changed. Close any program that has it open and convert again."] },
     { "to": "why.convPlaceStuck", "says": [
       "{file} could not be put in place ({any}). Not restored: {files}. Close any program that has it open and convert again."] },
-    { "to": "why.convExists", "says": [
-      "{file} already exists in {folder}; move or delete it, then convert again"] },
     { "to": "why.convParts", "says": [
       "{file} is missing part(s): {files}"] },
     { "to": "why.convNoFile", "says": [
