@@ -628,7 +628,7 @@ def _take_back(placed: list) -> list:
 
 def _listed_files() -> set:
     """The files the models on the list have, present or not, as ``normcase`` of the real path."""
-    from ..config import load_registry
+    from localm.config import load_registry
     from .registry import _entry_path
 
     return {os.path.normcase(os.path.realpath(path)) for path in map(_entry_path, load_registry().values()) if path}
