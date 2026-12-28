@@ -5276,7 +5276,7 @@
   "remedy.comfyStop": "Klicken Sie unter Einstellungen > Medien bei ComfyUI auf „Stoppen“ und versuchen Sie es noch einmal.",
   "remedy.adapterAttach": "Klicken Sie auf der Seite Modelle in seiner Zeile auf „verbinden“.",
   "remedy.adapterDetach": "Klicken Sie auf der Seite Modelle in seiner Zeile auf „trennen“, oder legen Sie die Datei zurück.",
-  "remedy.roleLater": "LocaLM führt es als unbekannt. Wählen Sie auf der Seite „Modelle“ in der Spalte „Typ“, was es ist.",
+  "remedy.roleLater": "LocaLM führt es als unknown. Wählen Sie auf der Seite „Modelle“ in der Spalte „Typ“, was es ist.",
   "remedy.otherName": "Fügen Sie es auf der Seite Modelle unter einem anderen Namen hinzu, oder entfernen Sie das Modell mit diesem Namen; seine Datei bleibt.",
   "remedy.interrupted": "Löschen Sie ihn auf der Seite Modelle bei „Unterbrochene Downloads“ und fügen Sie das Modell noch einmal hinzu, um die aktuelle Version zu bekommen.",
   "remedy.setupRepairs": "Zeigt LocaLM unter Einstellungen > System > Updates bei „Komponenten“ den Knopf „Reparieren“, klicken Sie darauf. Sonst starten Sie im Ordner von LocaLM setup-gui und wählen Sie „Repair or reinstall“. Ihre Unterhaltungen, Einstellungen und Modelle bleiben erhalten.",

@@ -103,6 +103,8 @@ for (const lang of ["en", "de", "es", "fr"]) {
     if (catalog) {
       runScript(window, `window.__p = applyLanguage("${lang}");`);
       await window.__p;
+      assert.equal(window.document.querySelector('[data-i18n="models.table.title"]').textContent,
+        catalog["models.table.title"], `the page is in ${lang}`);
     }
     await window.refreshModelsPage();
     await tick();
