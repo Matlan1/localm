@@ -215,6 +215,25 @@ def test_a_file_that_appears_while_the_copy_is_written_is_kept(tmp_path, split):
                                        *(gguf_repack.copy_path(p, 2).name for p in sources)])
 
 
+def test_a_file_that_appears_between_two_parts_is_kept_and_no_part_stays_behind(tmp_path, monkeypatch):
+    from localm.model_manager import placing
+    names = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]
+    sources = [_model(tmp_path / name, seed=i)[0] for i, name in enumerate(names)]
+    theirs = gguf_repack.copy_path(sources[1])
+    real = placing.move_new
+
+    def _move(src, dest):
+        if dest == theirs and not theirs.exists():
+            theirs.write_bytes(b"theirs")
+        real(src, dest)
+    monkeypatch.setattr(placing, "move_new", _move)
+    copy = gguf_repack.convert_to_copy(sources[0])
+    assert theirs.read_bytes() == b"theirs"
+    assert copy == gguf_repack.copy_path(sources[0], 2)
+    assert _names(tmp_path) == sorted([*names, theirs.name,
+                                       *(gguf_repack.copy_path(p, 2).name for p in sources)])
+
+
 def test_the_name_a_listed_model_has_for_its_missing_file_is_not_written(tmp_path):
     from localm.config import load_registry
     from localm.model_manager.convert import convert_registered
