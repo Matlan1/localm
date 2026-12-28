@@ -49,6 +49,13 @@ A test file is selected when any of these holds:
     in, with the ones naming such a module; when no module uses it, the test
     files that name pyproject.toml or uv.lock, which read the dependency set.
 
+Of the test files that only changed modules of localm select, those stay that are
+about the definitions the change touches (code_units.py: functions, methods,
+classes, constants and the entries of a table, followed through the ones that
+use them); a module stands for all of its definitions when the change touches
+other statements at its top level. The scans of _TREE_SCANNERS stay. This never
+adds a test file.
+
 A version bump selects the tests that read the version instead of every test
 file: the files that spell the project version (VERSION, localm/__init__.py
 when only its __version__ string differs, the [project] version of
