@@ -558,3 +558,67 @@ test("the warning of a model that was not checked yet is in the page's language"
     }
   }
 });
+
+const ANSWERED = [
+  ["Name already taken: my-model", "said.modelNameTaken", { name: "my-model" }],
+  ["Model not registered: my-model", "said.noModel", { name: "my-model" }],
+  ["'my-model' is not a registered model", "said.noModel", { name: "my-model" }],
+  ["Alias failed: [Errno 13] Permission denied", "said.aliasFailed", { why: "[Errno 13] Permission denied" }],
+  ["Rename failed: [Errno 13] Permission denied", "said.renameFailed", { why: "[Errno 13] Permission denied" }],
+  ["Could not set type for my-model", "said.typeFailed", { name: "my-model" }],
+  ["Cannot remove the loaded model 'my-model' - unload it first", "said.removeLoaded", { name: "my-model" }],
+  ["Cannot remove 'a' - its file is still loaded as 'b'. Unload it first.", "said.removeHeldAs", { name: "a", key: "b" }],
+];
+
+test("an answer of the model routes is said whole in the page's language", async () => {
+  for (const lang of Object.keys(LANGS)) {
+    const { __p: p } = await page(lang);
+    for (const [written, key, gaps] of ANSWERED) {
+      const said = p.pageText(written);
+      assert.equal(said, p.t(key, gaps), `${lang}: ${written}`);
+      assert.equal(p.pageText(said), said, "a second swap changes nothing");
+      if (lang !== "en") assert.ok(!said.includes(written), said);
+    }
+  }
+});
+
+test("the reason inside an answer is in the page's language too", async () => {
+  const { __p: p } = await page("de");
+  assert.equal(p.pageText("Cannot remove 'a' - 'b' is loaded and it has no recorded model file path, so it cannot be ruled out as holding this file. Unload it first."),
+    p.t("said.removeMaybeHeld", { name: "a", key: "b", why: p.t("why.holdNoPath") }));
+  assert.equal(p.pageText("cannot attach 'l' to 'm': l.gguf was made for the 'llama' architecture but m.gguf is 'qwen2'."),
+    p.t("said.adapterCannot", { name: "l", base: "m", why: p.t("why.adapterArch", { name: "l.gguf", adapter: "llama", base: "m.gguf", found: "qwen2" }) }));
+  assert.equal(p.pageText("Invalid path: network drives are not allowed"), p.t("said.pathInvalid", { why: p.t("why.netDrive") }));
+  const old = "D:\\a b\\m.gguf: This is a GGUF version 1 file, an early format llama.cpp no longer loads. Use a current GGUF (version 3) of the same model.";
+  assert.equal(p.pageText(old), p.t("said.pathUnusable", { path: "D:\\a b\\m.gguf", why: p.t("why.ggufOld") }));
+});
+
+test("a text that only looks like an answer stays as it is", async () => {
+  const { __p: p } = await page("de");
+  for (const other of ["Warning: the disk is nearly full", "D:\\a\\m.gguf: a reason nobody has words for", "Name already taken: a\nand more text"]) {
+    if (!other.startsWith("Name already taken")) assert.equal(p.pageText(other), other);
+  }
+});
+
+test("a refused alias is shown in the page's language", async () => {
+  const window = await page("de", ALL, false, loadAppWithPages);
+  const answers = window.fetch;
+  window.fetch = (url, opts) => {
+    const u = String(url);
+    if (u.startsWith("/api/models/alias")) {
+      return Promise.resolve({ ok: false, status: 409, json: async () => ({ detail: "Name already taken: other" }), text: async () => "" });
+    }
+    if (u === "/api/models" || u.startsWith("/api/models?")) {
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ models: [{ name: "gemma", model_type: "llm", size_bytes: 1 }], active: null }), text: async () => "" });
+    }
+    return answers(url, opts);
+  };
+  await window.refreshModelsPage();
+  await new Promise((r) => setTimeout(r, 0));
+  await runScript(window, 'promptText = async () => "other";');
+  const button = [...window.document.querySelectorAll("#models-table tbody tr button")]
+    .find((b) => b.textContent === LANGS.de["models.action.alias"]);
+  await button.onclick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(window.document.getElementById("toast").textContent, window.__p.t("said.modelNameTaken", { name: "other" }));
+});

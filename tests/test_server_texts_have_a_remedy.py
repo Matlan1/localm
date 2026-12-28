@@ -8,6 +8,7 @@ Every string of the server's code goes through the list the page swaps with
 import ast
 import json
 import re
+import struct
 import urllib.error
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
 from localm.model_manager.unread_tensors import CANNOT_TELL
+from localm.model_manager.unsupported import GGUF_IMATRIX_REFUSAL, gguf_header_refusal
 from localm.setup_llama import download, load_probe
 from localm.setup_llama.card_family import moved_card_note
 from localm.setup_llama.load_probe import _name_missing_dll
@@ -500,6 +502,7 @@ def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
     keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"] + REMEDIES["parts"] + REMEDIES["load"] if start["to"]}
     keys |= {part["to"] for part in REMEDIES["scan"] + REMEDIES["scanParts"]} | {"scanPart.more", "scanPart.bytes", "scanPart.length"}
+    keys |= {part["to"] for part in REMEDIES["answers"] + REMEDIES["answerParts"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] + REMEDIES["scan"] if "key" in r}
     for key in keys:
@@ -669,3 +672,108 @@ def test_a_raw_place_is_recognised(line, raw):
 def test_the_network_sentences_are_swapped_whole():
     for sentence in (NET_OFF_REMEDY, NET_OFF_DOWNLOAD_REMEDY, NET_OFF_UPDATE_REMEDY):
         assert swapped(sentence) == ""
+
+
+def is_one_of(text, entries):
+    """Whether *text* as a whole is one of the sentences of *entries*, as _whole() of remedies.js reads them."""
+    for entry in entries:
+        for says in entry["says"]:
+            cut = re.split(r"\{(\w+)\}", says)
+            src = "".join(re.escape(part) if i % 2 == 0 else "(.+)" for i, part in enumerate(cut))
+            if re.fullmatch(src, text, re.S):
+                return True
+    return False
+
+
+#: An entry marked ``known`` is only a place and a reason, so it says nothing about a text being covered.
+ANSWERED = [entry for entry in REMEDIES["answers"] if not entry.get("known")]
+#: What the model routes say to a request the page never sends.
+RAW_ANSWERS = ("Name at least one model", "Invalid type: ")
+
+
+def model_answers():
+    """(line, text) of every refusal and job line the model routes of the page write."""
+    mutation = ast.parse((ROOT / "localm/plugins/gui/routes/models/mutation.py").read_text(encoding="utf-8"))
+    server = ast.parse((ROOT / "localm/inference/http_server.py").read_text(encoding="utf-8"))
+    rename = [node for node in ast.walk(server)
+              if isinstance(node, ast.AsyncFunctionDef) and node.name == "rename_registered_model"]
+    assert len(rename) == 1
+    for tree in (mutation, *rename):
+        for node in ast.walk(tree):
+            found = []
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "HTTPException":
+                found = node.args[1:2]
+            elif isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in ("detail", "refusal"):
+                found = [node.value]
+            elif isinstance(node, ast.Dict):
+                found = [v for k, v in zip(node.keys, node.values, strict=True)
+                         if isinstance(k, ast.Constant) and k.value == "text"]
+            for value in found:
+                for part in value.values if isinstance(value, ast.BoolOp) else [value]:
+                    said = text_of(part, "x")
+                    if said:
+                        yield node.lineno, said
+
+
+def test_every_answer_of_the_model_routes_has_the_words_of_the_page():
+    said = list(model_answers())
+    assert len(said) > 20
+    raw = [f"{line}: {text}" for line, text in said
+           if not text.startswith(RAW_ANSWERS) and not is_one_of(text, ANSWERED)]
+    assert not raw, f"write these in static/app/remedies.js under answers: {raw}"
+
+
+def test_every_reason_inside_a_model_answer_has_the_words_of_the_page():
+    head = b"GGUF" + struct.pack("<I", 1) + bytes(16)
+    reasons = [gguf_header_refusal(head), gguf_header_refusal(b"GGUF" + struct.pack("<I", 9) + bytes(16)),
+               gguf_header_refusal(b"GGUF" + struct.pack(">I", 3) + bytes(16)), GGUF_IMATRIX_REFUSAL]
+    for name, functions in (("model_manager/registry.py", ("engine_holding_model_file",)),
+                            ("model_manager/gguf.py", ("gguf_adapter_incompatibility",)),
+                            ("pathsafe.py", ("reject_unsafe_path_string",))):
+        tree = ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))
+        for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in functions):
+            for node in ast.walk(function):
+                found = []
+                if isinstance(node, ast.Call) and ast.unparse(node.func) == "ModelFileHold":
+                    found = node.args[1:2]
+                elif isinstance(node, ast.Call) and ast.unparse(node.func) == "ValueError":
+                    found = node.args[:1]
+                elif isinstance(node, ast.Return) and name.endswith("gguf.py") and node.value is not None:
+                    found = [node.value]
+                reasons += [text_of(part, "x") for part in found if text_of(part, "x")]
+    assert len(reasons) > 14
+    raw = [text for text in reasons
+           if text != "path must be absolute" and not is_one_of(text, REMEDIES["answerParts"])]
+    assert not raw, f"write these in static/app/remedies.js under answerParts: {raw}"
+
+
+def test_every_refusal_of_attach_and_relocate_has_the_words_of_the_page():
+    tree = ast.parse((ROOT / "localm/model_manager/registry.py").read_text(encoding="utf-8"))
+    said = []
+    for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                     and n.name in ("attach_adapter", "relocate_target")):
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "AdapterError":
+                said.append(text_of(node.args[0], "x"))
+            elif function.name == "relocate_target" and isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple):
+                said.append(text_of(node.value.elts[1], "x"))
+    # A text of gaps only is a place and a reason; the reasons are the test above.
+    said = [text for text in said if text and re.search(r"[a-z]{3}", text)]
+    assert len(said) > 8
+    raw = [text for text in said
+           if text != "an adapter cannot be attached to itself" and not is_one_of(text, ANSWERED)]
+    assert not raw, f"write these in static/app/remedies.js under answers: {raw}"
+
+
+@pytest.mark.parametrize("name, function, before", [
+    ("model_manager/gguf_repack.py", "unconvertible_message", ""),
+    ("model_manager/registry.py", "_unfinished_gguf_reason", "x "),
+])
+def test_a_refusal_written_elsewhere_has_the_words_of_the_page(name, function, before):
+    tree = ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))
+    said = [text_of(node.value, "x") for found in ast.walk(tree)
+            if isinstance(found, ast.FunctionDef) and found.name == function
+            for node in ast.walk(found) if isinstance(node, ast.Return) and node.value is not None]
+    said = [before + text for text in said if text]
+    assert said
+    assert not [text for text in said if not is_one_of(text, ANSWERED)]
