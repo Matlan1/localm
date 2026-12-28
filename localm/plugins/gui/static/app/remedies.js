@@ -1407,6 +1407,175 @@ export const REMEDIES = {
     { "to": "check.scanFormats", "says": [
       "some weights of {count} model were not searched for hidden data: localm has no check for their format ({any})",
       "some weights of {count} models were not searched for hidden data: localm has no check for their format ({any})"] }
+  ],
+  "answers": [
+    { "to": "said.noFsAccess", "says": [
+      "This key does not have host filesystem access"] },
+    { "to": "said.noteSettings", "says": [
+      "Updated the settings that named it: {keys}"] },
+    { "to": "said.noteSettingsUnread", "says": [
+      "Could not read config.json to list the settings that name it: {why}"] },
+    { "to": "said.noteWorkflows", "says": [
+      "Updated {count} media workflow(s) to the new name"] },
+    { "to": "said.noteWorkflowsFailed", "says": [
+      "Could not update the media workflow(s) {files}: they still name '{name}'"] },
+    { "to": "said.noteWorkflowsError", "says": [
+      "Could not update media workflows: {why}"] },
+    { "to": "said.noteChats", "says": [
+      "Updated {count} saved chat(s) pinned to it"] },
+    { "to": "said.noteChatsFailed", "says": [
+      "Could not update the saved chat(s) {files}: they are still pinned to '{name}'"] },
+    { "to": "said.noteChatsError", "says": [
+      "Could not update saved chats: {why}"] },
+    { "to": "said.noteJobs", "says": [
+      "Updated {count} scheduled job(s) to the new name"] },
+    { "to": "said.noteJobsError", "says": [
+      "Could not update scheduled jobs: {why}"] },
+    { "to": "said.noteIdsSettings", "says": [
+      "Could not yet record the model IDs of settings: {why}"] },
+    { "to": "said.noteIdsKnowledge", "says": [
+      "Could not yet record the model IDs of knowledge collections: {why}"] },
+    { "to": "said.noteIdsWorkflows", "says": [
+      "Could not yet record the model IDs of media workflows: {why}"] },
+    { "to": "said.deleteInUse", "says": [
+      "Nothing deleted, the file is in use: {path}"] },
+    { "to": "said.deleteInUseName", "says": [
+      "Nothing deleted, the file is in use: {path}. A file could not get its name back: {left}"] },
+    { "to": "said.deletePartly", "says": [
+      "Not all files could be deleted: {path}"] },
+    { "to": "said.stillListed", "says": [
+      "'{name}' is still on the list: {why}"] },
+    { "to": "said.listedAgain", "says": [
+      "'{name}' will be listed again: {path} cannot be changed. Restart LocaLM, then remove it again."] },
+    { "to": "said.convertingCopy", "says": [
+      "Converting {file}, because llama.cpp cannot read its weight format: writing about {need} MiB in {into}. The weights keep their exact values. Your file is not changed."] },
+    { "to": "said.convertingPlace", "says": [
+      "Converting {file}, because llama.cpp cannot read its weight format: writing about {need} MiB in {into}. The weights keep their exact values. The file is replaced only once the new one is written and checked."] },
+    { "to": "said.removeOwnerOnly", "says": [
+      "Only the owner can delete files in this folder."] },
+    { "to": "said.removeActive", "says": [
+      "Cannot remove the active model '{name}' - switch first"] },
+    { "to": "said.removeLoaded", "says": [
+      "Cannot remove the loaded model '{name}' - unload it first"] },
+    { "to": "said.removeHeldAs", "says": [
+      "Cannot remove '{name}' - its file is still loaded as '{key}'. Unload it first."] },
+    { "to": "said.removeMaybeHeld", "says": [
+      "Cannot remove '{name}' - '{key}' is loaded and {why}, so it cannot be ruled out as holding this file. Unload it first."] },
+    { "to": "said.notOffList", "says": [
+      "This model is not off the list"] },
+    { "to": "said.modelNameTaken", "says": [
+      "Name already taken: {name}"] },
+    { "to": "said.aliasFailed", "says": [
+      "Alias failed: {why}"] },
+    { "to": "said.noModel", "says": [
+      "Model not registered: {name}",
+      "'{name}' is not a registered model"] },
+    { "to": "said.nameNeedsChar", "says": [
+      "A model name needs at least one letter or digit."] },
+    { "to": "said.renameFailed", "says": [
+      "Rename failed: {why}"] },
+    { "to": "said.typeFailed", "says": [
+      "Could not set type for {name}"] },
+    { "to": "said.noConvertNeeded", "says": [
+      "This model does not need converting."] },
+    { "to": "said.convertImpossible", "says": [
+      "{name} holds PrismML {kinds} tensors. The llama.cpp runtime in use cannot read them and localm cannot convert them: each of their blocks stores an offset that llama.cpp's 2-bit format has no place for, so no conversion keeps the values. Use this model in another format."] },
+    { "to": "said.convertBusy", "says": [
+      "A model is being converted already."] },
+    { "to": "said.convertFailed", "says": [
+      "Conversion failed: {why}"] },
+    { "to": "said.converted", "says": [
+      "Converted. Load {name}."] },
+    { "to": "said.fileUnreadable", "says": [
+      "The model file cannot be read: {why}"] },
+    { "to": "said.noFinding", "says": [
+      "This model has no current integrity finding to keep; run the model scan again."] },
+    { "to": "said.adapterFileMissing", "says": [
+      "the file of '{name}' is missing"] },
+    { "to": "said.adapterNotChat", "says": [
+      "'{name}' is not a chat model (its type is {type}); adapters attach to GGUF chat models"] },
+    { "to": "said.adapterBaseIsAdapter", "says": [
+      "'{name}' is itself an adapter, not a base model"] },
+    { "to": "said.adapterCannot", "says": [
+      "cannot attach '{name}' to '{base}': {why}"] },
+    { "to": "said.notAttached", "says": [
+      "'{name}' is not an attached adapter"] },
+    { "to": "said.pathInvalid", "says": [
+      "Invalid path: {why}"] },
+    { "to": "said.pathMissing", "says": [
+      "Path does not exist: {path}"] },
+    { "to": "said.pathNotHf", "says": [
+      "Not a HuggingFace model directory: {path}"] },
+    { "to": "said.pathNotGguf", "says": [
+      "Not a GGUF model file: {path}"] },
+    { "to": "said.relocateFailed", "says": [
+      "Could not relocate {name}"] },
+    { "to": "said.pathUnfinished", "says": [
+      "{path} looks like a GGUF file that has not finished copying (only {have} of at least {need} bytes present) - if it is still being copied or downloaded, wait for it to finish and try again."] },
+    { "to": "said.pathUnusable", "known": true, "says": [
+      "{path}: {why}"] }
+  ],
+  "answerParts": [
+    { "to": "why.convUnreadable", "says": [
+      "{file} is not a readable GGUF file ({any})"] },
+    { "to": "why.convAlignment", "says": [
+      "{file} has an unusable general.alignment"] },
+    { "to": "why.convTensorSize", "says": [
+      "{file}: tensor '{tensor}' cannot be sized"] },
+    { "to": "why.convShort", "says": [
+      "{file} is shorter than its tensors (an incomplete download or a damaged file)"] },
+    { "to": "why.convChanged", "says": [
+      "{file} changed while it was being read"] },
+    { "to": "why.convEnds", "says": [
+      "{file} ends inside tensor '{tensor}'"] },
+    { "to": "why.convTensors", "says": [
+      "the converted form of {file} does not list the expected tensors"] },
+    { "to": "why.convReadBack", "says": [
+      "the converted form of {file} did not read back as it was written"] },
+    { "to": "why.convSpace", "says": [
+      "converting {file} needs about {need} MiB free in {into} but only {free} MiB is free"] },
+    { "to": "why.convPlaceKept", "says": [
+      "{file} could not be put in place ({any}). No file of the model was changed. Close any program that has it open and convert again."] },
+    { "to": "why.convPlaceStuck", "says": [
+      "{file} could not be put in place ({any}). Not restored: {files}. Close any program that has it open and convert again."] },
+    { "to": "why.convExists", "says": [
+      "{file} already exists in {folder}; move or delete it, then convert again"] },
+    { "to": "why.convParts", "says": [
+      "{file} is missing part(s): {files}"] },
+    { "to": "why.convNoFile", "says": [
+      "{file} has no model file"] },
+    { "to": "why.unconvertible", "says": [
+      "{file} holds PrismML {kinds} tensors. The llama.cpp runtime in use cannot read them and localm cannot convert them: each of their blocks stores an offset that llama.cpp's 2-bit format has no place for, so no conversion keeps the values. Use this model in another format."] },
+    { "to": "why.registryUnread", "says": [
+      "{file} exists but could not be read, so saving would drop every model registered in it; refused. Fix or remove {file} (a .bak may hold a good copy)."] },
+    { "to": "why.configUnread", "says": [
+      "{file} exists but could not be read, so saving would replace its settings with an older copy or with defaults; refused. Fix or remove {file} (the {file}.bak next to it may hold a good copy)."] },
+    { "to": "why.holdRegistered", "says": [
+      "this model's registered file path could not be resolved"] },
+    { "to": "why.holdNoPath", "says": [
+      "it has no recorded model file path"] },
+    { "to": "why.holdPath", "says": [
+      "its model file path could not be resolved"] },
+    { "to": "why.uncPath", "says": [
+      "UNC and device paths are not allowed"] },
+    { "to": "why.netDrive", "says": [
+      "network drives are not allowed"] },
+    { "to": "why.baseNotGguf", "says": [
+      "{name} is not a GGUF file; GGUF adapters apply to GGUF base models only."] },
+    { "to": "why.notAdapter", "says": [
+      "{name} is not a GGUF adapter (it declares {what})."] },
+    { "to": "why.adapterKind", "says": [
+      "{name} is a GGUF adapter of type '{kind}'; only '{only}' adapters are supported."] },
+    { "to": "why.adapterArch", "says": [
+      "{name} was made for the '{adapter}' architecture but {base} is '{found}'."] },
+    { "to": "why.ggufBigEndian", "says": [
+      "This GGUF was written for a big-endian machine (for example IBM s390x), so its bytes are swapped for this CPU and it cannot be loaded here. Use the standard little-endian GGUF of the same model."] },
+    { "to": "why.ggufOld", "says": [
+      "This is a GGUF version 1 file, an early format llama.cpp no longer loads. Use a current GGUF (version 3) of the same model."] },
+    { "to": "why.ggufNewer", "says": [
+      "This GGUF declares version {version}, which this build of llama.cpp does not understand (it loads versions {low} to {high}). Use a GGUF of version {best}, or update localm if the file is newer."] },
+    { "to": "why.imatrix", "says": [
+      "This GGUF is an importance matrix (general.type 'imatrix') produced by llama-imatrix to help quantise a model, not a model itself. Point localm at the model's own .gguf file instead."] }
   ]
 };
 
@@ -1455,6 +1624,8 @@ const _cut = (list) => list.flatMap((remedy) => remedy.says.map((says) => ({ rem
   .sort((a, b) => b.cut.filter((_c, i) => i % 2 === 0).join("").length - a.cut.filter((_c, i) => i % 2 === 0).join("").length);
 const _SCAN = _cut(REMEDIES.scan);
 const _SCAN_PARTS = _cut(REMEDIES.scanParts);
+const _ANSWERS = _cut(REMEDIES.answers);
+const _ANSWER_PARTS = _cut(REMEDIES.answerParts);
 
 const _digits = (count) => Number(String(count).replace(/,/g, "")).toLocaleString(currentLanguage());
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
@@ -1474,10 +1645,13 @@ function _sentence(remedy, gaps) {
 }
 
 /** *text* from the server as the page says it: every ending and start of REMEDIES replaced
- *  by the page's sentence, everything else as it is. Never for a model's answer, a file's
- *  content or what a person typed. */
+ *  by the page's sentence, everything else as it is. A text that is one of the `answers` as a
+ *  whole becomes the page's sentence for it. Never for a model's answer, a file's content or
+ *  what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
+  const answer = out.includes("\n") ? undefined : _whole(out, _ANSWERS, "", _ANSWER_PARTS);
+  if (answer !== undefined) return answer;
   return /localm|LocaLM c|graphics card had no |ComfyUI|ExLlama plugin needs |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
@@ -1517,14 +1691,14 @@ export function scanText(line, kind) {
 }
 
 /** The words for *line* when one of *entries* of that *kind* is all of it, else undefined. What stands in a gap goes in
- *  unchanged; only the gap {why} gets words of its own, and an entry marked `known` needs them. The gap that
- *  `list` names may end in "and N more". */
-function _whole(line, entries, kind) {
+ *  unchanged; only the gap {why} gets words of its own, from *parts*, and an entry marked `known` needs them. The gap
+ *  that `list` names may end in "and N more". */
+function _whole(line, entries, kind, parts = _SCAN_PARTS) {
   for (const { remedy, cut } of entries) {
     if (remedy.of && remedy.of !== kind && !(remedy.of === "template-" && kind.startsWith("template-"))) continue;
     const gaps = _filled(line, cut);
     if (!gaps) continue;
-    const why = gaps.why && _whole(gaps.why, _SCAN_PARTS, kind);
+    const why = gaps.why && _whole(gaps.why, parts, kind, parts);
     if (!why && remedy.known) continue;
     if (/^\d+ bytes$/.test(gaps.path)) gaps.path = t("scanPart.bytes", { count: parseInt(gaps.path, 10) });
     for (const [name, held] of Object.entries(gaps)) gaps[name] = held.replace(/\.\.\. \(([\d,]+) characters\)/g, (_all, count) => t("scanPart.length", { count: _digits(count) }));

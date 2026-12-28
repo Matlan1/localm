@@ -818,7 +818,7 @@ export async function refreshModelsPage() {
         let msg = t("models.rename.toast", { name: data.new_name || name.trim() });
         // Notes the server returned are shown to the user.
         if (Array.isArray(data.notes) && data.notes.length) {
-          msg += ". " + data.notes.map((n) => String(n).replace(/\.+$/, "")).join(". ") + ".";
+          msg += ". " + data.notes.map((n) => pageText(n).replace(/\.+$/, "")).join(". ") + ".";
         }
         toast(msg);
         window.dispatchEvent(new CustomEvent("localm:model-renamed",

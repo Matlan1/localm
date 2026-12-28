@@ -51,7 +51,7 @@ test("the rename toast ends every note with a period and joins them", async () =
 
   await renameOnPage(window, "daily-driver");
 
-  assert.deepEqual(toasts, [`Renamed to 'daily-driver'. ${NOTE_A}. ${NOTE_B}`]);
+  assert.deepEqual(toasts, [`Renamed to 'daily-driver'. Scheduled jobs given the new name: 1. ${NOTE_B}`]);
 });
 
 test("a rename made on the page rewrites the chats pinned to it, here, in the browser copy and on the server", async () => {

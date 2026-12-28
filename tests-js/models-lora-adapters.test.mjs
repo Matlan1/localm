@@ -190,7 +190,7 @@ test("a refusal from the server is shown inside the dialog and the dialog stays 
   await settle(); await settle();
   const err = window.document.querySelector(".adapter-error");
   assert.equal(err.hidden, false);
-  assert.equal(err.textContent, detail);
+  assert.equal(err.textContent, '"style-lora" cannot be attached to "qwen3-0.6b": adapter architecture \'llama\' does not match \'qwen3\'');
   assert.equal(window.document.getElementById("modal").style.display, "flex");
   assert.equal(toasts.length, 0, "a refusal is not also reported as a toast");
 });
