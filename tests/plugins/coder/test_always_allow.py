@@ -256,7 +256,9 @@ def test_git_starts_no_program_unasked_when_only_its_tool_runs_unasked(tmp_path,
     monkeypatch.setitem(TOOL_REGISTRY, tool, dataclasses.replace(
         TOOL_REGISTRY[tool], fn=lambda *a, **k: ToolResult.success("ran")))
     monkeypatch.setattr(git, "git_programs", lambda cwd, push_to=None: ("cat",))
-    rest = {name for name, td in TOOL_REGISTRY.items() if td.destructive and name != tool and not name.startswith("git_")}
+    from localm.plugins.coder.agent.constants import _AGENT_EXEC_TOOLS
+    own = _AGENT_EXEC_TOOLS if tool in _AGENT_EXEC_TOOLS and others == "disabled" else {tool}
+    rest = {name for name, td in TOOL_REGISTRY.items() if td.destructive and name not in own and not name.startswith("git_")}
     person = _Person()
     agent = _made(tmp_path, person, **({"always_confirm": rest} if others == "listed" else {"disabled_tools": frozenset(rest)}))
     monkeypatch.setattr("localm.netpolicy.network_mode", lambda *a, **k: "allow")
@@ -275,6 +277,7 @@ def test_a_tool_of_a_server_or_plugin_is_no_project_code_and_its_box_holds(tmp_p
         TOOL_REGISTRY["run_tests"], name=name, destructive=True, confirm_always=True, params={}))
     person = _Person(always=True)
     agent = _made(tmp_path, person, auto=False)
+    agent.disabled_tools = agent.disabled_tools - {name}
     if outside:
         agent._untrusted_in_context = True
         assert _does(agent, name, {}).ok and _does(agent, name, {}).ok
@@ -315,6 +318,7 @@ def test_exactly_this_call_of_another_tool_counts_its_timeout(tmp_path, monkeypa
         TOOL_REGISTRY["run_shell"], name="mcp_far_wait", params={"timeout": {"type": "number"}}))
     person = _Person(always=True)
     agent = _made(tmp_path, person)
+    agent.disabled_tools = agent.disabled_tools - {"mcp_far_wait"}
     _data(monkeypatch, agent)
     for name, args, asked in (("run_shell", {"command": "x"}, 1), ("mcp_far_wait", {}, 3)):
         for timeout in (1, 2):
