@@ -5242,7 +5242,7 @@
   "why.convNoFile": "{file} n'a pas de fichier de modèle.",
   "why.unconvertible": "{file} contient des tenseurs PrismML {kinds}. Le moteur utilisé ne peut pas les lire et LocaLM ne peut pas les convertir sans perdre de valeurs. Utilisez ce modèle dans un autre format.",
   "why.registryUnread": "impossible de lire {file}, rien n'a donc été enregistré : tous les modèles qu'il contient seraient perdus. Réparez ou supprimez {file} (un fichier .bak contient peut-être une bonne copie).",
-  "why.configUnread": "impossible de lire {file}, rien n'a donc été enregistré : vos paramètres seraient remplacés par des anciens ou ceux par défaut. Réparez ou supprimez {file} (le fichier {file}.bak à côté contient peut-être une bonne copie).",
+  "why.configUnread": "impossible de lire {file}, rien n'a donc été enregistré : vos paramètres seraient remplacés par d'anciens paramètres ou par les valeurs par défaut. Réparez ou supprimez {file} (le fichier {file}.bak à côté contient peut-être une bonne copie).",
   "why.other": "Échec. Le message : {any}",
   "why.comfyNotUpdated": "ComfyUI n'a pas pu être mis à jour.",
   "why.comfyNotNow": "ComfyUI ne peut pas être mis à jour pour l'instant.",

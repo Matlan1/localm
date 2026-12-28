@@ -791,6 +791,8 @@ def test_every_reason_of_a_failed_conversion_has_the_words_of_the_page():
     # A gap between the two sentences holds what was not put back.
     said = [text.replace(").x ", "). Not restored: x. ") for text in said if text and re.search(r"[a-z]{3}", text)]
     assert len(said) > 11
+    # The same sentence when every file was put back.
+    said += [text.replace("Not restored: x.", "No file of the model was changed.") for text in said if "Not restored" in text]
     raw = [text for text in said if not is_one_of(text, REMEDIES["answerParts"])]
     assert not raw, f"write these in static/app/remedies.js under answerParts: {raw}"
 
@@ -817,3 +819,14 @@ def test_every_note_and_removal_line_has_the_words_of_the_page():
     raw = [text for text in named if not text.startswith("A file could not get its name back")
            and not is_one_of(text, ANSWERED)]
     assert not raw, f"write these in static/app/remedies.js under answers: {raw}"
+
+
+def test_the_line_a_conversion_starts_with_has_the_words_of_the_page():
+    tree = ast.parse((ROOT / "localm/model_manager/gguf_repack.py").read_text(encoding="utf-8"))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    starts = [text_of(node.args[0], "x") for node in calls if ast.unparse(node.func) == "announce"]
+    hows = [arg.value for node in calls if ast.unparse(node.func) == "_write_converted"
+            for arg in node.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
+    assert len(starts) == 1 and len(hows) == 2, (starts, hows)
+    said = [starts[0].removesuffix("x") + how for how in hows]
+    assert not [text for text in said if not is_one_of(text, ANSWERED)]

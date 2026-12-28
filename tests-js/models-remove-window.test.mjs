@@ -34,7 +34,7 @@ function setup({ plans = {}, always = false, off = {}, end = { status: "done" },
   } });
   win.__end = end;
   win.__lines = lines;
-  runScript(win, "streamJob = async (id, say) => { window.__lines.forEach((l) => say(l)); return window.__end; };");
+  runScript(win, "streamJob = async (id, say) => { window.__lines.forEach((l) => say(pageText(l), l)); return window.__end; };");
   const doc = win.document;
   const modal = doc.getElementById("modal");
   const row = (name) => [...doc.querySelectorAll("#models-table tbody tr")]
@@ -160,11 +160,14 @@ test("Cancel and a closed window send nothing", async () => {
   assert.deepEqual(s.sent, []);
 });
 
-for (const said of ["Nothing deleted, the file is in use: /m/localm/own.gguf",
-  "Not all files could be deleted: /m/localm/.1a2b3c4d.rm", "'a' is still on the list: busy",
-  "'a' will be listed again: /d/models-folder.json cannot be changed. Restart LocaLM, then remove it again."]) {
-  test(`what went wrong is named: ${said}`, async () => {
-    const s = setup({ plans: { a: OWN }, end: { status: "failed" }, lines: ["Removed 'b'.", said] });
+for (const [written, said] of [
+  ["Nothing deleted, the file is in use: /m/localm/own.gguf", "Nothing was deleted, the file is in use: /m/localm/own.gguf"],
+  ["Not all files could be deleted: /m/localm/.1a2b3c4d.rm", "Not all files could be deleted: /m/localm/.1a2b3c4d.rm"],
+  ["'a' is still on the list: busy", '"a" is still on the list: busy'],
+  ["'a' will be listed again: /d/models-folder.json cannot be changed. Restart LocaLM, then remove it again.",
+    '"a" will show up in the list again, because /d/models-folder.json cannot be changed. Restart LocaLM, then remove it again.']]) {
+  test(`what went wrong is named: ${written}`, async () => {
+    const s = setup({ plans: { a: OWN }, end: { status: "failed" }, lines: ["Removed 'b'.", written] });
     await s.win.refreshModelsPage();
     await s.open("a");
     await s.answer(".btn-danger");

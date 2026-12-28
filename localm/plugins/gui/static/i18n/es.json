@@ -5207,7 +5207,7 @@
   "said.relocateFailed": "No se aplicó la nueva ubicación de «{name}».",
   "said.noFsAccess": "Esta clave no puede acceder a los archivos de este equipo.",
   "said.noteSettings": "Los ajustes que lo nombraban tienen ahora el nombre nuevo: {keys}",
-  "said.noteSettingsUnread": "No se pudo leer config.json, así que faltan los ajustes que lo nombran: {why}",
+  "said.noteSettingsUnread": "No se pudo leer config.json, así que no se muestran los ajustes que lo nombran: {why}",
   "said.noteWorkflows": "Flujos de trabajo de medios con el nombre nuevo: {count}",
   "said.noteWorkflowsFailed": "Estos flujos de trabajo de medios siguen nombrando «{name}»: {files}",
   "said.noteWorkflowsError": "No se actualizaron los flujos de trabajo de medios: {why}",
