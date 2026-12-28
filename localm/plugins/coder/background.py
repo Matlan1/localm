@@ -336,6 +336,10 @@ class BackgroundJob:
         """
         return None
 
+    def _unchecked(self) -> str:
+        """Record that what still runs could not be told, and the note that says so."""
+        return ""
+
     def _find_left(self, search: bool = True) -> Optional[list]:
         """What the ended command left running, None when that cannot be told.
         With *search* every process is read, for seconds on a busy system;
@@ -345,10 +349,46 @@ class BackgroundJob:
     def _pin_left(self, found: Optional[list]) -> None:
         """Remember *found* (:meth:`_find_left`). Under ``self._lock``."""
 
-    def _keep_left(self, found: Optional[list]) -> None:
-        """Remember *found* and count what still runs. Under ``self._lock``."""
+    def _look_outdated(self, found: list) -> bool:
+        """Whether a program ended since the look that *found* this which may have started
+        one it does not hold."""
+        return False
+
+    def _keep_left(self, found: Optional[list]) -> bool:
+        """Remember *found* and count what still runs; ``left`` is None when nothing known
+        does and the look could not tell. False when none does but the look is outdated:
+        ``left`` is 1 until another look. Under ``self._lock``."""
         self._pin_left(found)
         self.left = self._count_left()
+        if self.left == 0 and found is None:
+            self.left = None
+        elif self.left == 0 and found is not None and self._look_outdated(found):
+            self.left = 1
+            return False
+        return True
+
+    def _look_left(self, end: Optional[float] = None) -> None:
+        """Count what the ended command left running, with as many looks as it takes until
+        *end*, by default for ``_KILL_GRACE`` seconds, and two at least. Under ``self._lock``."""
+        end = time.monotonic() + _KILL_GRACE if end is None else end
+        looks = 1
+        while not self._keep_left(self._find_left()) and (looks < 2 or time.monotonic() < end):
+            time.sleep(_POLL_INTERVAL)
+            looks += 1
+
+    def _end_left(self) -> Optional[str]:
+        """Stop what was found, and what that started meanwhile. A note when something
+        still runs or could not be checked, else None. Under ``self._lock``."""
+        end = time.monotonic() + _KILL_GRACE
+        while True:
+            note = self._verify_tree_gone()
+            if note:
+                return note
+            self._look_left(end)
+            if not self.left:
+                return self._unchecked() if self.left is None else None
+            if time.monotonic() >= end:
+                return f"{self.left} program(s) it started still run"
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -359,17 +399,21 @@ class BackgroundJob:
 
     def _watch(self) -> None:
         """Record the end of the job, then follow what it left running."""
+        ended = 0.0
         while self.state == "running":
             with self._lock:
                 value = self._poll() if self.state == "running" else None
             if value is None:
                 time.sleep(_POLL_INTERVAL)
                 continue
+            ended = ended or time.monotonic()
             found = self._find_left()
             with self._lock:
-                if self.state == "running":
-                    self._keep_left(found)
+                if self.state == "running" and (
+                        self._keep_left(found) or time.monotonic() - ended > _KILL_GRACE):
                     self._finish("done", self._result_for(value))
+            if self.state == "running":
+                time.sleep(_POLL_INTERVAL)
         while self.left:
             time.sleep(_LEFT_INTERVAL)
             found = self._find_left(False) or self._find_left()
@@ -402,21 +446,22 @@ class BackgroundJob:
         be checked. Under ``self._lock``."""
         return int(self._poll() is None)
 
+    def _already(self, state: str) -> str:
+        """The outcome of a stop that found nothing to end: ``left`` is 0 or None."""
+        return f"already {state}" + (f"; {self._unchecked()}" if self.left is None else "")
+
     def _stop_left(self) -> str:
         """Stop what the command or an earlier stop left running. Under
         ``self._lock``."""
-        self._keep_left(self._find_left())
+        self._look_left()
         if not self.left:
             _note_change(self)
-            return f"already {self.state}"
+            return self._already(self.state)
         if self._poll() is None:
             self._terminate(force=True)
             if self._wait_for_exit(_KILL_GRACE) is None:
                 return "kill FAILED - the process is still running"
-        note = self._verify_tree_gone()
-        self._keep_left(self._find_left())
-        if self.left and not note:
-            note = f"{self.left} program(s) it started still run"
+        note = self._end_left()
         if self.state == "done":
             self.state = "killed"
         _note_change(self)
@@ -427,17 +472,18 @@ class BackgroundJob:
         left running. Returns a human-readable outcome:
         "killed", "killed; <what the tree check found>" when descendants
         survived or could not be checked, "kill FAILED - ..." when the job
-        itself still runs, or "already <state>"."""
+        itself still runs, or "already <state>", with the same addition when what
+        it left could not be checked."""
         with self._lock:
             if self.state != "running":
-                return self._stop_left() if self.left else f"already {self.state}"
+                return f"already {self.state}" if self.left == 0 else self._stop_left()
             # Reaped here, under the lock, so the pid cannot be recycled between
             # this check and the kill below.
             value = self._poll()
             if value is not None:
-                self._keep_left(self._find_left())
+                self._look_left()
                 self._finish("done", self._result_for(value))
-                return self._stop_left() if self.left else "already finished"
+                return self._stop_left() if self.left else self._already("finished")
 
             # Pin the tree before reaping: descendants are unreachable from the
             # child's pid once it is reaped.
@@ -455,7 +501,7 @@ class BackgroundJob:
                 return "kill FAILED - the process is still running"
             # _wait_for_exit observes only the DIRECT child, so confirm the tree
             # died before reporting a kill.
-            note = self._verify_tree_gone()
+            note = self._end_left()
             self._finish("killed", self._result_for(value))
             return f"killed; {note}" if note else "killed"
 
@@ -495,6 +541,12 @@ class BackgroundJob:
 # --------------------------------------------------------------------------- #
 #  Shell job                                                                   #
 # --------------------------------------------------------------------------- #
+
+class _Look(list):
+    """What a look found, with the processes whose end makes it outdated
+    (``Descendants.starters``)."""
+    starters: tuple = ()
+
 
 class ShellJob(BackgroundJob):
     """A background OS process with its stdout/stderr drained into ring buffers.
@@ -557,6 +609,8 @@ class ShellJob(BackgroundJob):
         # empty list. The reason is kept alongside.
         self._tree_snapshot: Optional[list] = None
         self._tree_unverified_reason: Optional[str] = None
+        # One look at the tree at a time. Taken under self._lock too, never the other way.
+        self._look_lock = threading.Lock()
         self._readers = [
             self._start_reader(self._proc.stdout, self.stdout, "stdout"),
             self._start_reader(self._proc.stderr, self.stderr, "stderr"),
@@ -796,17 +850,24 @@ class ShellJob(BackgroundJob):
         """The programs below the command or with its label, pinned as
         ``_tree_snapshot`` pins them. A window opened for the user is not one."""
         try:
-            self._tree.refresh()
-            label, unread = self._tree.label, []
-            if search:
-                found, unread = procs.find_labelled({label: self._tree.root[1]}, ())
-                self._tree.adopt(found.get(label, []))
-            pinned = [(pid, instances.process_start_identity(pid))
-                      for pid, _start in self._tree.doomed() if pid != self.pid]
+            with self._look_lock:
+                self._tree.refresh()
+                label, unread = self._tree.label, []
+                if search:
+                    found, unread = procs.find_labelled(
+                        {label: self._tree.root[1]}, (), above=self._tree.above)
+                    self._tree.adopt(found.get(label, []))
+                pinned = [(pid, instances.process_start_identity(pid))
+                          for pid, _start in self._tree.doomed() if pid != self.pid]
+                look = _Look(p for p in pinned if p[1] is not None)
+                look.starters = self._tree.starters()
         except Exception as e:
             self._tree_unverified_reason = f"the processes could not be read: {type(e).__name__}"
             return None
-        return [p for p in pinned if p[1] is not None] or (None if unread else [])
+        return None if unread and not look else look
+
+    def _look_outdated(self, found: list) -> bool:
+        return procs.any_ended(getattr(found, "starters", ()))
 
     def _pin_left(self, found: Optional[list]) -> None:
         # The latest look counts: a program that shows a window by now is not in it.
@@ -817,16 +878,19 @@ class ShellJob(BackgroundJob):
         alive = self._surviving_descendants()
         return None if alive is None else len(alive) + (self._poll() is None)
 
+    def _unchecked(self) -> str:
+        self.left = None
+        reason = self._tree_unverified_reason or "the tree could not be read"
+        self.warnings.append(
+            f"could not verify the process tree died ({reason}): the kill "
+            "was delivered tree-wide, but a descendant that ignored it "
+            "would go unnoticed here")
+        return f"its descendants could not be checked ({reason})"
+
     def _verify_tree_gone(self) -> Optional[str]:
         survivors = self._surviving_descendants()
         if survivors is None:
-            self.left = None
-            reason = self._tree_unverified_reason or "the tree could not be read"
-            self.warnings.append(
-                f"could not verify the process tree died ({reason}): the kill "
-                "was delivered tree-wide, but a descendant that ignored it "
-                "would go unnoticed here")
-            return f"its descendants could not be checked ({reason})"
+            return self._unchecked()
         if not survivors:
             self.left = 0
             return None
@@ -1562,11 +1626,12 @@ def terminate_all_for_exit() -> int:
 
 
 def exit_budget_s() -> float:
-    """The seconds ending the background jobs running now can take at exit: a
-    graceful wait, a hard one and a look for what it started, per job."""
+    """The seconds ending the background jobs running now can take at exit, per job: a
+    look at what it started, a graceful wait and a hard one, the end of what still runs
+    and more looks."""
     with _registry_lock:
         reg = _registry
-    return 0.0 if reg is None else len(reg.active()) * (2 * _KILL_GRACE + procs.SCAN_LIMIT_S)
+    return 0.0 if reg is None else len(reg.active()) * (4 * _KILL_GRACE + 2 * procs.SCAN_LIMIT_S)
 
 
 from localm import instances as _instances  # noqa: E402

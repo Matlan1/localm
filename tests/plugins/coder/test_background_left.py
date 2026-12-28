@@ -107,6 +107,229 @@ def test_a_command_that_leaves_nothing_is_through(tmp_path):
     _until(lambda: job._tree.closed)
 
 
+# Writes its numbers into argv[2] + "-", waits until argv[2] exists, then starts PROGRAM, in a session of its own when
+# argv[3] says so, and ends. On Windows the starter of an environment's Python is a program of its own.
+MIDDLE = """import os, subprocess, sys, time
+with open(sys.argv[2] + "+", "w") as own: own.write(f"{os.getpid()} {os.getppid() if sys.platform == 'win32' else ''}")
+os.replace(sys.argv[2] + "+", sys.argv[2] + "-")
+while not os.path.exists(sys.argv[2]): time.sleep(0.02)
+subprocess.Popen([sys.executable, "-c", %r, sys.argv[1]], creationflags=%d, stdin=-3, stdout=-3, stderr=-3,
+                 start_new_session=sys.argv[3] == "apart")
+""" % (PROGRAM, QUIET)
+
+
+class _Late:
+    """A command that starts MIDDLE, waits until it runs, and ends, or runs on; ``go()`` lets MIDDLE start its program and end."""
+
+    def __init__(self, tmp_path, apart, stay=False):
+        self.noted, self.sign, self.asked = tmp_path / "pid", tmp_path / "go", 0
+        first = ("import os, subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', *sys.argv[1:]], creationflags=%d, "
+                 "stdin=-3, stdout=-3, stderr=-3)\nwhile not os.path.exists(sys.argv[3] + '-'): time.sleep(0.02)\n"
+                 "print('started', flush=True); time.sleep(%d)" % (QUIET, 120 * stay))
+        self.job = bg.get_registry().submit(lambda: bg.ShellJob(
+            [sys.executable, "-c", first, MIDDLE, str(self.noted), str(self.sign), "apart" if apart else ""],
+            tmp_path, label="start the server"), "shell")
+
+    def go(self, found):
+        """Once, when a look has *found* MIDDLE: it starts the program and is gone."""
+        own = self.sign.with_name("go-")
+        middle = [int(n) for n in own.read_text().split()]
+        if self.asked or not {entry[0] for entry in found or []} & {*middle}:
+            return
+        self.asked = 1
+        self.sign.write_text("")
+        _until(self.pid)
+        _until(lambda: not any(map(_alive, middle)))
+
+    def pid(self):
+        return self.noted.exists() and int(self.noted.read_text() or 0)
+
+
+@pytest.mark.parametrize("apart", [False, True])
+@pytest.mark.parametrize("when", ["in the look", "after it"])
+def test_a_program_whose_starter_ends_during_a_look_is_counted_and_stopped(tmp_path, monkeypatch, when, apart):
+    from localm import procs
+    late: list = []
+    look, doomed = bg.ShellJob._find_left, procs.Descendants.doomed
+
+    def find(self, *args):
+        found = look(self, *args)
+        if when == "after it":
+            _until(lambda: late)[0].go(found)
+        return found
+
+    def running(self):
+        if when == "in the look":
+            _until(lambda: late)[0].go([key for key in self.members if key != self.root])
+        return doomed(self)
+    monkeypatch.setattr(bg.ShellJob, "_find_left", find)
+    monkeypatch.setattr(procs.Descendants, "doomed", running)
+    late.append(_Late(tmp_path, apart))
+    job = late[0].job
+    _until(lambda: job.state != "running")
+    assert late[0].asked and job.state == "done" and job.left >= 1 and job.active
+    time.sleep(1.5 * bg._LEFT_INTERVAL)
+    assert job.active and _alive(late[0].pid())
+    assert job.kill() == "killed"
+    assert not _alive(late[0].pid())
+
+
+@pytest.mark.parametrize("apart", [False, True])
+@pytest.mark.parametrize("stay", [False, True])
+def test_a_stop_ends_what_a_starter_started_meanwhile(tmp_path, monkeypatch, stay, apart):
+    late = _Late(tmp_path, apart, stay)
+    job, look = late.job, bg.ShellJob._find_left
+    _until(lambda: job.output()[0].strip() == "started")
+    if not stay:
+        _until(lambda: job.state == "done" and job.left)
+
+    def find(self, *args):
+        found = look(self, *args)
+        if threading.current_thread() is not self._watcher:
+            late.go(found)
+        return found
+    monkeypatch.setattr(bg.ShellJob, "_find_left", find)
+    assert job.kill() == "killed"
+    assert late.asked and not _alive(late.pid())
+    assert (job.state, job.left) == ("killed", 0)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the list of Linux")
+@pytest.mark.parametrize("still_listed", [False, True])
+def test_the_list_holds_what_one_that_ended_meanwhile_started(monkeypatch, still_listed):
+    import os
+
+    from localm import procs
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    gone = str(ended.pid) if still_listed else "999999999"
+    _until(lambda: not _alive(ended.pid))
+    late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        real, asked = os.listdir, []
+
+        def names(path):
+            asked.append(path)
+            return [n for n in real(path) if n != str(late.pid)] + [gone] if len(asked) == 1 else real(path)
+        monkeypatch.setattr(procs.os, "listdir", names)
+        assert late.pid in procs._linux_table()
+    finally:
+        late.kill()
+        late.wait()
+        ended.wait()
+
+
+def test_a_label_is_found_on_what_one_that_ended_meanwhile_started(monkeypatch):
+    import os
+
+    from localm import procs
+    label, env = procs.new_label(), dict(os.environ)
+    procs.add_label(env, label)
+    # Its starter has ended, as that of a program that was left has.
+    pid = int(subprocess.run([sys.executable, "-c", (
+        "import subprocess, sys; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], creationflags=%d, "
+        "stdin=-3, stdout=-3, stderr=-3).pid)" % QUIET)], env=env, creationflags=QUIET, capture_output=True, text=True, check=True).stdout)
+    try:
+        real, asked = procs._table, []
+
+        def table():
+            asked.append(1)
+            rows = real()
+            if len(asked) == 1:
+                rows[999999996] = rows.pop(pid)
+            return rows
+        key = procs.key_of(pid)
+        monkeypatch.setattr(procs, "_table", table)
+        assert key in procs.find_labelled({label: key[1]}, ())[0][label]
+        asked.clear()
+        above: dict = {}
+        procs.find_labelled({label: key[1]}, (), above=above)
+        assert pid in above
+        asked.clear()
+        found, unread = procs.find_labelled({label: key[1]}, (), 0)
+        assert not found and 999999996 in dict(unread), "one it had no time for is said"
+    finally:
+        import psutil
+        for one in [*psutil.Process(pid).children(), psutil.Process(pid)]:
+            one.kill()
+
+
+def test_a_program_that_ends_before_it_is_taken_in_makes_the_look_outdated():
+    import os
+
+    from localm import procs
+    tree = procs.Descendants(procs.key_of(os.getpid()))
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], creationflags=QUIET)
+    try:
+        key = _until(lambda: procs.key_of(other.pid))
+        tree.adopt([key])
+        assert key in tree.starters() and not procs.any_ended([key])
+        other.kill()
+        other.wait()
+        assert procs.any_ended([key])
+        tree.refresh()
+        tree.adopt([])
+        assert key not in tree.starters(), "the list holds what it started"
+        tree.refresh()
+        tree.adopt([key])
+        assert key in tree.starters(), "it ended before the processes were listed"
+        tree.refresh()
+        assert key not in tree.starters()
+    finally:
+        other.kill()
+        other.wait()
+        tree.close()
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="a window is known by its session there")
+def test_what_a_program_opened_for_the_user_starts_makes_no_look_outdated(tmp_path, monkeypatch):
+    import os
+
+    import psutil
+
+    from localm import procs
+    noted = tmp_path / "pid"
+    app = subprocess.Popen([sys.executable, "-c", "import subprocess, sys; subprocess.run([sys.executable, '-c', %r, sys.argv[1]], "
+                            "creationflags=%d)" % (PROGRAM, QUIET), str(noted)], creationflags=QUIET)
+    tree = procs.Descendants(procs.key_of(os.getpid()))
+    try:
+        helper = int(_until(lambda: noted.exists() and noted.read_text()))
+        shown: set = set()
+        monkeypatch.setattr(procs, *(("_win_windows", lambda: shown) if sys.platform == "win32" else ("_displayed", lambda pids: shown)))
+        tree.refresh()
+        tree.doomed()
+        assert {app.pid, helper} <= {pid for pid, _ in tree.starters()}
+        shown.add(app.pid)
+        assert not {app.pid, helper} & {pid for pid, _ in tree.doomed()}
+        psutil.Process(helper).kill()
+        assert not {app.pid, helper} & {pid for pid, _ in tree.starters()}
+    finally:
+        tree.close()
+        app.kill()
+        app.wait()
+
+
+def test_one_look_at_a_time(leave, monkeypatch):
+    from localm import procs
+    job, _ = leave()
+    real, inside, most = procs.Descendants.doomed, [], []
+
+    def doomed(self):
+        if self is not job._tree:
+            return real(self)
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.1)
+        inside.pop()
+        return real(self)
+    monkeypatch.setattr(procs.Descendants, "doomed", doomed)
+    looks = [threading.Thread(target=job._find_left) for _ in range(4)]
+    for look in looks:
+        look.start()
+    for look in looks:
+        look.join(60)
+    assert len(most) >= 4 and max(most) == 1
+
+
 def test_the_end_of_a_run_and_of_localm_stops_what_was_left_and_nothing_else(leave):
     stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], creationflags=QUIET)
     try:
@@ -210,6 +433,37 @@ def test_a_look_that_fails_is_said_and_the_command_is_through(leave, monkeypatch
     finally:
         import psutil
         psutil.Process(numbers()[0]).kill()
+
+
+def test_a_stop_needs_one_look_and_one_that_cannot_look_says_so(leave, monkeypatch):
+    from localm import procs
+    job, _ = leave()
+    looks, real = [], bg.ShellJob._find_left
+    monkeypatch.setattr(bg.ShellJob, "_find_left", lambda self, *args: looks.append(threading.current_thread()) or real(self, *args))
+    assert job.kill() == "killed"
+    assert looks.count(threading.current_thread()) == 2, "one before the stop and one after it"
+    other, numbers = leave()
+    import psutil
+    monkeypatch.setattr(procs.Descendants, "refresh", lambda self: 1 / 0)
+    psutil.Process(numbers()[0]).kill()
+    _until(lambda: not _alive(numbers()[0]))
+    said = other.kill()
+    assert "; its descendants could not be checked (the processes could not be read" in said and other.left is None
+
+
+def test_a_stop_whose_last_look_fails_says_so(leave, monkeypatch):
+    from localm import procs
+    job, numbers = leave()
+    ended, table = bg.ShellJob._verify_tree_gone, procs.Descendants.refresh
+
+    def verify(self):
+        note = ended(self)
+        monkeypatch.setattr(procs.Descendants, "refresh", lambda self: 1 / 0)
+        return note
+    monkeypatch.setattr(bg.ShellJob, "_verify_tree_gone", verify)
+    assert "could not be checked (the processes could not be read: ZeroDivisionError)" in job.kill()
+    assert job.left is None and not _alive(numbers()[0])
+    monkeypatch.setattr(procs.Descendants, "refresh", table)
 
 
 @pytest.mark.parametrize("opened", ["before the first look", "after it, then a stop", "after it, then a wait"])

@@ -282,17 +282,25 @@ def _linux_process(pid: int):
         return None if _posix_gone(pid) else _UNKNOWN
 
 
+def _read_table(pids, read) -> dict:
+    """{pid: row} of the processes *pids* () lists and *read* (pid) can look at. Lists again
+    when one had ended before it was read."""
+    rows: dict = {}
+    seen: set = set()
+    gone = True
+    while gone:
+        gone = False
+        for pid in [p for p in pids() if p not in seen]:
+            seen.add(pid)
+            row = read(pid)
+            gone = gone or row is None
+            if row and row != _UNKNOWN:
+                rows[pid] = row
+    return rows
+
+
 def _linux_table() -> dict:
-    rows = {}
-    for name in os.listdir("/proc"):
-        if name.isdigit():
-            try:
-                with open(f"/proc/{name}/stat", "rb") as fh:
-                    row = _linux_row(fh.read())
-            except (OSError, ValueError, IndexError):
-                continue
-            if row:
-                rows[int(name)] = row
+    rows = _read_table(lambda: [int(n) for n in os.listdir("/proc") if n.isdigit()], _linux_process)
     if os.getpid() not in rows:
         raise OSError("the running processes cannot be listed")
     return rows
@@ -348,17 +356,15 @@ def _mac_process(pid: int):
 def _mac_table() -> dict:
     import ctypes
     lib = _mac_lib()
-    count = lib.proc_listallpids(None, 0)
-    pids = (ctypes.c_int * (max(count, 0) + 256))()
-    count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
-    if count <= 0:
-        raise OSError("the running processes cannot be listed")
-    rows = {}
-    for pid in pids[:count]:
-        row = _mac_process(pid) if pid > 0 else None
-        if row and row != _UNKNOWN:
-            rows[pid] = row
-    return rows
+
+    def listed() -> list:
+        count = lib.proc_listallpids(None, 0)
+        pids = (ctypes.c_int * (max(count, 0) + 256))()
+        count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+        if count <= 0:
+            raise OSError("the running processes cannot be listed")
+        return [pid for pid in pids[:count] if pid > 0]
+    return _read_table(listed, _mac_process)
 
 
 def _mac_order(pid: int, start: int):
@@ -1469,6 +1475,11 @@ def key_of(pid: int):
     return (pid, _text(row[1]))
 
 
+def any_ended(keys) -> bool:
+    """Whether one of the processes *keys*, each a ``(pid, start)``, runs no more."""
+    return any(_state(*key) is False for key in keys)
+
+
 class Descendants:
     """A program this process started and every process below it, to be ended with it.
 
@@ -1494,6 +1505,9 @@ class Descendants:
         self.closed = False
         self._lock = threading.Lock()
         self._handles: dict = {}
+        self.above: dict = {}       # pid of a member -> pid of what started it
+        self._ended: set = set()    # members dropped by the last adopt()
+        self._spared: set = set()   # pids doomed() left out
         self.group = False
         if sys.platform != "win32":
             try:
@@ -1535,8 +1549,14 @@ class Descendants:
                 _win_close(self._handles.popitem()[1])
 
     def refresh(self) -> None:
-        """Add every process that now runs below a member. Raises OSError when the
-        processes of this system cannot be listed."""
+        """Begin a look: add every process that now runs below a member. Raises OSError
+        when the processes of this system cannot be listed."""
+        self._ended = set()
+        self.above = {pid: self.above[pid] for pid, _ in tuple(self.members) if pid in self.above}
+        self._take_in()
+
+    def _take_in(self) -> list:
+        """The members this drops."""
         table = _table()
         children = _children(table)
         root, since = self.root[0], _number(self.root[1])
@@ -1573,6 +1593,7 @@ class Descendants:
             for pid in children.get(above, ()):
                 if pid in table and above in table and _proven(above, pid, table):
                     add(pid)
+        dropped = []
         # A member that had ended when the processes were listed starts nothing
         # more, and what it started is a member now.
         for key in tuple(self.members):
@@ -1580,6 +1601,9 @@ class Descendants:
             if key != self.root and (row is None or _text(row[1]) != key[1]) \
                     and _state(key[0], key[1], table) is False:
                 self._drop(key)
+                dropped.append(key)
+        self.above.update((pid, table[pid][0]) for pid, _ in tuple(self.members) if pid in table)
+        return dropped
 
     def _drop(self, key: tuple) -> None:
         with self._lock:
@@ -1588,11 +1612,27 @@ class Descendants:
             if handle:
                 _win_close(handle)
 
+    def starters(self) -> tuple:
+        """The processes whose end makes the last look outdated (:func:`any_ended`): the
+        members and those its :meth:`adopt` dropped, without the root and without a
+        program :meth:`doomed` left out and what is below it. Call it after doomed()."""
+        def for_user(pid: int) -> bool:
+            seen: set = set()
+            while pid in self.above and pid not in seen and pid != self.root[0]:
+                if pid in self._spared:
+                    return True
+                seen.add(pid)
+                pid = self.above[pid]
+            return False
+        return tuple(key for key in {*tuple(self.members), *self._ended}
+                     if key != self.root and not for_user(key[0]))
+
     def adopt(self, keys) -> None:
-        """Add the processes *keys* and what runs below them."""
+        """Add the processes *keys* and what runs below them, to the look begun with
+        :meth:`refresh`."""
         for key in keys:
             self.add(key)
-        self.refresh()
+        self._ended = set(self._take_in())
 
     def doomed(self) -> "builtins.list[tuple]":
         """The running members to end: all but a program that was opened for the
@@ -1625,6 +1665,7 @@ class Descendants:
                 return False
 
         out = []
+        self._spared = set()
         for pid, start in alive_.items():
             at, spared = pid, False
             while at != self.root[0]:
@@ -1635,7 +1676,9 @@ class Descendants:
                 if above not in alive_ or above not in table or not _proven(above, at, table):
                     break
                 at = above
-            if not spared:
+            if spared:
+                self._spared.add(pid)
+            else:
                 out.append((pid, start))
         return out
 
@@ -1721,9 +1764,10 @@ def _program_name(pid: int, row) -> str:
     return os.path.basename(_program(pid)) or row[2]
 
 
-def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
+def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S, above: "dict | None" = None) -> tuple:
     """``({label: [(pid, start)]}, [(pid, name)])``: the running processes that carry
-    one of *labels*, and those that were not read within *limit* seconds.
+    one of *labels*, and those that were not read within *limit* seconds. *above*, when
+    given, gets the pid of what started each process found, by its pid.
 
     *labels* maps a label to the start of the program that was given it, as in
     :func:`key_of`. Only :data:`LABEL_ENV` of a process is looked at, and only of one
@@ -1744,14 +1788,32 @@ def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
         _warn_no_psutil(e)
         return {}, []
     deadline = time.monotonic() + limit
-    table = _table()
     since = min(starts.values())
-    skip = {os.getpid(), *known} | _watchers(table)
+    skip = {os.getpid(), *known}
     found: dict = {}
-    unread = []
+    unread: list = []
+    while gone := _read_labels(starts, since, skip, user, deadline, found, unread,
+                                {} if above is None else above):
+        if time.monotonic() >= deadline:
+            unread += gone
+            break
+    return found, unread
+
+
+def _read_labels(starts: dict, since: int, skip: set, user: str, deadline: float,
+                 found: dict, unread: list, above: dict) -> list:
+    """One pass of :func:`find_labelled` over the processes that are not in *skip*, which
+    are added to it: fills *found*, *unread* and *above*. ``[(pid, name)]`` of those that
+    ended before they were read."""
+    import time
+
+    import psutil
+    table = _table()
+    watchers, gone = _watchers(table), []
     for pid, row in table.items():
-        if pid in skip or row[1] < since:
+        if pid in skip or pid in watchers or row[1] < since:
             continue
+        skip.add(pid)
         if sys.platform == "win32" and _older_starter(pid, since, table):
             continue
         try:
@@ -1762,14 +1824,20 @@ def find_labelled(labels: dict, known, limit: float = SCAN_LIMIT_S) -> tuple:
                 unread.append((pid, _program_name(pid, row)))
                 continue
             carried = process.environ().get(LABEL_ENV, "").split(";")
+        except psutil.NoSuchProcess:
+            gone.append((pid, row[2] or str(pid)))
+            continue
         except (psutil.Error, OSError, ValueError):
             continue
         key = (pid, _text(row[1]))
         mine = [label for label in carried if label in starts and row[1] >= starts[label]]
         if mine and key_of(pid) == key:     # still the process that was read
+            above[pid] = row[0]
             for label in mine:
                 found.setdefault(label, []).append(key)
-    return found, unread
+        elif mine:
+            gone.append((pid, row[2] or str(pid)))
+    return gone
 
 
 def end_labelled(roots: dict, limit: float = SCAN_LIMIT_S) -> tuple:
