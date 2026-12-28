@@ -6746,16 +6746,39 @@ def set_restart_ui(ui: Optional[str]) -> None:
     _restart_ui = ui
 
 
+# The variables a restart changed in os.environ for the process it re-execs, each with
+# its value from before (None: it was not set).
+_restart_env_before: dict = {}
+
+
+def _set_restart_var(name: str, value: Optional[str]) -> None:
+    """Set the environment variable *name* to *value*, or remove it when *value* is
+    None, for the process a restart re-execs. Every variable a restart changes is set
+    here, so that _put_restart_env_back puts it back."""
+    _restart_env_before.setdefault(name, os.environ.get(name))
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
+
+
+def _put_restart_env_back() -> None:
+    """Give every variable that _set_restart_var changed the value it had before."""
+    while _restart_env_before:
+        name, value = _restart_env_before.popitem()
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
 def _set_restart_env() -> None:
     """Set the environment a restart's re-exec'd process inherits:
     LOCALM_RESTART_IN_PROGRESS to the surface recorded by set_restart_ui, or to
     "1" when none is recorded, LOCALM_RESTART_GUI_MOUNTED to "1" when the
     GUI was mounted live onto this process's API-only app (removed otherwise)."""
-    os.environ["LOCALM_RESTART_IN_PROGRESS"] = _restart_ui or "1"
-    if _gui_mounted_live:
-        os.environ[_GUI_MOUNTED_ENV] = "1"
-    else:
-        os.environ.pop(_GUI_MOUNTED_ENV, None)
+    _set_restart_var("LOCALM_RESTART_IN_PROGRESS", _restart_ui or "1")
+    _set_restart_var(_GUI_MOUNTED_ENV, "1" if _gui_mounted_live else None)
 
 
 def _remount_gui(app) -> None:
@@ -7115,7 +7138,7 @@ def _hand_off_update(prepared, port: Optional[int]) -> None:
         updater_handoff.note_failed(prepared, f"The update to {prepared.new} was not "
                                               f"started: {e}")
         return
-    os.environ["LOCALM_UPDATE_PRIMARY"] = prepared.id
+    _set_restart_var("LOCALM_UPDATE_PRIMARY", prepared.id)
 
 
 def _finish_pending_runtime_update(card: bool = False) -> bool:
@@ -7254,8 +7277,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     """Remove this instance's own registry entry, then re-exec this server with
     os.execv. The re-exec'd process registers under a new instance id.
 
-    The re-exec'd process inherits this process's environment with two more
-    variables, which are set in ``os.environ`` for the exec. With
+    The re-exec'd process inherits this process's environment with what
+    _set_restart_env and _hand_off_update set and two more variables, set in
+    ``os.environ`` for the exec. With
     *update_steps_done* (this restart carried out the pending update steps,
     :func:`_finish_pending_runtime_update`), ``LOCALM_UPDATE_STEPS_DONE`` is the
     installed version, and its start-up then does not repeat them.
@@ -7263,20 +7287,12 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     one writes it into its file at the gate of ``localm/__init__.py``, which removes
     the variable, so that an update matches it to the server it restarted from.
 
-    When os.execv raises, ``os.environ`` is put back as it was,
-    ``LOCALM_RESTART_IN_PROGRESS`` is removed, the entry is written back and the error
-    re-raised."""
+    When the re-exec raises, every variable the restart set (_set_restart_var) gets
+    the value it had before, the entry is written back and the error re-raised."""
     import os
     import sys
 
     from localm import _version, instances, procs
-    added = {}
-    if update_steps_done:
-        added["LOCALM_UPDATE_STEPS_DONE"] = _version.read_version()
-    me = procs.current()
-    if me is not None:
-        added["LOCALM_RESTARTED_FROM"] = f"{me.pid}-{me.start}"
-    before = {name: os.environ.get(name) for name in added}
     removed = None
     try:
         removed = instances.unregister_own(instance_id)
@@ -7285,18 +7301,17 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                      "failed (non-fatal); `localm ps` may list it until it is "
                      "reaped", level="warning")
     try:
-        os.environ.update(added)
+        if update_steps_done:
+            _set_restart_var("LOCALM_UPDATE_STEPS_DONE", _version.read_version())
+        me = procs.current()
+        if me is not None:
+            _set_restart_var("LOCALM_RESTARTED_FROM", f"{me.pid}-{me.start}")
         # os.execv, not os.execve: on Windows the C runtime's execve crashes this
         # process when its environment has no "=X:" drive entry.
         # See test_a_restart_without_drive_entries_starts_the_server_again.
         os.execv(sys.executable, _execv_argv(_restart_argv(port)))
     except BaseException:
-        for name, value in before.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-        os.environ.pop("LOCALM_RESTART_IN_PROGRESS", None)
+        _put_restart_env_back()
         try:
             instances.restore_own(removed)
         except Exception:
