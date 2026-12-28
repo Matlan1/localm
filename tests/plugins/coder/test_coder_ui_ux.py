@@ -218,11 +218,13 @@ class TestDiffPreviewAndConfirmationUX:
 
         agent.always_confirm = set()
         prompts.clear()
-        for name in ("c.py", "d.py"):
+        asked = []
+        for name, lenient in (("c.py", False), ("d.py", False), ("e.py", True), ("f.py", True)):
             c = ToolCall(name="write_file", args={"path": name, "content": "z = 0\n"},
-                         raw="", start=0, end=0, lenient=True)
+                         raw="", start=0, end=0, lenient=lenient)
             assert agent._execute_tool(c, interactive=True).ok is True
-        assert len(prompts) == 2
+            asked.append(len(prompts))
+        assert asked == [1, 1, 2, 2], "the ordinary answer covers no loose call, its own answer does"
 
     def test_confirm_rejection_reason_is_passed_back_to_agent(self, tmp_path, monkeypatch):
         agent = _make_agent(tmp_path, auto_approve=False)
