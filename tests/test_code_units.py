@@ -135,7 +135,8 @@ def test_a_function_inside_a_function_is_a_definition_of_its_own(cu):
 
 
 def test_a_change_needs_the_tests_that_name_the_definition_and_those_of_its_users(needs):
-    assert needs("localm.store", "folder() / _clean(text)", "folder() / text") == {"save", "post"}
+    """The route test asks an address below the one that saves."""
+    assert needs("localm.store", "folder() / _clean(text)", "folder() / text") == {"save", "post", "route"}
     assert needs("localm.store", "folder() / _clean(text)", "folder() / text", extra=0) == {"save"}
 
 
