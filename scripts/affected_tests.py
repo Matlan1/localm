@@ -158,6 +158,7 @@ from typing import NamedTuple
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_units  # noqa: E402
 import page_tests  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -2171,6 +2172,8 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                 scans[t] = scans.get(t, 0) + 1
 
     changed_modules: set[str] = set()
+    by_unit: dict[str, set[str]] = {}
+    before: dict[str, str] = {}
     facades: set[str] = set()
     needles: list[_Needle] = []
     routes: set[str] = set()
@@ -2193,6 +2196,12 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                     add(t, f"every test file under {folder}: its conftest.py changed")
             continue
         under_source = rel.split("/", 1)[0] in _SOURCE_ROOTS
+        if rel.startswith("localm/") and rel.endswith(".py") and module_name(rel) in graph.sources:
+            old = _read_at(base_ref, rel)
+            if (units := code_units.changed_units(old, _read(rel))) is not None and old != _read(rel):
+                by_unit[module_name(rel)] = units
+                before[module_name(rel)] = old
+                continue
         if rel.endswith(".py") and under_source:
             mod = module_name(rel)
             changed_modules.add(mod)
@@ -2229,6 +2238,17 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                 routes.add(prefix)
                 needles.append(_Needle(f"names route {prefix} of {user}, which imports {mod}",
                                        prefix, re.compile(re.escape(prefix))))
+
+    if by_unit:
+        def inside(mods) -> dict[str, str]:
+            return {m: graph.sources[m] for m in mods if graph.sources[m].startswith("localm/")}
+        reader = code_units.Reader(inside(graph.sources), test_text, lambda mod: set(inside(graph.reverse.get(mod, ()))),
+                                   code_units.Tests(graph.test_files, test_text, graph.test_imports), before)
+        for mod, units in sorted(by_unit.items()):
+            for unit in sorted(units):
+                for t, why in reader.reach(mod, unit).items():
+                    if why not in reasons.get(t, ()):
+                        add(t, why)
 
     named = {t: [needle.label for needle in needles if needle.found_in(test_text(t))]
              for t in graph.test_files} if needles else {}
