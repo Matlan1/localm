@@ -32,7 +32,7 @@ async function clickAlias(window, typed) {
   await new Promise((r) => setTimeout(r, 0));
   runScript(window, `promptText = async () => ${JSON.stringify(typed)};`);
   const btn = [...window.document.querySelectorAll("#models-table tbody tr button")]
-    .find((b) => b.textContent === "other name");
+    .find((b) => b.textContent === "alias");
   assert.ok(btn, "the row exposes an alias control");
   await btn.onclick();
   await new Promise((r) => setTimeout(r, 0));

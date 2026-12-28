@@ -181,7 +181,9 @@ test("discover-filters: a result renders the badge for its detected type", async
   const vae = rows.find((r) => r.querySelector(".name").textContent === "stabilityai/sd-vae-ft-mse");
   const emb = rows.find((r) => r.querySelector(".name").textContent === "BAAI/bge-m3");
   assert.ok(vae.querySelector(".type-badge.type-unknown"), "an honestly-unclassified VAE still shows an 'unknown' badge");
+  assert.equal(vae.querySelector(".type-badge").textContent, "unknown");
   assert.ok(emb.querySelector(".type-badge.type-embedding"), "a classified result shows its detected type badge");
+  assert.equal(emb.querySelector(".type-badge").textContent, "embedding");
 });
 
 test("discover-filters: adding a result badged with a known type hints THAT type", async () => {
