@@ -1410,6 +1410,10 @@ export function buildConfirmCard(s, ev) {
     banner.append(el("div", "sub", t("coder.confirm.exactBanner")));
     said.push(banner);
   } else if (ev.note || note) said.push(el("div", "modal-warn exact-banner", seen(ev.note || note)));
+  if (ev.names_off?.length) {
+    said.push(el("div", "modal-warn exact-banner",
+      t("coder.confirm.namesOff", { tools: ev.names_off.map(seen).join(", ") })));
+  }
   const offer = ev.search_offer;
   const offered = el("div", "ask-offer");
   if (offer) sayCoderSearchOffer(offered, offer);

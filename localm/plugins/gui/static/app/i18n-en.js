@@ -712,6 +712,7 @@ export const I18N_EN = {
   "coder.ask.showAll.one": "Show all ({count} more line)",
   "coder.ask.showAll.other": "Show all ({count} more lines)",
   "coder.ask.waiting": "waiting for you",
+  "coder.confirm.namesOff": "With this the coder no longer asks each time before: {tools}.",
   "coder.confirm.exactBanner": "This approval covers this call only; it cannot be always-allowed.",
   "coder.confirm.answerFailed": "Could not send the answer: ",
   "coder.confirm.approveBtn": "Approve",

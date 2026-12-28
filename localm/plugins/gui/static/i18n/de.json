@@ -577,6 +577,7 @@
   "coder.ask.showAll.one": "Alles zeigen (noch {count} Zeile)",
   "coder.ask.showAll.other": "Alles zeigen (noch {count} Zeilen)",
   "coder.ask.waiting": "wartet auf Sie",
+  "coder.confirm.namesOff": "Damit fragt der Coder nicht mehr jedes Mal vor: {tools}.",
   "coder.confirm.exactBanner": "Das gilt nur für diesen Aufruf; er lässt sich nicht dauerhaft zulassen.",
   "coder.confirm.answerFailed": "Ihre Antwort ließ sich nicht senden: ",
   "coder.confirm.approveBtn": "Zulassen",

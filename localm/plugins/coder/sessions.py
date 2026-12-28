@@ -763,7 +763,7 @@ class CoderSession:
         from .agent.constants import HOOK_RUN_TOOL
         from .agent.execution import current_call_id
         from .display import (
-            exact_approval_reason, exact_approval_required, search_question,
+            exact_approval_reason, exact_approval_required, names_off, search_question,
         )
         exact = exact_approval_required()
         question = search_question() if call.name == "web_search" else None
@@ -783,6 +783,7 @@ class CoderSession:
             exact=exact,
             search_offer=question is not None,
         )
+        names = names_off() if pending.diff else None
         self._register_pending(pending)
         self._push({
             "type": "confirm_request",
@@ -790,6 +791,8 @@ class CoderSession:
             "tool": pending.tool,
             "args": pending.args,
             "diff": pending.diff,
+            # The tools that this change takes off the project's always_confirm.
+            "names_off": names.tools if names else None,
             # The step the question is about; None for a sub-agent's call and for
             # a project hook, which is asked about inside another call.
             "call_id": None if agent or call.name == HOOK_RUN_TOOL else current_call_id(),
@@ -820,6 +823,8 @@ class CoderSession:
             from .confirm import mark_unanswered
             mark_unanswered()
             return False
+        if names is not None:
+            names.said = True
         if question is not None and pending.approved:
             question.choice = pending.search_choice
         if pending.verdict is not None:

@@ -590,6 +590,7 @@
   "coder.ask.showAll.one": "Tout afficher (encore {count} ligne)",
   "coder.ask.showAll.other": "Tout afficher (encore {count} lignes)",
   "coder.ask.waiting": "vous attend",
+  "coder.confirm.namesOff": "Avec cela, le coder ne demande plus à chaque fois avant : {tools}.",
   "coder.confirm.exactBanner": "Cela ne vaut que pour cet appel ; il ne peut pas être autorisé durablement.",
   "coder.confirm.answerFailed": "Impossible d'envoyer votre réponse : ",
   "coder.confirm.approveBtn": "Autoriser",
