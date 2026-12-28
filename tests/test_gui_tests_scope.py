@@ -68,7 +68,7 @@ def _other_scopes() -> list[tuple[re.Pattern[str], str]]:
     that runs only for its files."""
     jobs = _workflow()["jobs"]
     return [(job.files, "\n".join(str(s.get("run", "")) for s in jobs[name]["steps"]))
-            for name, job in _jobs().items() if name != "gui-tests" and not job.always]
+            for name, job in _jobs().items() if name != "gui-tests"]
 
 
 def _tracked() -> list[str]:
@@ -209,3 +209,34 @@ def test_references_resolve_constants_urls_literals_and_a_variable_segment():
     assert "tests-js/fixtures/a.html" in refs
     assert "*" not in refs
     assert not any(r.startswith("..") or "outside" in r for r in refs)
+
+
+def _steps_of_the_job() -> dict[str, dict]:
+    return {step.get("name", ""): step for step in _workflow()["jobs"]["gui-tests"]["steps"]}
+
+
+def test_a_pull_request_runs_the_tests_its_change_needs_and_the_label_every_one():
+    steps = _steps_of_the_job()
+    choice = steps["The tests this change needs"]
+    assert choice["run"] == "python scripts/page_tests.py --base HEAD^1 --why --out page-tests.txt"
+    assert choice["if"] == ("github.event_name == 'pull_request' && "
+                            "!contains(github.event.pull_request.labels.*.name, 'full-ci')")
+    assert _workflow()["jobs"]["gui-tests"]["steps"][0]["with"]["fetch-depth"] == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash with stand-ins for npm and node")
+@pytest.mark.parametrize("chosen,ran", [
+    (None, ["npm ci", "npm test"]), ("EVERY\n", ["npm ci", "npm test"]), ("", []),
+    ("tests-js/a.test.mjs\ntests-js/b.test.mjs\n",
+     ["npm ci", "node --test --test-force-exit tests-js/a.test.mjs tests-js/b.test.mjs"])])
+def test_the_step_runs_the_chosen_tests(tmp_path, chosen, ran):
+    for name in ("npm", "node"):
+        (tmp_path / name).write_text(f'#!/bin/sh\necho "{name} $*" >> ran.txt\n', encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    if chosen is not None:
+        (tmp_path / "page-tests.txt").write_text(chosen, encoding="utf-8")
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", _steps_of_the_job()["GUI tests (jsdom)"]["run"]], cwd=tmp_path,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    log = tmp_path / "ran.txt"
+    assert (log.read_text(encoding="utf-8").splitlines() if log.exists() else []) == ran

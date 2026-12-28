@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Select the tests of the page (tests-js/*.test.mjs) that a change needs, from what changed in a file.
+
+    python scripts/page_tests.py --base REF [--head REF] [--why] [--out FILE]
+
+prints one test file per line, or EVERY when the change needs all of them.
+
+A changed file is read against the base and gives the names a test has to spell to be about the change:
+
+  words      A language file (app/i18n-en.js, i18n/*.json) or the text of index.html gives the keys whose words
+             changed and the words they had. WORD_CHECKS, which read every word, are added.
+  code       A script or index.html gives the functions, constants, element ids, keys and addresses on the changed
+             lines and the function around each of them. A name that no test spells gives the functions that use it.
+             The test named like the script, the tests that read its source or a style sheet's, and SOURCE_CHECKS
+             are added.
+  a test     is selected itself; a helper of tests-js/ selects the tests that import it.
+
+A file that every page test depends on (HARNESS), a library of vendor/ and a script that is new or gone select every
+test.
+Stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import functools
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+REPO = Path(__file__).resolve().parents[1]
+STATIC = "localm/plugins/gui/static/"
+ENGLISH, PAGE = STATIC + "app/i18n-en.js", STATIC + "index.html"
+EVERY = "EVERY"
+HARNESS = ("tests-js/harness.mjs", "package.json", "package-lock.json")
+#: The tests that read every word of the page.
+WORD_CHECKS = ("tests-js/i18n.test.mjs", "tests-js/page-words.test.mjs")
+
+#: The tests that read the source of every script and style sheet of the page.
+SOURCE_CHECKS = ("tests-js/btn-danger-has-base.test.mjs", "tests-js/copy-helper.test.mjs", "tests-js/i18n.test.mjs")
+#: The Python tests that read words of the page, each with the start of the keys it reads.
+PYTHON_WORD_CHECKS = {
+    "tests/test_i18n_language_setting.py": "",
+    "tests/test_page_texts_name_no_command.py": "",
+    "tests/test_settings_place_names.py": "",
+    "tests/test_server_texts_have_a_remedy.py": "remedy.",
+    "tests/test_settings_short_help.py": "settings.",
+    "tests/test_settings_section_placement.py": "settings.",
+}
+
+_ENTRY = re.compile(r'"((?:[^"\\]|\\.)+)"\s*:\s*("(?:[^"\\]|\\.)*")')
+_SHOWN = re.compile(r'(<(\w+)\b[^>]*\bdata-i18n(?:-rich)?="([^"]+)"[^>]*>)([^<]*)')
+_TAG = re.compile(r"<\w[^>]*\bdata-i18n[^>]*>")
+_TOLD = re.compile(r'\b(title|placeholder|aria-label)="([^"]*)"')
+_DEFINED = re.compile(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([\w$]+)"
+                      r"|^\$\(\"([\w-]+)\"\)|^(?:window|document)\.\w+", re.M)
+_QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'|`((?:[^`\\]|\\.)*)`')
+_IN_REGEX = re.compile(r"/((?:[^/\\\n*]|\\.)(?:[^/\\\n]|\\.)*)/([a-z]*)")
+
+
+_USED = re.compile(r"(?<![\w$.-])[A-Za-z_$][\w$]*(?:-[\w$]+)*")
+_BUILT = re.compile(r"[`\"]([\w-]+\.(?:[\w-]+\.)*)(?:\$\{|\"\s*\+)")
+_ADDRESS = re.compile(r"/(?:api|v1)/[\w-]+(?:/[\w-]+)*")
+_SPELLED = re.compile(r"[\w$]+(?:-[\w$]+)*")
+
+
+class Words(NamedTuple):
+    """The words of a change: the *keys* whose words differ, and *texts*, each ``(key, before, after)``."""
+    keys: frozenset[str]
+    texts: frozenset[tuple[str, str, str]]
+
+
+NO_WORDS = Words(frozenset(), frozenset())
+
+
+def _git(*args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=REPO, capture_output=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def reader(ref: str, ahead: list[str]):
+    """A function that gives the text of a file at *ref*, empty when it is not there; the files *ahead* are read at once."""
+    known: dict[str, str] = {}
+    if ahead:
+        asked = "".join(f"{ref}:{rel}\n" for rel in ahead).encode()
+        done = subprocess.run(["git", "cat-file", "--batch"], cwd=REPO, input=asked, capture_output=True, check=True).stdout
+        at = 0
+        for rel in ahead:
+            end = done.index(b"\n", at)
+            size = 0 if done[at:end].endswith(b" missing") else int(done[at:end].rsplit(b" ", 1)[1])
+            known[rel] = done[end + 1:end + 1 + size].decode("utf-8", "replace")
+            at = end + 1 + (size + 1 if size or not done[at:end].endswith(b" missing") else 0)
+
+    def read(rel: str) -> str:
+        if rel not in known:
+            known.update({rel: reader(ref, [rel])(rel)})
+        return known[rel]
+    return read
+
+
+def _catalog(text: str, rel: str) -> tuple[dict[str, str], str]:
+    """The entries of a language file and what is left of it without them."""
+    if rel.endswith(".json"):
+        found = json.loads(text or "{}")
+        return {key: value if isinstance(value, str) else json.dumps(value) for key, value in found.items()}, ""
+    entries = {json.loads(f'"{m[1]}"'): json.loads(m[2]) for m in _ENTRY.finditer(text)}
+    rest = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", _ENTRY.sub("", text))
+    return entries, re.sub(r"[\s,]+", "", rest)
+
+
+def _shown(text: str) -> tuple[dict[str, str], str]:
+    """The words of index.html by their place, and the page without them."""
+    words = {f"{n}:{m[3]}": m[4].strip() for n, m in enumerate(_SHOWN.finditer(text))}
+    bare = _SHOWN.sub(lambda m: m[1], text)
+
+    def told(tag: re.Match) -> str:
+        for m in _TOLD.finditer(tag[0]):
+            words[f"{len(words)}:{m[1]}"] = m[2]
+        return _TOLD.sub(lambda m: f"{m[1]}=", tag[0])
+    return words, _TAG.sub(told, bare)
+
+
+def words_of(rel: str, old: str, new: str) -> Words | None:
+    """The words that differ between *old* and *new* of the file *rel*, or None when more than words does."""
+    if rel == PAGE:
+        (before, rest), (after, rest_now) = _shown(old), _shown(new)
+        if rest != rest_now:
+            return None
+        places = [place for place in before if before[place] != after.get(place)]
+        return Words(frozenset(place.split(":", 1)[1] for place in places),
+                     frozenset((place.split(":", 1)[1], before[place], after.get(place, "")) for place in places))
+    if rel != ENGLISH and not (rel.startswith(STATIC + "i18n/") and rel.endswith(".json")):
+        return None
+    try:
+        (before, rest), (after, rest_now) = _catalog(old, rel), _catalog(new, rel)
+    except ValueError:
+        return None
+    if rest != rest_now:
+        return None
+    keys = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+    return Words(frozenset(keys), frozenset((key, before.get(key, ""), after.get(key, "")) for key in keys))
+
+
+@functools.cache
+def _said(text: str) -> str:
+    """The words of *text*, each with a space on both sides, a number as "0"."""
+    apart = re.sub(r"(?<=[a-z\u00df-\u00ff])(?=[A-Z])", " ", text)
+    return " ".join(["", *re.sub(r"\d+", "0", " ".join(re.findall(r"[^\W\d_]+|\d+", apart))).split(), ""])
+
+
+@functools.cache
+def _compared(text: str) -> tuple[frozenset[tuple[str, bool]], frozenset[tuple[str, bool]]]:
+    """The words a test compares with, each with whether capitals count: its texts, and the parts that have to be in the
+    page as they are."""
+    whole, parts = set(), set()
+    for m in _QUOTED.finditer(text):
+        said = next(part for part in m.groups() if part is not None)
+        if " " in said.strip() or said[:1].isupper():
+            whole.add((_said(said), True))
+            parts.add((_said(said), True))
+    for m in _IN_REGEX.finditer(text):
+        strict = "i" not in m[2]
+        plain = re.sub(r"\\([^a-zA-Z\d])", r"\1", m[1])
+        whole.add((_said(re.sub(r"\\[a-zA-Z]|[.()\[\]{}|*+?^$]", " ", plain)), strict))
+        parts.update((_said(part), strict) for part in re.split(r"\\[a-zA-Z]|\.[*+?]|[()\[\]{}|*+?^$]", m[1]))
+    split = {(f" {piece.strip()} ", strict) for part, strict in parts for piece in part.split(" 0 ")}
+    return (frozenset((one if strict else one.lower(), strict) for one, strict in whole if len(one) > 5),
+            frozenset((one if strict else one.lower(), strict) for one, strict in split if len(one) > 5))
+
+
+def _reads_words(text: str, words: Words, shows) -> str:
+    """Why the test *text* is about *words*, or an empty string. A single word counts only in a test that spells one of the
+    names *shows* gives for its key: the places that show it (None when they are not known)."""
+    def counts(said: str, key: str) -> bool:
+        return " " in said.strip() or (places := shows(key)) is None or bool(places & _spells(text))
+    for key in sorted(words.keys):
+        if key in text or any(f"{key[:dot.end()]}{after}" in text for dot in re.finditer(r"\.", key) for after in "\"'`${"):
+            return f"names {key}"
+    whole, parts = _compared(text)
+    for key, before, after in sorted(words.texts):
+        one, other = _said(before), _said(after)
+        for part, strict in parts:
+            here, there = (one, other) if strict else (one.lower(), other.lower())
+            if (part in here) != (part in there) and counts(part, key):
+                return f"spells {part.strip()!r}"
+        for piece in map(_said, re.split(r"\{\w+\}", before)):
+            if len(piece) > 5 and piece not in other and any(
+                    (piece if strict else piece.lower()) in literal for literal, strict in whole) and counts(piece, key):
+                return f"spells {piece.strip()!r}"
+    return ""
+
+
+def words_a_python_test_reads(test: str, text: str, words: Words) -> str:
+    """Why the Python test *test*, whose source is *text*, is about *words*, or an empty string."""
+    start = PYTHON_WORD_CHECKS.get(test)
+    if start is not None and any(key.startswith(start) for key in words.keys):
+        return "reads every word" if not start else f"reads every word of {start}*"
+    return _reads_words(text, words, lambda key: None)
+
+
+def _changed_lines(old: str, new: str) -> tuple[set[int], set[int]]:
+    """The numbers of the lines that differ, in *old* and in *new*."""
+
+    a, b = old.splitlines(), new.splitlines()
+    gone, come = set(), set()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag != "equal":
+            gone.update(range(i1, i2))
+            come.update(range(j1, j2))
+    return gone, come
+
+
+def _owner(lines: list[str], at: int) -> str:
+    """The top-level definition or element the line *at* stands in."""
+    for n in range(min(at, len(lines) - 1), -1, -1):
+        if found := _DEFINED.match(lines[n]):
+            return found[1] or found[2] or ""
+    return ""
+
+
+def code_names(old: str, new: str) -> set[str]:
+    """The names on the changed lines of a script or a page, with the definition around each."""
+    names: set[str] = set()
+    for text, numbers in zip((old, new), _changed_lines(old, new), strict=True):
+        lines = text.splitlines()
+        for n in numbers:
+            line = lines[n].strip()
+            if not line or line.startswith(("//", "*", "/*", "<!--", "import ")):
+                continue
+            names.add(_owner(lines, n))
+            for m in _QUOTED.finditer(line):
+                said = next(part for part in m.groups() if part is not None)
+                names.update(_ADDRESS.findall(said))
+                names.update({said, *re.findall(r"[#.]([A-Za-z][\w-]+)", said)} if said[:1] in "#." else {said})
+    return {name for name in names if len(name) > 3}
+
+
+class Page:
+    """The scripts of the page at one commit."""
+
+    def __init__(self, read, scripts: list[str]) -> None:
+        self.text = {rel: read(rel) for rel in scripts}
+        self.english = _catalog(read(ENGLISH), ENGLISH)[0]
+        self._marked = read(PAGE)
+
+    def owns(self, name: str) -> bool:
+        """Whether *name* is a definition of the page or an element of index.html."""
+        return name in self.definitions or f'id="{name}"' in self._marked
+
+    @functools.cached_property
+    def definitions(self) -> dict[str, list[tuple[str, str]]]:
+        """``{name: [(script, the text of its definition)]}`` of every top-level definition."""
+        found: dict[str, list[tuple[str, str]]] = {}
+        for rel, text in self.text.items():
+            starts = [(m.start(), m[1] or m[2] or "") for m in _DEFINED.finditer(text)]
+            for (at, name), (end, _) in zip(starts, [*starts[1:], (len(text), "")], strict=True):
+                if name:
+                    found.setdefault(name, []).append((rel, text[at:end]))
+        return found
+
+    def showing(self, key: str) -> set[str]:
+        """The definitions that name the text *key*, or build its name, and the element of index.html it stands in."""
+        found = {name for name, parts in self.definitions.items() for _, part in parts
+                 if f'"{key}"' in part or any(key.startswith(m[1]) for m in _BUILT.finditer(part))}
+        at = self._marked.find(f'="{key}"')
+        ids = re.findall(r'\bid="([^"]+)"', self._marked[:self._marked.find(">", at)]) if at >= 0 else []
+        return found | set(ids[-1:])
+
+    @functools.cached_property
+    def _users(self) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for user, parts in self.definitions.items():
+            for used in {m[0] for _, part in parts for m in _USED.finditer(part)} - {user}:
+                found.setdefault(used, set()).add(user)
+        return found
+
+    def callers(self, name: str) -> set[str]:
+        """The top-level definitions that use *name*."""
+        return self._users.get(name, set())
+
+
+def page_at(ref: str) -> Page:
+    """The Page at *ref*."""
+    scripts = [rel for rel in _git("ls-tree", "-r", "--name-only", ref, "--", STATIC, "localm/plugins/builtin").splitlines()
+            if rel.endswith(".js") and "/static/" in rel and "/vendor/" not in rel and rel != ENGLISH]
+    return Page(reader(ref, [*scripts, ENGLISH, PAGE]), scripts)
+
+
+@functools.cache
+def _spells(text: str) -> frozenset[str]:
+    """The names in the test *text*, each as a whole."""
+    return frozenset(_SPELLED.findall(text)) | frozenset(_ADDRESS.findall(text))
+
+
+def _spelled_or_users(names: dict[str, str], page: Page, spelled: frozenset[str]) -> dict[str, str]:
+    """*names*, each that no test spells replaced by the definitions of the page that use it, and so on up to a test."""
+    found, seen, open_ = {}, set(names), dict(names)
+    while open_:
+        above: dict[str, str] = {}
+        for name, rel in open_.items():
+            if name in spelled:
+                found[name] = rel
+            else:
+                above.update({user: rel for user in page.callers(name) if user not in seen})
+        seen.update(above)
+        open_ = above
+    return found
+
+
+def _naming(rel: str, tests: dict[str, str], but: dict[str, str]) -> dict[str, str]:
+    name = Path(rel).name
+    return {test: f"names {name}" for test, text in tests.items() if name in text and test not in but}
+
+
+def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[str, str] | None:
+    """``{test: reason}`` for the tests of the page that *changed* needs, or None for every one of them. *tests* holds the
+    text of each test, *old* and *new* read a file before and after the change (empty when it is not there), and *page*
+    makes the Page after it."""
+    picked: dict[str, str] = {}
+    words, names = NO_WORDS, {}
+    for rel in changed:
+        if rel in HARNESS:
+            return None
+        if rel in tests:
+            picked[rel] = "changed"
+        elif rel.startswith("tests-js/"):
+            picked.update(_naming(rel, tests, picked))
+        elif rel.startswith(STATIC) or "/static/" in rel:
+            before, after = old(rel), new(rel)
+            told = words_of(rel, before, after)
+            if told is not None:
+                words = Words(words.keys | told.keys, words.texts | told.texts)
+            elif not before or not after or "/vendor/" in rel:
+                return None
+            elif rel.endswith((".js", ".html", ".css")):
+                picked.update({test: f"reads the source of {Path(rel).name}" for test, text in tests.items() if test not in picked
+                               and (test in SOURCE_CHECKS or "readFileSync" in text and Path(rel).name in text)})
+                if (named := f"tests-js/{Path(rel).stem}.test.mjs") in tests:
+                    picked.setdefault(named, f"is the test of {Path(rel).name}")
+                names.update(dict.fromkeys(code_names(before, after), Path(rel).name))
+            else:
+                picked.update(_naming(rel, tests, picked))
+        else:
+            picked.update(_naming(rel, tests, picked))
+    if words.keys:
+        picked.update({test: "reads every word" for test in WORD_CHECKS if test in tests and test not in picked})
+    now = page() if names or words.keys else None
+    spelled = frozenset().union(*map(_spells, tests.values()))
+
+    @functools.cache
+    def shows(key: str) -> frozenset[str] | None:
+        return frozenset(_spelled_or_users(dict.fromkeys(now.showing(key), key), now, spelled)) or None
+    if names:
+        own = {name: names[name] for name in names if now.owns(name) or _ADDRESS.fullmatch(name)}
+        used = {name for name in names if name in now.english}
+        words = Words(words.keys | used, words.texts | {(name, now.english[name], "") for name in used})
+        names = _spelled_or_users(own, now, spelled)
+    for test, text in tests.items():
+        if test in picked:
+            continue
+        if why := _reads_words(text, words, shows) if words.keys else "":
+            picked[test] = why
+        elif found := _spells(text) & names.keys():
+            one = min(found, key=lambda name: (-len(name), name))
+            picked[test] = f"names {one} of {names[one]}"
+    return picked
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    ap.add_argument("--base", required=True)
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--out", type=Path, help="also write the tests, or EVERY, to this file")
+    ap.add_argument("--why", action="store_true", help="print the reason next to each test")
+    args = ap.parse_args(argv)
+    sys.stdout.reconfigure(newline="\n")
+
+    changed = [rel for rel in _git("diff", "--name-only", "--no-renames", "-z", args.base, args.head).split("\0") if rel]
+    names = [rel for rel in _git("ls-tree", "--name-only", args.head, "tests-js/").splitlines() if rel.endswith(".test.mjs")]
+    old, new = reader(args.base, changed), reader(args.head, [*changed, *names])
+    picked = select(changed, {rel: new(rel) for rel in names}, old, new, lambda: page_at(args.head))
+    if args.out:
+        args.out.write_text("".join(f"{test}\n" for test in ([EVERY] if picked is None else sorted(picked))),
+                            encoding="utf-8", newline="\n")
+    if picked is None:
+        print(EVERY)
+        return 0
+    for test in sorted(picked):
+        print(f"{test}  # {picked[test]}" if args.why else test)
+    print(f"{len(picked)} of {len(names)} tests of the page", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

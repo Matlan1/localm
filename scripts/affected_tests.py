@@ -156,6 +156,10 @@ from importlib import metadata
 from pathlib import Path
 from typing import NamedTuple
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import page_tests  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 _ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "websocket", "api_route"}
 _CONFTEST = "tests/conftest.py"
@@ -238,6 +242,7 @@ _PY = ("localm/*.py", "tests/*.py", "scripts/*.py")
 _LOCALM_PY = ("localm/*.py",)
 _TESTS_PY = ("tests/*.py",)
 _GUI_STATIC = "localm/plugins/gui/static/"
+_PLUGIN_STATIC = "localm/plugins/builtin/*/static/*"
 _GUI_JS = (_GUI_STATIC + "*.js",)
 _BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
 _WORKFLOWS = (".github/workflows/*",)
@@ -294,7 +299,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         _LOCALM_PY, "runs `python -m localm info` from the checkout in a subprocess"),
     "tests/test_update_old_code_is_gone.py": (
         _LOCALM_PY, "scans every localm module for the names of the old update swap"),
-    "tests/test_procs_repair.py": (("localm/*",),
+    "tests/test_procs_repair.py": (_LOCALM_PY,
                                    "copies the localm package into an install of its own and starts it"),
     "tests/test_embedding_model_writers_refuse_a_chat_model.py": (
         _LOCALM_PY, "reads every localm/*.py for embedding_model config writers"),
@@ -2145,8 +2150,19 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                 for why in whys:
                     add(t, why)
 
+    words = {rel: found for rel in changed if rel.startswith(_GUI_STATIC)
+             and (found := page_tests.words_of(rel, _read_at(base_ref, rel), _read(rel)))}
+    for t in graph.test_files if words else ():
+        named_here = [rel for rel in words if t in page_tests.PYTHON_WORD_CHECKS or Path(rel).name in test_text(t)
+                      or (rel.endswith(".json") and "i18n" in test_text(t))]
+        for rel in named_here:
+            if why := page_tests.words_a_python_test_reads(t, test_text(t), words[rel]):
+                add(t, f"{why}: words of {rel} changed")
+
     scans: dict[str, int] = {}
     for rel in changed:
+        if rel in words:
+            continue
         for t, (patterns, why) in _TREE_SCANNERS.items():
             under = [p for p in patterns if fnmatch.fnmatchcase(rel, p)]
             if under and t in graph.test_imports:
@@ -2166,7 +2182,7 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
         if rel in graph.test_imports:
             add(rel, "changed")
             continue
-        if (rel in bump_files or (rel == _CONFIG_MODULE and config_keys)
+        if (rel in bump_files or rel in words or (rel == _CONFIG_MODULE and config_keys)
                 or (rel == _SCHEMA_MODULE and schema_keys)):
             continue
         if rel.endswith("/conftest.py"):
@@ -2253,21 +2269,23 @@ def _is_doc(rel: str) -> bool:
 def tool_change(changed: list[str], graph: Graph) -> bool:
     """Whether *changed* is made only of internal tools (scripts/ without
     SHIPPED_SCRIPTS, _TOOL_HELPERS, .github/, the recorded test times), docs
-    pages and the tests of internal tools: a test file that names or imports a
+    pages, files of the page and its tests, and the tests of internal tools: a test file that names or imports a
     tool and imports nothing of localm, or names or imports one of *changed*."""
+    page = [rel for rel in changed if rel.startswith((_GUI_STATIC, "tests-js/")) or fnmatch.fnmatchcase(rel, _PLUGIN_STATIC)]
     tools = [rel for rel in _tracked("scripts") if rel not in SHIPPED_SCRIPTS] + list(_TOOL_HELPERS)
 
     def tests_a_tool(test: str) -> bool:
         text = _read(test)
         used = {rel for rel in tools if rel in {graph.sources.get(m) for m in graph.test_imports[test]}
                 or (Path(rel).stem in text and _spelled(rel).search(text))}
+        used |= {rel for rel in page if _whole_file_name(Path(rel).name).search(text)}
         product = any(m.split(".", 1)[0] == "localm" for m in graph.test_imports[test])
         return bool(used & set(changed) if product else used)
 
     def belongs(rel: str) -> bool:
         if rel.startswith("scripts/"):
             return rel not in SHIPPED_SCRIPTS
-        return (_is_doc(rel) or rel.startswith(".github/") or rel in _TOOL_HELPERS
+        return (_is_doc(rel) or rel in page or rel.startswith(".github/") or rel in _TOOL_HELPERS
                 or fnmatch.fnmatchcase(rel, "tests/shard_durations_*.json")
                 or (rel in graph.test_imports and tests_a_tool(rel)))
     return bool(changed) and all(map(belongs, changed))

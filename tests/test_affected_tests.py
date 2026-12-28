@@ -415,6 +415,10 @@ def test_a_file_only_the_scanner_rule_selects_is_marked(repo, monkeypatch):
     (["scripts/report_issue.py"], False), (["scripts/report_issue.ps1"], False), (["scripts/update_gate.sh"], False),
     (["tests/test_none.py"], False), (["tests/test_a.py"], False), (["tests/_helper.py"], False),
     (["tests/conftest.py"], False), (["scripts/tool.py", "pyproject.toml"], False), (["setup.bat"], False),
+    (["localm/plugins/gui/static/index.html", "tests-js/a.test.mjs", "docs/a.md"], True),
+    (["localm/plugins/builtin/jobs/static/jobs.js"], True), (["localm/plugins/builtin/jobs/plugin.toml"], False),
+    (["localm/plugins/gui/static/index.html", "tests/test_html.py"], True), (["tests/test_html.py"], False),
+    (["localm/plugins/gui/static/index.html", "localm/a.py"], False),
     (["localm/README.md"], False), (["tools/bugreport-proxy/worker.js"], False), ([], False),
 ])
 def test_what_counts_as_a_change_of_internal_tools(repo, changed, tool):
@@ -422,6 +426,32 @@ def test_what_counts_as_a_change_of_internal_tools(repo, changed, tool):
     (root / "tests" / "test_mixed.py").write_text(
         "import localm.a\n\n\ndef test_m():\n    assert 'scripts/tool.py'\n", encoding="utf-8")
     assert mod.tool_change(changed, mod.Graph()) is tool
+
+
+def test_a_change_of_words_selects_the_tests_that_read_those_words(repo, monkeypatch):
+    """Not every test that names the file, and no scan of the folder."""
+    mod, root = repo
+    static = root / "localm" / "plugins" / "gui" / "static"
+    english, german = static / "app" / "i18n-en.js", static / "i18n" / "de.json"
+    for path, text in ((english, 'export const EN = {\n  "a.one": "First",\n  "a.two": "Second",\n};\n'),
+                       (german, '{"a.one": "Erstens", "a.two": "Zweitens"}\n')):
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    for name, says in (("one", "'i18n-en.js', 'a.one'"), ("two", "'i18n-en.js', 'a.two'"), ("said", "'i18n-en.js', 'First'")):
+        (root / "tests" / f"test_word_{name}.py").write_text(f"def test_w():\n    assert {says}\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "words")
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {"tests/test_none.py": ((mod._GUI_STATIC + "*",), "reads the page")})
+    monkeypatch.setattr(mod.page_tests, "PYTHON_WORD_CHECKS", {"tests/test_b.py": "", "tests/test_a.py": "b."})
+    rel, rel_de = english.relative_to(root).as_posix(), german.relative_to(root).as_posix()
+
+    english.write_text(english.read_text(encoding="utf-8").replace("First", "Primary"), encoding="utf-8")
+    assert sorted(_select(mod, [rel])) == ["tests/test_b.py", "tests/test_word_one.py", "tests/test_word_said.py"]
+    german.write_text('{"a.one": "Erstens", "a.two": "Danach"}\n', encoding="utf-8")
+    assert sorted(_select(mod, [rel_de])) == ["tests/test_b.py"]
+    english.write_text(english.read_text(encoding="utf-8") + "export const ON = 1;\n", encoding="utf-8")
+    assert sorted(_select(mod, [rel])) == [
+        "tests/test_none.py", "tests/test_word_one.py", "tests/test_word_said.py", "tests/test_word_two.py"]
 
 
 def test_the_shipped_scripts_exist():
