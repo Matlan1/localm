@@ -32,27 +32,34 @@ _DEFINED = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)|^(\w+)[ 
 #: A name that more test files than this spell says little about a change: of them count those that spell a word of the
 #: changed definition that no more than this many spell.
 HUB = 60
+#: How many levels of users above a definition that tests spell are followed too.
+EXTRA = 9
 _IMPORT = "import "
 _ROUTE = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "api_route", "websocket", "route"})
 
 
 class Unit(NamedTuple):
     """One definition: its text without its docstring and without the units inside it, the *names* it uses (the words of a
-    string without a blank included), those it reads from an object as *attrs*, the *routes* it answers, and whether it is
-    a method."""
+    string without a blank included), those it reads from an object as *attrs*, how it reaches
+    each as *links* (``name``, ``.attribute``, ``owner.attribute``, ``module:name`` for an import, ``'word`` for a string), the *routes* it answers, whether it is a
+    method, and whether it is *hidden* inside a function, where no other module reaches it."""
     dump: str
     names: frozenset[str]
     attrs: frozenset[str]
+    links: frozenset[str]
     routes: tuple[str, ...] = ()
     method: bool = False
+    hidden: bool = False
 
 
-def _spell(root: ast.AST) -> tuple[str, frozenset[str], frozenset[str]]:
-    """What *root* says, the names it uses and those it reads from an object, without its docstring and the definitions
+def _spell(root: ast.AST) -> tuple[str, frozenset[str], frozenset[str], frozenset[str]]:
+    """What *root* says, the names it uses, those it reads from an object and its links (see Unit), without its docstring and the definitions
     inside it."""
     said: list[str] = []
     names: set[str] = set()
     attrs: set[str] = set()
+    links: set[str] = set()
+    called: dict[str, str] = {}
     body = getattr(root, "body", None)
     doc = body[0] if (isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
                       and isinstance(body[0].value.value, str)) else None
@@ -70,16 +77,26 @@ def _spell(root: ast.AST) -> tuple[str, frozenset[str], frozenset[str]]:
             todo.extend(getattr(one, field, None) for field in reversed(one._fields) if field not in ("ctx", "type_comment"))
             if isinstance(one, ast.Name):
                 names.add(one.id)
+                links.add(one.id)
             elif isinstance(one, ast.Attribute):
                 names.add(one.attr)
                 attrs.add(one.attr)
+                links.add("." + one.attr)
+                owner = one.value.id if isinstance(one.value, ast.Name) else one.value.attr if isinstance(one.value, ast.Attribute) else ""
+                if owner:
+                    links.add(f"{owner}.{one.attr}")
             elif isinstance(one, (ast.Import, ast.ImportFrom)):
                 names.update(part for alias in one.names for part in alias.name.split("."))
+                home = (one.module or "").rsplit(".", 1)[-1] if isinstance(one, ast.ImportFrom) else ""
+                links.update(f"{home}:{alias.name}" for alias in one.names)
+                called.update({alias.asname: alias.name.rsplit(".", 1)[-1] for alias in one.names if alias.asname})
             elif isinstance(one, ast.Constant) and isinstance(one.value, str) and " " not in one.value and len(one.value) < 200:
                 names.update(_WORD.findall(one.value))
+                links.update("'" + word for word in _WORD.findall(one.value))
         else:
             said.append("(" + getattr(one, "name", "doc") + ")" if one is not doc else "")
-    return " ".join(said), frozenset(names), frozenset(attrs)
+    links |= {f"{called[owner]}.{name}" for owner, _, name in (link.partition(".") for link in links) if owner in called}
+    return " ".join(said), frozenset(names), frozenset(attrs), frozenset(links)
 
 
 def _routes(node: ast.AST) -> tuple[str, ...]:
@@ -111,26 +128,26 @@ def units(source: str) -> tuple[dict[str, Unit], str, frozenset[str]] | None:
     found: dict[str, Unit] = {}
     rest: list[ast.AST] = []
 
-    def add(name: str, node: ast.AST, method: bool = False) -> None:
-        new = Unit(*_spell(node), _routes(node), method)
+    def add(name: str, node: ast.AST, method: bool = False, hidden: bool = False) -> None:
+        new = Unit(*_spell(node), _routes(node), method, hidden)
         if name in found:
             old = found[name]
-            new = Unit(old.dump + new.dump, old.names | new.names, old.attrs | new.attrs, old.routes + new.routes, method)
+            new = Unit(old.dump + new.dump, old.names | new.names, old.attrs | new.attrs, old.links | new.links, old.routes + new.routes, method, hidden)
         found[name] = new
 
-    def inside(node: ast.AST, prefix: str, of_class: bool) -> None:
+    def inside(node: ast.AST, prefix: str, of_class: bool, hidden: bool) -> None:
         for one in ast.iter_child_nodes(node):
             if isinstance(one, _DEFS):
                 name = prefix + one.name
-                add(name, one, of_class and not isinstance(one, ast.ClassDef))
-                inside(one, name + ".", isinstance(one, ast.ClassDef))
+                add(name, one, of_class and not isinstance(one, ast.ClassDef), hidden)
+                inside(one, name + ".", isinstance(one, ast.ClassDef), hidden or not isinstance(one, ast.ClassDef))
             else:
-                inside(one, prefix, of_class)
+                inside(one, prefix, of_class, hidden)
 
     for at, stmt in enumerate(tree.body):
         if isinstance(stmt, _DEFS):
             add(stmt.name, stmt)
-            inside(stmt, stmt.name + ".", isinstance(stmt, ast.ClassDef))
+            inside(stmt, stmt.name + ".", isinstance(stmt, ast.ClassDef), not isinstance(stmt, ast.ClassDef))
         elif names := _assigned(stmt):
             for name in names:
                 add(name, stmt)
@@ -141,7 +158,7 @@ def units(source: str) -> tuple[dict[str, Unit], str, frozenset[str]] | None:
                 add(_IMPORT + name, ast.Constant(value=home + alias.name))
         elif not (at == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)):
             rest.append(stmt)
-    said, names, _ = zip(*map(_spell, rest), strict=True) if rest else ((), (), ())
+    said, _, _, names = zip(*map(_spell, rest), strict=True) if rest else ((), (), (), ())
     return found, "\n".join(said), frozenset().union(*names)
 
 
@@ -184,14 +201,20 @@ class Reader:
     modules that import one."""
 
     def __init__(self, sources: dict[str, str], read: Callable[[str], str], importers: Callable[[str], set[str]],
-                 tests: Tests, before: dict[str, str] | None = None, extra: int = 0) -> None:
+                 tests: Tests, before: dict[str, str] | None = None, extra: int = EXTRA) -> None:
         self.sources, self.read, self.importers, self.tests, self.extra = sources, read, importers, tests, extra
         self.before = before or {}
         self._used = functools.cache(self._used_in)
+        self._own = functools.cache(lambda test: frozenset(m[1] or m[2] for m in _DEFINED.finditer(tests.text(test))))
         self._near = functools.cache(self._tests_near)
         self._spread = functools.cache(self._spread_of)
+        self._index = functools.cache(self._index_of)
         self.users = functools.cache(self._units_using)
         self._words = {test: frozenset(_WORD.findall(tests.text(test))) for test in tests.files}
+        self._tests_with: dict[str, list[str]] = {}
+        for test in tests.files:
+            for word in self._words[test]:
+                self._tests_with.setdefault(word, []).append(test)
 
     @functools.cached_property
     def _homes(self) -> dict[str, int]:
@@ -209,25 +232,28 @@ class Reader:
         except (SyntaxError, ValueError):
             return self._words[test], self._words[test]
         read = [_spell(one) for one in _with_docs(tree)]
-        return frozenset().union(*(names for _, names, _ in read)), frozenset().union(*(attrs for _, _, attrs in read))
+        return frozenset().union(*(names for _, names, _, _ in read)), frozenset().union(*(attrs for _, _, attrs, _ in read))
 
-    def _tests_near(self, mod: str) -> frozenset[str]:
-        """The test files that import or name *mod*, or import a module that imports it."""
-        close = {mod, *self.importers(mod)}
+    def _tests_near(self, mod: str, name: str) -> frozenset[str]:
+        """The test files that import or name *mod* or a module that imports *name* from it."""
+        close = {mod} | {home for home in self.importers(mod) if self._defines(home, _IMPORT + name)}
         return frozenset(test for test in self.tests.files
-                         if self.tests.imports[test] & close or mod in self.tests.text(test))
+                         if self.tests.imports[test] & close or any(one in self.tests.text(test) for one in close))
 
     def spelling(self, mod: str, unit: str) -> dict[str, str]:
         name = _called(unit)
-        near = self._near(mod)
+        own = self._unit(mod, unit)
+        if own is None or own.hidden:
+            return {}
+        near = self._near(mod, name)
         alone = self._homes.get(name, 0) <= 1 and len(name) > 5
-        method = (one := self._unit(mod, unit)) is not None and one.method and not alone and name == unit.rsplit(".", 1)[-1]
+        method = own.method and not alone and name == unit.rsplit(".", 1)[-1]
         found = {}
-        for test in self.tests.files:
-            if name not in self._words[test] or not (alone or test in near):
+        for test in self._tests_with.get(name, ()):
+            if not (alone or test in near):
                 continue
             names, attrs = self._used(test)
-            if name in (attrs if method else names) and (not method or self._direct(mod, unit, test, names)):
+            if name in (attrs if method or name in self._own(test) else names) and (not method or self._direct(mod, unit, test, names)):
                 found[test] = f"names {name} of {mod}"
         return found
 
@@ -252,11 +278,43 @@ class Reader:
         return {test: f"{why}, and {min(own & self._words[test])}" for test, why in tests.items() if own & self._words[test]}
 
     def _spread_of(self, word: str) -> int:
-        return sum(word in words for words in self._words.values())
+        return len(self._tests_with.get(word, ()))
 
     def answering(self, mod: str, unit: str, routes: tuple[str, ...]) -> dict[str, str]:
         return {test: f"names route {route} of {mod}" for route in routes if len(route) > 1 for test in self.tests.files
                 if route in self.tests.text(test)}
+
+    def _index_of(self, mod: str) -> tuple[dict[str, set[str]], frozenset[str]]:
+        """The units of *mod* by each of their links, and the links of its other statements."""
+        read = units(self.read(self.sources[mod]))
+        links: dict[str, set[str]] = {}
+        for unit, one in read[0].items() if read else ():
+            if not unit.startswith(_IMPORT):
+                for link in one.links:
+                    links.setdefault(link, set()).add(unit)
+        return links, read[2] if read else frozenset()
+
+    def _ways(self, home: str, mod: str, name: str, unit: str, method: bool) -> set[str]:
+        """The links by which a unit of *home* reaches *name* of *mod*."""
+        links, rest = self._index(home)
+        if method:
+            owner = unit.split(".")[-2]
+            return {"." + name} if home == mod or self._homes.get(name, 0) <= 2 or owner in links or owner in rest or (
+                self._defines(home, _IMPORT + owner)) else set()
+        if home == mod:
+            return {name, "'" + name}
+        short = {part for part in mod.split(".")[-2:]}
+        read = units(self.read(self.sources[home]))
+        said = {alias.removeprefix(_IMPORT): one.dump for alias, one in read[0].items() if alias.startswith(_IMPORT)} if read else {}
+        ways = {f"{one}{sign}{name}" for one in short for sign in ".:"}
+        ways |= {f"{alias}.{name}" for alias, dump in said.items() if re.search(rf"[:.']{re.escape(mod.rsplit('.', 1)[-1])}'", dump)}
+        ways |= {alias for alias, dump in said.items() if dump.endswith(f":{name}' None") or f":{name}'" in dump}
+        return ways
+
+    def _defines(self, mod: str, name: str) -> bool:
+        """Whether *mod* has a definition of its own called *name*."""
+        read = units(self.read(self.sources[mod]))
+        return read is not None and name in read[0]
 
     def _units_using(self, mod: str, unit: str) -> frozenset[tuple[str, str]]:
         """The units that use *unit* of *mod*; the name "" is the module's other statements."""
@@ -264,13 +322,11 @@ class Reader:
         method = (own := self._unit(mod, unit)) is not None and own.method and name == unit.rsplit(".", 1)[-1]
         found = set()
         for home in {mod, *self.importers(mod)}:
-            read = units(self.read(self.sources[home]))
-            if read is None:
-                continue
-            found.update((home, other) for other, one in read[0].items()
-                         if name in (one.attrs if method else one.names) and (home, other) != (mod, unit) and not other.startswith(_IMPORT))
-            if name in read[2]:
-                found.add((home, ""))
+            links, rest = self._index(home)
+            for way in self._ways(home, mod, name, unit, method):
+                found.update((home, other) for other in links.get(way, ()) if (home, other) != (mod, unit))
+                if way in rest:
+                    found.add((home, ""))
         if "." in unit:
             parent = unit.rsplit(".", 1)[0]
             read = units(self.read(self.sources[mod]))
@@ -293,9 +349,10 @@ class Reader:
                     continue
                 routes = one.routes if (one := self._unit(home, name)) else ()
                 here = self.answering(home, name, routes) if routes else self.spelling(home, name)
+                wide = len(here) > HUB
                 for test, why in self._about(here, mod, unit).items():
                     found.setdefault(test, why if (home, name) == (mod, unit) else f"{why}, which uses {_called(unit)}")
-                if routes or (here and more >= self.extra):
+                if routes or wide or (here and more >= self.extra):
                     continue
                 for user in self.users(home, name):
                     if user not in seen:
