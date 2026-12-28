@@ -203,6 +203,11 @@ class EstimateRequest(BaseModel):
     text: str
 
 
+class KeptAsksRequest(BaseModel):
+    put_back: bool
+    names: list[str]        # the tools the line named
+
+
 class KeepFixingRequest(BaseModel):
     id: str      # the id of the newest keep_fixing event
 
@@ -1396,6 +1401,24 @@ async def session_keep_fixing(session_id: str, req: KeepFixingRequest, request: 
         raise HTTPException(409, "The agent is working" if request.state.coder_session.busy
                             else "This offer is no longer open")
     return {"status": "started"}
+
+
+@_session_router.post("/api/coder/sessions/{session_id}/kept-asks")
+async def session_kept_asks(session_id: str, req: KeptAsksRequest, request: Request):
+    """Answer the line about tools that went missing from the project's ``always_confirm``:
+    put them back into it, or let them no longer ask. 403 for a shared-key session."""
+    from starlette.concurrency import run_in_threadpool
+
+    from localm.plugins.coder.kept_asks import TrustStoreUnreadable
+    from localm.plugins.coder.project_config import ProjectConfigUnreadable
+    session = request.state.coder_session
+    if session.restricted:
+        raise HTTPException(403, "A shared-key session cannot change the project's settings.")
+    try:
+        names = await run_in_threadpool(session.settle_kept_asks, req.put_back, req.names)
+    except (OSError, ValueError, TrustStoreUnreadable, ProjectConfigUnreadable) as e:
+        raise HTTPException(409, str(e)) from e
+    return {"asks_kept": names}
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/estimate")

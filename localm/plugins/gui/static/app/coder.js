@@ -956,11 +956,41 @@ function finalLineEl(ev) {
   return line;
 }
 
+/** Show, renew or take away the line about the tools *names* that went missing from the
+ *  project's always_confirm and still ask, at the end of the conversation. */
+function showKeptAsks(s, names) {
+  s.feedEl.querySelector(".asks-kept")?.remove();
+  s.info.asks_kept = names || [];
+  if (!s.info.asks_kept.length) return;
+  const line = el("div", "feed-final asks-kept");
+  line.appendChild(iconEl("warning")).setAttribute("aria-hidden", "true");
+  line.append(el("span", "", t("coder.asksKept.line", { tools: s.info.asks_kept.map(seen).join(", ") })));
+  for (const [key, putBack] of [["coder.asksKept.putBack", true], ["coder.asksKept.stop", false]]) {
+    const btn = el("button", "btn-secondary", t(key));
+    btn.onclick = async () => {
+      const all = [...line.querySelectorAll("button")];
+      all.forEach((b) => { b.disabled = true; });
+      try {
+        const r = await fetch(`/api/coder/sessions/${s.info.id}/kept-asks`, {
+          method: "POST", headers: authHeaders(), body: JSON.stringify({ put_back: putBack, names }) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || r.statusText);
+        showKeptAsks(s, d.asks_kept);
+      } catch (e) {
+        all.forEach((b) => { b.disabled = false; });
+        toast(t("coder.confirm.answerFailed") + pageText(e.message), true);
+      }
+    };
+    line.append(" ", btn);
+  }
+  feedAppend(s, line);
+}
+
 /** Show or take away the button that goes on with the last task until its tests
  *  pass, as the server's event *ev* says: its id starts one run. */
 function showKeepFixing(s, ev) {
-  s.feedEl.querySelector(".feed-final button")?.remove();
-  const line = [...s.feedEl.querySelectorAll(".feed-final")].pop();
+  s.feedEl.querySelector(".feed-final:not(.asks-kept) button")?.remove();
+  const line = [...s.feedEl.querySelectorAll(".feed-final:not(.asks-kept)")].pop();
   if (!ev.id || !line) return;
   const btn = el("button", "btn-secondary", t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing"));
   _appendTo(s, line, btn);
@@ -1603,7 +1633,10 @@ export function handleCoderEvent(s, ev) {
     }
     case "info": {
       flushAssistantBlock(s);
-      if (ev.code === "checks_declined") feedInfoOnce(s, t("coder.checks.declined"));
+      if (ev.code === "asks_kept") {
+        if (!s.replaying) s.asksGone = ev.names;
+        (s.shownInfo = s.shownInfo || new Set()).add(`[${ev.text}]`);
+      } else if (ev.code === "checks_declined") feedInfoOnce(s, t("coder.checks.declined"));
       else if (ev.code === "notes_given") {
         feedAppend(s, el("div", "feed-info", t("coder.notes.given", { file: ev.file })));
       } else if (ev.code === "notes_info") {
@@ -1682,6 +1715,7 @@ export function handleCoderEvent(s, ev) {
     case "replay_done": {
       flushAssistantBlock(s);
       s.replaying = false;
+      showKeptAsks(s, ev.asks_kept || s.info.asks_kept);
       const [waiting] = pendingConfirms(s);
       if (!waiting) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       else if (s.info.id === coder.activeId) revealConfirmCard(s, waiting.card);
@@ -1714,9 +1748,14 @@ export function handleCoderEvent(s, ev) {
       }
       const line = finalLineEl(ev);
       feedAppend(s, line);
+      if (s.asksGone) showKeptAsks(s, s.asksGone);
+      s.asksGone = null;
       if (!ev.kept && !s.replaying && s.info.id === coder.activeId) announce(line.textContent);
       break;
     }
+    case "asks_settled":
+      if (!s.replaying) showKeptAsks(s, ev.names);
+      break;
     case "keep_fixing": {
       showKeepFixing(s, ev);
       if (!ev.started) break;
@@ -2154,6 +2193,7 @@ export async function startCoderSession(opts = {}) {
       toast(note);
       if (started) feedAppend(started, el("div", "feed-info", pageText(note)));
     }
+    if (started && !info.resumed) showKeptAsks(started, info.asks_kept);
     if (info.resumed) toast(t("coder.session.resumedToast"));
     else if (resume) toast(t("coder.session.noSavedResume"));
     refreshModels();

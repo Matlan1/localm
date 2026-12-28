@@ -521,6 +521,7 @@ class _ExecutionMixin:
         _last_test_run_at: float
         _test_jobs_read: set[str]
         language_context: Any
+        def _look_at_list(self, begin: bool = False) -> None: ...
         def _build_messages(self) -> list[dict]: ...
         @staticmethod
         def _message_text(message: dict) -> str: ...
@@ -1137,6 +1138,8 @@ class _ExecutionMixin:
                 self._step_ended(call, CALL_FAILED, f"aborted: {type(exc).__name__}",
                                  because("stopped"))
                 raise
+            finally:
+                self._root_agent()._look_at_list()
             self._step_ended(call, result.outcome or (DONE if result.ok else NOT_RUN),
                              result.summary, result.why, ok=result.ok)
             return result

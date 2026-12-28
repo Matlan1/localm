@@ -115,7 +115,8 @@ files, run commands or send data away. Use `--allow-web` only for a job that nee
 - A step that asks even in an auto-approved session is refused. Examples are reaching LocaLM's own data folder, and changing
   files or running commands after the agent has read a web page in a job without `--allow-web`.
 - The job follows the project's [settings](coder.md#project-settings). It does not use a tool that `always_confirm` names, because nobody
-  is there to answer. When the settings file cannot be read, the job does not start.
+  is there to answer. That also holds for tools that [went missing from it during a task](coder.md#project-settings). When the settings
+  file cannot be read, the job does not start.
 - A coding job needs the [Coder](coder.md) plugin and a running server.
 - `--allow-shell` and `--allow-web` are not on the Jobs page. Use the terminal or the HTTP API. The page says when a job has
   `--allow-web`. The coding agent sets up its jobs without it.

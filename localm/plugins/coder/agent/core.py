@@ -32,7 +32,7 @@ from ..patch_overlay import PatchOverlay
 from ..providers import Payer, in_payers_environment
 from ..tools import SAFE_RESTRICTED_TOOLS
 from ..audit import AuditLogT, SessionMode, register_coder_session_mode
-from .constants import expand_shell_disable
+from .constants import EXECUTES_PROJECT_CODE, expand_shell_disable
 from .loop import _LoopMixin
 from .execution import _ExecutionMixin
 from .context import _ContextMixin
@@ -214,6 +214,10 @@ class Agent(
         # about the project's settings (demands.py).
         self._project_confirm: frozenset = frozenset()
         self.demand_notes: list[str] = []
+        self.kept_asks: frozenset = frozenset()     # those the settings no longer name
+        self._lists: dict = {}                      # see _look_at_list
+        self._lists_lock = threading.RLock()
+        self._gone_asks: frozenset = frozenset()    # those that went in this run
         if parent is None:
             self._take_project_demands()
         self.dry_run        = dry_run
@@ -1016,15 +1020,85 @@ class Agent(
         """Let the tools that must always ask in the current folder's project ask, in place
         of those of the folder before: every tool that runs its code when its settings
         cannot be read."""
+        from .. import kept_asks
         from ..demands import code_tools, project_demands
         from ..project_config import ProjectConfigUnreadable
         try:
             demands = project_demands(self.cwd)
-            names, self.demand_notes = demands.always_confirm, demands.notes()
+            names, self.demand_notes, self.kept_asks = demands.always_confirm, demands.notes(), demands.kept
         except ProjectConfigUnreadable as e:
             names, self.demand_notes = code_tools(), [f"Project config could not be read: {e}"]
+            self.kept_asks = frozenset()
         self.always_confirm = (self.always_confirm - self._project_confirm) | names
         self._project_confirm = names
+        with self._lists_lock:
+            self._lists = kept_asks.look(self.cwd)
+            self._gone_asks = frozenset()
+
+    def _look_at_list(self, begin: bool = False) -> None:
+        """Keep in force what went missing from an ``always_confirm`` of this folder or one
+        above it since the last look, and forget what stands in it again. The project's part
+        of ``always_confirm`` grows with what is in force now; with *begin* it becomes that,
+        and the lists are taken as they are. Safe to call from any thread."""
+        from .. import kept_asks
+        from ..demands import project_demands
+        from ..project_config import ProjectConfigUnreadable
+        with self._lists_lock:
+            before, now = self._lists, kept_asks.look(self.cwd, self._lists)
+            if not begin and now == before:
+                return
+            private = self._writes_nothing()
+            gone = {} if begin else kept_asks.lost(self.cwd, before, now)
+            for (folder, kind), names in gone.items():
+                kept_asks.keep(folder, names, private, kind)
+            for folder, names in kept_asks.by_folder(self.cwd).items():
+                back = [n for n in names if n in ((now[folder].names or ()) if folder in now else ())]
+                try:
+                    if back:
+                        kept_asks.release(folder, back, private)
+                except (OSError, kept_asks.TrustStoreUnreadable) as e:
+                    self._warn_and_emit(f"which tools still ask in this project could not be changed: {e}")
+            # A file that cannot be read now is compared with what it held before.
+            self._lists = {**now, **{f: before[f]._replace(stamp=()) for f, s in now.items()
+                                     if s.names is None and f in before and before[f].names is not None}}
+            try:
+                demands = project_demands(self.cwd)
+            except ProjectConfigUnreadable:
+                return
+            names = demands.always_confirm if begin else demands.always_confirm | self._project_confirm
+            self.always_confirm = (self.always_confirm - self._project_confirm) | names
+            self._project_confirm = names
+            self._gone_asks = frozenset() if begin else (
+                self._gone_asks | (demands.kept - self.kept_asks)) & demands.kept
+            self.kept_asks = demands.kept
+
+    def _writes_nothing(self) -> bool:
+        """Whether this session writes nothing to the disk on its own."""
+        from localm.audit import automatic_write_allowed
+        return self._private() or not automatic_write_allowed("coder", cwd=self.cwd)
+
+    def settle_kept_asks(self, put_back: bool, names=None) -> None:
+        """End what is kept in force (``kept_asks``), of it only *names* when given: with
+        *put_back* they are written into the project's settings again, else they no longer
+        ask. Raises OSError, ValueError, kept_asks.TrustStoreUnreadable or
+        ProjectConfigUnreadable, which leaves everything as it was."""
+        from .. import kept_asks
+        from ..demands import code_tools, project_demands
+        with self._lists_lock:
+            project_demands(self.cwd)
+            self._look_at_list()
+            ended = self.kept_asks if names is None else self.kept_asks & frozenset(names)
+            stored = {*ended, *([EXECUTES_PROJECT_CODE] if code_tools() & self.kept_asks <= ended else [])}
+            if put_back:
+                kept_asks.put_back(self.cwd, stored)
+            else:
+                for folder, here in kept_asks.by_folder(self.cwd).items():
+                    if any(n in stored for n in here):
+                        kept_asks.release(folder, stored)
+                self.always_confirm -= ended & self._project_confirm
+                self._project_confirm -= ended
+            self._lists = {**self._lists, **{f: s for f, s in kept_asks.look(self.cwd, self._lists).items() if put_back}}
+            self.kept_asks = project_demands(self.cwd).kept
 
     def _follow_project(self) -> None:
         """Take up what the project of the new current folder demands, and its languages."""

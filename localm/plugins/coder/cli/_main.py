@@ -587,6 +587,8 @@ def main(
         print_info(notes[2], to_stderr=bool(task))
     for note in agent.demand_notes:
         print_info(note, to_stderr=bool(task))
+    from .kept_cli import say_kept_asks
+    say_kept_asks(agent, ask=not task and not ci and output_format != "json", to_stderr=bool(task))
     if not task and agent.verify_cmd is not None:
         print_info(project_checks.status_line(agent))
 

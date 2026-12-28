@@ -83,7 +83,7 @@ def test_a_number_that_is_not_kept_starts_the_page_anew(session, monkeypatch, af
     first, _ = session.follow(_nothing, after=number)
     assert first[0] == (None, {"type": "reset"})
     assert _texts(first) == "abc"
-    assert first[-1] == (session._number, {"type": "replay_done"})
+    assert first[-1] == (session._number, {"type": "replay_done", "asks_kept": []})
 
 
 def test_what_was_forgotten_is_not_sent_again_and_leaves_the_page(session):
@@ -186,7 +186,7 @@ def test_the_stream_says_reset_then_everything_then_where_it_ends(session):
 
     out = asyncio.run(run())
     assert out[0] == {"type": "reset"}
-    assert out[-1] == {"type": "replay_done", "seq": session._number}
+    assert out[-1] == {"type": "replay_done", "asks_kept": [], "seq": session._number}
     assert all("seq" not in e for e in out[:-1])
 
 

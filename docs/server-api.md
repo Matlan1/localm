@@ -1732,6 +1732,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `POST /sessions/{id}/stop` | Stops the current task |
 | `GET /sessions/{id}/result` | The result of the last task |
 | `POST /sessions/{id}/keep-fixing` | Goes on with the last task until its tests pass: `{"id"}`, the id of the newest `keep_fixing` event. 409 when that offer is gone. |
+| `POST /sessions/{id}/kept-asks` | Answers the line about tools that went missing from the project's `always_confirm` (`asks_kept` of the session): `{"put_back": true}` writes them into the file again, `false` lets them no longer ask. 403 for a shared key's session. |
 | `POST /sessions/{id}/estimate` | A plan for a task, without doing it: `{"text"}` |
 | `POST /sessions/{id}/settings` | Changes `auto_approve`, `scope`, `verify`, `auto_verify`, `plan_mode` |
 | `POST /sessions/{id}/model`, `.../cwd` | Changes the model or the folder |

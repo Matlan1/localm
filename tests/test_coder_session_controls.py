@@ -1010,6 +1010,7 @@ def test_the_repl_cd_refuses_the_same_move(tmp_path, monkeypatch):
 
     class _Agent:
         demand_notes: tuple = ()
+        kept_asks: frozenset = frozenset()
         def __init__(self):
             from localm.audit import SessionMode
             self.cwd = proj

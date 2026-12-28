@@ -2437,6 +2437,28 @@ class _OpenUntil:
         assert self._event.wait(60), "the call was never answered"
 
 
+def test_a_coder_task_says_what_still_asks(coder_env, tmp_path):
+    """Once: names kept earlier behind the answer, names that went in this task in it."""
+    from localm.plugins.coder import kept_asks
+    from localm.plugins.coder.demands import kept_note
+    project = _project(tmp_path)
+    kept_asks.keep(project, ["git_push"], private=False)
+    server, _ = _coder_server(_scripted_engine_factory(["Done."]))
+    text = _run_task(server, project)["result"]["content"][0]["text"]
+    assert text.count(kept_note(["git_push"])) == 1
+
+    other = _project(tmp_path, "other")
+    config = other / ".localcoder" / "config.toml"
+    config.parent.mkdir()
+    config.write_text('always_confirm = ["git_push"]\n', encoding="utf-8")
+    server, _ = _coder_server(_scripted_engine_factory([
+        _tool_call("read_file", path=".localcoder/config.toml"),
+        _tool_call("edit_file", path=".localcoder/config.toml", old='always_confirm = ["git_push"]\n', new=""), "Done."]))
+    text = _run_task(server, other)["result"]["content"][0]["text"]
+    assert config.read_text(encoding="utf-8") == ""
+    assert text.count(kept_note(["git_push"])) == 1
+
+
 class TestRunCoderTaskInProcess:
     @pytest.mark.parametrize("coder_shell", [False, True])
     def test_a_projects_toolchain_runs_only_with_coder_shell(self, coder_env, tmp_path,

@@ -37,6 +37,11 @@ class _FakeAgent:
         self.met = 0
         self.failed: list = []
 
+    _gone_asks: frozenset = frozenset()
+
+    def _look_at_list(self):
+        pass
+
     def goal_failed(self, command, outcome):
         self.failed.append((command, outcome))
 
