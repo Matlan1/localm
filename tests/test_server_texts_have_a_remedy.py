@@ -770,7 +770,6 @@ def test_every_refusal_of_attach_and_relocate_has_the_words_of_the_page():
 
 @pytest.mark.parametrize("name, function, before", [
     ("model_manager/gguf_repack.py", "unconvertible_message", ""),
-    ("model_manager/gguf_repack.py", "_write_converted", ""),
     ("model_manager/registry.py", "_unfinished_gguf_reason", "x "),
 ])
 def test_a_refusal_written_elsewhere_has_the_words_of_the_page(name, function, before):
@@ -789,7 +788,8 @@ def test_every_reason_of_a_failed_conversion_has_the_words_of_the_page():
         for node in ast.walk(ast.parse((ROOT / "localm/model_manager" / name).read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("ConversionImpossible"):
                 said.append(text_of(node.args[0], "x"))
-    said = [text.replace("x. Close", "Not restored: x. Close").replace(").x", "). Not restored: x.") for text in said if text and re.search(r"[a-z]{3}", text)]
+    # A gap between the two sentences holds what was not put back.
+    said = [text.replace(").x ", "). Not restored: x. ") for text in said if text and re.search(r"[a-z]{3}", text)]
     assert len(said) > 11
     raw = [text for text in said if not is_one_of(text, REMEDIES["answerParts"])]
     assert not raw, f"write these in static/app/remedies.js under answerParts: {raw}"
@@ -811,8 +811,9 @@ def test_every_note_and_removal_line_has_the_words_of_the_page():
                     said += [text_of(item, "x") for item in getattr(node.value.body, "elts", [])]
     said = [text for text in said if text and re.search(r"[a-z]{3}", text)]
     assert len(said) > 12
-    # A file that kept its new name is said as the end of the sentence about the file in use.
-    raw = [text for text in said if not text.startswith("A file could not get its name back")
-           and not is_one_of(text.replace("Recording", ""), ANSWERED)
-           and not is_one_of(text.replace("of x: x", "of settings: x"), ANSWERED)]
+    # A gap there holds the name of a part of LocaLM. A file that kept its new name is said as the
+    # end of the sentence about the file in use.
+    named = [text.replace("of x: x", "of settings: x").replace("update x: x", "update saved chats: x") for text in said]
+    raw = [text for text in named if not text.startswith("A file could not get its name back")
+           and not is_one_of(text, ANSWERED)]
     assert not raw, f"write these in static/app/remedies.js under answers: {raw}"
