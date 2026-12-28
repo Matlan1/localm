@@ -180,3 +180,40 @@ def test_of_a_name_many_tests_spell_count_those_that_spell_a_word_of_the_change(
 def test_the_users_of_a_tool_of_the_whole_program_are_not_followed(needs, cu, monkeypatch):
     monkeypatch.setattr(cu, "USERS", 1)
     assert needs("localm.store", "return text.strip()", "return text") == {"save", "load", "words", "own", "limit"}
+
+
+TABLES = {
+    "localm.config": 'DEFAULTS: dict = {\n    "gpu_layers": 1,\n    "mode": "a",\n    "last_port": 3,\n}\n\n\ndef load():\n    return dict(DEFAULTS)\n',
+    "localm.engine": "def layers(settings):\n    return settings.get('gpu_layers')\n",
+    "localm.words": "def spoken():\n    return {'mode': 1}\n",
+    "localm.commands": 'def _list():\n    return 1\n\n\ndef _stop():\n    return 2\n\n\nHANDLERS = {"list": _list, "stop": _stop}\n\n\ndef run(name):\n    return HANDLERS[name]()\n',
+}
+TABLE_TESTS = {
+    "tests/test_engine.py": "from localm.engine import layers\n\n\ndef test_a():\n    assert layers({}) is None\n",
+    "tests/test_key.py": "def test_a(home):\n    home.write({'gpu_layers': 5})\n",
+    "tests/test_config_load.py": "from localm.config import load\n\n\ndef test_a():\n    assert load()\n",
+    "tests/test_words.py": "from localm.words import spoken\n\n\ndef test_a():\n    assert spoken()\n",
+    "tests/test_run.py": "from localm.commands import run\n\n\ndef test_a():\n    assert run('list')\n",
+}
+
+
+def test_an_entry_of_a_table_needs_the_tests_of_what_reads_that_entry(needs):
+    assert needs("localm.config", '"gpu_layers": 1', '"gpu_layers": 2', TABLE_TESTS, TABLES) == {"engine", "key"}
+
+
+def test_a_short_key_counts_only_near_its_table(needs):
+    """``mode`` stands in many modules that have nothing to do with the settings."""
+    assert needs("localm.config", '"mode": "a"', '"mode": "b"', TABLE_TESTS, TABLES) == {"config_load"}
+
+
+def test_a_function_in_a_table_needs_the_tests_of_what_uses_the_table(needs):
+    assert needs("localm.commands", "return 1", "return 3", TABLE_TESTS, TABLES) == {"run"}
+
+
+def test_a_new_entry_does_not_change_its_table(cu):
+    before = TABLES["localm.config"]
+    assert cu.changed_units(before, before.replace('"mode": "a",\n', '"mode": "a",\n    "new_key": 1,\n')) == {'DEFAULTS["new_key"]'}
+    listed = 'FIELDS = [\n    Field("one", 1),\n    Field(key="two", label=2),\n]\n'
+    assert cu.changed_units(listed, listed.replace("label=2", "label=3")) == {'FIELDS["two"]'}
+    mixed = "SIZES = [1, 2, 3]\n"
+    assert cu.changed_units(mixed, "SIZES = [1, 2, 4]\n") == {"SIZES"}

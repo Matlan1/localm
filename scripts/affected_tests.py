@@ -2105,6 +2105,10 @@ def _by_definition(changed: list[str], graph: Graph, base_ref: str) -> tuple[dic
             for unit in sorted(units):
                 for test, why in reader.reach(mod, unit).items():
                     about.setdefault(test, why)
+            keys = {unit.split('["', 1)[1][:-2] for unit in units if unit.endswith('"]')}
+            if keys and graph.sources[mod] in (_CONFIG_MODULE, _SCHEMA_MODULE):
+                for test, whys in config_key_readers(graph, keys, read, f"{graph.sources[mod]} changes these entries").items():
+                    about.setdefault(test, whys[0])
     return {rel: mod for rel, (mod, _) in found.items()}, about
 
 

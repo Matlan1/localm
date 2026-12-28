@@ -2,7 +2,8 @@
 """Which test files a change inside Python modules needs, read by definition instead of by file.
 
 A module is read as its units: every function, method and nested function (``Class.method``, ``create_app.handler``), every
-class, and every name assigned at the top level. An import that is gone is ``import name``; the units that use an
+class, every name assigned at the top level, and every entry of a table
+assigned there (``DEFAULTS["port"]``: a dict with texts as keys, or a list of calls whose first argument is a text). An import that is gone is ``import name``; the units that use an
 import whose source changed count as changed. ``changed_units`` compares two versions of a module: comments, docstrings
 and blank lines do not count. It answers None where only the whole module can stand for the change: a statement at the top
 level that is no definition, a module that is new, gone or does not parse.
@@ -44,7 +45,8 @@ class Unit(NamedTuple):
     """One definition: its text without its docstring and without the units inside it, the *names* it uses (the words of a
     string without a blank included), those it reads from an object as *attrs*, how it reaches
     each as *links* (``name``, ``.attribute``, ``owner.attribute``, ``module:name`` for an import, ``'word`` for a string), the *routes* it answers, whether it is a
-    method, and whether it is *hidden* inside a function, where no other module reaches it."""
+    method, and whether it is *hidden* inside a function, where no other module reaches it. An
+    *entry* of a table is used by its key."""
     dump: str
     names: frozenset[str]
     attrs: frozenset[str]
@@ -52,11 +54,12 @@ class Unit(NamedTuple):
     routes: tuple[str, ...] = ()
     method: bool = False
     hidden: bool = False
+    entry: bool = False
 
 
-def _spell(root: ast.AST) -> tuple[str, frozenset[str], frozenset[str], frozenset[str]]:
-    """What *root* says, the names it uses, those it reads from an object and its links (see Unit), without its docstring and the definitions
-    inside it."""
+def _spell(root: ast.AST, without: frozenset[int] = frozenset()) -> tuple[str, frozenset[str], frozenset[str], frozenset[str]]:
+    """What *root* says, the names it uses, those it reads from an object and its links (see Unit), without its docstring, the definitions
+    inside it and the nodes *without*, given by their id."""
     said: list[str] = []
     names: set[str] = set()
     attrs: set[str] = set()
@@ -68,6 +71,8 @@ def _spell(root: ast.AST) -> tuple[str, frozenset[str], frozenset[str], frozense
     todo: list = [root]
     while todo:
         one = todo.pop()
+        if id(one) in without:
+            continue
         if isinstance(one, list):
             said.append("[")
             todo.append("]")
@@ -120,6 +125,24 @@ def _assigned(stmt: ast.stmt) -> list[str]:
     return [one.id for one in targets if isinstance(one, ast.Name)] if all(isinstance(one, ast.Name) for one in targets) else []
 
 
+def _entries(stmt: ast.stmt) -> list[tuple[str, ast.AST, ast.AST | None]]:
+    """``(key, value, the node of the key)`` of every entry of the table *stmt* assigns, none when it assigns no table."""
+    value = getattr(stmt, "value", None)
+    if isinstance(value, ast.Dict):
+        found = [(key.value, one, key) for key, one in zip(value.keys, value.values, strict=True)
+                 if isinstance(key, ast.Constant) and isinstance(key.value, str)]
+        return found if len(found) == len(value.keys) > 1 else []
+    if isinstance(value, ast.List):
+        found = []
+        for one in value.elts:
+            first = one.args[0] if isinstance(one, ast.Call) and one.args else next(
+                (kw.value for kw in one.keywords if kw.arg == "key"), None) if isinstance(one, ast.Call) else None
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                found.append((first.value, one, None))
+        return found if len(found) == len(value.elts) > 1 else []
+    return []
+
+
 @functools.lru_cache(maxsize=4096)
 def units(source: str) -> tuple[dict[str, Unit], str, frozenset[str]] | None:
     """``(units by name, the other top-level statements, the names they use)`` of *source*, None when it does not parse."""
@@ -151,8 +174,11 @@ def units(source: str) -> tuple[dict[str, Unit], str, frozenset[str]] | None:
             add(stmt.name, stmt)
             inside(stmt, stmt.name + ".", isinstance(stmt, ast.ClassDef), not isinstance(stmt, ast.ClassDef))
         elif names := _assigned(stmt):
+            table = _entries(stmt)
+            for key, value, _ in table:
+                found[f'{names[0]}["{key}"]'] = Unit(*_spell(value), entry=True)
             for name in names:
-                add(name, stmt)
+                found[name] = Unit(*_spell(stmt, frozenset(id(one) for _, value, key in table for one in (value, key) if one)))
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
             for alias in stmt.names:
                 name = alias.asname or alias.name.split(".")[0]
@@ -184,6 +210,8 @@ def _with_docs(tree: ast.Module):
 
 def _called(name: str) -> str:
     """The name others use for the unit *name*: the class for one of its special methods."""
+    if name.endswith('"]'):
+        return name.split('["', 1)[1][:-2]
     parts = name.split(".")
     while len(parts) > 1 and parts[-1].startswith("__") and parts[-1].endswith("__"):
         parts.pop()
@@ -299,6 +327,8 @@ class Reader:
     def _ways(self, home: str, mod: str, name: str, unit: str, method: bool) -> set[str]:
         """The links by which a unit of *home* reaches *name* of *mod*."""
         links, rest = self._index(home)
+        if unit.endswith('"]'):
+            return {"'" + name}
         if method:
             owner = unit.split(".")[-2]
             return {"." + name} if home == mod or self._homes.get(name, 0) <= 2 or owner in links or owner in rest or (
@@ -323,7 +353,13 @@ class Reader:
         name = _called(unit)
         method = (own := self._unit(mod, unit)) is not None and own.method and name == unit.rsplit(".", 1)[-1]
         found = set()
-        for home in {mod, *self.importers(mod)}:
+        homes = {mod, *self.importers(mod)}
+        if own is not None and own.entry:
+            if "_" in name:
+                homes = set(self.sources)
+            if any(link.isidentifier() for link in own.links):
+                found |= self.users(mod, unit.split("[", 1)[0])
+        for home in homes:
             links, rest = self._index(home)
             for way in self._ways(home, mod, name, unit, method):
                 found.update((home, other) for other in links.get(way, ()) if (home, other) != (mod, unit))
