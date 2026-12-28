@@ -7272,6 +7272,24 @@ def _restart_for_pending_update_steps(app) -> None:
                      instance_id=getattr(app.state, "instance_id", None))
 
 
+def _resume_after_failed_restart() -> None:
+    """Give the server that goes on after a failed re-exec what the restart closed
+    for it: the session recorder records again, and the crash guard is armed again
+    with a crash watchdog. A part that fails is logged as a warning. Never raises."""
+    try:
+        if _session_recorder is not None:
+            _session_recorder.reopen()
+    except Exception:
+        _dbg_swallow("recording the session again after a failed restart failed",
+                     level="warning")
+    try:
+        from localm import portmux
+        portmux.rearm_crash_guard()
+    except Exception:
+        _dbg_swallow("arming the crash guard again after a failed restart failed",
+                     level="warning")
+
+
 def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                    update_steps_done: bool = False) -> None:
     """Remove this instance's own registry entry, then re-exec this server with
@@ -7288,7 +7306,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     the variable, so that an update matches it to the server it restarted from.
 
     When the re-exec raises, every variable the restart set (_set_restart_var) gets
-    the value it had before, the entry is written back and the error re-raised."""
+    the value it had before, the entry is written back, the session recorder and the
+    crash guard are on again (_resume_after_failed_restart) and the error is
+    re-raised."""
     import os
     import sys
 
@@ -7317,6 +7337,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         except Exception:
             _dbg_swallow("writing back this instance's registry entry after a "
                          "failed re-exec failed", level="warning")
+        _resume_after_failed_restart()
         raise
 
 

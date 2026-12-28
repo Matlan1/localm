@@ -504,6 +504,37 @@ def _stop_leftover_coder_jobs(crash_dir) -> int:
         return 0
 
 
+# What run_server armed for the server it is serving: (host, port, tls, instance_id,
+# the crash watchdog's process), or None.
+_guard: Optional[tuple] = None
+
+
+def _arm_crash_guard(host: str, port: int, tls: bool, instance_id: Optional[str]) -> None:
+    """Arm the crash guard for this server and start its crash watchdog."""
+    global _guard
+    from localm import bugreport
+    bugreport.arm_crash_guard(context={"host": host, "port": port, "tls": tls,
+                                       "procs_start": _own_procs_start()},
+                              instance_id=instance_id)
+    watchdog = _spawn_crash_recovery_watchdog(host=host, port=port, tls=tls,
+                                              instance_id=instance_id)
+    _guard = (host, port, tls, instance_id, watchdog)
+
+
+def rearm_crash_guard() -> None:
+    """Arm the crash guard again, with a new crash watchdog, for the server that
+    run_server is serving, for a caller that disarmed the guard and goes on serving.
+    The earlier watchdog, when it still runs, is ended first. Nothing when no server
+    is serving or it is stopping."""
+    if _guard is None or _stopping or _stop_requested:
+        return
+    host, port, tls, instance_id, watchdog = _guard
+    if watchdog is not None and watchdog.poll() is None:
+        watchdog.terminate()
+        watchdog.wait(timeout=10)
+    _arm_crash_guard(host, port, tls, instance_id)
+
+
 def run_server(
     app,
     host: str,
@@ -537,7 +568,7 @@ def run_server(
     import uvicorn
 
     from localm import bugreport
-    global _active_runs, _stop_requested, _stopping
+    global _active_runs, _stop_requested, _stopping, _guard
     # Report a prior hard crash, then arm the crash guard for this run. Disarmed
     # in the finally on a clean exit. instance_id scopes the marker to this
     # instance. *app* is a generic ASGI callable, so .state is read via getattr.
@@ -549,19 +580,14 @@ def run_server(
         with route_stop_signals():
             _stop_leftover_coder_jobs(bugreport._crash_dir(home=None))
             bugreport.check_and_report_prior_crash()
-            bugreport.arm_crash_guard(context={"host": host, "port": port,
-                                                "tls": bool(ssl_certfile),
-                                                "procs_start": _own_procs_start()},
-                                      instance_id=instance_id)
-            _spawn_crash_recovery_watchdog(host=host, port=port,
-                                           tls=bool(ssl_certfile),
-                                           instance_id=instance_id)
+            _arm_crash_guard(host, port, bool(ssl_certfile), instance_id)
             try:
                 if not _stop_requested:
                     _serve(uvicorn, app, host, port, ssl_certfile, ssl_keyfile,
                            log_level)
             finally:
                 _stopping = True
+                _guard = None
                 bugreport.clear_crash_marker(instance_id=instance_id)
     finally:
         _active_runs -= 1
