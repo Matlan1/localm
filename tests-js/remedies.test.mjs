@@ -596,7 +596,7 @@ test("the reason inside an answer is in the page's language too", async () => {
 test("a text that only looks like an answer stays as it is", async () => {
   const { __p: p } = await page("de");
   for (const other of ["Warning: the disk is nearly full", "D:\\a\\m.gguf: a reason nobody has words for", "Name already taken: a\nand more text"]) {
-    if (!other.startsWith("Name already taken")) assert.equal(p.pageText(other), other);
+    assert.equal(p.pageText(other), other);
   }
 });
 
@@ -621,4 +621,14 @@ test("a refused alias is shown in the page's language", async () => {
   await button.onclick();
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(window.document.getElementById("toast").textContent, window.__p.t("said.modelNameTaken", { name: "other" }));
+});
+
+test("the notes of a rename, a removal line and a conversion reason are in the page's language", async () => {
+  const { __p: p } = await page("de");
+  assert.equal(p.pageText("Updated 2 saved chat(s) pinned to it"), p.t("said.noteChats", { count: "2" }));
+  assert.equal(p.pageText("Updated 1 scheduled job(s) to the new name"), p.t("said.noteJobs", { count: "1" }));
+  assert.equal(p.pageText("Updated the settings that named it: default_model"), p.t("said.noteSettings", { keys: "default_model" }));
+  assert.equal(p.pageText("Nothing deleted, the file is in use: D:\\a b\\m.gguf"), p.t("said.deleteInUse", { path: "D:\\a b\\m.gguf" }));
+  assert.equal(p.pageText("Conversion failed: converting m.gguf needs about 900 MiB free in D:\\m but only 5 MiB is free"),
+    p.t("said.convertFailed", { why: p.t("why.convSpace", { file: "m.gguf", need: "900", into: "D:\\m", free: "5" }) }));
 });

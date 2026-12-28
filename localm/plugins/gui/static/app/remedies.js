@@ -1409,6 +1409,48 @@ export const REMEDIES = {
       "some weights of {count} models were not searched for hidden data: localm has no check for their format ({any})"] }
   ],
   "answers": [
+    { "to": "said.noFsAccess", "says": [
+      "This key does not have host filesystem access"] },
+    { "to": "said.noteSettings", "says": [
+      "Updated the settings that named it: {keys}"] },
+    { "to": "said.noteSettingsUnread", "says": [
+      "Could not read config.json to list the settings that name it: {why}"] },
+    { "to": "said.noteWorkflows", "says": [
+      "Updated {count} media workflow(s) to the new name"] },
+    { "to": "said.noteWorkflowsFailed", "says": [
+      "Could not update the media workflow(s) {files}: they still name '{name}'"] },
+    { "to": "said.noteWorkflowsError", "says": [
+      "Could not update media workflows: {why}"] },
+    { "to": "said.noteChats", "says": [
+      "Updated {count} saved chat(s) pinned to it"] },
+    { "to": "said.noteChatsFailed", "says": [
+      "Could not update the saved chat(s) {files}: they are still pinned to '{name}'"] },
+    { "to": "said.noteChatsError", "says": [
+      "Could not update saved chats: {why}"] },
+    { "to": "said.noteJobs", "says": [
+      "Updated {count} scheduled job(s) to the new name"] },
+    { "to": "said.noteJobsError", "says": [
+      "Could not update scheduled jobs: {why}"] },
+    { "to": "said.noteIdsSettings", "says": [
+      "Could not yet record the model IDs of settings: {why}"] },
+    { "to": "said.noteIdsKnowledge", "says": [
+      "Could not yet record the model IDs of knowledge collections: {why}"] },
+    { "to": "said.noteIdsWorkflows", "says": [
+      "Could not yet record the model IDs of media workflows: {why}"] },
+    { "to": "said.deleteInUse", "says": [
+      "Nothing deleted, the file is in use: {path}"] },
+    { "to": "said.deleteInUseName", "says": [
+      "Nothing deleted, the file is in use: {path}. A file could not get its name back: {left}"] },
+    { "to": "said.deletePartly", "says": [
+      "Not all files could be deleted: {path}"] },
+    { "to": "said.stillListed", "says": [
+      "'{name}' is still on the list: {why}"] },
+    { "to": "said.listedAgain", "says": [
+      "'{name}' will be listed again: {path} cannot be changed. Restart LocaLM, then remove it again."] },
+    { "to": "said.convertingCopy", "says": [
+      "Converting {file}, because llama.cpp cannot read its weight format: writing about {need} MiB in {into}. The weights keep their exact values. Your file is not changed."] },
+    { "to": "said.convertingPlace", "says": [
+      "Converting {file}, because llama.cpp cannot read its weight format: writing about {need} MiB in {into}. The weights keep their exact values. The file is replaced only once the new one is written and checked."] },
     { "to": "said.removeOwnerOnly", "says": [
       "Only the owner can delete files in this folder."] },
     { "to": "said.removeActive", "says": [
@@ -1474,6 +1516,40 @@ export const REMEDIES = {
       "{path}: {why}"] }
   ],
   "answerParts": [
+    { "to": "why.convUnreadable", "says": [
+      "{file} is not a readable GGUF file ({any})"] },
+    { "to": "why.convAlignment", "says": [
+      "{file} has an unusable general.alignment"] },
+    { "to": "why.convTensorSize", "says": [
+      "{file}: tensor '{tensor}' cannot be sized"] },
+    { "to": "why.convShort", "says": [
+      "{file} is shorter than its tensors (an incomplete download or a damaged file)"] },
+    { "to": "why.convChanged", "says": [
+      "{file} changed while it was being read"] },
+    { "to": "why.convEnds", "says": [
+      "{file} ends inside tensor '{tensor}'"] },
+    { "to": "why.convTensors", "says": [
+      "the converted form of {file} does not list the expected tensors"] },
+    { "to": "why.convReadBack", "says": [
+      "the converted form of {file} did not read back as it was written"] },
+    { "to": "why.convSpace", "says": [
+      "converting {file} needs about {need} MiB free in {into} but only {free} MiB is free"] },
+    { "to": "why.convPlaceKept", "says": [
+      "{file} could not be put in place ({any}). No file of the model was changed. Close any program that has it open and convert again."] },
+    { "to": "why.convPlaceStuck", "says": [
+      "{file} could not be put in place ({any}). Not restored: {files}. Close any program that has it open and convert again."] },
+    { "to": "why.convExists", "says": [
+      "{file} already exists in {folder}; move or delete it, then convert again"] },
+    { "to": "why.convParts", "says": [
+      "{file} is missing part(s): {files}"] },
+    { "to": "why.convNoFile", "says": [
+      "{file} has no model file"] },
+    { "to": "why.unconvertible", "says": [
+      "{file} holds PrismML {kinds} tensors. The llama.cpp runtime in use cannot read them and localm cannot convert them: each of their blocks stores an offset that llama.cpp's 2-bit format has no place for, so no conversion keeps the values. Use this model in another format."] },
+    { "to": "why.registryUnread", "says": [
+      "{file} exists but could not be read, so saving would drop every model registered in it; refused. Fix or remove {file} (a .bak may hold a good copy)."] },
+    { "to": "why.configUnread", "says": [
+      "{file} exists but could not be read, so saving would replace its settings with an older copy or with defaults; refused. Fix or remove {file} (the {file}.bak next to it may hold a good copy)."] },
     { "to": "why.holdRegistered", "says": [
       "this model's registered file path could not be resolved"] },
     { "to": "why.holdNoPath", "says": [
@@ -1574,7 +1650,7 @@ function _sentence(remedy, gaps) {
  *  what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  const answer = _whole(out, _ANSWERS, "", _ANSWER_PARTS);
+  const answer = out.includes("\n") ? undefined : _whole(out, _ANSWERS, "", _ANSWER_PARTS);
   if (answer !== undefined) return answer;
   return /localm|LocaLM c|graphics card had no |ComfyUI|ExLlama plugin needs |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }

@@ -687,6 +687,9 @@ def is_one_of(text, entries):
 
 #: An entry marked ``known`` is only a place and a reason, so it says nothing about a text being covered.
 ANSWERED = [entry for entry in REMEDIES["answers"] if not entry.get("known")]
+#: The functions of each file whose texts a rename answers with as its notes, or a removal job prints.
+NOTES = {"model_manager/registry.py": ("_migrate_model_references", "record_stored_references", "remove_models", "_delete_files"),
+         "plugins/builtin/chat/plug.py": ("rename_notes",), "plugins/builtin/jobs/plug.py": ("rename_notes",)}
 #: What the model routes say to a request the page never sends.
 RAW_ANSWERS = ("Name at least one model", "Invalid type: ")
 
@@ -767,6 +770,7 @@ def test_every_refusal_of_attach_and_relocate_has_the_words_of_the_page():
 
 @pytest.mark.parametrize("name, function, before", [
     ("model_manager/gguf_repack.py", "unconvertible_message", ""),
+    ("model_manager/gguf_repack.py", "_write_converted", ""),
     ("model_manager/registry.py", "_unfinished_gguf_reason", "x "),
 ])
 def test_a_refusal_written_elsewhere_has_the_words_of_the_page(name, function, before):
@@ -777,3 +781,38 @@ def test_a_refusal_written_elsewhere_has_the_words_of_the_page(name, function, b
     said = [before + text for text in said if text]
     assert said
     assert not [text for text in said if not is_one_of(text, ANSWERED)]
+
+
+def test_every_reason_of_a_failed_conversion_has_the_words_of_the_page():
+    said = []
+    for name in ("gguf_repack.py", "convert.py"):
+        for node in ast.walk(ast.parse((ROOT / "localm/model_manager" / name).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("ConversionImpossible"):
+                said.append(text_of(node.args[0], "x"))
+    said = [text.replace("x. Close", "Not restored: x. Close").replace(").x", "). Not restored: x.") for text in said if text and re.search(r"[a-z]{3}", text)]
+    assert len(said) > 11
+    raw = [text for text in said if not is_one_of(text, REMEDIES["answerParts"])]
+    assert not raw, f"write these in static/app/remedies.js under answerParts: {raw}"
+
+
+def test_every_note_and_removal_line_has_the_words_of_the_page():
+    said = []
+    for name, functions in NOTES.items():
+        tree = ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))
+        for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in functions):
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call) and ast.unparse(node.func) in ("notes.append", "OSError"):
+                    said.append(text_of(node.args[0], "x"))
+                elif isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "refused":
+                    said.append(text_of(node.value, "x"))
+                elif isinstance(node, ast.keyword) and node.arg == "error":
+                    said.append(text_of(node.value, "x"))
+                elif isinstance(node, ast.Return) and isinstance(node.value, ast.IfExp):
+                    said += [text_of(item, "x") for item in getattr(node.value.body, "elts", [])]
+    said = [text for text in said if text and re.search(r"[a-z]{3}", text)]
+    assert len(said) > 12
+    # A file that kept its new name is said as the end of the sentence about the file in use.
+    raw = [text for text in said if not text.startswith("A file could not get its name back")
+           and not is_one_of(text.replace("Recording", ""), ANSWERED)
+           and not is_one_of(text.replace("of x: x", "of settings: x"), ANSWERED)]
+    assert not raw, f"write these in static/app/remedies.js under answers: {raw}"

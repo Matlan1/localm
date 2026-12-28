@@ -113,9 +113,9 @@ export async function openRemoveWindow(names, btn) {
     await whileBusy(btn, t("models.remove.working"), async () => {
       const { job_id } = await send("/api/models/remove", { models: names, ...choice });
       const stopped = [];
-      const end = await streamJob(job_id, (line) => {
+      const end = await streamJob(job_id, (said, line) => {
         if (/^(Nothing deleted|Not all files|'.*' (is still on the list|will be listed again))/.test(line)) {
-          stopped.push(line);
+          stopped.push(said);
         }
       });
       // "disconnected": what became of the job is not known, which is not a failure.
