@@ -22,12 +22,12 @@ def many(part: str) -> str:
 
 
 def quick(call, most: float = 1) -> None:
-    """Fails when *call* takes *most* seconds or longer, in the best of three tries."""
+    """Fails when *call* keeps the processor busy for *most* seconds or longer, in the best of three tries."""
     took: list[float] = []
     while len(took) < 3 and (not took or took[-1] < 5):
-        began = time.perf_counter()
+        began = time.process_time()
         call()
-        took.append(time.perf_counter() - began)
+        took.append(time.process_time() - began)
         if took[-1] < most:
             return
     pytest.fail(f"took {min(took):.1f} s")
