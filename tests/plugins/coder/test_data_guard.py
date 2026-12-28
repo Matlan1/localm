@@ -532,6 +532,16 @@ def test_a_gui_always_allow_answer_is_not_kept_for_the_data_folder(keyed):
         assert result.ok, result.output
         assert not key.exists()
         assert "run_shell" not in session.allowed_tools
+        [asked] = [e for e in session.history if e.get("type") == "confirm_request"]
+        assert asked["reasons"] == [{"code": "data", "args": {"file": "auth.key"}}]
+        assert asked["box"] == {"code": "command", "args": {}, "also": []}
+        key.write_text("again", encoding="utf-8")
+        assert session.agent._execute_tool(_call("run_shell", command=_rm(key)), interactive=False).ok
+        assert not key.exists()
+        t = _answer_when_asked(session, approved=False)
+        other = session.agent._execute_tool(_call("run_shell", command=_rm(home_dir() / "auth.json")), interactive=False)
+        t.join(10)
+        assert not other.ok and len([e for e in session.history if e.get("type") == "confirm_request"]) == 2
     finally:
         session.close()
 

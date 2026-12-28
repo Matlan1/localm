@@ -186,6 +186,9 @@ class _PendingConfirm:
     args: dict
     diff: Optional[str]
     exact: bool = False
+    # Whether the question has a box of its own (asks.Question.box), and whether it was chosen.
+    boxed: bool = False
+    always: bool = False
     answered: threading.Event = field(default_factory=threading.Event)
     approved: bool = False
     verdict: Optional[str] = None
@@ -762,9 +765,8 @@ class CoderSession:
         """
         from .agent.constants import HOOK_RUN_TOOL
         from .agent.execution import current_call_id
-        from .display import (
-            exact_approval_reason, exact_approval_required, names_off, search_question,
-        )
+        from .asks import Question, current_question
+        from .display import exact_approval_required, names_off, search_question
         exact = exact_approval_required()
         question = search_question() if call.name == "web_search" else None
         # Tools granted "always allow" earlier in the session skip the flow,
@@ -784,6 +786,8 @@ class CoderSession:
             search_offer=question is not None,
         )
         names = names_off() if pending.diff else None
+        asked = current_question() or Question()
+        pending.boxed = asked.box is not None
         self._register_pending(pending)
         self._push({
             "type": "confirm_request",
@@ -798,12 +802,10 @@ class CoderSession:
             "call_id": None if agent or call.name == HOOK_RUN_TOOL else current_call_id(),
             # Absent (None) for the session's own agent.
             "agent": agent,
-            # True when the approval covers this call only ("always allow" is ignored).
+            # True when the tool's ordinary "always allow" does not cover this call. Then
+            # `box` says what "always" covers, None when the call is asked about each time.
             "exact": exact,
-            # What this exact call does, for the card's banner; None for most.
-            "exact_reason": exact_approval_reason() if exact else None,
-            # The same for a call that "always allow" may cover.
-            "note": None if exact else exact_approval_reason(),
+            **asked.event(),
             "search_offer": _search_offer() if question is not None else None,
         })
         answered = self._await_answer(pending, own=agent is None)
@@ -825,6 +827,7 @@ class CoderSession:
             return False
         if names is not None:
             names.said = True
+        asked.always = pending.always and pending.approved
         if question is not None and pending.approved:
             question.choice = pending.search_choice
         if pending.verdict is not None:
@@ -1613,9 +1616,9 @@ class CoderSession:
         an answer already: the first one stays.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
-        the rest of the session - later calls skip the confirmation flow. It
-        is ignored for a confirmation asked under
-        ``display.requiring_exact_approval``.
+        the rest of the session - later calls skip the confirmation flow. For a
+        question with a ``box`` it covers what that box says, and it is ignored
+        for one that has neither.
 
         ``verdict`` ("approve", "autorun" or "revise") and ``feedback`` apply
         to a plan approval (``exit_plan_mode``) only: "autorun" approves it and
@@ -1638,6 +1641,7 @@ class CoderSession:
             if pending is None or pending.answered.is_set():
                 return False
             # A plan approval and a turn-limit question are never made automatic.
+            pending.always = bool(approved and always_allow and pending.boxed)
             if (approved and always_allow and not pending.exact
                     and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks")):
                 self.allowed_tools.add(pending.tool)

@@ -1243,15 +1243,28 @@ const ASKS = {
   web_search: ["coder.ask.search", "query", ["web.ask.allow", "web.ask.deny"]],
 };
 
+const seenArgs = (args) => Object.fromEntries(Object.entries(args || {}).map(([k, v]) => [k, seen(v)]));
+
+/** What the *box* of a question with reasons of its own covers (asks.py Box), in words. */
+function boxLabel(box) {
+  const what = box.code === "tool" ? "coder.ask.always" : `coder.askBox.${box.code}`;
+  return t(what, seenArgs(box.args)) + [...new Set((box.also || []).map((code) => t(`coder.askAlso.${code}`)))].join("");
+}
+
 /** What the question *ev* about a tool says: its `title`, the `band` or null, the
  *  `rest` of the arguments and the labels of its two buttons. */
 function askWords(ev) {
   const args = ev.args && typeof ev.args === "object" ? ev.args : {};
   const without = (...names) => Object.fromEntries(Object.entries(args).filter(([k]) => !names.includes(k)));
   const [title, about, labels] = ASKS[ev.tool] || [];
+  const job = (ev.reasons || []).find((r) => r.args?.job);
+  if (job) {
+    return { title: t("coder.ask.stopJob", seenArgs(job.args)), band: null, rest: args,
+      labels: ["coder.confirm.approveBtn", "coder.confirm.rejectBtn"] };
+  }
   if (title) {
     const hook = ev.tool === "run_hook";
-    return { title: t(title), band: args[about] ? askBand(args[about]) : null, labels,
+    return { title: t(ev.box?.code === "check" ? "coder.ask.check" : title), band: args[about] ? askBand(args[about]) : null, labels,
       rest: without(args[about] ? about : "", hook ? "note" : ""), note: hook ? args.note : "" };
   }
   if ((TOOLS[ev.tool] || [])[0] === "change") {
@@ -1405,11 +1418,14 @@ export function buildConfirmCard(s, ev) {
     who.append(el("span", "name", seen(ev.agent)), t("coder.confirm.askerSuffix"));
     said.push(who);
   }
-  if (ev.exact && ev.exact_reason) {
-    const banner = el("div", "modal-warn exact-banner", seen(ev.exact_reason));
-    banner.append(el("div", "sub", t("coder.confirm.exactBanner")));
+  // `exact_reason` and `note` come only from sessions kept by an older version.
+  const why = (ev.reasons || []).map((r) => t(`coder.askWhy.${r.code}`, seenArgs(r.args)));
+  if (!why.length && (ev.exact_reason || ev.note || note)) why.push(seen(ev.exact_reason || ev.note || note));
+  if (why.length) {
+    const banner = el("div", "modal-warn exact-banner");
+    banner.append(...why.map((line) => el("div", "", line)));
     said.push(banner);
-  } else if (ev.note || note) said.push(el("div", "modal-warn exact-banner", seen(ev.note || note)));
+  }
   if (ev.names_off?.length) {
     said.push(el("div", "modal-warn exact-banner",
       t("coder.confirm.namesOff", { tools: ev.names_off.map(seen).join(", ") })));
@@ -1418,10 +1434,11 @@ export function buildConfirmCard(s, ev) {
   const offered = el("div", "ask-offer");
   if (offer) sayCoderSearchOffer(offered, offer);
   const list = askArgs(ev.tool, rest);
-  const [allow, allowLine] = askBox(t((ASKS[ev.tool] || [])[3] || "coder.ask.always", { tool: seen(ev.tool) }), false);
+  const [allow, allowLine] = askBox(ev.box ? boxLabel(ev.box)
+    : t((ASKS[ev.tool] || [])[3] || "coder.ask.always", { tool: seen(ev.tool) }), false);
   const answer = async (approved, extra = {}) => {
     const always = approved && allow.checked;
-    if (await giveAnswer(s, ev, { approved, always_allow: always, ...extra }) && always) {
+    if (await giveAnswer(s, ev, { approved, always_allow: always, ...extra }) && always && !ev.box) {
       toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
     }
   };
@@ -1445,8 +1462,8 @@ export function buildConfirmCard(s, ev) {
       askButton("btn-secondary", t("web.services.wikipedia"), () => answer(true, { search_choice: "wikipedia" }),
         t("web.services.wikipediaSub")), yes);
   } else buttons.append(yes, no);
-  // No "always allow" box on an exact approval, which covers this call only.
-  if (!ev.exact) buttons.append(allowLine);
+  // No box for a tool the person's own list asks about each time.
+  if (!ev.exact || ev.box) buttons.append(allowLine);
   if (offer) said.push(offered);
   card = askCard(s, ev, "", title, [...said, band, list].filter(Boolean), buttons, { said, line: askLine(ev) });
   return card;

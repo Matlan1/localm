@@ -64,8 +64,8 @@ Write each field on one line. The [list of tools](coder.md#built-in-tools) has t
 With at least one skill, the agent has two more tools: `list_skills` shows names and descriptions, and `use_skill` loads the
 instructions or a file from the skill's folder. Scripts run with the normal `run_shell` tool.
 
-The usual [questions before an action](coder.md) apply. Once a skill is loaded, your earlier approvals stop counting until your
-next message. In a single task (`localm coder "TASK"`) nobody can answer, so file changes and commands are then denied. `--yes`,
+The usual [questions before an action](coder.md) apply. Once a skill is loaded, you are asked again about tools you allowed before,
+until your next message, and can then [allow them also after such text](coder.md#when-it-asks-for-another-reason). In a single task (`localm coder "TASK"`) nobody can answer, so file changes and commands are then denied. `--yes`,
 `--ci` and a trusted `auto_approve` turn this off.
 
 ### What allowed-tools limits

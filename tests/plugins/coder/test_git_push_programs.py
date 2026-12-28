@@ -155,7 +155,7 @@ def test_a_push_that_starts_programs_needs_somebodys_yes(tmp_path, monkeypatch):
     told = []
     assert _push_run(tmp_path / "asked", monkeypatch, _OWN, auto_approve=False,
                      confirm_handler=lambda call: told.append(exact_approval_reason()) or True)[1]
-    assert told == ['This repository\'s git settings start programs here: "./ask".']
+    assert told == ['With this, the git settings of this project start: "./ask".']
 
 
 def test_with_running_switched_off_only_an_ordinary_push_goes(tmp_path):

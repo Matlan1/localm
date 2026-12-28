@@ -548,6 +548,9 @@ class Agent(
         # session: a tool name, or (tool, exact command) for shell-executing
         # tools. See _ExecutionMixin._session_allow_key.
         self._session_allowed: set = set()
+        # What a question with a reason of its own was answered "always" for (asks.py), for
+        # this agent and those below it. The top agent's count.
+        self._always: set[tuple] = set()
         # Whether the caller may choose the web search services (the owner), and
         # the lock held while that question is asked. The top agent's count.
         self.may_choose_search = True

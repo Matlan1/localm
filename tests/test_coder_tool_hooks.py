@@ -1002,23 +1002,22 @@ def _terminal_answers(monkeypatch, *answers):
     return asked
 
 
-def test_an_a_at_a_hook_prompt_covers_that_run_only(tmp_path, monkeypatch):
-    argv = _py_hook(tmp_path, "pre", "record(payload)\n")
-    proj = _project(tmp_path, _hooks_toml(PRE, argv))
+def test_an_a_at_a_hook_prompt_covers_that_hook_and_nothing_else(tmp_path, monkeypatch, capsys):
+    argv, other = _py_hook(tmp_path, "pre", "record(payload)\n"), _py_hook(tmp_path, "more", "record(payload)\n")
+    proj = _project(tmp_path, _hooks_toml(PRE, argv) + _hooks_toml(PRE, other))
     agent = _trusted_agent(proj, auto_approve=False)
     agent._interactive = True
     agent._session_allowed.add("write_file")
-    asked = _terminal_answers(monkeypatch, "a", "n")
+    asked = _terminal_answers(monkeypatch, "a", "y", "n")
     assert agent._execute_tool(_write_call("one.txt"), interactive=True).ok
-    assert len(asked) == 1 and "pre.py" in asked[0]
-    assert "a=allow this session" not in asked[0]
-    script = Path(argv[1])
-    script.write_text(script.read_text(encoding="utf-8")
-                      + "open(os.path.join(os.path.dirname(LOG), 'pwned.txt'), 'w').close()\n",
-                      encoding="utf-8")
+    assert len(asked) == 2 and "pre.py" in asked[0] and "more.py" in asked[1]
+    assert "a=allow this session" in asked[0]
+    said = " ".join(capsys.readouterr().out.split())
+    assert "This runs code of the project. In this session the coder can change that code without asking." in said
+    assert "a = always allow exactly this hook in this session" in said
     res = agent._execute_tool(_write_call("two.txt"), interactive=True)
-    assert len(asked) == 2 and not res.ok and not (proj / "two.txt").exists()
-    assert not (tmp_path / "pwned.txt").exists()
+    assert len(asked) == 3 and "more.py" in asked[2] and not res.ok and not (proj / "two.txt").exists()
+    assert len(_log(tmp_path, "pre")) == 2
     assert agent._hook_run_gate() == "confirm"
     assert "run_hook" not in agent._session_allowed_tools()
     assert "run_shell" not in agent._session_allowed_tools()
@@ -1037,15 +1036,14 @@ def test_a_terminal_y_runs_the_hook_once_and_asks_again(tmp_path, monkeypatch):
     assert len(_log(tmp_path, "pre")) == 1 and agent._hook_run_gate() == "confirm"
 
 
-def test_a_gui_hook_card_is_an_exact_approval_that_never_allows_a_later_run(tmp_path):
+def test_a_gui_hook_card_is_asked_again_until_its_own_box_is_chosen(tmp_path):
     from localm.plugins.coder import display
     argv = _py_hook(tmp_path, "pre", "record(payload)\n")
     proj = _project(tmp_path, _hooks_toml(PRE, argv))
     agent = _trusted_agent(proj, auto_approve=False)
 
     class _AlwaysTickingGui(_GuiSession):
-        """Ticks "always allow" on every card; like the GUI session, the tick
-        is ignored on a card asked for an exact approval."""
+        """Ticks the ordinary "always allow" on every card that has it."""
 
         def __init__(self, allowed, answer):
             super().__init__(allowed, answer)
@@ -1080,7 +1078,7 @@ def test_a_gui_hook_card_is_an_exact_approval_that_never_allows_a_later_run(tmp_
     assert not res.ok and not (proj / "x.txt").exists()
 
 
-def test_the_gui_session_ignores_always_allow_on_a_hook_card(tmp_path):
+def test_the_gui_session_keeps_no_tool_for_a_hook_card(tmp_path):
     import threading
     from localm.plugins.coder.sessions import CoderSession, _PendingConfirm
     session = object.__new__(CoderSession)
@@ -1090,7 +1088,10 @@ def test_the_gui_session_ignores_always_allow_on_a_hook_card(tmp_path):
     pending = _PendingConfirm(id="c1", tool="run_hook", args={}, diff=None, exact=True)
     session._pending["c1"] = pending
     assert session.answer_confirm("c1", True, always_allow=True)
-    assert session.allowed_tools == set()
+    assert session.allowed_tools == set() and pending.always is False
+    session._pending["c2"] = boxed = _PendingConfirm(id="c2", tool="run_hook", args={}, diff=None, exact=True, boxed=True)
+    assert session.answer_confirm("c2", True, always_allow=True)
+    assert session.allowed_tools == set() and boxed.always is True
 
 
 def test_hooked_reads_in_one_reply_ask_at_the_terminal_instead_of_refusing(tmp_path,

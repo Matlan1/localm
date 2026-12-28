@@ -20,8 +20,8 @@
 :func:`protected_file` answers the same question for one resolved path; the
 sweep tools (grep, search_replace) skip such files.
 
-The agent requires an explicit approval of the exact call for a hit, under
-``auto_approve`` too, and denies it when no one can be asked; a restricted
+The agent asks about a hit under ``auto_approve`` too, until the person allows
+exactly this call for the session, and denies it when no one can be asked; a restricted
 session is refused a hit and never asked. A best-effort
 lexical check (plus ``os.path.realpath`` for file-tool paths and for the path
 operands and redirect targets of a shell command, never for a UNC or device
@@ -41,6 +41,7 @@ from localm.models_folder import SECRET_ENTRIES
 from . import shell_guard as _sg
 
 _FOLDER_LABEL = "localm's data folder"
+_FILES = {label: name for name, label in SECRET_ENTRIES}
 
 _TREE_VERBS = _sg._SECRET_DELETERS | _sg._SECRET_DEST_WRITERS | _sg._SECRET_PERM_WRITERS
 _PYTHON_NAMES = frozenset({"python", "python3", "py", "pythonw"})
@@ -345,6 +346,14 @@ def _file_forms(value: str, cwd: Optional[Path]) -> list[str]:
             if through:
                 forms.append(through)
     return [f for f in (_sg._canon(x) for x in forms) if f]
+
+
+def file_of(label: str) -> str:
+    """The file, folder or command that *label*, an answer of :func:`check`, stands for."""
+    if label == _FOLDER_LABEL:
+        from localm.config import home_dir
+        return str(home_dir())
+    return _FILES.get(label) or label.rpartition("(")[2].rstrip(")")
 
 
 def protected_file(path: Path, home: Optional[Path] = None, *,

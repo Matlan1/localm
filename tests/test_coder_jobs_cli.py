@@ -452,9 +452,10 @@ def test_the_list_route_answers_with_an_unreadable_record(app, tmp_path, monkeyp
 
 
 def test_a_gui_confirm_for_a_kept_job_carries_its_reason(monkeypatch):
-    """The session's approval event names what the exact call does, for the
-    card's banner; an ordinary approval carries it as a note."""
+    """The session's approval event says why it asks and what "always" covers; an
+    ordinary approval carries neither."""
     from localm.plugins.coder import sessions
+    from localm.plugins.coder.asks import JOB, Question, Reason, asking, box_for
     from localm.plugins.coder.display import requiring_exact_approval
     pushed: list = []
     fake: Any = SimpleNamespace(allowed_tools=set(), _lock=threading.Lock(), _pending={},
@@ -464,13 +465,12 @@ def test_a_gui_confirm_for_a_kept_job_carries_its_reason(monkeypatch):
     fake._await_answer = lambda p, own: sessions.CoderSession._await_answer(fake, p, own=own)
     call = SimpleNamespace(name="kill_shell_job", args={"job_id": "job_x"})
     monkeypatch.setattr(sessions, "_confirm_timeout", lambda: 0.01)
-    with requiring_exact_approval(True, reason="This stops the kept job job_x."):
+    why = [Reason("job_kept", JOB, {"job": "npm run dev"}, (("job", "npm run dev"),))]
+    with asking(Question(why, box_for("kill_shell_job", why, (), False))), requiring_exact_approval(True):
         sessions.CoderSession._confirm(fake, call)
-    with requiring_exact_approval(False, reason="what it does"):
-        sessions.CoderSession._confirm(fake, call)
+    sessions.CoderSession._confirm(fake, call)
     requests_ = [e for e in pushed if e.get("type") == "confirm_request"]
     assert requests_[0]["exact"] is True
-    assert requests_[0]["exact_reason"] == "This stops the kept job job_x."
-    assert requests_[0]["note"] is None
-    assert requests_[1]["exact"] is False and requests_[1]["exact_reason"] is None
-    assert requests_[1]["note"] == "what it does"
+    assert requests_[0]["reasons"] == [{"code": "job_kept", "args": {"job": "npm run dev"}}]
+    assert requests_[0]["box"] == {"code": "job", "args": {"job": "npm run dev"}, "also": []}
+    assert requests_[1]["exact"] is False and requests_[1]["reasons"] is None and requests_[1]["box"] is None
