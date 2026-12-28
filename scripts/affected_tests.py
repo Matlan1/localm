@@ -2088,7 +2088,11 @@ def _by_definition(changed: list[str], graph: Graph, base_ref: str) -> tuple[dic
     read = functools.cache(_read)
     found: dict[str, tuple[str, set[str]]] = {}
     before: dict[str, str] = {}
-    for rel in changed:
+    own = version_bump(changed, base_ref)[0]
+    for rel, additions in ((_CONFIG_MODULE, config_key_additions), (_SCHEMA_MODULE, schema_entry_additions)):
+        if rel in changed and additions(_read_at(base_ref, rel), read(rel)):
+            own.add(rel)
+    for rel in (rel for rel in changed if rel not in own):
         mod = module_name(rel) if rel.startswith("localm/") and rel.endswith(".py") else ""
         old = _read_at(base_ref, rel) if mod in graph.sources else ""
         if old != read(rel) and (units := code_units.changed_units(old, read(rel))) is not None:
