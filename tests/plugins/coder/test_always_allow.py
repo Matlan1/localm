@@ -293,6 +293,18 @@ def test_a_tool_of_a_server_or_plugin_is_no_project_code_and_its_box_holds(tmp_p
     assert person.seen == ([(["outside"], "tool", ["outside"])] if outside else [])
 
 
+@pytest.mark.parametrize("name", ["mcp_far_send", "plugin_x_do"])
+def test_the_box_of_a_servers_tool_holds_with_commands_switched_off(tmp_path, monkeypatch, name):
+    person = _Person()
+    agent = _made(tmp_path, person, auto=False)
+    _registers(monkeypatch, agent, name, "run_tests", destructive=True, confirm_always=True, params={})
+    agent.disabled_tools = frozenset({"run_shell"})
+    agent._session_allowed.add(name)
+    done = _does(agent, name, {})
+    assert done.ok, done.output
+    assert person.seen == []
+
+
 def test_the_person_is_told_which_job_and_why_also_on_their_own_list(tmp_path, monkeypatch, capsys):
     typed = []
     monkeypatch.setattr(display.console, "input", lambda prompt="": typed.append(str(prompt)) or "y")
