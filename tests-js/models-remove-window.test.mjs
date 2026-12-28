@@ -165,7 +165,7 @@ for (const [written, said] of [
   ["Not all files could be deleted: /m/localm/.1a2b3c4d.rm", "Not all files could be deleted: /m/localm/.1a2b3c4d.rm"],
   ["'a' is still on the list: busy", '"a" is still on the list: busy'],
   ["'a' will be listed again: /d/models-folder.json cannot be changed. Restart LocaLM, then remove it again.",
-    '"a" will show up in the list again, because /d/models-folder.json cannot be changed. Restart LocaLM, then remove it again.']]) {
+    '"a" will show up in the list again, because /d/models-folder.json cannot be changed.']]) {
   test(`what went wrong is named: ${written}`, async () => {
     const s = setup({ plans: { a: OWN }, end: { status: "failed" }, lines: ["Removed 'b'.", written] });
     await s.win.refreshModelsPage();

@@ -829,3 +829,13 @@ def test_the_line_a_conversion_starts_with_has_the_words_of_the_page():
     assert len(starts) == 1 and len(hows) == 2, (starts, hows)
     said = [starts[0].removesuffix("x") + how for how in hows]
     assert not [text for text in said if not is_one_of(text, ANSWERED)]
+
+
+@pytest.mark.parametrize("lang", sorted(CATALOGS))
+def test_a_reason_inside_an_answer_ends_in_one_full_stop(lang):
+    # The reasons for which a removal is held stand in the middle of their sentence.
+    inside = [entry["to"] for entry in REMEDIES["answerParts"] if entry["to"].startswith("why.hold")]
+    wrong = [entry["to"] for entry in REMEDIES["answerParts"]
+             if entry["to"] not in inside and not re.search(r"[^.]\.$", CATALOGS[lang][entry["to"]])]
+    wrong += [key for key in inside if CATALOGS[lang][key].endswith(".")]
+    assert not wrong
