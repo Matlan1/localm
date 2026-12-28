@@ -2151,7 +2151,7 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                     add(t, why)
 
     words = {rel: found for rel in changed if rel.startswith(_GUI_STATIC)
-             and (found := page_tests.words_of(rel, _read_at(base_ref, rel), _read(rel)))}
+             and (found := page_tests.words_of(rel, _read_at(base_ref, rel), _read(rel))) and found.keys}
     for t in graph.test_files if words else ():
         named_here = [rel for rel in words if t in page_tests.PYTHON_WORD_CHECKS or Path(rel).name in test_text(t)
                       or (rel.endswith(".json") and "i18n" in test_text(t))]

@@ -448,8 +448,11 @@ def test_a_change_of_words_selects_the_tests_that_read_those_words(repo, monkeyp
     english.write_text(english.read_text(encoding="utf-8").replace("First", "Primary"), encoding="utf-8")
     assert sorted(_select(mod, [rel])) == ["tests/test_b.py", "tests/test_word_one.py", "tests/test_word_said.py"]
     german.write_text('{"a.one": "Erstens", "a.two": "Danach"}\n', encoding="utf-8")
-    assert sorted(_select(mod, [rel_de])) == ["tests/test_b.py"]
-    english.write_text(english.read_text(encoding="utf-8") + "export const ON = 1;\n", encoding="utf-8")
+    assert sorted(_select(mod, [rel_de])) == ["tests/test_b.py", "tests/test_word_two.py"]
+    words = english.read_text(encoding="utf-8")
+    english.write_text(words.replace('  "a.two"', '  // "a.two"'), encoding="utf-8")
+    assert "tests/test_word_two.py" in _select(mod, [rel])
+    english.write_text(words + "export const ON = 1;\n", encoding="utf-8")
     assert sorted(_select(mod, [rel])) == [
         "tests/test_none.py", "tests/test_word_one.py", "tests/test_word_said.py", "tests/test_word_two.py"]
 

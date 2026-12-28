@@ -16,7 +16,7 @@ A changed file is read against the base and gives the names a test has to spell 
              are added.
   a test     is selected itself; a helper of tests-js/ selects the tests that import it.
 
-A file that every page test depends on (HARNESS), a library of vendor/ and a script that is new or gone select every
+A file that every page test depends on (HARNESS), the job of WORKFLOW that runs the tests, a library of vendor/ and a script that is new or gone select every
 test.
 Stdlib only.
 """
@@ -40,6 +40,7 @@ EVERY = "EVERY"
 #: A single word that no more tests than this spell belongs to the tests that spell it.
 _RARE = 6
 HARNESS = ("tests-js/harness.mjs", "package.json", "package-lock.json")
+WORKFLOW = ".github/workflows/ci.yml"
 #: The tests that read every word of the page.
 WORD_CHECKS = ("tests-js/i18n.test.mjs", "tests-js/page-words.test.mjs")
 
@@ -66,7 +67,8 @@ _IN_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};])[ \t]*/((?:[^/\\\n*]|\\.)(?:[^/\\\
 
 
 _USED = re.compile(r"(?<![\w$.-])[A-Za-z_$][\w$]*(?:-[\w$]+)*")
-_KEY = re.compile(r"([\w-]+(?:\.[\w-]+)*\.?)([\"'`$\{]?)")
+_KEY = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_KEY_START = re.compile(r"[\"'`]((?:[\w-]+\.)+)(?=[\"'`$\{])")
 _BUILT = re.compile(r"[`\"]([\w-]+\.(?:[\w-]+\.)*)(?:\$\{|\"\s*\+)")
 _ADDRESS = re.compile(r"/(?:api|v1)/[\w-]+(?:/[\w-]+)*")
 _SPELLED = re.compile(r"[\w$]+(?:-[\w$]+)*")
@@ -113,6 +115,7 @@ def _catalog(text: str, rel: str) -> tuple[dict[str, str], str]:
     if rel.endswith(".json"):
         found = json.loads(text or "{}")
         return {key: value if isinstance(value, str) else json.dumps(value) for key, value in found.items()}, ""
+    text = re.sub(r"^[ \t]*(?://[^\n]*|/\*[\s\S]*?\*/)", "", text, flags=re.M)
     entries = {json.loads(f'"{m[1]}"'): json.loads(m[2]) for m in _ENTRY.finditer(text)}
     rest = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", _ENTRY.sub("", text))
     return entries, re.sub(r"[\s,]+", "", rest)
@@ -193,18 +196,33 @@ def _compared(text: str) -> tuple[dict[str, set[tuple[str, bool]]], dict[str, se
 @functools.cache
 def _keys(text: str) -> tuple[frozenset[str], tuple[str, ...]]:
     """The keys the test *text* spells, and the starts of keys it completes."""
-    found = _KEY.findall(text)
-    return frozenset(key for key, _ in found), tuple(sorted({key for key, more in found if key.endswith(".") and more}))
+    return frozenset(_KEY.findall(text)), tuple(sorted(set(_KEY_START.findall(text))))
 
 
 @functools.cache
 def _change(before: str, after: str) -> tuple[str, str, frozenset[str], tuple[str, ...]]:
-    """The words of both texts, each single one of them, and the pieces of the old text between its places."""
+    """The words of both texts (none of the new one when only marks differ), each single one of them, and the pieces of the old text between its places."""
     one, other = _said(before), _said(after)
+    other = "" if one == other else other
     pieces = [_said(piece) for piece in re.split(r"\{\w+\}", before)]
     words = {*one.split(), *other.split()}
     return one, other, frozenset(words | {word.lower() for word in words}), tuple(
         piece for piece in pieces if len(piece) > 5 and piece not in other)
+
+
+@functools.cache
+def _filled(before: str) -> tuple[str, re.Pattern[str]] | None:
+    """The longest fixed piece of a text with places in it, and the text with anything in each place."""
+    pieces = re.split(r"\{\w+\}", before)
+    longest = max(pieces, key=len)
+    if len(pieces) == 1 or len(re.findall(r"[^\W\d_]", longest)) < 3:
+        return None
+    return longest, re.compile("[^\"'`\n]+?".join(re.escape(piece) for piece in pieces))
+
+
+@functools.cache
+def _quoted(text: str) -> tuple[str, ...]:
+    return tuple(next(part for part in m.groups() if part is not None) for m in _QUOTED.finditer(text))
 
 
 def _reads_words(text: str, words: Words, shows, rare=lambda said: False) -> str:
@@ -218,7 +236,10 @@ def _reads_words(text: str, words: Words, shows, rare=lambda said: False) -> str
     texts, firsts = _compared(text)
     for key, before, after in sorted(words.texts):
         one, other, single, pieces = _change(before, after)
-        if before.isalpha() and f'"{before}"' in text and counts(one, key):
+        if before and f'"{before}"' in text and (rare(f'"{before}"') or counts(one, key)):
+            return f"spells {before!r}"
+        filled = _filled(before)
+        if filled and filled[0] in text and any(filled[0] in said and filled[1].fullmatch(said) for said in _quoted(text)):
             return f"spells {before!r}"
         for word in single & firsts.keys():
             for part, strict in firsts[word]:
@@ -263,18 +284,19 @@ def _owner(lines: list[str], at: int) -> str:
 def code_names(old: str, new: str) -> set[str]:
     """The names on the changed lines of a script or a page, with the definition around each."""
     names: set[str] = set()
+    owners: set[str] = set()
     for text, numbers in zip((old, new), _changed_lines(old, new), strict=True):
         lines = text.splitlines()
         for n in numbers:
             line = lines[n].strip()
             if not line or line.startswith(("//", "*", "/*", "<!--", "import ")):
                 continue
-            names.add(_owner(lines, n))
+            owners.add(_owner(lines, n))
             for m in _QUOTED.finditer(line):
                 said = next(part for part in m.groups() if part is not None)
                 names.update(_ADDRESS.findall(said))
                 names.update({said, *re.findall(r"[#.]([A-Za-z][\w-]+)", said)} if said[:1] in "#." else {said})
-    return {name for name in names if len(name) > 3}
+    return {name for name in names if len(name) > 3} | owners - {""}
 
 
 class Page:
@@ -349,6 +371,12 @@ def _spelled_or_users(names: dict[str, str], page: Page, spelled: frozenset[str]
     return found
 
 
+def _job(workflow: str) -> str:
+    """The job of *workflow* that runs the tests of the page."""
+    found = re.search(r"^  gui-tests:\n(?:(?:    .*)?\n)*", workflow, re.M)
+    return found[0] if found else ""
+
+
 def _naming(rel: str, tests: dict[str, str], but: dict[str, str]) -> dict[str, str]:
     name = Path(rel).name
     return {test: f"names {name}" for test, text in tests.items() if name in text and test not in but}
@@ -361,7 +389,7 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
     picked: dict[str, str] = {}
     words, names = NO_WORDS, {}
     for rel in changed:
-        if rel in HARNESS:
+        if rel in HARNESS or (rel == WORKFLOW and _job(old(rel)) != _job(new(rel))):
             return None
         if rel in tests:
             picked[rel] = "changed"
@@ -371,7 +399,7 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
             before, after = old(rel), new(rel)
             told, alone = words_in(rel, before, after)
             words = Words(words.keys | told.keys, words.texts | told.texts)
-            if alone:
+            if alone and told.keys:
                 continue
             if not before or not after or "/vendor/" in rel:
                 return None
@@ -395,7 +423,9 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
         return frozenset(_spelled_or_users(dict.fromkeys(now.showing(key), key), now, spelled)) or None
     @functools.cache
     def rare(said: str) -> bool:
-        return sum(any(said == one for one, _ in _compared(text)[0].get(said.strip(), ())) for text in tests.values()) <= _RARE
+        if said.startswith('"'):
+            return sum(said in text for text in tests.values()) <= _RARE
+        return sum(said.strip() in _compared(text)[0] for text in tests.values()) <= _RARE
     if names:
         own = {name: names[name] for name in names if now.owns(name) or _ADDRESS.fullmatch(name)}
         used = {name for name in names if name in now.english}

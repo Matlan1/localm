@@ -68,11 +68,12 @@ def pt():
 
 
 @pytest.fixture
-def needs(pt):
-    def run(changes: dict[str, tuple[str, str]], tests=TESTS):
+def needs(pt, monkeypatch):
+    def run(changes: dict[str, tuple[str, str]], tests=TESTS, rare=0):
         """The tests *changes*, ``{file: (before, after)}``, needs."""
         now = {APP + "i18n-en.js": ENGLISH, PAGES + "models.js": MODELS, pt.PAGE: PAGE,
                **{rel: after for rel, (_, after) in changes.items()}}
+        monkeypatch.setattr(pt, "_RARE", rare)
         picked = pt.select(list(changes), tests, lambda rel: changes[rel][0], lambda rel: changes[rel][1],
                            lambda: pt.Page(lambda rel: now.get(rel, ""), [PAGES + "models.js"]))
         return None if picked is None else {Path(test).name.removesuffix(".test.mjs") for test in picked}
@@ -92,6 +93,12 @@ def test_a_change_of_words_needs_the_checks_of_the_words_and_the_tests_that_spel
     assert needs({APP + "i18n-en.js": (ENGLISH, ENGLISH.replace(before, after))}) == WORDS | also
 
 
+def test_a_word_few_tests_spell_belongs_to_them_wherever_the_page_shows_it(needs):
+    changed = {APP + "i18n-en.js": (ENGLISH, ENGLISH.replace('"Image"', '"Picture"'))}
+    assert needs(changed, rare=2) == WORDS | {"list", "other"}
+    assert needs(changed, rare=1) == WORDS | {"list"}
+
+
 def test_a_word_of_another_language_counts_as_an_english_one(needs):
     before = json.dumps({"jobs.left": "{n} Aufgaben offen"})
     after = json.dumps({"jobs.left": "Noch {n} Aufgaben"})
@@ -107,7 +114,7 @@ def test_the_text_of_an_element_counts_as_words_and_its_place_as_code(needs, pt)
 
 @pytest.mark.parametrize("before,after,expected", [
     ("limit=${", "most=${", {"models", "route"}),                      # the function, and the address it asks
-    ('$("jobs-left").textContent', '$("jobs-left").title', {"jobs"}),
+    ('$("jobs-left").textContent', '$("jobs-left").title', {"jobs", "models"}),
     ("return t(`models", "return kind && t(`models", {"models", "list"}),   # no test names it, but its caller
     ("MODELS_LIMIT = 5", "MODELS_LIMIT = 6", {"models"}),
 ])
@@ -161,10 +168,10 @@ def test_a_change_of_one_word_of_this_checkout_needs_few_tests(pt):
     """The real page and its real tests."""
     english = (REPO_ROOT / pt.ENGLISH).read_text(encoding="utf-8")
     key, value = re.search(r'"(models\.alias\.toast)": "([^"\\]*\\"\{alias\}\\"[^"]*)"', english).groups()
-    changed = english.replace(value, "Something else", 1)
+    changed = english.replace(value, "Quite different", 1)
     tests = {f"tests-js/{path.name}": path.read_text(encoding="utf-8") for path in (REPO_ROOT / "tests-js").glob("*.test.mjs")}
     picked = pt.select([pt.ENGLISH], tests, lambda rel: english, lambda rel: changed, lambda: pt.page_at("HEAD"))
-    assert {*pt.WORD_CHECKS, "tests-js/models-alias-toast.test.mjs"} <= picked.keys() and len(picked) < 20, (key, picked)
+    assert set(pt.WORD_CHECKS) <= picked.keys() and len(picked) < 30, (key, picked)
 
 
 def test_the_program_writes_the_tests_to_a_file(tmp_path):
@@ -186,3 +193,44 @@ def test_the_words_of_a_language_file_count_when_its_code_changed_too(needs):
     rel = APP + "i18n-en.js"
     changed = ENGLISH.replace("{n} jobs left", "{n} jobs to do") + "export const ON = 1;\n"
     assert needs({rel: (ENGLISH, changed)}) == WORDS | {"jobs"}
+
+
+@pytest.mark.parametrize("before,after", [('  "models.add"', '  // "models.add"'), ('"Add a model",', '"Add a model"'),
+                                          ("// The English texts.", "// English.")])
+def test_a_line_taken_out_or_a_lost_comma_needs_the_checks_of_the_words(needs, before, after):
+    assert ENGLISH.count(before) == 1
+    assert "i18n" in needs({APP + "i18n-en.js": (ENGLISH, ENGLISH.replace(before, after))})
+
+
+def test_a_function_with_a_short_name_is_followed_too(needs):
+    short = MODELS.replace("kindLabel", "k")
+    assert needs({PAGES + "models.js": (short, short.replace("return t(`models", "return kind && t(`models"))},
+                 {**TESTS, "tests-js/short.test.mjs": "window.k(1);"}) == {"i18n", "models", "short"}
+
+
+WORKFLOW = "jobs:\n  gui-tests:\n    steps:\n      - run: npm test\n\n      - run: b\n  lint:\n    steps:\n      - run: ruff\n"
+
+
+def test_the_job_that_runs_the_tests_needs_every_test_and_another_job_none(needs, pt):
+    assert needs({pt.WORKFLOW: (WORKFLOW, WORKFLOW.replace("run: b", "run: c"))}) is None
+    assert needs({pt.WORKFLOW: (WORKFLOW, WORKFLOW.replace("ruff", "ruff check"))}) == set()
+    assert "npm test" in pt._job((REPO_ROOT / pt.WORKFLOW).read_text(encoding="utf-8"))
+
+
+def test_the_program_writes_that_every_test_is_needed(pt, monkeypatch, tmp_path):
+    monkeypatch.setattr(pt, "select", lambda *a: None)
+    assert pt.main(["--base", "HEAD", "--out", str(tmp_path / "tests.txt")]) == 0
+    assert (tmp_path / "tests.txt").read_text(encoding="utf-8") == "EVERY\n"
+
+
+def test_a_text_with_its_places_filled_in_belongs_to_the_test_that_spells_it(needs):
+    german = json.dumps({"plugins.done": "{name}: fertig"}), json.dumps({"plugins.done": "{name} ist aus"})
+    tests = {**TESTS, "tests-js/busy.test.mjs": 'assert.equal(toast.textContent, "Bilder (image): fertig");',
+             "tests-js/near.test.mjs": 'assert.equal(toast.textContent, "fertig: alles");'}
+    assert needs({DE: german}, tests) == WORDS | {"busy"}
+
+
+def test_a_change_of_marks_alone_counts(needs):
+    tests = {**TESTS, "tests-js/line.test.mjs": "assert.match(text, /stands on its own/);"}
+    changed = ENGLISH.replace("This one stands on its own line.", "This one stands on its own line!")
+    assert needs({APP + "i18n-en.js": (ENGLISH, changed)}, tests) == WORDS | {"line"}

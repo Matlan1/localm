@@ -82,7 +82,8 @@ JOBS: dict[str, Job] = {
         linux_files=re.compile(r"localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/"
                                r"|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/(card_fit|settings_schema)\.py$"
                                r"|tests-js/|CHANGELOG\.md$"),
-        also=re.compile(r"tools/bugreport-proxy/|localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|tests-js/"),
+        also=re.compile(r"tools/bugreport-proxy/|localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|tests-js/"
+                        r"|scripts/page_tests\.py"),
         labelled=True),
     "lint": Job(
         "Lint (ruff)", "Type check (basedpyright, baseline ratchet)",
