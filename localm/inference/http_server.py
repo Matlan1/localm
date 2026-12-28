@@ -6753,8 +6753,8 @@ _restart_env_before: dict = {}
 
 def _set_restart_var(name: str, value: Optional[str]) -> None:
     """Set the environment variable *name* to *value*, or remove it when *value* is
-    None, for the process a restart re-execs. Every variable a restart changes is set
-    here, so that _put_restart_env_back puts it back."""
+    None, for the process a restart re-execs. _put_restart_env_back undoes what is
+    set here."""
     _restart_env_before.setdefault(name, os.environ.get(name))
     if value is None:
         os.environ.pop(name, None)
