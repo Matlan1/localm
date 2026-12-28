@@ -22,6 +22,7 @@ OWN_LINUX = ("${{ (github.event.pull_request.head.repo.full_name == github.repos
 GUI = "localm/plugins/gui/static/app/chat.js"
 GGUF = "localm/inference/backends/gguf.py"
 REAL_UPDATE = {("real-update", WINDOWS), ("real-update", LINUX)}
+LINT = ("lint", LINUX)
 EVENT = {"pull_request": {"head": {"sha": "h" * 40, "ref": "topic"}, "labels": []}}
 
 
@@ -43,29 +44,26 @@ def _systems(decisions, answer="run"):
 
 
 @pytest.mark.parametrize("changed,expected", [
-    ([GUI], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
-    (["tests-js/chat.test.mjs"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
-    (["localm/plugins/builtin/jobs/plugin.toml"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
-    (["CHANGELOG.md"], {("gui-tests", LINUX)}),
-    (["CHANGELOG.md", "localm/config.py"], {("gui-tests", LINUX)}),
-    (["CHANGELOG.md", GUI], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
-    (["localm/config.py"], set()), (["docs/jobs.md"], set()), ([], set()), (["x/package.json"], set()),
-    ([GGUF], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
+    ([GUI], {("gui-tests", LINUX)}), (["tests-js/chat.test.mjs"], {("gui-tests", LINUX)}),
+    (["localm/plugins/builtin/jobs/plugin.toml"], {("gui-tests", LINUX)}), (["scripts/page_tests.py"], set()),
+    (["CHANGELOG.md"], {("gui-tests", LINUX)}), (["CHANGELOG.md", "localm/config.py"], {("gui-tests", LINUX), LINT}),
+    (["package.json"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
+    (["localm/config.py"], {LINT}), (["docs/jobs.md"], set()), ([], set()), (["x/package.json"], set()),
+    ([GGUF], {("native-decode", WINDOWS), ("native-decode", LINUX), LINT}),
     (["tests/test_abort_callback_real_gguf.py"], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
-    (["localm/voice.py"], {("voice-stack", LINUX)}), (["localm/plugins/builtin/voice/a.py"], {("voice-stack", LINUX)}),
-    ([".github/requirements/torch-cpu.txt"], {("optional-stacks", LINUX)}),
-    (["localm/bugreport/assembly.py"], {("proxy-tests", LINUX)}), (["scripts/report_issue.ps1"], {("proxy-tests", LINUX)}),
+    (["localm/voice.py"], {("voice-stack", LINUX), LINT}), (["localm/plugins/builtin/voice/a.py"], {("voice-stack", LINUX), LINT}),
+    ([".github/requirements/torch-cpu.txt"], {("optional-stacks", LINUX), LINT}),
+    (["localm/bugreport/assembly.py"], {("proxy-tests", LINUX), LINT}), (["scripts/report_issue.ps1"], {("proxy-tests", LINUX)}),
     (["tests/fixtures/bugreport_contract/a.json"], {("proxy-tests", LINUX)}),
     (["uv.lock"], {("native-decode", WINDOWS), ("native-decode", LINUX), ("voice-stack", LINUX),
-                   ("optional-stacks", LINUX), *REAL_UPDATE}),
-    (["localm/update_mechanism/packages.py"], REAL_UPDATE), (["localm/updater_components.py"], REAL_UPDATE),
-    (["localm/cli/update_prepare.py"], REAL_UPDATE), (["scripts/real_update.py"], REAL_UPDATE), (["setup.bat"], set()),
+                   ("optional-stacks", LINUX), LINT, *REAL_UPDATE}),
+    (["localm/update_mechanism/packages.py"], {LINT, *REAL_UPDATE}), (["localm/updater_components.py"], {LINT, *REAL_UPDATE}),
+    (["localm/cli/update_prepare.py"], {LINT, *REAL_UPDATE}), (["scripts/real_update.py"], REAL_UPDATE), (["setup.bat"], set()),
 ])
 def test_a_job_is_needed_for_the_files_it_looks_at(cs, changed, expected):
     decisions = cs.decide(changed, False, lambda wanted: {})
-    assert _systems(decisions) == expected | {("lint", LINUX)}
-    assert _systems(decisions, "not needed") == {
-        (key, system) for key, job in cs.JOBS.items() for system in job.systems} - expected - {("lint", LINUX)}
+    assert _systems(decisions) == expected
+    assert _systems(decisions, "not needed") == {(key, system) for key, job in cs.JOBS.items() for system in job.systems} - expected
 
 
 @pytest.mark.parametrize("path", [".github/workflows/ci.yml", "scripts/ci_scope.py"])
@@ -90,7 +88,7 @@ _GUI_WINDOWS = _job("GUI tests (jsdom, windows-latest)", "GUI tests (jsdom)")
 _LINT = _job("Lint (ruff)", "Type check (basedpyright, baseline ratchet)")
 
 
-def _green(cs, runs, changed_since, changed=(GUI,)):
+def _green(cs, runs, changed_since, changed=("package.json", "localm/config.py")):
     """decide() over *runs*, ``{commit: [the jobs of each run, the newest run first]}``, the newest
     commit first; *changed_since* maps a commit to the files that differ to the head."""
     listed = {"workflow_runs": [
@@ -119,7 +117,7 @@ def test_a_green_holds_until_a_file_the_job_looks_at_changes(cs):
     assert _systems(held) == set()
     assert held["gui-tests"] == dict.fromkeys((WINDOWS, LINUX), "green at " + "b" * 40)
     assert held["lint"] == {LINUX: "green at " + "b" * 40}
-    assert _systems(_green(cs, runs, {"b": [GUI]})[0]) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("lint", LINUX)}
+    assert _systems(_green(cs, runs, {"b": [GUI]})[0]) == {("gui-tests", WINDOWS), ("gui-tests", LINUX)}
     assert _systems(_green(cs, runs, {"b": ["CHANGELOG.md"]})[0]) == {("gui-tests", LINUX)}
     assert _systems(_green(cs, runs, {"b": ["localm/config.py"]})[0]) == {("lint", LINUX)}
 
@@ -131,15 +129,15 @@ def test_a_green_holds_until_a_file_the_job_looks_at_changes(cs):
     [_job("Lint", "Type check (basedpyright, baseline ratchet)")],
 ])
 def test_only_a_job_that_did_its_work_and_ended_green_counts(cs, jobs):
-    decisions, _ = _green(cs, {"b": [jobs]}, {"b": []}, changed=["docs/a.md"])
+    decisions, _ = _green(cs, {"b": [jobs]}, {"b": []}, changed=["localm/b.py"])
     assert _systems(decisions) == {("lint", LINUX)}
 
 
 def test_an_older_green_holds_when_the_newer_runs_skipped_the_job(cs):
     """The change is taken from the commit of the green, not from the newest one."""
     runs = {"c": [[{**_LINT, "conclusion": "skipped", "steps": []}]], "b": [[], [_LINT]]}
-    assert _green(cs, runs, {"c": [], "b": ["tests/test_a.py"]}, ["docs/a.md"])[0]["lint"] == {LINUX: "green at " + "b" * 40}
-    assert _systems(_green(cs, runs, {"c": [], "b": ["localm/a.py"]}, ["docs/a.md"])[0]) == {("lint", LINUX)}
+    assert _green(cs, runs, {"c": [], "b": ["tests/test_a.py"]}, ["localm/b.py"])[0]["lint"] == {LINUX: "green at " + "b" * 40}
+    assert _systems(_green(cs, runs, {"c": [], "b": ["localm/a.py"]}, ["localm/b.py"])[0]) == {("lint", LINUX)}
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure"])
@@ -150,13 +148,13 @@ def test_an_older_green_holds_when_the_newer_runs_skipped_the_job(cs):
 def test_a_later_red_of_the_same_files_outweighs_every_earlier_green(cs, runs, since, conclusion):
     jobs = {"green": _LINT, "red": {**_LINT, "conclusion": conclusion}}
     runs = {sha: [[jobs[j] for j in found] for found in all_] for sha, all_ in runs.items()}
-    assert _systems(_green(cs, runs, since, ["docs/a.md"])[0]) == {("lint", LINUX)}
+    assert _systems(_green(cs, runs, since, ["localm/b.py"])[0]) == {("lint", LINUX)}
 
 
 def test_a_green_after_a_red_counts_and_so_does_one_whose_files_are_back(cs):
     red = {**_LINT, "conclusion": "failure"}
-    assert _systems(_green(cs, {"b": [[_LINT], [red]]}, {"b": []}, ["docs/a.md"])[0]) == set()
-    back = _green(cs, {"c": [[red]], "b": [[_LINT]]}, {"c": ["localm/a.py"], "b": []}, ["docs/a.md"])[0]
+    assert _systems(_green(cs, {"b": [[_LINT], [red]]}, {"b": []}, ["localm/b.py"])[0]) == set()
+    back = _green(cs, {"c": [[red]], "b": [[_LINT]]}, {"c": ["localm/a.py"], "b": []}, ["localm/b.py"])[0]
     assert back["lint"] == {LINUX: "green at " + "b" * 40}
 
 
@@ -166,7 +164,7 @@ def test_one_system_red_does_not_cost_the_other_its_green(cs):
 
 
 @pytest.mark.parametrize("path", [
-    "localm/a.py", "localm/plugins/gui/static/app/chat.js", ".github/basedpyright-baseline.json",
+    "localm/a.py", ".github/basedpyright-baseline.json",
     ".github/requirements/torch-cpu.txt", ".github/workflows/docs.yml", "pyproject.toml", "uv.lock",
     "tests/conftest.py", "tests/_real_gguf.py"])
 def test_what_the_lint_job_reads_ends_its_green(cs, path):
@@ -196,16 +194,16 @@ def test_what_npm_test_runs_ends_the_green_of_the_gui_tests(cs):
 
 
 def test_the_head_itself_counts_and_the_search_ends_when_every_job_is_found(cs):
-    decisions, asked = _green(cs, {"h": [[_LINT]], "b": [[_LINT]]}, {"b": []}, ["docs/a.md"])
+    decisions, asked = _green(cs, {"h": [[_LINT]], "b": [[_LINT]]}, {"b": []}, ["localm/b.py"])
     assert decisions["lint"] == {LINUX: "green at " + "h" * 40} and len(asked) == 1
 
 
 def test_no_more_than_a_dozen_runs_are_read(cs):
-    decisions, asked = _green(cs, {"b": [[]] * 40}, {"b": []}, ["docs/a.md"])
+    decisions, asked = _green(cs, {"b": [[]] * 40}, {"b": []}, ["localm/b.py"])
     assert len(asked) == cs._RUNS and _systems(decisions) == {("lint", LINUX)}
 
 
-def _main(cs, monkeypatch, tmp_path, event=EVENT, changed="docs/a.md\0", api=None):
+def _main(cs, monkeypatch, tmp_path, event=EVENT, changed="localm/a.py\0", api=None):
     event_file, out = tmp_path / "event.json", tmp_path / "out"
     event_file.write_text(json.dumps(event), encoding="utf-8")
     for name, value in {"GITHUB_EVENT_PATH": event_file, "GITHUB_OUTPUT": out, "GITHUB_REPOSITORY": "o/r"}.items():
@@ -228,9 +226,9 @@ def test_the_outputs_name_the_systems_of_every_job_and_the_decisions(cs, monkeyp
     assert status == 0
     decisions = json.loads(out.pop("decisions"))
     assert {k: json.loads(v) for k, v in out.items()} == {
-        "gui_tests": [WINDOWS, LINUX], "lint": [LINUX], "native_decode": [], "optional_stacks": [],
+        "gui_tests": [LINUX], "lint": [], "native_decode": [], "optional_stacks": [],
         "proxy_tests": [], "real_update": [], "voice_stack": []}
-    assert decisions["gui-tests"] == {WINDOWS: "run", LINUX: "run"} and decisions["voice-stack"] == {LINUX: "not needed"}
+    assert decisions["gui-tests"] == {WINDOWS: "not needed", LINUX: "run"} and decisions["voice-stack"] == {LINUX: "not needed"}
 
 
 @pytest.mark.parametrize("error", [urllib.error.URLError("down"), OSError("x"), ValueError("no json"), KeyError("head"),

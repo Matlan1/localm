@@ -64,7 +64,6 @@ class Job:
     systems: tuple[str, ...] = (LINUX,)
     linux_files: re.Pattern[str] | None = None    # files that count on Linux only
     also: re.Pattern[str] | None = None           # files that only end an earlier green
-    always: bool = False                          # needed whatever the pull request changes
     labelled: bool = False                        # needed on every pull request with the label
 
     def looks_at(self, path: str, system: str) -> bool:
@@ -78,16 +77,19 @@ class Job:
 JOBS: dict[str, Job] = {
     "gui-tests": Job(
         "GUI tests (jsdom, {os})", "GUI tests (jsdom)",
-        re.compile(r"localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/"
-                   r"|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/(card_fit|settings_schema)\.py$"
-                   r"|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
-        systems=(WINDOWS, LINUX), linux_files=re.compile(r"CHANGELOG\.md$"),
-        also=re.compile(r"tools/bugreport-proxy/"), labelled=True),
+        re.compile(r"package\.json|package-lock\.json|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
+        systems=(WINDOWS, LINUX),
+        linux_files=re.compile(r"localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/"
+                               r"|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/(card_fit|settings_schema)\.py$"
+                               r"|tests-js/|CHANGELOG\.md$"),
+        also=re.compile(r"tools/bugreport-proxy/|localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|tests-js/"
+                        r"|scripts/page_tests\.py"),
+        labelled=True),
     "lint": Job(
         "Lint (ruff)", "Type check (basedpyright, baseline ratchet)",
-        re.compile(r"localm/|\.github/|scripts/ci_scope\.py|pyproject\.toml|uv\.lock|tests/conftest\.py|tests/_|tests/test_appface_qt_"
+        re.compile(r"localm/.*\.pyi?$|\.github/|scripts/ci_scope\.py|pyproject\.toml|uv\.lock|tests/conftest\.py|tests/_|tests/test_appface_qt_"
                    r"|tests/test_gui_ctrl_c_window\.py"),
-        always=True),
+        labelled=True),
     "native-decode": Job(
         "native decode ({os}, real GGUF through the slot scheduler)",
         "A real prompt decode survives the abort callback",
@@ -126,7 +128,7 @@ JOBS: dict[str, Job] = {
 def needed(changed: list[str], full_ci: bool) -> set[tuple[str, str]]:
     """The ``(job, system)`` pairs a pull request that changes *changed* needs."""
     return {(key, system) for key, job in JOBS.items() for system in job.systems
-            if job.always or (full_ci and job.labelled) or any(job.looks_at(path, system) for path in changed)}
+            if (full_ci and job.labelled) or any(job.looks_at(path, system) for path in changed)}
 
 
 def _outcome(job: Job, system: str, jobs: list[dict]) -> bool | None:

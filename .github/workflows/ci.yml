@@ -434,11 +434,11 @@ jobs:
     # hang. It finishes in a couple of minutes, so 20 fails a hang quickly.
     timeout-minutes: 20
     # Never on push; unconditional for workflow_dispatch and schedule. On a
-    # pull_request: both hosts with the `full-ci` label; without it, both hosts
-    # only when the change touches the GUI or its tests (scripts/ci_scope.py:
-    # every repository file a tests-js test reads, checked by
-    # test_every_file_a_gui_test_reads_is_inside_the_gui_tests_scope). Of
-    # these files CHANGELOG.md counts on the Linux host only.
+    # pull_request: both hosts and every test with the `full-ci` label; without
+    # it, the Linux host, only when the change touches the GUI or its tests
+    # (scripts/ci_scope.py: every repository file a tests-js test reads, checked
+    # by test_every_file_a_gui_test_reads_is_inside_the_gui_tests_scope), and
+    # only the tests scripts/page_tests.py names for the change.
     needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
@@ -453,14 +453,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      # HEAD is the pull request's merge commit, HEAD^1 the branch it goes to.
+      - name: The tests this change needs
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+        run: python scripts/page_tests.py --base HEAD^1 --why --out page-tests.txt
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
       - name: GUI tests (jsdom)
+        shell: bash
         run: |
-          npm ci
-          npm test
+          tests=EVERY
+          if [ -f page-tests.txt ]; then tests=$(cat page-tests.txt); fi
+          if [ -z "$tests" ]; then
+            echo "This change needs no test of the page."
+          elif [ "$tests" = EVERY ]; then
+            npm ci
+            npm test
+          else
+            npm ci
+            node --test --test-force-exit $tests
+          fi
 
       # Runs `npm run lint` (eslint.config.mjs) and reports but never fails the
       # job. One host only: matches the ruff job's "result does not vary by
@@ -468,15 +487,15 @@ jobs:
       - name: Lint (eslint, non-blocking)
         if: matrix.os == 'ubuntu-latest'
         continue-on-error: true
-        run: npm run lint
+        run: if [ -d node_modules ]; then npm run lint; fi
 
   # ruff is configured (pyproject [tool.ruff]) and blocking: a new lint
   # regression fails CI. One host only; ruff's result does not vary by host.
   lint:
     name: Lint (ruff)
     runs-on: ${{ (github.event.pull_request.head.repo.full_name == github.repository || inputs.own_linux) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
-    # Cheap and independent of the Python suite: runs on every PR, not only
-    # under the `full-ci` label that gates the two-platform test matrix.
+    # On a pull request with the `full-ci` label, and on one that changes a file
+    # it reads (scripts/ci_scope.py).
     needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
