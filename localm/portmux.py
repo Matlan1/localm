@@ -336,12 +336,13 @@ def _crash_watchdog_disabled() -> bool:
 
 
 def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
-                                   instance_id: Optional[str]) -> None:
+                                   instance_id: Optional[str]):
     """Spawn ``scripts/crash_recovery_watchdog.py`` DETACHED, watching this
     process's own pid, so it can relaunch the server if this process dies
     without reaching ``disarm_crash_guard``. Never raises: a watchdog that
     fails to spawn must not block or fail server startup. Set
-    ``LOCALM_CRASH_WATCHDOG=off`` to disable it."""
+    ``LOCALM_CRASH_WATCHDOG=off`` to disable it. Returns the watchdog's process,
+    or None when none was started."""
     if not instance_id:
         return
     in_container = False
@@ -405,7 +406,7 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
         else:
             kwargs["start_new_session"] = True
-        procs.start(argv, purpose="crash watchdog", **kwargs)
+        return procs.start(argv, purpose="crash watchdog", **kwargs)
     except Exception as e:
         try:
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)

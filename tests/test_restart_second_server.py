@@ -69,12 +69,12 @@ class _Servers:
                          for p in sorted(self.folder.glob("console-*.log")))
         pytest.fail(f"{what}\n{logs}")
 
-    def start(self, *extra: str) -> int:
+    def start(self, *extra: str, launch: tuple = ("-m", "localm")) -> int:
         port = _free_port()
         console = self.folder / f"console-{len(self.started)}.log"
         with open(console, "w") as out:
             self.started.append(subprocess.Popen(
-                [sys.executable, "-P", "-m", "localm", "gui", "--no-model", "--no-browser",
+                [sys.executable, "-P", *launch, "gui", "--no-model", "--no-browser",
                  "--debug", "--port", str(port), *extra], env=self.env, cwd=str(self.work),
                 stdout=out, stderr=out, stdin=subprocess.DEVNULL, **_NO_WINDOW))
         self.ports.append(port)
