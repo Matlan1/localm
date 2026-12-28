@@ -443,6 +443,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_rag_rerank_stage.py": (_RERANK_CORPUS, "ingests the evaluation corpus"),
     "tests/test_affected_tests.py": (_PY, "selects over the real import graph of the checkout"),
     "tests/test_affected_tests_indirect_reach.py": (_PY, "selects over the real import graph of the checkout"),
+    "tests/test_page_tests.py": (("tests-js/*.test.mjs",), "chooses among every tests-js test for a changed word"),
     "tests/test_gui_tests_scope.py": (("tests-js/*", "localm/plugins/builtin/*"),
                                       "resolves the files every tests-js source reads"),
     "tests/test_tree_scanners_registered.py": (_PY, "finds the folder walks of every test and script"),
