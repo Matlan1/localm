@@ -1842,12 +1842,12 @@ def _read_labels(starts: dict, since: int, skip: set, user: str, deadline: float
                 unread.append((pid, _program_name(pid, row)))
                 continue
             env = process.environ()
-            carried = env.get(LABEL_ENV, "").split(";")
         except psutil.NoSuchProcess:
             gone.append((pid, row[2] or str(pid)))
             continue
         except (psutil.Error, OSError, ValueError):
-            continue
+            env = {}
+        carried = env.get(LABEL_ENV, "").split(";")
         key = (pid, _text(row[1]))
         mine = [label for label in carried if label in starts and row[1] >= starts[label]]
         if (mine or not env) and key_of(pid) != key:    # not the process that was listed
