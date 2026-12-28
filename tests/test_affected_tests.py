@@ -1909,6 +1909,9 @@ def test_real_tree_a_config_key_addition_is_a_targeted_selection(monkeypatch):
     changed = source.replace('"plugins_enabled": [],', '"plugins_enabled": ["chat"],')
     monkeypatch.setattr(mod, "_read", lambda rel: changed if rel == "localm/config.py" else real_read(rel))
     assert len(mod._by_file(["localm/config.py"], graph)) > 0.25 * len(graph.test_files)
+    url = source.replace('"bugreport_upload_url": "', '"bugreport_upload_url": "x', 1)
+    assert url != source
+    monkeypatch.setattr(mod, "_read", lambda rel: url if rel == "localm/config.py" else real_read(rel))
     selected = mod.select(["localm/config.py"], graph, depth=1)
     assert "tests/test_config_validation.py" in selected and len(selected) < 0.25 * len(graph.test_files)
 

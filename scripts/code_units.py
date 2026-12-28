@@ -334,7 +334,7 @@ class Reader:
         found = {}
         for group, command in commands:
             above = self._unit(mod, group)
-            before = rf"""["']{re.escape(above.commands[0][1])}["']\s*,\s*""" if above and above.commands else (
+            before = rf"""["']{re.escape(above.commands[0][1])}["']\s*,\s*""" if above and above.commands and above.commands[0][0] != "click" else (
                 r"""(?:[\[(]\s*|localm["']\s*,\s*)""")
             said = re.compile(rf"""{before}["']{re.escape(command)}["']""")
             for test in self._tests_with.get(command.split("-")[0], ()):
