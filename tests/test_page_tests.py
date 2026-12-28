@@ -180,3 +180,9 @@ def test_a_test_that_reads_the_source_of_a_changed_file_is_needed(needs):
              "tests-js/style.test.mjs": 'readFileSync(join(STATIC, "style.css"));'}
     assert needs({PAGES + "models.js": (MODELS, "// Models.\n" + MODELS)}, tests) == {"models", "source", "copy-helper", "i18n"}
     assert needs({"localm/plugins/gui/static/style.css": ("a", "b")}, tests) == {"style", "copy-helper", "i18n"}
+
+
+def test_the_words_of_a_language_file_count_when_its_code_changed_too(needs):
+    rel = APP + "i18n-en.js"
+    changed = ENGLISH.replace("{n} jobs left", "{n} jobs to do") + "export const ON = 1;\n"
+    assert needs({rel: (ENGLISH, changed)}) == WORDS | {"jobs"}

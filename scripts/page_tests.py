@@ -130,25 +130,27 @@ def _shown(text: str) -> tuple[dict[str, str], str]:
     return words, _TAG.sub(told, bare)
 
 
-def words_of(rel: str, old: str, new: str) -> Words | None:
-    """The words that differ between *old* and *new* of the file *rel*, or None when more than words does."""
+def words_in(rel: str, old: str, new: str) -> tuple[Words, bool]:
+    """The words that differ between *old* and *new* of the file *rel*, and whether nothing else in it does."""
     if rel == PAGE:
         (before, rest), (after, rest_now) = _shown(old), _shown(new)
-        if rest != rest_now:
-            return None
-        places = [place for place in before if before[place] != after.get(place)]
+        places = [place for place in before if before[place] != after.get(place)] if rest == rest_now else []
         return Words(frozenset(place.split(":", 1)[1] for place in places),
-                     frozenset((place.split(":", 1)[1], before[place], after.get(place, "")) for place in places))
+                     frozenset((place.split(":", 1)[1], before[place], after.get(place, "")) for place in places)), rest == rest_now
     if rel != ENGLISH and not (rel.startswith(STATIC + "i18n/") and rel.endswith(".json")):
-        return None
+        return NO_WORDS, False
     try:
         (before, rest), (after, rest_now) = _catalog(old, rel), _catalog(new, rel)
     except ValueError:
-        return None
-    if rest != rest_now:
-        return None
+        return NO_WORDS, False
     keys = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
-    return Words(frozenset(keys), frozenset((key, before.get(key, ""), after.get(key, "")) for key in keys))
+    return (Words(frozenset(keys), frozenset((key, before.get(key, ""), after.get(key, "")) for key in keys)), rest == rest_now)
+
+
+def words_of(rel: str, old: str, new: str) -> Words | None:
+    """The words that differ between *old* and *new* of the file *rel*, or None when more than words does."""
+    words, alone = words_in(rel, old, new)
+    return words if alone else None
 
 
 @functools.cache
@@ -367,10 +369,11 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
             picked.update(_naming(rel, tests, picked))
         elif rel.startswith(STATIC) or "/static/" in rel:
             before, after = old(rel), new(rel)
-            told = words_of(rel, before, after)
-            if told is not None:
-                words = Words(words.keys | told.keys, words.texts | told.texts)
-            elif not before or not after or "/vendor/" in rel:
+            told, alone = words_in(rel, before, after)
+            words = Words(words.keys | told.keys, words.texts | told.texts)
+            if alone:
+                continue
+            if not before or not after or "/vendor/" in rel:
                 return None
             elif rel.endswith((".js", ".html", ".css")):
                 picked.update({test: f"reads the source of {Path(rel).name}" for test, text in tests.items() if test not in picked
