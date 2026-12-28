@@ -18,7 +18,8 @@ definition, a star import, a module that is new, gone or does not parse.
   * a unit that no test file spells is replaced by the units that use it, in its own module and in the modules that import
     it, and so on;
   * a method is used by the classes built on its class, and an import by the modules that import the name from there;
-  * where that ends without a test file, the test files that import or name the module stand in.
+  * where that ends without a test file, the test files that import or name the module stand in, unless the
+    definition is new.
 
 Stdlib only.
 """
@@ -461,7 +462,8 @@ class Reader:
                         seen.add(user)
                         above.append((*user, more + bool(here)))
             open_ = above
-        if not found and not unit.startswith(_IMPORT):
+        old = units(self.before.get(mod, ""))
+        if not found and not unit.startswith(_IMPORT) and not (old and unit not in old[0]):
             every = {test: f"imports or names {mod}" for test in self.tests.files
                      if mod in self.tests.imports[test] or mod in self.tests.text(test)}
             found = self._about(every, mod, unit)
