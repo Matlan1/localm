@@ -64,6 +64,12 @@ def _does(agent, name, args, lenient="", interactive=False):
     return agent._execute_tool(call, interactive)
 
 
+def _registers(monkeypatch, agent, name, like, **fields):
+    """Let *agent* have the tool *name* of a server or plugin, made after *like*."""
+    monkeypatch.setitem(TOOL_REGISTRY, name, dataclasses.replace(TOOL_REGISTRY[like], name=name, **fields))
+    agent._mcp_tool_names = frozenset({name})
+
+
 def _set(monkeypatch, name, value):
     monkeypatch.setattr(Agent, name, lambda self, call: value)
 
@@ -273,11 +279,9 @@ def test_git_starts_no_program_unasked_when_only_its_tool_runs_unasked(tmp_path,
 @pytest.mark.parametrize("name", ["mcp_far_send", "plugin_x_do"])
 @pytest.mark.parametrize("outside", [False, True])
 def test_a_tool_of_a_server_or_plugin_is_no_project_code_and_its_box_holds(tmp_path, monkeypatch, name, outside):
-    monkeypatch.setitem(TOOL_REGISTRY, name, dataclasses.replace(
-        TOOL_REGISTRY["run_tests"], name=name, destructive=True, confirm_always=True, params={}))
     person = _Person(always=True)
     agent = _made(tmp_path, person, auto=False)
-    agent.disabled_tools = agent.disabled_tools - {name}
+    _registers(monkeypatch, agent, name, "run_tests", destructive=True, confirm_always=True, params={})
     if outside:
         agent._untrusted_in_context = True
         assert _does(agent, name, {}).ok and _does(agent, name, {}).ok
@@ -314,11 +318,9 @@ def test_the_question_about_search_services_says_the_reason_too(tmp_path, monkey
 
 
 def test_exactly_this_call_of_another_tool_counts_its_timeout(tmp_path, monkeypatch):
-    monkeypatch.setitem(TOOL_REGISTRY, "mcp_far_wait", dataclasses.replace(
-        TOOL_REGISTRY["run_shell"], name="mcp_far_wait", params={"timeout": {"type": "number"}}))
     person = _Person(always=True)
     agent = _made(tmp_path, person)
-    agent.disabled_tools = agent.disabled_tools - {"mcp_far_wait"}
+    _registers(monkeypatch, agent, "mcp_far_wait", "run_shell", params={"timeout": {"type": "number"}})
     _data(monkeypatch, agent)
     for name, args, asked in (("run_shell", {"command": "x"}, 1), ("mcp_far_wait", {}, 3)):
         for timeout in (1, 2):
