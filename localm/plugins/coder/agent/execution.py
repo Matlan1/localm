@@ -31,12 +31,12 @@ from ..display import (
     requiring_exact_approval,
     print_tool_call, print_tool_error, print_tool_result, print_whole_call, reset_diff_preview, shown_whole,
     tool_call_text,
-    SEARCH_WIKIPEDIA, SearchQuestion, confirm_search, offering_search_choice,
-    search_question, visible,
+    SEARCH_WIKIPEDIA, NamesOff, SearchQuestion, confirm_search, names_off, offering_search_choice,
+    search_question, taking_names_off, visible,
 )
 from .. import textfile
 from ..diffutil import (
-    compute_multifile_diff, compute_tool_diff, leading_diffs, line_feeds, unified_diff_lines,
+    compute_multifile_diff, compute_search_replace_diff, compute_tool_diff, leading_diffs, line_feeds, planned_texts, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
 from ..confirm import consume_unanswered, current_asker, invoke_confirm
@@ -522,6 +522,9 @@ class _ExecutionMixin:
         _test_jobs_read: set[str]
         language_context: Any
         def _look_at_list(self, begin: bool = False) -> None: ...
+        def _look_after(self, call: ToolCall, ok: bool) -> None: ...
+        def list_matches(self, pattern: str) -> bool: ...
+        def names_taken_off(self, texts: dict) -> tuple[dict, frozenset]: ...
         def _build_messages(self) -> list[dict]: ...
         @staticmethod
         def _message_text(message: dict) -> str: ...
@@ -564,6 +567,9 @@ class _ExecutionMixin:
         _writing_commands: int
         _answered_with_example: set
         _loose_answers: dict
+        _project_confirm: frozenset
+        _lists_lock: Any
+        _names_said_off: dict[int, tuple[dict, frozenset]]
         _loose_unasked: dict
         _loose_refused: set
         _refused_quotations: list
@@ -1132,14 +1138,16 @@ class _ExecutionMixin:
     @in_payers_environment
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
         with step_of(call):
+            ok = False
             try:
                 result = self._execute_audited(call, interactive)
+                ok = result.ok
             except BaseException as exc:
                 self._step_ended(call, CALL_FAILED, f"aborted: {type(exc).__name__}",
                                  because("stopped"))
                 raise
             finally:
-                self._root_agent()._look_at_list()
+                self._look_after(call, ok)
             self._step_ended(call, result.outcome or (DONE if result.ok else NOT_RUN),
                              result.summary, result.why, ok=result.ok)
             return result
@@ -1845,7 +1853,9 @@ class _ExecutionMixin:
                 # never sets the answer flags, so consuming them there reads
                 # False and "".
                 consume_prompt_ended()
-                with offering_session_allow(session_allowable), \
+                off, tools_off = self._names_a_yes_takes_off(call)
+                names = NamesOff(tools_off)
+                with taking_names_off(names), offering_session_allow(session_allowable), \
                         requiring_exact_approval(
                             not session_allowable,
                             reason=(f"This stops the {kept_hit}." if kept_hit
@@ -1854,6 +1864,10 @@ class _ExecutionMixin:
                         approved = self._invoke_confirm_counted(call)
                     else:
                         approved = self._confirm_tool(call)
+                if approved and names.said:
+                    root = self._root_agent()
+                    with root._lists_lock:
+                        root._names_said_off[id(call)] = off, tools_off
                 if approved and git_note:
                     with _SESSION_ALLOWED_LOCK:
                         self._root_agent()._approved_git_programs |= set(programs)
@@ -2608,6 +2622,23 @@ class _ExecutionMixin:
             names.update(str(n) for n in tuple(getattr(owner, "allowed_tools", None) or ()))
             agent = getattr(agent, "parent", None)
         return names
+
+    def _names_a_yes_takes_off(self, call: ToolCall) -> tuple[dict, frozenset]:
+        """``Agent.names_taken_off`` for the change *call* would make. Both empty for any
+        other call, and when it could not be worked out."""
+        root = self._root_agent()
+        if (call.name not in _PATCH_MODE_ELIGIBLE_TOOLS or self.patch_mode or self.restricted
+                or not root._project_confirm or call.args.get("dry_run")):
+            return {}, frozenset()
+        try:
+            if call.name == "search_replace" and not root.list_matches(str(call.args.get("pattern", ""))):
+                return {}, frozenset()
+            return root.names_taken_off(planned_texts(
+                Path(self.cwd), call.name, call.args, self.restricted, self._scope_filter()))
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("coder: what %s takes off always_confirm could not be worked out: %r", call.name, e)
+            return {}, frozenset()
 
     def _hook_run_gate(self) -> Optional[str]:
         """Whether a hook run needs more than trust in this session.
@@ -3412,6 +3443,12 @@ class _ExecutionMixin:
         if question is not None and call.name == "web_search":
             question.choice = confirm_search()
             return bool(question.choice)
+        def say_names_off() -> None:
+            if (names := names_off()) is not None:
+                from ..demands import names_off_note
+                print_info(f"  {names_off_note(names.tools)}")
+                names.said = True
+
         # The folder of the agent that asks: a sub-agent's own, not its parent's.
         cwd = Path(getattr(current_asker(), "cwd", None) or self.cwd)
         if call.name in ("write_file", "edit_file"):
@@ -3432,6 +3469,8 @@ class _ExecutionMixin:
                     f"content.")
             new_content = resolve_new_content(call.name, call.args, old_content)
             print_diff_preview(old_content, new_content, path_label=path_arg)
+            if readable:
+                say_names_off()
             return confirm_diff(path_arg or "file")
 
         # Show the same kind of diff for a multi-file edit, concatenated over
@@ -3445,6 +3484,7 @@ class _ExecutionMixin:
                 from rich.syntax import Syntax
                 _con.print()
                 _con.print(Syntax(visible(diff), "diff", theme="monokai", line_numbers=False))
+                say_names_off()
             else:
                 print_whole_call(call.name, call.args)
             return confirm_diff(label)
@@ -3460,7 +3500,20 @@ class _ExecutionMixin:
             from rich.syntax import Syntax
             _con.print()
             _con.print(Syntax(visible(patch), "diff", theme="monokai", line_numbers=False))
+            say_names_off()
             return confirm_diff(path_arg or "file")
+
+        if call.name == "search_replace" and names_off() is not None:
+            diff = compute_search_replace_diff(
+                cwd, str(call.args.get("pattern", "")), str(call.args.get("replacement", "")),
+                str(call.args.get("glob") or "**/*"), restricted=self.restricted,
+                allowed=(current_asker() or self)._scope_filter())
+            if diff:
+                from ..display import console as _con
+                from rich.syntax import Syntax
+                _con.print()
+                _con.print(Syntax(visible(diff), "diff", theme="monokai", line_numbers=False))
+                say_names_off()
 
         if call.name == HOOK_RUN_TOOL:
             print_info(f"  ({call.args.get('note', _HOOK_RUN_NOTE)})")

@@ -590,6 +590,7 @@
   "coder.ask.showAll.one": "Mostrar todo ({count} línea más)",
   "coder.ask.showAll.other": "Mostrar todo ({count} líneas más)",
   "coder.ask.waiting": "te espera",
+  "coder.confirm.namesOff": "Con esto, el coder ya no pregunta cada vez antes de: {tools}.",
   "coder.confirm.exactBanner": "Esta aprobación vale solo para esta llamada; no se puede permitir siempre.",
   "coder.confirm.answerFailed": "No se pudo enviar tu respuesta: ",
   "coder.confirm.approveBtn": "Aprobar",

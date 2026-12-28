@@ -13,6 +13,8 @@ import difflib
 from pathlib import Path
 from typing import Iterable, Optional
 
+from localm.pathsafe import is_unc_or_device_path
+
 from . import textfile
 
 
@@ -174,6 +176,29 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
         if diff_lines:
             chunks.append("".join(diff_lines))
     return "".join(chunks) if chunks else None
+
+
+def planned_texts(cwd: Path, tool_name: str, args: dict, restricted: bool = False,
+                  allowed=None) -> dict[Path, str]:
+    """The new text of each file a file-writing call would change, by resolved path. Empty
+    for a call that would change nothing or be refused, and for any other tool.
+    *restricted* and *allowed* are those of :func:`compute_search_replace_diff`."""
+    if tool_name == "edit_files":
+        from .tools.files import plan_edit_files
+        plan = plan_edit_files(cwd, args.get("edits"))
+        return {} if isinstance(plan, str) else {Path(p).resolve(): plan.after[p] for p in plan.targets}
+    if tool_name == "search_replace":
+        from .tools.files import tool_search_replace
+        result = tool_search_replace(cwd, str(args.get("pattern", "")), str(args.get("replacement", "")),
+                                     str(args.get("glob") or "**/*"), dry_run=True,
+                                     _restricted=restricted, _allowed=allowed)
+        return {(cwd / rel).resolve(): text for rel, _, text in result.changes or ()} if result.ok else {}
+    path = args.get("path")
+    if not path or is_unc_or_device_path(str(path)):
+        return {}
+    old, readable = read_old_content_checked(cwd, str(path))
+    new = resolve_new_content(tool_name, args, old) if readable else None
+    return {} if new is None else {(cwd / str(path)).resolve(): new}
 
 
 def compute_tool_diff(tool_name: str, args: dict, old_content: str) -> Optional[str]:

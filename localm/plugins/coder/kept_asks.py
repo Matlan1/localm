@@ -80,6 +80,24 @@ def look(cwd: Path, before: Optional[dict[Path, Settings]] = None) -> dict[Path,
     return found
 
 
+def with_texts(cwd: Path, now: dict[Path, Settings], texts: dict[Path, str]) -> dict[Path, Settings]:
+    """*now* as it is once the settings files among *texts* (by resolved path) hold their new
+    text."""
+    from .demands import tools_named
+    new = {os.path.normcase(path): text for path, text in texts.items()}
+    found = {}
+    for folder in _folders(cwd):
+        text = new.get(os.path.normcase((folder / _CONFIG_NAME).resolve()))
+        if text is not None:
+            try:
+                found[folder] = Settings((), tools_named(_parsed(text)))
+            except ValueError:
+                found[folder] = Settings((), None)
+        elif folder in now:
+            found[folder] = now[folder]
+    return found
+
+
 def lost(cwd: Path, before: dict[Path, Settings], now: dict[Path, Settings]) -> dict[tuple[Path, str], list[str]]:
     """The names that were in force at *before* and are not now, by the folder to keep them
     for and what for: the one whose file lost them (``OWN``), or a nearer one whose new file
@@ -133,6 +151,15 @@ def by_folder(cwd: Path) -> dict[Path, tuple[str, ...]]:
     """The names in force at *cwd* that are kept, by the folder they are kept for. A store
     that cannot be read is logged at WARNING and holds none."""
     return _names_of(_in_force(cwd))
+
+
+def in_force(cwd: Path, then: dict[Path, Settings]) -> tuple[str, ...]:
+    """The names that ask at *cwd* once its settings files are as in *then*: those of the
+    nearest one and those kept up to it."""
+    nearest = next(iter(then), None)
+    folders = _folders(cwd)
+    upto = folders if nearest is None else folders[:folders.index(nearest) + 1]
+    return _joined((then[nearest].names or ()) if nearest else (), *_names_of(upto).values())
 
 
 def kept(cwd: Path) -> frozenset[str]:

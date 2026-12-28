@@ -88,6 +88,36 @@ def search_question() -> SearchQuestion | None:
     return _search_question.get()
 
 
+class NamesOff:
+    """The *tools* a change takes off the project's ``always_confirm``. The handler that told
+    the person sets ``said``."""
+
+    def __init__(self, tools=()) -> None:
+        self.tools = sorted(tools)
+        self.said = False
+
+
+_names_off: contextvars.ContextVar[NamesOff | None] = contextvars.ContextVar(
+    "coder_names_off", default=None)
+
+
+@contextlib.contextmanager
+def taking_names_off(names: NamesOff):
+    """Within the block, the confirmation being asked is about a change that takes *names*
+    off ``always_confirm``."""
+    token = _names_off.set(names)
+    try:
+        yield
+    finally:
+        _names_off.reset(token)
+
+
+def names_off() -> NamesOff | None:
+    """The names of the enclosing ``taking_names_off`` block, None without any."""
+    names = _names_off.get()
+    return names if names is not None and names.tools else None
+
+
 def consume_confirm_always() -> bool:
     """Return and clear the session auto-approve flag set by the last
     confirmation prompt asked in the calling thread."""

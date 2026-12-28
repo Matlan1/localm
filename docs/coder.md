@@ -453,6 +453,9 @@ two keys:
 - **Put them back** (`p`) writes them into the file again.
 - **Stop asking every time** (`s`) ends it.
 
+When the coder asks you about a change that takes tools off the list, the question names them. After your yes they no longer ask, and
+no line follows.
+
 In privacy mode this holds until LocaLM is closed, because nothing is written then. Otherwise LocaLM keeps the tool names in its data
 folder, with a checksum of the project folder.
 

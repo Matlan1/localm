@@ -2871,6 +2871,23 @@ def search_replace_call_refusal(cwd: Path, args: dict, restricted: bool = False,
     return None if result.ok else result.output
 
 
+def pattern_in_files(pattern: str, files: Iterable[Path]) -> bool:
+    """Whether :func:`tool_search_replace` finds *pattern* in one of *files*. False for a
+    pattern it refuses, and for files that cannot be read."""
+    try:
+        rx = _compile_model_pattern(pattern, _model_regex_flags())
+        for path in files:
+            try:
+                text = textfile.read_text(path)
+            except OSError:
+                continue
+            if _run_model_regex(rx.search, text):
+                return True
+    except (_ModelRegexInvalid, _ModelRegexUnavailable, _ModelRegexTooSlow, _ModelRegexTooExpensive):
+        pass
+    return False
+
+
 @_reports_in_place_writes
 def tool_search_replace(
     cwd: Path,

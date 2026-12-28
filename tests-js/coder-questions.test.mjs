@@ -48,6 +48,15 @@ function app(reply = { status: 200 }) {
   return a;
 }
 
+test("a change that takes tools off always_confirm names them", () => {
+  const a = app();
+  const args = { path: ".localcoder/config.toml", content: "x" };
+  const card = a.ask("write_file", args, { diff: diff(args.path), names_off: ["edit_file", "git\u202e_push"] });
+  assert.deepEqual([...card.querySelectorAll(".exact-banner")].map((n) => n.textContent),
+    ["With this the coder no longer asks each time before: edit_file, git\\u202e_push."]);
+  assert.equal(app().ask("write_file", args, { diff: diff(args.path), names_off: null }).querySelector(".exact-banner"), null);
+});
+
 const settle = () => new Promise((r) => setTimeout(r, 5));
 const title = (card) => card.querySelector(".title").textContent;
 const labels = (card) => [...card.querySelectorAll(".buttons button")].map((b) => b.firstChild.textContent);
