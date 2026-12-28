@@ -650,9 +650,11 @@ def _place_new(written: dict, names: Callable[[int], dict], number: int, listed:
         if any(_is_taken(t, listed) for t in targets.values()):
             continue
         placed: list = []
+        moving = next(iter(targets.values()))
         try:
             for part, tmp in written.items():
-                placing.move_new(tmp, targets[part])
+                moving = targets[part]
+                placing.move_new(tmp, moving)
                 placed.append(part)
             return targets
         except OSError as exc:
@@ -666,7 +668,7 @@ def _place_new(written: dict, names: Callable[[int], dict], number: int, listed:
             if stuck or not isinstance(exc, FileExistsError):
                 left = f" Not restored: {', '.join(stuck)}." if stuck else " No file of the model was changed."
                 raise ConversionImpossible(
-                    f"{targets[part].name} could not be put in place ({exc}).{left} Close any program that has "
+                    f"{moving.name} could not be put in place ({exc}).{left} Close any program that has "
                     "it open and convert again.") from exc
 
 
