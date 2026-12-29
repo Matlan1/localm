@@ -39,6 +39,7 @@ from .execution import _test_key, denied_test, open_step, step_of
 from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
+from ..said import STEERING
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
 from .. import textfile
@@ -925,7 +926,7 @@ class _LoopMixin:
         @property
         def plan_mode(self) -> bool: ...
 
-        def _add_user_with_plan_note(self, content) -> None: ...
+        def _add_user_with_plan_note(self, content, *said: str) -> None: ...
 
         # Set by Agent (core.py) through _ContextMixin.
         def _begin_provider_batch(self, calls: list) -> list: ...
@@ -1116,7 +1117,7 @@ class _LoopMixin:
 
         def _cancel_check(self) -> bool: ...
 
-        def _add_user(self, content) -> None: ...
+        def _add_user(self, content, *said: str) -> None: ...
 
         def _add_assistant(self, content) -> None: ...
 
@@ -1131,14 +1132,16 @@ class _LoopMixin:
     goal_running: Any = None              # the goal command that runs after this answer
 
     def run_task(self, task: str, attachments: str = "", *,
-                 record_request: bool = True, interactive: bool = False) -> str:
+                 record_request: bool = True, interactive: bool = False,
+                 typed: Optional[Sequence[str]] = None) -> str:
         """
         Run a single task to completion (non-interactive unless *interactive*).
 
         *attachments* is appended to what the model receives only, as in
         :meth:`chat`. *interactive* runs the loop as a terminal session does:
         tool calls and results are printed, and a call that needs confirmation
-        is asked at the terminal.
+        is asked at the terminal. *typed* are the texts the person typed of *task*,
+        all of it when None; nothing of a sub-agent's task is typed.
 
         Returns the agent's final text response.
         Used by spawn_agent and the CLI `run` command.
@@ -1165,7 +1168,8 @@ class _LoopMixin:
         if getattr(self, "parent", None) is None:
             self._typed_now = task
         note = "" if interactive else self._unconfirmable_note()
-        self._add_user_with_plan_note(compose(message, note) if note else message)
+        said = () if getattr(self, "parent", None) is not None else (task,) if typed is None else typed
+        self._add_user_with_plan_note(compose(message, note) if note else message, *said)
         self.__dict__.pop("_kept_writes", None)
         return self._with_kept_report(self._loop(interactive=interactive))
 
@@ -1347,7 +1351,8 @@ class _LoopMixin:
         if not self._review_task:
             self._review_task = user_input
         self._typed_now = typed
-        self._add_user_with_plan_note(compose(user_input, attachments) if attachments else user_input)
+        self._add_user_with_plan_note(compose(user_input, attachments) if attachments else user_input,
+                                      *([typed] if record_request else []))
         return self._with_kept_report(self._loop(interactive=True))
 
     def _with_episodes(self, task: str) -> str:
@@ -1400,7 +1405,7 @@ class _LoopMixin:
 
     def _take_steering_notes(self, interactive: bool) -> None:
         """Give the model the messages the person queued while the run works."""
-        for queued in self._drain_queued():
+        for queued, typed in self._drain_queued():
             self._note_typed_request(queued)
             self._record_typed_request(queued)
             self._typed_now = queued
@@ -1408,8 +1413,8 @@ class _LoopMixin:
                 self.schedules.said_more = True
             self._no_run_order = order_after(queued, self._no_run_order)
             self._add_user(
-                "[user steering note - read this before continuing, it "
-                f"overrides earlier instructions where they conflict]\n{queued}"
+                f"{STEERING} - read this before continuing, it "
+                f"overrides earlier instructions where they conflict]\n{queued}", typed
             )
             self._emit("info", text="steering note delivered to the agent")
             if interactive:

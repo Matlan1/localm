@@ -23,7 +23,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from localm.audit import SessionMode
 from localm.pathsafe import is_unc_or_device_path
@@ -37,6 +37,7 @@ from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_ch
 from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
+from .said import words_of
 from .session_tests import KEEP_FIXING
 from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
@@ -277,7 +278,7 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
     values of a native call as the agent read them.
 
     One row per user/assistant message with surviving prose, tool-call markup
-    removed. Tool-result envelopes and steering notes are dropped. A turn whose
+    removed; of a user message what the person typed (``said.words_of``). A turn whose
     content was ENTIRELY tool calls keeps a row naming them (see
     test_recap_keeps_a_row_for_a_tool_only_turn).
 
@@ -289,6 +290,11 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
         content = m.get("content")
         if role not in ("user", "assistant") or not isinstance(content, str):
             continue
+        if role == "user":
+            rows += [{"role": role, "text": text.strip()[:4000],
+                      **({"keep_fixing": True} if content.startswith(KEEP_FIXING) else {})}
+                     for text in words_of(m, content)[0] if text.strip()]
+            continue
         # Same splitter as the Markdown transcript (parser.strip_calls_made):
         # it recognises every shape parse_tool_calls does, not just the XML
         # wrapper, so a persisted ```json-fenced or bare-JSON call is removed
@@ -298,14 +304,11 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
         calls, text, malformed = strip_calls_made(
             content, results_follow(messages, index), tool_names=tool_names, schemas=schemas)
         text = text.strip()
-        if text.startswith("<tool_result") or "[user steering note" in text:
-            continue
         if not text:
             text = _tool_only_recap(calls, malformed)
             if not text:
                 continue
-        rows.append({"role": role, "text": text[:4000]} if not text.startswith(KEEP_FIXING)
-                    else {"role": role, "text": "Keep fixing", "keep_fixing": True})
+        rows.append({"role": role, "text": text[:4000]})
     return rows
 
 
@@ -947,13 +950,14 @@ class CoderSession:
     #  Public API (called from web handlers)                              #
     # ------------------------------------------------------------------ #
 
-    def send_message(self, text: str, _echo: bool = True) -> str:
+    def send_message(self, text: str, _echo: bool = True, typed: Optional[Sequence[str]] = None) -> str:
         """
         Deliver a user message.
 
         Returns "started" when a new task begins, "queued" when the agent is
         mid-task (the message is injected at the next turn boundary as a
-        steering note), or "closed" when the session is gone.
+        steering note), or "closed" when the session is gone. *typed* are the texts
+        the person typed of *text*, all of it when None.
         """
         with self._lock:
             if self.closed:
@@ -961,7 +965,7 @@ class CoderSession:
             if self.busy:
                 # Mid-task steering: hand the text to the running agent and
                 # record it in the feed so every tab sees it was delivered.
-                self.agent.queue_message(text)
+                self.agent.queue_message(text, None if typed is None else "\n\n".join(typed))
                 self._push({"type": "user", "text": text, "queued": True})
                 return "queued"
             self.busy = True
@@ -973,7 +977,7 @@ class CoderSession:
 
         def _task():
             self._task_files = {f["path"]: f["writes"] for f in self.agent.changed_files()}
-            return self.agent.run_task(text)
+            return self.agent.run_task(text) if typed is None else self.agent.run_task(text, typed=typed)
         self._start(_task)
         return "started"
 
@@ -1066,11 +1070,16 @@ class CoderSession:
                 if leftover and not self.closed:
                     self._push({"type": "info",
                                 "text": "running queued message(s) as a follow-up"})
-                    self.send_message("\n\n".join(leftover), _echo=False)
+                    self._send_left(leftover)
                 self.say_offer()
 
         self._thread = threading.Thread(target=_run, daemon=True)
         self._thread.start()
+
+    def _send_left(self, leftover: list[tuple[str, str]]) -> None:
+        """Send what was queued and not delivered as one message."""
+        self.send_message("\n\n".join(text for text, _ in leftover), _echo=False,
+                          typed=[typed for _, typed in leftover])
 
     def _free(self) -> None:
         """Give back ``busy`` after work that was no task, and run what was sent
@@ -1081,7 +1090,7 @@ class CoderSession:
         if leftover and not self.closed:
             self._push({"type": "info",
                         "text": "running queued message(s) as a follow-up"})
-            self.send_message("\n\n".join(leftover), _echo=False)
+            self._send_left(leftover)
         self.say_offer()
 
     def run_estimate(self, task: str) -> dict:

@@ -1183,11 +1183,12 @@ def _turn(who: str, text: str) -> str:
 
 def _is_turn(rec) -> bool:
     """Whether *rec*, a line of a session log, is a message or a reply the memory may read:
-    not one of another program's web page (``page``)."""
+    not one of another program's web page (``page``) and none a server wrote for the coding
+    agent (``coder``), whose own log holds what was typed."""
     if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
         return False
     data = rec.get("data")
-    return not (isinstance(data, dict) and data.get("page"))
+    return not (isinstance(data, dict) and (data.get("page") or data.get("coder")))
 
 
 def _was_learned(principal: str | None, marks: list) -> None:

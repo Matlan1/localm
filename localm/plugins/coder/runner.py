@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from .agent import Agent
 from .agent.persistence import drop_created_and_deleted
@@ -397,12 +397,12 @@ def browser_enabled() -> bool:
         return False
 
 
-def run_single_task(agent: Agent, task: str) -> TaskResult:
+def run_single_task(agent: Agent, task: str, typed: Optional[Sequence[str]] = None) -> TaskResult:
     """Run one task to completion and report the outcome. A run in which a
     tool call was denied for want of a confirmation is not a success. A
     background sub-agent the run leaves behind is reported and then
-    cancelled."""
-    response = agent.run_task(task)
+    cancelled. *typed*: as in ``Agent.run_task``."""
+    response = agent.run_task(task) if typed is None else agent.run_task(task, typed=typed)
     denied = tuple(agent.denied_unconfirmed)
     success = agent.last_run_ok
     warn_unfinished_background(agent)
@@ -424,7 +424,7 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
                           cancel: Optional[threading.Event] = None,
                           tick: Optional[Callable[[float], None]] = None,
                           tick_s: float = 60.0) -> TaskResult:
-    """Run one task on a worker thread, then close the agent there.
+    """Run one task another program gave on a worker thread, then close the agent there.
 
     ``timeout`` is the seconds the caller waits for the run, or None to wait
     however long it takes. ``requested_timeout``, when given, is the budget the
@@ -452,7 +452,7 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
 
     def _work():
         try:
-            box["result"] = run_single_task(agent, task)
+            box["result"] = run_single_task(agent, task, typed=())
         except BaseException as e:     # noqa: BLE001
             box["error"] = e
         finally:

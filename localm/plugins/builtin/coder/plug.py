@@ -197,6 +197,7 @@ class CreateSessionRequest(BaseModel):
 
 class MessageRequest(BaseModel):
     text: str
+    typed: str | None = None      # what the person typed of it; all when absent or not in it
 
 
 class EstimateRequest(BaseModel):
@@ -1381,7 +1382,8 @@ async def session_message(session_id: str, req: MessageRequest, request: Request
     session = request.state.coder_session
     if not req.text.strip():
         raise HTTPException(400, "Empty message")
-    status = session.send_message(req.text)
+    known = req.typed is not None and req.typed in req.text
+    status = session.send_message(req.text, typed=[req.typed] if known else None)
     if status == "closed":
         raise HTTPException(409, "Session is closed")
     # "started" begins a task; "queued" steers the running one - the text

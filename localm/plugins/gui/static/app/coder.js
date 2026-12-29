@@ -2385,7 +2385,7 @@ export async function sendCoderTask() {
     const r = await fetch(`/api/coder/sessions/${s.info.id}/message`, {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ text: payload }),
+      body: JSON.stringify({ text: payload, typed: text }),
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);

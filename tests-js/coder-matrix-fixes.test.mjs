@@ -107,6 +107,29 @@ test("attached files stay with the session they were attached in", () => {
   assert.deepEqual([...window.__docsInA], ["notes.txt"]);
 });
 
+test("a task with a file says what was typed of it", async () => {
+  const { window } = loadApp();
+  const sent = [];
+  window.fetch = async (url, options) => {
+    if (String(url).endsWith("/message")) sent.push(JSON.parse(options.body));
+    return { ok: true, status: 200, json: async () => ({ status: "started", models: [] }) };
+  };
+  for (const typed of ["What is in it?", ""]) {
+    runScript(window, `{
+      const a = { info: { id: "a", cwd: "Z:/a" }, feedEl: document.createElement("div"), pendingCards: [], busy: false };
+      coder.sessions.set("a", a);
+      activateSession("a");
+      coder.docs.push({ name: "notes.txt", text: "secret", chars: 6, truncated: false });
+      document.getElementById("coder-input").value = ${JSON.stringify(typed)};
+      sendCoderTask();
+    }`);
+    await settle();
+    await settle();
+  }
+  assert.deepEqual(sent.map((body) => body.typed), ["What is in it?", ""]);
+  assert.ok(sent.every((body) => body.text.startsWith("[Attached file: notes.txt]\nsecret\n\n")));
+});
+
 test("a session ended elsewhere is said once and removed from the page", () => {
   const { window } = loadApp();
   const toasts = [];

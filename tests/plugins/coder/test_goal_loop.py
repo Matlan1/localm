@@ -56,7 +56,7 @@ class _FakeAgent:
     def _note_typed_request(self, text):
         self.typed.append(text)
 
-    def run_task(self, task, record_request=True):
+    def run_task(self, task, record_request=True, typed=None):
         self.run_task_calls.append(task)
         return "did the task"
 

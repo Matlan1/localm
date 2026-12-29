@@ -109,7 +109,7 @@ class _PlanModeMixin:
         _auto_approve: bool
 
         def _emit(self, event_type: str, **data) -> None: ...
-        def _add_user(self, content) -> None: ...
+        def _add_user(self, content, *said: str) -> None: ...
         def _with_pending_undo_notes(self, content) -> Any: ...
         def _run_nothing_note(self) -> str: ...
 
@@ -162,8 +162,8 @@ class _PlanModeMixin:
             self._abort_plan_refused = call.name
         return ToolResult.error(text)
 
-    def _add_user_with_plan_note(self, content) -> None:
-        """Add user message *content*, with the reminder of plan mode and of the switch
+    def _add_user_with_plan_note(self, content, *said: str) -> None:
+        """Add user message *content*, of which the person typed *said*, with the reminder of plan mode and of the switch
         "run nothing" appended while each is on."""
         if self.plan_mode:
             from localm.textguard import compose
@@ -172,7 +172,7 @@ class _PlanModeMixin:
         if note := self._run_nothing_note():
             from localm.textguard import compose
             content = compose(content, "\n\n" + note)
-        self._add_user(self._with_pending_undo_notes(content))
+        self._add_user(self._with_pending_undo_notes(content), *said)
 
     def _begin_plan_autorun(self) -> Optional[Any]:
         """Approve gated tools without asking and require the verification

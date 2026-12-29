@@ -128,8 +128,8 @@ def test_a_reread_whose_earlier_text_left_the_conversation_gets_the_text(tmp_pat
     agent = _agent(tmp_path, *LLAMA, max_turns=10)
     real = agent._add_user
 
-    def _forgetful(content):
-        real(content)
+    def _forgetful(content, *said):
+        real(content, *said)
         for m in agent._messages:
             if "MARKER_ONLY_IN_THE_FULL_TEXT" in str(m.get("content", "")):
                 m["content"] = "[older tool output dropped]"

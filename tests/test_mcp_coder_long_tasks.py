@@ -446,7 +446,7 @@ def test_a_caller_cancel_names_itself_when_the_run_fails_while_winding_down(
         def cancel(self, reason):
             self.reason = reason
 
-    def run_single_task(agent, task):
+    def run_single_task(agent, task, typed):
         released.wait(10)
         raise RuntimeError("broke while winding down")
 

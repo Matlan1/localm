@@ -24,6 +24,8 @@ from ..display import (
     print_streaming_token, print_thinking, spinner_available,
 )
 from ..memory import UNTRUSTED_NOTES
+from ..said import CURRENT, in_messages, sent, without_lines, words_of
+from ..session_tests import KEEP_FIXING
 from ..parser import (
     _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, call_remnant_end,
     invented_result_at, unfinished_call)
@@ -392,18 +394,6 @@ def same_call(one, other) -> bool:
         return a == b
     small, large = (a, b) if len(a) <= len(b) else (b, a)
     return all(large.get(k) == v for k, v in small.items())
-
-
-def _without_lines(text: str, typed: str) -> str:
-    """*text* without the whole lines that are *typed*, the first time they
-    stand there."""
-    at = text.find(typed) if typed else -1
-    while at >= 0:
-        end = at + len(typed)
-        if text[at - 1:at] in ("", "\n") and text[end:end + 1] in ("", "\n"):
-            return text[:at] + text[end:]
-        at = text.find(typed, at + 1)
-    return text
 
 
 def _without_tool_docs(text: str) -> str:
@@ -1908,7 +1898,7 @@ ws     ::= [ \t\n\r]*
             body = compose(body, "\n\nTask list (set_todos):\n" + render_todos(todos))
 
         if request and not request_in_tail:
-            body = compose(body, "\n\nCurrent request (verbatim):\n", request)
+            body = compose(body, CURRENT, request)
 
         pinned = self._pinned_requests_block(exclude=str(request or ""), kept=recent)
         if pinned:
@@ -1921,7 +1911,7 @@ ws     ::= [ \t\n\r]*
 
         self.__dict__["_compacted_for_record"] = True
         self._messages = [
-            {"role": "user",      "content": body},
+            {"role": "user", "content": body, "said": in_messages(older, self._message_text)},
             {"role": "assistant", "content": "Understood. Continuing from this context."},
             *recent,
         ]
@@ -3689,7 +3679,7 @@ ws     ::= [ \t\n\r]*
         fmt = self.tool_format
         return [
             {"role": "system", "content": self._system_prompt},
-            *(self._in_session_format(m, fmt) for m in self._messages),
+            *(sent(self._in_session_format(m, fmt)) for m in self._messages),
         ]
 
     def _in_session_format(self, message: dict, fmt) -> dict:
@@ -3731,19 +3721,25 @@ ws     ::= [ \t\n\r]*
             cache[key] = new
         return message if new == content else {**message, "content": new}
 
-    def _add_user(self, content: str) -> None:
-        self._messages.append({"role": "user", "content": content})
+    def _add_user(self, content: str, *said: str) -> None:
+        """Add the user message *content*. *said* are the texts the person typed of it, none
+        when LocaLM wrote all of it: the message keeps them (``said.words_of``), and the
+        session log has them as the person's and the rest as LocaLM's."""
+        message = {"role": "user", "content": content, "said": [str(text) for text in said if text]}
+        self._messages.append(message)
         self._foreign_read.append(self._messages[-1])
         text, typed = str(content), str(self._typed_now or "")
         self._typed_now = ""
         if typed:
-            text = _without_lines(text, typed)
+            text = without_lines(text, typed)
             self._refused_quotations.clear()
         if not text.startswith("<tool_result"):
             self._note_foreign_text(text)
-        # Only log human-originating messages (skip tool results, which are very long)
-        if not content.startswith("<tool_result"):
-            self._audit.user(content)
+        for typed in message["said"]:
+            self._audit.user(typed)
+        rest = words_of(message, str(content))[1]
+        if rest or str(content).startswith(KEEP_FIXING):
+            self._audit.localm(rest or str(content))
 
     def _note_lone_reasoning(self, read: list[tuple[str, bool]]) -> None:
         """Keep the start of the reply just read that is reasoning, ended by a
@@ -3782,7 +3778,7 @@ ws     ::= [ \t\n\r]*
                 and isinstance(last.get("content"), str)):
             last["content"] = f"{last['content']}\n\n{text}"
             self._note_foreign_text(str(text))
-            self._audit.user(text)
+            self._audit.localm(str(text))
             return
         self._add_assistant(response)
         self._add_user(text)
