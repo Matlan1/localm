@@ -188,6 +188,22 @@ def test_another_spelling_counts_only_where_it_occurs(tmp_path, name, declared, 
     assert _name_of(spelled.split(" in ")[0])[0]
 
 
+@pytest.mark.parametrize("name, declared, other", [
+    ("User", ("User.java", "public class User { int id; }"), ("b.html", "<style>.user { color: red }</style>\n{{ a.user }}")),
+    ("User", ("User.java", "public class User { int id; }"), ("b.kt", "val x = a.user")),
+    ("getName", ("A.java", "class A { String getName() { return n; } }"), ("b.html", "<script>const n = evt.target.name; f({}); g.name</script>")),
+    ("setName", ("A.java", "class A { void setName(String n) { } }"), ("b.html", "{{ a.name }}")),
+    ("getName", ("A.php", "<?php class A { function getName() { return 1; } }"), ("b.twig", "{{ a.names }} {{ a.name() }}"))])
+def test_what_only_looks_like_another_spelling_is_not_named(tmp_path, name, declared, other):
+    _write(tmp_path, {declared[0]: declared[1] + "\n", other[0]: other[1] + "\n"})
+    assert _said(tmp_path, name) == ""
+
+
+def test_another_spelling_is_named_once_for_a_file(tmp_path):
+    _write(tmp_path, {"A.java": "class A { void setName(String n) { } }\n", "b.kt": 'fun f(a: A) { a.name = "x" }\n'})
+    assert _said(tmp_path, "setName") == "it is also written name in b.kt, ask for these too"
+
+
 @pytest.mark.parametrize("ending, called, plain", [
     (".py", "@app.get('/x')\n@staticmethod\ndef total(): pass", "@property\ndef total(): pass"),
     (".cs", "class A { [Fact] public void total() {} }", "class A { [Obsolete] public void total() {} }"),

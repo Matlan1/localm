@@ -260,10 +260,19 @@ def test_only_the_whole_name_counts(text, ending, name, lines):
     ("SELECT TOTAL(1);\nselect subtotal(1);\n", ".sql", "total", [1]), ("get-total\nGet-Totals\n", ".ps1", "Get-Total", [1]),
     ("GET-TOTAL\n", ".psm1", "Get-Total", [1]),
     ("say \u201ctotal\u201d\n\u2192total()\n\u8c03\u7528total\u51fd\u6570\ntotal\uc744\n\u00dctotal\ntotalit\u00e4t\ntotal\u0301\n", ".txt", "total", [1, 2, 3, 4]),
+    ("B\u1ea3ng\nHi\u1ec3ng\n\u10d0ng\n\u0e01ng\n\u30abng\nng\n", ".txt", "ng", [4, 5, 6]),
     ("\u8c03\u7528\u5408\u8ba1\n\u5408\u8ba1\n", ".md", "\u5408\u8ba1", [1, 2])])
 def test_only_the_whole_name_counts_in_a_file_read_as_text(text, ending, name, lines):
     found, code = uses.find(text.encode("utf-8"), ending, name, lambda: False, 5)
     assert not code and [use.line for use in found] == lines
+
+
+def test_places_that_do_not_count_never_hide_that_there_are_too_many(monkeypatch):
+    monkeypatch.setattr(uses, "MOST", 5)
+    data = ("\u8c03total = 1\n" * 6 + "total(1)\n").encode("utf-8")
+    with pytest.raises(TimeoutError):
+        uses.find(data, ".py", "total", lambda: False, 5)
+    assert len(uses.find(data, ".py", "total", lambda: False, 5, as_code=False)[0]) == 6
 
 
 def test_a_file_without_a_grammar_gives_text():

@@ -129,8 +129,9 @@ def _pattern(name: str, ending: str) -> re.Pattern[bytes]:
     return re.compile(b"(?:(?<!" + letter + rb")|(?<=\\[nrt]))(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
 
 
-# The first letter of the scripts that put no space between a word and the next (Thai, Chinese, Japanese, Korean).
-_NO_SPACES = "\u0e00"
+# Letters of the scripts that put no space between a word and the next or what is added to it: Thai, Lao, Burmese, Khmer, Japanese,
+# Chinese, Korean.
+_NO_SPACES = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]")
 
 
 def hits(data: bytes, name: str, ending: str = "") -> Iterator[tuple[int, int, bool]]:
@@ -145,7 +146,7 @@ def hits(data: bytes, name: str, ending: str = "") -> Iterator[tuple[int, int, b
             continue
         beside = [one for one in ("" if escaped else before, after)
                   if one and not one.isascii() and (one.isalnum() or unicodedata.category(one)[0] == "M")]
-        if all(one >= _NO_SPACES for one in beside):
+        if all(map(_NO_SPACES.match, beside)):
             yield start, stop, escaped or bool(beside)
 
 
@@ -162,14 +163,14 @@ def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tup
     prop = re.sub(r"^(?:get|set|is)(?=[A-Z])", "", name)
     prop, tag, file = prop[0].lower() + prop[1:], "-".join(humps).lower(), "_".join(humps).lower()
     value, kind = declared in (None, VALUE), len(humps) > 1 and name[0].isupper()
-    given = name.endswith(prop[1:]) and prop != name
+    reads, sets, at = re.match("(?:get|is)[A-Z]", name), re.match("set[A-Z]", name), rf"\.{re.escape(prop)}\b(?!\s*\()"
     symbol = file.removesuffix("_controller") if name[0].isupper() and (len(humps) == 1 or humps[-1] == "Controller") else ""
     ways = {
         "getter": [(f"{get}{big}", rf"\b{get}{re.escape(big)}\b", "") for get in ("get", "set", "is") if value]
         + ([(f"set{name[2:]}", rf"\bset{re.escape(name[2:])}\b", "")] if value and re.match("is[A-Z]", name) else []),
         "setter": [(f"{name}_=", rf"\b{re.escape(name)}_=", ".scala")],
-        "property": [(prop, rf"\.{re.escape(prop)}\b(?!\s*\()", where) for where in (".kt", *_TEMPLATES) if given]
-        + ([(prop, rf"\b{re.escape(prop)}\s*=(?!=)", ".kt")] if given and name.startswith("set") else []),
+        "property": ([(prop, at, ".kt"), *((prop, r"(?:\{\{|\{%|[$#*]\{)[^{}\n]{0,200}" + at, page) for page in _TEMPLATES)] if reads
+                     else [(prop, rf"{at}|\b{re.escape(prop)}\s*=(?!=)", ".kt")] if sets else []),
         "tag": [(tag, rf"<{re.escape(tag)}\b", "")] if kind else [],
         "file": ([(file, rf"\b{re.escape(file)}s?\b", "")] if kind else [])
         + ([(symbol, rf"(?<![\w:]):{re.escape(symbol)}s?\b", ".rb")] if symbol else []),
@@ -497,6 +498,8 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
             continue
         uses.append(Use(at + 1, kind, word, where, _shown_part(data, begin, ends[at], start),
                         before.group(1).lstrip("$") if before else "", binds))
+    if len(found) > MOST >= len(uses):
+        raise TimeoutError("more places than are looked at")
     return uses, places is not None
 
 
