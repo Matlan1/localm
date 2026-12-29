@@ -286,18 +286,20 @@ test("a message that waits for its chat to be loaded is in the message box after
   const slow = new Promise((r) => (release = r));
   c.server.hold = (_m, u) => (u.endsWith("/api/conversations/n1") ? slow : null);
   await c.open(c.named("Sea")[0]);
-  c.type("a long question");
-  c.enter();
-  await sleep(50);
-  assert.equal(c.win.chat.queue.length, 1, "it waits");
-  assert.equal(c.$("chat-input").value, "");
+  for (const text of ["a long question", "and one more"]) {
+    c.type(text);
+    c.enter();
+    await sleep(50);
+  }
+  c.type("typed on");
+  assert.equal(c.win.chat.queue.length, 2, "they wait");
   await c.setMode("privacy");
   c.server.hold = null;
   release();
   await sleep(200);
   assert.deepEqual(list(c), []);
   assert.equal(c.win.chat.queue.length, 0);
-  assert.equal(c.$("chat-input").value, "a long question");
+  assert.equal(c.$("chat-input").value, "a long question\nand one more\ntyped on");
   assert.doesNotMatch(c.inBrowser(), /a long question/);
 });
 

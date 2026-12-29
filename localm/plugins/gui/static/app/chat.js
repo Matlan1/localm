@@ -944,7 +944,8 @@ function isAtWork(conv) {
 
 /** Privacy mode was confirmed: the conversations in the list leave it. One that
  *  holds something not saved yet, or in which something is being made (isAtWork),
- *  stays in this tab only, and so does what is typed in the message box. */
+ *  stays in this tab only, and so does what is typed in the message box. A message
+ *  that waits in a conversation that leaves goes back into the message box. */
 function enterPrivacyMode() {
   const held = chat.conversations.filter((c) => c.tabOnly || isAtWork(c) ||
     (!c._meta && ((c.unsaved && (c.messages.length || (c.branches || []).length)) ||
@@ -952,11 +953,13 @@ function enterPrivacyMode() {
   for (const c of chat.conversations) if (!held.includes(c)) _dropped.add(c);
   for (const c of held) keepInTabOnly(c);
   chat.conversations = held;
-  chat.queue = chat.queue.filter((q) => held.some((c) => c.id === q.convId));
+  const waiting = chat.queue.filter((q) => !held.some((c) => c.id === q.convId));
+  chat.queue = chat.queue.filter((q) => !waiting.includes(q));
   if (!held.some((c) => c.id === chat.activeId)) {
     chat.activeId = null;
     releaseComposer();
   }
+  for (const q of waiting.reverse()) returnComposer({ id: _composerOwner }, q);
   convUI.collapsed = new Set();
   _localSaveOk = true;
   _localSavedIds.clear();
