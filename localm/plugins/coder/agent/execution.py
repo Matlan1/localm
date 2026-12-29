@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
+from localm.pathsafe import with_disk_names
 from localm.storekit import ConfigUnreadable, replace_file
 from localm.web_retrieval.consent import choice_needed, keep_choice
 
@@ -57,7 +58,7 @@ from ..tools.diagnostics import DIAGNOSED_TOOLS
 from ..audit import SessionMode
 from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
-    _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
+    _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NESTED_PATH_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
     _PATCH_OVERLAY_READ_TOOLS,
     _RESTRICTED_PATH_WRITE_TOOLS, _SCOPE_PATH_ARGS,
@@ -874,7 +875,7 @@ class _ExecutionMixin:
                 rel = Path(raw).relative_to(cwd)
             except ValueError:
                 return None   # outside cwd, and NOT re-checked via resolve()
-            return rel.as_posix()
+            return None if ".." in rel.parts else rel.as_posix()
         # Relative: collapse any leading ./ and reject cwd escapes (../).
         rel_posix = (Path(".") / raw).as_posix()
         if rel_posix.startswith("./"):
@@ -941,7 +942,8 @@ class _ExecutionMixin:
         cwd = Path(os.path.abspath(self.cwd))
         if p.is_absolute():
             try:
-                return p.relative_to(cwd).as_posix()
+                rel = p.relative_to(cwd)
+                return None if ".." in rel.parts else rel.as_posix()
             except ValueError:
                 return None   # outside cwd, and NOT re-checked via resolve()
         # Relative: collapse any leading ./ and reject cwd escapes (../).
@@ -1367,6 +1369,29 @@ class _ExecutionMixin:
         self._audit.tool_result(call.name, False, summary)
         _audit_state()["resulted"] = True
 
+    def _with_disk_names(self, call: ToolCall) -> dict:
+        """The arguments of *call*, one of localm's own tools, with every path in the working
+        folder written in the capitals the disk has (``pathsafe.with_disk_names``), so that one
+        file has one name in every check and record of the call. A pattern stays as written,
+        and so does all of a call that a limited session is refused in both spellings: its
+        answer names nothing the model did not write."""
+        if call.name.startswith(("mcp_", "plugin_")):
+            return call.args
+        listed: dict[Path, list[str]] = {}
+
+        def real(value: Any) -> Any:
+            return with_disk_names(self.cwd, value, listed) if isinstance(value, str) and value else value
+        items, key = _NESTED_PATH_TOOLS.get(call.name, ("", ""))
+        args = {name: real(value) if name in ("path", "output_path", "input_image")
+                else [real(v) for v in value] if name == "files" and isinstance(value, list)
+                else [{**v, key: real(v.get(key))} if isinstance(v, dict) and key in v else v for v in value]
+                if name == items and isinstance(value, list) else value for name, value in call.args.items()}
+
+        def refused(named: ToolCall) -> bool:
+            return bool(self.scope and call.name in _SCOPED_TOOLS and self._scope_violation(named)
+                        or self.restricted and self._data_guard_verdict(named))
+        return call.args if args != call.args and refused(dataclasses.replace(call, args=args)) and refused(call) else args
+
     def _execute_tool_body(self, call: ToolCall, interactive: bool) -> ToolResult:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
         # A cancelled run executes nothing, whatever the model emits.
@@ -1468,6 +1493,7 @@ class _ExecutionMixin:
         from ..argnorm import bad_args_message, int_args_message, normalize_args
         beside = call.beside if isinstance(call, ToolCall) else None
         call.args, _renamed = normalize_args(tool_def, call.args or {}, beside)
+        call.args = self._with_disk_names(call)
 
         self._audit_tool_call(call)
         if interactive:

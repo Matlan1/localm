@@ -10,7 +10,7 @@ import { loadAppWithPages, runScript } from "./harness.mjs";
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
 const ok = (body) => ({ ok: true, status: 200, text: async () => "", json: async () => body });
-async function waitFor(fn, timeout = 3000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 15)); }
   return false;

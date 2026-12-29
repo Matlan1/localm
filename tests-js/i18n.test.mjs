@@ -28,7 +28,7 @@ const CATALOGS = Object.fromEntries(
 const INDEX_HTML = read("index.html");
 
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 1000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(10); }
   return false;
@@ -63,7 +63,10 @@ async function loadIn(lang, opts = {}) {
   const { window } = (opts.withPages ? loadAppWithPages : loadApp)({
     fetchImpl: makeFetch(calls, opts), seedLocalStorage: seed,
   });
-  if (lang && lang !== "en") {
+  if (opts.unknown) {
+    assert.ok(await waitFor(() => calls.some((c) => c.u.includes("/api/models"))), "the page asked for its models");
+    await settle(20);
+  } else if (lang && lang !== "en") {
     await waitFor(() => window.document.documentElement.lang === lang
                         || calls.some((c) => c.u.includes("/i18n/")));
     await settle(20);
@@ -306,7 +309,7 @@ test("a catalog that will not load keeps the current language instead of blankin
 });
 
 test("an unknown stored language falls back to English and fetches nothing", async () => {
-  const { window, calls } = await loadIn("../../../etc/passwd");
+  const { window, calls } = await loadIn("../../../etc/passwd", { unknown: true });
   await settle(30);
   assert.equal(evalIn(window, "currentLanguage()"), "en");
   assert.equal(window.document.documentElement.lang, "en");

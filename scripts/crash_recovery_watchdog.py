@@ -32,6 +32,12 @@ true, and never follows a transition to a different pid:
   watchdogs both adopting the same replacement would race to relaunch it
   twice on a later crash; retiring on handoff avoids that entirely.
 
+While a restart is under way (``server-restart.<id>.json``, written by
+``localm/restart_record.py``), none of the above applies: it watches the process
+the restart starts, and relaunches it only once that process is provably gone,
+until the record is deleted (the new server is armed, or a person stopped it),
+under the same cap (:func:`watch_restart`).
+
 Once the watched pid is gone, before any relaunch and whichever of the above
 holds, it stops the coder background jobs the dead server started that still
 run (``stop_recorded_jobs``): the ``coder shell`` entries of localm's process
@@ -100,6 +106,16 @@ _STORM_WINDOW_S = 300.0
 # before anything stops it. Below this, one death is reported instead.
 _MIN_UPTIME_TO_RELAUNCH_S = 20.0
 _HISTORY_ENV = "LOCALM_CRASH_WATCHDOG_HISTORY"
+#: Names the record of a restart to the process that restart starts.
+_RECORD_ENV = "LOCALM_RESTART_RECORD"
+_RECORD_POLL_S = 0.2
+#: Exit codes of a Windows process ended by Ctrl+C, Ctrl+Break or its console closing.
+_CONSOLE_STOPS = (0xC000013A, 0x40010004, 0x40010008)
+#: A child of this watchdog that a stop signal ended (POSIX): SIGHUP, SIGINT, SIGTERM.
+_SIGNAL_STOPS = (-1, -2, -15)
+_ASK_EVERY_S = 3.0
+#: 100 ns units between 1601 and 1970.
+_FILETIME_EPOCH = 116_444_736_000_000_000
 
 
 def _log(log_path: Optional[Path], msg: str) -> None:
@@ -246,6 +262,183 @@ def read_marker_pid(marker: Path) -> Optional[int]:
         return int(pid) if pid is not None else None
     except (OSError, ValueError, TypeError):
         return None
+
+
+def record_path(crash_dir: Path, instance_id: str) -> Path:
+    """Mirrors localm.restart_record.path - pinned by
+    test_watchdog_record_path_matches_restart_record."""
+    return crash_dir / f"server-restart.{instance_id}.json"
+
+
+def read_record(record: Path) -> Optional[dict]:
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def record_to_marker(crash_dir: Path, instance_id: str, record: Path,
+                     log_path: Optional[Path]) -> None:
+    """Turn the record back into the crash marker it replaced, so that the next start
+    reports the restart as a crash."""
+    data = read_record(record) or {}
+    marker = marker_path(crash_dir, instance_id)
+    temp = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+    try:
+        temp.write_text(json.dumps(data.get("marker") or {}), encoding="utf-8")
+        os.replace(temp, marker)
+        record.unlink(missing_ok=True)
+    except OSError as e:
+        _log(log_path, f"{marker.name} cannot be written: {e}")
+
+
+class _Successor:
+    """The process a restart turns the server *pid* (started at *start*) into. On POSIX
+    the re-exec keeps the pid; on Windows it is a new process below *pid*, which exists
+    before *pid* ends."""
+
+    def __init__(self, pid: int, start: Optional[str], since: float) -> None:
+        self.pid, self.start = pid, start
+        self.since = int(since * 10_000_000) + _FILETIME_EPOCH
+        self.below: dict = {}    # {pid: start} found below the server since the restart
+        self.handles: dict = {}  # {pid: handle}, which keeps a pid from being reused
+
+    def alive(self) -> bool:
+        """False only when the process is provably gone."""
+        if sys.platform != "win32":
+            if not pid_alive(self.pid):
+                return False
+            now = process_start_text(self.pid)
+            return self.start is None or now is None or now == self.start
+        try:
+            table = _win_table()
+        except OSError:
+            return True
+        live = {p for p, s in self.below.items() if p in table and table[p][1] == s}
+        todo = [self.pid, *self.below]
+        while todo:
+            above = todo.pop()
+            for child, (parent, start) in table.items():
+                if (parent != above or child in self.below or child == os.getpid()
+                        or int(start) < self.since):
+                    continue
+                self.below[child] = start
+                self._hold(child)
+                live.add(child)
+                todo.append(child)
+        still_old = self.pid in table and table[self.pid][1] == self.start
+        return bool(live) or still_old
+
+    def _hold(self, pid: int) -> None:
+        handle = _win_k32().OpenProcess(_WIN_QUERY_LIMITED | _WIN_SYNCHRONIZE, 0, int(pid))
+        if handle:
+            self.handles[pid] = handle
+
+    def stopped_by_a_person(self) -> bool:
+        """Whether a process of it ended with the code of a console stop (Windows)."""
+        if not self.handles:
+            return False
+        import ctypes
+        k32 = _win_k32()
+        k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        for handle in self.handles.values():
+            code = ctypes.c_uint32()
+            if k32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value in _CONSOLE_STOPS:
+                return True
+        return False
+
+    def close(self) -> None:
+        while self.handles:
+            _win_k32().CloseHandle(self.handles.popitem()[1])
+
+
+def watch_restart(*, pid: int, server_start: Optional[str], crash_dir: Path, instance_id: str,
+                  relaunch_argv: list, restart_history: list, log_path: Optional[Path],
+                  procs_dir: Optional[Path], procs_here: Optional[str], host: str, port: int,
+                  scheme: str, request_timeout: float) -> int:
+    """Watch a restart of the server *pid* until its record is gone. The new process is
+    started again, under the relaunch cap, each time it is provably gone while the record
+    is still there; at the cap the record becomes a crash marker again. Nothing is started
+    after a time limit: a process that waits (for its port, an update, the network) is
+    alive. When a LocaLM with another instance id answers on the server's address, the
+    watch ends: the restart is through, or a person started one."""
+    record = record_path(crash_dir, instance_id)
+    data = read_record(record) or {}
+    successor = _Successor(pid, server_start, float(data.get("at") or time.time()))
+    relaunched: list = []
+    jobs_stopped = False
+    asked = time.monotonic()
+
+    def another_answers() -> bool:
+        body = probe_whoami(host, port, scheme, request_timeout)
+        return bool(body and body.get("instance_id") not in (None, instance_id))
+
+    def drop() -> None:
+        for _ in range(10):
+            try:
+                record.unlink(missing_ok=True)
+                return
+            except OSError as e:
+                error = e
+                time.sleep(0.1)
+        _log(log_path, f"{record.name} cannot be deleted: {error}")
+
+    def done_elsewhere() -> int:
+        drop()
+        _log(log_path, "another LocaLM answers on this address; nothing to start")
+        return EXIT_OK
+
+    _log(log_path, f"pid {pid} is restarting; watching until the new server is armed")
+    try:
+        while record.exists():
+            if relaunched:
+                alive = relaunched[-1].poll() is None
+            else:
+                alive = successor.alive()
+            if not jobs_stopped and not pid_alive(pid):
+                jobs_stopped = True
+                try:
+                    stop_recorded_jobs(procs_dir, pid, server_start, log_path, here=procs_here)
+                except Exception as e:
+                    _log(log_path, f"stopping the coder jobs of pid {pid} failed: "
+                                   f"{type(e).__name__}: {e}")
+            if alive:
+                if time.monotonic() - asked >= _ASK_EVERY_S:
+                    asked = time.monotonic()
+                    if another_answers():
+                        return done_elsewhere()
+                time.sleep(_RECORD_POLL_S)
+                continue
+            if not record.exists():
+                break
+            if another_answers():
+                return done_elsewhere()
+            stopped = (relaunched[-1].returncode in (*_CONSOLE_STOPS, *_SIGNAL_STOPS) if relaunched
+                       else successor.stopped_by_a_person())
+            if stopped:
+                drop()
+                _log(log_path, "the new server was stopped from its console; not starting it again")
+                return EXIT_OK
+            data = read_record(record) or data
+            now = time.time()
+            if storm_active(restart_history, now):
+                _log(log_path, f"the restart failed {_STORM_LIMIT} times in "
+                               f"{_STORM_WINDOW_S:.0f}s - not starting it again")
+                record_to_marker(crash_dir, instance_id, record, log_path)
+                return EXIT_STORM_CAPPED
+            _log(log_path, "the new server ended before it was armed; starting it again")
+            extra = {**{k: str(v) for k, v in (data.get("variables") or {}).items()},
+                     _RECORD_ENV: str(record)}
+            if relaunch(relaunch_argv, restart_history=restart_history, now_epoch=now,
+                        log_path=log_path, extra_env=extra, started=relaunched) is None:
+                record_to_marker(crash_dir, instance_id, record, log_path)
+                return EXIT_RELAUNCH_FAILED
+            restart_history = [*restart_history, now]
+    finally:
+        successor.close()
+    _log(log_path, "the restart is complete or was stopped")
+    return EXIT_OK
 
 
 def stopping_path(crash_dir: Path, instance_id: str) -> Path:
@@ -902,16 +1095,19 @@ def relaunch_env(base, history: list) -> dict:
 
 
 def relaunch(argv: list, *, restart_history: list, now_epoch: float,
-            log_path: Optional[Path]) -> Optional[int]:
+            log_path: Optional[Path], extra_env: Optional[dict] = None,
+            started: Optional[list] = None) -> Optional[int]:
     """Start *argv* detached, with the creation flags of a process meant to
     outlive its spawner. The updated restart history is set on the child's
     environment (a plain Popen, unlike os.execv, does not inherit implicitly)
     so the watchdog THAT process spawns for itself can see how many
-    relaunches already happened in this window. Returns the new process's
+    relaunches already happened in this window. *extra_env* is set on the
+    child too; its Popen is appended to *started*. Returns the new process's
     pid, or None on failure."""
     kept = [t for t in restart_history if now_epoch - t < _STORM_WINDOW_S]
     kept.append(now_epoch)
     env = relaunch_env(os.environ, kept)
+    env.update(extra_env or {})
     kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.DEVNULL, close_fds=True, env=env)
     if sys.platform == "win32":
@@ -926,6 +1122,8 @@ def relaunch(argv: list, *, restart_history: list, now_epoch: float,
         _log(log_path, f"relaunch failed to start: {e}")
         return None
     _log(log_path, f"relaunched (pid {proc.pid}): {argv!r}")
+    if started is not None:
+        started.append(proc)
     return proc.pid
 
 
@@ -934,7 +1132,7 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
        poll_interval: float, grace_s: float, request_timeout: float,
        log_path: Optional[Path], procs_dir: Optional[Path] = None,
        server_start: Optional[str] = None, procs_here: Optional[str] = None,
-       up_for: float = 0.0) -> int:
+       up_for: float = 0.0, restarted: bool = False) -> int:
     """Watch exactly one pid/instance until ONE of the module's conditions holds, then
     return - this watchdog never follows a transition to a new pid. Whatever
     replaces the watched instance (a relaunch this call performs, or an
@@ -958,17 +1156,33 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
 
     marker = marker_path(crash_dir, instance_id)
     stopping = stopping_path(crash_dir, instance_id)
+    record = record_path(crash_dir, instance_id)
+    start = server_start or process_start_text(pid)
     try:
         watch_started = time.monotonic()
         while pid_alive(pid):
-            if not marker.exists() and not stopping.exists():
+            # A restart writes the record before it removes the marker: read in this
+            # order, "both are gone" is never true in between.
+            marked = marker.exists() or stopping.exists()
+            if record.exists():
+                break
+            if not marked:
                 _log(log_path,
                     f"{marker.name} is gone while pid {pid} is still running - "
                     "the instance restarted in place or is stopping cleanly. "
                     "Nothing to watch.")
                 return EXIT_OK
-            time.sleep(poll_interval)
+            # A restart writes its record moments before it re-execs.
+            waited = time.monotonic() + poll_interval
+            while time.monotonic() < waited and not record.exists():
+                time.sleep(min(_RECORD_POLL_S, poll_interval))
         watched_for = up_for + time.monotonic() - watch_started
+        if record.exists():
+            return watch_restart(
+                pid=pid, server_start=start, crash_dir=crash_dir, instance_id=instance_id,
+                relaunch_argv=relaunch_argv, restart_history=restart_history,
+                log_path=log_path, procs_dir=procs_dir, procs_here=procs_here, host=host,
+                port=port, scheme=scheme, request_timeout=request_timeout)
 
         exit_code = None
         if proc_handle:
@@ -1045,7 +1259,7 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
             "a clean, intentional shutdown. Nothing to recover.")
         return EXIT_OK
 
-    if watched_for < _MIN_UPTIME_TO_RELAUNCH_S:
+    if watched_for < _MIN_UPTIME_TO_RELAUNCH_S and not restarted:
         _log(log_path,
             f"{marker.name} is still present, but the process died "
             f"{watched_for:.1f}s after this watchdog started watching - it "
@@ -1097,6 +1311,8 @@ def main(argv=None) -> int:
     ap.add_argument("--grace", type=float, default=DEFAULT_GRACE_S)
     # Seconds the server had been serving before this watchdog started.
     ap.add_argument("--up-for", type=float, default=0.0)
+    ap.add_argument("--restarted", action="store_true",
+                    help="A restart started the watched server.")
     ap.add_argument("--request-timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT_S)
     ap.add_argument("--log-file", type=Path, default=None)
     ap.add_argument("--procs-dir", type=Path, default=None,
@@ -1124,7 +1340,7 @@ def main(argv=None) -> int:
               poll_interval=args.poll_interval, grace_s=args.grace,
               request_timeout=args.request_timeout, log_path=args.log_file,
               procs_dir=args.procs_dir, server_start=args.server_start,
-              procs_here=args.procs_here, up_for=args.up_for)
+              procs_here=args.procs_here, up_for=args.up_for, restarted=args.restarted)
 
 
 if __name__ == "__main__":

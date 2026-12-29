@@ -683,7 +683,7 @@ def test_comfy_launch_argv_safety(tmp_path, monkeypatch):
         proc.poll.return_value = None
         return proc
 
-    # On Windows, python.exe should run directly as list (no cmd wrapper)
+    # On Windows, python.exe is started directly with the line (no cmd wrapper)
     monkeypatch.setattr(sys, "platform", "win32")
     # dead, dead-under-lock (the double-checked re-check), then up after spawn.
     alive_1 = iter([False, False, True])
@@ -693,9 +693,9 @@ def test_comfy_launch_argv_safety(tmp_path, monkeypatch):
         comfy.ensure_comfy("http://127.0.0.1:8188")
         
     assert len(spawned) == 1
-    assert spawned[0] == ['Z:\\path\\python.exe', 'main.py', '--port', '8188', '--disable-auto-launch']
+    assert spawned[0] == 'Z:\\path\\python.exe main.py --port 8188 --disable-auto-launch'
 
-    # On Windows, comfy.bat (batch file) should prepend cmd /d /c. Clear the
+    # On Windows, comfy.bat (batch file) goes through cmd /d /s /c. Clear the
     # readiness cache the first call just set, else this short-circuits before
     # ever reaching subprocess.Popen.
     comfy_client._confirmed_alive.clear()
@@ -712,5 +712,5 @@ def test_comfy_launch_argv_safety(tmp_path, monkeypatch):
         comfy.ensure_comfy("http://127.0.0.1:8188")
         
     assert len(spawned) == 1
-    assert spawned[0] == ['cmd', '/d', '/c', 'Z:\\path\\comfy.bat', '--port', '8188', '--disable-auto-launch']
+    assert spawned[0] == 'cmd /d /s /c "Z:\\path\\comfy.bat --port 8188 --disable-auto-launch"'
 

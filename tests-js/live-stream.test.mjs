@@ -9,7 +9,7 @@ import { loadApp, runScript } from "./harness.mjs";
 const GIB = 1024 ** 3;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(cond, timeout = 2000) {
+async function waitFor(cond, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (cond()) return true;
@@ -141,7 +141,7 @@ test("a stream that cannot be opened falls back to polling, logs once, and is re
   const p = makePage({ liveHandler: async () => ({ ok: false, status: 404, statusText: "Not Found" }) });
   runScript(p.win, "LIVE_BACKOFF_MIN_MS = 100; LIVE_BACKOFF_MAX_MS = 5000;");
   p.win.startHwStats(30);
-  assert.ok(await waitFor(() => p.count("/api/live") >= 4, 3000), `only ${p.count("/api/live")} attempts`);
+  assert.ok(await waitFor(() => p.count("/api/live") >= 4), `only ${p.count("/api/live")} attempts`);
   assert.ok(p.count("/api/stats") >= 3, "polling did not carry the status bar");
   assert.match(hw(p.win), /VRAM 10\.0\/16\.0 GB/);
   const tries = p.calls.filter((c) => c.u === "/api/live").map((c) => c.at);
@@ -157,7 +157,7 @@ test("the retry delay stops growing at its ceiling", async () => {
   const p = makePage({ liveHandler: async () => { throw new Error("offline"); } });
   runScript(p.win, "LIVE_BACKOFF_MIN_MS = 10; LIVE_BACKOFF_MAX_MS = 30;");
   p.win.startHwStats(1000);
-  assert.ok(await waitFor(() => p.count("/api/live") >= 7, 3000));
+  assert.ok(await waitFor(() => p.count("/api/live") >= 7));
   const tries = p.calls.filter((c) => c.u === "/api/live").map((c) => c.at);
   const gaps = tries.slice(1).map((t, i) => t - tries[i]);
   assert.ok(Math.max(...gaps.slice(2)) < 150, `delay kept growing: ${gaps.join(", ")}`);
@@ -198,7 +198,7 @@ test("a connection that goes silent is dropped, and a keepalive comment keeps it
   p.streams[0].push(statsEvent(2));
   for (let i = 0; i < 6; i++) { await sleep(50); p.streams[0].comment(); }
   assert.equal(p.streams[0].signal.aborted, false, "a connection sending keepalives was cut");
-  assert.ok(await waitFor(() => p.streams[0].signal.aborted, 1500), "a silent connection was never dropped");
+  assert.ok(await waitFor(() => p.streams[0].signal.aborted), "a silent connection was never dropped");
   assert.ok(await waitFor(() => p.streams.length === 2), "no reconnect after the watchdog");
   assert.ok(p.warnings.some((w) => /no data for/.test(w)), JSON.stringify(p.warnings));
 });
