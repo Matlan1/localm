@@ -879,17 +879,18 @@ def _run_rag(job: Job) -> str:
 
     Privacy: a collection is explicit user data and is written in every session
     mode; this path adds no session trace of its own."""
-    from localm.rag import Collection, CollectionLockedError
-    from localm.rag.store import indexing_policy
+    from localm.rag import Collection, CollectionLockedError, NotThere
+    from localm.rag.store import indexing_policy, is_closing_to
 
     name = (job.collection or "").strip()
     if not name:
         raise JobError("This rag job has no collection. Remove it and add it again with one.")
     coll = Collection(name)
     sender = None if _created_by_owner(job) else job.owner
+    coll.for_key = sender
+    none = f"There is no collection '{name}'. Create it on the Knowledge page, or remove this job."
     if not coll.exists() or not coll.is_shown_to(sender):
-        raise JobError(f"There is no collection '{name}'. Create it on the Knowledge page, "
-                       "or remove this job.")
+        raise JobError(none)
     key_roots = _creator_rag_roots(job)
     if key_roots is None:
         raise JobRefused(
@@ -916,6 +917,8 @@ def _run_rag(job: Job) -> str:
     def _progress(t, **_) -> None:
         if live is not None:
             live.raise_if_ended()
+        if is_closing_to(name, sender):
+            raise JobRefused(none)
         lines.append(t)
 
     owner = _created_by_owner(job)
@@ -923,6 +926,8 @@ def _run_rag(job: Job) -> str:
         result = coll.resync(embed_fn=embed_fn,
                              policy=indexing_policy(key_roots=key_roots, owner=owner),
                              on_progress=_progress, sender=sender)
+    except NotThere as e:
+        raise JobError(none) from e
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
         # collection. The scheduled tick waits a bounded time and then stands down,
@@ -1353,9 +1358,12 @@ def _run_coder(job: Job, *, engine=None) -> str:
     from localm.plugins.coder.agent import Agent
     if restricted and data_guard.in_data_folder(cwd):
         raise JobError(data_guard.PROJECT_IN_DATA)
+    from localm.plugins.coder.tools.rag import withheld_knowledge_tools
+    knowledge_key = None if _created_by_owner(job) else job.owner or ""
     agent = Agent(
         backend,
         cwd.resolve(),
+        disabled_tools=withheld_knowledge_tools(knowledge_key),
         auto_approve=True,        # unattended scheduled run: no interactive prompts
         mode=mode,
         scope=job.scope,
@@ -1370,6 +1378,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
     from localm.plugins.coder.runner import unattended_network_setting
     from localm.plugins.coder.turn_limit import FOR_JOB
     agent.turn_limit_reader = FOR_JOB
+    agent.knowledge_key = knowledge_key
     allow_web = not restricted and getattr(job, "allow_web", False) is True
     agent.taint_rearms_confirm = not allow_web
     agent.unattended_network = allow_web or unattended_network_setting()

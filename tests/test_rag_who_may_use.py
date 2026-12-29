@@ -1,0 +1,410 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Who may use a Knowledge collection: every key, only the owner, or some keys."""
+from __future__ import annotations
+
+import base64
+import json
+import re
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+from fastapi import APIRouter, Request
+from fastapi.testclient import TestClient
+
+from localm import auth
+from localm.rag import Collection, NotThere, collection_names, set_access
+from localm.rag import store
+from localm.rag.store import rag_dir
+
+OWNER = "owner-key-who-may-use-0123456789"
+RIGHTS = {"full": ["rag"], "adds": ["rag:add"], "finds": ["rag:search"]}
+
+
+class Install:
+    """A server of its own in *home*, with the owner and one key per right to Knowledge."""
+
+    def __init__(self, home, monkeypatch):
+        import localm.config as cfg
+        home.mkdir()
+        monkeypatch.setenv("LOCALM_HOME", str(home))
+        monkeypatch.setattr(cfg, "HOME_DIR", home)
+        monkeypatch.setattr(cfg, "MODELS_DIR", home / "models")
+        monkeypatch.setattr(cfg, "CONFIG_FILE", home / "config.json")
+        monkeypatch.setattr(cfg, "REGISTRY_FILE", home / "registry.json")
+        monkeypatch.setenv("LOCALM_API_KEY", OWNER)
+        from localm.inference.http_server import create_app
+        from localm.plugins.engine import PluginManager
+        from localm.plugins.gui.web import attach_gui
+        app = create_app(None)
+        app.state.plugin_manager = PluginManager(app, external_root=home / "none")
+        app.state.plugin_manager.install("rag")
+
+        async def switch(name):
+            pass
+        attach_gui(app, self_url="http://127.0.0.1:9/v1", switch_model=switch, active_model=lambda: "")
+        self.client, self.keys, self.ids = TestClient(app), {"owner": OWNER}, {}
+
+    def key(self, name, scopes, **more):
+        made = auth.create_key(name, scopes, **more)
+        self.keys[name], self.ids[name] = made["key"], made["id"]
+        return self
+
+    def hash_of(self, who):
+        return auth._hash_key(self.keys[who])
+
+    def call(self, who, method, path, /, **body):
+        return self.client.request(method, path, json=body or None, headers={"Authorization": f"Bearer {self.keys[who]}"})
+
+    def ask(self, who, method, at="", /, **body):
+        return self.call(who, method, f"/api/rag/collections{at}", **body)
+
+    def upload(self, who, name, text, coll="kb"):
+        """The lines of the job, which has to start."""
+        r = self.ask(who, "POST", f"/{coll}/upload", embed=False, files=[
+            {"filename": name, "content_b64": base64.b64encode(text.encode()).decode()}])
+        assert r.status_code == 200, r.text
+        return self.events(who, r.json()["job_id"])
+
+    def events(self, who, job):
+        said = self.client.get(f"/api/jobs/{job}/events", headers={"Authorization": f"Bearer {self.keys[who]}"}).text
+        return [json.loads(line[5:]) for line in said.splitlines() if line.startswith("data:")]
+
+    def access(self, who, *names, coll="kb"):
+        """Let the owner choose; *who* "all", "owner" or "keys" with *names*."""
+        r = self.ask("owner", "PUT", f"/{coll}/access", who=who, keys=[self.ids[n] for n in names])
+        assert r.status_code == 200, r.text
+        return r.json()["access"]
+
+    def names(self, who):
+        return [c["name"] for c in self.ask(who, "GET").json()["collections"]]
+
+    def found(self, who, words, coll="kb"):
+        r = self.ask(who, "POST", f"/{coll}/query", query=words)
+        return len(r.json()["hits"]) if r.status_code == 200 else r.status_code
+
+
+@pytest.fixture
+def kb(tmp_path, monkeypatch):
+    kb = Install(tmp_path / "home", monkeypatch)
+    for name, scopes in RIGHTS.items():
+        kb.key(name, scopes)
+    assert kb.ask("owner", "POST", name="kb").status_code == 200
+    kb.upload("owner", "a.md", "the owner writes marmalade")
+    return kb
+
+
+# --------------------------------------------------------------------------- #
+#  A key without access, compared with an install without these collections      #
+# --------------------------------------------------------------------------- #
+
+def _routes() -> set:
+    """Every route of the plugin, from every router it has."""
+    from localm.plugins.builtin.rag import plug
+    routers = [v for v in vars(plug).values() if isinstance(v, APIRouter)]
+    assert len(routers) >= 3
+    return {(m, r.path) for router in routers for r in router.routes for m in r.methods}
+
+
+def _everything_a_key_can_ask(kb, shared) -> list:
+    """What the key "it" is answered to calls of every route, with closed and own names."""
+    said: list = []
+    files = [{"filename": "x.md", "content_b64": base64.b64encode(b"my own pears").decode()}]
+    bodies = {"/add": {"paths": [str(shared)], "embed": False}, "/upload": {"files": files, "embed": False},
+              "/query": {"query": "marmalade pears", "k": 20}, "/remove-doc": {"path": "upload:x.md"},
+              "/remove-gone": {"docs": ["upload:a.md", str(shared / "b.md")]}, "/access": {"who": "all", "keys": []},
+              "/repair": {"embed": False}}
+
+    def step(method, route, name=""):
+        r = kb.call("it", method, route.replace("{name}", name), **BODIES.get(route, bodies.get(route.partition("{name}")[2], {})))
+        answer = r.json()
+        if isinstance(answer, dict) and "job_id" in answer:
+            answer = kb.events("it", answer["job_id"])
+        said.append((method, route, name, r.status_code, _without_times(answer)))
+
+    BODIES = {"/api/rag/collections": {"name": "mine"}, "/api/rag/extract": {"filename": "a.md", "content_b64": files[0]["content_b64"]},
+              "/api/rag/embedding": {"model": "bge-small-en-v1.5"}}
+    routes = sorted(_routes(), key=lambda r: (r[0] == "DELETE", r[1], r[0]))
+    for _round in range(2):
+        for method, route in routes:
+            for name in ("only me", "others", "nowhere", "mine") if "{name}" in route else ("",):
+                step(method, route, name)
+    step("GET", "/api/rag/collections")
+    return said
+
+
+def _without_times(answer):
+    if isinstance(answer, dict):
+        return {k: "when" if k in ("created", "ts", "time", "at", "started", "finished") else _without_times(v)
+                for k, v in answer.items() if k not in ("job_id", "id")}
+    if isinstance(answer, list):
+        return [_without_times(v) for v in answer]
+    return re.sub(r"\d+(\.\d+)? ?m?s\b", "N s", answer) if isinstance(answer, str) else answer
+
+
+@pytest.mark.parametrize("roots", [False, True], ids=["no folders", "own folders"])
+@pytest.mark.parametrize("right", RIGHTS)
+def test_every_route_answers_a_key_without_access_as_if_there_were_nothing(tmp_path, monkeypatch, right, roots):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "b.md").write_text("bicycles for two", encoding="utf-8")
+    own = {"rag_roots": [str(shared)]} if roots else {}
+    beside = Install(tmp_path / "beside", monkeypatch).key("it", RIGHTS[right], **own).key("other", ["rag"])
+    for name in ("only me", "others"):
+        beside.ask("owner", "POST", name=name)
+        beside.upload("owner", "a.md", "the owner writes marmalade", name)
+        Collection(name).add_paths([shared])
+        Collection(name).reembed(embed_fn=lambda texts: [[1.0, 0.0, 0.0]] * len(texts))
+    beside.access("owner", coll="only me")
+    beside.access("keys", "other", coll="others")
+    one = _everything_a_key_can_ask(beside, shared)
+    alone = Install(tmp_path / "alone", monkeypatch).key("it", RIGHTS[right], **own).key("other", ["rag"])
+    two = _everything_a_key_can_ask(alone, shared)
+    assert len(one) == len(two) > 80 and {(m, r) for m, r, *_ in one} == _routes()
+    told = [(a, b) for a, b in zip(one, two, strict=True) if a != b]
+    assert not told, f"{len(told)} differ, first: {told[0]}"
+    assert len({r for _m, r, _n, status, _a in two if status == 200}) >= (5 if right == "finds" else 8)
+    assert beside.names("owner") and {"only me", "others"} <= set(beside.names("owner"))
+    assert beside.found("owner", "marmalade", "only me") == 1
+
+
+# --------------------------------------------------------------------------- #
+#  The choice                                                                   #
+# --------------------------------------------------------------------------- #
+
+def test_only_the_ticked_keys_use_it_and_what_their_right_says(kb):
+    assert kb.found("adds", "marmalade") == kb.found("full", "marmalade") == 1
+    said = kb.access("keys", "adds")
+    assert said["who"] == "keys" and {k["name"]: k["may"] for k in said["keys"]} == {"full": False, "adds": True, "finds": False}
+    assert [kb.found(who, "marmalade") for who in ("owner", "adds", "full", "finds")] == [1, 1, 404, 404]
+    kb.upload("adds", "mine.md", "pears")
+    assert kb.ask("adds", "POST", "/kb/remove-doc", path="upload:a.md").status_code == 403
+    assert kb.access("owner")["who"] == "owner" and kb.names("adds") == [] and kb.names("owner") == ["kb"]
+    assert kb.access("all")["who"] == "all" and [kb.names(w) for w in RIGHTS] == [["kb"]] * 3
+    assert Collection("kb").dir == rag_dir() / "kb" and "only_keys" not in Collection("kb")._meta
+
+
+def test_the_list_and_the_details_tell_only_the_owner(kb):
+    kb.access("keys", "adds")
+    assert kb.ask("owner", "GET").json()["collections"][0]["access"]["who"] == "keys"
+    assert kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "keys"
+    for body in (kb.ask("adds", "GET").text, kb.ask("adds", "GET", "/kb").text, kb.ask("owner", "GET", "/kb").text):
+        assert "only_keys" not in body and kb.hash_of("adds") not in body
+    assert "access" not in kb.ask("adds", "GET").json()["collections"][0] and "access" not in kb.ask("adds", "GET", "/kb").json()
+
+
+def test_no_key_no_question_and_closed_stays_closed(kb):
+    kb.access("owner")
+    for name in RIGHTS:
+        assert auth.revoke_key(kb.ids[name])
+    assert kb.ask("owner", "GET", "/kb").json()["access"] is None
+    kb.key("later", ["rag"])
+    assert kb.names("later") == [] and kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "owner"
+
+
+def test_removed_new_and_admin_keys(kb):
+    kb.key("boss", ["admin"], allow_privileged=True)
+    said = kb.access("keys", "adds")
+    assert "boss" not in {k["name"] for k in said["keys"]} and kb.found("boss", "marmalade") == 1
+    auth.revoke_key(kb.ids["adds"])
+    assert kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "owner"
+    assert kb.key("new", ["rag"]).found("new", "marmalade") == 404
+    assert kb.ask("boss", "PUT", "/kb/access", who="all").status_code == 200 and kb.found("new", "marmalade") == 1
+
+
+def test_only_the_owner_sets_it_and_only_with_keys_there_are(kb):
+    for who in RIGHTS:
+        assert kb.ask(who, "PUT", "/kb/access", who="owner").status_code == 403
+    assert kb.ask("owner", "PUT", "/kb/access", who="keys", keys=["no such id"]).status_code == 400
+    assert kb.ask("owner", "PUT", "/nowhere/access", who="owner").status_code == 404
+    assert kb.names("finds") == ["kb"]
+
+
+def test_a_name_that_is_taken(kb):
+    kb.access("owner")
+    for who in ("full", "adds"):
+        r = kb.ask(who, "POST", name="kb")
+        assert (r.status_code, r.json()["detail"]) == (409, "This name is not available.")
+    assert "opened" not in Collection("kb")._meta
+
+
+# --------------------------------------------------------------------------- #
+#  Where it lies                                                                #
+# --------------------------------------------------------------------------- #
+
+def _seen_by_0_3_7():
+    """What ``collection_names`` of 0.3.7 lists."""
+    return sorted(p.name for p in rag_dir().iterdir() if p.is_dir() and (p / "meta.json").is_file())
+
+
+def test_an_older_version_does_not_see_it_and_a_second_one_of_that_name_gets_another(kb):
+    kb.access("owner")
+    assert _seen_by_0_3_7() == [] and collection_names() == ["kb"]
+    old = rag_dir() / "kb"
+    old.mkdir()
+    (old / "meta.json").write_text(json.dumps({"name": "kb", "docs": {}}), encoding="utf-8")
+    assert kb.names("owner") == ["kb", "kb (2)"] and kb.names("full") == ["kb (2)"]
+    assert kb.found("owner", "marmalade") == 1
+
+
+@pytest.mark.parametrize("damage", ["no json", "[]", '{"docs": {}}', '{"docs": {}, "only_keys": 7}', '{"docs": {}, "only_keys": [{}]}'])
+def test_damaged_it_is_only_for_the_owner(kb, damage):
+    kb.access("keys", "adds")
+    (rag_dir() / ".closed" / "kb" / "meta.json").write_text(damage, encoding="utf-8")
+    for who in RIGHTS:
+        assert kb.names(who) == [] and kb.found(who, "marmalade") == 404 and kb.ask(who, "GET", "/kb").status_code == 404
+    assert kb.names("owner") == ["kb"] and kb.found("owner", "marmalade") == 1
+
+
+def test_a_folder_that_cannot_be_moved_leaves_it_as_it_is(kb, monkeypatch):
+    def refused(src, dst):
+        raise PermissionError(13, "in use")
+    with monkeypatch.context() as m:
+        m.setattr(store.os, "rename", refused)
+        r = kb.ask("owner", "PUT", "/kb/access", who="owner")
+        assert r.status_code == 409 and "Nothing was changed" in r.json()["detail"]
+    assert kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "all" and kb.found("finds", "marmalade") == 1
+    kb.access("owner")
+    with monkeypatch.context() as m:
+        m.setattr(store.os, "rename", refused)
+        assert kb.ask("owner", "PUT", "/kb/access", who="all").status_code == 409
+    assert kb.found("finds", "marmalade") == 404
+
+
+@pytest.mark.parametrize("before, after", [(None, []), (["x"], None)], ids=["closing", "opening"])
+def test_broken_off_after_the_move_it_is_closed(kb, monkeypatch, before, after):
+    set_access("kb", before)
+    with monkeypatch.context() as m:
+        m.setattr(Collection, "_save_meta", lambda self: (_ for _ in ()).throw(OSError("power cut")))
+        with pytest.raises(OSError):
+            set_access("kb", after)
+    assert [kb.found(who, "marmalade") for who in ("owner", *RIGHTS)] == [1, 404, 404, 404]
+
+
+# --------------------------------------------------------------------------- #
+#  A key in use                                                                 #
+# --------------------------------------------------------------------------- #
+
+def test_a_run_of_a_key_ends_when_it_is_closed_to_it(kb):
+    from localm.jobmanager import JobCancelled
+    from localm.plugins.builtin.rag.plug import _job_progress
+    coll = Collection("kb", load=False)
+    coll.for_key = kb.hash_of("adds")
+    job = SimpleNamespace(stopped=False, push=lambda e: None, progress=lambda **k: None)
+    job.cancel = lambda: setattr(job, "stopped", True)
+    job.raise_if_cancelled = lambda: (_ for _ in ()).throw(JobCancelled()) if job.stopped else None
+    told, closing = _job_progress(job, coll), threading.Thread(target=set_access, args=("kb", []))
+
+    def progress(*args, **more):
+        told(*args, **more)
+        if not closing.ident:
+            closing.start()
+            end = time.monotonic() + 10
+            while not store.is_closing_to("kb", coll.for_key) and time.monotonic() < end:
+                time.sleep(0.01)
+            assert kb.found("adds", "marmalade") == 404, "not there from the first moment on"
+    with pytest.raises(JobCancelled):
+        coll.add_uploads([{"filename": f"{n}.md", "data": b"pears %d" % n} for n in range(3)],
+                         owner=False, sender=coll.for_key, limited=True, on_progress=progress)
+    closing.join(20)
+    assert list(Collection("kb")._meta["docs"]) == ["upload:a.md"] and kb.found("adds", "marmalade") == 404
+    assert store._CLOSING == {}
+
+
+def test_who_waited_for_the_lock_writes_nothing_to_the_old_place(kb):
+    waiting = Collection("kb", load=False)
+    waiting.for_key = kb.hash_of("adds")
+    kb.access("owner")
+    for write in (lambda: waiting.add_uploads([{"filename": "b.md", "data": b"pears"}], owner=False, sender=waiting.for_key),
+                  lambda: waiting.remove_doc("upload:a.md", sender=waiting.for_key),
+                  lambda: waiting.reembed(embed_fn=lambda t: [[1.0]] * len(t))):
+        with pytest.raises(NotThere):
+            write()
+    assert not (rag_dir() / "kb").exists()
+    owners = Collection("kb", load=False)
+    kb.access("all")
+    owners.add_uploads([{"filename": "b.md", "data": b"pears"}])
+    assert kb.found("finds", "pears") == 1 and not (rag_dir() / ".closed" / "kb").exists()
+
+
+def test_a_scheduled_job_of_a_key_without_access(kb):
+    from localm.plugins.builtin.jobs.runner import JobError, _run_rag
+    from localm.plugins.builtin.jobs.store import Job
+    job = Job(name="sync", task_kind="rag", prompt="", collection="kb", owner=kb.hash_of("full"))
+    assert "nothing to re-sync" not in _run_rag(job)
+    kb.access("keys", "adds")
+    with pytest.raises(JobError, match="There is no collection 'kb'"):
+        _run_rag(job)
+
+
+def test_making_a_job_on_it_tells_nothing(kb, tmp_path):
+    from fastapi import HTTPException
+
+    from localm.plugins.builtin.jobs.plug import _check_rag_job_confinement
+    outside, inside = tmp_path / "outside", tmp_path / "inside"
+    for folder in (outside, inside):
+        folder.mkdir()
+    (outside / "x.md").write_text("tandems", encoding="utf-8")
+    Collection("kb").add_paths([outside])
+    kb.key("jobs", ["rag", "jobs"], rag_roots=[str(inside)])
+    asked = Request({"type": "http", "method": "POST", "path": "/api/jobs", "query_string": b"", "app": kb.client.app,
+                     "headers": [(b"authorization", f"Bearer {kb.keys['jobs']}".encode())], "client": ("127.0.0.1", 1)})
+    with pytest.raises(HTTPException):
+        _check_rag_job_confinement("rag", "kb", asked)
+    kb.access("owner")
+    assert _check_rag_job_confinement("rag", "kb", asked) is _check_rag_job_confinement("rag", "nowhere", asked) is None
+
+
+# --------------------------------------------------------------------------- #
+#  Coder and terminal                                                           #
+# --------------------------------------------------------------------------- #
+
+def _tools(key):
+    from localm.plugins.coder.tools.rag import tool_rag_list_collections, tool_rag_search
+    return tool_rag_list_collections(Path("."), _key=key).output, tool_rag_search(Path("."), "kb", "marmalade", _key=key).output
+
+
+def test_the_coders_tools_ask_the_key(kb):
+    kb.key("none", ["coder:full", "chat"], allow_privileged=True)
+    before = _tools(None)
+    assert "marmalade" in before[1] and _tools(kb.hash_of("full"))[1] == before[1]
+    kb.access("keys", "adds")
+    assert _tools(None) == before and "marmalade" in _tools(kb.hash_of("adds"))[1]
+    for who in ("full", "none"):
+        listed, found = _tools(kb.hash_of(who))
+        assert "No RAG collections" in listed and "No RAG collection named 'kb'. No collections" in found, who
+
+
+def test_a_key_without_knowledge_is_not_offered_them_and_the_model_names_no_key(kb, tmp_path):
+    from localm.plugins.coder.parser import ToolCall
+    from localm.plugins.coder.tools.rag import KNOWLEDGE_TOOLS, withheld_knowledge_tools
+    from localm.plugins.coder.tools.registry import TOOL_REGISTRY
+    from tests.plugins.coder.test_rag_tools import _agent
+    kb.key("none", ["coder:full"], allow_privileged=True)
+    assert withheld_knowledge_tools(kb.hash_of("none")) == withheld_knowledge_tools("") == KNOWLEDGE_TOOLS <= set(TOOL_REGISTRY)
+    assert withheld_knowledge_tools(None) == withheld_knowledge_tools(kb.hash_of("finds")) == frozenset()
+    kb.access("owner")
+    agent = _agent(tmp_path, auto_approve=True)
+    call = lambda run: run._execute_tool_body(ToolCall("rag_list_collections", {"_key": None}, "", 0, 0), False).output  # noqa: E731
+    assert "kb" in call(agent)
+    agent.knowledge_key = kb.hash_of("full")
+    assert "No RAG collections" in call(agent) and "No RAG collections" in call(_agent(tmp_path, auto_approve=True, parent=agent))
+
+
+def test_the_terminal(kb):
+    from localm.cli.rag import rag_group
+
+    def run(*args):
+        r = CliRunner().invoke(rag_group, args)
+        return r.exit_code, " ".join(r.output.split())
+    assert run("access", "kb") == (0, "kb: every key with Knowledge")
+    assert run("access", "kb", "--key", "adds", "--key", "finds")[1].startswith("kb: only you, key '")
+    assert kb.names("finds") == ["kb"] and kb.names("full") == [] and "only you, key" in run("list")[1]
+    assert run("access", "kb", "--only-me") == (0, "kb: only you") and kb.names("finds") == []
+    assert "marmalade" in run("query", "kb", "marmalade")[1]
+    assert run("access", "kb", "--everyone")[0] == 0 and kb.names("full") == ["kb"]
+    assert run("access", "kb", "--key", "nobody")[0] == run("access", "kb", "--everyone", "--only-me")[0] == 2
+    assert run("access", "nowhere", "--only-me")[0] == 1

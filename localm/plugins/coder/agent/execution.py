@@ -54,6 +54,7 @@ from ..tools.base import (
     restricted_write_refusal,
 )
 from ..tools.diagnostics import DIAGNOSED_TOOLS
+from ..tools.rag import KNOWLEDGE_TOOLS
 from ..audit import SessionMode
 from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
@@ -589,6 +590,7 @@ class _ExecutionMixin:
         always_confirm: set
         confirm_handler: Any
         may_choose_search: bool
+        knowledge_key: Any
         schedules: Any
         _search_lock: Any
         _project_map: Any
@@ -2124,6 +2126,10 @@ class _ExecutionMixin:
         if (call.name in ("search_replace", "git_status", "git_diff", "git_log")
                 or call.name in DIAGNOSED_TOOLS):
             args["_restricted"] = self.restricted
+        # Whose Knowledge is searched. Injected after the copy, so a model-supplied
+        # "_key" cannot win.
+        if call.name in KNOWLEDGE_TOOLS:
+            args["_key"] = self.knowledge_key
         # In patch mode the read tools see the session's captured writes; outside
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:

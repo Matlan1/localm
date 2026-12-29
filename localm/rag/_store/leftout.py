@@ -34,6 +34,11 @@ from .names import Names
 _LEFT_OUT = "left_out"
 _ARCHIVES = "archive_keys"
 _CHOSEN_KEYS = "chosen_keys"
+
+# The keys that may use the collection besides the owner; absent: every key with Knowledge.
+_ONLY_KEYS = "only_keys"
+# The folder below rag/ in which the collections with that list lie.
+_CLOSED_DIR = ".closed"
 _REMOVED = "removed"
 
 # Set in the docs entry of a file a key other than the owner's uploaded, and of
@@ -112,6 +117,20 @@ def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optiona
     return "inside" if archive and (archive["in"] or archive["no_text"]) else None
 
 
+class NotThere(ValueError):
+    """The collection is not there for the key that writes to it, or was deleted."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"No such collection: {name}")
+
+
+class NameTaken(ValueError):
+    """A key asked for a collection with the name of one it may not use."""
+
+    def __init__(self) -> None:
+        super().__init__("This name is not available.")
+
+
 class NotYours(ValueError):
     """A key that may change only what it added asked to change something else."""
 
@@ -133,6 +152,15 @@ def tidy_left_out(meta: dict) -> dict:
             del meta[name]
         elif name != _CHOSEN_KEYS and any(not isinstance(r, dict) for r in meta.get(name, {}).values()):
             meta[name] = {p: rec for p, rec in meta[name].items() if isinstance(rec, dict)}
+    return meta
+
+
+def with_only_keys(meta: dict, coll_dir: Path) -> dict:
+    """*meta* with a well-formed ``_ONLY_KEYS`` when the collection is closed: it has that
+    list, or lies in ``_CLOSED_DIR``. A list that is missing or damaged there is empty."""
+    if _ONLY_KEYS in meta or coll_dir.parent.name == _CLOSED_DIR:
+        held = meta.get(_ONLY_KEYS)
+        meta[_ONLY_KEYS] = [k for k in held if isinstance(k, str)] if isinstance(held, list) else []
     return meta
 
 
@@ -537,13 +565,16 @@ class _CollectionLeftOut:
                 and only_for_owner(source, entry, archives.get(source)) == "key"}
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
-        """Whether the collection is there for the key *sender*: not when it holds only
+        """Whether the collection is there for the key *sender*: not when only other keys
+        may use it (``_ONLY_KEYS``), not when it holds only
         documents that key is not shown, and not when it is empty and a key deleted it,
         unless a key made one of this name since."""
         return self._shown_in(self._meta, sender)
 
     @classmethod
     def _shown_in(cls, meta: dict, sender: Optional[str]) -> bool:
+        if sender is not None and _ONLY_KEYS in meta and sender not in meta[_ONLY_KEYS]:
+            return False
         docs, opened = meta.get("docs"), opened_block(meta)
         if sender is None or not isinstance(docs, dict) or opened.get("by"):
             return True

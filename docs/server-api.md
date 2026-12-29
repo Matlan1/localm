@@ -1526,6 +1526,7 @@ create, upload, add, remove and delete, of its own only. These routes exist whil
 | `POST /collections` | Makes an empty one: `{"name"}` |
 | `GET /collections/{name}` | One collection with its documents in `docs` |
 | `DELETE /collections/{name}` | Deletes it and its index |
+| `PUT /collections/{name}/access` | Sets who may use it: `who` is `all`, `owner` or `keys`, with the ids of the [keys](#api-key-endpoints) in `keys`. Owner only. The list and the details show it to the owner as `access`. |
 | `POST /collections/{name}/add` | Adds files and folders of this computer. Runs as a job. |
 | `POST /collections/{name}/upload` | Adds files you send. Runs as a job. |
 | `POST /collections/{name}/query` | Searches it |

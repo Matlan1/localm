@@ -8,6 +8,8 @@ document's name."""
 
 import logging
 
+from types import SimpleNamespace
+
 import pytest
 
 from localm import _log_digest as ld
@@ -59,7 +61,7 @@ NAMES = ("secret-report.pdf", "settlement.docx", "secret.pdf", "D:/Legal")
 
 
 def _drive(job):
-    cb = plug._job_progress(job)
+    cb = plug._job_progress(job, SimpleNamespace(name="kb", for_key=None))
     for line in LINES:
         cb(line)
     return cb
@@ -117,7 +119,7 @@ def test_identity_is_logged_at_debug_only_when_content_is_allowed(caplog, monkey
 
 def test_structured_progress_still_reaches_the_job(fresh_ring):
     job = _Job()
-    cb = plug._job_progress(job)
+    cb = plug._job_progress(job, SimpleNamespace(name="kb", for_key=None))
     cb("re-embedding 3/10 chunks of secret-report.pdf", phase="reembed", done=3,
        total=10, unit="chunks")
     assert job.progressed == [{"phase": "reembed", "done": 3, "total": 10, "unit": "chunks"}]

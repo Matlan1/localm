@@ -17,8 +17,8 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
-                      only_for_owner, opened_block, senders, tidy_left_out)
+from .leftout import (_ARCHIVES, _ONLY_KEYS, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
+                      only_for_owner, opened_block, senders, tidy_left_out, with_only_keys)
 
 # What a key other than the owner's gets of a document: no hash, size or time.
 _OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
@@ -105,6 +105,8 @@ class _CollectionIntrospection:
             # legitimately absent).
             "vector_degrade_reason": self.vector_degrade_reason,
             "vector_dim": self._vec_dim,
+            # Of a closed collection: the keys that may use it besides the owner.
+            **({"only_keys": self._meta[_ONLY_KEYS]} if _ONLY_KEYS in self._meta else {}),
         }
 
     def vector_dim(self) -> Optional[int]:
@@ -156,6 +158,7 @@ class _CollectionIntrospection:
                 "n_missing": stats["n_missing"] - sum(1 for d in kept_back if d.get("missing")),
                 "n_chunks": stats["n_chunks"] - sum(d.get("chunks") or 0 for d in kept_back),
                 "n_roots": len(cls._folders_for(meta, sender))}
+        told.pop("only_keys", None)
         if opened:
             told.update(created=opened["at"], name=opened["name"], corrupt=False,
                         chunks_bad_lines=0, vector_degrade_reason=None)
@@ -176,10 +179,15 @@ class _CollectionIntrospection:
 
     @classmethod
     def is_there_for(cls, name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
-        """``is_shown_to(sender)`` of the collection *name* from meta.json alone; True when
-        that cannot be read."""
-        found = cls._peek_meta(name, base) if sender is not None else None
-        return found is None or _CollectionLeftOut._shown_in(found[2], sender)
+        """``is_shown_to(sender)`` of the collection *name* from meta.json alone, and False
+        while it is being closed to that key. When it cannot be read: True for an open
+        collection, False for a closed one."""
+        if sender is None:
+            return True
+        found = cls._peek_meta(name, base)
+        if found is None:
+            return not _st.is_closed(name, base)
+        return not _st.is_closing_to(name, sender) and _CollectionLeftOut._shown_in(found[2], sender)
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
@@ -217,7 +225,7 @@ class _CollectionIntrospection:
             checked_name = _st._check_name(name)
         except ValueError:
             return None
-        coll_dir = (base or _st.rag_dir()) / checked_name
+        coll_dir = _st.collection_dir(checked_name, base)
         meta_path = coll_dir / "meta.json"
         if not meta_path.is_file():
             return None
@@ -228,7 +236,7 @@ class _CollectionIntrospection:
             return None
         if not isinstance(meta, dict):
             return None
-        return checked_name, coll_dir, meta
+        return checked_name, coll_dir, with_only_keys(meta, coll_dir)
 
     @classmethod
     def _stats_from_meta(cls, checked_name: str, coll_dir: Path,
@@ -266,6 +274,7 @@ class _CollectionIntrospection:
             # Absent when the cache does not carry this field; the collection
             # then falls back to the cold load-and-backfill path below once.
             "vector_dim": cache.get("vector_dim"),
+            **({"only_keys": meta[_ONLY_KEYS]} if _ONLY_KEYS in meta else {}),
         }
 
     @classmethod
@@ -398,11 +407,11 @@ class _CollectionIntrospection:
         cache."""
         base = base or _st.rag_dir()
         checked_name = _st._check_name(name)
-        coll_dir = base / checked_name
         try:
             with collection_write_lock(
-                    lock_path_for(coll_dir), collection=checked_name,
+                    lock_path_for(base / checked_name), collection=checked_name,
                     op="a stats-cache backfill", timeout=0):
+                coll_dir = _st.collection_dir(checked_name, base)
                 try:
                     finish_save(coll_dir)
                     finished = True

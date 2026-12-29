@@ -1095,6 +1095,7 @@ export function syncKeyChatLine() {
   const can = [...document.querySelectorAll("#key-scopes .key-scope-cb")]
     .some((c) => c.checked && (c.value === "chat" || c.value === "admin"));
   line.textContent = t(can ? "settings.keys.newCanChat" : "settings.keys.newCannotChat");
+  $("key-coder-note").hidden = !tickedKeyScopes().includes("coder:full");
   $("key-knowledge-note").hidden = !tickedKeyScopes().some((s) => s === "rag" || s.startsWith("rag:"));
   const ends = $("key-change-ends");
   if (!ends) return;

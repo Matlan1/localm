@@ -430,6 +430,9 @@ class Agent(
         # server (jobs_run.folder_jobs): jobctl.ANY for the owner, a key's
         # principal, or None when the caller is not known.
         self.job_viewer: Any = getattr(parent, "job_viewer", None)
+        # The key (its hash) whose right to Knowledge the tools of tools/rag.py ask at each
+        # call; None for the owner.
+        self.knowledge_key: Optional[str] = getattr(parent, "knowledge_key", None)
         # The raw, pre-episodic-preamble text of this session's first task/
         # message - captured once in loop.py's run_task/chat, restored by
         # resume_checkpoint() so it survives a pause/resume. save_checkpoint()

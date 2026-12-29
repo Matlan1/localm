@@ -169,6 +169,30 @@ If a key with `rag:add` uploads `plan.md` and somebody else's `plan.md` is there
 before version 0.3.8 belong to nobody: only you and keys with `rag` can remove them. What such a key adds is always made
 searchable by meaning when an embedding model is there, and a file you removed stays out, also when the key names it.
 
+## Who may use a collection
+
+Every key with a right to Knowledge can use every collection, also a new one. You can change that for each collection: click
+**info** in its row on the Knowledge page and choose under **Who may use this collection?**
+
+- **Every key with Knowledge**
+- **Only me**
+- **Only these keys**, and tick them
+
+The question is there when you have such a key. In a terminal it is `localm rag access NAME` with `--everyone`, `--only-me` or
+`--key KEYNAME`.
+
+For any other key the collection does not exist: not in the list, a search, a chat, the coder or a scheduled job. This holds at
+once: what such a key is adding right now is stopped, and text that is already in a chat stays there. If a key wants to make a
+collection with that name, it is told that the name is not available. A key you make later gets such a collection only when you
+tick it, and if its file is damaged, only you can use it.
+
+Two kinds of keys reach every collection: those with `admin`, and those with `coder:full`, which can read every file on this
+computer through commands.
+
+LocaLM moves such a collection to `rag/.closed` in its data folder. Version 0.3.7 and older do not look there: after going back to
+one of them nobody sees the collection, and it is there again with the newer version. If you made one with the same name in the
+meantime, that one is called `NAME (2)`.
+
 ## Which folders can be indexed
 
 The Knowledge page and the HTTP API can read your home folder, the folder LocaLM was started in, and the folders you allow.

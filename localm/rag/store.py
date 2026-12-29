@@ -2,7 +2,8 @@
 """
 Persistent document collections ("knowledge bases").
 
-Layout - one directory per collection under ``<data dir>/rag/``:
+Layout - one directory per collection under ``<data dir>/rag/``, or under
+``<data dir>/rag/.closed/`` when only some keys, or only the owner, may use it:
 
     rag/<name>/meta.json      {"name", "created",
                                "docs": {path: {mtime, size, chunks}},
@@ -33,7 +34,9 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import itertools
 import json
+import logging
 import os  # noqa: F401
 import re
 import time
@@ -43,7 +46,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from localm.jsonl import split_jsonl  # noqa: F401
 from localm.pathsafe import is_unc_or_device_path
-from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
+from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write, retry_refused
 from .bm25 import BM25
 from .collection_lock import (CollectionLockedError, collection_write_lock,
                               lock_path_for, wait_budget)
@@ -67,7 +70,8 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
-from ._store.leftout import (_BY, _MADE_BY, _OPENED, KeyRun, NotYours, _below,
+from ._store.leftout import (_BY, _CLOSED_DIR, _MADE_BY, _ONLY_KEYS, _OPENED, KeyRun, NameTaken,
+                             NotThere, NotYours, _below,
                              _CollectionLeftOut, maybe_archive, opened_block)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
@@ -87,6 +91,8 @@ from ._store.vectors import (  # noqa: F401
     _vectors_finite, _warn_numpy_degrade, _well_formed_vectors)
 
 
+_log = logging.getLogger(__name__)
+
 # Printable, 1-64 characters, no control chars, no path separators, no
 # Windows-reserved punctuation, and no ".". See
 # test_dot_rejected_would_collide_with_lock_sibling.
@@ -102,6 +108,29 @@ _RESERVED_NAMES = {"con", "prn", "aux", "nul",
 def rag_dir() -> Path:
     from localm.config import home_dir
     return home_dir() / "rag"
+
+
+def collection_dir(name: str, base: Optional[Path] = None) -> Path:
+    """Where the collection *name* (a checked name) lies: in ``_CLOSED_DIR`` when it is
+    closed there, else directly below *base*, whether it exists or not."""
+    base = base or rag_dir()
+    closed = base / _CLOSED_DIR / name
+    return closed if (closed / "meta.json").is_file() else base / name
+
+
+def is_closed(name: str, base: Optional[Path] = None) -> bool:
+    """Whether *name* is a collection that lies in ``_CLOSED_DIR``."""
+    return bool(_NAME_RE.match(name)) and collection_dir(name, base).parent.name == _CLOSED_DIR
+
+
+# The keys that keep a collection which is being closed now, by the casefolded name.
+_CLOSING: dict[str, frozenset] = {}
+
+
+def is_closing_to(name: str, sender: Optional[str]) -> bool:
+    """Whether the collection *name* is being closed to the key *sender* right now."""
+    keep = _CLOSING.get(name.casefold())
+    return keep is not None and sender is not None and sender not in keep
 
 
 def check_collection_name(name: str) -> str:
@@ -126,8 +155,59 @@ def collection_names(base: Optional[Path] = None) -> list[str]:
     base = base or rag_dir()
     if not base.is_dir():
         return []
-    return sorted(p.name for p in base.iterdir()
-                  if p.is_dir() and (p / "meta.json").is_file())
+    names = [p.name for folder in (base, base / _CLOSED_DIR) if folder.is_dir()
+             for p in folder.iterdir() if p.is_dir() and (p / "meta.json").is_file()]
+    for name in [n for n in names if (base / n / "meta.json").is_file() and is_closed(n, base)]:
+        names.remove(name)
+        if other := _name_apart(name, base):
+            names.append(other)
+    return sorted(set(names))
+
+
+def _name_apart(name: str, base: Path) -> Optional[str]:
+    """Give the open collection *name*, beside a closed one of that name, the next free
+    name with a number, and return that. None when its folder cannot be moved now, or no
+    such pair is there any more."""
+    other = next(n for i in itertools.count(2) for n in [f"{name[:58]} ({i})"]
+                 if not (base / n).exists() and not is_closed(n, base))
+    try:
+        retry_refused(lambda: os.rename(base / name, base / other))
+    except OSError as e:
+        _log.warning("RAG: the open collection %r could not get another name: %s", name, e)
+        return None
+    return other
+
+
+def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = None,
+               on_wait: Optional[Callable[[str], None]] = None) -> None:
+    """Let the owner and only *keys* (``principal_id``) use the collection *name*; with None
+    every key with Knowledge.
+
+    From the call on it is not there for any other key (``is_closing_to``), whose runs
+    on it end. Raises ``NotThere``, ``CollectionLockedError`` when a run does not
+    end in time, and ``OSError`` when its folder cannot be moved, as while another
+    program has one of its files open; then who may use it is as before."""
+    coll, budget = Collection(name, base, load=False), wait_budget()
+    local, folded = _collection_lock(name), name.casefold()
+    if keys is not None:
+        keys = _CLOSING[folded] = frozenset(keys)
+    try:
+        if not local.acquire(timeout=budget):
+            raise CollectionLockedError(name, None, budget, same_process=True)
+        try:
+            with coll._write_lock("a change of who may use it", on_wait):
+                if not coll.exists():
+                    raise NotThere(name)
+                coll._load(use_cache=False)
+                coll._move(closed=keys is not None)
+                coll._meta.pop(_ONLY_KEYS, None)
+                if keys is not None:
+                    coll._meta[_ONLY_KEYS] = sorted(keys)
+                coll._save_meta()
+        finally:
+            local.release()
+    finally:
+        _CLOSING.pop(folded, None)
 
 
 def delete_collection(name: str, base: Optional[Path] = None,
@@ -146,8 +226,7 @@ def delete_collection(name: str, base: Optional[Path] = None,
     underneath it."""
     import shutil
     base = base or rag_dir()
-    path = base / _check_name(name)
-    if not (path / "meta.json").is_file():
+    if not (collection_dir(_check_name(name), base) / "meta.json").is_file():
         return False
     # Bounds the in-process half too: refuses after the same budget instead of
     # queueing behind a re-sync.
@@ -156,8 +235,9 @@ def delete_collection(name: str, base: Optional[Path] = None,
     if not local.acquire(timeout=budget):
         raise CollectionLockedError(name, None, budget, same_process=True)
     try:
-        with collection_write_lock(lock_path_for(path), collection=name,
+        with collection_write_lock(lock_path_for(base / name), collection=name,
                                    op="a delete", on_wait=on_wait):
+            path = collection_dir(name, base)
             if not (path / "meta.json").is_file():
                 return False      # someone else deleted it while we waited
             if sender is not None:
@@ -207,14 +287,14 @@ def record_embedding_model_refs(base: Optional[Path] = None) -> list:
         found = Collection._peek_meta(name, base)
         if found is None or not found[2].get("embedding_model"):
             continue
-        coll_dir = found[1]
         local = _collection_lock(name)
         if not local.acquire(timeout=wait_budget()):
             busy.append(name)
             continue
         try:
-            with collection_write_lock(lock_path_for(coll_dir), collection=name,
+            with collection_write_lock(lock_path_for(base / name), collection=name,
                                        op="recording a model ID"):
+                coll_dir = collection_dir(name, base)
                 try:
                     finish_save(coll_dir)
                 except OSError:
@@ -267,7 +347,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         instance is empty until a method that loads under the collection's
         lock (``add_paths``, ``add_uploads``, ...) runs."""
         self.name = _check_name(name)
-        self.dir = (base or rag_dir()) / self.name
+        self._base = base or rag_dir()
+        self.dir = collection_dir(self.name, self._base)
+        # The key whose request or job writes to it, None for the owner (``_write_lock``).
+        self.for_key: Optional[str] = None
         self._use_cache = cache
         self._meta: dict = {}
         self._chunks: list[dict] = []
@@ -340,17 +423,34 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
         The wait is reported through the caller's existing progress channel.
 
-        Once held, a save an earlier writer left pending is finished.
+        Once held, where the collection lies is looked up again, a save an earlier
+        writer left pending is finished, and ``NotThere`` is raised when the collection
+        is not there for the key ``for_key`` any more.
         """
         with collection_write_lock(
-                lock_path_for(self.dir), collection=self.name, op=op,
+                lock_path_for(self._base / self.name), collection=self.name, op=op,
                 on_wait=on_progress):
+            self.dir = collection_dir(self.name, self._base)
             finish_save(self.dir)
+            if not self.is_there_for(self.name, self.for_key, self._base):
+                raise NotThere(self.name)
             yield
+
+    def _move(self, closed: bool) -> None:
+        """Move the folder to where a *closed* or an open collection lies. Raises
+        ``OSError`` when that is refused, with nothing moved. Caller must hold the locks."""
+        to = self._base / _CLOSED_DIR / self.name if closed else self._base / self.name
+        if to == self.dir:
+            return
+        to.parent.mkdir(parents=True, exist_ok=True)
+        with _files_changing(self.dir), _files_changing(to):
+            retry_refused(lambda: os.rename(self.dir, to))
+        self.dir = to
 
     def create(self, sender: Optional[str] = None) -> Collection:
         """Create the collection if it does not exist yet, for the key *sender* (None:
-        the owner). One that exists and is not shown to that key is opened to it.
+        the owner). One that exists and is not shown to that key is opened to it, or
+        ``NameTaken`` raised when only other keys may use it.
 
         Takes the write lock and re-checks existence inside it. The fast path
         (already exists) takes no lock at all."""
@@ -360,6 +460,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if self.exists():
                 self._load(use_cache=False)
                 if not self.is_shown_to(sender):
+                    if _ONLY_KEYS in self._meta:
+                        raise NameTaken
                     self._meta[_OPENED] = {"at": time.time(), "name": self.name, "by": [sender]}
                     self._save_meta()
                 return self
