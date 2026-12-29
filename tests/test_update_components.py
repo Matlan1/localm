@@ -989,7 +989,8 @@ def test_a_cut_write_of_the_record_leaves_it_as_it_was(tmp_path, home, monkeypat
     assert not list(snap.glob("*.tmp"))
 
 
-@pytest.mark.parametrize("fails", [False, True], ids=["kept", "snapshot-fails"])
+@pytest.mark.parametrize("fails", [None, OSError, KeyboardInterrupt],
+                         ids=["kept", "snapshot-fails", "interrupted"])
 def test_a_record_that_could_not_be_read_keeps_the_rollback_refused(tmp_path, home,
                                                                   monkeypatch, fails):
     inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
@@ -1000,16 +1001,42 @@ def test_a_record_that_could_not_be_read_keeps_the_rollback_refused(tmp_path, ho
 
     if fails:
         def broken(*a, **k):
-            raise OSError("disk full")
+            raise fails("stopped")
 
         monkeypatch.setattr(uc, "_snapshot_uv", broken)
-        with pytest.raises(OSError):
+        with pytest.raises(fails):
             uc.snapshot(["uv"], snap, root=inst, add=True)
     else:
         uc.snapshot(["koboldcpp"], snap, root=inst, add=True)
         uc.snapshot(["sdcpp"], snap, root=inst, add=True)
 
     assert not uc.snapshot_readable(snap)
+
+
+def test_a_lost_record_stays_as_it_is_when_its_mark_cannot_be_written(tmp_path, home,
+                                                                      monkeypatch):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
+    snap = tmp_path / "updates" / "backup-components"
+    uc.snapshot(["sdcpp"], snap, root=inst)
+    (snap / uc.STATE_FILE).write_text('{"root": ', encoding="utf-8")
+    _full_disk(monkeypatch)
+
+    with pytest.raises(OSError, match="disk full"):
+        uc.snapshot(["koboldcpp"], snap, root=inst, add=True)
+
+    assert (snap / uc.STATE_FILE).read_text(encoding="utf-8") == '{"root": '
+    assert not uc.snapshot_readable(snap)
+
+
+def test_a_lost_mark_of_another_backup_does_not_refuse_its_rollback(tmp_path, home):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
+    snap = tmp_path / "updates" / "backup-components"
+    uc.snapshot(["sdcpp"], snap, root=inst)
+    (snap / uc.STATE_FILE).write_text('{"root": ', encoding="utf-8")
+    uc.snapshot(["koboldcpp"], snap, root=inst, add=True, for_backup="0.3.0")
+
+    assert not uc.snapshot_readable(snap, "0.3.0")
+    assert uc.snapshot_readable(snap, "0.3.1")
 
 
 def test_the_record_is_written_after_windows_refused_the_replace(tmp_path, home, monkeypatch):

@@ -2200,16 +2200,17 @@ def snapshot_is_for(src, version: Optional[str]) -> bool:
     return not kept or not version or kept == version
 
 
-def snapshot_readable(src) -> bool:
+def snapshot_readable(src, version: Optional[str] = None) -> bool:
     """False when the snapshot *src* has a state file that cannot be read, or
-    one that marks an earlier record as lost (what it kept cannot be restored);
-    True otherwise, also without a state file."""
+    one that marks an earlier record as lost and belongs to the backup of
+    *version* (:func:`snapshot_is_for`): what it kept cannot be restored. True
+    otherwise, also without a state file."""
     path = Path(src) / STATE_FILE
     if not path.exists():
         return True
     state = _read_json(path)
     return (isinstance(state, dict) and isinstance(state.get("components"), dict)
-            and not state.get("lost_earlier"))
+            and not (state.get("lost_earlier") and snapshot_is_for(src, version)))
 
 
 def _restore_deps(installed_root: Path, src: Path, info: dict, say: Callable) -> list:
@@ -2317,22 +2318,27 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
     ``<dest>/state.json``. An earlier snapshot in *dest* is discarded first;
     with *add* it is kept instead and only the components it does not hold yet
     are added (what it already holds is the older state, the one a rollback
-    needs). With *add*, an earlier record that cannot be read is marked as lost
-    in the new one (:func:`snapshot_readable` is then False). *for_backup* names
-    the version the update backup holds (:func:`snapshot_is_for`). Raises OSError; what this call kept is removed
-    again when the snapshot cannot be completed."""
+    needs). With *add*, an earlier record that cannot be read is first replaced
+    by one marking it as lost (:func:`snapshot_readable` is then False), before
+    anything is removed or copied. *for_backup* names the version the update
+    backup holds (:func:`snapshot_is_for`). Raises OSError; what this call kept
+    is removed again when the snapshot cannot be completed."""
     dest = Path(dest)
     root = Path(root)
     loaded = _read_json(dest / STATE_FILE) if add else None
     fresh = not loaded or not isinstance(loaded.get("components"), dict)
     state: dict = {"root": str(root.resolve()), "components": {}}
-    lost = bool(add and fresh and (dest / STATE_FILE).exists())
-    if fresh:
+    if add and fresh and (dest / STATE_FILE).exists():
+        state["lost_earlier"] = True
+        if for_backup:
+            state["backup_version"] = for_backup
+        _write_state(dest / STATE_FILE, state)
+        _empty_but_for_state(dest)
+        fresh = False
+    elif fresh:
         discard(dest)
     elif loaded is not None:
         state = loaded
-    if lost:
-        state["lost_earlier"] = True
     if for_backup and not state.get("backup_version"):
         state["backup_version"] = for_backup
     dest.mkdir(parents=True, exist_ok=True)
@@ -2356,13 +2362,6 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
     except (OSError, shutil.Error) as e:
         if fresh:
             discard(dest)
-            if lost:
-                try:
-                    dest.mkdir(parents=True, exist_ok=True)
-                    _write_state(dest / STATE_FILE, {**state, "components": {}})
-                except OSError as w:
-                    _warn("update: could not record that the kept components were lost "
-                          "in %s: %s", dest, w)
         else:
             for name in added:
                 _drop_one(dest, name, state["components"].pop(name, None)
@@ -2376,6 +2375,21 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
                 _warn("update: could not rewrite the kept components state %s: %s", dest, w)
         raise OSError(str(e)) from None
     return state
+
+
+def _empty_but_for_state(src: Path) -> None:
+    """Remove everything in the snapshot folder *src* except its state file. What
+    cannot be removed is reported in the log."""
+    for entry in src.iterdir():
+        if entry.name == STATE_FILE:
+            continue
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(_long(entry))
+            else:
+                entry.unlink()
+        except OSError as e:
+            _warn("update: could not remove %s: %s", entry, e)
 
 
 def restore(src, *, root, home=None, say: Optional[Callable] = None,
