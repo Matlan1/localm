@@ -96,12 +96,14 @@ def quiet(monkeypatch, tmp_path):
     monkeypatch.setattr(instances, "restore_own", lambda removed: None)
     monkeypatch.setattr(hs, "_restart_env_before", {})
     monkeypatch.setattr(hs, "restart_waiting", None)
-    clock, slept = [0.0], []
+    clock = [0.0]
+    import threading
     import time
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    me, real = threading.get_ident(), time.monotonic
+    monkeypatch.setattr(time, "monotonic",
+                        lambda: clock[0] if threading.get_ident() == me else real())
 
     def sleep(seconds):
-        slept.append(seconds)
         clock[0] += seconds
     from tests._thread_sleep import own_thread_only
     monkeypatch.setattr(time, "sleep", own_thread_only(sleep))
@@ -126,6 +128,42 @@ def test_the_tries_are_1_2_5_and_then_every_10_seconds(quiet, monkeypatch):
     assert hs.restart_waiting is None and restart_record.ENV not in os.environ
 
 
+def _refused_twice(monkeypatch) -> list:
+    tried = []
+
+    def execv(*args):
+        tried.append(1)
+        if len(tried) < 3:
+            raise OSError(2, "No such file or directory")
+    monkeypatch.setattr(os, "execv", execv)
+    return tried
+
+
+def test_a_restart_that_cleared_the_guard_itself_keeps_trying(quiet, monkeypatch):
+    tried = _refused_twice(monkeypatch)
+
+    hs._execv_restart(8642, "abc", watched=False, armed=True)
+
+    assert len(tried) == 3
+
+
+def test_a_record_that_cannot_be_written_does_not_end_the_restart(quiet, monkeypatch):
+    from localm import bugreport
+    cleared = []
+    monkeypatch.setattr(bugreport, "armed_instance_id", lambda: None if cleared else "abc")
+    monkeypatch.setattr(bugreport, "disarm_crash_guard",
+                        lambda home=None, instance_id=None: cleared.append(instance_id))
+
+    def unwritable(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(restart_record, "hand_over", unwritable)
+    tried = _refused_twice(monkeypatch)
+
+    hs._execv_restart(8642, "abc", watched=True, armed=True)
+
+    assert cleared == ["abc"] and len(tried) == 3
+
+
 def test_after_a_handed_over_update_a_refused_start_ends_the_process(quiet, monkeypatch):
     ended = []
 
@@ -146,10 +184,8 @@ def test_after_a_handed_over_update_a_refused_start_ends_the_process(quiet, monk
 
 
 def test_the_freeze_recovery_leaves_a_restart_that_keeps_trying(monkeypatch):
-    import threading
     monkeypatch.setattr(hs, "restart_waiting", "No such file or directory")
-    monkeypatch.setattr(hs, "_do_restart", lambda **kw: threading.Event().wait())
-    monkeypatch.setattr(threading.Thread, "join", lambda self, timeout=None: None)
+    monkeypatch.setattr(hs, "_do_restart", lambda **kw: True)
     monkeypatch.setattr(hs, "_execv_restart", lambda *a, **kw: pytest.fail("a second re-exec"))
     app = type("App", (), {"state": type("State", (), {})()})()
     hs._hang_restart_action(app)

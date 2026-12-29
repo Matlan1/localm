@@ -7471,8 +7471,15 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         me = procs.current()
         if me is not None:
             _set_restart_var("LOCALM_RESTARTED_FROM", f"{me.pid}-{me.start}")
-        if watched and instance_id and _hand_restart_to_the_watchdog(port, instance_id):
-            blocked = restart_record.block_stops()
+        # From here on *armed* says that a cleared crash guard means a stop: not when
+        # this restart cleared it itself.
+        armed = armed and watched
+        if watched and instance_id:
+            guarded = bugreport.armed_instance_id() == instance_id
+            if _hand_restart_to_the_watchdog(port, instance_id):
+                blocked = restart_record.block_stops()
+            elif guarded:
+                armed = armed and bugreport.armed_instance_id() == instance_id
         procs.ended(os.getpid())
         delays = itertools.chain(_RETRY_DELAYS, itertools.repeat(_RETRY_DELAYS[-1]))
         while True:

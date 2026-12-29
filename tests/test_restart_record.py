@@ -296,14 +296,13 @@ def test_localm_stop_ends_a_restart_that_is_still_starting(tmp_path, monkeypatch
 def server(tmp_path, monkeypatch, crash_dir):
     from localm.inference import http_server as hs
     monkeypatch.setattr(bugreport, "_crash_dir", lambda home=None: crash_dir)
-    monkeypatch.setattr(hs, "_resume_after_failed_restart", lambda: None)
     monkeypatch.setattr(hs, "_restart_env_before", {})
     monkeypatch.setattr(instances, "unregister_own", lambda iid: None)
     monkeypatch.setattr(instances, "restore_own", lambda removed: None)
     return hs
 
 
-def test_the_record_is_written_for_the_re_exec_and_dropped_when_it_is_refused(server, crash_dir, monkeypatch):
+def test_the_record_is_written_for_the_re_exec_and_dropped_when_a_stop_ends_it(server, crash_dir, monkeypatch):
     seen = {}
 
     def execv(exe, argv):
@@ -312,10 +311,11 @@ def test_the_record_is_written_for_the_re_exec_and_dropped_when_it_is_refused(se
         seen["marker"] = (crash_dir / "server-crash.abc.marker").exists()
         raise OSError(2, "No such file or directory")
     monkeypatch.setattr(os, "execv", execv)
+    from localm import portmux
+    monkeypatch.setattr(portmux, "stop_asked", lambda: bool(seen))
     _marker(crash_dir)
     server._set_restart_env()
-    with pytest.raises(OSError):
-        server._execv_restart(8642, "abc", watched=True)
+    server._execv_restart(8642, "abc", watched=True)
     assert seen["marker"] is False
     assert seen["record"]["variables"]["LOCALM_RESTART_IN_PROGRESS"]
     assert not restart_record.path(crash_dir, "abc").exists()
