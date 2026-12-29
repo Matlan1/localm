@@ -181,10 +181,9 @@ def _git(cwd: Path, *args: str, timeout: int = 10, env: Optional[dict] = None,
 
 # git's settings for a restricted session: paths as the project folder sees them,
 # letters outside ASCII as they are, and no setting of the repository or the user
-# that changes the shape of the output (colour codes, submodule headings).
+# that puts colour codes into the output.
 _RESTRICTED_GIT_CONFIG = ("status.relativePaths=true", "core.quotePath=false",
-                          "color.ui=never", "color.diff=never", "color.status=never",
-                          "diff.submodule=short", "status.submoduleSummary=false")
+                          "color.ui=never", "color.diff=never", "color.status=never")
 # Wide enough that git's summary never shortens a file name to "...".
 _RESTRICTED_STAT = ("--stat-width=5000", "--stat-name-width=4096", "--stat-graph-width=40")
 
@@ -206,7 +205,7 @@ def _restricted_words(prefix: str) -> Callable[[str], str]:
 
     def words(text: str) -> str:
         if above:
-            text = above.sub(lambda found: "../" * (found.lastindex - 1), text)
+            text = above.sub(lambda found: "../" * ((found.lastindex or 1) - 1), text)
         text = _QUOTED_PATH.sub(r"\1<path>\1", text)
         return _BARE_PATH.sub("<path>", _ENDING_PATH.sub("<path>", text))
     return words

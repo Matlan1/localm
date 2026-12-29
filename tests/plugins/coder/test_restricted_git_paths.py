@@ -141,12 +141,12 @@ def test_a_warning_about_a_file_above_the_project_names_it_from_the_project(tmp_
 
 
 def test_long_folder_names_are_not_shortened_into_the_answer(tmp_path):
-    above = "confidential-workspace-area-of-somebody/and-a-second-long-folder-name"
+    above = "o" * 60 + "/SECRETCLIENT"
     repo = tmp_path / "repo"
     proj = repo / above / "proj"
     proj.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
-    name = "module_with_a_rather_long_name_for_the_summary.py"
+    name = "m.py"
     (proj / name).write_bytes(b"one\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "start")
@@ -160,7 +160,7 @@ def test_long_folder_names_are_not_shortened_into_the_answer(tmp_path):
     for staged in (False, True):
         said = _said(tool_git_diff(proj, staged=staged, _restricted=True))
         assert name in said
-        assert "workspace-area" not in said and "second-long" not in said
+        assert "SECRETCLIENT" not in said
 
 
 def test_a_submodule_setting_names_no_folder_above(tmp_path):
@@ -208,6 +208,11 @@ def test_an_apostrophe_in_a_folder_name_hides_the_whole_path(tmp_path):
 
 def test_another_owner_of_the_repository_names_no_path(tmp_path, monkeypatch):
     proj = _repository(tmp_path / "Jane's secret-client")
+    empty = tmp_path / "empty.gitconfig"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     result = tool_git_log(proj, _restricted=True)
+    assert "dubious ownership" in result.output
     assert "secret-client" not in result.output and "Jane" not in result.output
