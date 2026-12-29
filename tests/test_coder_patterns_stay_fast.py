@@ -238,7 +238,7 @@ def every_pattern() -> dict[tuple, str]:
     return found
 
 
-# The time of the processor for this thread; on Windows, with its steps of 15.6 ms, the clock.
+# The processor time of this thread; on Windows the clock.
 _clock = time.perf_counter if sys.platform == "win32" else time.thread_time
 
 
