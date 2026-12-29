@@ -19,6 +19,7 @@ from localm.textlang import BEFORE_NOT, as_one
 
 from ..bm25 import BM25, ENGLISH_STOP_WORDS, tokenize
 from .cache import _COLLECTION_CACHE
+from .leftout import senders
 from .types import EmbedFn, RerankFn
 from .vectors import _cosine, _maxnorm, _vectors_finite, _warn_numpy_degrade
 
@@ -161,17 +162,18 @@ class _CollectionSearch:
     _note_vector_degrade: Callable[..., None]
     embedding_model: Callable[[], Optional[str]]
     embedding_model_mixed: Callable[[], bool]
-    _closed_sources: Callable[[], set]
+    _closed_sources: Callable[..., set]
     _snapshot_ref: Optional[weakref.ref]
 
-    def open_view(self):
-        """This collection as everybody but the owner searches it: without the
-        documents ``_closed_sources`` names, whose words change neither the hits
-        nor their scores. This instance itself when there are none."""
+    def open_view(self, sender: Optional[str] = None):
+        """This collection as the key *sender* (``principal_id``), or every key but the
+        owner's, searches it: without the documents ``_closed_sources`` names, whose words
+        change neither the hits nor their scores. This instance itself when there are none.
+        The view of a key that may search more than the others is made for this call only."""
         index = self._lexical_index()
 
-        def build():
-            closed = self._closed_sources()
+        def build(sender=None):
+            closed = self._closed_sources(sender)
             if not closed:
                 return False, 0
             keep = [i for i, c in enumerate(self._chunks) if c.get("source") not in closed]
@@ -188,6 +190,9 @@ class _CollectionSearch:
                     extra += view._norm_matrix.nbytes
             return view, extra
 
+        if sender and any(sender in senders(e) for e in self._meta.get("docs", {}).values()):
+            view = build(sender)[0]
+            return copy.copy(view) if view else self
         snap = self._snapshot_ref() if self._snapshot_ref is not None else None
         view = _COLLECTION_CACHE.open_view(snap, build) if snap is not None else build()[0]
         return copy.copy(view) if view else self

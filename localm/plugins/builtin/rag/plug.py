@@ -1005,7 +1005,8 @@ async def rag_collections(request: Request):
     (``_as_other_key_sees``)."""
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
-    from localm.inference.http_server import caller_is_operator, effective_rag_roots
+    from localm.inference.http_server import (caller_is_operator, effective_rag_roots,
+                                              principal_id)
     loop = asyncio.get_running_loop()
     owner = caller_is_operator(request)
     names = collection_names()
@@ -1024,7 +1025,8 @@ async def rag_collections(request: Request):
         peeked.update(fresh)
     if not owner:
         for n in names:
-            peeked[n] = {k: v for k, v in _as_other_key_sees(peeked[n]).items() if k != "docs"}
+            peeked[n] = {k: v for k, v in _as_other_key_sees(
+                peeked[n], principal_id(request)).items() if k != "docs"}
     # loaded_dim() answers from whatever embedder is already resident and never
     # loads one. Executor-offloaded because it blocks on the same embedder lock a
     # concurrent model load can hold for its full duration. It is None when nothing
@@ -1054,14 +1056,17 @@ async def rag_create(req: RagCreateRequest):
 _OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
 
 
-def _as_other_key_sees(detail: dict) -> dict:
-    """*detail* (``Collection.detail``) for a key that is not the owner's: without
-    ``left_out`` and without the key files, which its numbers do not count either; of
-    every other document only ``_OPEN_DOC_FIELDS``."""
-    hidden = [d for d in detail["docs"] if d.get("only_for_owner") == "key"]
-    shown = [{k: d[k] for k in _OPEN_DOC_FIELDS if k in d}
-             for d in detail["docs"] if d.get("only_for_owner") != "key"]
-    return {**{k: v for k, v in detail.items() if k != "left_out"}, "docs": shown,
+def _as_other_key_sees(detail: dict, sender: str) -> dict:
+    """*detail* (``Collection.detail``) for the key *sender* (``principal_id``), not the
+    owner's: without ``left_out`` and without the key files it did not send too, which
+    its numbers do not count either; of every other document only ``_OPEN_DOC_FIELDS``."""
+    shown: list = []
+    hidden: list = []
+    for d in detail["docs"]:
+        hide = d.get("only_for_owner") == "key" and sender not in d["sent_by"]
+        (hidden if hide else shown).append(d)
+    return {**{k: v for k, v in detail.items() if k != "left_out"},
+            "docs": [{k: d[k] for k in _OPEN_DOC_FIELDS if k in d} for d in shown],
             "n_docs": len(shown),
             "n_missing": detail["n_missing"] - sum(1 for d in hidden if d.get("missing")),
             "n_chunks": detail["n_chunks"] - sum(d.get("chunks") or 0 for d in hidden)}
@@ -1074,7 +1079,8 @@ async def rag_detail(name: str, request: Request):
     split and the same ``load_and_maybe_backfill()`` cold path - see its docstring.
     ``docs()`` is meta.json-only and cheap; it is ``stats()``'s eager
     ``Collection(name)`` construction that would pay a full-corpus read just for
-    this page. For any other key see ``_as_other_key_sees``."""
+    this page. The owner gets of ``sent_by`` the number. For any other key see
+    ``_as_other_key_sees``."""
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection
     loop = asyncio.get_running_loop()
@@ -1094,7 +1100,11 @@ async def rag_detail(name: str, request: Request):
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
     import localm.inference.http_server as _hs
-    return peeked if _hs.caller_is_operator(request) else _as_other_key_sees(peeked)
+    if not _hs.caller_is_operator(request):
+        return _as_other_key_sees(peeked, _hs.principal_id(request))
+    for doc in peeked["docs"]:
+        doc["sent_by"] = len(doc["sent_by"])
+    return peeked
 
 
 @_router.delete("/api/rag/collections/{name}")
@@ -1311,7 +1321,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     if len(req.files) > 50:
         raise HTTPException(400, "Too many files in one upload (max 50)")
     import localm.inference.http_server as _hs
-    owner = _hs.caller_is_operator(request)
+    owner, sender = _hs.caller_is_operator(request), _hs.principal_id(request)
     if req.key_files and not owner:
         raise HTTPException(403, "Only the owner can send key_files. The files of this "
                                  "upload go in whole without it.")
@@ -1356,7 +1366,8 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 force=req.reindex, allow_vector_loss=req.confirm,
-                owner=owner, key_files=req.key_files, on_progress=_job_progress(job))
+                owner=owner, key_files=req.key_files, on_progress=_job_progress(job),
+                sender=None if owner else sender)
         except (ValueError, CollectionLockedError) as e:
             # A dimension change, or another process still writing this collection:
             # reported on the stream rather than a crash.
@@ -1368,8 +1379,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         _push_index_summary(job, result)
         return True
 
-    from localm.inference.http_server import principal_id
-    job = jobs.start_fn("rag-upload", _index, owner=principal_id(request))
+    job = jobs.start_fn("rag-upload", _index, owner=sender)
     return {"job_id": job.id}
 
 
@@ -1410,7 +1420,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         raise HTTPException(400, "Empty query")
     k = max(1, min(req.k, 20))
     import localm.inference.http_server as _hs
-    owner = _hs.caller_is_operator(request)
+    owner, sender = _hs.caller_is_operator(request), _hs.principal_id(request)
     self_embed, _, _ = _self_services(request)
     loop = asyncio.get_running_loop()
 
@@ -1424,7 +1434,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         if key_roots and not coll.is_confined_to(key_roots):
             raise HTTPException(403, _CONFINED_DETAIL)
         if not owner:
-            coll = coll.open_view()
+            coll = coll.open_view(sender)
         from localm.config import load_config
         from localm.rag.rerank import rerank_plan
         cfg = load_config()

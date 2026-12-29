@@ -17,7 +17,7 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import _ARCHIVES, _CollectionLeftOut, only_for_owner, tidy_left_out
+from .leftout import _ARCHIVES, _CollectionLeftOut, only_for_owner, senders, tidy_left_out
 
 if TYPE_CHECKING:
     from localm.rag.store import Collection
@@ -105,6 +105,7 @@ class _CollectionIntrospection:
         for doc in docs:
             if why := only_for_owner(doc["path"], doc, archives.get(doc["path"])):
                 doc["only_for_owner"] = why
+            doc["sent_by"] = senders(doc)
         return {**stats, "docs": docs,
                 "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)}
 

@@ -532,7 +532,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     force: bool = False,
                     allow_vector_loss: bool = False,
                     model_name: Optional[str] = None,
-                    owner: bool = True, key_files: bool = False) -> dict:
+                    owner: bool = True, key_files: bool = False,
+                    sender: Optional[str] = None) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -554,6 +555,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         or the collection has them already, and the result carries
         ``left_out_keys``; for any other caller they go in.
 
+        *sender*: the key (``principal_id``) of a caller that is not the owner. When it
+        sends exactly the content of a document only the owner may search, that key may
+        search it too from then on (``open_view``); re-indexing such a document changes
+        nothing else about who may search it.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -571,7 +577,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared, owner=owner, key_files=key_files)
+                    prepared=prepared, owner=owner, key_files=key_files, sender=sender)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,

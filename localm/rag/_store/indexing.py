@@ -26,7 +26,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path
-from .leftout import (_BY_KEY, _CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
+from .leftout import (_CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
                       _CollectionLeftOut)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
@@ -757,7 +757,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 key, filename, digest, None, only, lambda d=data: d,
                 lambda choice, _data, d=data, name=filename: _st.extract_bytes(
                     d, name, describe_image_fn=describe, transcribe_audio_fn=transcribe,
-                    on_progress=say, archive_keys=choice), whole=not owner)
+                    on_progress=say, archive_keys=choice),
+                whole=not owner and not keys.is_owners_upload(key, digest))
             ready[digest] = _Ready(len(data), None, digest, outcome, choice)
         return ready
 
@@ -771,10 +772,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                             allow_vector_loss: bool = False,
                             model_name: Optional[str] = None,
                             prepared: Optional[dict] = None,
-                            owner: bool = True, key_files: bool = False) -> dict:
+                            owner: bool = True, key_files: bool = False,
+                            sender: Optional[str] = None) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
-        *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*:
-        see ``add_uploads``.
+        *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*,
+        *sender*: see ``add_uploads``.
 
         Mirrors the per-document body of _add_paths_locked (chunk -> embed ->
         replace-prior-chunks -> record meta), but sourced from in-memory bytes with
@@ -791,6 +793,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         transcribe = _checked(transcribe_audio_fn, say)
         embed_broken = embed_fn is None
         keys = KeyRun(self, owner, key_files)
+        closed = self._closed_sources() if not owner else set()
         n_total = len(uploads)
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
@@ -816,7 +819,13 @@ class _CollectionIndexing(_CollectionLeftOut):
                     if same else None)
             if same and only is None:
                 skipped += 1
-                _finished(n_done, f"skip {filename} (unchanged)")
+                note = ""
+                if sender and key in closed:
+                    known.update(keys.upload_marks(key, digest, "", True, sender))
+                    note = "; searches with this key find it now"
+                elif keys.is_owners_upload(key, digest) and keys.leaves_out(key):
+                    note = "; its files that look like keys are not in this collection"
+                _finished(n_done, f"skip {filename} (unchanged{note})")
                 continue
             tried = None if force else self._tried_before(key, len(data), digest)
             if tried is not None:
@@ -830,7 +839,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                                          archive_keys=choice)
 
             outcome, choice = keys.read(key, filename, digest, prepared.get(digest), only,
-                                        lambda d=data: d, extract, whole=not owner)
+                                        lambda d=data: d, extract,
+                                        whole=not owner and not keys.is_owners_upload(key, digest))
             if isinstance(outcome, ExtractError):
                 keys.note(key, digest, outcome, choice)
                 if only is not None and isinstance(outcome, NoTextToIndex):
@@ -871,7 +881,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             self._meta["docs"][key] = {
                 "size": len(data), "hash": digest, "uploaded": True,
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
-                **({} if owner else {_BY_KEY: True}),
+                **keys.upload_marks(key, digest, text, key in closed, sender),
             }
             _finished(n_done, f"indexed {filename} "
                               f"({count_noun(len(new_chunks), 'chunk')})")

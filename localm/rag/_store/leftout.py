@@ -35,6 +35,10 @@ _CHOSEN_KEYS = "chosen_keys"
 _BY_KEY = "uploaded_by_key"
 _KEY_FILE = "key_file"
 
+# In the docs entry of an upload only the owner may search: the keys (``principal_id``)
+# that sent exactly this content too and may search it as well.
+_SENT_BY = "sent_by"
+
 # When each folder was last looked at. Not one of the files a snapshot is made of.
 _LOOKED_FILE = "looked.json"
 
@@ -89,6 +93,12 @@ def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optiona
             or not source.startswith("upload:") and is_own_secret(source)):
         return "key"
     return "inside" if archive and (archive["in"] or archive["no_text"]) else None
+
+
+def senders(entry: dict) -> list:
+    """The keys that may search the document of *entry* besides the owner (``_SENT_BY``)."""
+    sent = entry.get(_SENT_BY)
+    return sent if isinstance(sent, list) else []
 
 
 def tidy_left_out(meta: dict) -> dict:
@@ -174,6 +184,31 @@ class KeyRun:
         return not self.owner and bool(
             (self._block("docs").get(source) or {}).get(_KEY_FILE)
             or maybe_archive(name) and self.held(source))
+
+    def is_owners_upload(self, source: str, digest: str) -> bool:
+        """Whether the upload *source* with the content *digest* is one the collection has
+        as the owner's, or as nobody's, and the run is another key's."""
+        known = self._block("docs").get(source) or {}
+        return not self.owner and known.get("hash") == digest and not known.get(_BY_KEY)
+
+    def upload_marks(self, source: str, digest: str, text: str, closed: bool,
+                     sender: Optional[str]) -> dict:
+        """The marks of the docs entry of the upload *source* that was read now. Who may
+        search unchanged content stays as it is, plus *sender* when it is *closed*."""
+        known = self._block("docs").get(source) or {}
+        if known.get("hash") != digest:
+            known = {}
+        if not self.owner and not self.is_owners_upload(source, digest):
+            return {_BY_KEY: True}
+        sent = [*senders(known), *([sender] if closed and sender else [])]
+        name = member_parts(source.removeprefix("upload:"))[-1]
+        return {**({_KEY_FILE: True} if known.get(_KEY_FILE)
+                   or self.owner and _is_key_name(name, text) else {}),
+                **({_SENT_BY: list(dict.fromkeys(sent))} if sent else {})}
+
+    def leaves_out(self, source: str) -> bool:
+        """Whether the archive *source* holds key files the collection does not."""
+        return bool((self._block(_ARCHIVES).get(source) or {}).get("left"))
 
     def held(self, source: str) -> frozenset:
         """The key files of the archive *source* that the collection holds, or was
@@ -377,9 +412,9 @@ class _CollectionLeftOut:
         return {source for source, entry in (self._meta.get("docs") or {}).items()
                 if only_for_owner(source, entry, archives.get(source)) == "key"}
 
-    def _closed_sources(self) -> set:
+    def _closed_sources(self, sender: Optional[str] = None) -> set:
         """The documents only the owner may search: key files, and archives holding
-        some. A document another key uploaded is none."""
+        some. A document another key uploaded is none, nor one the key *sender* sent too."""
         docs, run = self._meta.get("docs") or {}, KeyRun(self)
         closed: set = set()
         seen: set = set()
@@ -389,7 +424,7 @@ class _CollectionLeftOut:
                 continue
             seen.add(source)
             entry = docs.get(source) or {}
-            if not entry.get(_BY_KEY) and (
+            if not entry.get(_BY_KEY) and not (sender and sender in senders(entry)) and (
                     entry.get(_KEY_FILE)
                     or _is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
