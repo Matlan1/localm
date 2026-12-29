@@ -389,6 +389,23 @@ def start_model_setting() -> str:
         return ""
 
 
+def start_model_problem(name: str) -> tuple:
+    """``(usable, note)`` for *name*, the start_model_setting(): whether it names a model that
+    can load at the start, and the sentence saying why it cannot, "" when it can or when
+    the model list cannot be read. ``(False, "")`` for none and for a start without a
+    model. Reads the file system."""
+    if not name or name.startswith(":"):
+        return False, ""
+    try:
+        sys.path.insert(0, str(REPO_DIR))
+        from localm.config import load_registry
+        from localm.model_manager.start_model import set_at_start, start_problem
+        problem = start_problem(name, load_registry())
+        return not problem, set_at_start(name, problem) if problem else ""
+    except Exception:
+        return False, ""
+
+
 def model_display_name(name: str, label: str | None) -> str:
     """The dropdown entry of model *name*: the scan state word *label* in
     brackets before the name, or the bare name when *label* is empty."""
@@ -980,18 +997,18 @@ class Launcher(tk.Tk):
         that just wrote the registry itself - no folder scan needed to see it)."""
         if not sync:
             self._run_in_background(
-                lambda: (load_models(), load_model_scan()),
-                lambda out: self._apply_models(out[0], out[1]))
+                lambda: (load_models(), load_model_scan(), start_model_problem(self._start_model)),
+                lambda out: self._apply_models(*out))
             return
         self._set_busy(True)
         self._start_ticker("Checking models folder")
 
         def work():
             result, error = sync_models_dir_safe()
-            return result, error, load_models(), load_model_scan()
+            return (result, error, load_models(), load_model_scan(),
+                    start_model_problem(self._start_model))
 
-        self._run_in_background(
-            work, lambda out: self._refresh_done(out[0], out[2], out[1], out[3]))
+        self._run_in_background(work, lambda out: self._refresh_done(*out))
 
     def _run_in_background(self, work, done) -> None:
         """Run *work* on a worker thread and call *done* with its return value
@@ -1027,14 +1044,17 @@ class Launcher(tk.Tk):
             return
         done(value)
 
-    def _apply_models(self, models: list, scan: dict) -> None:
+    def _apply_models(self, models: list, scan: dict, start: tuple) -> None:
         # The "no model" sentinel always leads the list so the Web GUI can be
         # launched with nothing loaded even when usable models are registered.
         # Deduplicates [NO_MODEL_LABEL] + models before it reaches the widget.
         # *scan* is load_model_scan(): name -> (scan state word, warning).
+        # *start* is start_model_problem() of the model set in Settings, which counts
+        # until the user picks another: shown when it can load, else no model.
+        usable, note = start if self._start_model else (False, "")
         seen = set()
         names = []
-        for v in [NO_MODEL_LABEL] + models:
+        for v in [NO_MODEL_LABEL] + models + ([self._start_model] if usable else []):
             if v not in seen:
                 seen.add(v)
                 names.append(v)
@@ -1046,11 +1066,10 @@ class Launcher(tk.Tk):
             self._display_to_name[shown] = n
             values.append(shown)
         self.model_box["values"] = values
-        start = self._start_model
-        self._start_note = (
-            f"{start} is set to load at start but is no longer available. Choose another one "
-            "here or in Settings." if start and not start.startswith(":") and start not in names else "")
-        if self.model.get() not in names:
+        self._start_note = f"{note} You can choose another one here or in Settings." if note else ""
+        if usable or note:
+            self.model.set(self._start_model if usable else NO_MODEL_LABEL)
+        elif self.model.get() not in names:
             self.model.set(models[0] if models else NO_MODEL_LABEL)
         self._model_changed()
 
@@ -1062,10 +1081,14 @@ class Launcher(tk.Tk):
         return self._start_model or self._remembered_model
 
     def _model_picked(self, _event=None) -> None:
-        """The user chose a dropdown entry: store the registered name."""
+        """The user chose a dropdown entry: store the registered name. Any but the model
+        set in Settings ends following that setting."""
         shown = self.model_display.get()
-        self._start_model = self._start_note = ""
-        self.model.set(self._display_to_name.get(shown, shown))
+        name = self._display_to_name.get(shown, shown)
+        self._start_note = ""
+        if name != self._start_model:
+            self._start_model = ""
+        self.model.set(name)
 
     def _model_changed(self) -> None:
         """Show the selected model's dropdown entry and its scan warning."""
@@ -1079,11 +1102,11 @@ class Launcher(tk.Tk):
         else:
             self.model_warn.grid_remove()
 
-    def _refresh_done(self, result, models: list, error: str | None = None,
-                      scan: dict | None = None) -> None:
+    def _refresh_done(self, result, error: str | None, models: list, scan: dict,
+                      start: tuple) -> None:
         self._stop_ticker()
         self._set_busy(False)
-        self._apply_models(models, scan or {})
+        self._apply_models(models, scan, start)
         if error:
             self.status_msg(f"Could not check the models folder: {error}",
                             error=True)
@@ -1194,15 +1217,17 @@ class Launcher(tk.Tk):
                 msg = out[-1] if out else ""
             except Exception as e:
                 msg = str(e)
-            return ok, msg, load_models(), load_model_scan()
+            return (ok, msg, load_models(), load_model_scan(),
+                    start_model_problem(self._start_model))
 
         self._run_in_background(
-            work, lambda out: self._register_done(out[0], out[1], before, out[2], out[3]))
+            work, lambda out: self._register_done(out[0], out[1], before, *out[2:]))
 
-    def _register_done(self, ok: bool, msg: str, before: set, current: list, scan: dict) -> None:
+    def _register_done(self, ok: bool, msg: str, before: set, current: list, scan: dict,
+                       start: tuple) -> None:
         self._stop_ticker()
         self._set_busy(False)
-        self._apply_models(current, scan)
+        self._apply_models(current, scan, start)
         new = sorted(set(current) - before)
         if ok and new:
             self._start_model = self._start_note = ""
@@ -1357,12 +1382,13 @@ class Launcher(tk.Tk):
             self.status_msg(bad, error=True)
             return None
 
+        # While the note says that the model set in Settings cannot load, and that one is still
+        # set, the server is told nothing: it reads the setting itself, at every restart too,
+        # and says on its page what is wrong.
+        silent = self._start_note and start_model_setting() == self._start_model
+        named = [] if silent else ["--no-model"] if no_model else [model]
         if mode == "gui":
-            cmd += ["gui"]
-            if no_model:
-                cmd += ["--no-model"]
-            else:
-                cmd += [model]
+            cmd += ["gui", *named]
             # Expose the GUI on the LAN (phone access). A network bind turns on
             # built-in HTTPS automatically in the CLI - no TLS flag needed here.
             if self.host_lan.get():
@@ -1388,11 +1414,7 @@ class Launcher(tk.Tk):
             if self.debug.get():
                 cmd += ["--debug"]
         elif mode == "serve":
-            cmd += ["gui", "--api-mode", "--no-browser"]
-            if no_model:
-                cmd += ["--no-model"]
-            else:
-                cmd += [model]
+            cmd += ["gui", "--api-mode", "--no-browser", *named]
             if self.host_lan.get():
                 cmd += ["-H", "0.0.0.0"]
             if port:
