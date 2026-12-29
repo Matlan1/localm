@@ -107,11 +107,11 @@ test("three names stand in the line, a long one is cut, markup stays text", () =
 });
 
 for (const [code, words, expected] of [
-  ["en", "Do not run any tests.", 'not tested: your task says "Do not run any tests."'],
+  ["en", "Do not run any tests.", 'not tested: the task says "Do not run any tests."'],
   ["de", "Führe keine Tests aus.", "nicht getestet: in Ihrer Aufgabe steht „Führe keine Tests aus.“"],
-  ["es", "No ejecutes ninguna prueba.", "sin probar: tu tarea dice «No ejecutes ninguna prueba.»"],
+  ["es", "No ejecutes ninguna prueba.", "sin probar: la tarea dice «No ejecutes ninguna prueba.»"],
   ["fr", "N'exécute aucun test.", "non testé : votre tâche dit « N'exécute aucun test. »"],
-  ["en", 'do not run <b>x</b> "a" „b“ «c»\n{names} $& now', 'not tested: your task says "do not run <b>x</b> "a" „b“ «c»\n{names} $& now"'],
+  ["en", 'do not run <b>x</b> "a" „b“ «c»\n{names} $& now', 'not tested: the task says "do not run <b>x</b> "a" „b“ «c»\n{names} $& now"'],
 ]) {
   test(`the words of the task stand in the line in ${code}: ${words.slice(0, 20)}`, () => {
     const { window: win } = loadApp();

@@ -425,7 +425,6 @@
 },
 "except": {
   "chat.empty.yourModel": "The end of a sentence that greets the person.",
-  "coder.why.order": "The end of a sentence that quotes the person.",
   "chat.usage.mtpPaused.title": "The text is about the drafting itself, not about the setting of that name.",
   "settings.field.mtpDraftTokens.label": "The setting beside it has the same name without (MTP).",
   "imageInputs.editorHint": "The sheet a mask is painted on is a canvas.",
