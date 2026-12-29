@@ -212,6 +212,24 @@ test("a copy arriving from another tab leaves the box being typed in alone", asy
   assert.equal(a.row("dry").querySelector("details").open, true);
 });
 
+test("a request in a chat that is not on screen takes that chat's samplers", async () => {
+  const a = boot({ xtc_probability: 0.3 });
+  await a.plus();
+  const first = a.conv();
+  a.pick("DRY");
+  a.type(a.field("dry_multiplier"), "0.6");
+  a.row("xtc").querySelector("button").click();
+  const own = plain(a.win.chatParams().samplers);
+  assert.deepEqual(own, { ...DRY, dry_multiplier: 0.6, xtc_probability: 0 });
+  await a.plus();
+  a.pick("Mirostat");
+  const second = plain(a.win.chatParams().samplers);
+  assert.equal(second.mirostat, 2);
+  assert.deepEqual(plain(a.win.chatParams(first).samplers), own);
+  assert.deepEqual(plain(a.win.chatParams().samplers), second, "the chat on screen keeps its own");
+  assert.equal(a.row("dry"), null);
+});
+
 test("a persona keeps the samplers and brings them back", async () => {
   const a = boot();
   await a.plus();

@@ -3227,7 +3227,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   }
   const contextRouting = await maybeCompactConversation(conv, signal);
   if (signal.aborted) return { stopped: true, liveRow: null };
-  const params = chatParams();
+  const params = chatParams(conv);
   const webEnabled = webAccessOn();
   const messages = [];
   // Per-chat System prompt (the drawer) OVERRIDES; a blank drawer inherits the

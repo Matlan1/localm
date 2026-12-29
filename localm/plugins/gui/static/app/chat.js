@@ -260,7 +260,7 @@ export function estimateTokens(text) {
 }
 
 export function estimateConvTokens(conv) {
-  let total = estimateTokens($("p-system").value || "");
+  let total = estimateTokens(paramText(conv, "system"));
   for (const m of conv.messages) {
     if (m.refused) continue;
     total += estimateTokens(msgText(m)) + msgImages(m).length * 750 +
@@ -2607,6 +2607,17 @@ export const CONV_PARAM_FIELDS = {
 // The id of the conversation whose values the drawer fields currently show;
 // null when the fields belong to no conversation.
 let _paramsOwner = null;
+
+/** True when the drawer fields show the values of *conv*; also without a *conv*. */
+const inDrawer = (conv) => !conv || conv.id === _paramsOwner;
+
+/** The text of field *key* (CONV_PARAM_FIELDS) that belongs to *conv*: from the
+ *  drawer while that shows its values, else from conv.params. */
+function paramText(conv, key) {
+  if (inDrawer(conv)) return $(CONV_PARAM_FIELDS[key]).value || "";
+  const v = conv.params ? conv.params[key] : null;
+  return v == null ? "" : String(v);
+}
 
 /** Writes the drawer's per-conversation fields into conv.params (only the
  *  non-blank ones; the key is removed when all are blank). Returns true when
@@ -4970,31 +4981,34 @@ export function revertTo(conv, index) {
   });
 }
 
-export function chatParams() {
+/** The parameters of a request in *conv*, or those the drawer shows without a
+ *  *conv*: null for a blank one. */
+export function chatParams(conv = null) {
+  const shown = inDrawer(conv);
   // A value above the field's max is lowered to the max, and the field shows
-  // the value that is sent.
-  const num = (id) => {
-    const box = $(id);
-    const v = box.value.trim();
+  // the value that is sent when the drawer shows this conversation's values.
+  const num = (key) => {
+    const box = $(CONV_PARAM_FIELDS[key]);
+    const v = paramText(conv, key).trim();
     if (v === "") return null;
     const n = Number(v);
     const hi = box.max === "" ? NaN : Number(box.max);
     if (Number.isFinite(n) && Number.isFinite(hi) && n > hi) {
-      box.value = String(hi);
+      if (shown) box.value = String(hi);
       return hi;
     }
     return n;
   };
   return {
-    temperature: num("p-temperature"),
-    top_p: num("p-top-p"),
-    top_k: num("p-top-k"),
-    repeat_penalty: num("p-repeat-penalty"),
-    max_tokens: num("p-max-tokens"),
-    seed: num("p-seed"),
-    system: $("p-system").value.trim() || null,
-    grammar: $("p-grammar").value.trim() || null,
-    samplers: chatSamplers ? chatSamplers.body() : {},
+    temperature: num("temperature"),
+    top_p: num("top_p"),
+    top_k: num("top_k"),
+    repeat_penalty: num("repeat_penalty"),
+    max_tokens: num("max_tokens"),
+    seed: num("seed"),
+    system: paramText(conv, "system").trim() || null,
+    grammar: paramText(conv, "grammar").trim() || null,
+    samplers: chatSamplers ? chatSamplers.body(shown ? null : conv.params || {}) : {},
   };
 }
 
