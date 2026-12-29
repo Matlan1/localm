@@ -32,6 +32,8 @@ IMAGE = "image"
 MUSIC = "music"
 VIDEO = "video"
 RAG   = "rag"
+RAG_ADD = "rag:add"        # Knowledge: search, and add, change or remove only what the key added
+RAG_SEARCH = "rag:search"  # Knowledge: search only
 WEB   = "web"
 VOICE = "voice"
 MCP   = "mcp"
@@ -73,6 +75,15 @@ BUILTIN_PLUGIN_SCOPES: dict[str, str] = {
 # Capability variants that are not a plugin name of their own.
 EXTRA_SCOPES: dict[str, str] = {
     CODER_FULL: "AI coding agent - FULL: shell execution + edits (privileged)",
+    RAG_ADD: "Knowledge base - search and add; changes only what the key added",
+    RAG_SEARCH: "Knowledge base - search only",
+}
+
+# The wider scopes that include a scope, besides ADMIN.
+_INCLUDED_IN: dict[str, tuple[str, ...]] = {
+    CODER: (CODER_FULL,),
+    RAG_ADD: (RAG,),
+    RAG_SEARCH: (RAG_ADD, RAG),
 }
 
 # Scopes that are never granted implicitly or to an untrusted key.
@@ -119,13 +130,15 @@ def unknown_scope_refusal(scope_list, installed=()) -> str | None:
 
 def grants(held: set[str], required: str) -> bool:
     """Does a key holding *held* scopes satisfy *required*? ADMIN implies every
-    scope; coder:full implies the base coder scope, so a coder:full key passes
-    routes gated on plain coder."""
-    if ADMIN in held or required in held:
-        return True
-    if required == CODER and CODER_FULL in held:
-        return True
-    return False
+    scope; a wider scope includes the smaller ones of the same plugin
+    (``_INCLUDED_IN``), so a coder:full key passes routes gated on plain coder."""
+    return (ADMIN in held or required in held
+            or any(wider in held for wider in _INCLUDED_IN.get(required, ())))
+
+
+def is_part_of(smaller: str, scope: str) -> bool:
+    """Whether *smaller* is one of localm's smaller variants of *scope*."""
+    return scope in _INCLUDED_IN.get(smaller, ())
 
 
 def normalize(scopes) -> list[str]:

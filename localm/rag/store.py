@@ -67,7 +67,8 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
-from ._store.leftout import KeyRun, _CollectionLeftOut, maybe_archive
+from ._store.leftout import (_BY, _MADE_BY, _OPENED, KeyRun, NotYours, _below,
+                             _CollectionLeftOut, maybe_archive, opened_block)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
     collection_provenance_report, lexical_only_collection_names)
@@ -79,7 +80,7 @@ from ._store.sidecar import (  # noqa: F401
     _MAX_REJECTED_KEPT, _REJECTED_VECTORS, _CollectionSidecar)
 from ._store.types import (  # noqa: F401
     ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
-    EmbedTextRefused, ProgressFn, TranscribeAudioFn, kept_for_owner_sentence,
+    EmbedTextRefused, ProgressFn, TranscribeAudioFn,
     left_out_sentence, not_indexed_summary, removed_sentence)
 from ._store.vectors import (  # noqa: F401
     _NUMPY_DEGRADE_LOGGED, _NUMPY_IS_STUB, _cosine, _first_dim, _maxnorm, _numpy,
@@ -130,8 +131,15 @@ def collection_names(base: Optional[Path] = None) -> list[str]:
 
 
 def delete_collection(name: str, base: Optional[Path] = None,
-                      on_wait: Optional[Callable[[str], None]] = None) -> bool:
+                      on_wait: Optional[Callable[[str], None]] = None, *,
+                      sender: Optional[str] = None, limited: bool = False) -> bool:
     """Delete a collection, waiting for any in-flight write to finish first.
+    Returns False when there is none.
+
+    *sender*: the key that asks, None for the owner. What that key is not shown
+    (``Collection.hidden_from``) stays, and the collection with it. *limited*: it may
+    delete only a collection it made in which all it is shown is its own; raises
+    ``NotYours`` for any other.
 
     Deleting takes the same locks a write does. Raises ``CollectionLockedError``
     if another process's run does not finish in time, rather than deleting
@@ -152,6 +160,12 @@ def delete_collection(name: str, base: Optional[Path] = None,
                                    op="a delete", on_wait=on_wait):
             if not (path / "meta.json").is_file():
                 return False      # someone else deleted it while we waited
+            if sender is not None:
+                coll = Collection(name, base, cache=False)
+                if not coll.is_shown_to(sender):
+                    return False
+                if coll.keep_hidden(sender, limited):
+                    return True
             with _files_changing(path):
                 shutil.rmtree(path)
     finally:
@@ -334,20 +348,48 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             finish_save(self.dir)
             yield
 
-    def create(self) -> Collection:
-        """Create the collection if it does not exist yet.
+    def create(self, sender: Optional[str] = None) -> Collection:
+        """Create the collection if it does not exist yet, for the key *sender* (None:
+        the owner). One that exists and is not shown to that key is opened to it.
 
         Takes the write lock and re-checks existence inside it. The fast path
         (already exists) takes no lock at all."""
-        if self.exists():
+        if self.exists() and self.is_shown_to(sender):
             return self
         with _collection_lock(self.name), self._write_lock("a create"):
             if self.exists():
-                return self       # somebody else created it while we waited
+                self._load(use_cache=False)
+                if not self.is_shown_to(sender):
+                    self._meta[_OPENED] = {"at": time.time(), "name": self.name, "by": [sender]}
+                    self._save_meta()
+                return self
             self.dir.mkdir(parents=True, exist_ok=True)
-            self._meta = {"name": self.name, "created": time.time(), "docs": {}}
+            self._meta = {"name": self.name, "created": time.time(), "docs": {},
+                          **({_MADE_BY: sender} if sender else {})}
             self._save()
         return self
+
+    def keep_hidden(self, sender: str, limited: bool) -> bool:
+        """Take out what the key *sender* is shown, for a delete by that key; whether
+        something is left. Then the collection stays, for the owner alone (``_OPENED``), with
+        its records of removed documents and its folders, except those with nothing but
+        documents that go. Raises ``NotYours`` (see ``delete_collection``), changing nothing.
+        Caller must hold the locks."""
+        docs, hidden = self._meta["docs"], self.hidden_from(sender)
+        shown, opened = set(docs) - hidden, opened_block(self._meta)
+        if limited and (any(docs[d].get(_BY) != sender for d in shown)
+                        or sender not in opened.get("by", [self._meta.get(_MADE_BY)])):
+            raise NotYours
+        if not hidden and not opened:
+            return False
+        for root in () if opened else self.roots():
+            if any(_below(d, root) for d in shown) and not any(_below(d, root) for d in hidden):
+                del self._meta["roots"][root]
+        self._drop_docs(shown)
+        self._meta.pop(_MADE_BY, None)
+        self._meta[_OPENED] = {"at": time.time(), "name": self.name, "by": []}
+        self._save()
+        return True
 
     def add_paths(self, paths: list, *, embed_fn: Optional[EmbedFn] = None,
                   classify_fn: Optional[ClassifyFn] = None,
@@ -359,7 +401,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                   allow_vector_loss: bool = False,
                   model_name: Optional[str] = None,
                   key_files: bool = False, named_keys: Iterable[str] = (),
-                  known_only: bool = False) -> dict:
+                  known_only: bool = False, sender: Optional[str] = None,
+                  limited: bool = False) -> dict:
         """
         Index files/folders. Unchanged files (same size and content hash,
         whatever the mtime) are skipped; changed ones are re-indexed in place.
@@ -398,6 +441,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         *paths* goes in again. *known_only* takes only what is in the collection when the
         locks are held.
 
+        *sender*: the key (``principal_id``) that asks, None for the owner; a new document
+        keeps it. With *limited* that key may change only what it added: other documents
+        are left as they are and counted as skipped.
+
         *model_name*, like ``reembed()``'s, is the EMBEDDING model's name, only
         recorded (as ``embedding_model()``) the first time this collection is
         actually embedded - passing it when *embed_fn* is None is harmless, it is
@@ -411,7 +458,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
             policy=policy, force=force, key_files=key_files)
         with _collection_lock(self.name), self._write_lock("an index", on_progress):
-            self._load_reporting(on_progress)
+            self._load_reporting(on_progress if sender is None else None)
             with self._unchanged_on_refusal():
                 return self._add_paths_locked(
                     paths, embed_fn=embed_fn, classify_fn=classify_fn,
@@ -420,7 +467,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress=on_progress, policy=policy, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
                     prepared=prepared, key_files=key_files,
-                    named_keys=named_keys, known_only=known_only)
+                    named_keys=named_keys, known_only=known_only, sender=sender,
+                    limited=limited)
 
     def look(self, *, policy: Optional[dict] = None,
              on_progress: Optional[ProgressFn] = None) -> dict:
@@ -478,7 +526,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                force: bool = False,
                prune_missing: bool = False,
                allow_vector_loss: bool = False,
-               model_name: Optional[str] = None) -> dict:
+               model_name: Optional[str] = None,
+               sender: Optional[str] = None) -> dict:
         """Bring the index back in line with the folders it was built from.
 
         Re-walks every persisted root through the ORDINARY incremental path
@@ -504,7 +553,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         was legal when it was added but is outside the owner's allowed folders
         now. Callers that run unattended (the jobs runner) always pass one.
 
-        *model_name*: see ``add_paths()`` - forwarded to the same first-embed
+        *model_name*, *sender*: see ``add_paths()`` - the first is forwarded to the same first-embed
         recording. *allow_vector_loss*: see ``add_paths()``.
 
         Returns the ``add_paths`` counters plus ``missing`` (newly flagged),
@@ -520,7 +569,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
             policy=policy, force=force)
         with _collection_lock(self.name), self._write_lock("a re-sync", on_progress):
-            self._load_reporting(on_progress)
+            self._load_reporting(on_progress if sender is None else None)
             with self._unchanged_on_refusal():
                 return self._resync_locked(
                     embed_fn=embed_fn, classify_fn=classify_fn,
@@ -528,7 +577,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                     policy=policy, force=force, prune_missing=prune_missing,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared, scan=scan)
+                    prepared=prepared, scan=scan, sender=sender)
 
     def add_uploads(self, uploads: list, *, embed_fn: Optional[EmbedFn] = None,
                     classify_fn: Optional[ClassifyFn] = None,
@@ -539,7 +588,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     allow_vector_loss: bool = False,
                     model_name: Optional[str] = None,
                     owner: bool = True, key_files: bool = False,
-                    sender: Optional[str] = None) -> dict:
+                    sender: Optional[str] = None, limited: bool = False) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -564,7 +613,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         *sender*: the key (``principal_id``) of a caller that is not the owner. When it
         sends exactly the content of a document only the owner may search, that key may
         search it too from then on (``open_view``); re-indexing such a document changes
-        nothing else about who may search it.
+        nothing else about who may search it. *limited*: it may change only what it added.
+        A file that goes in under another name than its own (``_upload_key``) is in
+        ``saved_as``: ``{"name", "saved", "taken"}``, *taken* when the key is shown another
+        document of that name.
 
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
@@ -575,7 +627,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
             force=force, owner=owner, key_files=key_files)
         with _collection_lock(self.name), self._write_lock("an upload", on_progress):
-            self._load_reporting(on_progress)
+            self._load_reporting(on_progress if sender is None else None)
             with self._unchanged_on_refusal():
                 return self._add_uploads_locked(
                     uploads, embed_fn=embed_fn, classify_fn=classify_fn,
@@ -583,7 +635,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared, owner=owner, key_files=key_files, sender=sender)
+                    prepared=prepared, owner=owner, key_files=key_files, sender=sender,
+                    limited=limited)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,
@@ -607,9 +660,25 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 embed_fn=embed_fn, model_name=model_name,
                 on_progress=on_progress, batch=batch)
 
-    def detail(self, *, left_out: bool = True) -> dict:
-        """``stats()`` plus the docs list and, with *left_out*, ``left_out()``."""
-        return self._detail(self.stats(), self._meta, self.dir, left_out)
+    def detail(self, *, left_out: bool = True, sender: Optional[str] = None) -> dict:
+        """``stats()`` plus the docs list and, with *left_out*, ``left_out()``. For the key
+        *sender* what that key is shown (``_for_key``)."""
+        stats = self.stats()
+        if sender is not None and self.owner_only():
+            stats.update(self._vectors_for_others())
+        return self._detail(stats, self._meta, self.dir, left_out, sender)
+
+    def folders_for(self, sender: Optional[str]) -> list:
+        """``roots()`` as far as the key *sender* is told of them (``_folders_for``)."""
+        return self._folders_for(self._meta, sender)
+
+    def _vectors_for_others(self) -> dict:
+        """``has_vectors`` and ``vector_dim`` of ``stats()`` without the documents only the
+        owner is shown."""
+        hidden = self.owner_only()
+        return {"has_vectors": self._has_vectors(self._chunks, self._vectors,
+                                                 self._meta.get("docs"), hidden),
+                "vector_dim": self._vec_dim if self._sources_with_vectors() - hidden else None}
 
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored
@@ -632,17 +701,23 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 return key
         return None
 
-    def remove_doc(self, source: str) -> bool:
+    def remove_doc(self, source: str, *, sender: Optional[str] = None,
+                   limited: bool = False) -> bool:
         """Take the document *source* out; whether it was in. Its file stays out of every
-        later walk of a folder until it is named itself (``add_paths``)."""
+        later walk of a folder until it is named itself (``add_paths``). *sender*: the key
+        that asks, None for the owner; a document it is not shown is not in. *limited*: it
+        may remove only what it added (raises ``NotYours``), and the file stays out of its
+        own walks only."""
         # Same per-collection lock and re-load as add_paths, and the same
         # cross-process lock.
         with _collection_lock(self.name), self._write_lock("a document removal"):
             self._load(use_cache=False)
             key = self._stored_doc_key(source)
-            if key is None:
+            if key is None or key in self.hidden_from(sender):
                 return False
-            self._note_removed(key)
+            if limited and self._meta["docs"][key].get(_BY) != sender:
+                raise NotYours
+            self._note_removed(key, sender if limited else None)
             self._drop_docs({key})
             self._save()
             return True
@@ -691,10 +766,12 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         return {p for p in dict.fromkeys(paths) if p in known and time.monotonic() < end
                 and (self.folder_is_gone(p) if p in roots else is_gone(p))}
 
-    def remove_gone(self, docs: list, folders: list) -> dict:
+    def remove_gone(self, docs: list, folders: list, *, sender: Optional[str] = None,
+                    limited: bool = False) -> dict:
         """Take *docs* and the records of *folders* out, each only when it is gone before and behind
         the locks. Returns ``{"removed": number of documents, "kept": the others}``; the record of a folder
-        with something kept in it stays. Raises :class:`CollectionLockedError` after _GONE_WAIT_S."""
+        with something kept in it stays. *sender*, *limited*: see ``remove_doc``; what a limited key did
+        not add is kept. Raises :class:`CollectionLockedError` after _GONE_WAIT_S."""
         gone = self._gone_now([*docs, *folders])
         lock = _collection_lock(self.name)
         if not lock.acquire(timeout=_GONE_WAIT_S):
@@ -702,7 +779,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         try:
             with self._write_lock("a document removal"):
                 self._load(use_cache=False)
-                here = [d for d in dict.fromkeys(docs) if d in self._meta["docs"]]
+                hidden = self.hidden_from(sender)
+                here = [d for d in dict.fromkeys(docs) if d in self._meta["docs"] and d not in hidden]
+                if limited:
+                    gone = {d for d in gone if (self._meta["docs"].get(d) or {}).get(_BY) == sender}
                 away = [f for f in dict.fromkeys(folders) if f in self.roots()]
                 gone = self._gone_now([p for p in [*here, *away] if p in gone])
                 kept = [p for p in [*here, *away] if p not in gone]

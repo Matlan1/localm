@@ -352,7 +352,9 @@ def _check_rag_job_confinement(task_kind, collection, request: Request) -> None:
         coll = Collection(name, load=False)
     except ValueError:
         return
-    if coll.exists() and not Collection.confined_to(name, key_roots):
+    from localm.inference.http_server import caller_is_operator, principal_id
+    sender = None if caller_is_operator(request) else principal_id(request)
+    if coll.exists() and not Collection.confined_to(name, key_roots, sender=sender):
         raise HTTPException(
             403, "This key's RAG access is confined to specific folders, and "
             "this collection includes documents from outside them.")
