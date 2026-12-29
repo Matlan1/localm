@@ -455,3 +455,20 @@ def test_a_server_start_that_fails_is_handed_to_the_repair(monkeypatch, tmp_path
     result = CliRunner().invoke(main, ["gui", "--no-model", "--no-browser"])
     assert result.exit_code == 1
     assert [str(e) for e in handed] == ["a damaged file"]
+
+
+def test_a_server_that_cannot_be_built_gives_its_port_back(monkeypatch):
+    """A second run of the command must not find the port held by the failed first one."""
+    from localm import portmux
+
+    class Broken:
+        @staticmethod
+        def Config(**kwargs):
+            raise AttributeError("module 'uvicorn' has no attribute 'Config'")
+        Server = None
+    made = []
+    real = portmux.create_listen_socket
+    monkeypatch.setattr(portmux, "create_listen_socket", lambda h, p: made.append(real(h, p)) or made[-1])
+    with pytest.raises(AttributeError):
+        portmux._run_uvicorn_on_socket(Broken, None, "127.0.0.1", 0, log_level="warning")
+    assert made[0].fileno() == -1
