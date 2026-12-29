@@ -158,21 +158,19 @@ def _not_run(result, command: str) -> Optional[str]:
 
 
 def _git(cwd: Path, *args: str, timeout: int = 10, env: Optional[dict] = None,
-         config: tuple[str, ...] = (), words: Optional[Callable[[str], str]] = None,
-         body: Optional[Callable[[str], str]] = None) -> tuple[str, bool]:
+         config: tuple[str, ...] = (),
+         words: Optional[Callable[[str], str]] = None) -> tuple[str, bool]:
     """Run a hardened git command and return (output, ok).
 
     *env* is the base environment (default ``os.environ``); the hardening
     variables are applied on top of it. *words* rewrites what git says itself
-    (its error output and why it did not run), *body* its standard output.
+    (its error output and why it did not run), never its standard output.
     """
     result = run_git(args, cwd, timeout=timeout, env=env, config=config)
     failed = _not_run(result, args[0])
     if failed is not None:
         return (words(failed) if words else failed), False
     stdout, stderr = str(result.stdout), str(result.stderr)
-    if body:
-        stdout = body(stdout)
     if words:
         stderr = words(stderr)
     out = (stdout + stderr).strip() or "(no output)"
@@ -180,20 +178,13 @@ def _git(cwd: Path, *args: str, timeout: int = 10, env: Optional[dict] = None,
 
 
 # git's settings for a restricted session: paths as the project folder sees them,
-# letters outside ASCII as they are, and no setting of the repository or the user
-# that changes the shape of the output (colour codes, path prefixes, submodule
-# headings).
+# letters outside ASCII as they are, and a submodule as one line under its path.
 _RESTRICTED_GIT_CONFIG = ("status.relativePaths=true", "core.quotePath=false",
-                          "color.ui=never", "color.diff=never", "color.status=never",
-                          "diff.noprefix=false", "diff.mnemonicPrefix=false",
-                          "diff.srcPrefix=a/", "diff.dstPrefix=b/", "diff.submodule=short")
-# Wide enough that git's summary never shortens a file name to "...".
-_RESTRICTED_STAT = ("--stat-width=5000", "--stat-name-width=4096", "--stat-graph-width=40")
+                          "diff.submodule=short")
 
 _QUOTED_PATH = re.compile(r"""(['"])(?:[A-Za-z]:[\\/]|/|\\\\).*\1""")
-_ENDING_PATH = re.compile(r"""(?<=: )(?:[A-Za-z]:[\\/]|/|\\\\).*""")
-_BARE_PATH = re.compile(r"""(?<![\w.<>/\\'"-])(?:[A-Za-z]:[\\/]|/|\\\\)[^\s'"]+""")
-_HUNK = re.compile(r"(@@+) ([-+0-9, ]+) @@")
+# An absolute path and the rest of its line: a path may hold blanks.
+_ABSOLUTE_PATH = re.compile(r"""(?<![\w.<>/\\-])(?:[A-Za-z]:[\\/]|/|\\\\).*""")
 _NO_GIT_FAR = ("git was not run: a setting of this repository leads to another computer, "
                "or cannot be read.")
 
@@ -205,7 +196,8 @@ _IN_QUOTED_NAME = re.compile(r"""(?:^|[\s(])'[^']*\s$""")
 def _restricted_words(prefix: str) -> Callable[[str], str]:
     """A rewrite of what git says itself for a restricted session: a path written
     from the repository root is written as seen from the project folder (*prefix*,
-    below that root), and every absolute path ``<path>``. Never for file content."""
+    below that root), and every absolute path ``<path>``; an unquoted one takes the
+    rest of its line with it. Never for file content."""
     parts = [part for part in prefix.split("/") if part]
     heads = [r"[\\/]".join(map(re.escape, parts[:depth])) for depth in range(len(parts), 0, -1)]
     above = re.compile(rf"(?<![\w.\\/-])(?:{'|'.join(f'({head})' for head in heads)})[\\/]") if heads else None
@@ -219,46 +211,8 @@ def _restricted_words(prefix: str) -> Callable[[str], str]:
         if above:
             text = above.sub(seen_from_project, text)
         text = _QUOTED_PATH.sub(r"\1<path>\1", text)
-        return _BARE_PATH.sub("<path>", _ENDING_PATH.sub("<path>", text))
+        return _ABSOLUTE_PATH.sub("<path>", text)
     return words
-
-
-def _restricted_diff(prefix: str) -> Callable[[str], str]:
-    """A rewrite of ``git diff --relative``'s output that takes *prefix* off the
-    start of the paths git still writes from the repository root: the header lines
-    of a conflict (``diff --cc``) and the summary's "| Unmerged" lines. Every other
-    line, the lines of a hunk included, stays as it is."""
-    def body(diff: str) -> str:
-        if not prefix:
-            return diff
-        conflict_header = re.compile(
-            rf'^((?:diff --(?:cc|combined) |--- (?="?a/)|\+\+\+ (?="?b/))"?(?:[ab]/)?){re.escape(prefix)}')
-        unmerged = re.compile(rf'^( "?){re.escape(prefix)}(?=.*\| Unmerged\s*$)')
-        out: list[str] = []
-        left: list[int] = []     # lines a hunk still holds: one count per old side, then the new
-        conflict = False
-        for line in diff.split("\n"):
-            if any(left):
-                if not line.startswith("\\"):
-                    marks = line[:len(left) - 1].ljust(len(left) - 1)
-                    removed = "-" in marks
-                    left[-1] -= not removed
-                    for side, mark in enumerate(marks):
-                        left[side] -= mark == "-" or (mark == " " and not removed)
-                out.append(line)
-                continue
-            hunk = _HUNK.match(line)
-            if hunk:
-                left = [int(part.partition(",")[2] or 1) for part in hunk.group(2).split()]
-                out.append(line)
-                continue
-            if line.startswith("diff "):
-                conflict = not line.startswith("diff --git ")
-            if conflict:
-                line = conflict_header.sub(r"\1", line)
-            out.append(unmerged.sub(r"\1", line))
-        return "\n".join(out)
-    return body
 
 
 def _project_prefix(cwd: Path) -> str:
@@ -448,27 +402,31 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False,
     path   : limit diff to this file or directory (optional)
     staged : if True, show staged changes (`git diff --cached`)
 
-    A restricted session sees the working directory only.
+    A restricted session sees the working directory only, gets no summary above
+    the diff, and sees a conflicted file compared with this side of the merge.
     """
     refused = _refuse_risky(cwd, "git diff", path, restricted=_restricted)
     if refused is not None:
         return refused
-    args = ["diff", "--stat", "-p"]
+    # git names paths from the repository root in its summary of a conflicted file
+    # and in a diff of both sides; the restricted form has neither.
+    args = ["diff", "-p"] if _restricted else ["diff", "--stat", "-p"]
     if staged:
         args.append("--cached")
+    elif _restricted:
+        args.append("-2")
     specs = [path] if path else []
     extra: dict = {}
     if _restricted:
-        prefix = _project_prefix(cwd)
-        words = _restricted_words(prefix)
+        words = _restricted_words(_project_prefix(cwd))
         limited = _restricted_pathspecs(cwd, path)
         if not isinstance(limited, ToolResult) and not staged:
             limited = _linked_out_excludes(cwd, limited)
         if isinstance(limited, ToolResult):
             return ToolResult.error(words(limited.output))
         specs = limited
-        args += ["--relative", *_RESTRICTED_STAT]
-        extra = {"config": _RESTRICTED_GIT_CONFIG, "words": words, "body": _restricted_diff(prefix)}
+        args.append("--relative")
+        extra = {"config": _RESTRICTED_GIT_CONFIG, "words": words}
     if specs:
         args += ["--", *specs]
     out, ok = _git(cwd, *args, timeout=15, **extra)

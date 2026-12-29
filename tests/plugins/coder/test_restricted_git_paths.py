@@ -121,16 +121,6 @@ def test_two_kinds_of_conflict_name_no_folder_above(tmp_path):
         _names_nothing_above(said, tmp_path)
 
 
-@pytest.mark.parametrize("key", ["color.ui", "color.diff"])
-def test_colour_settings_change_neither_content_nor_names(tmp_path, key):
-    proj = _repository(tmp_path)
-    _git(proj, "config", key, "always")
-    (proj / "notes.txt").write_bytes(f"see {ABOVE}/proj/readme\nmore\n".encode())
-    said = _said(tool_git_diff(proj, _restricted=True))
-    assert f" see {ABOVE}/proj/readme" in said and "\x1b" not in said
-    _names_nothing_above(said, tmp_path)
-
-
 def test_a_warning_about_a_file_above_the_project_names_it_from_the_project(tmp_path):
     proj = _repository(tmp_path)
     (proj.parent / ".gitattributes").write_bytes(b"*.py foo$bar\n")
@@ -231,10 +221,10 @@ def test_a_folder_further_down_with_the_projects_name_stays(tmp_path, project, b
     (proj / below).write_bytes(b"two\n")
     said = _said(tool_git_diff(proj, _restricted=True))
     assert f"diff --git a/{below} b/{below}" in said and f"+++ b/{below}" in said
-    assert f" {below} " in said and f"'{below}'" in said
+    assert f"'{below}'" in said
     _git(repo, "add", "-A")
     staged = _said(tool_git_diff(proj, staged=True, _restricted=True))
-    assert f"diff --git a/{below} b/{below}" in staged and f"+++ b/{below}" in staged and f" {below} " in staged
+    assert f"diff --git a/{below} b/{below}" in staged and f"+++ b/{below}" in staged
 
 
 def test_a_conflict_names_the_file_from_the_project_folder_down(tmp_path):
@@ -253,18 +243,38 @@ def test_a_conflict_names_the_file_from_the_project_folder_down(tmp_path):
     _git(repo, "commit", "-qam", "ours")
     _git(repo, "merge", "other")
     said = _said(tool_git_diff(proj, _restricted=True))
-    assert "diff --cc src/in.py" in said and "--- a/src/in.py" in said and "+++ b/src/in.py" in said
+    assert "* Unmerged path src/in.py" in said and "diff --git a/src/in.py b/src/in.py" in said
+    assert "+<<<<<<< " in said and "+theirs" in said
     staged = _said(tool_git_diff(proj, staged=True, _restricted=True))
-    assert " src/in.py " in staged and "* Unmerged path src/in.py" in staged
+    assert "* Unmerged path src/in.py" in staged
 
 
-@pytest.mark.parametrize("setting", ["diff.noprefix", "diff.mnemonicPrefix"])
-def test_a_path_prefix_setting_names_no_folder_above(tmp_path, setting):
-    proj = _conflict(tmp_path)
-    _git(proj, "config", setting, "true")
+def test_a_conflict_whose_lines_git_counts_wrongly_names_no_folder_above(tmp_path):
+    proj = _repository(tmp_path)
+    for name in ("c.py", "d.py"):
+        (proj / name).write_bytes(b"")
+    _git(proj, "add", "-A")
+    _git(proj, "commit", "-qm", "empty")
+    _git(proj, "checkout", "-qb", "other")
+    (proj / "c.py").write_bytes(b"e\ne\nc\nd\ne\ne\n")
+    (proj / "d.py").write_bytes(b"theirs\n")
+    _git(proj, "commit", "-qam", "theirs")
+    _git(proj, "checkout", "-q", "main")
+    (proj / "c.py").write_bytes(b"e\ne\nd\ne\ne\n")
+    (proj / "d.py").write_bytes(b"ours\n")
+    _git(proj, "commit", "-qam", "ours")
+    _git(proj, "merge", "other")
+    (proj / "c.py").write_bytes(b"e\ne\nd\ne\ne\nb\n")
     said = _said(tool_git_diff(proj, _restricted=True))
-    assert "--- a/a.py" in said
+    assert "d.py" in said
     _names_nothing_above(said, tmp_path)
+
+
+def test_a_lone_carriage_return_rewrites_nothing(tmp_path):
+    proj = _repository(tmp_path)
+    (proj / "notes.txt").write_bytes(f"new\r more\nsee {ABOVE}/proj/readme\n".encode())
+    said = _said(tool_git_diff(proj, _restricted=True))
+    assert f" see {ABOVE}/proj/readme" in said
 
 
 def test_a_blank_in_a_file_name_does_not_start_a_path(tmp_path):
@@ -278,3 +288,14 @@ def test_a_blank_in_a_file_name_does_not_start_a_path(tmp_path):
     _git(repo, "commit", "-qm", "start")
     (proj / "my src" / "x.py").write_bytes(b"two\n")
     assert "'my src/x.py'" in _said(tool_git_diff(proj, _restricted=True))
+
+
+@pytest.mark.parametrize("tool", [tool_git_status, tool_git_diff, tool_git_log], ids=["status", "diff", "log"])
+def test_an_unquoted_path_with_blanks_is_not_named(tmp_path, monkeypatch, tool):
+    proj = _repository(tmp_path)
+    home = tmp_path / "Jane Secretclient" / "set up"
+    home.mkdir(parents=True)
+    (home / ".gitconfig").write_bytes(b"[core\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
+    result = tool(proj, _restricted=True)
+    assert "Secretclient" not in result.output and "set up" not in result.output
