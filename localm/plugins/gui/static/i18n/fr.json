@@ -1211,6 +1211,7 @@
   "coder.stepWhy.run_nothing": "« ne rien lancer » est activé",
   "coder.stepWhy.protected": "dossier protégé",
   "coder.stepWhy.refused_already": "déjà refusé dans cette tâche",
+  "coder.stepWhy.mistakes": "la vérification a trouvé une erreur",
   "coder.stepWhy.ruff": "la vérification de style a trouvé quelque chose",
   "coder.stepWhy.schedules_itself": "LocaLM crée lui-même les tâches planifiées",
   "coder.stepWhy.skill": "la skill chargée ne le permet pas",

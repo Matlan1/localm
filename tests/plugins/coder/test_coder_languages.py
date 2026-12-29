@@ -503,33 +503,6 @@ def test_a_settings_value_must_be_well_formed():
     assert toolchains.settings_from_values("auto") == LanguageSettings()
 
 
-def test_ruff_is_told_a_python_version_it_cannot_read_from_requires_python(tmp_path, monkeypatch):
-    from localm.plugins.coder.tools import diagnostics
-    seen = []
-    monkeypatch.setattr(diagnostics, "find_ruff", lambda: sys.executable)
-
-    def fake_run(argv, **kwargs):
-        seen.append(argv)
-
-        class Done:
-            returncode, stdout, stderr = 0, "", ""
-        return Done()
-
-    monkeypatch.setattr(diagnostics.subprocess, "run", fake_run)
-    (tmp_path / ".python-version").write_text("3.14\n")
-    (tmp_path / "m.py").write_text("x = 1\n")
-    with using_context(resolve_context(tmp_path)):
-        diagnostics.run_diagnostics(tmp_path, [tmp_path / "m.py"])
-    assert seen and seen[-1][seen[-1].index("--target-version") + 1] == "py314"
-    (tmp_path / ".python-version").unlink()
-    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.14"\n')
-    langdetect._cache.clear()
-    langdetect._parts_cache.clear()
-    with using_context(resolve_context(tmp_path)):
-        diagnostics.run_diagnostics(tmp_path, [tmp_path / "m.py"])
-    assert "--target-version" not in seen[-1]
-
-
 # --------------------------------------------------------------------------- #
 #  Mixed projects: per file, per folder                                         #
 # --------------------------------------------------------------------------- #

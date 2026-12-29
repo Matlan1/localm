@@ -1368,6 +1368,7 @@ export const I18N_EN = {
   "coder.stepWhy.run_nothing": "\"run nothing\" is on",
   "coder.stepWhy.protected": "protected folder",
   "coder.stepWhy.refused_already": "refused before in this task",
+  "coder.stepWhy.mistakes": "the check found a mistake",
   "coder.stepWhy.ruff": "the style check found something",
   "coder.stepWhy.schedules_itself": "LocaLM sets up jobs itself",
   "coder.stepWhy.skill": "the loaded skill does not allow it",

@@ -1211,6 +1211,7 @@
   "coder.stepWhy.run_nothing": "«no ejecutar nada» está activado",
   "coder.stepWhy.protected": "carpeta protegida",
   "coder.stepWhy.refused_already": "ya rechazado en esta tarea",
+  "coder.stepWhy.mistakes": "la revisión encontró un error",
   "coder.stepWhy.ruff": "la revisión de estilo encontró algo",
   "coder.stepWhy.schedules_itself": "LocaLM configura los trabajos por sí mismo",
   "coder.stepWhy.skill": "la skill cargada no lo permite",

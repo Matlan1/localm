@@ -306,6 +306,18 @@ def test_a_wrapper_script_that_would_download_is_not_started(bench, name, wrappe
     assert str(bench.folder / place / kept) + end in (argv if isinstance(argv, str) else argv[0])
 
 
+def test_ruff_gets_no_variable_that_settings_could_name_or_that_steers_it(bench, monkeypatch):
+    for name in ("RUFF_OUTPUT_FILE", "RUFF_CACHE_DIR", "MY_TOKEN", "HOME", "Path", "PYTHONPATH", "LD_LIBRARY_PATH"):
+        monkeypatch.setenv(name, os.environ.get(name) or "x")
+    file, _ = _case(bench, "ruff", 1)
+    bench.lint(file)
+    env = {name.upper() for name in bench.started[0][2]}
+    assert {"PATH", "HOME", "PYTHONPATH", "LD_LIBRARY_PATH"} <= env and not env & {"RUFF_OUTPUT_FILE", "RUFF_CACHE_DIR", "MY_TOKEN"}
+    file, _ = _case(bench, "flake8", 1)
+    bench.lint(file)
+    assert "MY_TOKEN" in bench.started[-1][2]
+
+
 @pytest.mark.parametrize("code, said", [(4, "it would have to download Node first"), (1, "it is configured but not installed for this project"), (0, "")])
 def test_pyright_is_not_started_where_it_would_fetch_node(bench, monkeypatch, code, said):
     bench.write({"pyrightconfig.json": "{}", "a.py": "x = 1\n"})

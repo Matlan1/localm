@@ -23,8 +23,7 @@ mode            = "privacy"               # privacy | log | full
 seed            = 1234                    # RNG seed for reproducible sampling
 verify          = "pytest -x && ruff check"  # exit-code check for interactive
                                           # sessions; overrides auto-detection
-diagnostics     = false                   # no ruff pass after .py edits (default on
-                                          # when ruff is on PATH)
+diagnostics     = false                   # no look for mistakes after .py edits
 compaction_flush = false                  # skip the durable-notes pass before
                                           # compaction (on by default)
 auto_allow_read_only_shell = true         # run provably read-only shell commands

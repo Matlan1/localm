@@ -34,7 +34,6 @@
  "localm/plugins/coder/testrunners.py": 2,
  "localm/plugins/coder/toolchains.py": 1,
  "localm/plugins/coder/tools/agents.py": 1,
- "localm/plugins/coder/tools/diagnostics.py": 1,
  "localm/plugins/coder/tools/parallel.py": 1,
  "localm/plugins/coder/tools/registry.py": 1,
  "localm/plugins/coder/versioncheck.py": 2,

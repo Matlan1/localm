@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """After an edit the coder is told the errors the edit brought in, not those the
-file had before: by the grammar, by gofmt and rustfmt, by the project's compiler
-and by ruff, through every tool that writes a file."""
+file had before: by the grammar, by gofmt and rustfmt, and by the project's compiler,
+through every tool that writes a file."""
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +13,6 @@ import pytest
 
 from localm.plugins.coder import syntaxcheck, versioncheck
 from localm.plugins.coder.syntaxcheck import other_syntax_note
-from localm.plugins.coder.tools import diagnostics
 from localm.plugins.coder.tools.files import (
     tool_edit_file, tool_edit_files, tool_patch_file, tool_search_replace, tool_write_file)
 from tests.plugins.coder.test_version_check import _java_project
@@ -212,71 +208,6 @@ def test_gcc_tells_only_what_is_new(tmp_path, monkeypatch):
     note = versioncheck.version_note("c", tmp_path / "a.c", old + "constexpr int c = 1;\n", ctx, old) or ""
     assert "line 3: " in note and "line 1: " not in note
     assert versioncheck.version_note("c", tmp_path / "a.c", "\n" + old, ctx, old) is None
-
-
-_RUFF = Path(sys.executable).parent / ("ruff.exe" if sys.platform == "win32" else "ruff")
-
-
-@pytest.mark.skipif(not _RUFF.is_file(), reason="ruff is not installed beside the interpreter")
-def test_ruff_tells_only_what_is_new(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(_RUFF.parent) + os.pathsep + os.environ.get("PATH", ""))
-    monkeypatch.setattr(diagnostics, "_failures", {})
-    seen, real = [], subprocess.run
-    monkeypatch.setattr(diagnostics.subprocess, "run", lambda argv, **k: seen.append(argv) or real(argv, **k))
-    (tmp_path / "pkg").mkdir()
-    start = "import os\n\n\ndef f():\n    return nope\n"
-    (tmp_path / "pkg" / "m.py").write_text(start, encoding="utf-8")
-    done = tool_edit_file(tmp_path, "pkg/m.py", "import os\n", "import os\nimport sys\n", _restricted=False)
-    assert "[ruff F,E9] 1 issue(s):" in done.output and "`sys` imported but unused" in done.output
-    assert "`os`" not in done.output.partition("[ruff")[2] and len(seen) == 2
-    done = tool_edit_file(tmp_path, "pkg/m.py", "import sys\n", "# a comment\n", _restricted=False)
-    assert "[ruff" not in done.output and "ruff" not in done.summary
-    done = tool_edit_file(tmp_path, "pkg/m.py", "return nope\n", "return nope, nope\n", _restricted=False)
-    assert "Undefined name `nope`" in done.output
-
-
-@pytest.fixture
-def ruff(monkeypatch):
-    """Stands for ruff: ``nope`` in a line is a finding. Returns what it was started with on stdin."""
-    asked = []
-
-    def run(argv, **kwargs):
-        text, files = kwargs.get("input"), argv[argv.index("--") + 1:] if "--" in argv else [argv[-2]]
-        if text is not None:
-            asked.append(text)
-        said = "".join(f"{file}:{n}:1: F821 Undefined name `nope`\n" for file in files for n, line in enumerate(
-            (Path(kwargs["cwd"]) / file).read_text(encoding="utf-8").split("\n") if text is None else text.split("\n"), 1) if "nope" in line)
-        return SimpleNamespace(returncode=1 if said else 0, stdout=said, stderr="")
-    monkeypatch.setattr(diagnostics, "find_ruff", lambda: "/bin/ruff")
-    monkeypatch.setattr(diagnostics, "_failures", {})
-    monkeypatch.setattr(diagnostics.subprocess, "run", run)
-    return asked
-
-
-def test_line_ends_of_windows_do_not_make_an_old_finding_new(tmp_path, ruff):
-    (tmp_path / "m.py").write_bytes(b"x = 1\r\ny = 2\r\n\r\nz = nope\r\n")
-    done = tool_edit_files(tmp_path, [{"path": "m.py", "old": "x = 1", "new": "x = 3"}], _restricted=False)
-    assert done.ok and "[ruff" not in done.output and len(ruff) == 1 and "\r" not in ruff[0]
-
-
-def test_only_a_file_with_a_finding_is_looked_at_again(tmp_path, ruff):
-    before = {}
-    for n in range(5):
-        (tmp_path / f"m{n}.py").write_text("import os\n" + ("nope\n" if n == 3 else ""), encoding="utf-8")
-        before[tmp_path / f"m{n}.py"] = "import os\nnope\n"
-    assert diagnostics.run_diagnostics(tmp_path, list(before), before) is None and len(ruff) == 1
-
-
-def test_a_second_look_that_takes_too_long_keeps_the_findings(tmp_path, ruff, monkeypatch):
-    real = diagnostics.subprocess.run
-
-    def slow(argv, **kwargs):
-        if "input" in kwargs:
-            raise subprocess.TimeoutExpired(argv, 5)
-        return real(argv, **kwargs)
-    monkeypatch.setattr(diagnostics.subprocess, "run", slow)
-    (tmp_path / "m.py").write_text("nope\n", encoding="utf-8")
-    assert "1 issue(s)" in (diagnostics.run_diagnostics(tmp_path, [tmp_path / "m.py"], {tmp_path / "m.py": "nope\n"}) or "")
 
 
 def test_a_python_file_that_cannot_be_judged_gets_no_note_about_an_old_error(tmp_path):
