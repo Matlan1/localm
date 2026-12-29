@@ -99,6 +99,9 @@ class ToolDef:
     # Marks a tool that asks before every call, under auto_approve too, as if it
     # were listed in always_confirm.
     confirm_always: bool = False
+    # Marks a tool of an MCP server that the project's configuration trusts: it would
+    # ask otherwise.
+    trusted: bool = False
 
 
 # The ONLY tools a RESTRICTED (shareable, non-owner) coder session may use: an

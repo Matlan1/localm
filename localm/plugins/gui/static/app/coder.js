@@ -885,7 +885,8 @@ function paintLiveBlock(s) {
 const FINAL_NOTE_RE =
   /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
 // What an info event says: the page's sentence for its code, or its own text where the page has none.
-const infoText = (ev, key = `coder.info.${ev.code}`) => hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
+const infoText = (ev, key = `coder.info.${ev.code}`) => ev.code === "child_unasked_step"
+  ? t(key, { name: seen(ev.name), step: stepLine(ev, { ok: true }) }) : hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -1396,12 +1397,17 @@ export function buildChecksCard(s, ev) {
       el("p", "ask-say", t("coder.checks.trust"))], buttons, { kind: "checks" });
 }
 
+/** What the call *ev* does, or did with its *end*, in a few words. */
+function stepLine(ev, end = null) {
+  const { key, what } = stepWords({ call: { tool: ev.tool, args: ev.args, diff: ev.diff }, end });
+  return key ? t(key, { what }) : `${seen(ev.tool)} ${what}`.trim();
+}
+
 /** The words of the line that the question *ev* leaves when it belongs to no
  *  step: a project hook, or a call of a sub-agent. */
 function askLine(ev) {
   if (ev.tool === "run_hook") return t("coder.ask.hookLine", { hook: seen(ev.args?.hook || "") });
-  const { key, what } = stepWords({ call: { tool: ev.tool, args: ev.args, diff: ev.diff }, end: null });
-  const line = key ? t(key, { what }) : `${ev.tool} ${what}`.trim();
+  const line = stepLine(ev);
   return ev.agent ? `${seen(ev.agent)}: ${line}` : line;
 }
 

@@ -335,6 +335,21 @@ def test_an_always_allowed_tool_still_says_which_child_used_the_grant(tmp_path):
         session.close()
 
 
+def test_a_childs_change_that_was_allowed_is_told_with_its_file_and_without_its_text(tmp_path):
+    session = _gui_session(tmp_path)
+    try:
+        session.allowed_tools |= {"write_file", "edit_files"}
+        edits = ToolCall(name="edit_files", args={"edits": [{"path": "b.py", "old": "x", "new": "y"}]}, raw="", start=0, end=0)
+        assert session._confirm(_write_call("a.txt"), agent="child2") and session._confirm(edits, agent="child2")
+        assert session._confirm(_write_call("a.txt"))
+        assert [{k: v for k, v in e.items() if k in ("code", "name", "tool", "args")}
+                for e in session.history if e.get("type") == "info"] == [
+            {"code": "child_unasked_step", "name": "child2", "tool": "write_file", "args": {"path": "a.txt"}},
+            {"code": "child_unasked_step", "name": "child2", "tool": "edit_files", "args": {"edits": [{"path": "b.py"}]}}]
+    finally:
+        session.close()
+
+
 def test_a_timed_out_child_confirmation_says_which_child_it_was(tmp_path, monkeypatch):
     """An unanswered prompt is rejected; the notice must still be attributable."""
     monkeypatch.setattr("localm.plugins.coder.sessions._confirm_timeout",

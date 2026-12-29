@@ -774,10 +774,16 @@ class CoderSession:
         if call.name in self.allowed_tools and not exact:
             note_unasked("session")
             command = call.args.get("command")
+            # A sub-agent has no step on the page that could say it.
             if agent and isinstance(command, str):
-                # A sub-agent has no step on the page that could say it.
                 self._push({"type": "info", "code": "child_unasked", "name": agent, "command": command,
                             "text": f"sub-agent '{agent}': {command} ran without asking"})
+            elif agent:
+                args = {k: v for k, v in call.args.items() if k not in ("content", "old", "new", "diff")}
+                if isinstance(args.get("edits"), list):
+                    args["edits"] = [{"path": e.get("path")} for e in args["edits"] if isinstance(e, dict)]
+                self._push({"type": "info", "code": "child_unasked_step", "name": agent, "tool": call.name,
+                            "args": args, "text": f"sub-agent '{agent}': {call.name} ran without asking"})
             return True
         pending = _PendingConfirm(
             id=uuid.uuid4().hex[:8],

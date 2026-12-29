@@ -680,7 +680,9 @@ test("the page says where the kept steps begin", () => {
 });
 
 for (const [why, says] of [["session", "Sie haben das für diese Sitzung zugelassen."],
-  ["read_only", "Der Befehl liest nur innerhalb des Projekts."]]) {
+  ["read_only", "Der Befehl liest nur innerhalb des Projekts."],
+  ["auto_approve", "Sie haben Änderungen, Löschen und Befehle ohne Rückfrage zugelassen."],
+  ["trusted", "Dieser MCP-Server ist in der Konfiguration des Projekts als vertrauenswürdig eingetragen (trusted = true)."]]) {
   test(`an opened step says why it ran without a question: ${why}`, async () => {
     const a = app();
     await a.w.applyLanguage("de");
@@ -706,6 +708,18 @@ test("a sub-agent's command that ran without a question is said in the person's 
   a.tell({ type: "info", code: "child_unasked", name: "tester", command: "echo eins", text: "sub-agent 'tester': echo eins ran without asking" });
   assert.deepEqual([...a.feedEl.querySelectorAll(".feed-info")].map((n) => n.textContent),
     ["Unteragent „tester“: echo eins ohne Rückfrage ausgeführt"]);
+});
+
+test("what a sub-agent did besides commands is said with the words of a step, also in the export", async () => {
+  const a = app();
+  await a.w.applyLanguage("de");
+  const told = (tool, args) => ({ type: "info", code: "child_unasked_step", name: "tester", tool, args, text: "x" + tool });
+  const events = [told("write_file", { path: "a.txt" }), told("edit_files", { edits: [{ path: "b.py" }] }), told("mcp_s_look", {})];
+  a.tell(...events);
+  const says = ["Unteragent „tester“: a.txt geändert, ohne Rückfrage", "Unteragent „tester“: b.py geändert, ohne Rückfrage",
+    "Unteragent „tester“: mcp_s_look, ohne Rückfrage"];
+  assert.deepEqual([...a.feedEl.querySelectorAll(".feed-info")].map((n) => n.textContent), says);
+  assert.deepEqual(a.w.coderLogToMarkdown(events, "# x").split("\n").filter((l) => l.startsWith("> ")), says.map((l) => "> " + l));
 });
 
 test("the export says which command ran without a question", () => {
