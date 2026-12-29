@@ -1151,7 +1151,6 @@ export function showKeyChange(k, shown) {
   $("key-owner-block").hidden = !!k;
   showPresetSkipped([]);
   syncKeyChatLine();
-  if (k && !shown) { title.scrollIntoView({ block: "nearest" }); $("key-name").focus(); }
 }
 
 /** Saves what the form shows as the new name, rights and expiry of the key in it. */
@@ -1429,7 +1428,11 @@ export async function refreshKeysPanel() {
     }
     if (isOwner) {
       const change = el("button", "btn-secondary", t("settings.keys.changeButton"));
-      change.onclick = () => showKeyChange(k);
+      change.onclick = () => {
+        showKeyChange(k);
+        $("key-change-title").scrollIntoView({ block: "nearest" });
+        $("key-name").focus();
+      };
       row.appendChild(change);
     }
     const rm = el("button", "btn-secondary", t("settings.keys.revokeButton"));

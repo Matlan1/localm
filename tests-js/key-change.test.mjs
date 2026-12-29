@@ -25,6 +25,8 @@ async function open({ isOwner = true, status = 200, answer = {} } = {}) {
   for (let i = 0; !window.__localmModelsReady && i < 400; i++) await new Promise((r) => setTimeout(r, 5));
   await window.__localmModelsReady;
   await window.refreshKeysPanel();
+  window.scrolled = 0;
+  window.Element.prototype.scrollIntoView = () => { window.scrolled++; };
   const el = (id) => window.document.getElementById(id);
   const boxes = () => [...window.document.querySelectorAll(".key-scope-cb")];
   const row = (i) => window.document.querySelectorAll("#keys-list .key-row")[i];
@@ -68,7 +70,7 @@ test("rights that changed meanwhile are shown, and a new language keeps what was
     ["tablet", ["chat", "gone:plugin"], "keep", false]);
   p.keys[0] = { ...p.keys[0], scopes: ["image"] };
   await p.window.refreshKeysPanel();
-  assert.deepEqual(p.ticked(), ["image"]);
+  assert.deepEqual([p.ticked(), p.window.scrolled], [["image"], 1]);
   p.keys.shift();
   await p.window.refreshKeysPanel();
   assert.equal(p.el("key-change-title").hidden, true);

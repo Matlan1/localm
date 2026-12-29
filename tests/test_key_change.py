@@ -53,7 +53,8 @@ def _h(key):
 
 
 def _change(c, key, key_id, body):
-    return c.patch(f"/v1/keys/{key_id}", headers=_h(key), content=json.dumps(body))
+    return c.patch(f"/v1/keys/{key_id}", content=json.dumps(body),
+                   headers={**_h(key), "Content-Type": "application/json"})
 
 
 def _stored(key_id):
