@@ -769,7 +769,7 @@
   "coder.final.more": "{names} y {count} más",
   "coder.final.old": "ya antes de esta tarea",
   "coder.final.stale": "sin repetir desde el último cambio",
-  "coder.why.order": "tu tarea dice que no se ejecute nada",
+  "coder.why.order": "tu tarea dice «{names}»",
   "coder.why.nothing": "«no ejecutar nada» está activado",
   "coder.why.denied": "no se permitió ejecutar pruebas",
   "coder.why.missing": "{names} no está instalado",

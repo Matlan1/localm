@@ -922,7 +922,7 @@ export const I18N_EN = {
   "coder.final.more": "{names} and {count} more",
   "coder.final.old": "already before this task",
   "coder.final.stale": "not run again since the last change",
-  "coder.why.order": "your task says not to",
+  "coder.why.order": "your task says \"{names}\"",
   "coder.why.nothing": "\"run nothing\" is on",
   "coder.why.denied": "running tests was not allowed",
   "coder.why.missing": "{names} is not installed",

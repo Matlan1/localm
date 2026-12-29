@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import run_words
+
 FINISHED = "finished"
 NOT_FINISHED = "not finished"
 STOPPED = "stopped"
@@ -294,7 +296,7 @@ _ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|a
          r"|for\s+(?:now|me)|before\s+I)\b))")
 _ORDER = re.compile(
     r"(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
-    r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
+    r"(?P<order>run\snothing\b|(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?(?!\s+--test)))?" + _ENDS + ")", re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
@@ -308,6 +310,8 @@ _LIFTS = re.compile(
     r"(?:^|[,.;:!]\s?|\b(?:now|please|and|then|ok|okay|can)\s)(?:re-?)?run\s"
     r"(?:(?:all|of|the|my|your|our|these|unit|full|whole)\s){0,4}"
     r"(?:tests?|suite|pytest|it|them|everything)\b", re.IGNORECASE)
+# Quoted text, each pair of marks in one style.
+_QUOTED = re.compile('"[^"]*"|\u201e[^\u201c\u201d"]*[\u201c\u201d"]|\u201c[^\u201d]*\u201d|\u00bb[^\u00ab]*\u00ab|\u00ab[^\u00bb]*\u00bb')
 
 
 def _own_sentences(request: str) -> list[str]:
@@ -318,7 +322,7 @@ def _own_sentences(request: str) -> list[str]:
     for line in text.replace("\u2019", "'").splitlines():
         line = " ".join(line.split())
         if line and not _LOG_LINE.match(line):
-            line = re.sub(r'"[^"]*"', '""', line).replace("`", "")
+            line = _QUOTED.sub('""', line).replace("`", "")
             found += re.split(r"(?<=[.!?]) ", line)
     return found
 
@@ -351,8 +355,17 @@ def no_run_order(request: str) -> Order:
     end of their sentence and at most 80 characters, else "". An order about one
     named thing ("do not run the migrations"), a condition, "without ..." and a
     statement ("the tests don't run on Windows") are none. One about everything goes
-    before one about tests only."""
+    before one about tests only. English is read here, German, Spanish and French in
+    run_words.py."""
     orders, named = [], ""
+
+    def add(sentence: str, start: int, tests: bool, tool: str) -> None:
+        nonlocal named
+        words = sentence[start:]
+        words = words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
+        orders.append((tests, words))
+        named = named or (words if tool else "")
+
     for sentence, found in [(s, m) for s in _own_sentences(request) for m in _ORDER.finditer(s)]:
         if _NO_ORDER.match(sentence):
             continue
@@ -366,10 +379,11 @@ def no_run_order(request: str) -> Order:
             continue
         if re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
             continue
-        words = sentence[found.start("order"):]
-        words = words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
-        orders.append((tests, words))
-        named = named or (words if found["tool"] else "")
+        add(sentence, found.start("order"), tests, found["tool"])
+    for sentence in _own_sentences(request):
+        for said in run_words.orders(sentence):
+            if not said.tool or _is_test_tool(said.tool):
+                add(sentence, *said)
     tests, words = min(orders, key=lambda order: order[0], default=(False, ""))
     return Order(words, tests, named)
 
@@ -380,11 +394,22 @@ def named_order(order: Order) -> Order:
     return Order(order.named, True, order.named)
 
 
+def _lifts(sentence: str) -> bool:
+    """Whether *sentence* asks to run the tests; not when it says "not" before that, or "I" or "we"
+    in the same clause."""
+    for found in _LIFTS.finditer(sentence):
+        before = sentence[:found.end()]
+        if not re.search(r"n't\b|\b(?:not|never)\b", before, re.IGNORECASE) and not re.search(
+                r"\b(?:I|we)\b", re.split(r"[,.;:!]\s", before[:-1])[-1], re.IGNORECASE):
+            return True
+    return run_words.lifts(sentence)
+
+
 def order_after(message: str, order: Order) -> Order:
     """The order to run nothing that holds after the person's further *message*:
     its own, and *order* with it unless the message asks to run the tests."""
     own = no_run_order(message)
-    if any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
+    if any(map(_lifts, _own_sentences(message))):
         return own
     first = order if order and (not own or own.tests and not order.tests) else own
     return Order(first.words, first.tests, own.named or order.named)
