@@ -155,6 +155,7 @@ def test_localm_run_takes_the_option(home, monkeypatch, typed, sent, line):  # n
     monkeypatch.setattr("localm.instances.attach_target",
                         lambda *a, **k: {"base_url": "http://127.0.0.1:8642/v1", "token": "tok"})
     monkeypatch.setattr("localm.instances.resolve_root_dir", lambda *a, **k: ".")
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours", lambda host, port: True)
     monkeypatch.setattr("localm.inference.http_engine.HttpEngine", lambda *a, **k: engine)
     monkeypatch.setattr("localm.inference.http_engine.remote_model_status", lambda *a, **k: ("loaded", "m"))
     done = CliRunner().invoke(run, ["m", "-p", "hi", *typed])

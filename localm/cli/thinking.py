@@ -16,7 +16,8 @@ _OTHER_THINKING = re.compile(r"\s*(?:\[THINK\]|<\|START_THINKING\|>|\u25c1think\
 def saved() -> str:
     """The ``thinking`` setting as a choice."""
     from localm.inference.saved_samplers import saved_thinking
-    return {True: "on", False: "off"}.get(saved_thinking(), "auto")
+    value = saved_thinking()
+    return "auto" if value is None else "on" if value else "off"
 
 
 def listing(chosen: Optional[str]) -> str:

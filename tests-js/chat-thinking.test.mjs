@@ -221,14 +221,14 @@ test("a stopped reply is not said to be without thinking, but one that thought i
   const c = await boot();
   await c.fresh();
   await c.ask();
-  for (const [choice, reply, notes] of [["on", { text: "part", end: false }, 0],
-    ["off", { think: "hm", text: "part", end: false }, 1]]) {
+  for (const [choice, reply, notes] of [["on", { text: "first part", end: false }, 0],
+    ["off", { think: "hm", text: "second part", end: false }, 1]]) {
     c.choose(choice);
     c.s.replies.push(reply);
     c.$("chat-input").value = "go";
     c.fire("chat-input", "input");
     c.$("chat-send").click();
-    await until(() => assert.match(c.$("chat-messages").textContent, /part/));
+    await until(() => assert.ok(c.$("chat-messages").textContent.includes(reply.text)));
     c.$("chat-send").click();
     await until(() => assert.equal(c.win.chat.busy, false));
     assert.equal(c.conv().messages.at(-1).stopped, true);
