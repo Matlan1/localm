@@ -179,8 +179,10 @@ with open(os.path.join(crash_dir, "server-crash.abc.marker"), "w") as f:
 time.sleep(1.5)
 record = restart_record.hand_over(crash_dir, "abc", port=1, root_dir="", watchdog_pid=None, variables={{}})
 os.environ[restart_record.ENV] = str(record)
+os.environ["THEN"] = then
 sys.stdout.flush()
-os.execv(sys.executable, [sys.executable, "-c", then])
+# Windows' execv splits an argument at its spaces, so the code travels in a variable.
+os.execv(sys.executable, [sys.executable, "-c", "exec(__import__('os').environ['THEN'])"])
 """
 
 _ARMS = "import os, time; time.sleep({after}); os.unlink(os.environ['LOCALM_RESTART_RECORD'])"
@@ -362,7 +364,9 @@ def test_localm_stop_removes_a_record_without_ending_a_pid_it_cannot_confirm(
 
     result = CliRunner().invoke(main, ["stop", "--all"])
 
-    assert result.exit_code == 0, result.output
+    # A live pid that cannot be told apart from another process is not ended, and said.
+    assert result.exit_code == (1 if successor else 0), result.output
+    assert ("cannot be identified" in result.output) is bool(successor)
     assert not record.exists() and other.poll() is None
 
 
