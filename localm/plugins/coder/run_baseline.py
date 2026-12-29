@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Optional
 
-from . import textfile
+from localm import textfile
 from .diffutil import unified_diff_lines
 
 MAX_BYTES = 2_000_000

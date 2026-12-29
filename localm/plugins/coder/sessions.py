@@ -1283,7 +1283,7 @@ class CoderSession:
         unreadable-file case, so a memory that could not be read never looks
         like a memory that is simply empty.
         """
-        from localm.plugins.coder.memory import find_memory_file, memory_warning
+        from localm.plugins.coder.memory import find_memory_file, memory_warning, shown_text
         p = find_memory_file(self.cwd)
         hidden = self.agent._data_hidden()
         kept = hidden is not None and p is not None and hidden(p)
@@ -1293,7 +1293,7 @@ class CoderSession:
         unreadable = False
         if p is not None:
             try:
-                text = p.read_text(encoding="utf-8")
+                text = shown_text(p)
             except OSError:
                 unreadable = True
         return {
