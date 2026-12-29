@@ -535,7 +535,7 @@ def fakes(tmp_path, monkeypatch):
             sys.modules[n] = saved[n]
 
 
-def _worker(d: Path, fmt: str, cache_tokens: int = 1024, device=None):
+def _worker(d: Path, fmt: str = "exl3", cache_tokens: int = 1024, device=None):
     w = exl_worker.ExllamaWorker(model_path=str(d), fmt=fmt, cache_tokens=cache_tokens,
                                  device=device)
     w.load()

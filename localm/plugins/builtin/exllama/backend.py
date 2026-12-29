@@ -45,7 +45,7 @@ GRAMMAR_REFUSAL = ("Grammar-constrained output is not available for EXL2 or EXL3
 _ALTERNATIVE = "Use a GGUF of the same model, or the original Hugging Face weights."
 
 
-def _gpu_refusal(fmt: str) -> Optional[str]:
+def _gpu_refusal(fmt: str = "exl3") -> Optional[str]:
     """The sentence refusing a load on a machine whose GPUs include no NVIDIA
     one, or None when an NVIDIA GPU was found or the GPU probe could not run
     (the worker then checks CUDA itself)."""
@@ -96,7 +96,7 @@ def packages_folder() -> Optional[Path]:
     return own_env.usable("exllama", spec, manifest.with_name(spec.requirements))
 
 
-def _runtime_refusal(fmt: str) -> Optional[str]:
+def _runtime_refusal(fmt: str = "exl3") -> Optional[str]:
     """The sentence refusing a load when this Linux, the NVIDIA driver or the card is too old, or the
     plugin's own packages are not installed, or None."""
     from localm.hwdetect import system_too_old
