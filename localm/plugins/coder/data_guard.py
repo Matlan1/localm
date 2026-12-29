@@ -328,11 +328,21 @@ def _dotdot_form(token: str, current: Optional[str]) -> Optional[str]:
     return _sg._canon(resolved) if resolved else None
 
 
+def _which_file(path: str, root: str) -> Optional[str]:
+    """The file the absolute *path* names once every link on the way is followed, for a
+    project at *root*. None when a link leads in a circle or to a network place other than
+    the project's own drive or share (:func:`real_local`), which is never opened."""
+    real = _local_realpath(path)
+    if real is not None:
+        return real
+    local = real_local(path, root)
+    return None if local is None else os.path.realpath(local)
+
+
 def _file_forms(value: str, cwd: Optional[Path]) -> list[str]:
     """Canonical forms of a file-tool path: as written (a file name may end in a
     blank), without surrounding blanks (what the file tools open) and with ``~``
-    expanded; each lexical, then symlink-resolved (:func:`_local_realpath`, so
-    never through a network path)."""
+    expanded; each lexical, then symlink-resolved (:func:`_which_file`)."""
     text = str(value)
     stripped = text.strip()
     if not stripped:
@@ -350,13 +360,13 @@ def _forms_of(raw: str, cwd: Optional[Path]) -> list[str]:
         p = Path(cwd) / p
     forms = [os.path.abspath(p)]
     from localm.pathsafe import is_unc_or_device_path
+    try:
+        real = _which_file(forms[0], str(cwd) if cwd is not None else forms[0])
+    except (OSError, ValueError):
+        real = None
+    if real:
+        forms.append(real)
     if not is_unc_or_device_path(raw):
-        try:
-            real = _local_realpath(forms[0])
-        except (OSError, ValueError):
-            real = None
-        if real:
-            forms.append(real)
         if os.name == "posix":
             try:
                 through = _posix_resolve(str(p))

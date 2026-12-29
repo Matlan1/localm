@@ -11,10 +11,6 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
-### Security
-
-- **A coder session of a shared key stays out of LocaLM's own files, however a path is written.**
-
 ## [0.3.7] - 2026-12-26
 
 ### Security

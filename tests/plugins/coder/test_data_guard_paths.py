@@ -245,6 +245,30 @@ def test_a_note_is_not_written_into_a_key_file_and_the_warning_says_why(proj, mo
     assert "one of LocaLM's own files" in said
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="network drives are a Windows thing")
+@pytest.mark.parametrize("restricted", [True, False], ids=["shared", "owner"])
+def test_links_in_a_project_on_another_drive_reach_no_key_file(proj, monkeypatch, restricted):
+    from localm import pathsafe
+    from localm.plugins.coder import data_guard, memory
+    _link_dir(proj / "shortcut", proj / "home")
+    drive = proj.drive.lower()
+    monkeypatch.setattr(pathsafe, "is_mapped_network_drive", lambda p: str(p)[:2].lower() == drive)
+    _trusted(monkeypatch)
+    assert data_guard.protected_file(proj / "shortcut" / "auth.json") is not None
+    before = (proj / "home" / "auth.json").read_bytes()
+    agent = _session(proj, restricted, [])
+    for tool, args in (("grep", {"pattern": "note"}), ("grep", {"pattern": "note", "glob": "shortcut/*"}),
+                       ("search_replace", {"pattern": "note", "replacement": "changed"})):
+        assert MARKER not in _run(agent, tool, **args).output, (tool, args)
+    assert (proj / "home" / "auth.json").read_bytes() == before
+    try:
+        (proj / "LOCALCODER.md").symlink_to(proj / "home" / "auth.json")
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"cannot create a file link here: {e}")
+    assert memory.find_memory_file(proj) is None
+    assert MARKER not in str(_session(proj, restricted, [])._system_prompt)
+
+
 def _trusted(monkeypatch):
     from localm.plugins.coder import memory
     monkeypatch.setattr(memory, "_project_trusted", lambda cwd: True)
