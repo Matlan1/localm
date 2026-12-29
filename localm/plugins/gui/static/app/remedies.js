@@ -507,7 +507,7 @@ export const REMEDIES = {
     { "to": "said.exlTokenizerDiffers", "says": [
       "No tokenizer.json built from this folder's tokenizer.model reads text the way the file itself does, so the model was not loaded"] },
     { "to": "said.exlFileUnreadable", "says": [
-      "The file {file} of this model folder cannot be read, so the model was not loaded"] },
+      "The file {any} of this model folder cannot be read, so the model was not loaded"] },
     { "to": "said.noChatTemplate", "says": [
       "This model defines no chat template, so localm cannot turn a conversation into a prompt for it. It is most likely a base (non-chat) checkpoint: use an instruct or chat variant of it instead"] },
     { "to": "said.exlTokenizerPackages", "says": [

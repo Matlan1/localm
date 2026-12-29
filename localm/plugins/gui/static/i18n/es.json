@@ -5545,7 +5545,7 @@
   "said.exl2Tokenizer": "Este modelo está cuantizado con EXL2 y esta carpeta no tiene ni tokenizer.json ni tokenizer.model.",
   "said.exlTokenizerDiffers": "De la tokenizer.model de esta carpeta no se puede crear una tokenizer.json que lea el texto igual, así que el modelo no se ha cargado.",
   "said.exlTokenizerPackages": "Esta carpeta solo tiene una tokenizer.model, que necesita paquetes del plugin ExLlama más nuevos que los instalados.",
-  "said.exlFileUnreadable": "El archivo {file} de esta carpeta del modelo no se puede leer, así que el modelo no se ha cargado.",
+  "said.exlFileUnreadable": "El archivo {any} de esta carpeta del modelo no se puede leer, así que el modelo no se ha cargado.",
   "said.noChatTemplate": "Este modelo no tiene plantilla de chat, así que LocaLM no puede convertir una conversación en un prompt para él. Probablemente sea un modelo base (no de chat): usa en su lugar una variante instruct o chat.",
   "said.cardTooOld": "El plugin ExLlama necesita una tarjeta NVIDIA de la serie GTX 16, RTX 20 o posterior. La de este equipo es más antigua.",
   "said.driverTooOld": "El plugin ExLlama necesita el controlador NVIDIA {need} o posterior. Este equipo tiene el {have}.",

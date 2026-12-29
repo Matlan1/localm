@@ -99,6 +99,26 @@ def added_tokens(folder: Path) -> dict[int, tuple[str, bool]]:
     return found
 
 
+def _protect_user_defined(tokenizer, proto) -> None:
+    """sentencepiece leaves a user-defined piece as it is, also where its character map would
+    change it. Such a piece stands in as a private-use character while the map is applied."""
+    from tokenizers import normalizers
+
+    charsmap = proto.normalizer_spec.precompiled_charsmap
+    if not charsmap:
+        return
+    normalize = normalizers.Precompiled(charsmap).normalize_str
+    pieces = sorted((p.piece for p in proto.pieces if p.type == 4 and normalize(p.piece) != p.piece),
+                    key=len, reverse=True)
+    stand_ins = [chr(0x10FF00 + number) for number in range(len(pieces))]
+    if not pieces:
+        return
+    tokenizer.normalizer = normalizers.Sequence(
+        [normalizers.Replace(piece, stand_in) for piece, stand_in in zip(pieces, stand_ins, strict=True)]
+        + [tokenizer.normalizer]
+        + [normalizers.Replace(stand_in, piece) for piece, stand_in in zip(pieces, stand_ins, strict=True)])
+
+
 def build(folder: Path, target: Path) -> None:
     """Write ``tokenizer.json`` and ``tokenizer_config.json`` for *folder* into *target*,
     and copy its chat template files there.
@@ -137,12 +157,7 @@ def build(folder: Path, target: Path) -> None:
 
     control = [pieces[i] for i in range(len(pieces)) if sp.is_control(i) or sp.is_unknown(i)]
     tokenizer.add_special_tokens([AddedToken(text, normalized=False, special=True) for text in control])
-    # sentencepiece leaves a user-defined piece as it is; an added token is left out of the normalizer too.
-    charsmap = proto.normalizer_spec.precompiled_charsmap
-    if charsmap:
-        normalize = normalizers.Precompiled(charsmap).normalize_str
-        tokenizer.add_tokens([AddedToken(piece.piece, normalized=False) for piece in proto.pieces
-                              if piece.type == 4 and normalize(piece.piece) != piece.piece])
+    _protect_user_defined(tokenizer, proto)
     for number in sorted(extra):
         text, special = extra[number]
         token = AddedToken(text, normalized=False, special=special)

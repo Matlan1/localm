@@ -5545,7 +5545,7 @@
   "said.exl2Tokenizer": "Dieses Modell ist mit EXL2 quantisiert, und in diesem Ordner fehlen tokenizer.json und tokenizer.model.",
   "said.exlTokenizerDiffers": "Aus der tokenizer.model dieses Ordners lässt sich keine tokenizer.json erstellen, die Text genauso liest, deshalb wurde das Modell nicht geladen.",
   "said.exlTokenizerPackages": "Dieser Ordner hat nur eine tokenizer.model, und dafür braucht das ExLlama-Plugin neuere Pakete als die installierten.",
-  "said.exlFileUnreadable": "Die Datei {file} dieses Modellordners kann nicht gelesen werden, deshalb wurde das Modell nicht geladen.",
+  "said.exlFileUnreadable": "Die Datei {any} dieses Modellordners kann nicht gelesen werden, deshalb wurde das Modell nicht geladen.",
   "said.noChatTemplate": "Dieses Modell hat keine Chat-Vorlage, deshalb kann LocaLM aus einer Unterhaltung keinen Prompt dafür bilden. Wahrscheinlich ist es ein Basismodell (kein Chat-Modell): Verwenden Sie stattdessen eine Instruct- oder Chat-Variante.",
   "said.cardTooOld": "Das ExLlama-Plugin braucht eine NVIDIA-Grafikkarte der Reihe GTX 16, RTX 20 oder neuer. Die Karte dieses Computers ist älter.",
   "said.driverTooOld": "Das ExLlama-Plugin braucht den NVIDIA-Treiber {need} oder neuer. Dieser Computer hat {have}.",
