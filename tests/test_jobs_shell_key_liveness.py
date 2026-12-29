@@ -137,7 +137,7 @@ def test_runner_downgrades_to_restricted_after_key_revoked(home, tmp_path, monke
     work.mkdir()
     runner, captured = _fake_agent_capture(monkeypatch)
 
-    created = auth.create_key("k", [S.CODER_FULL], allow_privileged=True)
+    created = auth.create_key("k", [S.CODER_FULL, "jobs"], allow_privileged=True)
     job = _make_job(cwd=str(work), owner=auth._hash_key(created["key"]))
 
     # Before revocation: the live key authorizes the full, shell-capable coder.
@@ -232,7 +232,7 @@ def test_scheduler_tick_runs_unrestricted_while_key_is_live(home, tmp_path, monk
     work.mkdir()
     _runner_mod, captured = _fake_agent_capture(monkeypatch)
 
-    created = auth.create_key("k", [S.CODER_FULL], allow_privileged=True)
+    created = auth.create_key("k", [S.CODER_FULL, "jobs"], allow_privileged=True)
     store = JobStore()
     job = store.add(_make_job(cwd=str(work), owner=auth._hash_key(created["key"]),
                               last_run=None))

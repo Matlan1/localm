@@ -85,7 +85,7 @@ def test_a_key_removed_elsewhere_or_expired_ends_its_sessions(monkeypatch):
     monkeypatch.setattr("localm.plugins.coder.sessions._KEY_WATCH_SECONDS", 0.05)
     mgr = SessionManager()
     live = {"h1": True}
-    monkeypatch.setattr(auth, "key_hash_live_checked", lambda h: live.get(h, False))
+    monkeypatch.setattr(auth, "key_hash_live_checked", lambda h, cuts=None: live.get(h, False))
     s = mgr.create(_Session("s1", "h1"))
     time.sleep(0.3)
     assert not s.closed
@@ -566,7 +566,7 @@ def test_an_unreadable_keystore_warns_once_per_outage(monkeypatch, caplog):
     monkeypatch.setattr(mgr, "_start_key_watch", lambda: None)
     s = mgr.create(_Session("s1", "h1"))
     answers = [None, None, None, True, None, True]
-    monkeypatch.setattr(auth, "key_hash_live_checked", lambda h: answers.pop(0))
+    monkeypatch.setattr(auth, "key_hash_live_checked", lambda h, cuts=None: answers.pop(0))
 
     def _lines(level):
         return [r.getMessage() for r in caplog.records

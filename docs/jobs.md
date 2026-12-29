@@ -313,8 +313,9 @@ Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`,
 - Without one of those, `cwd` is replaced by the server's project folder. The answer shows the folder that will be used.
 - A key limited to certain [Knowledge folders](rag.md#per-key-folder-scoping) gets `403` for a collection with documents from
   elsewhere.
-- If the key that created a job is revoked, expires or loses the scope, its jobs stop running. A run under way ends at its
-  next step, within a few seconds. Jobs of the owner key are not affected.
+- If the key that created a job is revoked, expires, or loses `jobs` or the scope of the task, its jobs stop running. A run
+  under way ends at its next step, within a few seconds, also when the key loses another scope than `chat`. Jobs of the owner key
+  are not affected.
 
 `GET /api/jobs/{id}/events` and `POST /api/jobs/{id}/cancel` do not belong to scheduled jobs. They follow downloads and other
 running operations, see [the API guide](server-api.md).

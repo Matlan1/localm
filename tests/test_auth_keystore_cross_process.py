@@ -57,6 +57,7 @@ _KEYS_WORKER = (
     "import localm.auth as auth\n"
     "prefix, count = sys.argv[1], int(sys.argv[2])\n"
     "made = [auth.create_key(f'{prefix}-{i}', [])['id'] for i in range(count)]\n"
+    "for key in made: auth.change_key(key, name=prefix + key)\n"
     "print(json.dumps(made))\n"
 )
 
@@ -105,6 +106,8 @@ def test_keystore_two_process_create_key_no_lost_writes(home):
     assert not lost, (
         f"{len(lost)} of {2 * count} concurrently created keys were silently "
         f"lost from the on-disk keystore: {sorted(lost)}")
+    names = {r["id"]: r["name"] for r in auth.list_keys()}
+    assert names == {**{i: "A" + i for i in ids_a}, **{i: "B" + i for i in ids_b}}
     assert len(final_ids) == 2 * count, (
         f"expected exactly {2 * count} keys on disk (no loss, no duplication), "
         f"found {len(final_ids)}")

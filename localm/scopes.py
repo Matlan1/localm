@@ -108,6 +108,7 @@ def unknown_scope_refusal(scope_list, installed=()) -> str | None:
     for sc in normalize(scope_list or ()):
         if sc in known:
             continue
+        sc = sc.encode("utf-8", "backslashreplace").decode("utf-8")
         close = difflib.get_close_matches(sc, sorted(known), n=1, cutoff=0.6)
         named.append(f"{sc} (did you mean '{close[0]}'?)" if close else sc)
     if not named:

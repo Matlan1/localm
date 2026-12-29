@@ -5707,8 +5707,8 @@ def _valid_session(token):
     since been revoked or expired), so a second reader written against ``lookup``
     would honour a session that auth already refuses everywhere else.
 
-    The ``scopes`` of a named key's session are the ones the key holds now, not the
-    ones recorded at sign-in."""
+    The ``scopes``, ``fs_access`` and ``rag_roots`` of a named key's session are the
+    ones the key has now, not the ones recorded at sign-in."""
     if not token:
         return None
     from localm import sessions
@@ -5720,11 +5720,12 @@ def _valid_session(token):
         # owning key against the live keystore every request, so revoking or
         # expiring it cuts the session off (parity with the bearer path's
         # per-request verify()).
-        from localm.auth import scopes_for_key_hash
-        held = scopes_for_key_hash(rec.get("key_hash"))
-        if held is None:
+        from localm.auth import grant_for_key_hash
+        grant = grant_for_key_hash(rec.get("key_hash"))
+        if grant is None:
             return None
-        rec = {**rec, "scopes": sorted(held)}
+        rec = {**rec, "scopes": sorted(grant.scopes), "fs_access": grant.fs_access,
+               "rag_roots": grant.rag_roots, "cuts": grant.cuts}
     return rec
 
 
@@ -5761,14 +5762,26 @@ def _session_exempt_from_key_recheck(rec, token=None) -> bool:
     return not rec.get("key_hash")
 
 
+class _Principal(tuple):
+    """``(scopes, key_hash, fs_access, rag_roots)`` of a caller; *cuts* is how often its
+    key had lost a right when they were read."""
+
+    cuts: int
+
+    def __new__(cls, fields, cuts):
+        self = super().__new__(cls, fields)
+        self.cuts = cuts
+        return self
+
+
 def _principal_from_token(token, source):
     """Resolve a presented credential to ``(scopes, key_hash, fs_access,
-    rag_roots)`` or None.
+    rag_roots)`` (:class:`_Principal`) or None.
 
     A ``header`` token is a raw API key -> ``auth.key_grant()``. A ``cookie`` token is
     now an OPAQUE SESSION ID -> the server-side session store (``localm.sessions``),
-    which returns the owning-key / fs-access / rag-roots SNAPSHOT taken at login; the
-    scopes are the ones a named key holds now (``_valid_session``). So a cookie session stays valid across an owner-key roll (the reported
+    which returns the SNAPSHOT taken at login; what a named key may do is what it may
+    do now (``_valid_session``). So a cookie session stays valid across an owner-key roll (the reported
     bug), and the durable key never has to live in the cookie. ``key_hash`` is the
     sha256 of the key that minted the session, so ``principal_id`` over a cookie
     matches the same key presented as a bearer (job ownership parity). ``rag_roots``
@@ -5781,13 +5794,14 @@ def _principal_from_token(token, source):
         rec = _valid_session(token)
         if rec is None:
             return None
-        return (set(rec.get("scopes", [])), rec.get("key_hash"),
-                rec.get("fs_access", "none"), list(rec.get("rag_roots", []) or []))
+        return _Principal((set(rec.get("scopes", [])), rec.get("key_hash"),
+                           rec.get("fs_access", "none"), list(rec.get("rag_roots", []) or [])),
+                          rec.get("cuts", 0))
     from localm.auth import _hash_key, key_grant
     grant = key_grant(token)
     if grant is None:
         return None
-    return grant.scopes, _hash_key(token), grant.fs_access, grant.rag_roots
+    return _Principal((grant.scopes, _hash_key(token), grant.fs_access, grant.rag_roots), grant.cuts)
 
 
 # The ASGI scope entry holding what the first question about a request found.
@@ -5821,6 +5835,13 @@ def _request_principal(request: Request):
     if credential not in record:
         record[credential] = _principal_from_token(*credential)
     return record[credential]
+
+
+def lost_a_right(request: Request, again: Request) -> bool:
+    """Whether the key of *request* lost a right since it was admitted; *again* is its
+    ``look_only``."""
+    then, now = _request_principal(request), _request_principal(again)
+    return bool(then and now) and getattr(now, "cuts", 0) > getattr(then, "cuts", 0)
 
 
 def look_only(request: Request) -> Request:

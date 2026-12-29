@@ -73,7 +73,7 @@ def register(app: FastAPI, ctx) -> None:
         # never the raw key. The scope/identity/fs-access snapshot is taken now, so
         # the session stays valid across a key roll.
         from localm.auth import _hash_key, _is_owner_key
-        held, fs, rag_roots = grant
+        held = grant.scopes
 
         def _snapshot():
             # Record WHETHER THE OWNER KEY minted this session, while that is
@@ -91,8 +91,8 @@ def register(app: FastAPI, ctx) -> None:
         key_hash, owner_key_minted = await run_in_threadpool(_snapshot)
         sid = await run_in_threadpool(
             lambda: _hs.start_session(request, response, scopes=held,
-                                      key_hash=key_hash, fs_access=fs,
-                                      rag_roots=rag_roots,
+                                      key_hash=key_hash, fs_access=grant.fs_access,
+                                      rag_roots=grant.rag_roots,
                                       owner_key_minted=owner_key_minted))
         # CSRF token is DERIVED from the session (not a separate cookie that could
         # be cleared independently and desync); hand it back for the client to echo

@@ -95,6 +95,11 @@ class _LiveRun:
     def __init__(self, job: Job, revocable: bool = True) -> None:
         self.job = job
         self.revocable = revocable
+        # auth.cuts_at_start of the creating key.
+        self.key_cuts: Optional[int] = None
+        if revocable:
+            from localm.auth import cuts_at_start
+            self.key_cuts = cuts_at_start(job.owner)
         self.revoked: Optional[str] = None
         self.stop_event = threading.Event()
         self.started = time.time()
@@ -137,7 +142,7 @@ _KEY_WATCH_INTERVAL_S = 5.0
 _key_watch_running = False
 
 _REVOKED_DURING_RUN = ("The key that created this job was revoked, expired or lost "
-                       "the scope for this job while the job ran")
+                       "a right while the job ran")
 
 
 def _revoke_live_runs(key_hash: Optional[str]) -> None:
@@ -153,8 +158,8 @@ def _revoke_live_runs(key_hash: Optional[str]) -> None:
 
 def _watch_live_run_keys() -> None:
     """Every ``_KEY_WATCH_INTERVAL_S`` seconds, re-check the creating key of each
-    live run (``_creator_refusal``), so a revoke by another process, an expiry or
-    a narrowed scope also stops the run. A tick on which the keystore cannot be
+    live run (``auth.key_hash_live_checked``, ``_creator_refusal``), so a
+    revoke by another process, an expiry or a lost right also stops the run. A tick on which the keystore cannot be
     read stops nothing and logs a warning. Exits when no live run is left."""
     global _key_watch_running
     from localm import auth
@@ -169,12 +174,13 @@ def _watch_live_run_keys() -> None:
             try:
                 if r.revoked is not None:
                     continue
-                if auth.key_hash_live_checked(r.job.owner) is None:
+                live = auth.key_hash_live_checked(r.job.owner, r.key_cuts)
+                if live is None:
                     logger.warning("jobs: could not read the keystore to re-check the "
                                    "key of running job %s; it keeps running until "
                                    "the next check", r.job.id)
                     continue
-                if _creator_refusal(r.job):
+                if not live or _creator_refusal(r.job):
                     r.revoke(_REVOKED_DURING_RUN)
             except Exception as e:
                 logger.warning("jobs: the key re-check of running job %s failed: %s",
@@ -1028,8 +1034,8 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
 
 def _shell_still_authorized(job: Job) -> bool:
     """Re-validate a shell-opt-in job's authorization at RUN time, so a revoked or
-    expired key cannot keep an unattended scheduled job running with elevated access
-    forever.
+    expired key, or one without ``coder:full`` any more, cannot keep an unattended
+    scheduled job running with elevated access forever.
 
     ``job.owner`` is the sha256 key hash ``principal_id()`` stamps at creation
     (store.py) - the same value ``auth.key_hash_live()`` checks for a cookie
@@ -1037,8 +1043,8 @@ def _shell_still_authorized(job: Job) -> bool:
     needed at creation, so there is no key whose liveness matters), and a job
     created by the OWNER key itself (the owner key is not a keystore entry and is
     not revocable or expirable the way a scoped key is). Any other owner hash must
-    still resolve to a live (unrevoked, unexpired) keystore key, or the run is
-    downgraded to restricted.
+    still resolve to a live (unrevoked, unexpired) keystore key that holds
+    ``coder:full``, or the run is downgraded to restricted.
 
     The owner case is decided by the ``owner_is_owner_key`` flag STAMPED AT
     CREATION, not by comparing key values here: once the owner ROTATES the key, a
@@ -1053,7 +1059,8 @@ def _shell_still_authorized(job: Job) -> bool:
         return True
     if getattr(job, "owner_is_owner_key", False):
         return True
-    from localm.auth import _hash_key, _legacy_owner_identity, get_api_key, key_hash_live
+    from localm import scopes as S
+    from localm.auth import _hash_key, _legacy_owner_identity, get_api_key, scopes_for_key_hash
     owner_key = get_api_key()
     # Both the CURRENT derived identity and the LEGACY unsalted digest count as a
     # match. This is an IDENTITY comparison against an already-resolved owner key, not
@@ -1067,7 +1074,7 @@ def _shell_still_authorized(job: Job) -> bool:
         # short-circuits above, making it a one-time write per job.
         _remember_owner_key_job(job)
         return True
-    return key_hash_live(job.owner)
+    return S.grants(scopes_for_key_hash(job.owner) or set(), S.CODER_FULL)
 
 
 def _created_by_owner(job: Job) -> bool:
@@ -1149,8 +1156,8 @@ def _creator_refusal(job: Job) -> Optional[str]:
     """None when *job* may run, else why it must not.
 
     A job with no owner (open mode) or created by the owner key runs. Any other
-    job needs its creating key to still exist and to hold the scope for the job's
-    task kind; a revoked or expired key, an unreadable keystore, or a key whose
+    job needs its creating key to still exist and to hold ``jobs`` and the scope for
+    the job's task kind; a revoked or expired key, an unreadable keystore, or a key whose
     scopes were narrowed all refuse the run."""
     if _created_by_owner(job):
         return None
@@ -1162,10 +1169,10 @@ def _creator_refusal(job: Job) -> Optional[str]:
                 "run time (it may have been revoked or expired, or - if it was "
                 "the owner key - simply rolled since; run or edit the job as the "
                 "owner to repair it), so the job was not run")
-    required = TASK_KIND_SCOPES.get(job.task_kind)
-    if required is not None and not S.grants(held, required):
-        return (f"The key that created this job no longer holds the "
-                f"{required!r} scope, so the job was not run")
+    for required in ("jobs", TASK_KIND_SCOPES.get(job.task_kind)):
+        if required is not None and not S.grants(held, required):
+            return (f"The key that created this job no longer holds the "
+                    f"{required!r} scope, so the job was not run")
     return None
 
 

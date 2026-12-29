@@ -73,7 +73,8 @@ class _CredentialGone(Exception):
 class CredentialRecheckMiddleware:
     """End a streaming response whose request presented a key or a session
     cookie once that credential is no longer accepted (revoked, expired,
-    cleared, replaced).
+    cleared, replaced) or lost a right it had when the request was admitted
+    (``http_server.lost_a_right``). Sets ``auth.REQUEST_RECORD`` for every request.
 
     Before each body chunk, the credential is checked again with the
     request-start check (``http_server._require_auth``) when
@@ -105,11 +106,14 @@ class CredentialRecheckMiddleware:
     def _accepted(scope) -> bool:
         from fastapi import HTTPException
         from starlette.requests import Request
+
+        request = Request(scope)
+        again = _hs.look_only(request)
         try:
-            _hs.require_auth_again(Request(scope))
+            _hs._require_auth(again)
         except HTTPException:
             return False
-        return True
+        return not _hs.lost_a_right(request, again)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -146,11 +150,15 @@ class CredentialRecheckMiddleware:
                         raise _CredentialGone()
             await send(message)
 
+        from starlette.requests import Request
+        kept = auth.REQUEST_RECORD.set(_hs._caller_record(Request(scope)))
         try:
             await self.app(scope, receive, _send)
         except BaseException as e:
             if not state["gone"] or not _only_credential_gone(e):
                 raise
+        finally:
+            auth.REQUEST_RECORD.reset(kept)
 
 
 def _only_credential_gone(e: BaseException) -> bool:

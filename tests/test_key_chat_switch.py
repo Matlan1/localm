@@ -158,7 +158,7 @@ def test_an_admin_key_may_switch_others_and_always_chats_itself(client):
 
 
 @pytest.mark.parametrize("body", [
-    {}, {"chat": "yes"}, {"chat": 1}, {"chat": None}, {"scopes": ["admin"]},
+    {}, {"chat": "yes"}, {"chat": 1}, {"chat": None},
     {"chat": True, "scopes": ["admin"]}, {"chat": True, "fs_access": "host"}])
 def test_anything_but_one_yes_or_no_is_refused_and_changes_nothing(client, body):
     made = auth.create_key("phone", ["image"])

@@ -430,7 +430,7 @@ def test_a_key_that_ends_elsewhere_stops_what_its_command_left(leave, monkeypatc
     from localm import auth
     live = [True]
     asked = []
-    monkeypatch.setattr(auth, "key_hash_live_checked", lambda h: asked.append(h) or live[0])
+    monkeypatch.setattr(auth, "key_hash_live_checked", lambda h, cuts=None: asked.append(h) or live[0])
     job, numbers = leave()
     job.key_hash = "h1"
     jobctl.KeyWatch(interval=0.05).ensure()
