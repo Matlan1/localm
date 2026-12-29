@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import localm.inference.http_server as hs
-from localm import startnotes
+from localm import _version, startnotes
 from localm.config import load_registry, update_config
 from tests.test_gui_cli_startup_characterization import gui  # noqa: F401
 
@@ -16,11 +16,11 @@ from tests.test_gui_cli_startup_characterization import gui  # noqa: F401
 @pytest.fixture
 def server(monkeypatch):
     """The names a running server holds, all unset; call it to set some."""
-    def names(active=None, last=None, default=None, loading=None, engines=None):
+    def names(active=None, last=None, default=None, loading=(), engines=None):
         monkeypatch.setattr(hs, "_active_model_name", active)
         monkeypatch.setattr(hs, "_last_active_model_name", last)
         monkeypatch.setattr(hs, "_default_model_name", default)
-        monkeypatch.setattr(hs, "_switch_loading", loading)
+        monkeypatch.setattr(hs, "_loads_in_flight", dict.fromkeys(loading, 1))
         monkeypatch.setattr(hs, "_engines", engines or {})
     monkeypatch.setattr(hs, "_restart_env_before", {})
     names()
@@ -33,8 +33,9 @@ def notes(monkeypatch):
     return startnotes.notes
 
 
-def _listed(*names):
-    update = {name: {"path": f"{name}.gguf", "model_type": "llm"} for name in names}
+def _listed(*names, **others):
+    update = {name: {"path": f"{name}.gguf", "model_type": kind}
+              for name, kind in {**dict.fromkeys(names, "llm"), **others}.items()}
     from localm.config import save_registry
     save_registry({**load_registry(), **update})
 
@@ -42,24 +43,27 @@ def _listed(*names):
 @pytest.mark.parametrize("names, told", [
     ({}, ("", False)),
     ({"active": "alpha", "default": "beta"}, ("alpha", True)),
-    ({"loading": "alpha", "default": "beta"}, ("alpha", True)),
+    ({"loading": ["alpha"], "default": "beta"}, ("alpha", True)),
+    ({"loading": ["beta"], "active": "alpha"}, ("alpha", True)),
+    ({"loading": ["emb"], "last": "beta"}, ("beta", False)),
     ({"last": "alpha", "default": "beta"}, ("alpha", False)),
     ({"default": "beta"}, ("beta", False))])
 def test_the_next_server_is_told_what_was_loaded(server, names, told):
-    _listed("alpha", "beta")
+    _listed("alpha", "beta", emb="embedding")
     server(**names)
     before = {name: os.environ.get(name) for name in ("LOCALM_RESTART_IN_PROGRESS", hs.RESTART_MODEL_ENV)}
     hs._set_restart_env()
-    assert json.loads(os.environ[hs.RESTART_MODEL_ENV]) == {"model": told[0], "loaded": told[1]}
+    assert json.loads(os.environ[hs.RESTART_MODEL_ENV]) == {
+        "model": told[0], "loaded": told[1], "by": _version.AT_START}
     hs._put_restart_env_back()
     assert {name: os.environ.get(name) for name in before} == before
 
 
 def test_a_model_outside_the_list_goes_by_the_full_path_of_its_file(server):
     server(active="loose", engines={"loose": SimpleNamespace(model_path="m/loose.gguf")})
-    assert json.loads(hs.model_for_restart()) == {"model": os.path.abspath("m/loose.gguf"), "loaded": True}
+    assert json.loads(hs.model_for_restart())["model"] == os.path.abspath("m/loose.gguf")
     server(active="gone")
-    assert json.loads(hs.model_for_restart()) == {"model": "gone", "loaded": True}
+    assert json.loads(hs.model_for_restart())["model"] == "gone"
 
 
 def test_a_restart_goes_on_when_the_model_cannot_be_told(server, monkeypatch, caplog):
@@ -74,11 +78,21 @@ def _restarted(gui, model, loaded, *args):  # noqa: F811
     gui.restarting("browser")
     gui.mp.setenv(hs.RESTART_MODEL_ENV, json.dumps({"model": model, "loaded": loaded}))
     seen = {}
-    gui.during_serve = lambda app: seen.update(answers=hs._resolve_unnamed_model_name())
+
+    def look(app):
+        from fastapi.testclient import TestClient
+        with TestClient(app) as client:
+            health = client.get("/health")
+        seen.update(answers=hs._resolve_unnamed_model_name(), active=hs._active_model_name,
+                    health=health.json().get("model"))
+    gui.during_serve = look
     done = gui.invoke(*args, "--no-browser")
     assert done.exit_code == 0, done.output
     assert hs.RESTART_MODEL_ENV not in os.environ, "nothing started later inherits it"
-    return [e.display_name for e in gui.engines if e.load_calls], seen["answers"]
+    came = [e.display_name for e in gui.engines if e.load_calls]
+    assert seen["active"] == (came[0] if came else None)
+    assert seen["health"] == seen["answers"], "/health says what a request would get"
+    return came, seen["answers"]
 
 
 @pytest.mark.parametrize("args", [(), ("beta",), ("--no-model",)])
@@ -90,17 +104,24 @@ def test_the_model_that_was_loaded_comes_back_and_no_other(gui, args, model, loa
     assert _restarted(gui, model, loaded, *args) == (comes, model or None)
 
 
-@pytest.mark.parametrize("listed, status", [(True, 200), (False, 503)])
-def test_health_names_the_unloaded_model_a_request_would_load(server, monkeypatch, listed, status):
-    from fastapi.testclient import TestClient
-    app = hs.create_app(None)
-    if listed:
-        _listed("alpha")
-    with TestClient(app) as client:
-        hs.remember_unloaded_model("alpha")
-        answer = client.get("/health")
-    assert answer.status_code == status
-    assert not listed or answer.json() == {"status": "ok", "model": "alpha", "loaded": False}
+def test_an_unloaded_model_file_outside_the_list_stays_the_one_a_request_loads(gui, tmp_path):  # noqa: F811
+    loose = tmp_path / "loose.gguf"
+    loose.write_bytes(b"GGUF" + b"\x00" * 64)
+    projector = tmp_path / "own.gguf"
+    projector.write_bytes(b"GGUF")
+    came, answers = _restarted(gui, str(loose), False, str(loose), "--mmproj", str(projector))
+    assert came == [] and answers == gui.engine.display_name
+    assert (gui.engine.model_path, gui.engine.kwargs["mmproj_path"]) == (str(loose), str(projector))
+
+
+@pytest.mark.parametrize("told, kept", [
+    ({"model": "alpha", "loaded": True, "by": "1"}, True), ({"model": "alpha", "loaded": True, "by": "3"}, False),
+    ({"model": "alpha", "loaded": True}, False), ("x", False), ([], False)])
+def test_an_update_drops_what_the_replaced_version_did_not_say(monkeypatch, tmp_path, told, kept):
+    from localm.update_mechanism import applier
+    monkeypatch.setenv(hs.RESTART_MODEL_ENV, told if isinstance(told, str) else json.dumps(told))
+    update = applier.Applier(tmp_path, "id", {"old": "1", "new": "2"})
+    assert (hs.RESTART_MODEL_ENV in update.env) is kept
 
 
 def test_a_model_that_is_gone_is_said_and_no_other_loads(gui, notes):  # noqa: F811
@@ -147,7 +168,7 @@ def test_an_update_hands_it_on_to_the_version_it_starts(monkeypatch, tmp_path):
 
     from localm import updater_handoff
     from localm.update_mechanism import applier
-    told, out = json.dumps({"model": "alpha", "loaded": True}), tmp_path / "started.txt"
+    told, out = json.dumps({"model": "alpha", "loaded": True, "by": "1"}), tmp_path / "started.txt"
     monkeypatch.setenv(hs.RESTART_MODEL_ENV, told)
     program = updater_handoff._env(tmp_path)
     monkeypatch.setattr(os, "environ", program)

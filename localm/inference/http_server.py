@@ -6831,25 +6831,33 @@ RESTART_MODEL_ENV = "LOCALM_RESTART_MODEL"
 
 def model_for_restart() -> str:
     """The chat model the server that replaces this one starts with, as JSON:
-    ``{"model": <name, "" for none>, "loaded": <bool>}``. ``loaded`` is True for the model
-    in use and for one still being loaded, False for one that was unloaded and that a
-    request naming no model loads again. A model that is not in the registry goes by the
-    full path of its file."""
-    name = _active_model_name or _switch_loading
+    ``{"model": <name, "" for none>, "loaded": <bool>, "by": <this version>}``. ``loaded``
+    is True for the model in use, also one whose load failed, and for one still being
+    loaded; False for one that was unloaded and that a request naming no model loads again.
+    A model that is not in the registry goes by the full path of its file."""
+    from localm import _version
+    from localm.config import load_registry
+    from localm.model_manager.registry import chat_load_refusal
+    registry = load_registry()
+    name = _active_model_name
+    if not name:
+        name = loading_model_name()
+        if name and chat_load_refusal(name, registry) is not None:
+            name = None
     loaded = bool(name)
     name = name or _last_active_model_name or _default_model_name or ""
-    from localm.config import load_registry
-    if name and name not in load_registry():
+    if name and name not in registry:
         path = getattr(_engines.get(name), "model_path", None)
         name = os.path.abspath(path) if path else name
-    return json.dumps({"model": name, "loaded": loaded})
+    return json.dumps({"model": name, "loaded": loaded, "by": _version.AT_START})
 
 
-def remember_unloaded_model(name: str) -> None:
-    """Make *name* the model that a request naming none loads, without loading it. For a
-    server without a model, before it serves."""
-    global _last_active_model_name
-    _last_active_model_name = name
+def set_active_model_aside() -> None:
+    """Leave the active model as an unload leaves it: none is active, and a request that
+    names none loads that one. For a server that does not serve yet."""
+    global _active_model_name, _last_active_model_name, _engine, _inference_sem
+    _last_active_model_name, _active_model_name = _active_model_name, None
+    _engine = _inference_sem = None
 
 
 def set_restart_ui(ui: Optional[str]) -> None:

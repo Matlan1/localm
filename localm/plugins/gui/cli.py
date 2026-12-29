@@ -1326,12 +1326,22 @@ def _build_startup_engine(console, engine_for, model, info, *, mmproj,
         return None, True
 
 
-def _remember_unloaded(before: dict | None, registry) -> None:
-    """After a restart without a loaded model: the one the server before had unloaded
-    (*before*, _model_before_restart) stays the one a request that names none loads."""
-    if before and not before["loaded"] and before["model"] in registry:
-        from localm.inference import http_server as hs
-        hs.remember_unloaded_model(before["model"])
+def _unloaded_engine(engine_for, before: dict | None, registry, own, mmproj):
+    """The unloaded Engine of the model that the server before a restart had unloaded
+    (*before*, _model_before_restart), with --mmproj when it is the model *own*. None for
+    any other start and when that model cannot be loaded any more."""
+    model = before["model"] if before and not before["loaded"] else ""
+    from localm.model_manager.registry import (chat_load_refusal, get_operator_model_info,
+                                               get_operator_model_mmproj)
+    info = get_operator_model_info(model) if model else None
+    if info is None or chat_load_refusal(model, registry) is not None:
+        return None
+    try:
+        return engine_for(model, info, (mmproj if model == own else None) or get_operator_model_mmproj(model))
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("the model %s that was unloaded before the restart is not kept: %s", model, e)
+        return None
 
 
 def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
@@ -1973,8 +1983,11 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
             console, engine_for, model, info, mmproj=mmproj if model == own else None,
             api_mode=api_mode)
         _apply_context_reserve(engine, context_reserve)
-    app = _build_app(engine, make_engine, plan, api_mode=api_mode)
-    _remember_unloaded(before, registry)
+    unloaded = _unloaded_engine(engine_for, before, registry, own, mmproj)
+    app = _build_app(engine or unloaded, make_engine, plan, api_mode=api_mode)
+    if unloaded is not None:
+        from localm.inference.http_server import set_active_model_aside
+        set_active_model_aside()
     installed = not model_less or bool(auto_chat_candidates(registry))
     open_url = _launch_url(app, plan.base_url, pull_spec=pull_spec, no_chat_model=not installed)
 
