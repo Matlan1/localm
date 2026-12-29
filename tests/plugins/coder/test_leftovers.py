@@ -177,12 +177,14 @@ def test_what_is_left_takes_no_place_of_a_background_command(leave, tmp_path):
 def test_one_search_serves_every_command_that_ended(leave, monkeypatch):
     searches, real = [], procs.find_labelled
     monkeypatch.setattr(leftovers.procs, "find_labelled",
-                        lambda labels, *a, **k: searches.append(len(labels)) or real(labels, *a, **k))
+                        lambda labels, *a, **k: searches.append(set(labels)) or real(labels, *a, **k))
     with leftovers._look_lock:
         leave()
         leave()
+        both = {command.label for command in leftovers._ended}
+        procs.find_labelled({"of another job": "0"}, ())
     leftovers.settle()
-    assert searches[0] == 2 and len(_jobs()) == 2
+    assert len(both) == 2 and next(one for one in searches if one & both) == both and len(_jobs()) == 2
 
 
 def test_a_look_that_cannot_tell_is_repeated_and_then_said(tmp_path, monkeypatch, caplog):
