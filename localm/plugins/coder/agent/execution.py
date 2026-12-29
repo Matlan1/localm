@@ -2473,44 +2473,50 @@ class _ExecutionMixin:
         """The file and the first line with a line number of an answer that the write *call* would put into it or
         expects there; None for none, for a write_file with keep_numbers and for a file that cannot be read."""
         from .._patch import PatchError, apply_diff
-        from ..line_numbers import in_wanted, left_in, shown_lines
-        from ..tools.files import _confine, _resolve_edit, flag_is_set
-        args, texts, seen = call.args, {}, []
+        from ..line_numbers import Shown, in_wanted, left_in, may_carry, shown_lines
+        from ..tools.files import _confine, _resolve_edit, flag_is_set, tool_search_replace
+        args = call.args
+        seen: list[Shown] = []
 
-        def shown() -> set[str]:
+        def shown() -> Shown:
             if not seen:
                 messages = getattr(self, "_shown_messages", None)
                 seen.append(shown_lines(map(self._message_text, self._build_messages() if messages is None else messages)))
             return seen[0]
 
         def text_of(path: str) -> str:
-            if path not in texts:
-                target = _confine(self.cwd, path)
-                kept = self._patch_overlay.current(target) if self.patch_mode else None
-                texts[path] = kept if kept is not None else textfile.line_feeds(textfile.read_text(target)) if target.is_file() else ""
-            return texts[path]
+            target = _confine(self.cwd, path)
+            kept = self._patch_overlay.current(target) if self.patch_mode else None
+            return kept if kept is not None else textfile.line_feeds(textfile.read_text(target)) if target.is_file() else ""
 
-        def in_edit(edit: object) -> str:
-            path, old, new = (edit.get(key) for key in ("path", "old", "new")) if isinstance(edit, dict) else (None,) * 3
-            if not (isinstance(path, str) and isinstance(old, str) and isinstance(new, str) and path and old):
-                return ""
-            text = text_of(path)
-            place = _resolve_edit(text, old)
-            if place is None:
-                return in_wanted(old, text, shown)
-            texts[path] = text[:place[0]] + new + text[place[1]:]
-            return left_in(text, texts[path], shown)
+        def in_edits(edits: list) -> Optional[tuple[str, str]]:
+            texts: dict[str, tuple[str, str]] = {}              # of each file the text before the call and now
+            for edit in edits:
+                path, old, new = (edit.get(key) for key in ("path", "old", "new")) if isinstance(edit, dict) else (None,) * 3
+                if not (isinstance(path, str) and isinstance(old, str) and isinstance(new, str) and path and old):
+                    continue
+                before, now = texts.get(path) or (text_of(path),) * 2
+                place = _resolve_edit(now, old)
+                if place is None:
+                    if line := in_wanted(old, now, shown):
+                        return path, line
+                    continue
+                begin = now.rfind("\n", 0, place[0]) + 1
+                if may_carry(new):              # judged without the blanks before the place, which *new* may stand behind
+                    first = begin if not now[begin:place[0]].strip() else place[0]
+                    if line := left_in(before, now[:first] + new + now[place[1]:], shown):
+                        return path, line
+                texts[path] = before, now[:place[0]] + new + now[place[1]:]
+            return None
 
         path = str(args.get("path") or "")
+        line = ""
         try:
-            if call.name == "write_file" and isinstance(args.get("content"), str) and not flag_is_set(args.get("keep_numbers")):
-                line = left_in(text_of(path), args["content"], shown)
-            elif call.name in ("edit_file", "edit_files"):
+            if call.name in ("edit_file", "edit_files"):
                 edits = args.get("edits") if call.name == "edit_files" else [args]
-                for edit in edits if isinstance(edits, list) else []:
-                    if line := in_edit(edit):
-                        return edit["path"], line
-                return None
+                return in_edits(edits) if isinstance(edits, list) else None
+            if call.name == "write_file" and isinstance(args.get("content"), str) and not flag_is_set(args.get("keep_numbers")):
+                line = left_in(text_of(path), args["content"], shown) if may_carry(args["content"]) else ""
             elif call.name == "patch_file" and isinstance(args.get("diff"), str):
                 text = text_of(path)
                 try:
@@ -2518,14 +2524,20 @@ class _ExecutionMixin:
                 except PatchError:
                     line = in_wanted("\n".join(one[1:] for one in args["diff"].split("\n") if one[:1] in (" ", "-") and one[:4] != "--- "),
                                      text, shown)
-            elif call.name == "edit_notebook_cell" and isinstance(args.get("source"), str):
-                line = left_in("", args["source"], shown)
-            elif call.name == "search_replace" and isinstance(args.get("replacement"), str):
-                path, line = "`replacement`", left_in("", args["replacement"], shown)
-            else:
-                return None
-        except (OSError, ValueError):
-            return None                 # the tool answers for a path or a file it cannot use
+            elif call.name == "edit_notebook_cell" and isinstance(args.get("source"), str) and may_carry(args["source"]):
+                cells = json.loads(text_of(path)).get("cells", [])
+                index = args.get("cell_index")
+                before = "".join(cells[index].get("source", [])) if isinstance(index, int) and 0 <= index < len(cells) else ""
+                line = left_in(before, args["source"], shown)
+            elif call.name == "search_replace" and isinstance(args.get("replacement"), str) and may_carry(args["replacement"]):
+                planned = tool_search_replace(self.cwd, str(args.get("pattern") or ""), args["replacement"], args.get("glob") or "**/*",
+                                              dry_run=True, _restricted=self.restricted, _allowed=self._scope_filter(),
+                                              _overlay=self._patch_overlay if self.patch_mode else None)
+                for name, was, text in planned.changes or []:
+                    if line := left_in(textfile.line_feeds(textfile.decode(was)), text, shown):
+                        return name, line
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None                 # the tool answers for a path, a file or arguments it cannot use
         return (path, line) if line else None
 
     def _overwrite_loss(self, call: ToolCall) -> Optional[str]:

@@ -9,10 +9,13 @@ import json
 import pytest
 
 from localm.plugins.coder.line_numbers import in_wanted, left_in, shown_lines
-from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
+from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import SESSIONS, _run
+from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import _agent as _in_format
+from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _replies_were, _texts, _xml
 
 _TEXT = "alpha\nbeta\ngamma\ndelta\n"
 _NUMBERED = "1\talpha\n2\tbeta\n3\tnew\n4\tdelta\n"
+_JS = "function f(x) {\n    return x;\n}\n"
 _REFUSED = "begin with their line number"
 _GREP = _xml("grep", pattern="beta|gamma", path="n.txt")
 _READ = _xml("read_file", path="n.txt")
@@ -42,6 +45,11 @@ _WRONG = {
     "patch_file": (_READ, _xml("patch_file", path="n.txt", diff="@@ -1,3 +1,3 @@\n alpha\n-beta\n+2\tnew\n gamma\n")),
     "patch_file, expected lines too": (_READ, _xml("patch_file", path="n.txt", diff="--- a/n.txt\n+++ b/n.txt\n@@ -1,3 +1,3 @@\n 1\talpha\n-2\tbeta\n+2\tnew\n 3\tgamma\n")),
     "search_replace": (_GREP, _xml("search_replace", pattern="^delta$", replacement="   2: beta", glob="n.txt")),
+    "search_replace, a changed line": (_GREP, _xml("search_replace", pattern="^beta$", replacement="   2: beta and more", glob="n.txt")),
+    "search_replace, a tab in letters": (_READ, _xml("search_replace", pattern="^beta$", replacement="2\\tbeta2", glob="n.txt")),
+    "edit_file, behind the indentation": (_xml("read_file", path="m.js"), _xml("edit_file", path="m.js", old="return x;", new="   2: return x + 1;")),
+    "edit_files, an unknown number before it": (_READ, _xml("edit_files", edits=[
+        {"path": "n.txt", "old": "alpha", "new": "7\tseven"}, {"path": "n.txt", "old": "gamma", "new": "3\tnew"}, {"path": "n.txt", "old": "delta", "new": "4\tlast"}])),
     "edit_notebook_cell": (_GREP, _xml("edit_notebook_cell", path="n.ipynb", cell_index=0, source="   2: beta\n   3: gamma")),
 }
 
@@ -49,19 +57,21 @@ _WRONG = {
 @pytest.mark.parametrize("patch_mode", [False, True], ids=["", "patch mode"])
 @pytest.mark.parametrize("tool", _WRONG)
 def test_no_tool_writes_a_line_number_into_a_file(tmp_path, tool, patch_mode):
-    calls, files = _WRONG[tool], {"n.ipynb": _CELL}
+    calls, files = _WRONG[tool], {"n.ipynb": _CELL, "m.js": _JS}
     for name, text in {"n.txt": _TEXT, **files}.items():
         (tmp_path / name).write_bytes(text.encode("utf-8"))
     agent = _agent(tmp_path, _Backend([*calls, "Done."]), on_event=lambda e: None)
     agent.patch_mode = patch_mode
     agent.run_task("change n.txt")
     assert _REFUSED in "\n".join(_texts(agent, "user"))
-    assert _text(tmp_path / "n.txt") == _TEXT and _text(tmp_path / "n.ipynb") == _CELL
+    assert (_text(tmp_path / "n.txt"), _text(tmp_path / "n.ipynb"), _text(tmp_path / "m.js")) == (_TEXT, _CELL, _JS)
     assert not agent._patch_overlay.has_changes()
 
 
-def test_the_lines_of_a_search_copied_into_a_new_file_are_refused(tmp_path):
-    _agent_, said = _session(tmp_path, [_GREP, _xml("write_file", path="part.md", content="   2: beta\n   3: gamma\n")])
+@pytest.mark.parametrize("text", ["   2: beta\n   3: gamma\n", "   2: beta\n   3: \n", "   2: BETA\n   3: gammas\n", "   2: beta\r\n   3: gamma\r\n"],
+                         ids=["as shown", "with an empty line", "changed", "with CR LF"])
+def test_the_lines_of_a_search_copied_into_a_new_file_are_refused(tmp_path, text):
+    _agent_, said = _session(tmp_path, [_GREP, _xml("write_file", path="part.md", content=text)])
     assert _REFUSED in said and not (tmp_path / "part.md").exists()
 
 
@@ -86,15 +96,16 @@ def test_nobody_is_asked_about_a_call_that_is_refused_and_the_page_is_told_why(t
 
 
 def test_a_write_that_was_cut_off_is_judged_whole_and_can_be_sent_again(tmp_path):
-    from localm.plugins.coder.agent import cut_writes
-    agent = _agent(tmp_path, _Backend([
-        _READ, _xml("write_file", path="n.txt", content="3\tnew\ndelta\n", start_line=3),
-        _xml("write_file", path="n.txt", content="alpha\nbeta\nnew\ndelta\n", start_line=1), "Done."]), on_event=lambda e: None)
+    agent = _in_format(tmp_path, *SESSIONS[0])
+    _replies_were(agent.backend)
     (tmp_path / "n.txt").write_bytes(_TEXT.encode())
-    agent._kept_writes = {cut_writes.path_key("n.txt"): cut_writes.Kept(text="alpha\nbeta\n")}
-    agent.run_task("change n.txt")
+    whole = "alpha\nbeta\nnew\ndelta\n"
+    cut = _xml("write_file", path="n.txt", content=whole)
+    _run(agent, "change n.txt", [_READ, (cut[:cut.index("ew")], "length"),
+                                 _xml("write_file", path="n.txt", start_line=3, content="3\tnew\ndelta\n"),
+                                 _xml("write_file", path="n.txt", start_line=1, content=whole), "Done."])
     assert "with start_line 1, without the numbers" in "\n".join(_texts(agent, "user"))
-    assert _text(tmp_path / "n.txt") == "alpha\nbeta\nnew\ndelta\n"
+    assert _text(tmp_path / "n.txt") == whole
 
 
 _TABLE = "1\tAnna\n2\tBen\n3\tCem\n"
@@ -132,19 +143,41 @@ def test_a_table_with_ids_loses_only_the_numbers_of_the_search(tmp_path):
     assert said.count(_REFUSED) == 1 and _text(tmp_path / "b.tsv") == "1\tAnna\n2\tBen\ntotal\n"
 
 
+@pytest.mark.parametrize("text", [_TABLE, _TABLE.replace("Ben", "Benno")])
+def test_a_table_read_back_from_kept_output_is_written(tmp_path, text):
+    """read_output puts its own number before the id: only a row with both numbers is a copy of the answer."""
+    agent = _agent(tmp_path, _Backend([_xml("write_file", path="b.tsv", content=text), "Done."]), on_event=lambda e: None)
+    rows = "".join(f"{n}\t{row}\n" for n, row in enumerate(_TABLE.splitlines(), 1))
+    agent._messages.append({"role": "user", "content": f'<tool_result name="read_output" status="ok">\n[lines 1-3 of o1 (3 lines), from run_shell]\n{rows}</tool_result>'})
+    agent.run_task("write b.tsv")
+    assert _text(tmp_path / "b.tsv") == text
+
+
+@pytest.mark.parametrize("before, old, new", [
+    ("1,Anna\n2,Ben\n", "1,Anna\n2,Ben", "1\tAnna\n2\tBen"), ("ports:\n" + "# c\n" * 8, "ports:\n" + "# c\n" * 8, "ports:\n" + "# c\n" * 8 + "  10: metrics\n")])
+def test_a_persons_number_that_happens_to_be_that_of_its_line_is_written(tmp_path, before, old, new):
+    _session(tmp_path, [_xml("read_file", path="own.txt"), _xml("edit_file", path="own.txt", old=old, new=new)], {"own.txt": before})
+    assert _text(tmp_path / "own.txt") == before.replace(old, new)
+
+
+def _shown(*lines):
+    return lambda: shown_lines(['<tool_result name="edit_file" status="ok">\n' + "\n".join(lines) + "\n</tool_result>"])
+
+
 @pytest.mark.parametrize("before, after, shown, found", [
     ("a\nb\n", "a\n2\tX\n", (), "2\tX"), ("a\nb\n", "a\n   2: X\n", (), "   2: X"), ("a\nb\n", "a\n  2: X\n", (), ""),
     ("n\nm\na\nb\n", "n\nm\na\n2\tX\n", ("2\tb",), "2\tX"), ("n\nm\na\nb\n", "n\nm\na\n2\tX\n", (), ""),
     ("", "1\ta\n", (), ""), ("", "1\ta\n", ("1\ta",), "1\ta"), ("", "", (), ""), ("a\n", "", (), ""), ("\n\n", "x\n2\ty\n", (), ""),
-    ("a\nb\nc\n", "a\n2\tb\n7\tq\n9\tr\n", (), ""), ("1\ta\n2\tb\n", "1\ta\n2\tX\n", ("2\tb",), ""), ("a\n", "a\n12345678\tx\n", (), "")])
+    ("a\nb\nc\n", "a\n2\tb\n7\tq\n9\tr\n", (), ""), ("", "3\treturn x + 1\n", ("3\treturn x",), "3\treturn x + 1"), ("", "3\tcook\n", ("3\treturn x",), ""), ("1\ta\n2\tb\n", "1\ta\n2\tX\n", ("2\tb",), ""), ("a\n", "a\n12345678\tx\n", (), "")])
 def test_which_lines_count(before, after, shown, found):
-    assert left_in(before, after, lambda: set(shown)) == found
+    assert left_in(before, after, _shown(*shown)) == found
 
 
 def test_only_answers_that_number_lines_are_known_and_only_when_asked_for():
     block = '<tool_result name="{}" status="ok">\n{}\n</tool_result>'
-    said = [block.format("grep", "## a\n→    7: x\n     8: y"), "5\tdictated", block.format("read_file", "1\tid"), block.format("read_output", "3\tz")]
-    assert shown_lines(said) == {"   7: x", "   8: y", "3\tz"}
+    said = [block.format("grep", "## a\n→    7: x\n     8: y"), "5\tdictated", block.format("read_file", "1\tid"), block.format("read_output", "3\t4\tz"),
+            block.format("read_output", "[lines 1-1 of o1 (1 lines), from grep]\n12\t→   9: k")]
+    assert shown_lines(said) == {"   7: ": {"x"}, "   8: ": {"y"}, "3\t": {"4\tz"}, "12\t": {"→   9: k"}, "   9: ": {"k"}}
 
     def never():
         raise AssertionError("the conversation was read for a plain change")
@@ -155,5 +188,5 @@ def test_a_long_file_is_judged_in_no_time():
     import time
     text = "".join(f"line {n}\n" for n in range(20_000))
     began = time.process_time()
-    assert left_in(text, "".join(f"{n}\t{line}\n" for n, line in enumerate(text.splitlines(), 1)), set) == "1\tline 0"
+    assert left_in(text, "".join(f"{n}\t{line}\n" for n, line in enumerate(text.splitlines(), 1)), dict) == "1\tline 0"
     assert time.process_time() - began < 3
