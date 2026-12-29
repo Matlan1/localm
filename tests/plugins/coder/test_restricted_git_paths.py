@@ -4,6 +4,7 @@ told no name of a folder above the project."""
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -98,3 +99,115 @@ def test_an_error_of_git_names_no_path(tmp_path, tool):
     assert not result.ok
     assert "gone with space" not in result.output
     _names_nothing_above(result.output, tmp_path)
+
+
+def test_two_kinds_of_conflict_name_no_folder_above(tmp_path):
+    proj = _repository(tmp_path)
+    (proj / "b.py").write_bytes(b"one\n")
+    _git(proj, "add", "b.py")
+    _git(proj, "commit", "-qm", "b")
+    _git(proj, "checkout", "-qb", "other")
+    (proj / "a.py").write_bytes(b"theirs\n")
+    _git(proj, "rm", "-q", "b.py")
+    _git(proj, "commit", "-qam", "theirs")
+    _git(proj, "checkout", "-q", "main")
+    (proj / "a.py").write_bytes(b"ours\n")
+    (proj / "b.py").write_bytes(b"ours\n")
+    _git(proj, "commit", "-qam", "ours")
+    _git(proj, "merge", "other")
+    for staged in (False, True):
+        said = _said(tool_git_diff(proj, staged=staged, _restricted=True))
+        assert "b.py" in said
+        _names_nothing_above(said, tmp_path)
+
+
+@pytest.mark.parametrize("key", ["color.ui", "color.diff"])
+def test_colour_settings_change_neither_content_nor_names(tmp_path, key):
+    proj = _repository(tmp_path)
+    _git(proj, "config", key, "always")
+    (proj / "notes.txt").write_bytes(f"see {ABOVE}/proj/readme\nmore\n".encode())
+    said = _said(tool_git_diff(proj, _restricted=True))
+    assert f" see {ABOVE}/proj/readme" in said and "\x1b" not in said
+    _names_nothing_above(said, tmp_path)
+
+
+def test_a_warning_about_a_file_above_the_project_names_it_from_the_project(tmp_path):
+    proj = _repository(tmp_path)
+    (proj.parent / ".gitattributes").write_bytes(b"*.py foo$bar\n")
+    (proj / "a.py").write_bytes(b"two\n")
+    for result in (tool_git_status(proj, _restricted=True), tool_git_diff(proj, _restricted=True)):
+        _names_nothing_above(_said(result), tmp_path)
+    assert "../.gitattributes" in _said(tool_git_diff(proj, _restricted=True))
+
+
+def test_long_folder_names_are_not_shortened_into_the_answer(tmp_path):
+    above = "confidential-workspace-area-of-somebody/and-a-second-long-folder-name"
+    repo = tmp_path / "repo"
+    proj = repo / above / "proj"
+    proj.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    name = "module_with_a_rather_long_name_for_the_summary.py"
+    (proj / name).write_bytes(b"one\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "start")
+    _git(proj, "checkout", "-qb", "other")
+    (proj / name).write_bytes(b"theirs\n")
+    _git(proj, "commit", "-qam", "theirs")
+    _git(proj, "checkout", "-q", "main")
+    (proj / name).write_bytes(b"ours\n")
+    _git(proj, "commit", "-qam", "ours")
+    _git(proj, "merge", "other")
+    for staged in (False, True):
+        said = _said(tool_git_diff(proj, staged=staged, _restricted=True))
+        assert name in said
+        assert "workspace-area" not in said and "second-long" not in said
+
+
+def test_a_submodule_setting_names_no_folder_above(tmp_path):
+    proj = _repository(tmp_path)
+    library = tmp_path / "library"
+    library.mkdir()
+    _git(library, "init", "-q", "-b", "main")
+    (library / "l.py").write_bytes(b"one\n")
+    _git(library, "add", "-A")
+    _git(library, "commit", "-qm", "l")
+    _git(proj, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library.as_posix(), "vendor")
+    _git(proj, "commit", "-qm", "sub")
+    (proj / "vendor" / "l.py").write_bytes(b"two\n")
+    _git(proj / "vendor", "commit", "-qam", "two")
+    (proj / "a.py").write_bytes(b"two\n")
+    _git(proj, "config", "diff.submodule", "log")
+    said = _said(tool_git_diff(proj, _restricted=True))
+    assert "vendor" in said
+    _names_nothing_above(said, tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="repositories in folders below are judged on Windows")
+def test_a_refusal_about_another_computer_names_no_folder(tmp_path):
+    proj = _repository(tmp_path)
+    inner = proj / "vendored"
+    inner.mkdir()
+    _git(inner, "init", "-q")
+    _git(inner, "config", "core.excludesfile", "//nohost.invalid/share/x")
+    for tool in (tool_git_status, tool_git_diff, tool_git_log):
+        result = tool(proj, _restricted=True)
+        assert not result.ok and "another computer" in result.output
+        _names_nothing_above(result.output, tmp_path)
+        assert "vendored" not in result.output
+
+
+def test_an_apostrophe_in_a_folder_name_hides_the_whole_path(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    gone = tmp_path / "Jane's secret-client" / "repo"
+    (proj / ".git").write_text(f"gitdir: {gone.as_posix()}\n", encoding="utf-8")
+    result = tool_git_status(proj, _restricted=True)
+    assert not result.ok
+    assert "secret-client" not in result.output and "Jane" not in result.output
+
+
+def test_another_owner_of_the_repository_names_no_path(tmp_path, monkeypatch):
+    proj = _repository(tmp_path / "Jane's secret-client")
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    result = tool_git_log(proj, _restricted=True)
+    assert "secret-client" not in result.output and "Jane" not in result.output

@@ -170,28 +170,43 @@ def _git(cwd: Path, *args: str, timeout: int = 10, env: Optional[dict] = None,
     failed = _not_run(result, args[0])
     if failed is not None:
         return (words(failed) if words else failed), False
-    stdout = body(str(result.stdout)) if body else result.stdout
-    stderr = words(str(result.stderr)) if words else result.stderr
+    stdout, stderr = str(result.stdout), str(result.stderr)
+    if body:
+        stdout = body(stdout)
+    if words:
+        stderr = words(stderr)
     out = (stdout + stderr).strip() or "(no output)"
     return out, result.ok
 
 
 # git's settings for a restricted session: paths as the project folder sees them,
-# and letters outside ASCII as they are.
-_RESTRICTED_GIT_CONFIG = ("status.relativePaths=true", "core.quotePath=false")
+# letters outside ASCII as they are, and no setting of the repository or the user
+# that changes the shape of the output (colour codes, submodule headings).
+_RESTRICTED_GIT_CONFIG = ("status.relativePaths=true", "core.quotePath=false",
+                          "color.ui=never", "color.diff=never", "color.status=never",
+                          "diff.submodule=short", "status.submoduleSummary=false")
+# Wide enough that git's summary never shortens a file name to "...".
+_RESTRICTED_STAT = ("--stat-width=5000", "--stat-name-width=4096", "--stat-graph-width=40")
 
-_QUOTED_PATH = re.compile(r"""(['"])(?:[A-Za-z]:[\\/]|/|\\\\)[^'"\n]*\1""")
-_ENDING_PATH = re.compile(r"""(?<=: )(?:[A-Za-z]:[\\/]|/|\\\\)[^'"\n]*""")
+_QUOTED_PATH = re.compile(r"""(['"])(?:[A-Za-z]:[\\/]|/|\\\\).*\1""")
+_ENDING_PATH = re.compile(r"""(?<=: )(?:[A-Za-z]:[\\/]|/|\\\\).*""")
 _BARE_PATH = re.compile(r"""(?<![\w.<>/\\'"-])(?:[A-Za-z]:[\\/]|/|\\\\)[^\s'"]+""")
+_HUNK = re.compile(r"(@@+) ([-+0-9, ]+) @@")
+_NO_GIT_FAR = ("git was not run: a setting of this repository leads to another computer, "
+               "or cannot be read.")
 
 
 def _restricted_words(prefix: str) -> Callable[[str], str]:
-    """A rewrite of what git says itself for a restricted session: *prefix* (the
-    project folder below the repository root) taken out, and every absolute path
-    written ``<path>``. Never for file content."""
+    """A rewrite of what git says itself for a restricted session: a path written
+    from the repository root is written as seen from the project folder (*prefix*,
+    below that root), and every absolute path ``<path>``. Never for file content."""
+    parts = [part for part in prefix.split("/") if part]
+    heads = [r"[\\/]".join(map(re.escape, parts[:depth])) for depth in range(len(parts), 0, -1)]
+    above = re.compile(rf"(?<![\w.-])(?:{'|'.join(f'({head})' for head in heads)})[\\/]") if heads else None
+
     def words(text: str) -> str:
-        if prefix:
-            text = text.replace(prefix, "")
+        if above:
+            text = above.sub(lambda found: "../" * (found.lastindex - 1), text)
         text = _QUOTED_PATH.sub(r"\1<path>\1", text)
         return _BARE_PATH.sub("<path>", _ENDING_PATH.sub("<path>", text))
     return words
@@ -199,19 +214,27 @@ def _restricted_words(prefix: str) -> Callable[[str], str]:
 
 def _restricted_diff(prefix: str) -> Callable[[str], str]:
     """A rewrite of ``git diff``'s output that takes *prefix* out of the lines git
-    writes itself (the summary, each file's header, "Unmerged path"). Lines inside
-    a hunk stay as they are."""
+    writes itself (the summary, each file's header, "Unmerged path"). The lines of
+    a hunk, counted from its header, stay as they are."""
     def body(diff: str) -> str:
         if not prefix:
             return diff
         out: list[str] = []
-        in_hunk = False
+        left: list[int] = []     # lines a hunk still holds: one count per old side, then the new
         for line in diff.split("\n"):
-            if line.startswith("diff "):
-                in_hunk = False
-            elif line.startswith("@@"):
-                in_hunk = True
-            if not in_hunk or line.startswith("* Unmerged path "):
+            if any(left):
+                if not line.startswith("\\"):
+                    marks = line[:len(left) - 1].ljust(len(left) - 1)
+                    removed = "-" in marks
+                    left[-1] -= not removed
+                    for side, mark in enumerate(marks):
+                        left[side] -= mark == "-" or (mark == " " and not removed)
+                out.append(line)
+                continue
+            hunk = _HUNK.match(line)
+            if hunk:
+                left = [int(part.partition(",")[2] or 1) for part in hunk.group(2).split()]
+            else:
                 line = line.replace(prefix, "")
             out.append(line)
         return "\n".join(out)
@@ -233,12 +256,13 @@ _RISKY_REFUSAL = ("refused: this repository's configuration or hooks can run "
 _FAR_PATH = re.compile(r"(?:^|[:)!^])(?:[\\/]{2}|[\\/]\?\?[\\/])")
 
 
-def _refuse_risky(cwd: Path, name: str, path: str = "") -> Optional[ToolResult]:
+def _refuse_risky(cwd: Path, name: str, path: str = "",
+                  restricted: bool = False) -> Optional[ToolResult]:
     if _FAR_PATH.search(str(path or "")):
         return ToolResult.error(f"{name} was not run: '{path}' is outside the project folder.")
     far = far_refusal(cwd, look=True)
     if far is not None:
-        return ToolResult.error(far)
+        return ToolResult.error(_NO_GIT_FAR if restricted else far)
     if repo_runs_programs(cwd):
         return ToolResult.error(f"{name} {_RISKY_REFUSAL}")
     return None
@@ -375,7 +399,7 @@ def _path_unknown(cwd: Path, path: str, spec: str = "",
 def tool_git_status(cwd: Path, _restricted: bool = False) -> ToolResult:
     """Return the output of `git status --short` in the working directory; for a
     restricted session, of the working directory only."""
-    refused = _refuse_risky(cwd, "git status")
+    refused = _refuse_risky(cwd, "git status", restricted=_restricted)
     if refused is not None:
         return refused
     args = ["status", "--short", "--branch"]
@@ -406,7 +430,7 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False,
 
     A restricted session sees the working directory only.
     """
-    refused = _refuse_risky(cwd, "git diff", path)
+    refused = _refuse_risky(cwd, "git diff", path, restricted=_restricted)
     if refused is not None:
         return refused
     args = ["diff", "--stat", "-p"]
@@ -423,7 +447,7 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False,
         if isinstance(limited, ToolResult):
             return ToolResult.error(words(limited.output))
         specs = limited
-        args.append("--relative")
+        args += ["--relative", *_RESTRICTED_STAT]
         extra = {"config": _RESTRICTED_GIT_CONFIG, "words": words, "body": _restricted_diff(prefix)}
     if specs:
         args += ["--", *specs]
@@ -438,7 +462,7 @@ def tool_git_log(cwd: Path, n: int = 10, path: str = "",
                  _restricted: bool = False) -> ToolResult:
     """Return the last n commits as a compact log; for a restricted session, the
     commits of the working directory only."""
-    refused = _refuse_risky(cwd, "git log", path)
+    refused = _refuse_risky(cwd, "git log", path, restricted=_restricted)
     if refused is not None:
         return refused
     args = ["log", f"--max-count={n}", "--oneline", "--decorate"]
