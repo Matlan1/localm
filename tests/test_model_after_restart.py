@@ -143,11 +143,15 @@ def test_the_projector_of_the_command_line_stays_with_its_model(gui, tmp_path, m
 
 
 def test_an_update_hands_it_on_to_the_version_it_starts(monkeypatch, tmp_path):
+    import sys
+
     from localm import updater_handoff
     from localm.update_mechanism import applier
-    told = json.dumps({"model": "alpha", "loaded": True})
+    told, out = json.dumps({"model": "alpha", "loaded": True}), tmp_path / "started.txt"
     monkeypatch.setenv(hs.RESTART_MODEL_ENV, told)
     program = updater_handoff._env(tmp_path)
-    assert program[hs.RESTART_MODEL_ENV] == told
     monkeypatch.setattr(os, "environ", program)
-    assert applier.Applier(tmp_path, "id", {"old": "1", "new": "2"}).env[hs.RESTART_MODEL_ENV] == told
+    server = [sys.executable, "-c", f"import os, sys; open(sys.argv[1], 'w').write(os.environ['{hs.RESTART_MODEL_ENV}'])"]
+    process, why = applier.Applier(tmp_path, "id", {"old": "1", "new": "2"}, [*server, out])._launch({"MORE": "1"})
+    assert process is not None and process.wait(60) == 0, why
+    assert out.read_text() == told
