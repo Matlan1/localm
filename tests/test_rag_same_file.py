@@ -101,7 +101,7 @@ class TestRenamed:
         "re-sync": lambda c, d: c.resync(),
         "the folder": lambda c, d: c.add_paths([d]),
         "the folder as it was called": lambda c, d: c.add_paths([d.with_name("docs")]),
-        "the folder above": lambda c, d: c.add_paths([d.parent / "above"]),
+        "the folder above": lambda c, d: c.add_paths([d.parent]),
         "the file": lambda c, d: c.add_paths([d / "a.md"]),
         "repair": lambda c, d: c.add_paths(c.documents(), force=True, known_only=True),
         "look": lambda c, d: c.look(),
@@ -113,6 +113,7 @@ class TestRenamed:
         d.mkdir(parents=True)
         _write(d / "a.md", "made up apple")
         _write(d / "gone.md", "made up plum")
+        _write(d / "prod.env", "made up swordfish")
         return d
 
     @pytest.mark.parametrize("way", WAYS)
@@ -125,7 +126,9 @@ class TestRenamed:
         assert _docs(coll, tmp_path) == ["above/docs/a.md"]
         assert _found(coll, "made up") == ["made up apple"]
         out = _again(coll).left_out()
-        assert out["recorded"] and [Path(r["path"]).name for r in out["removed"]] == ["gone.md"]
+        assert out["recorded"] and [Path(r).name for r in out["removed"]] == ["gone.md"]
+        assert [Path(k["path"]).relative_to(tmp_path.resolve()).as_posix()
+                for k in out["keys"]] == ["above/docs/prod.env"]
         assert "Docs" not in {Path(r).name for r in _again(coll).roots()}
 
     def test_a_new_and_a_changed_file_in_it(self, tmp_path, docs, coll):
@@ -144,6 +147,17 @@ class TestRenamed:
         _rename(now / "a.md", "A.md")
         _again(coll).resync()
         assert _docs(coll, tmp_path) == ["above/docs/a.md", "above/docs/gone.md"]
+
+    def test_a_chosen_key_file_without_text(self, docs, coll):
+        (docs / "server.key").write_bytes(b"\x00\x01\x02" * 60)
+        (docs / "prod.env").unlink()
+        coll.add_paths([docs], key_files=True)
+        assert len(coll._meta["chosen_keys"]) == 1
+        _rename(docs / "server.key", "Server.key")
+        for _ in range(2):
+            _again(coll).resync()
+            after = _again(coll)
+            assert not after.left_out()["keys"] and len(after._meta["chosen_keys"]) == 1
 
     def test_there_and_back_and_away(self, tmp_path, docs, coll):
         coll.add_paths([docs])
@@ -235,8 +249,6 @@ class TestDoubles:
 
     @pytest.fixture
     def coll(self, coll, docs):
-        if os.path.realpath(docs.with_name("DOCS")).endswith("DOCS"):
-            pytest.skip("here the disk does not say how it spells a name")
         coll.add_paths([docs.resolve()])
         return coll
 
@@ -258,10 +270,52 @@ class TestDoubles:
             if first_is_newer:
                 now = _rename(now, "docs")
             _again(coll).add_paths([now.resolve()])
+        _write(now / "a.md", "made up fig, not read yet", 20)
         assert _found(coll, "apple") and _found(coll, "cherry")
         self._another_add(coll, tmp_path)
         assert not _found(coll, "apple") and _found(coll, "cherry") == ["made up cherry"]
-        assert len(_docs(coll, tmp_path)) == 2
+        assert _docs(coll, tmp_path) == ["docs/a.md", "docs/gone.md"]
+
+    def test_the_present_text_stays_when_its_file_is_the_older_one(self, tmp_path, docs, coll):
+        now = self._double(coll, docs)
+        with _letters_decide():
+            _write(now / "a.md", "made up cherry", -9)
+            _again(coll).add_paths([now])
+        self._another_add(coll, tmp_path)
+        assert not _found(coll, "apple") and _found(coll, "cherry") == ["made up cherry"]
+
+    def test_three_spellings_with_the_mark_on_the_last(self, tmp_path, docs, coll):
+        now = self._double(coll, docs)
+        with _letters_decide():
+            _write(now / "a.md", "made up cherry", 9)
+            _again(coll).add_paths([now])
+            _again(coll).add_paths([_rename(now, "DOCS").resolve()])
+        c = _again(coll)
+        c._load()
+        c._meta["docs"][str(now.with_name("DOCS") / "a.md")]["key_file"] = True
+        c._save()
+        assert len(_docs(coll, tmp_path)) == 6
+        self._another_add(coll, tmp_path)
+        assert _docs(coll, tmp_path) == ["docs/a.md", "docs/gone.md"]
+        assert _found(coll, "made up cherry", "k1") == ["made up plum"]
+        assert _found(coll, "cherry")[0] == "made up cherry" and not _found(coll, "apple")
+
+    def test_many_are_joined_in_one_go(self, docs, coll):
+        for n in range(9):
+            _write(docs / f"n{n}.md", f"made up {n}")
+        _again(coll).add_paths([docs.resolve()])
+        self._double(coll, docs)
+        looks = []
+
+        class Counted(list):
+            def __iter__(self):
+                looks.append(1)
+                return super().__iter__()
+
+        c = _again(coll)
+        c._load()
+        c._chunks = Counted(c._chunks)
+        assert c._join_doubles() and len(c._meta["docs"]) == 11 and len(looks) <= 3
 
     @pytest.mark.parametrize("marked", ["docs", "Docs"])
     def test_stay_the_owners_when_one_was(self, tmp_path, docs, coll, marked):
@@ -295,14 +349,24 @@ class TestDoubles:
         assert not _again(coll).left_out()["removed"]
         assert _found(coll, "apple") == ["made up apple"]
 
-    def test_an_archive_keeps_what_was_chosen(self, docs, coll):
+    @pytest.mark.parametrize("chosen_in", ["the first", "the second", "the first, without a record"])
+    def test_an_archive_keeps_what_was_chosen(self, docs, coll, chosen_in):
         with zipfile.ZipFile(docs / "z.zip", "w") as z:
             z.writestr("prod.env", "made up swordfish")
+            z.writestr("test.env", "made up marlin")
             z.writestr("n.md", "made up fig")
-        _again(coll).add_paths([docs.resolve()])
-        now = self._double(coll, docs, key_files=True)
+        second = chosen_in == "the second"
+        _again(coll).add_paths([docs.resolve()], key_files=not second)
+        now = self._double(coll, docs, key_files=second)
+        if chosen_in.endswith("record"):
+            c = _again(coll)
+            c._load()
+            del c._meta["archive_keys"][str(docs.resolve() / "z.zip")]
+            c._meta["archive_keys"][str(now / "z.zip")].update({"in": ["test.env"], "left": ["prod.env"]})
+            c._save()
         _again(coll).resync()
-        assert _found(coll, "swordfish") and not _found(coll, "swordfish", "k1")
+        for words in ("swordfish", "marlin"):
+            assert _found(coll, words) and not _found(coll, words, "k1")
         assert len([d for d in _again(coll).documents() if d.endswith("z.zip")]) == 1
         assert now.exists()
 

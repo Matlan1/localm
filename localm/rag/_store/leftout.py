@@ -128,6 +128,33 @@ def _groups(items: list) -> dict:
     return out
 
 
+def _known_names(meta: dict) -> Names:
+    """The names of the documents, removed files, chosen key files and folders in *meta*."""
+    roots = meta.get("roots")
+    return Names([p for name in ("docs", _REMOVED, _CHOSEN_KEYS) for p in meta.get(name) or ()],
+                 roots if isinstance(roots, dict) else ())
+
+
+def _present(path: str, names: list, docs: dict, with_vectors: frozenset) -> str:
+    """Which of *names*, spellings of the file *path*, has its present text: the one read
+    from the file as it is now, else from the newest one. Of the same content one of
+    *with_vectors* goes first."""
+    try:
+        stat = os.stat(path)
+        now = (stat.st_size, stat.st_mtime)
+    except OSError:
+        now = None
+
+    def rank(name: str) -> tuple:
+        at = docs[name].get("mtime")
+        return ((docs[name].get("size"), at) == now, at if isinstance(at, (int, float)) else 0)
+
+    best = max(names, key=rank)
+    content = docs[best].get("hash")
+    return next((n for n in names if content and docs[n].get("hash") == content
+                 and n in with_vectors), best)
+
+
 class KeyRun:
     """The key files one add, upload, re-sync or look meets, and what becomes of them.
     *key_files* True takes all of them. *owner* False takes none. *named*: the
@@ -158,9 +185,7 @@ class KeyRun:
 
     def _known(self) -> Names:
         if self._names is None:
-            roots = self._block("roots")
-            self._names = Names([*self._block("docs"), *self._block(_REMOVED)],
-                                roots if isinstance(roots, dict) else ())
+            self._names = _known_names(self._meta)
         return self._names
 
     def known_file(self, path: Path) -> Path:
@@ -428,10 +453,6 @@ class _CollectionLeftOut:
             """Provided by ``_CollectionFiles`` (files.py)."""
             ...
 
-        def _drop_docs(self, keys: set) -> None:
-            """Provided by ``Collection`` (store.py)."""
-            ...
-
         def _sources_with_vectors(self) -> frozenset:
             """Provided by ``_CollectionIndexing`` (indexing.py)."""
             ...
@@ -556,53 +577,59 @@ class _CollectionLeftOut:
                 "recorded": len(records) == len(roots)}
 
     def _join_doubles(self) -> bool:
-        """Make one document of two that are one file under two spellings (``Names``);
-        whether there were any. Of different content the one with the newer file stays, of the
-        same content the one with vectors, else the first. It is a key file when one of
-        them was. A document wins over the record that it was removed. Caller must hold the
-        locks and, when True, save text and records."""
-        docs, removed = self._meta["docs"], self._meta.get(_REMOVED) or {}
-        roots = self._meta.get("roots")
-        roots = roots if isinstance(roots, dict) else {}
-        names = Names([*docs, *(p for p in removed if p not in docs)], roots)
-        changed = False
-        for root in list(roots):
-            if names.folder(root) != root:
-                del roots[root]
-                (self._meta.get(_LEFT_OUT) or {}).pop(root, None)
-                changed = True
-        with_vectors = None
-        for first, second in names.doubles():
-            if first not in docs or not isinstance(docs[first], dict):
-                continue
-            if second in docs and isinstance(docs[second], dict):
-                a, b = docs[first], docs[second]
-                if with_vectors is None:
-                    with_vectors = self._sources_with_vectors()
-                later = ((b.get("mtime") or 0) > (a.get("mtime") or 0) if a.get("hash") != b.get("hash")
-                         else second in with_vectors and first not in with_vectors)
-                stays, goes = (second, first) if later else (first, second)
-                self._join_archives(stays, goes)
-                key_file = a.get(_KEY_FILE) or b.get(_KEY_FILE)
-                self._drop_docs({goes})
-            elif second in removed:
-                stays, key_file = first, removed.pop(second).get(_KEY_FILE)
-            else:
-                continue
-            if key_file:
-                docs[stays][_KEY_FILE] = True
-            changed = True
-        return changed
+        """Make one document of those that are one file under several spellings (``Names``),
+        under the first; whether there were any. It is a key file when one of them was. A
+        document wins over the record that it was removed. Caller must hold the locks and,
+        when True, save text and records."""
+        docs, removed, chosen = (self._meta.get(k) or {} for k in ("docs", _REMOVED, _CHOSEN_KEYS))
+        names, roots, run = _known_names(self._meta), self._meta.get("roots"), KeyRun(self)
+        doubled = [r for r in roots if names.folder(r) != r] if isinstance(roots, dict) else []
+        for root in doubled:
+            del roots[root]
+            (self._meta.get(_LEFT_OUT) or {}).pop(root, None)
+        text_from: dict[str, str] = {}
+        gone: set[str] = set()
+        doubles = [group for group in names.doubles()
+                   if all(isinstance(docs.get(n, {}), dict) for n in group)]
+        with_vectors = self._sources_with_vectors() if doubles else frozenset()
+        for first, *others in doubles:
+            both = [n for n in (first, *others) if n in docs]
+            is_key = any(rec.get(n, {}).get(_KEY_FILE) for rec in (docs, removed) for n in (first, *others))
+            if len(both) > 1:
+                text = _present(first, both, docs, with_vectors)
+                self._join_archives(run, first, both, text)
+                docs[first] = {k: v for k, v in docs[text].items() if k != "missing"}
+                text_from[text] = first
+                gone.update(both)
+            for other in others:
+                docs.pop(other, None)
+                removed.pop(other, None)
+                self._drop_left_out(other)
+            if is_key:
+                (docs if first in docs else removed)[first][_KEY_FILE] = True
+        gone.difference_update(text_from)
+        if text_from:
+            keep = [i for i, c in enumerate(self._chunks) if c.get("source") not in gone]
+            self._chunks = [{**c, "source": text_from.get(c.get("source"), c.get("source"))}
+                            for c in (self._chunks[i] for i in keep)]
+            if self._vectors is not None:
+                self._vectors = [self._vectors[i] for i in keep]
+        return bool(doubled or doubles)
 
-    def _join_archives(self, stays: str, goes: str) -> None:
-        """Give the archive *stays* the chosen key files of *goes*, its double; when it has
-        not all of them, it is read again."""
-        archives = self._meta.get(_ARCHIVES) or {}
-        have, more = (set(rec["in"]) | set(rec["no_text"]) if rec else set()
-                      for rec in (archives.get(stays), archives.get(goes)))
-        if more - have:
-            archives[stays] = {"hash": None, "in": sorted(have | more), "left": [], "no_text": {}}
-            self._meta["docs"][stays]["hash"] = None
+    def _join_archives(self, run: KeyRun, first: str, both: list, text: str) -> None:
+        """Record for *first*, one of the spellings *both* of a file, the key files that the
+        collection holds of the archive in any of them. When the *text* that stays has not
+        all of them, the archive is read again."""
+        archives, docs = self._meta.setdefault(_ARCHIVES, {}), self._meta["docs"]
+        held = frozenset().union(*(run.held(n) for n in both))
+        record = archives.get(text)
+        if held - run.held(text):
+            record = {"hash": None, "in": sorted(held), "left": [], "no_text": {}}
+            docs[text]["hash"] = None
+        if record is not None:
+            archives[first] = record
+        else:
+            archives.pop(first, None)
 
     def _note_removed(self, source: str) -> None:
         """Record that the document *source* is taken out now, so that it stays out. Not for

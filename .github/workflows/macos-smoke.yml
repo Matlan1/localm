@@ -276,7 +276,7 @@ jobs:
       - name: A renamed folder keeps its documents on macOS
         run: >-
           .venv/bin/python -m pytest
-          tests/test_rag_same_file.py::TestRenamed
+          tests/test_rag_same_file.py
           -m "not integration" -q -rs
 
       - name: Keep the logs

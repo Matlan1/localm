@@ -1341,7 +1341,7 @@ COLLECTION_METHODS = {
     '_quarantine_rejected_vectors': ('function', "(self) -> 'None'"),
     '_raw_cosines': ('function', "(self, text: 'str', embed_fn: 'Optional[EmbedFn]') -> 'Optional[list[float]]'"),
     '_reconcile_missing': ('function', "(self, skipped_roots: 'list', *, was_missing: 'set', prune_missing: 'bool', say: 'ProgressFn')"),
-    '_record_roots': ('function', "(self, paths: 'list') -> 'bool'"),
+    '_record_roots': ('function', "(self, paths: 'list', keys: 'KeyRun') -> 'bool'"),
     '_rejected_vector_files': ('function', "(self) -> 'list'"),
     '_relevant': ('function', "(self, text: 'str', order: 'list[int]', index: 'BM25', cosines: 'Optional[list[float]]', conversational: 'bool', measured: 'Optional[int]' = None) -> 'list[int]'"),
     '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, allow_vector_loss=False, model_name=None, transcribe_audio_fn=None, prepared=None, scan=None) -> 'dict'"),

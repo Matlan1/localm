@@ -283,6 +283,10 @@ class _CollectionIndexing(_CollectionLeftOut):
             """Provided by ``_CollectionFiles`` (files.py)."""
             ...
 
+        def _save(self, on_progress: Optional[ProgressFn] = None) -> None:
+            """Provided by ``_CollectionFiles`` (files.py)."""
+            ...
+
     @staticmethod
     def _expand(paths: list,
                 policy: Optional[dict] = None,
@@ -365,9 +369,9 @@ class _CollectionIndexing(_CollectionLeftOut):
         out.extend(f for f in walked if str(f) not in not_taken)
         return list({str(f): f for f in out}.values())
 
-    def _record_roots(self, paths: list, keys: Optional[KeyRun] = None) -> bool:
+    def _record_roots(self, paths: list, keys: KeyRun) -> bool:
         """Persist the FOLDER roots among *paths*, under the name the collection has a
-        folder by. Returns True if anything new was recorded.
+        folder by (``keys.known_folder``). Returns True if anything new was recorded.
 
         Only directories are recorded. An individually added FILE is already
         tracked by its own ``docs`` entry, which ``resync`` re-checks directly.
@@ -390,7 +394,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 rp = Path(p).expanduser()
                 if not rp.is_dir():
                     continue
-                key = str((keys or KeyRun(self)).known_folder(resolve_keeping_mapped_drive(rp)))
+                key = str(keys.known_folder(resolve_keeping_mapped_drive(rp)))
             except (OSError, ValueError) as e:
                 # Already skipped by _expand; logged rather than dropped silently.
                 _log.debug("rag: could not record %s as an index root: %s", p, e)

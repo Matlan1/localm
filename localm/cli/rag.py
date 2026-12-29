@@ -205,21 +205,26 @@ def _audio_transcriber():
 def _report_named_not_added(console, paths, result) -> bool:
     """Print each file named in *paths* that *result* left out as having no text
     to index, with its reason. Returns whether there was one."""
-    import os
     from rich.markup import escape
 
     from ..pathsafe import resolve_keeping_mapped_drive
-    named = {}
+    from ..rag._store.names import fold, is_same_entry
+    named: dict = {}
     for p in paths:
         path = Path(p).expanduser()
         try:
             if path.is_file():
-                named[os.path.normcase(str(resolve_keeping_mapped_drive(path)))] = p
+                full = str(resolve_keeping_mapped_drive(path))
+                named.setdefault(fold(full), {})[full] = p
         except OSError:
             continue
-    left_out = [(named[os.path.normcase(item["path"])], item.get("reason") or "")
-                for item in result.get("not_indexed") or []
-                if os.path.normcase(str(item.get("path", ""))) in named]
+    left_out = []
+    for item in result.get("not_indexed") or []:
+        path = str(item.get("path", ""))
+        typed = next((p for full, p in named.get(fold(path), {}).items()
+                      if is_same_entry(full, path)), None)
+        if typed is not None:
+            left_out.append((typed, item.get("reason") or ""))
     for p, reason in left_out:
         console.print(f"[yellow]not added:[/yellow] {escape(str(p))}: {escape(reason)}")
     return bool(left_out)
