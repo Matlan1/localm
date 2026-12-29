@@ -59,7 +59,7 @@ def _rules(src, **kw):
 # --------------------------------------------------------------------------- #
 
 ONE_OF_EACH = {
-    "F821": "print(undefined)\n", "F823": "x = 1\ndef f():\n    print(x)\n    x = 2\n", "F501": "'%(a' % {'a': 1}\n",
+    "F821": "print(undefined)\n", "F823": "x = 1\ndef f():\n    print(x)\n    x = 2\n", "F501": "'%(a)' % {'a': 1}\n",
     "F502": "'%(a)s' % (1,)\n", "F503": "'%s %s' % {'a': 1}\n", "F505": "'%(a)s %(b)s' % {'a': 1}\n",
     "F506": "'%(a)s %s' % (1, 2)\n", "F507": "'%s %s' % (1,)\n", "F508": "'%(a)*s' % {'a': 1}\n", "F509": "'%y' % 1\n",
     "F521": "'{'.format(1)\n", "F524": "'{} {}'.format(1)\n", "F525": "'{} {1}'.format(1, 2)\n", "F631": "assert (1, 'x')\n",
@@ -134,7 +134,9 @@ def test_a_project_for_a_later_python(monkeypatch):
 def test_the_checker_answers_and_keeps_out_of_the_way(monkeypatch):
     monkeypatch.setenv("PYFLAKES_BUILTINS", "undefined")
     assert pycheck.mistakes_in(WRONG, "m.py") == [(1, "F821", "undefined name 'undefined'")]
-    assert pycheck.mistakes_in("def f(:\n", "m.py") == [] and pycheck.mistakes_in("x = '\udce9'\n" + WRONG, "m.py")
+    for unreadable in ("def f(:\n", "x = '\udce9'\n", "x = '\0'\n", "x = " + "-" * 200_000 + "1\n"):
+        assert pycheck.mistakes_in(unreadable + WRONG, "m.py") == []
+    assert pycheck.mistakes_in(WRONG, "m.py")
     pycheck.compile_with(sys.executable, 3, "x = 1\n")
     looker, syntax = sorted((c for c in pycheck._checkers.values() if c.proc), key=lambda c: c.program is None)
     assert looker.exe == syntax.exe and looker.proc is not syntax.proc and looker.lock is not syntax.lock
@@ -166,7 +168,7 @@ class TestWriteFile:
     def test_a_mistake_is_told(self, tmp_path, looks):
         r = _write(tmp_path)
         assert r.ok and "[mistakes] 1 issue(s):\n  m.py:1: F821 undefined name 'undefined'" in r.output
-        assert "mistakes" in r.summary and r.why["code"] == "mistakes" and len(looks) == 1
+        assert "mistakes" in r.summary and [w["code"] for w in r.warnings] == ["mistakes"] and len(looks) == 1
 
     def test_a_clean_file_adds_nothing(self, tmp_path, looks):
         r = _write(tmp_path, content="import os\nx = 1\n")
@@ -190,6 +192,11 @@ class TestWriteFile:
     @pytest.mark.parametrize("name", ["--fix.py", "@list.py", "sp ace é.py", "Found stuff/x.py"])
     def test_an_unusual_name_is_a_name(self, tmp_path, name):
         assert f"{Path(name)}:1: F821" in _write(tmp_path, name=name).output
+
+    @pytest.mark.parametrize("data", [b"\xef\xbb\xbf" + WRONG.encode(), WRONG.encode("utf-16"), WRONG.replace("\n", "\r\n").encode()])
+    def test_the_bytes_of_the_file_do_not_matter(self, tmp_path, data):
+        (tmp_path / "m.py").write_bytes(data)
+        assert "m.py:1: F821" in (diagnostics.run_diagnostics(tmp_path, [tmp_path / "m.py"]) or "")
 
     def test_a_path_on_another_drive_is_shown_whole(self, tmp_path, monkeypatch):
         def other_drive(*a, **k):
@@ -340,7 +347,8 @@ class TestOtherWriteTools:
     @pytest.mark.parametrize("restricted", [True, False])
     @pytest.mark.parametrize("tool", sorted(diagnostics.DIAGNOSED_TOOLS))
     def test_the_session_decides_and_not_the_call(self, tmp_path, looks, tool, restricted):
-        (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
+        if tool != "write_file":
+            (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
         agent = Agent(SimpleNamespace(model="m"), cwd=tmp_path, auto_approve=True, self_verify=False, restricted=restricted)
         r = agent._execute_tool(ToolCall(name=tool, args={**self.ARGS[tool], "_restricted": False}, raw="", start=0, end=0), False)
         assert "undefined" in (tmp_path / "m.py").read_text(encoding="utf-8")
