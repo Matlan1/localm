@@ -1239,7 +1239,7 @@ def test_uv_lists_pythons_without_its_config_and_with_its_cache_in_the_home(tmp_
     home = tmp_path / "home" / "toolchains"
     seen = []
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: home)
-    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root: "/bin/uv")
+    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root, skip=None: "/bin/uv")
     monkeypatch.setattr(toolchains, "_run", lambda argv, **k: seen.append(argv) or (0, "[]"))
     assert toolchains._uv_pythons() == []
     argv, = seen

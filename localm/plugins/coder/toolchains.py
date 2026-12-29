@@ -146,21 +146,43 @@ def _environment_of(folder: str) -> Optional[str]:
     return None
 
 
+def _places_of(cwd: Path) -> list[Path]:
+    """*cwd*, and when it lies in a git worktree also the same folder of the repository
+    the worktree belongs to."""
+    from .tools.base import _protected_entry_targets
+    here = Path(os.path.abspath(cwd))
+    top = next((folder for folder in (here, *here.parents) if os.path.lexists(folder / ".git")), None)
+    if top is None:
+        return [here]
+    try:
+        shared = _protected_entry_targets(top / ".git")[1:]
+    except OSError as e:
+        _log().debug("toolchains: %s could not be read (%s)", top / ".git", e)
+        shared = []
+    return [here, *(folder.parent / here.relative_to(top) for folder in shared if folder.name == ".git")]
+
+
 def of_project(path: str, cwd: Path) -> bool:
     """True when the program *path* belongs to the project that is open in *cwd*: it lies in
-    *cwd*, or in a Python environment that lies directly in *cwd* or in a folder above it. An
-    environment directly in the home folder or in the root of a drive is no project's.
+    *cwd*, or in a Python environment that lies directly in *cwd* or in a folder above it. For a
+    git worktree the same folder of its repository counts too. An environment directly in the
+    home folder or in the root of a drive is no project's, nor is the one localm runs in when it
+    lies above.
 
     *path* counts as given, with the links of its folder resolved, and with its own link
-    resolved; one that cannot be resolved belongs to the project."""
+    resolved; one that cannot be resolved belongs to the project. Outside *cwd*, a program in a
+    folder of the system belongs to none and is not resolved."""
     given = os.path.abspath(path)
     try:
+        open_in = {form for place in _places_of(cwd) for form in _spellings(place)}
+        if not _under_any(given, open_in) and _system_folder(given):
+            return False
         folders = {os.path.dirname(given), os.path.realpath(os.path.dirname(given)),
                    os.path.dirname(os.path.realpath(given))}
-        open_in = _spellings(cwd)
         if any(_under_any(folder, open_in) for folder in folders):
             return True
-        holders = {os.path.dirname(env) for env in map(_environment_of, folders) if env}
+        own = _spellings(sys.prefix)
+        holders = {os.path.dirname(env) for env in map(_environment_of, folders) if env and _text(env) not in own}
         home = _spellings(os.path.expanduser("~"))
         return any(_text(holder) not in home and os.path.dirname(holder) != holder
                    and any(_under_any(here, _spellings(holder)) for here in open_in)
@@ -250,9 +272,13 @@ def toolchains_home() -> Optional[Path]:
 
 
 def _system_folder(path: str) -> bool:
-    """True when *path* (as text) is the Windows system folder
-    (``%SystemRoot%``) or below it."""
-    root = os.environ.get("SystemRoot") if sys.platform == "win32" else None
+    """True when the program *path* (as text) lies in the Windows system folder
+    (``%SystemRoot%``) or below it, or elsewhere directly in a system folder
+    (``sysprog.posix_system_dirs``)."""
+    if sys.platform != "win32":
+        from localm.sysprog import posix_system_dirs
+        return os.path.dirname(path) in posix_system_dirs()
+    root = os.environ.get("SystemRoot")
     return bool(root) and _under_any(path, {_text(root)})
 
 
@@ -268,7 +294,7 @@ def _which(name: str, exclude: Optional[Path] = None, unasked: bool = False) -> 
     has its own folder resolved (links and junctions) and compared again, so a
     PATH entry that is a link into the project is caught too; only the folder
     of such a file is resolved, never a PATH entry without one, and never a
-    folder in the Windows system folder (:func:`_system_folder`). A program
+    folder of the system (:func:`_system_folder`). A program
     whose folder cannot be resolved counts as inside the project (logged at
     DEBUG). With *unasked* every program of the project open in *exclude* is left
     out (:func:`of_project`). A skipped program is passed over and the next PATH
@@ -326,18 +352,18 @@ def _py_launcher(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
 def _path_without(project: Path) -> str:
     """PATH without the folders whose programs belong to *project* (:func:`of_project`)."""
     return os.pathsep.join(entry for entry in os.environ.get("PATH", "").split(os.pathsep)
-                           if not entry or not of_project(os.path.join(entry, "python"), project))
+                           if not os.path.isabs(entry) or not of_project(os.path.join(entry, "python"), project))
 
 
 def _uv_pythons(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
     """``(version, path)`` pairs uv lists as installed, via localm's own uv
-    lookup. uv starts each Python it finds on PATH, so it gets a PATH without the
-    programs of the project open in *exclude*. It runs without its configuration
+    lookup, which passes over a uv of the project open in *exclude*. uv starts each
+    Python it finds on PATH, so it gets a PATH without the programs of that project. It runs without its configuration
     files and with its cache in localm's home folder (:func:`uv_list_argv`); with no
     home folder it is not run."""
     try:
         from localm import uv_tool
-        uv = uv_tool.find_uv(uv_tool.install_root())
+        uv = uv_tool.find_uv(uv_tool.install_root(), None if exclude is None else lambda path: of_project(path, exclude))
     except Exception as e:                                     # noqa: BLE001
         _log().debug("toolchains: uv lookup failed (%s)", e)
         uv = None
