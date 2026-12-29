@@ -112,3 +112,58 @@ def test_a_body_that_is_cut_off_is_no_answer(served, indent, anthropic, body):
 ])
 def test_a_streamed_answer_is_read_as_before_and_once(served, body):
     assert "".join(served(body).chat_stream(_ASK)) == "Hey"
+
+
+def _events(*parts):
+    return "".join(f"data: {json.dumps(p) if isinstance(p, dict) else p}\n\n" for p in parts)
+
+
+@pytest.mark.parametrize("body", [
+    _events(_whole({"content": ""}, None), _piece({"content": "half an ans"})),
+    _events(_whole({"content": "He"}, None), _whole({"content": "llo"}, None)),
+])
+def test_a_stream_that_begins_with_a_message_and_breaks_off_is_no_answer(served, body):
+    with pytest.raises(CoderServerError, match="ended before it was finished"):
+        list(served(body).chat_stream(_ASK))
+
+
+def test_pieces_that_come_as_messages_are_all_read(served):
+    backend = served(_events(*(_whole({"content": t, "tool_calls": _calls(n)}, f) for t, n, f in (("He", "a", None), ("y", "b", "stop")))))
+    assert "".join(backend.chat_stream(_ASK)) == "Hey\n" + _CALL % "a" + "\n" + _CALL % "b"
+
+
+@pytest.mark.parametrize("last", [{}, {"delta": {}}, {"delta": None}])
+def test_a_last_message_adds_only_what_did_not_stream(served, last):
+    whole = _whole({"content": "Hey", "reasoning_content": "R", "tool_calls": _calls("a")})
+    whole["choices"][0].update(last)
+    for first, text in ({"content": "Hey"}, "Hey"), ({"reasoning_content": "R"}, "Hey"), ({"role": "assistant"}, "Hey"):
+        heard = []
+        assert "".join(served(_events(_piece(first), whole)).chat_stream(_ASK, on_reasoning=heard.append)) == text + "\n" + _CALL % "a"
+        assert heard == ["R"]
+
+
+def test_arguments_that_are_an_object_are_read(served):
+    call = {"id": "a", "type": "function", "function": {"name": "read_file", "arguments": {"path": "a.py"}}}
+    assert "".join(served(json.dumps(_whole({"content": None, "tool_calls": [call]}))).chat_stream(_ASK)) == "\n" + _CALL % "a"
+
+
+@pytest.mark.parametrize("anthropic,body", [(False, _whole({"content": "Hello."})), (True, {**_MESSAGE, "content": [{"type": "text", "text": "Hello."}]})])
+@pytest.mark.parametrize("indent", [None, 2])
+def test_blanks_before_the_body_do_not_matter(served, indent, anthropic, body):
+    assert "".join(served("\r\n  " + json.dumps(body, indent=indent), anthropic).chat_stream(_ASK)) == "Hello."
+
+
+@pytest.mark.parametrize("body", [
+    {"localm_error": {"status": 401, "detail": "bad sk-standin-123456"}}, {"error": {"message": "bad sk-standin-123456"}},
+])
+def test_no_error_shows_the_key(served, body):
+    backend = served(_events(_piece({"content": "bad sk-standin-123456"}), body))
+    backend._api_key = "sk-standin-123456"
+    with pytest.raises(CoderServerError) as told:
+        list(backend.chat_stream(_ASK))
+    assert "bad" in str(told.value) and "sk-standin" not in str(told.value)
+    backend = served(_events(_piece({"content": "bad sk-standin-123456"}), _piece({}, "error")))
+    backend._api_key = "sk-standin-123456"
+    with pytest.raises(CoderServerError) as told:
+        list(backend.chat_stream(_ASK))
+    assert "server error: bad" in str(told.value) and "sk-standin" not in str(told.value)

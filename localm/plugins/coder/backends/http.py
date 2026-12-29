@@ -454,12 +454,12 @@ def _reply_lines(resp, url: str) -> Iterator[str]:
     whole: list[str] = []
     first = True
     for line in _guarded_lines(resp, url):
-        text = line.decode() if isinstance(line, bytes) else line
-        if whole or first and text.lstrip().startswith("{") and not _is_json(text):
+        text = (line.decode() if isinstance(line, bytes) else line).strip()
+        if whole or first and text.startswith("{") and not _is_json(text):
             whole.append(text)
         elif text:
             yield text
-        first = first and not text.strip()
+        first = first and not text
     if whole:
         yield "\n".join(whole)
 
@@ -2130,6 +2130,10 @@ class HTTPBackend(BaseLLMBackend):
         _last_piece = ""
         # Accumulate streaming native tool_calls: index → {name, arguments_buf}
         _tc_buf: dict[int, dict] = {}
+        # The fields that came in pieces, and how many parts of the reply held a choice and
+        # how many of them a whole message.
+        streamed: set[str] = set()
+        parts = whole = 0
 
         with _post_with_retry(
             self._chat_url(),
@@ -2173,7 +2177,7 @@ class HTTPBackend(BaseLLMBackend):
                 if isinstance(refusal, dict):
                     raise CoderServerError(
                         f"HTTP {refusal.get('status')} error from {self._chat_url()}: "
-                        f"{refusal.get('detail') or 'request refused'}")
+                        f"{_without_key(str(refusal.get('detail') or 'request refused'), self._sent_key)}")
                 failure = chunk.get("error")
                 if failure:
                     raise self._reported_error(failure)
@@ -2181,18 +2185,22 @@ class HTTPBackend(BaseLLMBackend):
                 finish = choice.get("finish_reason")
                 if finish == "error":
                     raise CoderServerError(
-                        f"server error: {_last_piece.strip() or 'generation failed'}")
+                        f"server error: {_without_key(_last_piece.strip(), self._sent_key) or 'generation failed'}")
                 if isinstance(finish, str) and finish:
                     self.last_finish_reason = finish
                 if grammar_dropped_in(chunk):
                     self.last_grammar_dropped = True
                 delta = choice.get("delta")
+                parts += bool(chunk.get("choices"))
                 # A server that does not stream sends the whole message at once.
-                if delta is None and not _last_piece and not _tc_buf and isinstance(choice.get("message"), dict):
-                    delta = {**choice["message"], "tool_calls": [
-                        {**call, "index": i} for i, call in enumerate(choice["message"].get("tool_calls") or [])]}
-                    done = True
-                delta = delta or {}
+                if not delta and isinstance(choice.get("message"), dict):
+                    whole += 1
+                    delta = {k: v for k, v in choice["message"].items() if k not in streamed}
+                    delta["tool_calls"] = [{**call, "index": len(_tc_buf) + i}
+                                           for i, call in enumerate(delta.get("tool_calls") or [])]
+                else:
+                    delta = delta or {}
+                    streamed.update(k for k, v in delta.items() if v)
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
                     self.last_reply_compacted = True
@@ -2232,14 +2240,14 @@ class HTTPBackend(BaseLLMBackend):
                     fn = tc_delta.get("function") or {}
                     if fn.get("name"):
                         _tc_buf[idx]["name"] += fn["name"]
-                    if fn.get("arguments"):
-                        _tc_buf[idx]["arguments"] += fn["arguments"]
+                    if args := fn.get("arguments"):
+                        _tc_buf[idx]["arguments"] += args if isinstance(args, str) else _json.dumps(args)
 
         self._last_reasoning = "".join(_reasoning_parts)
         typedtext.hand(self._last_reasoning)
         if not routing_noted:
             self._note_routing(headers)
-        if not done and not self.last_finish_reason:
+        if not done and not self.last_finish_reason and not (parts == whole == 1):
             raise _incomplete_reply(self._chat_url())
 
         # Emit accumulated tool calls as XML after the stream ends
@@ -2250,7 +2258,7 @@ class HTTPBackend(BaseLLMBackend):
     def _reported_error(self, failure: Any) -> CoderServerError:
         """The error for the *failure* that a server names in a reply it had begun."""
         detail = failure.get("message") if isinstance(failure, dict) else failure
-        detail = _without_key(str(detail), self._sent_key)
+        detail = _without_key(str(detail or ""), self._sent_key)
         return CoderServerError(
             f"The server at {self._chat_url()} reported an error in the reply, "
             f"so it was not finished: {detail or 'no reason given'}")
