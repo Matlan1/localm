@@ -32,7 +32,14 @@ const RAG_EXTS = [
 /*  Knowledge page                                                   */
 /* ================================================================ */
 
+/** Whether this key may change *what*, a collection or a document of the server's answer. */
+const mayChange = (what) => caps.knowledge === "all" || (caps.knowledge === "add" && what.own === true);
+
 export async function refreshKnowledgePage() {
+  const all = caps.knowledge === "all", adds = all || caps.knowledge === "add";
+  $("kb-embed-row").hidden = !all;
+  $("kb-new").hidden = !adds;
+  $("kb-embed-choice").hidden = !adds;
   refreshKbSelect();   // keep the chat drawer selector in sync
   refreshRerankPanel();
   // Fetch the embedding status once and pass it into each row.
@@ -73,17 +80,17 @@ export async function refreshKnowledgePage() {
     // built under a different model. dim_mismatch is null when the server
     // cannot tell, so it only ever adds the badge.
     const staleVectors = c.dim_mismatch === true;
-    const needsReembed = (c.n_chunks > 0 && !c.has_vectors && embedReady) || staleVectors;
+    const needsReembed = all && (c.n_chunks > 0 && !c.has_vectors && embedReady) || staleVectors;
 
     // Drag-and-drop upload directly onto the collection row
-    tr.addEventListener("dragover", (e) => {
+    if (adds) tr.addEventListener("dragover", (e) => {
       e.preventDefault();
       tr.classList.add("drag-over");
     });
     tr.addEventListener("dragleave", () => {
       tr.classList.remove("drag-over");
     });
-    tr.addEventListener("drop", async (e) => {
+    if (adds) tr.addEventListener("drop", async (e) => {
       e.preventDefault();
       tr.classList.remove("drag-over");
       const files = Array.from(e.dataTransfer.files || []);
@@ -123,13 +130,13 @@ export async function refreshKnowledgePage() {
       badge.title = (c.chunks_bad_lines > 0
         ? t("knowledge.corrupt.counted", { count: c.chunks_bad_lines })
         : t("knowledge.corrupt.generic"))
-        + " " + t("knowledge.corrupt.clickRepair");
+        + (all ? " " + t("knowledge.corrupt.clickRepair") : "");
       retrievalTd.appendChild(badge);
     }
     tr.appendChild(retrievalTd);
     const actions = el("td", "actions-cell");
 
-    if (c.corrupt) {
+    if (c.corrupt && all) {
       const repair = el("button", "corrupt-fix", t("knowledge.repairButton"));
       repair.title = t("knowledge.repairButton.title");
       repair.onclick = () => kbRepairCollection(c.name);
@@ -138,12 +145,12 @@ export async function refreshKnowledgePage() {
 
     const add = el("button", "secondary", t("knowledge.addDocs"));
     add.onclick = () => kbAddDocs(c.name);
-    actions.appendChild(add);
+    if (adds) actions.appendChild(add);
 
     const reembed = el("button", needsReembed ? "warn" : "secondary", t("knowledge.reembedButton"));
     reembed.title = t("knowledge.reembedButton.title");
     reembed.onclick = () => kbReembedCollection(c.name);
-    actions.appendChild(reembed);
+    if (all) actions.appendChild(reembed);
 
     const search = el("button", "secondary", t("knowledge.searchButton"));
     search.onclick = () => kbSearchModal(c.name);
@@ -177,7 +184,7 @@ export async function refreshKnowledgePage() {
                      || t("knowledge.deleteFailedMsg", { message: r.statusText || r.status }), true);
         });
     };
-    actions.appendChild(del);
+    if (mayChange(c)) actions.appendChild(del);
     tr.appendChild(actions);
     tbody.appendChild(tr);
   }
@@ -602,7 +609,7 @@ if ($("kb-name")) {
 export async function kbAddDocs(name) {
   // Host access browses the SERVER disk through the host-gated /api/fs/*;
   // without it, upload from the caller's own device instead.
-  if (caps.fsAccess !== "host") return kbUploadDocs(name);
+  if (caps.fsAccess !== "host" || caps.knowledge !== "all") return kbUploadDocs(name);
   // In-page file/folder picker (multi-select). /add takes a paths[] array, so
   // several files and folders index in one job.
   const paths = await pickPath({
@@ -1075,10 +1082,12 @@ function kbFileRow(path, inside, notes, button, onclick) {
   const label = el("span", "kb-file-name");
   label.append(el("b", "", fileName(path) + (inside ? `: ${inside.join(", ")}` : "")),
     el("span", "", ` ${folderName(path)}`));
+  row.append(iconEl("file", "ic ic-doc log-ic"), label, ...notes);
+  if (!button) return row;
   const b = el("button", "btn-secondary btn-small", button);
   b.setAttribute("aria-label", `${button}: ${fileName(path)}, ${folderName(path)}`);
   b.onclick = onclick;
-  row.append(iconEl("file", "ic ic-doc log-ic"), label, ...notes, b);
+  row.append(b);
   return row;
 }
 
@@ -1201,7 +1210,8 @@ let removingGone = false;
 
 /** Fills *box* with what *name* holds that is no longer on this computer: a line to fold out for each
  *  drive that is not there, each folder and for single files, with a button that removes exactly that list. */
-async function paintGone(box, name) {
+/** *own*: the documents of the collection this key may remove. */
+async function paintGone(box, name, own) {
   const url = `/api/rag/collections/${encodeURIComponent(name)}/`;
   const ask = async (what, body) => {
     const r = await fetch(url + what, { method: body ? "POST" : "GET", headers: authHeaders(), body: body && JSON.stringify(body) });
@@ -1210,6 +1220,12 @@ async function paintGone(box, name) {
     return data;
   };
   const line = (said, docs, folders) => {
+    const away = caps.knowledge === "all" ? docs : docs.filter((path) => own.has(path));
+    const row = el("div", "kb-folder");
+    row.append(foldOut(said, () => docs.map((path) => el("div", "log-entry", path))));
+    box.appendChild(row);
+    if (!away.length && caps.knowledge !== "all") return;
+    docs = away;
     const label = docs.length ? tn("knowledge.gone.remove", docs.length) : t("knowledge.gone.removeFolder");
     const remove = el("button", "btn-secondary btn-small", label);
     remove.onclick = async () => {
@@ -1225,9 +1241,7 @@ async function paintGone(box, name) {
       }
       if ($("modal").style.display === "none" && $("view-knowledge").classList.contains("active")) kbInfoModal(name);
     };
-    const row = el("div", "kb-folder");
-    row.append(foldOut(said, () => docs.map((path) => el("div", "log-entry", path))), remove);
-    box.appendChild(row);
+    row.append(remove);
   };
   const { folders = [], docs: files = [], drives = [], empty = [], unsure = [], error } = await ask("gone").catch((e) => ({ error: e.message }));
   if (error) box.appendChild(el("div", "sub", pageText(error)));
@@ -1274,7 +1288,7 @@ export async function kbInfoModal(name) {
       const repair = el("button", "btn-secondary btn-danger", t("knowledge.info.repairButton"));
       repair.style.marginTop = "4px";
       repair.onclick = () => kbRepairCollection(name);
-      body.appendChild(repair);
+      if (caps.knowledge === "all") body.appendChild(repair);
     }
     // The server sets this when vectors are corrupt, stale or mismatched.
     if (data.vector_degrade_reason) {
@@ -1292,7 +1306,9 @@ export async function kbInfoModal(name) {
     if (data.n_missing) {
       body.appendChild(warnLine(tn("knowledge.info.missingDocs", data.n_missing), "var(--yellow)"));
     }
-    if (data.n_missing || data.n_roots) paintGone(body.appendChild(el("div")), name);
+    if (data.n_missing || data.n_roots) {
+      paintGone(body.appendChild(el("div")), name, new Set(data.docs.filter(mayChange).map((d) => d.path)));
+    }
     paintLeftOut(body, name, data);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {
@@ -1304,7 +1320,7 @@ export async function kbInfoModal(name) {
         tag.style.color = "var(--yellow)";
         notes.push(tag);
       }
-      body.appendChild(kbFileRow(d.path, null, notes, t("knowledge.removeButton"), async () => {
+      body.appendChild(kbFileRow(d.path, null, notes, mayChange(d) ? t("knowledge.removeButton") : null, async () => {
         let rr;
         try {
           rr = await fetch(

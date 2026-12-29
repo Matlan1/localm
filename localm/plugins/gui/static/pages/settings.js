@@ -1008,6 +1008,8 @@ export const KEY_SCOPES = [
   ["models:read", "settings.keyScopes.modelsRead"],
   ["models:write", "settings.keyScopes.modelsWrite"],
   ["rag", "settings.keyScopes.rag"],
+  ["rag:add", "settings.keyScopes.ragAdd"],
+  ["rag:search", "settings.keyScopes.ragSearch"],
   ["image", "settings.keyScopes.image"],
   ["music", "settings.keyScopes.music"],
   ["video", "settings.keyScopes.video"],
@@ -1087,11 +1089,12 @@ export function syncKeyChatLine() {
   const can = [...document.querySelectorAll("#key-scopes .key-scope-cb")]
     .some((c) => c.checked && (c.value === "chat" || c.value === "admin"));
   line.textContent = t(can ? "settings.keys.newCanChat" : "settings.keys.newCannotChat");
+  $("key-knowledge-note").hidden = !tickedKeyScopes().some((s) => s === "rag" || s.startsWith("rag:"));
   const ends = $("key-change-ends");
   if (!ends) return;
   const ticked = tickedKeyScopes();
-  const holds = (scope) => ticked.includes("admin") || ticked.includes(scope)
-    || (scope === "coder" && ticked.includes("coder:full"));
+  const wider = { coder: ["coder:full"], "rag:add": ["rag"], "rag:search": ["rag:add", "rag"] };
+  const holds = (scope) => ["admin", scope, ...(wider[scope] || [])].some((s) => ticked.includes(s));
   ends.hidden = !changingKey
     || (changingKey.scopes || []).every((scope) => scope === "chat" || holds(scope));
   ends.textContent = ends.hidden ? "" : t("settings.keys.changeEnds");
