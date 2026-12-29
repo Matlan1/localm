@@ -841,6 +841,9 @@ class ProjectMap:
         *level* is that of the line in the log when the ``.gitignore`` cannot be read.
         """
         start = time.monotonic()
+        forget = getattr(self.hidden, "forget", None)
+        if forget is not None:
+            forget()
         look = (self.dirty or self.look_due) and not self.walk_capped
         self.look_due = look and start < self.next_look
         look = look and not self.look_due

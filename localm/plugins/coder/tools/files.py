@@ -2739,16 +2739,17 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     skipped_binary = skipped_large = skipped_localm = left_out = 0
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:
-        if _in_data(_allowed, cwd, fp):
-            continue
         # Noise directories are pruned by name and only below the search root, so
         # pointing path= at one still searches it.
-        noise_dir = next((part for part in fp.parts[base_depth:-1]
-                          if part in prune_dirs), None)
-        if noise_dir is not None:
+        noise_at = next((i for i in range(base_depth, len(fp.parts) - 1)
+                         if fp.parts[i] in prune_dirs), None)
+        if noise_at is not None:
             # Count the directory itself, not each entry under it: glob yields
-            # directories as well as files.
-            skipped_noise.add(noise_dir)
+            # directories as well as files. One the session does not see is not named.
+            if not _in_data(_allowed, cwd, Path(*fp.parts[:noise_at + 1])):
+                skipped_noise.add(fp.parts[noise_at])
+            continue
+        if _in_data(_allowed, cwd, fp):
             continue
         try:
             st = fp.stat()

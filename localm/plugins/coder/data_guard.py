@@ -610,6 +610,32 @@ def in_data_folder(path, cwd: Optional[Path] = None, *,
     return any(_within_folder(_norm(form), targets) for form in _file_forms(str(path), cwd))
 
 
+class HiddenFilter:
+    """Whether a file or folder found by looking through *cwd* is localm's data
+    folder or lies inside it. A folder is judged once and a file that is no link by
+    its folder, so a large project is looked through fast; :meth:`forget` drops what
+    was judged, for a later look. Only for names found on disk, never for a path a
+    model wrote."""
+
+    def __init__(self, cwd: Path, targets: Targets) -> None:
+        self._cwd, self._targets = cwd, targets
+        self._folders: dict[str, bool] = {}
+
+    def forget(self) -> None:
+        self._folders.clear()
+
+    def _folder(self, path: str) -> bool:
+        if path not in self._folders:
+            self._folders[path] = in_data_folder(path, self._cwd, targets=self._targets)
+        return self._folders[path]
+
+    def __call__(self, path: Path) -> bool:
+        full = os.path.join(str(self._cwd), str(path))
+        if full in self._folders or os.path.isdir(full) or _is_link(full):
+            return self._folder(full)
+        return self._folder(os.path.dirname(full))
+
+
 def data_folder_within(folder: Path, *, targets: Optional[Targets] = None) -> bool:
     """Whether localm's data folder lies inside *folder* or is it, so that a search
     of *folder* would meet it."""

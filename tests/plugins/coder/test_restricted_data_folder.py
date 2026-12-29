@@ -162,6 +162,28 @@ def test_a_pattern_names_nothing_of_the_data_folder(proj, pattern):
     assert "auth.json" not in said and "private-chat" not in said
 
 
+def test_a_large_folder_is_looked_through_without_a_lookup_per_file(proj, monkeypatch):
+    from localm.plugins.coder import data_guard
+    for place in ("many", ".venv"):
+        (proj / place).mkdir(exist_ok=True)
+        for i in range(60):
+            (proj / place / f"f{i}.txt").write_text("needle\n", encoding="utf-8")
+    agent = _agent(proj, True)
+    seen: list = []
+    real = data_guard.in_data_folder
+    monkeypatch.setattr(data_guard, "in_data_folder", lambda *a, **kw: seen.append(a) or real(*a, **kw))
+    assert "needle" in _run(agent, "grep", pattern="needle").output
+    assert len(seen) < 30, len(seen)
+
+
+def test_a_file_link_into_the_data_folder_stays_out_of_a_search(proj):
+    try:
+        (proj / "note.txt").symlink_to(proj / "home" / "chats" / "private-chat.json")
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"cannot create a file link here: {e}")
+    assert MARKER not in _run(_agent(proj, True), "grep", pattern=MARKER[:4]).output.replace(MARKER[:4] + "'", "")
+
+
 ODD = ["~/../home/chats/private-chat.json", "x[/../home/chats/private-chat.json"]
 
 

@@ -266,5 +266,21 @@ def test_leftovers_stay_when_the_person_says_no(runner):
     assert sessions.lookup(token) is not None
 
 
+def test_a_key_set_while_asked_about_leftovers_stays(runner, monkeypatch):
+    import click
+
+    from localm import auth, sessions
+    token = sessions.create(scopes=["admin"], key_hash=None)
+
+    def set_meanwhile(*_a, **_kw):
+        auth.set_api_key("set-while-asked-0123456789abcdef")
+        return True
+
+    monkeypatch.setattr(click, "confirm", set_meanwhile)
+    out = runner.invoke(main, ["key", "clear"]).output
+    assert "nothing was removed" in out
+    assert auth.any_key_configured() and sessions.lookup(token) is not None
+
+
 def _denied(*_a, **_kw):
     raise PermissionError(13, "The process cannot access the file")

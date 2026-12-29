@@ -902,10 +902,7 @@ class _ExecutionMixin:
         if not data_guard.data_folder_within(self.cwd, targets=targets):
             return None
 
-        def hidden(path: Path) -> bool:
-            return data_guard.in_data_folder(path, self.cwd, targets=targets)
-
-        return hidden
+        return data_guard.HiddenFilter(self.cwd, targets)
 
     def _scope_filter(self) -> Optional[Callable[..., bool]]:
         """The check a tool that gathers files gets as ``_allowed``: the session's

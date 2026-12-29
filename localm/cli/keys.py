@@ -273,7 +273,7 @@ def _leftovers() -> list[str]:
     if saved or not read_ok:
         left.append("Claude and OpenAI keys saved by removed LocaLM keys")
     if auth.owner_kdf_file().exists():
-        left.append("records of the removed owner key")
+        left.append("the records of an owner key")
     return left
 
 
@@ -287,9 +287,13 @@ def _clear_leftovers(yes: bool) -> None:
     if not left:
         return
     console.print(f"No API key is set here. Left from before: {', '.join(left)}. A server "
-                  "that has its key from LOCALM_API_KEY loses its browser sign-ins too.")
+                  "that has its key from LOCALM_API_KEY loses its browser sign-ins too, and "
+                  "its key then counts as a new one.")
     if not yes and not click.confirm("Remove them?"):
         console.print("[dim]Kept.[/dim]")
+        return
+    if auth.any_key_configured():
+        console.print("[yellow]A key was set in the meantime, so nothing was removed.[/yellow]")
         return
     try:
         removed = auth.drop_dead_own_keys()
