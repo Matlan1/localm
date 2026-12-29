@@ -136,20 +136,24 @@ def _changes(before: dict, after: dict) -> list:
             for name in sorted(after) if before.get(name) != after[name]]
 
 
-def _offline() -> bool:
-    """Whether the update server cannot be reached at all."""
-    import socket
-    import urllib.parse
+def _offline(urls) -> bool:
+    """Whether one of *urls* cannot be reached at all; a server that answers with an
+    error can be."""
+    import urllib.error
+    import urllib.request
 
-    from localm import updater
-    parts = urllib.parse.urlsplit(updater.endpoint()[0] or "")
-    if not parts.hostname:
-        return False
-    port = parts.port or (80 if parts.scheme == "http" else 443)
-    try:
-        socket.create_connection((parts.hostname, port), 10).close()
-    except OSError:
-        return True
+    from localm.http_ssl import verified_urlopen
+    for url in urls:
+        if not url:
+            continue
+        try:
+            with verified_urlopen(urllib.request.Request(url, method="HEAD",
+                                                         headers={"User-Agent": "localm"}), timeout=10):
+                pass
+        except urllib.error.HTTPError:
+            continue
+        except (OSError, ValueError):
+            return True
     return False
 
 
@@ -264,26 +268,52 @@ class _Repair:
         for item in failed:
             _say(f"{item['path']}: {item['reason']}")
 
-    def download(self, paths: list) -> None:
-        from localm import integrity
-        from localm.bugreport import LocalmError
+    def fetching(self, names: str, urls, work):
+        """``work()``, which fetches *names*. It is tried again every minute while one of
+        ``urls()`` cannot be reached, for a server start or with a person at the console
+        and unless the network setting is off; any other failure is raised."""
         from localm.netpolicy import network_mode
-        names = ", ".join(paths)
         while True:
             try:
-                done = integrity.repair(paths, root=self.root)
-                self.files += done["repaired"]
-                for item in done["failed"]:
-                    _say(f"{item['path']}: {item['reason']}")
-                return
-            except (LocalmError, integrity.IntegrityError, OSError) as e:
-                why = str(getattr(e, "reason", "") or e)
+                return work()
+            except Exception as e:
                 waits = self.task["server"] or self.task["person"]
-                if network_mode() == "off" or not waits or not _offline():
-                    self.say("no_download", names=names, why=why)
-                    return
-                self.say("download", names=names, why=why)
+                if network_mode() == "off" or not waits or not _offline(urls()):
+                    raise
+                self.say("download", names=names, why=str(getattr(e, "reason", "") or e))
                 time.sleep(_RETRY_S)
+
+    def not_fetched(self, names: str, error: BaseException) -> None:
+        self.say("no_download", names=names, why=str(getattr(error, "reason", "") or error))
+
+    def download(self, paths: list) -> None:
+        from localm import integrity, updater
+        from localm.bugreport import LocalmError
+        names = ", ".join(paths)
+        try:
+            done = self.fetching(names, lambda: [updater.endpoint()[0]],
+                                 lambda: integrity.repair(paths, root=self.root))
+        except (LocalmError, integrity.IntegrityError, OSError) as e:
+            self.not_fetched(names, e)
+            return
+        self.files += done["repaired"]
+        for item in done["failed"]:
+            _say(f"{item['path']}: {item['reason']}")
+
+    def reinstall(self, names: str, **which) -> bool:
+        """``updater_parts._reinstall_deps`` of *which* under the update's lock, waiting
+        for the connection as a download does; refused before anything is fetched when the
+        network setting is off. Returns whether it ran."""
+        from localm import pyinstall, updater, updater_parts
+        from localm.bugreport import LocalmError
+        try:
+            updater._require_deps_source(self.root)
+            self.fetching(names, lambda: pyinstall.PYPI_URLS, lambda: self.locked(
+                lambda: updater_parts._reinstall_deps(self.root, runner=None, say=_say, **which)))
+        except (LocalmError, OSError) as e:
+            self.not_fetched(names, e)
+            return False
+        return True
 
     def differing(self) -> tuple:
         """``(differ, missing)`` of the release files; a list that cannot be read is
@@ -301,34 +331,29 @@ class _Repair:
                 [rel for rel in found["missing"] if _can_stop_a_start(rel)])
 
     def damaged_packages(self) -> None:
-        from localm import updater, updater_components, updater_parts
+        from localm import updater_components, updater_parts
         found = updater_parts.damaged(self.root, updater_components)
         if found["names"]:
-            # Refused before anything is fetched when the network setting is off.
-            updater._require_deps_source(self.root)
             before = _installed_versions(self.root)
-            self.locked(lambda: updater_parts._reinstall_deps(
-                self.root, runner=None, say=_say, found=found))
-            self.packages += _changes(before, _installed_versions(self.root)) or found["names"]
+            if self.reinstall(", ".join(found["names"]), found=found):
+                self.packages += _changes(before, _installed_versions(self.root)) or found["names"]
 
     def missing_package(self) -> None:
         """Install the package of the module the start lacked, when the install had it
         at the last start that came up; the whole set from the lock only when that does
         not bring it."""
-        from localm import updater, updater_parts
         module = (self.task["error"].get("module") or "").split(".")[0]
         if self.task["error"].get("type") != "ModuleNotFoundError" or module in ("", "localm"):
             return
         known = json.loads((self.spare / _STATE).read_text(encoding="utf-8"))["modules"].get(module)
         if not known or _importable(self.root, module):
             return
-        updater._require_deps_source(self.root)
         before = _installed_versions(self.root)
         found = {"packages": [tuple(p) for p in known], "names": [p[0] for p in known],
                  "folders": [], "partial": [], "clear": [], "foreign": []}
-        self.locked(lambda: updater_parts._reinstall_deps(self.root, runner=None, say=_say, found=found))
-        if not _importable(self.root, module):
-            self.locked(lambda: updater_parts._reinstall_deps(self.root, runner=None, say=_say))
+        names = ", ".join(found["names"])
+        if self.reinstall(names, found=found) and not _importable(self.root, module):
+            self.reinstall(names)
         self.packages += _changes(before, _installed_versions(self.root))
 
     def fix(self) -> bool:

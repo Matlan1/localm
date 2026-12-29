@@ -266,7 +266,7 @@ def test_a_download_is_tried_again_for_a_server_start(install, tmp_path, monkeyp
             raise LocalmError("no", reason="no network")
         return {"repaired": list(paths), "failed": []}
     monkeypatch.setattr(integrity, "repair", repair)
-    monkeypatch.setattr(start_repair_run, "_offline", lambda: True)
+    monkeypatch.setattr(start_repair_run, "_offline", lambda urls: True)
     monkeypatch.setattr(start_repair_run.time, "sleep", slept.append)
     run = start_repair_run._Repair(_task(install, tmp_path))
     run.download(["localm/netpolicy.py"])
@@ -532,7 +532,7 @@ def test_a_download_the_server_refuses_is_not_tried_again(install, tmp_path, mon
         tries.append(1)
         raise LocalmError("no", reason="this release has no build")
     monkeypatch.setattr(integrity, "repair", repair)
-    monkeypatch.setattr(start_repair_run, "_offline", lambda: False)
+    monkeypatch.setattr(start_repair_run, "_offline", lambda urls: False)
     start_repair_run._Repair(_task(install, tmp_path)).download(["localm/netpolicy.py"])
     assert tries == [1]
 
@@ -565,8 +565,9 @@ def test_no_package_step_runs_with_the_network_setting_off(install, tmp_path, mo
     monkeypatch.setattr(updater_parts, "_reinstall_deps", lambda *a, **kw: pytest.fail("installed"))
     monkeypatch.setattr(start_repair_run, "_importable", lambda root, module: False)
     error = {"type": "ModuleNotFoundError", "module": "rich", "name": None, "file": None}
-    with pytest.raises(LocalmError):
-        start_repair_run._Repair(_task(install, tmp_path, error=error)).missing_package()
+    run = start_repair_run._Repair(_task(install, tmp_path, error=error))
+    run.missing_package()
+    assert run.packages == []
 
 
 def test_a_byte_order_mark_is_no_damage(install):
@@ -581,3 +582,50 @@ def test_what_the_process_before_left_does_not_reach_children(monkeypatch):
     assert not [n for n in (start_repair.TRIED_ENV, start_repair.SAID_ENV,
                             start_repair.ROLLED_BACK_ENV) if n in os.environ]
     assert start_repair.after_rollback() and start_repair._tried == "1"
+
+
+@pytest.mark.parametrize("server, offline, tries, waited", [
+    (True, True, 3, 2), (True, False, 1, 0), (False, True, 1, 0)])
+def test_a_package_waits_for_the_connection_as_a_file_does(install, tmp_path, monkeypatch, capsys,
+                                                           server, offline, tries, waited):
+    from localm import updater
+    seen, slept = [], []
+
+    def reinstall(root, **kw):
+        seen.append(kw.get("found"))
+        if len(seen) < 3:
+            raise LocalmError("the dependencies could not be reinstalled", reason="connection refused")
+        return "done"
+    monkeypatch.setattr(updater, "_require_deps_source", lambda root: None)
+    monkeypatch.setattr(updater_parts, "_reinstall_deps", reinstall)
+    monkeypatch.setattr(start_repair_run, "_offline", lambda urls: offline)
+    monkeypatch.setattr(start_repair_run.time, "sleep", slept.append)
+    run = start_repair_run._Repair(_task(install, tmp_path, server=server))
+    assert run.reinstall("uvicorn", found={"names": ["uvicorn"]}) is (tries == 3)
+    assert len(seen) == tries and slept == [60.0] * waited
+    if tries == 1:
+        assert "uvicorn" in capsys.readouterr().err
+
+
+def test_a_server_that_answers_with_an_error_is_reachable(monkeypatch):
+    import urllib.error
+
+    from localm import http_ssl
+
+    def answer(error):
+        def opened(*a, **kw):
+            raise error
+        monkeypatch.setattr(http_ssl, "verified_urlopen", opened)
+        return start_repair_run._offline(["https://pypi.org/simple/"])
+    assert answer(urllib.error.HTTPError("u", 404, "no", {}, None)) is False
+    assert answer(urllib.error.URLError("refused")) is True
+    assert answer(TimeoutError()) is True
+
+
+def test_the_messages_of_the_failing_process_follow_the_setting(install, failing, capsys):
+    (install / "home").mkdir()
+    (install / "home" / "config.json").write_text('{"language": "de"}', encoding="utf-8")
+    shutil.rmtree(install / ".localm-update")
+    os.environ.pop("LOCALM_HOME")
+    start_repair.handle(ImportError("x"))
+    assert "noch keine Ersatzkopie" in capsys.readouterr().err

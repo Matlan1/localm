@@ -70,7 +70,7 @@ _TEXT = {
         "again": "LocaLM startet neu.",
         "download": "LocaLM kann {names} nicht laden ({why}). Jede Minute folgt ein neuer Versuch.",
         "no_download": "LocaLM hat {names} nicht geladen: {why}.",
-        "waiting": "Ein anderes LocaLM repariert diese Installation. Bitte warten...",
+        "waiting": "Ein anderes LocaLM repariert diese Installation. LocaLM wartet.",
         "question": "Diese Dateien weichen von Version {version} ab:\n{names}\nSie erhalten den Text dieser "
                     "Version, die alten bleiben in {folder}. Ersetzen? [j/N] ",
         "listed": "Diese Dateien weichen von Version {version} ab und wurden nicht geändert:\n{names}\n"
@@ -104,7 +104,7 @@ _TEXT = {
         "again": "LocaLM redémarre.",
         "download": "LocaLM ne peut pas télécharger {names} ({why}). Nouvel essai chaque minute.",
         "no_download": "LocaLM n'a pas téléchargé {names} : {why}.",
-        "waiting": "Un autre LocaLM répare cette installation. Veuillez patienter...",
+        "waiting": "Un autre LocaLM répare cette installation. LocaLM attend.",
         "question": "Ces fichiers diffèrent de la version {version} :\n{names}\nIls reçoivent le texte de cette "
                     "version, les anciens restent dans {folder}. Les remplacer ? [o/N] ",
         "listed": "Ces fichiers diffèrent de la version {version} et n'ont pas été modifiés :\n{names}\n"
@@ -144,6 +144,18 @@ def _language(home: Path) -> str:
         return found if found in _TEXT else "en"
     except (OSError, ValueError, LookupError, TypeError):
         return "en"
+
+
+def _home(root: Path) -> Path:
+    """The data folder of the install at *root*, ``<root>/home`` when it cannot be found."""
+    named = os.environ.get("LOCALM_HOME", "").strip()
+    if named:
+        return Path(named).expanduser()
+    try:
+        from localm.update_mechanism import restoring
+        return restoring.data_folder(root)
+    except Exception:
+        return root / "home"
 
 
 def listening() -> None:
@@ -377,7 +389,7 @@ def handle(error: BaseException) -> None:
     except KeyboardInterrupt:
         _end(130)
     except Exception as e:
-        _say(_text("en", "failed", why=f"{type(e).__name__}: {e}"))
+        _say(_text(_language(_home(install_root())), "failed", why=f"{type(e).__name__}: {e}"))
 
 
 def _handle(error: BaseException) -> None:
@@ -392,7 +404,7 @@ def _handle(error: BaseException) -> None:
         return
     spare = spare_dir(root)
     if not (spare / _STATE).is_file() or _version_of(spare) != _version_of(root):
-        _say(_text("en", "no_spare"))
+        _say(_text(_language(_home(root)), "no_spare"))
         return
     _say(f"{type(error).__name__}: {error}")
     handle_, said = tempfile.mkstemp(prefix="localm-repair-", suffix=".json")
@@ -412,7 +424,7 @@ def _handle(error: BaseException) -> None:
         text = ""
     if status != RESTART:
         if status:
-            _say(_text("en", "failed", why=f"exit status {status}"))
+            _say(_text(_language(_home(root)), "failed", why=f"exit status {status}"))
         return
     again = {**os.environ, TRIED_ENV: "asked" if _tried == "fixed" else "fixed", SAID_ENV: text}
     try:
