@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A ``tokenizer.json`` for a model folder that holds only a ``tokenizer.model``
-(sentencepiece). :func:`built_folder` builds it once per content of the source files,
+(sentencepiece). :func:`built_folder` builds it once per model folder and content of the source files,
 compares it with sentencepiece and returns the folder that holds it. No file of the model
 folder is run; only :data:`SOURCES` are read."""
 
@@ -153,7 +153,7 @@ def built_folder(model_folder: str) -> str:
     there. Two builds at once leave one folder. Raises ModelRefusedError when it cannot be
     built."""
     folder = Path(model_folder)
-    root = exl_tokenizer.cache_root()
+    root = exl_tokenizer.folder_of(folder)
     target = root / digest(folder)
     if not (target / "tokenizer.json").is_file():
         try:
@@ -172,5 +172,4 @@ def built_folder(model_folder: str) -> str:
                     raise
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-    exl_tokenizer.record(target, folder)
     return str(target)

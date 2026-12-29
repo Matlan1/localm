@@ -41,11 +41,6 @@ class Exl2Linear:
     def device(self):
         return self.packed.words.device
 
-    def storage_bytes(self) -> int:
-        parts = [self.packed.words, self.packed.scales, self.packed.rows]
-        parts += [] if self.bias is None else [self.bias]
-        return sum(t.numel() * t.element_size() for t in parts)
-
     def get_weight_tensor(self) -> torch.Tensor:
         """A fresh half precision (in_features, out_features) weight, zero beyond the file's
         rows and columns."""
@@ -54,9 +49,6 @@ class Exl2Linear:
         weight[:, self.packed.width:].zero_()
         self.unpack_into(weight, self.packed)
         return weight.mul_(self.global_scale) if self.global_scale != 1.0 else weight
-
-    def get_bias_tensor(self):
-        return self.bias
 
     def forward(self, x: torch.Tensor, params: dict, out_dtype: torch.dtype | None = None) -> torch.Tensor:
         dtype = out_dtype or self.out_dtype or torch.half
@@ -86,8 +78,7 @@ def add_exl2(reader, kernel) -> None:
                                 "so the model was not loaded. EXL3 models are not affected.")
     if getattr(Linear, "_localm_exl2", False):
         return
-    original_load, original_size = Linear.load, Linear.storage_size
-    original_format = Linear.quant_format_id
+    original_load = Linear.load
 
     def packed_key(linear):
         """The tensor key of *linear* that holds EXL2 tensors, or None."""
@@ -119,19 +110,5 @@ def add_exl2(reader, kernel) -> None:
         self.inner = Exl2Linear(self, packed, bias, kernel.unpack_into)
         self.quant_type = Exl2Linear.quant_type
 
-    def storage_size(self):
-        """Before a load, an EXL2 layer counts the bytes of its file tensors."""
-        key = packed_key(self) if self.inner is None else None
-        if key is None:
-            return original_size(self)
-        stc = self.config.stc
-        return sum(stc.get_tensor_size(f"{key}.{name}") for name in (*reader.NAMES, "bias")
-                   if stc.has_tensor(f"{key}.{name}"))
-
-    def quant_format_id(self):
-        return Exl2Linear.quant_type if packed_key(self) else original_format(self)
-
     Linear.load = load
-    Linear.storage_size = storage_size
-    Linear.quant_format_id = quant_format_id
     Linear._localm_exl2 = True

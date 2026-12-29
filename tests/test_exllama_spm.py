@@ -105,7 +105,7 @@ def test_a_token_that_cannot_keep_its_number_refuses_the_folder(builder, model):
     (model / "added_tokens.json").write_text(json.dumps({"<|gap|>": size + 5}), encoding="utf-8")
     with pytest.raises(ModelRefusedError, match="reads text the way"):
         builder.built_folder(str(model))
-    assert not list(exl_tokenizer.cache_root().glob("*/tokenizer.json"))
+    assert not list(exl_tokenizer.cache_root().rglob("tokenizer.json"))
 
 
 def test_a_reading_that_differs_is_refused(builder, model):
@@ -135,27 +135,25 @@ def test_a_build_that_another_finished_first_is_dropped(builder, model):
 
     def build(folder, staging):
         real_build(folder, staging)
-        other = exl_tokenizer.cache_root() / builder.digest(folder)
+        other = exl_tokenizer.folder_of(folder) / builder.digest(folder)
         other.mkdir()
         (other / "tokenizer.json").write_text("{}", encoding="utf-8")
 
     builder.build = build
     built = Path(builder.built_folder(str(model)))
     assert (built / "tokenizer.json").is_file()
-    assert [p.name for p in exl_tokenizer.cache_root().iterdir() if p.is_dir()] == [built.name]
+    assert [p.name for p in exl_tokenizer.folder_of(model).iterdir()] == [built.name]
 
 
-def test_a_built_folder_goes_with_the_last_model_that_uses_it(builder, model, tmp_path):
+def test_a_built_folder_goes_with_its_model_and_no_other(builder, model, tmp_path):
     second = tmp_path / "copy"
     second.mkdir()
     (second / "tokenizer.model").write_bytes((model / "tokenizer.model").read_bytes())
-    built = Path(builder.built_folder(str(model)))
-    assert builder.built_folder(str(second)) == str(built)
+    built, other = Path(builder.built_folder(str(model))), Path(builder.built_folder(str(second)))
+    assert built != other and built.name == other.name
     exl_tokenizer.forget(model)
-    assert built.is_dir()
-    exl_tokenizer.forget(second)
-    assert not built.exists()
-    exl_tokenizer.forget(second)
+    assert not built.exists() and other.is_dir()
+    exl_tokenizer.forget(model)
 
 
 def test_the_built_folders_lie_in_the_plugins_own_folder():

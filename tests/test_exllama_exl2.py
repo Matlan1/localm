@@ -200,12 +200,6 @@ def layer_module(monkeypatch):
         def load(self, device, **kwargs):
             self.calls.append("load")
 
-        def storage_size(self):
-            return 2 * self.in_features * self.out_features
-
-        def quant_format_id(self):
-            return None
-
     hgemm_calls = []
 
     def hgemm(x, weight, out):
@@ -248,7 +242,7 @@ def test_an_exl2_layer_multiplies_by_the_weight_of_its_file(reader, layer_module
     layer_module.module.add_exl2(reader, kernel)
     linear = layer_module.Linear(_file(tensors, bias=bias), rows, 40)
     linear.load(torch.device("cpu"))
-    assert linear.calls == [] and linear.quant_type == "exl2" and linear.quant_format_id() == "exl2"
+    assert linear.calls == [] and linear.quant_type == "exl2"
     assert linear.inner.bc is None
 
     x = torch.zeros((2, 3, linear.in_features), dtype=torch.float16)
@@ -272,20 +266,11 @@ def test_the_weight_is_zero_beyond_the_rows_and_columns_of_the_file(reader, laye
     assert not full[rows:].any() and not full[:, 64:].any()
 
 
-def test_the_size_before_a_load_is_that_of_the_file(reader, layer_module):
-    tensors, rows = _layer_tensors([(4, 1)], 64)
-    kernel, _ = _kernel(tensors, rows)
-    layer_module.module.add_exl2(reader, kernel)
-    linear = layer_module.Linear(_file(tensors), rows, 40)
-    assert linear.storage_size() == sum(t.numel() * t.element_size() for t in tensors.values())
-
-
 def test_a_layer_without_exl2_tensors_is_left_to_exllamav3(reader, layer_module):
     layer_module.module.add_exl2(reader, None)
     plain = layer_module.Linear({"layer.weight": torch.zeros(1)}, 32, 32)
     plain.load(torch.device("cpu"))
-    assert plain.calls == ["load"] and plain.quant_format_id() is None
-    assert plain.storage_size() == 2 * 128 * 128
+    assert plain.calls == ["load"] and plain.inner is None
 
 
 def test_an_unquantized_tensor_under_the_first_key_wins_over_the_second(reader, layer_module):

@@ -179,18 +179,6 @@ class _V3Runtime:
         self.generator = self.cache = self.model = None
 
 
-def _envsetup():
-    """The ``envsetup`` module beside this file."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "_localm_exllama_envsetup", Path(__file__).resolve().with_name("envsetup.py"))
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot import the ExLlama plugin's envsetup.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class ExllamaWorker:
     """One EXL2 or EXL3 model on the GPU, driven by ``_hf_runner``'s dispatch
     loop. Not thread-safe; the runner serialises every call."""
@@ -223,7 +211,7 @@ class ExllamaWorker:
         Raises ModelRefusedError when PyTorch has no CUDA device (a CPU or ROCm
         build, or no NVIDIA driver)."""
         if self.packages:
-            _envsetup().prepare(self.packages)
+            _beside("envsetup").prepare(self.packages)
         import torch
 
         from localm.inference.backends.base import ModelRefusedError
