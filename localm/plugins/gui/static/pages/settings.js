@@ -10,7 +10,7 @@ import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
-import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
+import { keyGateErrorText, loginWithKeyResult, modelCache, startModelText } from "../app/models-sidebar.js";
 import { samplerPanel, samplerSearchText } from "../app/samplers.js";
 import { buildScheduleAnswers, noteGeneralAnswer } from "../app/schedule-answers.js";
 import { addSimpleForms } from "../app/settings-simple.js";
@@ -357,10 +357,10 @@ async function chatModelNames() {
 
 /** The text of option *opt* of the select *field*: its own words in the catalog, else the
  *  words any setting uses for it, else the option itself (a name or a number). The options
- *  of start_model are model names except the first two. */
+ *  of start_model are model names except the first two; the set one says why it cannot load. */
 function optionText(field, opt) {
   if (field.key === "start_model") {
-    return opt && !opt.startsWith(":") ? opt
+    return opt && !opt.startsWith(":") ? startModelText(opt, opt === field.default && field.problem)
       : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
   }
   return fieldCatalogText(field, `option.${opt}`,
@@ -845,6 +845,11 @@ export function buildSettingControl(field) {
     wrap.appendChild(input);
   }
   if (field.suggest && input.type === "text") offerModelIds(field, input, wrap);
+  if (field.key === "start_model" && field.problem) {
+    const line = el("div", "sub start-model-problem", t("settings.field.startModel.startsWithout"));
+    input.addEventListener("change", () => { line.hidden = input.value !== value; });
+    wrap.appendChild(line);
+  }
   appendFieldHelp(wrap, field);
   // The server port: show the LIVE bound port when it is known and differs
   // from the persisted default above (an explicit -p override, or an

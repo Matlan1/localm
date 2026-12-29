@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The "Model at start" setting: what a start that names no model loads."""
-import contextlib
 import importlib.machinery
 import importlib.util
 import io
-import re
 from pathlib import Path
 
 import pytest
@@ -17,6 +15,7 @@ from localm.config import load_config, save_registry
 from localm.inference import load_notices
 from localm.model_ids import START_WITHOUT_MODEL
 from localm.model_manager.registry import rename_model
+from localm.model_manager.start_model import print_double_click_model
 from localm.plugins.gui.cli import _select_startup_model
 from localm.plugins.gui.web import attach_gui
 from localm.settings_schema import validate_update
@@ -55,10 +54,6 @@ def _start(model=None, no_model=False):
     picked = _select_startup_model(Console(file=out, width=400), model, no_model=no_model,
                                    pull_spec=None, api_mode=True)
     return picked[1], picked[2], out.getvalue()
-
-
-def _notices():
-    return [(n.model, n.code, n.other, n.kind) for n in load_notices.snapshot(lambda m: "")]
 
 
 def _held():
@@ -100,35 +95,76 @@ def test_the_set_model_follows_a_rename(models):
     assert _start()[:2] == ("zeta", False)
 
 
-@pytest.mark.parametrize("how", ["removed", "file missing", "not a chat model"])
-def test_a_set_model_that_cannot_load_gives_way_to_the_first_one_and_says_so(models, how):
+PROBLEMS = {"removed": "no longer in LocaLM", "file": "file not found", "kind": "cannot chat"}
+
+
+def _break(registry, problem, name="beta"):
+    if problem == "removed":
+        registry.pop(name)
+    elif problem == "file":
+        Path(registry[name]["path"]).unlink()
+    else:
+        registry[name]["model_type"] = "vae"
+    save_registry(registry)
+
+
+@pytest.mark.parametrize("problem", PROBLEMS)
+def test_nothing_loads_in_place_of_a_set_model_that_cannot_and_it_says_so(models, problem):
     registry = models("alpha", "beta")
     _set("beta")
-    if how == "removed":
-        registry.pop("beta")
-    elif how == "file missing":
-        Path(registry["beta"]["path"]).unlink()
-    else:
-        registry["beta"]["model_type"] = "vae"
-    save_registry(registry)
+    _break(registry, problem)
 
     picked, model_less, said = _start()
-    assert (picked, model_less) == ("alpha", False)
-    assert "beta is set to load at start but is no longer available. alpha was loaded instead." in said
+    assert (picked, model_less) == ("", True)
+    assert (f"beta ({PROBLEMS[problem]}) is set to load at start. LocaLM starts without a model. "
+            "You can choose another one in Settings > Model > Model at start.") in said
     (held,) = _held()
-    assert (held.model, held.code, held.other, held.kind) == ("beta", "start_gone", "alpha", "start")
+    assert (held.model, held.code, held.problem, held.kind) == ("beta", "start_gone", problem, "start")
     load_notices.loaded("alpha")
-    assert _held(), "the load of the other model does not take the notice away"
+    assert _held(), "a load of another model does not take the notice away"
+    assert _start("alpha")[:2] == ("alpha", False), "a named one still loads"
 
 
-def test_with_no_other_model_the_notice_names_none(models):
-    registry = models(vae="vae")
-    save_registry(registry)
-    _set("beta")
-    picked, model_less, said = _start()
-    assert (picked, model_less) == (None, True) and "instead" not in said
-    (held,) = _held()
-    assert (held.code, held.other) == ("start_gone_alone", "")
+def test_a_model_of_unknown_type_that_can_run_is_a_start_model(models):
+    models("alpha", odd="unknown")
+    _set("odd")
+    assert _start()[:2] == ("odd", False) and not _held()
+
+
+def test_a_file_that_cannot_be_looked_at_counts_as_not_found(models, monkeypatch):
+    from localm.model_manager import registry as names
+    from localm.model_manager.start_model import start_problem
+    registry = models("beta")
+
+    def refused(*args, **kwargs):
+        raise PermissionError("no access")
+    monkeypatch.setattr(names, "get_model_info", refused)
+    assert start_problem("beta", registry) == "file"
+
+
+def test_the_settings_say_why_the_set_model_cannot_load(models, monkeypatch):
+    from localm.inference.http_server import create_app
+    registry = models("alpha", "beta", "gamma")
+    app = create_app(None)
+    with TestClient(app, headers={"Authorization": f"Bearer {app.state.shell_token}"}) as client:
+        def field():
+            fields = client.get("/v1/config/schema").json()["fields"]
+            (found,) = [f for f in fields if f["key"] == "start_model"]
+            return found["default"], found["problem"]
+        assert field() == (None, "")
+        _set(START_WITHOUT_MODEL)
+        assert field() == (START_WITHOUT_MODEL, "")
+        for name, problem in (("alpha", "removed"), ("beta", "file"), ("gamma", "kind")):
+            _set(name)
+            assert field() == (name, "")
+            _break(registry, problem, name)
+            assert field() == (name, problem)
+
+        def unreadable():
+            raise cfg.ConfigUnreadable("registry.json")
+        monkeypatch.setattr(cfg, "load_registry", unreadable)
+        assert client.get("/v1/config/schema").status_code == 200
+        assert field() == ("gamma", ""), "no claim about a list that cannot be read"
 
 
 def test_the_page_gets_the_notice_until_another_model_is_set(models):
@@ -139,8 +175,8 @@ def test_the_page_gets_the_notice_until_another_model_is_set(models):
     attach_gui(app, self_url="http://127.0.0.1:9/v1", switch_model=None, active_model=lambda: "alpha")
     with TestClient(app) as client:
         (shown,) = client.get("/api/load-notices").json()["notices"]
-        assert (shown["model"], shown["other"], shown["code"], shown["previous"]) == (
-            "beta", "alpha", "start_gone", None)
+        assert (shown["model"], shown["problem"], shown["code"], shown["previous"]) == (
+            "beta", "removed", "start_gone", None)
         _set("alpha")
         assert client.get("/api/load-notices").json()["notices"] == []
 
@@ -166,8 +202,12 @@ def _menu(launcher, monkeypatch, tmp_path, saved):
     monkeypatch.setattr(launcher.Launcher, "_refresh_models", lambda self, sync=True: None)
     app = build_tk_root(launcher.Launcher)
     app.withdraw()
-    app._apply_models(launcher.load_models(), {})
+    _read_again(launcher, app)
     return app
+
+
+def _read_again(launcher, app):
+    app._apply_models(launcher.load_models(), {}, launcher.start_model_problem(app._start_model))
 
 
 def _args(app):
@@ -176,16 +216,18 @@ def _args(app):
     return cmd[max(i for i, a in enumerate(cmd) if a in ("gui", "run", "coder")):]
 
 
-@pytest.mark.parametrize("setting, shown", [("beta", "beta"), (START_WITHOUT_MODEL, None), ("gone", "alpha")])
+@pytest.mark.parametrize("setting, shown", [("beta", "beta"), ("odd", "odd"), (START_WITHOUT_MODEL, None),
+                                            ("gone", None)])
 def test_the_menu_shows_the_setting_and_starts_what_it_shows(
         launcher, models, monkeypatch, tmp_path, setting, shown):
-    models("alpha", "beta")
+    models("alpha", "beta", odd="unknown")
     _set(setting)
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "alpha"})
     try:
         assert app.model.get() == (shown or launcher.NO_MODEL_LABEL)
         assert _args(app) == ["gui", shown or "--no-model"]
-        assert (app.model_warn.cget("text").startswith("gone is set to load at start")
+        assert (app.model_warn.cget("text") == "gone (no longer in LocaLM) is set to load at start. "
+                "You can choose another one here or in Settings."
                 and bool(app.model_warn.grid_info())) is (setting == "gone")
         app.model_display.set("alpha")
         app._model_picked()
@@ -193,6 +235,35 @@ def test_the_menu_shows_the_setting_and_starts_what_it_shows(
         app.model_display.set(launcher.NO_MODEL_LABEL)
         app._model_picked()
         assert _args(app) == ["gui", "--no-model"]
+    finally:
+        app.destroy()
+
+
+@pytest.mark.parametrize("mode", ["gui", "serve", "chat", "coder"])
+def test_the_menu_picks_nothing_in_place_of_a_start_model_whose_file_is_gone(
+        launcher, models, monkeypatch, tmp_path, mode):
+    registry = models("alpha", "beta")
+    path = Path(registry["beta"]["path"])
+    content = path.read_bytes()
+    _set("beta")
+    path.unlink()
+    app = _menu(launcher, monkeypatch, tmp_path, {"mode": mode, "model": "alpha"})
+    try:
+        assert app.model.get() == launcher.NO_MODEL_LABEL
+        assert app.model_warn.cget("text").startswith("beta (file not found) is set to load at start.")
+        command = app._build_command()
+        if mode in ("gui", "serve"):
+            assert command[-1] == "--no-model"
+        else:
+            assert command is None
+        path.write_bytes(content)
+        _read_again(launcher, app)
+        assert app.model.get() == "beta" and not app.model_warn.grid_info()
+        path.unlink()
+        app.model_display.set("alpha")
+        app._model_picked()
+        _read_again(launcher, app)
+        assert app.model.get() == "alpha" and not app.model_warn.grid_info()
     finally:
         app.destroy()
 
@@ -219,13 +290,13 @@ def test_the_menu_without_the_setting_and_a_chat_with_no_model_set(launcher, mod
         app.destroy()
 
 
-@pytest.mark.parametrize("setting, picked", [("", "alpha"), ("beta", "beta"), ("gone", "alpha"),
+@pytest.mark.parametrize("setting, picked", [("", "alpha"), ("beta", "beta"), ("odd", "odd"), ("gone", ":gone"),
                                              (START_WITHOUT_MODEL, "alpha")])
-def test_the_double_click_chat_takes_it_too(models, setting, picked):
-    models("alpha", "beta")
+def test_the_double_click_chat_takes_it_too(models, capsys, setting, picked):
+    models("alpha", "beta", odd="unknown", aaa="embedding")
     _set(setting)
-    code = re.search(r'-c "(from localm\.config import.*?)"`', (REPO / "localm.bat").read_text()).group(1)
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        exec(code, {})  # noqa: S102
-    assert out.getvalue().strip() == picked
+    print_double_click_model()
+    out, err = capsys.readouterr()
+    assert out.strip() == picked
+    assert err.strip() == ("gone (no longer in LocaLM) is set to load at start. No chat was started."
+                           if setting == "gone" else "")

@@ -206,8 +206,9 @@ localm gui -H 0.0.0.0                  # for other devices in your network
 | `--tls-cert FILE`, `--tls-key FILE` | [Your own certificate](tls.md) (PEM). Give both. | LocaLM's own |
 | `--insecure` | Listens on the network without an API key | |
 
-- Without a model name, it loads **Model at start** from Settings > Model, otherwise the first chat model by name. In a terminal:
-  `localm config start_model MODEL`, or `:none` to start without one.
+- Without a model name, it loads **Model at start** from Settings > Model. If you have set none, it loads the first chat model by
+  name. If the one you set was removed, its file is missing or it cannot chat, LocaLM says so and starts without a model. In a
+  terminal: `localm config start_model MODEL`, or `:none` to start without one.
 - If this folder has a server already, `gui` opens that one, and switches the model if you name another. It refuses `--pull`, `--qr`,
   `--insecure`, the HTTPS options, and a different address or `--mode`.
 - `--ctx`, `--gpu-layers`, `--mmproj`, `--device`, `--debug` and `--keep-diagnostics` do not change a server that is already running.

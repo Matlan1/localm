@@ -174,7 +174,8 @@ docker run -d --name localm -v localm-data:/data -p 8642:8642 ghcr.io/matlan1/lo
 Any other first word runs as a `localm` command, for example `key`, `pull`, `list` or `doctor`. `sh` and `bash` open a shell; add
 `-it`.
 
-Without a model name, the server loads the **Model at start** from the settings, or else the first chat model in the list.
+Without a model name, the server loads the **Model at start** from the settings, or the first chat model in the list if none is set
+there. If the one that is set cannot be loaded, the server starts without a model.
 
 | Option | Effect |
 |---|---|

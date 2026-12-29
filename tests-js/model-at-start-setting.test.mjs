@@ -15,14 +15,15 @@ async function drain(times = 30) {
   for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-async function page({ start = null, thinking = "auto", models = ["alpha", "first", "none"], modelsStatus = 200 } = {}) {
+async function page({ start = null, problem = "", thinking = "auto", models = ["alpha", "first", "none"], modelsStatus = 200 } = {}) {
   const server = { start_model: start, thinking };
   const patches = [];
   const json = (data, status = 200) => ({
     ok: status < 400, status, statusText: "", json: async () => data, text: async () => "" });
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     if (url === "/v1/config/schema") {
-      return json({ fields: [{ ...START, default: server.start_model }, { ...THINKING, default: server.thinking },
+      return json({ fields: [{ ...START, default: server.start_model,
+        problem: server.start_model === start ? problem : "" }, { ...THINKING, default: server.thinking },
         ...[["settings_view", "basic"], ["settings_custom", []], ["settings_help", "short"]].map(([key, value]) => (
           { key, widget: "hidden", label: key, help: "", group: "General", owner: "core", default: value }))] });
     }
@@ -74,6 +75,28 @@ test("a start model that is gone, or a list that cannot be read, keeps the choic
     assert.equal(p.says("start_model"), "beta");
     assert.equal(p.win.settingsDirty(), false);
   }
+});
+
+test("a start model that cannot load says why, and what the start does, until another is picked", async () => {
+  const words = { removed: "beta (no longer in LocaLM)", file: "beta (file not found)", kind: "beta (cannot chat)" };
+  for (const [problem, text] of Object.entries(words)) {
+    const p = await page({ start: "beta", problem });
+    const line = () => p.row("start_model").querySelector(".start-model-problem");
+    assert.equal(p.says("start_model"), text);
+    assert.deepEqual(p.texts("start_model").slice(2), [text, "alpha", "first", "none"]);
+    assert.equal(line().textContent, "LocaLM starts without a model.");
+    assert.equal(p.win.settingsDirty(), false);
+    for (const [at, hidden] of [[3, true], [2, false]]) {
+      p.pick("start_model").selectedIndex = at;
+      p.pick("start_model").dispatchEvent(new p.win.Event("change", { bubbles: true }));
+      assert.equal(line().hidden, hidden);
+    }
+    await p.choose("start_model", "alpha");
+    assert.deepEqual(p.patches, [{ start_model: "alpha" }]);
+    assert.ok(!line() || line().hidden);
+  }
+  const fine = await page({ start: "alpha" });
+  assert.equal(fine.row("start_model").querySelector(".start-model-problem"), null);
 });
 
 test("Thinking is a choice in words", async () => {

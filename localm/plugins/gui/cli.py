@@ -849,28 +849,29 @@ def _sync_models_folder(console) -> None:
 
 def _model_from_settings(console, registry) -> str | None:
     """The model a start that names none loads, from the ``start_model`` setting:
-    ``""`` for a start without a model, else the registered name when chat can load it,
-    else the first of auto_chat_candidates (by name, speech-to-text models last) that
-    get_model_info resolves, or None. A set model that is gone or that chat cannot
-    load is said on the console and kept as a load notice for the page."""
+    the set model when it can load (start_model.start_problem), ``""`` when it cannot or
+    when the setting is a start without a model. With none set, the first of
+    auto_chat_candidates (by name, speech-to-text models last) that get_model_info
+    resolves, or None. A set model that cannot load is said on the console and kept as
+    a load notice for the page."""
     from localm.config import load_config
     from localm.model_ids import START_WITHOUT_MODEL
     from localm.model_manager import auto_chat_candidates, get_model_info
-    from localm.model_manager.registry import chat_load_refusal
+    from localm.model_manager.start_model import start_problem
     wanted = load_config().get("start_model") or ""
     if wanted == START_WITHOUT_MODEL:
         return ""
-    if (wanted in registry and get_model_info(wanted)
-            and chat_load_refusal(wanted, registry) is None):
+    if not wanted:
+        return next((n for n in auto_chat_candidates(registry) if get_model_info(n)), None)
+    problem = start_problem(wanted, registry)
+    if not problem:
         return wanted
-    first = next((n for n in auto_chat_candidates(registry) if get_model_info(n)), None)
-    if wanted:
-        from rich.markup import escape
-        from localm.inference import load_notices
-        gone = load_notices.StartModelGone(wanted, first)
-        load_notices.record_now(wanted, gone, kind="start", momentary=False)
-        console.print(f"[yellow]{escape(str(gone))}[/yellow]")
-    return first
+    from rich.markup import escape
+    from localm.inference import load_notices
+    gone = load_notices.StartModelGone(wanted, problem)
+    load_notices.record_now(wanted, gone, kind="start", momentary=False)
+    console.print(f"[yellow]{escape(str(gone))}[/yellow]")
+    return ""
 
 
 def _select_startup_model(console, model, *, no_model: bool, pull_spec,
@@ -924,15 +925,13 @@ def _start_model_if_usable(model: str, registry) -> str:
     from localm import startnotes
     from localm.config import load_config
     from localm.model_manager.registry import chat_load_refusal, get_operator_model_info
+    from localm.model_manager.start_model import start_problem
 
-    def usable(name: str) -> bool:
-        return (get_operator_model_info(name) is not None
-                and chat_load_refusal(name, registry) is None)
-
-    if usable(model):
+    if (get_operator_model_info(model) is not None
+            and chat_load_refusal(model, registry) is None):
         return model
     wanted = str(load_config().get("start_model") or "")
-    stand_in = wanted if wanted in registry and usable(wanted) else ""
+    stand_in = "" if start_problem(wanted, registry) else wanted
     from pathlib import Path
     model = model if model in registry else Path(model).name
     startnotes.note(
@@ -1876,9 +1875,9 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     """Open the localm web GUI - chat and the coder agent in your browser.
 
     \b
-    MODEL is optional; defaults to the model set in Settings (Model at start),
-    else the first registered one. With no model registered at all (or with
-    --no-model), the GUI still opens so you can add or switch models from the
+    MODEL is optional; defaults to the model set in Settings (Model at start), or
+    to the first registered one when none is set there. With no model registered at
+    all, with --no-model, or when the set model cannot load, the GUI still opens so you can add or switch models from the
     Models page (or pass --pull SPEC to start a download immediately):
       localm gui
       localm gui gemma4-4b
