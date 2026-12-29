@@ -92,6 +92,9 @@ volumes:
 Start it with `docker compose up -d`. `LOCALM_ALLOWED_HOSTS` lists the names you use to reach the server, see
 [host names](#host-names).
 
+Keep a restart policy such as `restart: unless-stopped`: when a restart of LocaLM fails while the server is
+starting, the container ends, and the policy is what starts it again.
+
 ## The web page
 
 Start the image with `gui`. This container takes the place of the one from [first run](#first-run):

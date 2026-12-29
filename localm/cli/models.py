@@ -3027,14 +3027,42 @@ def stop_cmd(instance_id, stop_all, timeout):
         sys.exit(1)
 
     home = home_dir()
+    from .. import bugreport, restart_record
+    crash_dir = bugreport._crash_dir(home=home)
+    # A server a restart is still starting has no registry entry of its own yet.
+    here = None if instance_id or stop_all else instances._canon(instances.resolve_root_dir())
+    starting = [data for data in restart_record.waiting(crash_dir)
+                if stop_all
+                or (instance_id and str(data.get("instance_id", "")).startswith(instance_id))
+                or (here is not None and instances._canon(data.get("root_dir", "")) == here)]
+    any_failed = False
+    for data in starting:
+        who, short = data["successor"], str(data.get("instance_id", ""))[:8]
+        # The record first: nothing starts it again once it is gone.
+        restart_record.cancel(crash_dir, [data.get("instance_id")])
+        if instances.kill_pid(int(who["pid"]),
+                              timeout=instances.STOP_TIMEOUT_S if timeout is None else timeout,
+                              start_identity=who.get("identity")):
+            console.print(f"[green]stopped[/green]  {escape(short)}  a restart that was still "
+                          f"starting")
+        else:
+            console.print(f"[red]{escape(short)}:[/red] could not confirm it stopped "
+                          f"(pid {who['pid']})")
+            any_failed = True
     # Removes only entries whose process is gone; the loop below reports
     # and removes stale ones.
     instances.reap_stale(
         home, is_alive=lambda e: instances.entry_process_state(e)[0] != "gone")
     entries = instances.list_entries(home)
 
+    if starting and not stop_all and not (instance_id and any(
+            str(e.get("instance_id", "")).startswith(instance_id) for e in entries)):
+        sys.exit(1 if any_failed else 0)
+
     if stop_all:
         targets = entries
+        if not targets and starting:
+            sys.exit(1 if any_failed else 0)
         if not targets:
             console.print("[dim]No running localm instances.[/dim]")
             return
@@ -3085,7 +3113,6 @@ def stop_cmd(instance_id, stop_all, timeout):
             sys.exit(1)
         targets = [entry]
 
-    any_failed = False
     for entry in targets:
         iid = str(entry.get("instance_id", ""))[:8]
         root = entry.get("root_dir", "")
@@ -3120,6 +3147,8 @@ def stop_cmd(instance_id, stop_all, timeout):
             console.print(f"[yellow]{escape(iid)}:[/yellow] this entry was stale: "
                           f"{escape(reason)} Removed the entry and stopped nothing.")
             continue
+        # A stop by a person: a restart under way does not start it again.
+        restart_record.cancel(crash_dir, [entry.get("instance_id")], [pid])
         # The shutdown request is sent only to a server whose /whoami names
         # this entry's instance id.
         verified = is_own_address(dial) and instances.default_probe(entry, timeout=2.0)

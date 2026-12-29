@@ -337,13 +337,16 @@ def _crash_watchdog_disabled() -> bool:
 
 
 def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
-                                   instance_id: Optional[str], up_for: float = 0.0):
+                                   instance_id: Optional[str], up_for: float = 0.0,
+                                   restarted: bool = False):
     """Spawn ``scripts/crash_recovery_watchdog.py`` DETACHED, watching this
     process's own pid, so it can relaunch the server if this process dies
     without reaching ``disarm_crash_guard``. Never raises: a watchdog that
     fails to spawn must not block or fail server startup. Set
     ``LOCALM_CRASH_WATCHDOG=off`` to disable it. *up_for* is the seconds this
     server has been serving already; the watchdog counts them as time it watched.
+    *restarted* says that a restart started this server; the watchdog then starts it
+    again also when it dies right away.
     Returns the watchdog's process, or None when none was started."""
     if not instance_id:
         return
@@ -390,6 +393,8 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             argv += ["--restart-history", restart_history]
         if up_for >= 1:
             argv += ["--up-for", f"{up_for:.0f}"]
+        if restarted:
+            argv.append("--restarted")
         me = procs.current()
         here = _procs_here()
         if me is not None and here:
@@ -520,13 +525,25 @@ def _arm_crash_guard(bugreport, host: str, port: int, tls: bool,
     """Arm the crash guard of *bugreport* (``localm.bugreport``) for this server,
     serving for *up_for* seconds so far, and start its crash watchdog."""
     global _guard
+    from localm import restart_record
     bugreport.arm_crash_guard(context={"host": host, "port": port, "tls": tls,
                                        "procs_start": _own_procs_start()},
                               instance_id=instance_id)
+    # Armed: the record of the restart this server came from has done its work.
+    restarted = restart_record.pending()
+    restart_record.done()
     watchdog = _spawn_crash_recovery_watchdog(host=host, port=port, tls=tls,
-                                              instance_id=instance_id, up_for=up_for)
+                                              instance_id=instance_id, up_for=up_for,
+                                              restarted=restarted)
     _guard = ((bugreport, host, port, tls, instance_id), watchdog,
               time.monotonic() - up_for)
+
+
+def watchdog_pid() -> Optional[int]:
+    """The pid of the crash watchdog of the server being served, or None."""
+    guard = _guard
+    watchdog = guard[1] if guard else None
+    return watchdog.pid if watchdog is not None and watchdog.poll() is None else None
 
 
 def rearm_crash_guard() -> None:
@@ -576,7 +593,7 @@ def run_server(
     """
     import uvicorn
 
-    from localm import bugreport
+    from localm import bugreport, restart_record
     global _active_runs, _stop_requested, _stopping, _guard
     # Report a prior hard crash, then arm the crash guard for this run. Disarmed
     # in the finally on a clean exit. instance_id scopes the marker to this
@@ -585,9 +602,14 @@ def run_server(
     _stop_requested = False
     _stopping = False
     _active_runs += 1
+    # route_stop_signals takes a signal only when it is at its default.
+    restart_record.restore_signals()
     try:
         with route_stop_signals():
-            _stop_leftover_coder_jobs(bugreport._crash_dir(home=None))
+            crash_dir = bugreport._crash_dir(home=None)
+            _stop_leftover_coder_jobs(crash_dir)
+            for record, data in restart_record.leftovers(crash_dir):
+                restart_record.to_marker(crash_dir, record, data)
             bugreport.check_and_report_prior_crash()
             _arm_crash_guard(bugreport, host, port, bool(ssl_certfile), instance_id)
             try:

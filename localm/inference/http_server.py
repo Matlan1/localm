@@ -5212,11 +5212,13 @@ def _hang_restart_action(app) -> None:
         _speech_mod.release_for_exit()
     except Exception:
         _dbg_swallow("speech worker release during forced restart failed")
-    try:
-        from localm import bugreport
-        bugreport.disarm_crash_guard(instance_id=instance_id)
-    except Exception:
-        _dbg_swallow("crash-guard disarm during forced restart failed")
+    watched = instance_id is not None and _same_version()
+    if not watched:
+        try:
+            from localm import bugreport
+            bugreport.disarm_crash_guard(instance_id=instance_id)
+        except Exception:
+            _dbg_swallow("crash-guard disarm during forced restart failed")
     try:
         from localm.debuglog import flush_log_handlers
         flush_log_handlers()
@@ -5224,7 +5226,7 @@ def _hang_restart_action(app) -> None:
         pass
     _mark_fds_noninheritable()
     _set_restart_env()
-    _execv_restart(port, instance_id)
+    _execv_restart(port, instance_id, watched=watched)
 
 
 def _diagnostics_allowed() -> bool:
@@ -7130,14 +7132,18 @@ def _do_restart(*, port: Optional[int] = None,
     if not deferred:
         _finish_pending_runtime_update(**({"card": True} if card else {}))
 
-    try:
-        from localm import bugreport
-        bugreport.disarm_crash_guard(instance_id=instance_id)
-    except Exception:
-        # Same misattribution hazard as _do_shutdown: an uncleared crash marker
-        # makes this intentional restart look like a crash next boot. Log it.
-        _dbg_swallow("could not disarm crash guard on restart; next boot may "
-                     "misreport this intentional restart as a crash", level="warning")
+    # A plain restart of the same version leaves the crash watchdog watching over it;
+    # an update is guarded by the program that carries it out.
+    watched = update is None and instance_id is not None and _same_version()
+    if not watched:
+        try:
+            from localm import bugreport
+            bugreport.disarm_crash_guard(instance_id=instance_id)
+        except Exception:
+            # Same misattribution hazard as _do_shutdown: an uncleared crash marker
+            # makes this intentional restart look like a crash next boot. Log it.
+            _dbg_swallow("could not disarm crash guard on restart; next boot may "
+                         "misreport this intentional restart as a crash", level="warning")
 
     try:
         if _session_recorder is not None:
@@ -7176,7 +7182,7 @@ def _do_restart(*, port: Optional[int] = None,
 
     if update is not None:
         _hand_off_update(update, port)
-    _execv_restart(port, instance_id, update_steps_done=not deferred)
+    _execv_restart(port, instance_id, update_steps_done=not deferred, watched=watched)
 
 
 def _hand_off_update(prepared, port: Optional[int]) -> None:
@@ -7352,8 +7358,38 @@ def _resume_after_failed_restart() -> None:
                      level="warning")
 
 
+def _same_version() -> bool:
+    """Whether the installed localm is the version this process runs."""
+    from localm import _version
+    return _version.read_version() == _version.AT_START
+
+
+def _hand_restart_to_the_watchdog(port: Optional[int], instance_id: str) -> None:
+    """Replace this instance's crash marker by the record of the restart, so that the
+    crash watchdog starts the server again when the next process does not come up
+    (:mod:`localm.restart_record`). When the record cannot be written, the crash guard is
+    disarmed instead."""
+    from localm import bugreport, instances, portmux, restart_record
+    variables = {name: os.environ[name]
+                 for name in [*_restart_env_before, "LOCALM_HANG_RESTART_HISTORY"]
+                 if name in os.environ}
+    try:
+        record = restart_record.hand_over(
+            bugreport._crash_dir(home=None), instance_id, port=port,
+            root_dir=instances.resolve_root_dir(), watchdog_pid=portmux.watchdog_pid(),
+            variables=variables)
+    except Exception:
+        _dbg_swallow("the record of this restart could not be written; a next process that "
+                     "does not come up is not started again", level="warning")
+        bugreport.disarm_crash_guard(instance_id=instance_id)
+        return
+    if record is not None:
+        _set_restart_var(restart_record.ENV, str(record))
+        bugreport.release_crash_trace(instance_id=instance_id)
+
+
 def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
-                   update_steps_done: bool = False) -> None:
+                   update_steps_done: bool = False, watched: bool = False) -> None:
     """Remove this instance's own registry entry, then re-exec this server with
     os.execv. The re-exec'd process registers under a new instance id.
 
@@ -7367,6 +7403,10 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     one writes it into its file at the gate of ``localm/__init__.py``, which removes
     the variable, so that an update matches it to the server it restarted from.
 
+    With *watched*, the crash watchdog keeps watching over the re-exec
+    (:func:`_hand_restart_to_the_watchdog`); the stop signals are held back until the
+    next process has its handlers.
+
     When the re-exec raises, every variable the restart set (_set_restart_var) gets
     the value it had before, the entry is written back, the session recorder and the
     crash guard are on again (_resume_after_failed_restart) and the error is
@@ -7374,8 +7414,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     import os
     import sys
 
-    from localm import _version, instances, procs
+    from localm import _version, bugreport, instances, procs, restart_record
     removed = None
+    blocked = None
     try:
         removed = instances.unregister_own(instance_id)
     except Exception:
@@ -7388,12 +7429,18 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         me = procs.current()
         if me is not None:
             _set_restart_var("LOCALM_RESTARTED_FROM", f"{me.pid}-{me.start}")
+        if watched:
+            _hand_restart_to_the_watchdog(port, instance_id)
+            blocked = restart_record.block_stops()
         procs.ended(os.getpid())
         # os.execv, not os.execve: on Windows the C runtime's execve crashes this
         # process when its environment has no "=X:" drive entry.
         # See test_a_restart_without_drive_entries_starts_the_server_again.
         os.execv(sys.executable, _execv_argv(_restart_argv(port)))
     except BaseException:
+        restart_record.unblock_stops(blocked)
+        if watched:
+            restart_record.cancel(bugreport._crash_dir(home=None), [instance_id])
         _put_restart_env_back()
         try:
             instances.restore_own(removed)

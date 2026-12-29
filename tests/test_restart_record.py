@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A restart that does not come up is started again, and a stop by a person stays a stop."""
+import importlib.util
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from localm import bugreport, instances, procid, restart_record
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_wd():
+    spec = importlib.util.spec_from_file_location("crash_recovery_watchdog",
+                                                  ROOT / "scripts" / "crash_recovery_watchdog.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    monkeypatch.delenv(restart_record.ENV, raising=False)
+    monkeypatch.setattr(restart_record, "_own", None)
+    monkeypatch.setattr(restart_record, "_previous", {})
+    yield
+    restart_record.restore_signals()
+
+
+@pytest.fixture()
+def crash_dir(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir()
+    return d
+
+
+def _marker(crash_dir, iid="abc", **content):
+    path = crash_dir / f"server-crash.{iid}.marker"
+    path.write_text(json.dumps({"pid": 1234, "context": {}, "diagnostics": True, **content}), encoding="utf-8")
+    return path
+
+
+def _hand_over(crash_dir, iid="abc", watchdog_pid=None):
+    return restart_record.hand_over(crash_dir, iid, port=8642, root_dir="/project",
+                                    watchdog_pid=watchdog_pid, variables={"LOCALM_RESTART_IN_PROGRESS": "1"})
+
+
+@pytest.fixture()
+def sleeper():
+    started = []
+
+    def start(seconds=30):
+        p = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"])
+        started.append(p)
+        return p
+    yield start
+    for p in started:
+        p.kill()
+        p.wait()
+
+
+# -- the record ----------------------------------------------------------------
+
+def test_the_record_replaces_the_marker_and_keeps_what_it_held(crash_dir):
+    marker = _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    data = restart_record.read(record)
+    assert not marker.exists()
+    assert data["marker"]["pid"] == 1234 and data["diagnostics"] is True and data["successor"] is None
+    assert data["variables"] == {"LOCALM_RESTART_IN_PROGRESS": "1"}
+
+
+def test_an_instance_without_a_marker_gets_no_record(crash_dir):
+    assert _hand_over(crash_dir) is None
+    assert list(crash_dir.iterdir()) == []
+
+
+def test_the_new_server_writes_itself_in_and_deletes_the_record_once_armed(crash_dir, monkeypatch):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    restart_record.take_over(SimpleNamespace(purpose="gui"))
+    assert restart_record.read(record)["successor"]["pid"] == os.getpid()
+    assert restart_record.pending()
+    restart_record.done()
+    assert not record.exists() and restart_record.ENV not in os.environ and not restart_record.pending()
+
+
+def test_a_worker_of_the_new_server_takes_nothing_over(crash_dir, monkeypatch):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    restart_record.take_over(SimpleNamespace(purpose="worker"))
+    assert restart_record.read(record)["successor"] is None and not restart_record.pending()
+
+
+def test_ctrl_c_before_the_server_is_armed_deletes_the_record_and_still_interrupts(crash_dir, monkeypatch):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    before = signal.getsignal(signal.SIGINT)
+    restart_record.take_over(SimpleNamespace(purpose="serve"))
+    with pytest.raises(KeyboardInterrupt):
+        signal.raise_signal(signal.SIGINT)
+        time.sleep(1)
+    assert not record.exists()
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM ends a Windows process outright")
+def test_kill_before_the_server_is_armed_deletes_the_record_and_still_ends(crash_dir):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    code = ("import os, signal, types; from localm import restart_record as r\n"
+            "r.take_over(types.SimpleNamespace(purpose='gui'))\n"
+            "os.kill(os.getpid(), signal.SIGTERM)\n"
+            "import time; time.sleep(10)\n")
+    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, restart_record.ENV: str(record)},
+                          cwd=ROOT, timeout=60)
+    assert done.returncode == -signal.SIGTERM and not record.exists()
+
+
+def test_a_clean_stop_deletes_the_record(crash_dir, monkeypatch):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setattr(bugreport, "_crash_dir", lambda home=None: crash_dir)
+    bugreport.clear_crash_marker(instance_id="abc")
+    assert not record.exists()
+
+
+def test_a_stop_of_the_new_process_also_cancels_the_record_of_the_old_instance(crash_dir):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    data = restart_record.read(record)
+    data["successor"] = {"pid": 4321, "identity": None}
+    restart_record.write(record, data)
+    restart_record.cancel(crash_dir, ["the-new-id"], [4321])
+    assert not record.exists()
+
+
+def test_only_a_record_nothing_acts_on_is_left_over(crash_dir, sleeper):
+    live = sleeper()
+    for iid, watchdog, age in (("fresh", None, 0), ("watched", live.pid, 1000), ("dead", None, 1000)):
+        _marker(crash_dir, iid)
+        record = _hand_over(crash_dir, iid, watchdog_pid=watchdog)
+        data = restart_record.read(record)
+        data["at"] -= age
+        restart_record.write(record, data)
+    assert [data["instance_id"] for _r, data in restart_record.leftovers(crash_dir)] == ["dead"]
+    for record, data in restart_record.leftovers(crash_dir):
+        restart_record.to_marker(crash_dir, record, data)
+    assert (crash_dir / "server-crash.dead.marker").is_file()
+    assert not restart_record.path(crash_dir, "dead").exists()
+
+
+def test_the_watcher_reads_the_same_file(crash_dir):
+    assert _load_wd().record_path(crash_dir, "abc") == restart_record.path(crash_dir, "abc")
+
+
+# -- the watcher, against real processes ----------------------------------------
+
+#: The server: arms a marker, hands it over and re-execs itself into *then*.
+_SERVER = """
+import json, os, sys, time
+sys.path.insert(0, {root!r})
+from localm import restart_record
+crash_dir, then = sys.argv[1], sys.argv[2]
+with open(os.path.join(crash_dir, "server-crash.abc.marker"), "w") as f:
+    json.dump({{"pid": os.getpid(), "context": {{}}, "diagnostics": True}}, f)
+time.sleep(1.5)
+record = restart_record.hand_over(crash_dir, "abc", port=1, root_dir="", watchdog_pid=None, variables={{}})
+os.environ[restart_record.ENV] = str(record)
+sys.stdout.flush()
+os.execv(sys.executable, [sys.executable, "-c", then])
+"""
+
+_ARMS = "import os, time; time.sleep({after}); os.unlink(os.environ['LOCALM_RESTART_RECORD'])"
+_DIES = "import sys; sys.exit(3)"
+
+
+def _watch(tmp_path, crash_dir, then, relaunched, history=()):
+    """Run the watcher over a server that re-execs into *then*; a relaunch runs
+    *relaunched* and is counted. Returns ``(status, relaunches)``."""
+    wd = _load_wd()
+    count = tmp_path / "relaunches"
+    argv = [sys.executable, "-c",
+            f"open({str(count)!r}, 'a').write('x'); {relaunched}"]
+    server = subprocess.Popen([sys.executable, "-c", _SERVER.format(root=str(ROOT)), str(crash_dir), then])
+    status = {}
+
+    def run():
+        status["value"] = wd.run(pid=server.pid, host="127.0.0.1", port=1, scheme="http", instance_id="abc",
+                                 crash_dir=crash_dir, relaunch_argv=argv, restart_history=list(history),
+                                 poll_interval=0.5, grace_s=1.0, request_timeout=0.5, log_path=tmp_path / "wd.log")
+    watcher = threading.Thread(target=run, daemon=True)
+    watcher.start()
+    try:
+        server.wait(timeout=60)
+        watcher.join(timeout=90)
+        assert not watcher.is_alive(), (tmp_path / "wd.log").read_text(encoding="utf-8")
+    finally:
+        server.kill()
+    return status["value"], len(count.read_text()) if count.exists() else 0
+
+
+def test_a_new_process_that_dies_is_started_again(tmp_path, crash_dir):
+    status, relaunches = _watch(tmp_path, crash_dir, _DIES, _ARMS.format(after=1))
+    assert status == 0 and relaunches == 1
+    assert not restart_record.path(crash_dir, "abc").exists()
+
+
+def test_a_slow_new_process_is_waited_for_and_nothing_else_is_started(tmp_path, crash_dir):
+    status, relaunches = _watch(tmp_path, crash_dir, _ARMS.format(after=8), _DIES)
+    assert status == 0 and relaunches == 0
+
+
+def test_a_new_process_that_a_person_stops_is_not_started_again(tmp_path, crash_dir):
+    # A stop deletes the record and ends the process.
+    stops = _ARMS.format(after=1) + "; import sys; sys.exit(130)"
+    status, relaunches = _watch(tmp_path, crash_dir, stops, _DIES)
+    assert status == 0 and relaunches == 0
+
+
+def test_a_start_that_always_dies_ends_at_the_limit_as_a_crash(tmp_path, crash_dir):
+    wd = _load_wd()
+    status, relaunches = _watch(tmp_path, crash_dir, _DIES, _DIES)
+    assert status == wd.EXIT_STORM_CAPPED and relaunches == wd._STORM_LIMIT
+    assert (crash_dir / "server-crash.abc.marker").is_file()
+    assert not restart_record.path(crash_dir, "abc").exists()
+
+
+def test_a_server_that_came_from_a_restart_is_started_again_when_it_dies_at_once(tmp_path, crash_dir):
+    wd = _load_wd()
+    started = []
+    wd.relaunch = lambda argv, **kw: started.append(argv) or 1
+    for restarted, expected in ((False, wd.EXIT_DIED_ON_STARTUP), (True, 0)):
+        _marker(crash_dir)
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        status = wd.run(pid=p.pid, host="127.0.0.1", port=1, scheme="http", instance_id="abc",
+                        crash_dir=crash_dir, relaunch_argv=["x"], restart_history=[], poll_interval=0.2,
+                        grace_s=0.2, request_timeout=0.2, log_path=None, restarted=restarted)
+        assert status == expected
+    assert len(started) == 1
+
+
+# -- localm stop ----------------------------------------------------------------
+
+def test_localm_stop_ends_a_restart_that_is_still_starting(tmp_path, monkeypatch, sleeper):
+    from localm.cli import main
+    home = tmp_path / "home"
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    crash_dir = bugreport._crash_dir(home=home)
+    crash_dir.mkdir(parents=True, exist_ok=True)
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    waiting = sleeper()
+    data = restart_record.read(record)
+    data["successor"] = {"pid": waiting.pid, "identity": procid.process_start_identity(waiting.pid)}
+    restart_record.write(record, data)
+    monkeypatch.setattr("localm.config.home_dir", lambda: home)
+
+    result = CliRunner().invoke(main, ["stop", "--all"])
+
+    assert result.exit_code == 0, result.output
+    assert "still starting" in result.output
+    assert not record.exists()
+    waiting.wait(timeout=20)
+    assert not instances.pid_alive(waiting.pid)
+
+
+# -- the server side ------------------------------------------------------------
+
+@pytest.fixture()
+def server(tmp_path, monkeypatch, crash_dir):
+    from localm.inference import http_server as hs
+    monkeypatch.setattr(bugreport, "_crash_dir", lambda home=None: crash_dir)
+    monkeypatch.setattr(hs, "_resume_after_failed_restart", lambda: None)
+    monkeypatch.setattr(hs, "_restart_env_before", {})
+    monkeypatch.setattr(instances, "unregister_own", lambda iid: None)
+    monkeypatch.setattr(instances, "restore_own", lambda removed: None)
+    return hs
+
+
+def test_the_record_is_written_for_the_re_exec_and_dropped_when_it_is_refused(server, crash_dir, monkeypatch):
+    seen = {}
+
+    def execv(exe, argv):
+        record = Path(os.environ[restart_record.ENV])
+        seen["record"] = restart_record.read(record)
+        seen["marker"] = (crash_dir / "server-crash.abc.marker").exists()
+        raise OSError(2, "No such file or directory")
+    monkeypatch.setattr(os, "execv", execv)
+    _marker(crash_dir)
+    server._set_restart_env()
+    with pytest.raises(OSError):
+        server._execv_restart(8642, "abc", watched=True)
+    assert seen["marker"] is False
+    assert seen["record"]["variables"]["LOCALM_RESTART_IN_PROGRESS"]
+    assert not restart_record.path(crash_dir, "abc").exists()
+    assert restart_record.ENV not in os.environ
+
+
+@pytest.mark.parametrize("update, installed, watched", [
+    (None, "same", True), (None, "other", False), (object(), "same", False)])
+def test_only_a_plain_restart_of_the_same_version_is_watched(server, monkeypatch, update, installed, watched):
+    from localm import _version, updater
+    calls = {}
+    monkeypatch.setattr(_version, "read_version",
+                        lambda *a, **kw: _version.AT_START if installed == "same" else "9.9.9")
+    monkeypatch.setattr(updater, "newer_version_installed", lambda: True)
+    monkeypatch.setattr(server, "_hand_off_update", lambda *a: None)
+    monkeypatch.setattr(server, "_execv_restart", lambda *a, **kw: calls.update(kw))
+    monkeypatch.setattr(bugreport, "disarm_crash_guard", lambda **kw: calls.setdefault("disarmed", True))
+    server._do_restart(port=8642, instance_id="abc", update=update)
+    assert calls["watched"] is watched
+    assert calls.get("disarmed", False) is (not watched)

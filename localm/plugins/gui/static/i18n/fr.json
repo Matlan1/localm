@@ -3288,6 +3288,7 @@
   "reconnect.stalePage": "LocaLM a redémarré depuis que vous avez ouvert cette page. Rechargez-la pour continuer.",
   "reconnect.reload": "Recharger",
   "reconnect.unreachable": "LocaLM ne répond pas. Il est peut-être en train de démarrer, ou il est arrêté. Nouvelles tentatives en cours...",
+  "reconnect.notBack": "LocaLM n’est pas revenu depuis 2 minutes. Les essais continuent.",
   "reconnect.reset": "Se déconnecter et ressaisir la clé",
   "reconnect.shutDown": "LocaLM a été arrêté. Relancez-le, puis rechargez cette page.",
   "reconnect.stillDown": "LocaLM n'est toujours pas démarré. Lancez-le, puis cliquez sur « Recharger ».",

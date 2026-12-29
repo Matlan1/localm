@@ -259,8 +259,11 @@ def clear_crash_marker(home=None, instance_id: Optional[str] = None) -> None:
     returns None afterwards when *instance_id* is the one armed in this
     process. Never raises."""
     import os
+
+    from localm import restart_record
     try:
         d = _br._crash_dir(home)
+        restart_record.cancel(d, [instance_id])
         marker = _crash_marker_path(d, instance_id)
         try:
             os.replace(marker, _crash_stopping_path(d, instance_id))
