@@ -594,6 +594,7 @@ class _ExecutionMixin:
         _project_map: Any
         patch_mode: bool
         _user_declines: int
+        def note_answer(self, text: str) -> None: ...
         _denied_lock: Any
         _global_error_streak: int
         _abort_no_progress: bool

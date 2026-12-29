@@ -146,8 +146,7 @@ def test_an_answer_is_there_in_a_conversation_opened_again(tmp_path, logs, monke
     agent.chat("Plan a cache.")
     assert agent.save_checkpoint()
     again = _made(tmp_path / "p", ["Fine."], mode=SessionMode.LOG)
-    again._checkpoint_id = agent._checkpoint_id
-    assert again.load_checkpoint()
+    assert again.resume_session(agent._checkpoint_id)
     assert _recap(again._messages) == ["Plan a cache.", "One each"]
 
 

@@ -988,6 +988,7 @@ class _LoopMixin:
         _refused_quotations: list
         _answered_with_example: set
         _typed_now: str
+        _answers: list
         _read_outside: bool
         _force_not: frozenset
 
