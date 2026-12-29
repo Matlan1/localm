@@ -287,6 +287,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_language_table.py": (
         ("localm/plugins/coder/*.py",),
         "searches every module of the coder for a second list of languages"),
+    "tests/plugins/coder/test_test_tool_table.py": (
+        ("localm/plugins/coder/*.py",),
+        "searches every module of the coder for a second list of test tools"),
     "tests/test_coder_patterns_stay_fast.py": (
         ("localm/plugins/coder/*.py",),
         "looks at every search pattern in the modules of the coder"),
@@ -503,6 +506,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
                                         "checkout it uses fixed files and the running code",
     "tests/test_bump_gguf_node_pin.py": "runs the pin scan on a copy in tmp_path",
     "tests/test_dependabot_groups.py": "uses the selector's requirement parsing only",
+    "tests/test_restart_record.py": "puts the checkout on the path of the server it starts; reads none of it",
     "tests/test_run_affected_tests.py": "runs the selector with a stand-in or for one named file",
     "tests/test_affected_tests_conftest.py": "runs the selector on a repository in tmp_path",
     "tests/test_shard.py": "lists the test files of a folder in tmp_path",

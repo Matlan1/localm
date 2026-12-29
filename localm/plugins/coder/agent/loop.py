@@ -29,6 +29,7 @@ from ..tools import ToolResult
 from ..tools.base import DECLINED, FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
+from localm.pathsafe import with_disk_names
 from localm.textguard import written_out
 from localm.textnorm import strip_think
 from ..audit import SessionMode
@@ -42,7 +43,7 @@ from ..hooks import Objections
 from ..said import STEERING
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
-from .. import textfile
+from localm import textfile
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order
@@ -2605,9 +2606,10 @@ class _LoopMixin:
             return ""
         content, _complete = fmt.progress_value(text, "content")
         kept_writes = self.__dict__.setdefault("_kept_writes", {})
-        key = cut_writes.path_key(path)
+        own = with_disk_names(self.cwd, path)
+        key = cut_writes.path_key(own)
         before = kept_writes.get(key) or cut_writes.Kept(
-            target=self._cut_target_state(path))
+            target=self._cut_target_state(own))
         start = cut_writes.progress_start_line(text) if before.text else None
         kept = cut_writes.keep_more(before, content or "", start)
         if not kept.text:
@@ -2701,6 +2703,7 @@ class _LoopMixin:
         args = getattr(call, "args", None)
         if not isinstance(args, dict) or not isinstance(args.get("path"), str):
             return call
+        args = {**args, "path": with_disk_names(self.cwd, args["path"])}
         kept_writes = self.__dict__.get("_kept_writes") or {}
         key = cut_writes.path_key(args["path"])
         kept = kept_writes.get(key)

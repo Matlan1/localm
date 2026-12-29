@@ -668,6 +668,10 @@ def stop_own_holders(lib, root, *, home=None, say: Optional[Callable] = None,
             _ask_servers_to_stop(top)
         deadline = time.monotonic() + max(0.5, wait)
         for top in tops.values():
+            # Nothing that is stopped here is started again by a restart under way.
+            from localm import bugreport, restart_record
+            restart_record.cancel(bugreport._crash_dir(home=home),
+                                  [e.get("instance_id") for e in top["entries"]], top["tree"])
             left = _stop_tree(top["tree"], deadline, top["starts"])
             if left:
                 from localm.debuglog import logger

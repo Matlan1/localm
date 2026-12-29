@@ -216,6 +216,9 @@ def register(app: FastAPI, ctx) -> None:
         state, reason = instances.entry_process_state(entry)
         if state == "stale":
             return _stale(reason)
+        # A stop by a person: a restart under way does not start it again.
+        from localm import bugreport, restart_record
+        restart_record.cancel(bugreport._crash_dir(home=home), [entry.get("instance_id")], [pid])
         scheme = entry.get("scheme", "http")
         dial = self_connect_host(entry.get("host"))
         base_url = f"{scheme}://{url_host(dial)}:{entry.get('port')}/v1"

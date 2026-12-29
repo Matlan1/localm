@@ -376,6 +376,21 @@ def test_a_corrupt_snapshot_refuses_the_rollback_with_nothing_changed(install, h
     assert _state(site)["localm"] == "0.3.2"
 
 
+def test_a_record_lost_before_a_later_part_update_still_refuses_the_rollback(install, home):
+    inst, site = install
+    data, sig = _release_032(sd=None)
+    old_client_update(inst, data, runner=_deps_step(site))
+    backup = updater._backup_dir()
+    snap = uc.snapshot_dir(backup)
+    (snap / uc.STATE_FILE).write_text("{not json", encoding="utf-8")
+    uc.snapshot(["sdcpp"], snap, root=inst, add=True, for_backup=uc.backup_version(backup))
+    with pytest.raises(LocalmError) as ei:
+        updater.rollback_last(installed=inst)
+    assert "nothing was rolled back" in ei.value.summary
+    assert (inst / "VERSION").read_text(encoding="utf-8") == "0.3.2"
+    assert _state(site)["localm"] == "0.3.2"
+
+
 def test_a_kept_record_survives_a_later_update_that_is_rolled_back(install, home, monkeypatch):
     from localm import updater_parts
     inst, site = install

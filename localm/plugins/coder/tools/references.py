@@ -13,7 +13,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
-from .. import data_guard, textfile, uses
+from localm import textfile
+from .. import data_guard, uses
 from ..indexer import _SKIP_DIRS, _find_files, _Found, _shown
 from ..spill import spill
 from ..syntaxcheck import MAX_TREE_SITTER_BYTES

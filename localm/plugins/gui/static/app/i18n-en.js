@@ -3056,6 +3056,7 @@ export const I18N_EN = {
   "reconnect.stalePage": "This page was served by an earlier run of the LocaLM server, so it can no longer make changes. Reloading will reconnect it.",
   "reconnect.reload": "Reload",
   "reconnect.unreachable": "Can't reach the LocaLM server. It may be starting or stopped. Reconnecting...",
+  "reconnect.notBack": "LocaLM has not come back for 2 minutes. It is still being tried.",
   "reconnect.reset": "Reset and re-enter key",
   "reconnect.shutDown": "LocaLM was shut down. Start it again, then reload this page.",
   "reconnect.stillDown": "LocaLM is still not running. Start it, then press Reload.",

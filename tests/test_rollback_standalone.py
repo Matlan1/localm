@@ -201,3 +201,14 @@ def test_shims_invoke_the_rollback_script():
     sh = (REPO / "rollback.sh").read_text(encoding="utf-8")
     assert "scripts\\rollback_update.py" in bat
     assert "scripts/rollback_update.py" in sh
+
+
+def test_a_record_marked_lost_is_an_error_for_the_packages(tmp_path):
+    rb = _load_rb()
+    snap = tmp_path / "backup-components"
+    snap.mkdir()
+    (snap / "state.json").write_text(json.dumps({"components": {}, "lost_earlier": True}),
+                                     encoding="utf-8")
+    errors, undo = rb._restore_venv(tmp_path / "inst", tmp_path)
+    assert errors and "could not be read earlier" in errors[0]
+    assert undo is None

@@ -1564,7 +1564,8 @@ def _restore_all(target: Path, backup_dir: Path, names, *, say=None, components=
     from localm import updater_components, updater_runtime
     from localm.bugreport import LocalmError
     comp_snap = updater_components.snapshot_dir(backup_dir)
-    if not updater_components.snapshot_readable(comp_snap):
+    if not updater_components.snapshot_readable(
+            comp_snap, updater_components.backup_version(backup_dir)):
         raise LocalmError("the copy this update kept of the parts it replaced cannot be "
                           "read, so nothing was rolled back",
                           reason=f"{comp_snap / updater_components.STATE_FILE}; run "

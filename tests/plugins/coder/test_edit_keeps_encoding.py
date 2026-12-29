@@ -13,7 +13,7 @@ import pytest
 
 import localm.plugins.coder.agent as agent_pkg
 from localm.audit import SessionMode
-from localm.plugins.coder import textfile
+from localm import textfile
 from localm.plugins.coder.agent.execution import _CaptureRefused
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.patch_overlay import PatchOverlay
