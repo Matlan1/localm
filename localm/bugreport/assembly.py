@@ -90,6 +90,7 @@ def _environment_lines(diag: dict) -> list:
         "machine": "Arch", "gpu_vendors": "GPU vendor(s)",
         "recommended_backend": "Recommended backend", "detect_source": "Detected via",
         "nvidia_gpu": "NVIDIA GPU", "nvidia_driver": "NVIDIA driver",
+        "nvidia_smi_failed": "nvidia-smi failed with",
         "nvidia_cuda_capability": "Driver CUDA capability",
         "nvidia_compute_capability": "GPU compute capability",
         "nvidia_cuda_line": "Selected CUDA line", "nvidia_cuda_kept_off": "CUDA kept off by",

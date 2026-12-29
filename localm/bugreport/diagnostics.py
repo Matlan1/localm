@@ -137,6 +137,8 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
                     f"({g['free_mib'] / 1024:.1f} of {g['total_mib'] / 1024:.1f} GB free)"
                     for g in (getattr(nv, "gpus", None) or [])
                 ] or [_NOT_DETECTED]
+                if getattr(nv, "failed", ""):
+                    diag["nvidia_smi_failed"] = _br._scrub_secrets(nv.failed)
     except Exception:
         # Omit the NVIDIA fields on failure (no nvidia-smi, a driver hiccup).
         pass
