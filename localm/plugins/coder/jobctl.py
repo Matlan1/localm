@@ -212,6 +212,8 @@ def release(owner: Optional[str], *, principal=ANY,
             include_kept: bool = False) -> list[tuple[str, str]]:
     """The run of *owner* ended: stop its jobs that are not kept (of *kind*
     only, when given; kept ones too with *include_kept*)."""
+    from . import leftovers
+    leftovers.settle(owner)
     leases.forget(owner)
     with _shared_lock:
         _shared.pop(owner, None)
@@ -225,6 +227,8 @@ def end_key_jobs(key_hash: Optional[str]) -> list[tuple[str, str]]:
     started through the jobs route, kept ones too (with None: every job any
     keystore key started). A job records the key it was started with
     (``job.key_hash``), whatever that key's scopes."""
+    from . import leftovers
+    leftovers.settle()
     reg = bg.get_registry()
     out: list[tuple[str, str]] = []
     for job_id in reg.ids(kind="shell"):

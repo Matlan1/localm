@@ -249,13 +249,18 @@ The agent can start long-running commands such as a development server. They sto
 job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
 job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
-A start script that starts a server and ends leaves that server running. It counts as the job: it has its line, and **Stop** or the
-end of the session ends it.
+A command can end and leave a program running, such as a start script that starts a server. That holds for background jobs and for every
+other command of the agent. The program counts as a job: a server has its line, and **Stop** or the end of the session ends it.
 
-- The same holds for a build server that a build leaves behind, such as the one of Gradle. **Keep running** spares it.
+- The same holds for a build server that a build leaves behind, such as the one of Gradle, also when a build of yours uses it by then.
+  **Keep running** spares it.
 - A browser window that opened for you stays.
 - LocaLM cannot find a program that runs under another service (`docker run -d`) or with more rights than LocaLM. Nor one that
   drops the environment variable `STARTED_BY_LOCALM` once the script that started it has ended.
+- `gpg-agent` and `ssh-agent` keep your keys to themselves: on Linux LocaLM cannot read them, so they stay. On Windows those of Git
+  stay too.
+- In a terminal session beside a running LocaLM server, **Keep running** works for background jobs only.
+- On macOS a program that detached itself from the script stays, because LocaLM cannot tell whether it shows a window.
 
 In a session, use the **bg** button or `/bg`. From any terminal:
 
