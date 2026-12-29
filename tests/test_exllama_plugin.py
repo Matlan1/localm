@@ -583,6 +583,11 @@ class TestWorkerInProcess:
         monkeypatch.setattr(exl_worker, "_beside", parts.__getitem__)
         return used
 
+    def test_the_device_auto_leaves_the_placement_to_exllamav3(self, tmp_path, fakes):
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3", device="auto")
+        assert {"event": "v3_load", "device": None} in fakes.events()
+        assert w.resolved_device.startswith("cuda") and w.resolved_device != "auto"
+
     def test_exl2_loads_through_exllamav3_with_the_layer_and_families_added(self, tmp_path, fakes, added):
         w = _worker(_model_dir(tmp_path / "m", EXL2_QUANT), "exl2", cache_tokens=4096, device="cuda:1")
         assert added == [("reader", "kernel"), "families"]

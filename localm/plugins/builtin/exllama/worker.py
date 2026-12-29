@@ -197,7 +197,8 @@ class ExllamaWorker:
         self.fmt = fmt
         self.model_path = model_path
         self.cache_tokens = int(cache_tokens)
-        self.device = device
+        # "auto" is LocaLM's word for no chosen device; ExLlamaV3 takes only a device or none.
+        self.device = None if device == "auto" else device
         self.packages = packages
         self.context_capacity: Optional[int] = None
         self.resolved_device: Optional[str] = None
