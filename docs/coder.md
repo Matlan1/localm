@@ -212,8 +212,8 @@ last change the agent made to files, and you can repeat it. It does not revert c
 
 ### Line numbers
 
-The agent sees the number of each line of a text file it reads, so it can name the right one. When it writes such numbers back by
-mistake, LocaLM takes them off or refuses the change and tells the agent why. If you want line numbers in a file, say so. In rare cases
+The agent sees the number of each line of a text file it reads, so it can name the right one. When LocaLM recognises such numbers in
+a change, it takes them off or refuses the change, and tells the agent. If you want line numbers in a file, say so. In rare cases
 numbers of your own look like such a copy. The agent is told, and can keep them.
 
 ### Text encodings
