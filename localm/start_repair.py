@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 #: ``fixed`` or ``asked``: what the process before this one has done for this start.
@@ -329,7 +330,7 @@ def describe(error: BaseException) -> dict:
         out["module"], out["name"] = error.name, getattr(error, "name_from", None)
     elif isinstance(error, AttributeError):
         holder = getattr(error, "obj", None)
-        if isinstance(holder, type(sys)):
+        if isinstance(holder, types.ModuleType):
             out["module"], out["name"] = holder.__name__, error.name
     elif isinstance(error, NameError):
         tb = error.__traceback__

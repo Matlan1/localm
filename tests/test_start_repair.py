@@ -12,6 +12,7 @@ import pytest
 
 from localm import integrity, start_repair, start_repair_run, startnotes, update_package, updater_parts
 from localm.bugreport import LocalmError
+from tests._thread_sleep import own_thread_only
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -267,7 +268,7 @@ def test_a_download_is_tried_again_for_a_server_start(install, tmp_path, monkeyp
         return {"repaired": list(paths), "failed": []}
     monkeypatch.setattr(integrity, "repair", repair)
     monkeypatch.setattr(start_repair_run, "_offline", lambda urls: True)
-    monkeypatch.setattr(start_repair_run.time, "sleep", slept.append)
+    monkeypatch.setattr(start_repair_run.time, "sleep", own_thread_only(slept.append))
     run = start_repair_run._Repair(_task(install, tmp_path))
     run.download(["localm/netpolicy.py"])
     assert len(tries) == 3 and slept == [60.0, 60.0] and run.files == ["localm/netpolicy.py"]
@@ -298,7 +299,7 @@ def test_a_second_repair_waits_for_the_first(install, tmp_path, monkeypatch):
     def sleep(seconds):
         waits.append(seconds)
         holder.__exit__(None, None, None)
-    monkeypatch.setattr(start_repair_run.time, "sleep", sleep)
+    monkeypatch.setattr(start_repair_run.time, "sleep", own_thread_only(sleep))
     assert start_repair_run._Repair(_task(install, tmp_path)).locked(lambda: "done") == "done"
     assert waits == [2]
 
@@ -495,7 +496,7 @@ def test_one_repair_at_a_time(tmp_path, monkeypatch):
     def sleep(seconds):
         order.append("waited")
         holder.__exit__(None, None, None)
-    monkeypatch.setattr(start_repair_run.time, "sleep", sleep)
+    monkeypatch.setattr(start_repair_run.time, "sleep", own_thread_only(sleep))
     with start_repair_run._one_at_a_time(tmp_path / "x.lock", lambda: waits.append(1)):
         order.append("in")
     assert waits == [1] and order == ["waited", "in"]
@@ -511,7 +512,7 @@ def test_files_are_not_written_while_a_rollback_holds_the_lock(install, tmp_path
     def sleep(seconds):
         seen.append((install / "localm" / "netpolicy.py").exists())
         holder.__exit__(None, None, None)
-    monkeypatch.setattr(start_repair_run.time, "sleep", sleep)
+    monkeypatch.setattr(start_repair_run.time, "sleep", own_thread_only(sleep))
     start_repair_run._Repair(_task(install, tmp_path)).replace(["localm/netpolicy.py"])
     assert seen == [False] and (install / "localm" / "netpolicy.py").is_file()
 
@@ -599,7 +600,7 @@ def test_a_package_waits_for_the_connection_as_a_file_does(install, tmp_path, mo
     monkeypatch.setattr(updater, "_require_deps_source", lambda root: None)
     monkeypatch.setattr(updater_parts, "_reinstall_deps", reinstall)
     monkeypatch.setattr(start_repair_run, "_offline", lambda urls: offline)
-    monkeypatch.setattr(start_repair_run.time, "sleep", slept.append)
+    monkeypatch.setattr(start_repair_run.time, "sleep", own_thread_only(slept.append))
     run = start_repair_run._Repair(_task(install, tmp_path, server=server))
     assert run.reinstall("uvicorn", found={"names": ["uvicorn"]}) is (tries == 3)
     assert len(seen) == tries and slept == [60.0] * waited
