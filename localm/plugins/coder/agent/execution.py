@@ -2558,7 +2558,7 @@ class _ExecutionMixin:
                 for name, was, text in self._replacements(args):
                     if line := left_in(textfile.line_feeds(textfile.decode(was)), text, shown):
                         return name, line
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             return None                 # the tool answers for a path, a file or arguments it cannot use
         return (path, line) if line else None
 
