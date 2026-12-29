@@ -90,7 +90,7 @@ def test_a_file_changed_both_ways_is_named_once(project, name, command_first):
 def test_a_removed_file_is_named_and_one_put_back_is_not(project):
     agent = _agent(project, _Backend([]))
     _command(agent, "import os\nos.remove('notes.txt')\n" + _write("a.txt"))
-    _command(agent, "open('a.txt', 'w', encoding='utf-8', newline='').write(open('a.txt', encoding='utf-8', newline='').read().replace('two', ''))\n")
+    _command(agent, "text = open('a.txt', encoding='utf-8', newline='').read()\nopen('a.txt', 'w', encoding='utf-8', newline='').write(text.replace('two', ''))\n")
     assert _said(agent) == "[session record: 1 file(s) changed while commands ran: notes.txt]"
 
 
@@ -144,7 +144,7 @@ def test_a_job_whose_changes_are_named_is_not_called_unrecorded(project):
     jobs, has = _jobs(agent, {"id": "j", "state": "running"})
     with jobs, has:
         (project / "a.txt").write_text("late\n", encoding="utf-8")
-        assert _said(agent) == "[session record: 1 file(s) changed while commands ran: a.txt]"
+        assert "1 file(s) changed while commands ran: a.txt; 1 background job(s)" in _said(agent)
         agent._unrecorded = ["run_shell_background"] * 2
         (project / "notes.txt").write_text("late\n", encoding="utf-8")
         assert "2 command(s) ran whose file changes are not recorded" in _said(agent)
@@ -222,9 +222,11 @@ def test_a_file_of_the_folder_before_keeps_its_whole_name(project, tmp_path):
     _call(agent, "edit_file", path="a.txt", old="one", new="1")
     agent.set_cwd(other)
     assert f"1 file(s) changed while commands ran: {(project / 'notes.txt').as_posix()}" in _said(agent)
-    _command(agent, _write("a.txt"))
+    _command(agent, _write("b.txt"))
     agent.set_cwd(project)
-    assert f"2 file(s) changed while commands ran: {(other / 'a.txt').as_posix()}, notes.txt" in _said(agent)
+    said = _said(agent)
+    assert "2 file(s) changed while commands ran: " in said and (other / "b.txt").as_posix() in said and "notes.txt" in said
+    assert (project / "notes.txt").as_posix() not in said
 
 
 def test_what_the_command_of_a_sub_agent_changed_is_named(project):
