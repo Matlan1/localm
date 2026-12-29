@@ -419,6 +419,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         say = on_progress or (lambda _t: None)
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
+        if known_only:
+            paths = [p for p in paths if str(p) in self._meta["docs"]]
         # confine_index_path returns the RESOLVED path it validated, and that is
         # what the walk below starts from, rather than the caller's original
         # string. With no policy it enforces only the hard floor.
@@ -434,8 +436,6 @@ class _CollectionIndexing(_CollectionLeftOut):
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files, named)
         files = self._expand(paths, policy, not_indexed, keys)
-        if known_only:
-            files = [f for f in files if str(f) in self._meta["docs"]]
         n_unread = len(not_indexed)
         before = self._left_out_state()
         keys.take_back(files)
@@ -457,9 +457,11 @@ class _CollectionIndexing(_CollectionLeftOut):
         describe = _checked(describe_image_fn, say)
         transcribe = _checked(transcribe_audio_fn, say)
         embed_broken = embed_fn is None
+        met = len(files)
+        files = [f for f in files if not keys.is_kept_for_owner(str(f), f.name)]
+        kept_for_owner = met - len(files)
         n_total = len(files)
         last_report = [float("-inf")]
-        kept_for_owner = 0
 
         def _finished(n: int, text: str = "") -> None:
             """Report file *n* of *n_total* done, whatever its outcome, with
@@ -484,10 +486,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                 reason = binary_skip_reason(f.suffix.lower())
                 not_indexed.append({"path": key, "reason": reason})
                 _finished(index, f"skip {f.name}: {reason}")
-                continue
-            if keys.is_kept_for_owner(key, f.name):
-                kept_for_owner += 1
-                _finished(index)
                 continue
             try:
                 stat = f.stat()
@@ -695,7 +693,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files)
         todo = [f for f in self._expand(confined, policy, [], keys)
-                if f.suffix.lower() in slow]
+                if f.suffix.lower() in slow and not keys.is_kept_for_owner(str(f), f.name)]
         if not todo:
             return {}
         say = on_progress or (lambda _t, **_: None)
@@ -705,8 +703,6 @@ class _CollectionIndexing(_CollectionLeftOut):
         ready: dict = {}
         for n, f in enumerate(todo, 1):
             key = str(f)
-            if keys.is_kept_for_owner(key, f.name):
-                continue
             try:
                 stat = f.stat()
                 if _audio_not_read(f, stat.st_size, transcribe_audio_fn) is not None:

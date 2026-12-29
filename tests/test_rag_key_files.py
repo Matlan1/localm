@@ -973,6 +973,22 @@ class TestRemoved:
         out.resync()
         assert {"notes.md", "box.zip", ".env"} <= _names(out)
 
+    def test_a_folder_named_with_a_removed_file_in_it(self, out, docs):
+        res = out.add_paths([docs, docs / "notes.md"])
+        assert "notes.md" in _names(out) and [Path(p).name for p in res["stay_out"]] == ["box.zip"]
+
+    def test_a_repair_follows_a_folder_that_was_moved(self, coll, docs):
+        """A link stands in its old place, so the file has another path than the document."""
+        coll.add_paths([docs / "notes.md"])
+        docs.rename(docs.parent / "moved")
+        try:
+            docs.symlink_to(docs.parent / "moved", target_is_directory=True)
+        except OSError:
+            pytest.skip("no right to make a link here")
+        (docs / "notes.md").write_text("printer after the move", encoding="utf-8")
+        coll.add_paths(coll.documents(), force=True, known_only=True)
+        assert "after the move" in _text(coll)
+
     def test_a_file_removed_while_a_repair_waits_stays_out(self, coll, docs):
         coll.add_paths([docs])
         known = coll.documents()
@@ -1411,6 +1427,7 @@ class TestScheduledResync:
         for out in (self._run(monkeypatch, owner="x"), self._run(monkeypatch, owner="x")):
             assert f"{3 if owner else 1} document(s) are no longer on disk" in out and "notes.md" in out
             assert (".env" in out, "dev-config" in out, "not listed here" in out) == (owner, owner, not owner)
+            assert ("3 chunks over" in out) == owner and ("chunk" in out) == owner
 
     def test_nor_do_the_lists_and_a_repair(self, gone):
         Collection("kb").resync()
@@ -1425,6 +1442,29 @@ class TestScheduledResync:
             assert len(c.get("/api/rag/collections/kb/gone", headers=head).json()["docs"]) == n
             log = _post(gone, who, "repair", embed=False, confirm=True)
             assert "notes.md" in log and ("dev-config" in log) == (who == "owner")
+
+    def test_no_number_in_another_keys_job_counts_them(self, app, docs, linked):
+        import base64
+        _post(app, "owner", "add", paths=[str(docs / n) for n in ("notes.md", ".env", "link/.env")], embed=False)
+        up = {"files": [{"filename": "a.txt", "content_b64": base64.b64encode(b"apple").decode()}], "embed": False}
+        for who in ("owner", "other"):
+            for path, body in (("add", {"paths": [str(docs / "notes.md")], "embed": False}), ("upload", up),
+                               ("repair", {"embed": False, "confirm": True})):
+                log = _post(app, who, path, **body)
+                assert ("chunks total" in log) == (who == "owner"), log
+        job = list(app.state.jobs._jobs.values())[-1]
+        assert {e["total"] for e in job._history if e.get("total")} == {1}, "the repair of the other key reads one file"
+
+    @pytest.mark.parametrize("block, value", [("docs", {"x": "no record"}), ("archive_keys", {"x": 7}), ("left_out", {"x": []})])
+    def test_one_damaged_record_ends_no_list(self, app, docs, block, value):
+        _post(app, "owner", "add", paths=[str(docs / "notes.md")], embed=False)
+        meta = Collection("kb").dir / "meta.json"
+        data = json.loads(meta.read_text("utf-8"))
+        data[block] = {**data.get(block, {}), **value}
+        meta.write_text(json.dumps(data), encoding="utf-8")
+        for who in ("owner", "other"):
+            assert app.state.client.get("/api/rag/collections", headers=getattr(app.state, who)).status_code == 200
+            assert [Path(d["path"]).name for d in _detail(app, who)["docs"]] == ["notes.md"]
 
     def test_a_pgp_key_counts_wherever_it_comes_from(self, app, docs):
         pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nMADE UP, NOT A KEY"

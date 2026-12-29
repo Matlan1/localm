@@ -901,8 +901,8 @@ _KEY_FILES_OWNER_ONLY = ("Files that look like keys, passwords or certificates "
 def _push_index_summary(job, result: dict, owner: bool = True) -> None:
     """Push the closing lines of an add or upload job: the counts, then the
     files skipped for holding no text (by reason), the number of key files left
-    out, that removed documents stay out (without a number when the job is not the
-    *owner*'s), then up to ten failures."""
+    out, that removed documents stay out, then up to ten failures. When the job is not
+    the *owner*'s, without the number of these documents and of all chunks."""
     from localm.rag.store import removed_sentence
     not_indexed = (result.get("not_indexed") or []) + (result.get("refused") or [])
     job.push({"type": "line", "text": (
@@ -910,8 +910,8 @@ def _push_index_summary(job, result: dict, owner: bool = True) -> None:
         f"{result['updated']} updated, "
         f"{result['skipped']} unchanged, "
         f"{len(not_indexed)} skipped, "
-        f"{len(result['failed'])} failed - "
-        f"{_counted(result['chunks'], 'chunk')} total")})
+        f"{len(result['failed'])} failed"
+        + (f" - {_counted(result['chunks'], 'chunk')} total" if owner else ""))})
     _push_not_indexed(job, not_indexed)
     _push_left_out_keys(job, result)
     if n := len(result.get("stay_out") or []):
@@ -1021,12 +1021,13 @@ async def rag_collections(request: Request):
         # confined_to returns None for a collection meta.json cannot be
         # read from; both None and False are excluded here.
         names = [n for n in names if Collection.confined_to(n, key_roots)]
-    peeked = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n) for n in names}
+    peeked = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, left_out=False)
+              for n in names}
     cold = [n for n, s in peeked.items() if s is None]
     if cold:
         fresh = await loop.run_in_executor(
             get_plugin_executor(),
-            lambda: {n: coll.stats() if owner else coll.detail() for n in cold
+            lambda: {n: coll.stats() if owner else coll.detail(left_out=False) for n in cold
                      for coll in [Collection.load_and_maybe_backfill(n)]})
         peeked.update(fresh)
     if not owner:
@@ -1383,7 +1384,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         # The upload work itself is done: mark the outcome before the reporting
         # tail below.
         job.mark_outcome("done")
-        _push_index_summary(job, result)
+        _push_index_summary(job, result, owner)
         return True
 
     job = jobs.start_fn("rag-upload", _index, owner=sender)
@@ -1672,8 +1673,8 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
             return False
         job.mark_outcome("done")
         summary = (f"repaired: {result['updated']} re-indexed, "
-                   f"{result['added']} added - "
-                   f"{_counted(result['chunks'], 'chunk')} total")
+                   f"{result['added']} added"
+                   + (f" - {_counted(result['chunks'], 'chunk')} total" if owner else ""))
         job.push({"type": "line", "text": summary})
         gone = [g for g in result.get("not_found") or [] if told(g)]
         if gone:

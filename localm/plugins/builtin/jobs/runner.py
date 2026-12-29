@@ -945,13 +945,13 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     collection to BM25.
 
     Without *owner* the text is for another key: the documents only the owner is told of
-    (``only_owner_is_told``) are neither named nor counted."""
+    (``only_owner_is_told``) are neither named nor counted, nor are all chunks."""
     from localm.rag._store.leftout import only_owner_is_told
     from localm.rag._store.types import count_noun, kept_for_owner_sentence
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
-           f"{count_noun(result['chunks'], 'chunk')} over "
-           f"{len(result['roots'])} folder(s)"]
+           + (f"{count_noun(result['chunks'], 'chunk')} over " if owner else "")
+           + f"{len(result['roots'])} folder(s)"]
     owner_only = result.get("owner_only") or set()
     kept_back = []
 

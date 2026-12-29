@@ -383,8 +383,8 @@ def rag_add(collection, paths, force, embed, url, yes, key_files):
     _report_not_found(console, collection, result)
     _print_left_out_keys(
         console, result.get("left_out_keys"),
-        "Add them all: the same command with --key-files. One file: name it. From "
-        "an archive: name the archive with --key-files.",
+        ("" if key_files else "Add them all: the same command with --key-files. ")
+        + "One file: name it. From an archive: name the archive with --key-files.",
         more=f"localm rag docs {collection} --left-out")
     _print_removed(console, result["stay_out"], collection,
                    more=f"localm rag docs {collection} --left-out")

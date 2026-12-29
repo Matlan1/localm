@@ -211,5 +211,11 @@ class TestRagRmDoc:
             assert "1 file removed from this collection earlier stays out:" in out
             assert "localm rag add kb <file>" in out and "Nothing was left out" not in out
         assert target not in _real_docs("kb")
+        (docs_dir / "prod.env").write_text("made up", encoding="utf-8")
+        assert "Add them all" in run("add", "kb", str(docs_dir))
+        run("add", "kb", str(docs_dir / "prod.env"))
+        run("rm-doc", "kb", str(docs_dir / "prod.env"))
+        out = run("add", "kb", str(docs_dir), "--key-files")
+        assert "prod.env" in out and "Add them all" not in out and "One file: name it." in out
         run("add", "kb", target)
         assert target in _real_docs("kb") and "stays out" not in run("resync", "kb")

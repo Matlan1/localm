@@ -106,12 +106,12 @@ def senders(entry: dict) -> list:
 
 def tidy_left_out(meta: dict) -> dict:
     """Drop the blocks of this module from *meta* that are not an object, and the
-    removed documents whose record is none. Returns *meta*."""
+    records in them that are none. Returns *meta*."""
     for name in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS, _REMOVED):
         if name in meta and not isinstance(meta[name], dict):
             del meta[name]
-    if any(not isinstance(rec, dict) for rec in meta.get(_REMOVED, {}).values()):
-        meta[_REMOVED] = {p: rec for p, rec in meta[_REMOVED].items() if isinstance(rec, dict)}
+        elif name != _CHOSEN_KEYS and any(not isinstance(r, dict) for r in meta.get(name, {}).values()):
+            meta[name] = {p: rec for p, rec in meta[name].items() if isinstance(rec, dict)}
     return meta
 
 
@@ -174,6 +174,7 @@ class KeyRun:
         goes in as one. Call before ``is_key_document`` is asked."""
         records = {str(f): self._block(_REMOVED).pop(str(f), {}) for f in files}
         self._named = {*self._named, *(p for p, rec in records.items() if rec.get(_KEY_FILE))}
+        self.stay_out.difference_update(records)
 
     def is_key_document(self, source: str) -> bool:
         """Whether the file at *source* was named, met, listed or chosen as a key
