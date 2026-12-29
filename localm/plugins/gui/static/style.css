@@ -1217,6 +1217,7 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .step-body dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 0 10px; margin: 4px 0; }
 .step-body dt, .ask-args dt { overflow-wrap: anywhere; }
 .step-body dd { margin: 0; font-family: var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.step-body dd.said { font-family: inherit; }
 .step-body pre {
   margin: 6px 0;
   max-height: 320px;

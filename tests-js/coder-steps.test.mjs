@@ -688,6 +688,7 @@ for (const [why, says] of [["session", "Sie haben das für diese Sitzung zugelas
     a.end();
     const rows = [...a.feedEl.querySelectorAll(".step-body dl dt")].map((n) => [n.textContent, n.nextElementSibling.textContent]);
     assert.deepEqual(rows.find(([name]) => name === "Ohne Rückfrage"), ["Ohne Rückfrage", says]);
+    assert.deepEqual([...a.feedEl.querySelectorAll(".step-body dd.said")].map((n) => n.textContent), [says], "a sentence, not in the font of a command");
     assert.equal(a.feedEl.querySelectorAll(".feed-info").length, 0, "no line of its own in the conversation");
   });
 }

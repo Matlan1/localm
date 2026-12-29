@@ -315,12 +315,12 @@ export function argRow(tool, name, value) {
 function stepBody(call, end, asked = []) {
   const body = el("div", "step-body");
   const list = el("dl");
-  const row = (name, value) => list.append(el("dt", "", name), el("dd", "", value));
+  const row = (name, value, cls = "") => list.append(el("dt", "", name), el("dd", cls, value));
   const took = typeof end?.duration_s === "number"
     ? t("coder.tool.duration", { duration: end.duration_s.toFixed(1) }) : "";
   row(t("coder.step.tool"), seen(call.tool) + took);
   const unasked = `coder.unasked.${end?.unasked}`;
-  if (hasKey(unasked)) row(t("coder.step.unasked"), t(unasked));
+  if (hasKey(unasked)) row(t("coder.step.unasked"), t(unasked), "said");
   const diff = end?.diff || call.diff;
   const plan = asked.some((n) => n.classList.contains("plan-body"));
   for (const [name, value] of Object.entries((diff ? slimArgs(call.args) : call.args) || {})) {
