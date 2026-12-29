@@ -220,7 +220,7 @@ def test_a_message_typed_during_an_estimate_is_not_stranded(tmp_path, monkeypatc
                           json={"cwd": str(proj)}).json()["id"]
         sess, stub = _stub_session_backend(app, sid)
         started = []
-        sess.agent.run_task = lambda text: started.append(text) or "done"
+        sess.agent.run_task = lambda text, typed: started.append((text, typed)) or "done"
 
         def _chat(messages, **kw):
             # Arrives mid-estimate, exactly as a user typing would.
@@ -232,7 +232,7 @@ def test_a_message_typed_during_an_estimate_is_not_stranded(tmp_path, monkeypatc
                     json={"text": "plan it"})
         if sess._thread is not None:
             sess._thread.join(timeout=10)
-        assert started == ["do the thing"], (
+        assert started == [("do the thing", ["do the thing"])], (
             "the queued message must be run as a follow-up, not stranded")
 
 
