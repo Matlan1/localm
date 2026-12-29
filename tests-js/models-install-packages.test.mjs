@@ -151,11 +151,11 @@ async function refusedFormat({ rights = { may: { plugins: true }, network_bind: 
   } });
   const doc = window.document;
   window.__rights = rights;
-  window.__conv = { id: "c1", title: "t", messages: [{ role: "user", content: "yes or no?" }] };
+  window.__conv = { id: "c1", title: "t", messages: [{ role: "user", content: "yes or no?" }],
+    params: { grammar: 'root ::= "yes" | "no"' } };
   window.__peers = peers;
   runScript(window, `setRights(window.__rights); modelCache.active = "plain"; modelCache.peer_routes = window.__peers; chat.conversations = [window.__conv]; chat.activeId = "c1";`);
   for (const id of ["p-speak", "p-memory", "p-web"]) doc.getElementById(id).checked = false;
-  doc.getElementById("p-grammar").value = 'root ::= "yes" | "no"';
   await window.runCompletion(window.__conv);
   return { window, doc, calls, conv: window.__conv, offer: doc.querySelector(".media-offer button"),
            sent: () => calls.filter((c) => c.u === "/v1/chat/completions") };

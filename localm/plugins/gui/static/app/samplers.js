@@ -181,6 +181,11 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
   box.hidden = true;
   box.replaceChildren(holder, extra, open, list);
 
+  /** The texts *values* holds under the sampler names. */
+  const textsOf = (values) => Object.fromEntries(SAMPLER_FIELD_NAMES
+    .filter((n) => values && values[n] !== undefined && values[n] !== null)
+    .map((n) => [n, String(values[n])]));
+
   const main = (s) => s.fields[0];
   const stored = (name) => (saved[name] !== undefined ? saved[name] : start[name]);
 
@@ -481,9 +486,7 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
     },
     /** Show the values *values* holds under the sampler names. */
     set(values, { keepFocus = false } = {}) {
-      given = Object.fromEntries(SAMPLER_FIELD_NAMES
-        .filter((n) => values && values[n] !== undefined && values[n] !== null)
-        .map((n) => [n, String(values[n])]));
+      given = textsOf(values);
       paint(keepFocus);
     },
     /** The chat's own values as texts, `[name, text]`, in a fixed order. */
@@ -493,18 +496,25 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
       samplerValue(n, given[n], n === main(s) ? s.off : start[n])]))),
     /** The request fields for the chat's own values: every value of a sampler that has
      *  a row, the off value of one that is switched off, nothing of one that cannot run
-     *  beside another. */
-    body() {
-      const out = {};
-      for (const s of SAMPLERS) {
-        if (!(main(s) in given)) continue;
-        if (kind(s) !== "chat") { out[main(s)] = s.off ?? 0; continue; }
-        if (beatenBy(s)) continue;
-        for (const n of s.fields) {
-          out[n] = samplerValue(n, given[n] ?? samplerText(n, stored(n)), start[n]);
+     *  beside another. With *values* they are made from those stored texts, and the rows
+     *  shown stay as they are. */
+    body(values = null) {
+      const shown = given;
+      if (values) given = textsOf(values);
+      try {
+        const out = {};
+        for (const s of SAMPLERS) {
+          if (!(main(s) in given)) continue;
+          if (kind(s) !== "chat") { out[main(s)] = s.off ?? 0; continue; }
+          if (beatenBy(s)) continue;
+          for (const n of s.fields) {
+            out[n] = samplerValue(n, given[n] ?? samplerText(n, stored(n)), start[n]);
+          }
         }
+        return out;
+      } finally {
+        given = shown;
       }
-      return out;
     },
     write(name, value) { given[name] = samplerText(name, value); paint(); },
     report(next) { report = next || null; paintNotes(); },

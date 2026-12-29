@@ -3227,10 +3227,10 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   }
   const contextRouting = await maybeCompactConversation(conv, signal);
   if (signal.aborted) return { stopped: true, liveRow: null };
-  const params = chatParams();
+  const params = chatParams(conv);
   const webEnabled = webAccessOn();
   const messages = [];
-  // Per-chat System prompt (the drawer) OVERRIDES; a blank drawer inherits the
+  // The chat's own System prompt OVERRIDES; a blank one inherits the
   // Settings "Default system prompt" (chat.systemDefault, from /v1/config).
   let sysText = params.system || chat.systemDefault || "";
   // Long-term memory is now injected SERVER-SIDE by the chat plugin's inlet hook
