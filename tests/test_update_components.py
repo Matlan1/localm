@@ -954,6 +954,109 @@ def test_a_later_snapshot_adds_to_the_updates_own_and_keeps_it(tmp_path, home,
         "the older copy, the one a rollback needs, is kept"
 
 
+def _full_disk(monkeypatch):
+    """Every write of a text file stops part way, and no write reaches the disk."""
+    def cut(path, data, encoding=None, errors=None, newline=None):
+        with open(path, "w", encoding=encoding) as f:
+            f.write(data[:12])
+        raise OSError("disk full")
+
+    def no_space(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", cut)
+    monkeypatch.setattr(os, "fsync", no_space)
+
+
+@pytest.mark.parametrize("write", ["add", "record"])
+def test_a_cut_write_of_the_record_leaves_it_as_it_was(tmp_path, home, monkeypatch, write):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
+    snap = tmp_path / "updates" / "backup-components"
+    uc.snapshot(["sdcpp"], snap, root=inst)
+    before = (snap / uc.STATE_FILE).read_bytes()
+    if write == "record":
+        monkeypatch.setattr(uc, "_own_copy", lambda info, src: src)
+        monkeypatch.setattr(uc, "venv_changes", lambda *a, **k: {})
+    _full_disk(monkeypatch)
+
+    with pytest.raises(OSError, match="disk full"):
+        if write == "add":
+            uc.snapshot(["koboldcpp"], snap, root=inst, add=True)
+        else:
+            uc.record_changes(snap, "sdcpp", inst)
+
+    assert (snap / uc.STATE_FILE).read_bytes() == before
+    assert not list(snap.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("fails", [None, OSError, KeyboardInterrupt],
+                         ids=["kept", "snapshot-fails", "interrupted"])
+def test_a_record_that_could_not_be_read_keeps_the_rollback_refused(tmp_path, home,
+                                                                  monkeypatch, fails):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
+    snap = tmp_path / "updates" / "backup-components"
+    uc.snapshot(["sdcpp"], snap, root=inst)
+    (snap / uc.STATE_FILE).write_text('{"root": ', encoding="utf-8")
+    assert not uc.snapshot_readable(snap)
+
+    if fails:
+        def broken(*a, **k):
+            raise fails("stopped")
+
+        monkeypatch.setattr(uc, "_snapshot_uv", broken)
+        with pytest.raises(fails):
+            uc.snapshot(["uv"], snap, root=inst, add=True)
+    else:
+        uc.snapshot(["koboldcpp"], snap, root=inst, add=True)
+        uc.snapshot(["sdcpp"], snap, root=inst, add=True)
+
+    assert not uc.snapshot_readable(snap)
+
+
+def test_a_lost_record_stays_as_it_is_when_its_mark_cannot_be_written(tmp_path, home,
+                                                                      monkeypatch):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
+    snap = tmp_path / "updates" / "backup-components"
+    uc.snapshot(["sdcpp"], snap, root=inst)
+    (snap / uc.STATE_FILE).write_text('{"root": ', encoding="utf-8")
+    _full_disk(monkeypatch)
+
+    with pytest.raises(OSError, match="disk full"):
+        uc.snapshot(["koboldcpp"], snap, root=inst, add=True)
+
+    assert (snap / uc.STATE_FILE).read_text(encoding="utf-8") == '{"root": '
+    assert not uc.snapshot_readable(snap)
+
+
+def test_a_lost_mark_of_another_backup_does_not_refuse_its_rollback(tmp_path, home):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
+    snap = tmp_path / "updates" / "backup-components"
+    uc.snapshot(["sdcpp"], snap, root=inst)
+    (snap / uc.STATE_FILE).write_text('{"root": ', encoding="utf-8")
+    uc.snapshot(["koboldcpp"], snap, root=inst, add=True, for_backup="0.3.0")
+
+    assert not uc.snapshot_readable(snap, "0.3.0")
+    assert uc.snapshot_readable(snap, "0.3.1")
+
+
+def test_the_record_is_written_after_windows_refused_the_replace(tmp_path, home, monkeypatch):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
+    snap = tmp_path / "updates" / "backup-components"
+    real, refused = os.replace, []
+
+    def held(src, dst):
+        if str(dst).endswith(uc.STATE_FILE) and len(refused) < 2:
+            refused.append(dst)
+            raise PermissionError(13, "held by another program")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", held)
+    uc.snapshot(["sdcpp"], snap, root=inst)
+
+    assert len(refused) == 2
+    assert set(json.loads((snap / uc.STATE_FILE).read_text(encoding="utf-8"))["components"]) == {"sdcpp"}
+
+
 # --------------------------- first-start check cadence --------------------------
 
 def _start_components(inst, home, monkeypatch, command="gui", rc=0, calls=None):
