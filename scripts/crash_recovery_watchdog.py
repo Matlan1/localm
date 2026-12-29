@@ -1129,9 +1129,12 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
     try:
         watch_started = time.monotonic()
         while pid_alive(pid):
+            # A restart writes the record before it removes the marker: read in this
+            # order, "both are gone" is never true in between.
+            marked = marker.exists() or stopping.exists()
             if record.exists():
                 break
-            if not marker.exists() and not stopping.exists():
+            if not marked:
                 _log(log_path,
                     f"{marker.name} is gone while pid {pid} is still running - "
                     "the instance restarted in place or is stopping cleanly. "

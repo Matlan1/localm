@@ -5,7 +5,7 @@ in the run folder of the data folder.
 A server writes it in place of its crash marker before it re-execs itself
 (:func:`hand_over`). While it is there, the crash watchdog keeps watching and
 starts the server again when the new process is gone. The new process writes its
-own pid into it at the gate of ``localm/__init__.py`` (:func:`take_over`) and
+own pid into it at the start of its command line (:func:`take_over`) and
 deletes it once its own crash guard is armed (:func:`done`). A stop by a person
 deletes it. It holds no content of the user: pids, times, the port, the folder
 the server serves and the variables a restart sets.
@@ -81,7 +81,7 @@ def hand_over(crash_dir, instance_id: str, *, port, root_dir, watchdog_pid,
 
 
 def take_over(me) -> None:
-    """Called at the gate of ``localm/__init__.py``. *me* is this process's
+    """Called at the start of the command line (``localm/cli/__init__.py``). *me* is this process's
     :class:`localm.procs.Entry`. In the server a restart started (``LOCALM_RESTART_RECORD``
     set, a ``gui`` or ``serve`` command): write this process into the record and, until
     :func:`restore_signals`, have Ctrl+C, SIGTERM, SIGHUP and SIGBREAK delete it before
@@ -224,10 +224,10 @@ def _records(crash_dir) -> list:
 def _lives(who) -> bool:
     """Whether the process *who* (``{"pid", "identity"}``) is still that process. True
     when that cannot be told."""
-    from localm import instances, procid
+    from localm import procid
     if not isinstance(who, dict) or not procid.is_pid(who.get("pid")):
         return False
-    if not instances.pid_alive(int(who["pid"])):
+    if not procid.pid_alive(int(who["pid"])):
         return False
     return not procid.start_identity_differs(who.get("identity"),
                                              procid.process_start_identity(int(who["pid"])))

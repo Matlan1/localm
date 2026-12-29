@@ -202,11 +202,17 @@ def _watch(tmp_path, crash_dir, then, relaunched, history=()):
                                  crash_dir=crash_dir, relaunch_argv=argv, restart_history=list(history),
                                  poll_interval=0.5, grace_s=1.0, request_timeout=0.5, log_path=tmp_path / "wd.log")
     watcher = threading.Thread(target=run, daemon=True)
-    watcher.start()
     try:
+        # As in the server, where the watcher starts once the marker is there.
+        end = time.monotonic() + 30
+        while not (crash_dir / "server-crash.abc.marker").exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        watcher.start()
         server.wait(timeout=60)
         watcher.join(timeout=90)
         assert not watcher.is_alive(), (tmp_path / "wd.log").read_text(encoding="utf-8")
+        said = (tmp_path / "wd.log").read_text(encoding="utf-8")
+        assert "is restarting" in said, said
     finally:
         server.kill()
     return status["value"], len(count.read_text()) if count.exists() else 0

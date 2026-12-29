@@ -303,9 +303,6 @@ else:
         _me[0]()
     _round = globals().get("_round", 0) + 1
     _again = _gate(_me[1]() if _me is not None else None) and _round < 3
-    if os.environ.get("LOCALM_RESTART_RECORD") and _me is not None and not _again:
-        from localm.restart_record import take_over as _take_over
-        _take_over(_me[1]())
     if _broken is not None and not _again:
         try:
             from localm import procs_repair as _repair
