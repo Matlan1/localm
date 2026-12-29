@@ -516,6 +516,7 @@ class _CollectionLeftOut:
 
     if TYPE_CHECKING:
         dir: Path
+        name: str
         _meta: dict
         _chunks: list
 

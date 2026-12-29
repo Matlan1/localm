@@ -260,9 +260,9 @@ def test_an_older_version_does_not_see_it_and_a_second_one_of_that_name_gets_ano
 def test_damaged_it_is_only_for_the_owner(kb, damage):
     kb.access("keys", "adds")
     (rag_dir() / ".closed" / "kb" / "meta.json").write_text(damage, encoding="utf-8")
+    assert kb.ask("full", "GET", "/kb/gone").status_code == 404, "before anything has read and rewritten the file"
     for who in RIGHTS:
         assert kb.names(who) == [] and kb.found(who, "marmalade") == 404 and kb.ask(who, "GET", "/kb").status_code == 404
-        assert kb.ask(who, "GET", "/kb/gone").status_code == 404
     assert kb.names("owner") == ["kb"] and kb.found("owner", "marmalade") == 1
 
 
@@ -313,6 +313,7 @@ def test_a_run_of_a_key_ends_when_it_is_closed_to_it(kb):
             while not store.is_closing_to("kb", coll.for_key) and time.monotonic() < end:
                 time.sleep(0.01)
             assert kb.found("adds", "marmalade") == 404, "not there from the first moment on"
+            assert kb.ask("adds", "GET", "/kb").status_code == 404
     with pytest.raises(JobCancelled):
         coll.add_uploads([{"filename": f"{n}.md", "data": b"pears %d" % n} for n in range(3)],
                          owner=False, sender=coll.for_key, limited=True, on_progress=progress)
