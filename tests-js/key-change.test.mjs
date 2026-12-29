@@ -95,6 +95,9 @@ test("before saving it is said that running work ends, only when a right other t
   assert.equal(said(), false);
   p.box("chat").click();
   p.box("music").click();
+  p.el("key-name").value = "tablet";
+  p.el("key-expiry").value = "86400";
+  p.el("key-expiry").dispatchEvent(new p.window.Event("change"));
   assert.equal(said(), false);
   p.box("image").click();
   assert.equal(said(), "What this key has running under it ends. The device stays connected.");

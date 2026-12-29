@@ -188,6 +188,35 @@ def test_the_only_admin_key_that_expires_stays_an_admin_key(no_owner_key):
         assert _change(c, admin["key"], admin["id"], {"expires": None}).status_code == 200
 
 
+# ---- signing in ----
+
+def test_the_owner_and_a_named_key_sign_in_to_the_page_before_and_after_a_change(home):
+    from localm.plugins.gui.web import attach_gui, mint_launch_grant
+
+    async def switch(name):
+        pass
+    app = create_app(None)
+    attach_gui(app, self_url="http://127.0.0.1:9/v1", switch_model=switch, active_model=lambda: "")
+    made = auth.create_key("phone", ["chat", "image"])
+
+    def rights(*, key=None, link=False):
+        with TestClient(app) as browser:
+            if link:
+                page = browser.get("/", params={"localm_token": mint_launch_grant(app)})
+            else:
+                assert browser.post("/api/session", json={"key": key}).status_code == 200
+                page = browser.get("/")
+            assert page.status_code == 200 and "<html" in page.text
+            state = browser.get("/api/session").json()
+            assert browser.get("/api/capabilities").status_code == 200
+            return state["authed"] and state["scopes"]
+
+    for named in (["chat", "image"], ["chat"], ["chat", "rag"]):
+        auth.change_key(made["id"], scopes=named)
+        assert rights(key=made["key"]) == named
+        assert rights(key=OWNER_KEY) == rights(link=True) == ["admin"]
+
+
 # ---- what runs under the key ----
 
 def test_a_browser_of_a_former_admin_key_has_only_the_reach_of_the_key(client):
