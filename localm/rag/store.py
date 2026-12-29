@@ -111,11 +111,11 @@ def rag_dir() -> Path:
 
 
 def collection_dir(name: str, base: Optional[Path] = None) -> Path:
-    """Where the collection *name* (a checked name) lies: in ``_CLOSED_DIR`` when it is
-    closed there, else directly below *base*, whether it exists or not."""
+    """Where the collection *name* (a checked name) lies: in ``_CLOSED_DIR`` when it has a
+    folder there, else directly below *base*, whether it exists or not."""
     base = base or rag_dir()
     closed = base / _CLOSED_DIR / name
-    return closed if (closed / "meta.json").is_file() else base / name
+    return closed if closed.is_dir() else base / name
 
 
 def is_closed(name: str, base: Optional[Path] = None) -> bool:
@@ -123,14 +123,22 @@ def is_closed(name: str, base: Optional[Path] = None) -> bool:
     return bool(_NAME_RE.match(name)) and collection_dir(name, base).parent.name == _CLOSED_DIR
 
 
-# The keys that keep a collection which is being closed now, by the casefolded name.
-_CLOSING: dict[str, frozenset] = {}
+def _closing_file(name: str, base: Optional[Path]) -> Path:
+    """The file that names the keys which keep the collection *name* while it is being closed."""
+    return (base or rag_dir()) / f"{name}.closing"
 
 
-def is_closing_to(name: str, sender: Optional[str]) -> bool:
-    """Whether the collection *name* is being closed to the key *sender* right now."""
-    keep = _CLOSING.get(name.casefold())
-    return keep is not None and sender is not None and sender not in keep
+def is_closing_to(name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
+    """Whether the collection *name* is being closed to the key *sender* right now, by this
+    or another process. A file older than two waits for the locks counts no more."""
+    if sender is None:
+        return False
+    try:
+        path = _closing_file(name, base)
+        return (time.time() - path.stat().st_mtime < 2 * wait_budget() + 10
+                and sender not in json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return False
 
 
 def check_collection_name(name: str) -> str:
@@ -155,10 +163,10 @@ def collection_names(base: Optional[Path] = None) -> list[str]:
     base = base or rag_dir()
     if not base.is_dir():
         return []
-    names = [p.name for folder in (base, base / _CLOSED_DIR) if folder.is_dir()
-             for p in folder.iterdir() if p.is_dir() and (p / "meta.json").is_file()]
-    twice = {n for n in names if (base / n / "meta.json").is_file() and is_closed(n, base)}
-    return sorted({*names, *filter(None, [_name_apart(n, base) for n in twice])})
+    open_, closed = ({p.name for p in folder.iterdir() if p.is_dir() and (p / "meta.json").is_file()}
+                     if folder.is_dir() else set() for folder in (base, base / _CLOSED_DIR))
+    twice = {n for n in open_ if is_closed(n, base)}
+    return sorted({*closed, *(open_ - twice), *filter(None, [_name_apart(n, base) for n in twice])})
 
 
 def _name_apart(name: str, base: Path) -> Optional[str]:
@@ -185,9 +193,11 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
     end in time, and ``OSError`` when its folder cannot be moved, as while another
     program has one of its files open; then who may use it is as before."""
     coll, budget = Collection(name, base, load=False), wait_budget()
-    local, folded = _collection_lock(name), name.casefold()
+    local, closing = _collection_lock(name), _closing_file(name, base)
     if keys is not None:
-        keys = _CLOSING[folded] = frozenset(keys)
+        keys = sorted(set(keys))
+        if coll.exists():
+            _storekit_atomic_write(closing, json.dumps(keys))
     try:
         if not local.acquire(timeout=budget):
             raise CollectionLockedError(name, None, budget, same_process=True)
@@ -199,12 +209,12 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
                 coll._move(closed=keys is not None)
                 coll._meta.pop(_ONLY_KEYS, None)
                 if keys is not None:
-                    coll._meta[_ONLY_KEYS] = sorted(keys)
+                    coll._meta[_ONLY_KEYS] = keys
                 coll._save_meta()
         finally:
             local.release()
     finally:
-        _CLOSING.pop(folded, None)
+        closing.unlink(missing_ok=True)
 
 
 def delete_collection(name: str, base: Optional[Path] = None,
@@ -451,14 +461,14 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
         Takes the write lock and re-checks existence inside it. The fast path
         (already exists) takes no lock at all."""
+        self._refuse_taken(sender)
         if self.exists() and self.is_shown_to(sender):
             return self
         with _collection_lock(self.name), self._write_lock("a create"):
             if self.exists():
                 self._load(use_cache=False)
+                self._refuse_taken(sender)
                 if not self.is_shown_to(sender):
-                    if _ONLY_KEYS in self._meta:
-                        raise NameTaken
                     self._meta[_OPENED] = {"at": time.time(), "name": self.name, "by": [sender]}
                     self._save_meta()
                 return self
@@ -467,6 +477,14 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                           **({_MADE_BY: sender} if sender else {})}
             self._save()
         return self
+
+    def _refuse_taken(self, sender: Optional[str]) -> None:
+        """Raise ``NameTaken`` when the loaded collection is closed, or being closed, to the
+        key *sender*, also when its meta.json is gone."""
+        closed = _ONLY_KEYS in self._meta or is_closed(self.name, self._base)
+        if sender is not None and (is_closing_to(self.name, sender, self._base)
+                                   or closed and sender not in self._meta.get(_ONLY_KEYS, ())):
+            raise NameTaken
 
     def keep_hidden(self, sender: str, limited: bool) -> bool:
         """Take out what the key *sender* is shown, for a delete by that key; whether

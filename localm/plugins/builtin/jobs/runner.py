@@ -1358,12 +1358,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
     from localm.plugins.coder.agent import Agent
     if restricted and data_guard.in_data_folder(cwd):
         raise JobError(data_guard.PROJECT_IN_DATA)
-    from localm.plugins.coder.tools.rag import withheld_knowledge_tools
-    knowledge_key = None if _created_by_owner(job) else job.owner or ""
     agent = Agent(
         backend,
         cwd.resolve(),
-        disabled_tools=withheld_knowledge_tools(knowledge_key),
         auto_approve=True,        # unattended scheduled run: no interactive prompts
         mode=mode,
         scope=job.scope,
@@ -1378,7 +1375,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
     from localm.plugins.coder.runner import unattended_network_setting
     from localm.plugins.coder.turn_limit import FOR_JOB
     agent.turn_limit_reader = FOR_JOB
-    agent.knowledge_key = knowledge_key
+    agent.knowledge_key = None if _created_by_owner(job) else job.owner or ""
     allow_web = not restricted and getattr(job, "allow_web", False) is True
     agent.taint_rearms_confirm = not allow_web
     agent.unattended_network = allow_web or unattended_network_setting()

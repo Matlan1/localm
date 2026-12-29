@@ -1282,7 +1282,8 @@ function paintAccess(box, name, access, pick = access.who) {
       now = data.access;
       refreshKnowledgePage();
     } catch (e) { toast(t("knowledge.access.failed", { message: e.message }), true); who = now.who; }
-    if (box.isConnected && now) paintAccess(box, name, now, who);
+    if (now) paintAccess(box, name, now, who);
+    else box.replaceChildren();
   };
   const line = (type, label, on, change) => {
     const row = el("label", "key-scope"), field = el("input");
@@ -1291,7 +1292,7 @@ function paintAccess(box, name, access, pick = access.who) {
     row.append(field, " ", label);
     return row;
   };
-  const ticked = () => access.keys.filter((k) => access.who !== "all" && k.may).map((k) => k.id);
+  const ticked = () => access.keys.filter((k) => k.may).map((k) => k.id);
   box.className = "kb-left";
   box.replaceChildren(el("b", "", t("knowledge.access.title")),
     line("radio", t("knowledge.access.all"), pick === "all", () => send("all")),

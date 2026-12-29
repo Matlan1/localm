@@ -176,13 +176,14 @@ Every key with a right to Knowledge can use every collection, also a new one. Yo
 
 - **Every key with Knowledge**
 - **Only me**
-- **Only these keys**, and tick them
+- **Only these keys**: all are ticked first, and you take out the others
 
 The question is there when you have such a key. In a terminal it is `localm rag access NAME` with `--everyone`, `--only-me` or
 `--key KEYNAME`.
 
 For any other key the collection does not exist: not in the list, a search, a chat, the coder or a scheduled job. This holds at
-once: what such a key is adding right now is stopped, and text that is already in a chat stays there. If a key wants to make a
+once. What such a key is adding right now stops at its next step, and text that is already in a chat stays there. While something
+of yours is still being added, LocaLM waits for it a moment, and says so if the collection could not be closed. If a key wants to make a
 collection with that name, it is told that the name is not available. A key you make later gets such a collection only when you
 tick it, and if its file is damaged, only you can use it.
 

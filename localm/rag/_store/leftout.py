@@ -517,6 +517,7 @@ class _CollectionLeftOut:
     if TYPE_CHECKING:
         dir: Path
         name: str
+        _base: Path
         _meta: dict
         _chunks: list
 
@@ -571,7 +572,7 @@ class _CollectionLeftOut:
         may use it (``_ONLY_KEYS``) or it is being closed to that key, not when it holds only
         documents that key is not shown, and not when it is empty and a key deleted it,
         unless a key made one of this name since."""
-        return not _st.is_closing_to(self.name, sender) and self._shown_in(self._meta, sender)
+        return not _st.is_closing_to(self.name, sender, self._base) and self._shown_in(self._meta, sender)
 
     def told_only_keys(self) -> dict:
         """``{"only_keys": the keys that may use it besides the owner}``, empty for an open

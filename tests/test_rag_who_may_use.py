@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -237,6 +240,38 @@ def test_a_name_that_is_taken(kb):
     assert "opened" not in Collection("kb")._meta
 
 
+def test_a_name_that_is_taken_waits_for_nothing(kb, monkeypatch):
+    monkeypatch.setenv("LOCALM_RAG_LOCK_WAIT", "2")
+    kb.access("owner")
+    with Collection("kb", load=False)._write_lock("an index"):
+        r = kb.ask("full", "POST", name="kb")
+    assert (r.status_code, r.json()["detail"]) == (409, "This name is not available.")
+
+
+def test_a_ticked_key_gets_its_name_when_only_files_it_is_not_shown_are_in_it(kb):
+    kb.ask("owner", "POST", name="proj")
+    kb.upload("owner", "prod.env", "API_TOKEN=standin", "proj")
+    kb.access("keys", "full", coll="proj")
+    assert "proj" not in kb.names("full")
+    assert kb.ask("full", "POST", name="proj").status_code == 200 and "proj" in kb.names("full")
+    assert kb.ask("adds", "POST", name="proj").status_code == 409
+
+
+def test_without_its_file_it_stays_taken(kb):
+    kb.access("owner")
+    (rag_dir() / ".closed" / "kb" / "meta.json").unlink()
+    assert kb.ask("full", "POST", name="kb").status_code == 409 and not (rag_dir() / "kb").exists()
+    assert kb.ask("owner", "POST", name="kb").status_code == 200 and kb.names("full") == []
+
+
+def test_an_old_closing_file_counts_no_more(kb):
+    left = rag_dir() / "kb.closing"
+    left.write_text("[]", encoding="utf-8")
+    assert kb.names("full") == []
+    os.utime(left, (time.time() - 3600,) * 2)
+    assert kb.names("full") == ["kb"]
+
+
 # --------------------------------------------------------------------------- #
 #  Where it lies                                                                #
 # --------------------------------------------------------------------------- #
@@ -254,6 +289,11 @@ def test_an_older_version_does_not_see_it_and_a_second_one_of_that_name_gets_ano
     (old / "meta.json").write_text(json.dumps({"name": "kb", "docs": {}}), encoding="utf-8")
     assert kb.names("owner") == ["kb", "kb (2)"] and kb.names("full") == ["kb (2)"]
     assert kb.found("owner", "marmalade") == 1
+    other = rag_dir() / "KB"
+    other.mkdir()
+    (other / "meta.json").write_text(json.dumps({"name": "KB", "docs": {}}), encoding="utf-8")
+    same = (rag_dir() / "kb").exists()
+    assert kb.names("owner") == sorted(["KB (3)" if same else "KB", "kb", "kb (2)"])
 
 
 @pytest.mark.parametrize("damage", ["no json", "[]", '{"docs": {}}', '{"docs": {}, "only_keys": 7}', '{"docs": {}, "only_keys": [{}]}'])
@@ -295,7 +335,22 @@ def test_broken_off_after_the_move_it_is_closed(kb, monkeypatch, before, after):
 #  A key in use                                                                 #
 # --------------------------------------------------------------------------- #
 
-def test_a_run_of_a_key_ends_when_it_is_closed_to_it(kb):
+class _Elsewhere:
+    """``set_access(name, [])`` in a process of its own, with what the test uses of a thread."""
+
+    ident = None
+
+    def start(self):
+        self.ident = 1
+        self.run = subprocess.Popen([sys.executable, "-c", "from localm.rag import set_access; set_access('kb', [])"],
+                                    cwd=Path(store.__file__).parents[2])
+
+    def join(self, seconds):
+        assert self.run.wait(seconds) == 0
+
+
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["in the server", "in the terminal"])
+def test_a_run_of_a_key_ends_when_it_is_closed_to_it(kb, elsewhere):
     from localm.jobmanager import JobCancelled
     from localm.plugins.builtin.rag.plug import _job_progress
     coll = Collection("kb", load=False)
@@ -303,13 +358,14 @@ def test_a_run_of_a_key_ends_when_it_is_closed_to_it(kb):
     job = SimpleNamespace(stopped=False, push=lambda e: None, progress=lambda **k: None)
     job.cancel = lambda: setattr(job, "stopped", True)
     job.raise_if_cancelled = lambda: (_ for _ in ()).throw(JobCancelled()) if job.stopped else None
-    told, closing = _job_progress(job, coll), threading.Thread(target=set_access, args=("kb", []))
+    told = _job_progress(job, coll)
+    closing = _Elsewhere() if elsewhere else threading.Thread(target=set_access, args=("kb", []))
 
     def progress(*args, **more):
         told(*args, **more)
         if not closing.ident:
             closing.start()
-            end = time.monotonic() + 10
+            end = time.monotonic() + 60
             while not store.is_closing_to("kb", coll.for_key) and time.monotonic() < end:
                 time.sleep(0.01)
             assert kb.found("adds", "marmalade") == 404, "not there from the first moment on"
@@ -317,9 +373,9 @@ def test_a_run_of_a_key_ends_when_it_is_closed_to_it(kb):
     with pytest.raises(JobCancelled):
         coll.add_uploads([{"filename": f"{n}.md", "data": b"pears %d" % n} for n in range(3)],
                          owner=False, sender=coll.for_key, limited=True, on_progress=progress)
-    closing.join(20)
+    closing.join(60)
     assert list(Collection("kb")._meta["docs"]) == ["upload:a.md"] and kb.found("adds", "marmalade") == 404
-    assert store._CLOSING == {}
+    assert not list(rag_dir().glob("*.closing"))
 
 
 def test_who_waited_for_the_lock_writes_nothing_to_the_old_place(kb):
@@ -381,19 +437,17 @@ def test_the_coders_tools_ask_the_key(kb):
     assert "marmalade" in before[1] and _tools(kb.hash_of("full"))[1] == before[1]
     kb.access("keys", "adds")
     assert _tools(None) == before and "marmalade" in _tools(kb.hash_of("adds"))[1]
+    from localm.plugins.coder.tools.rag import tool_rag_search
+    if (rag_dir() / ".closed" / "KB").exists():
+        assert "marmalade" in tool_rag_search(Path("."), "KB", "marmalade", _key=kb.hash_of("adds")).output
     for who in ("full", "none"):
         listed, found = _tools(kb.hash_of(who))
         assert "No RAG collections" in listed and "No RAG collection named 'kb'. No collections" in found, who
 
 
-def test_a_key_without_knowledge_is_not_offered_them_and_the_model_names_no_key(kb, tmp_path):
+def test_the_model_names_no_key(kb, tmp_path):
     from localm.plugins.coder.parser import ToolCall
-    from localm.plugins.coder.tools.rag import KNOWLEDGE_TOOLS, withheld_knowledge_tools
-    from localm.plugins.coder.tools.registry import TOOL_REGISTRY
     from tests.plugins.coder.test_rag_tools import _agent
-    kb.key("none", ["coder:full"], allow_privileged=True)
-    assert withheld_knowledge_tools(kb.hash_of("none")) == withheld_knowledge_tools("") == KNOWLEDGE_TOOLS <= set(TOOL_REGISTRY)
-    assert withheld_knowledge_tools(None) == withheld_knowledge_tools(kb.hash_of("finds")) == frozenset()
     kb.access("owner")
     agent = _agent(tmp_path, auto_approve=True)
     call = lambda run: run._execute_tool_body(ToolCall("rag_list_collections", {"_key": None}, "", 0, 0), False).output  # noqa: E731
@@ -416,3 +470,7 @@ def test_the_terminal(kb):
     assert run("access", "kb", "--everyone")[0] == 0 and kb.names("full") == ["kb"]
     assert run("access", "kb", "--key", "nobody")[0] == run("access", "kb", "--everyone", "--only-me")[0] == 2
     assert run("access", "nowhere", "--only-me")[0] == 1
+    second = auth.create_key("adds", ["rag"])
+    code, said = run("access", "kb", "--key", "adds")
+    assert code == 2 and "2 keys are called 'adds'" in said and second["id"] in said
+    assert run("access", "kb", "--key", second["id"])[0] == 0 and kb.names("adds") == []

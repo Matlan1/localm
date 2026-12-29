@@ -5,8 +5,7 @@ Both delegate to localm.rag.store (the RAG plugin's own data model) directly,
 in-process - no HTTP round-trip, no dependency on the rag plugin's router being
 mounted. Only an unrestricted session has them (SAFE_RESTRICTED_TOOLS, registry.py).
 In one that runs under another key than the owner's they show the collections that key
-may use, asked at each call; a session under a key without a right to Knowledge is not
-offered them (KNOWLEDGE_TOOLS)."""
+may use, asked at each call: none for a key without a right to Knowledge."""
 
 from __future__ import annotations
 
@@ -18,30 +17,16 @@ from .base import NOTHING, ToolResult
 KNOWLEDGE_TOOLS = frozenset({"rag_list_collections", "rag_search"})
 
 
-def _may_search(key: str) -> bool:
-    """Whether the key *key* (its hash) has a right to Knowledge."""
+def _may_use(name: str, key: Optional[str]) -> bool:
+    """Whether the key *key* (its hash) may use the collection *name*; None, the owner, may."""
     from localm import auth, scopes
-    return scopes.grants(auth.scopes_for_key_hash(key) or set(), scopes.RAG_SEARCH)
-
-
-def withheld_knowledge_tools(key: Optional[str]) -> frozenset:
-    """The tools of this module a session under the key *key* (its hash; None: the owner)
-    is not offered: all of them when the key has no right to Knowledge."""
-    return frozenset() if key is None or _may_search(key) else KNOWLEDGE_TOOLS
-
-
-def _names_for(key: Optional[str]) -> list:
-    """The collections the key *key* may use; None, the owner, may use all."""
-    from localm import auth
-    from localm.rag.store import Collection, collection_names
-    names = collection_names()
+    from localm.rag.store import Collection
     if key is None:
-        return names
+        return True
     roots = auth.rag_roots_for_key_hash(key)
-    if roots is None or not _may_search(key):
-        return []
-    return [n for n in names if Collection.is_there_for(n, key)
-            and (not roots or Collection.confined_to(n, roots, sender=key))]
+    return (roots is not None and scopes.grants(auth.scopes_for_key_hash(key) or set(), scopes.RAG_SEARCH)
+            and Collection.is_there_for(name, key)
+            and (not roots or bool(Collection.confined_to(name, roots, sender=key))))
 
 
 def tool_rag_list_collections(cwd: Path, _key: Optional[str] = None) -> ToolResult:
@@ -49,9 +34,9 @@ def tool_rag_list_collections(cwd: Path, _key: Optional[str] = None) -> ToolResu
 
     Metadata only (names, doc/chunk counts, retrieval mode) - no document
     content - so this is auto-approved, the same trust tier as list_dir."""
-    from localm.rag.store import Collection
+    from localm.rag.store import Collection, collection_names
 
-    names = _names_for(_key)
+    names = [n for n in collection_names() if _may_use(n, _key)]
     if not names:
         return ToolResult.success(
             "No RAG collections have been indexed yet. Create one with: "
@@ -94,15 +79,15 @@ def tool_rag_search(cwd: Path, collection: str, query: str, k: int = 4,
     request to source a running embedding model's self-URL from, so retrieval is
     lexical-only (BM25), the same default `localm rag query` uses on the CLI
     without --embed."""
-    from localm.rag.store import Collection
+    from localm.rag.store import Collection, collection_names
     from localm.textguard import neutralise
 
     if not query.strip():
         return ToolResult.error("query must not be empty.")
 
     coll = Collection(collection)
-    if not coll.exists() or _key is not None and coll.name not in _names_for(_key):
-        available = _names_for(_key)
+    if not coll.exists() or not _may_use(coll.name, _key):
+        available = [n for n in collection_names() if _may_use(n, _key)]
         hint = (f" Available: {', '.join(available)}." if available
                 else " No collections have been indexed yet.")
         return ToolResult.error(f"No RAG collection named '{collection}'.{hint}")

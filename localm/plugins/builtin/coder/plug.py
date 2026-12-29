@@ -1226,9 +1226,6 @@ async def create_session(req: CreateSessionRequest, request: Request):
     from localm.plugins.coder.schedules import Schedules
     schedules = Schedules(owner=creating_key) if caller_grants(request, "jobs") else None
 
-    from localm.plugins.coder.tools.rag import withheld_knowledge_tools
-    knowledge_key = None if is_owner else creating_key
-
     # Agent construction scans the project (map build) - keep it off the loop
     def _new_session():
         with withheld_owner_keys(withheld):
@@ -1243,7 +1240,6 @@ async def create_session(req: CreateSessionRequest, request: Request):
                 interactive_confirm=req.interactive_confirm,
                 patch_mode=req.patch_mode,
                 restricted=restricted,
-                disabled_tools=withheld_knowledge_tools(knowledge_key),
                 browser_enabled=browser_enabled,
                 custom_instructions=req.custom_instructions,
                 verify=req.verify,
@@ -1263,7 +1259,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # The background jobs this session's agent may name to its model: every
     # job for the owner, else the ones this key's sessions started.
     session.agent.job_viewer = _jobctl.ANY if is_owner else principal
-    session.agent.knowledge_key = knowledge_key
+    session.agent.knowledge_key = None if is_owner else creating_key
     # Only the owner is asked which web search services to switch on.
     session.agent.may_choose_search = is_owner
     # Whether THIS session is itself a resume, for the join-guard above: it

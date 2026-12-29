@@ -191,7 +191,7 @@ class _CollectionIntrospection:
         found = cls._peek_meta(name, base)
         if found is None:
             return not _st.is_closed(name, base)
-        return not _st.is_closing_to(name, sender) and _CollectionLeftOut._shown_in(found[2], sender)
+        return not _st.is_closing_to(name, sender, base) and _CollectionLeftOut._shown_in(found[2], sender)
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:

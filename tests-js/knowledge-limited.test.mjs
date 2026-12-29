@@ -166,15 +166,16 @@ test("the owner chooses who may use a collection, and each click counts", async 
   assert.deepEqual(p.fields(), answers(0));
   assert.equal(p.badge(), undefined);
   await p.click("Only these keys");
-  assert.deepEqual(p.fields(), [...answers(2), ["phone", false], ["laptop", false]]);
-  await p.click("laptop");
+  assert.deepEqual(p.fields(), [...answers(2), ["phone", true], ["laptop", true]], "nobody is shut out by this click");
+  assert.equal(p.badge(), "only 2 keys");
+  await p.click("phone");
   assert.deepEqual(p.fields(), [...answers(2), ["phone", false], ["laptop", true]]);
   assert.equal(p.badge(), "only 1 key");
   await p.click("Only me");
   assert.deepEqual(p.fields(), answers(1));
   assert.equal(p.badge(), "only me");
   assert.match(p.body.textContent, /For every other key this collection does not exist/);
-  assert.deepEqual(p.sent, [["PUT", "keys", []], ["PUT", "keys", ["2"]], ["PUT", "owner", []]]);
+  assert.deepEqual(p.sent, [["PUT", "keys", ["1", "2"]], ["PUT", "keys", ["2"]], ["PUT", "owner", []]]);
 });
 
 test("a change that did not go through is told, and the page shows what still holds", async () => {
