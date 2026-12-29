@@ -194,11 +194,14 @@ def _restore_venv(install_root: Path, updates_dir: Path, code_root=None):
     except (OSError, ValueError, AttributeError) as e:
         return [f"the record of what the update replaced ({state_file}) cannot be read: "
                 f"{e}"], None
-    deps, torch = comps.get("venv"), comps.get("pytorch")
-    if not deps and not torch:
-        return [], None
     held = _held_version(updates_dir)
     if state.get("backup_version") and held and state["backup_version"] != held:
+        return [], None
+    if state.get("lost_earlier"):
+        return [f"the record of what the update replaced ({state_file}) could not be read "
+                "earlier, so those packages cannot be put back"], None
+    deps, torch = comps.get("venv"), comps.get("pytorch")
+    if not deps and not torch:
         return [], None
     uc = _load_helper(install_root, "updater_components", code_root)
     if uc is None or not hasattr(uc, "venv_changes"):

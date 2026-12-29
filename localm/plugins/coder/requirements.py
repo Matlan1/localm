@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import textfile
+from localm import textfile
 
 MAX_REQUIREMENTS = 20
 _MAX_REQUIREMENT_CHARS = 600

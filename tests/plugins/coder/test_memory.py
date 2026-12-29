@@ -279,7 +279,7 @@ def test_unreadable_memory_file_is_reported_not_swallowed(tmp_path):
     def boom(*a, **kw):
         raise OSError("permission denied")
 
-    with patch.object(Path, "read_text", boom):
+    with patch.object(Path, "read_bytes", boom):
         assert load_memory(tmp_path) == ""        # degrades, does not crash
         assert "could not be read" in memory_warning(tmp_path)
 
@@ -415,3 +415,103 @@ def test_agent_warns_once_more_after_remember_pushes_it_over(tmp_path):
         agent.remember("x" * (_MAX_MEMORY_CHARS + 500))
 
     assert "omitted" in _memory_warnings(warn2)
+
+
+# ---- notes a person wrote in another encoding ------------------------------ #
+
+# What Windows PowerShell 5.1 writes with ">", and an editor that saves in the code page.
+_ENCODINGS = {"utf-16": (b"\xff\xfe", "utf-16-le"), "utf-8-bom": (b"\xef\xbb\xbf", "utf-8"),
+              "windows-1252": (b"", "cp1252")}
+
+
+@pytest.mark.parametrize("encoding", _ENCODINGS)
+def test_notes_in_their_own_encoding_are_read_and_kept_in_it(tmp_path, encoding):
+    mark, codec = _ENCODINGS[encoding]
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes(mark + "- use tabs f\u00fcr Gr\u00f6\u00dfen\r\n".encode(codec))
+
+    assert load_memory(tmp_path) == "- use tabs f\u00fcr Gr\u00f6\u00dfen"
+    assert memory_warning(tmp_path) == ""
+    remember(tmp_path, "ship on Friday")
+    assert notes.read_bytes() == mark + "- use tabs f\u00fcr Gr\u00f6\u00dfen\r\n- ship on Friday\r\n".encode(codec)
+    assert forget(tmp_path, "tabs")[1] == 1
+    assert notes.read_bytes() == mark + "- ship on Friday\r\n".encode(codec)
+
+
+def test_a_character_the_encoding_cannot_hold_is_refused_and_changes_nothing(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes("- Gr\u00f6\u00dfe\r\n".encode("cp1252"))
+
+    with pytest.raises(OSError, match=r"Windows-1252\) cannot hold"):
+        remember(tmp_path, "arrow \u2192")
+
+    assert notes.read_bytes() == "- Gr\u00f6\u00dfe\r\n".encode("cp1252")
+
+
+def test_notes_that_are_no_text_are_reported_and_left_as_they_are(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes(b"\x00\x01\x02 not text")
+
+    assert load_memory(tmp_path) == ""
+    assert "could not be read" in memory_warning(tmp_path)
+    for change in (lambda: remember(tmp_path, "x"), lambda: forget(tmp_path, "x")):
+        with pytest.raises(OSError, match="is not a text file"):
+            change()
+    assert notes.read_bytes() == b"\x00\x01\x02 not text"
+
+
+def test_a_session_shows_notes_in_utf16(tmp_path):
+    from localm.plugins.coder.sessions import CoderSession
+
+    (tmp_path / "LOCALCODER.md").write_bytes(b"\xff\xfe" + "- use tabs\r\n".encode("utf-16-le"))
+    session = CoderSession.__new__(CoderSession)
+    session.cwd = tmp_path
+    session.agent = MagicMock(_memory="- use tabs", _data_hidden=lambda: None)
+
+    shown = session.memory()
+
+    assert shown["text"] == "- use tabs\n" and shown["unreadable"] is False
+
+
+def test_a_utf8_file_with_one_odd_byte_is_read_as_utf8_and_keeps_the_byte(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    mixed = "- Gr\u00f6\u00dfen und \u0445\u043e\u0440\u043e\u0448\u043e \u00e4\n".encode("utf-8") + b"- caf\xe9 \x81\n"
+    notes.write_bytes(mixed)
+
+    assert load_memory(tmp_path) == "- Gr\u00f6\u00dfen und \u0445\u043e\u0440\u043e\u0448\u043e \u00e4\n- caf\ufffd \ufffd"
+    assert "not UTF-8" in memory_warning(tmp_path)
+    remember(tmp_path, "sch\u00f6n")
+    assert notes.read_bytes() == mixed + "- sch\u00f6n\n".encode("utf-8")
+    assert forget(tmp_path, "gr\u00f6\u00dfen")[1] == 1
+    assert notes.read_bytes() == b"- caf\xe9 \x81\n" + "- sch\u00f6n\n".encode("utf-8")
+
+
+def test_a_byte_that_reads_as_a_line_break_does_not_cut_a_note(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes(b"- one \x85 two \x81\n- three\n")
+
+    assert forget(tmp_path, "two")[1] == 1
+
+    assert notes.read_bytes() == b"- three\n"
+
+
+def test_a_note_of_two_lines_ends_both_the_files_way(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes(b"- a\r\n")
+
+    remember(tmp_path, "b\nc")
+
+    assert notes.read_bytes() == b"- a\r\n- b\r\nc\r\n"
+
+
+def test_the_page_shows_the_words_the_model_reads(tmp_path):
+    from localm.plugins.coder.sessions import CoderSession
+
+    (tmp_path / "LOCALCODER.md").write_bytes("- Gr\u00f6\u00dfe z\u00e4hlt \u00fcberall\n".encode("utf-8") + b"- \xe9\n")
+    session = CoderSession.__new__(CoderSession)
+    session.cwd = tmp_path
+    session.agent = MagicMock(_memory=load_memory(tmp_path), _data_hidden=lambda: None)
+
+    shown = session.memory()
+
+    assert shown["text"].strip() == shown["injected"] == "- Gr\u00f6\u00dfe z\u00e4hlt \u00fcberall\n- \ufffd"

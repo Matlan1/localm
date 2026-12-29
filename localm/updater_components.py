@@ -63,6 +63,8 @@ _checked_in_process: set = set()
 # Seconds a failed first-start update waits before the next start tries again.
 RETRY_AFTER_S = 3600.0
 STATE_FILE = "state.json"
+# Tries of the replace of a state file, 50 ms apart.
+_REPLACE_TRIES = 20
 # Marks a venv copy a snapshot made; holds that snapshot folder's path.
 COPY_MARKER = ".localm-venv-copy"
 # The folder, in a snapshot, that keeps the uv folder of the install.
@@ -579,6 +581,31 @@ def _sdcpp():
 
 def _platform() -> Optional[str]:
     return _sdcpp().platform_key()
+
+
+def _write_state(path: Path, state: dict) -> None:
+    """Make the state file *path* hold *state*: all of it, or what it held
+    before. A replace Windows refuses because another program holds the file is
+    tried again. Raises OSError."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(state))
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(_REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == _REPLACE_TRIES - 1:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as e:
+            _warn("update: could not remove %s: %s", tmp, e)
 
 
 def _read_json(path: Path) -> Optional[dict]:
@@ -2145,13 +2172,13 @@ def record_changes(src, name: str, root) -> None:
     state = _read_json(src / STATE_FILE)
     info = (state or {}).get("components", {}).get(name) if state else None
     copy = _own_copy(info, src)
-    if info is None or copy is None:
+    if state is None or info is None or copy is None:
         raise OSError(f"{src} holds no venv copy for {name}")
     changed = venv_changes(copy, Path(root) / ".venv", own=name == DEPS)
     if changed is None:
         raise OSError(f"could not read the packages of {Path(root) / '.venv'}")
     info["dists"] = changed
-    (src / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+    _write_state(src / STATE_FILE, state)
 
 
 def backup_version(backup_dir) -> Optional[str]:
@@ -2173,14 +2200,17 @@ def snapshot_is_for(src, version: Optional[str]) -> bool:
     return not kept or not version or kept == version
 
 
-def snapshot_readable(src) -> bool:
-    """False when the snapshot *src* has a state file that cannot be read (what
-    it keeps cannot be restored); True when it is readable or absent."""
+def snapshot_readable(src, version: Optional[str] = None) -> bool:
+    """False when the snapshot *src* has a state file that cannot be read, or
+    one that marks an earlier record as lost and belongs to the backup of
+    *version* (:func:`snapshot_is_for`): what it kept cannot be restored. True
+    otherwise, also without a state file."""
     path = Path(src) / STATE_FILE
     if not path.exists():
         return True
     state = _read_json(path)
-    return isinstance(state, dict) and isinstance(state.get("components"), dict)
+    return (isinstance(state, dict) and isinstance(state.get("components"), dict)
+            and not (state.get("lost_earlier") and snapshot_is_for(src, version)))
 
 
 def _restore_deps(installed_root: Path, src: Path, info: dict, say: Callable) -> list:
@@ -2288,15 +2318,24 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
     ``<dest>/state.json``. An earlier snapshot in *dest* is discarded first;
     with *add* it is kept instead and only the components it does not hold yet
     are added (what it already holds is the older state, the one a rollback
-    needs). *for_backup* names the version the update backup holds
-    (:func:`snapshot_is_for`). Raises OSError; what this call kept is removed
-    again when the snapshot cannot be completed."""
+    needs). With *add*, an earlier record that cannot be read is first replaced
+    by one marking it as lost (:func:`snapshot_readable` is then False), before
+    anything is removed or copied. *for_backup* names the version the update
+    backup holds (:func:`snapshot_is_for`). Raises OSError; what this call kept
+    is removed again when the snapshot cannot be completed."""
     dest = Path(dest)
     root = Path(root)
     loaded = _read_json(dest / STATE_FILE) if add else None
     fresh = not loaded or not isinstance(loaded.get("components"), dict)
     state: dict = {"root": str(root.resolve()), "components": {}}
-    if fresh:
+    if add and fresh and (dest / STATE_FILE).exists():
+        state["lost_earlier"] = True
+        if for_backup:
+            state["backup_version"] = for_backup
+        _write_state(dest / STATE_FILE, state)
+        _empty_but_for_state(dest)
+        fresh = False
+    elif fresh:
         discard(dest)
     elif loaded is not None:
         state = loaded
@@ -2319,7 +2358,7 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
                 state["components"][name] = _snapshot_uv(root, dest)
             else:
                 state["components"][name] = {}
-            (dest / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+            _write_state(dest / STATE_FILE, state)
     except (OSError, shutil.Error) as e:
         if fresh:
             discard(dest)
@@ -2331,11 +2370,26 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
                               else root / ".venv", dest,
                               "deps" if name == DEPS else ""))})
             try:
-                (dest / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+                _write_state(dest / STATE_FILE, state)
             except OSError as w:
                 _warn("update: could not rewrite the kept components state %s: %s", dest, w)
         raise OSError(str(e)) from None
     return state
+
+
+def _empty_but_for_state(src: Path) -> None:
+    """Remove everything in the snapshot folder *src* except its state file. What
+    cannot be removed is reported in the log."""
+    for entry in src.iterdir():
+        if entry.name == STATE_FILE:
+            continue
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(_long(entry))
+            else:
+                entry.unlink()
+        except OSError as e:
+            _warn("update: could not remove %s: %s", entry, e)
 
 
 def restore(src, *, root, home=None, say: Optional[Callable] = None,
