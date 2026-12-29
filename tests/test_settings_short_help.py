@@ -57,7 +57,7 @@ NOT_AN_EXPLANATION = {
     "settings.bug.attach.warning", "settings.bug.sendAnywayHelp",
     "settings.feedback.reviewHelp", "settings.perf.backendLabel", "settings.recentErrors.empty",
     "settings.companion.installHint", "settings.companion.pairingHelp",
-    "settings.parts.help", "settings.parts.lastSteps",
+    "settings.keys.knowledgeNote", "settings.parts.help", "settings.parts.lastSteps",
     "settings.integrity.notChecked", "settings.integrity.repairStops", "settings.update.versionLabel",
 }
 

@@ -304,7 +304,7 @@ def test_rag_embedding_status_does_not_freeze_event_loop(monkeypatch):
     from localm.plugins.builtin.rag import plug as ragplug
 
     endpoint = None
-    for route in ragplug._router.routes:
+    for route in ragplug._router.routes + ragplug._search_router.routes:
         if getattr(route, "path", None) == "/api/rag/embedding" \
                 and "GET" in getattr(route, "methods", ()):
             endpoint = route.endpoint
