@@ -764,7 +764,7 @@ class CoderSession:
         attribution appears.
         """
         from .agent.constants import HOOK_RUN_TOOL
-        from .agent.execution import current_call_id
+        from .agent.execution import current_call_id, note_unasked
         from .asks import Question, current_question
         from .display import exact_approval_required, names_off, search_question
         exact = exact_approval_required()
@@ -772,10 +772,12 @@ class CoderSession:
         # Tools granted "always allow" earlier in the session skip the flow,
         # except for a call that needs an approval of its own.
         if call.name in self.allowed_tools and not exact:
-            who = f"sub-agent '{agent}': " if agent else ""
-            self._push({"type": "info",
-                        "text": f"{who}{call.name} auto-approved "
-                                "(always-allow granted this session)"})
+            note_unasked("session")
+            command = call.args.get("command")
+            if agent and isinstance(command, str):
+                # A sub-agent has no step on the page that could say it.
+                self._push({"type": "info", "code": "child_unasked", "name": agent, "command": command,
+                            "text": f"sub-agent '{agent}': {command} ran without asking"})
             return True
         pending = _PendingConfirm(
             id=uuid.uuid4().hex[:8],

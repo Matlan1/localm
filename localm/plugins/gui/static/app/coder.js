@@ -2905,7 +2905,7 @@ export function coderLogToMarkdown(log, header) {
     if (ev.type === "tool_call" && ev.call_id) calledIds.add(ev.call_id);
   }
   const resultLine = ev => `  - ${ev.ok ? t("coder.export.ok") : t("coder.export.failed")}` +
-    (ev.summary ? `: ${ev.summary}` : "");
+    (ev.summary ? `: ${ev.summary}` : "") + (ev.unasked ? ` (${t("coder.step.unasked")})` : "");
   for (const ev of log) {
     if (ev.type === "user") {
       lines.push(`**${t("coder.export.you")}${ev.queued ? t("coder.export.queuedSuffix") : ""}**: ${ev.text}`, "");

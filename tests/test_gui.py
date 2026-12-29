@@ -302,9 +302,8 @@ class TestCoderQoL:
         events = _drain(session, until_types={"final"})
         # The second write_file must NOT raise another confirmation
         assert not any(e["type"] == "confirm_request" for e in events)
-        auto = [e for e in events if e["type"] == "info"
-                and "always-allow" in e.get("text", "")]
-        assert auto, "expected the auto-approve info event"
+        steps = [e for e in session.history if e["type"] == "tool_result"]
+        assert [e.get("unasked") for e in steps] == [None, "session"]
         assert (tmp_path / "b.txt").is_file()
         assert "write_file" in session.info()["allowed_tools"]
 

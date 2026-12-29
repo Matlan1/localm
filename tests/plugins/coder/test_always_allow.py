@@ -413,3 +413,65 @@ def test_the_page_has_words_for_every_reason_and_box(lang):
         for code in set(BOXES) - {"tool"}:
             box = asks.Box(code, {"job": "{job}"}, (), frozenset())
             assert words[f"coder.askBox.{code}"].lower() == asks.Question((), box).box_line()
+
+
+def _steps(agent):
+    """What the page is told of each step from now on: why it ran without a question, if it did."""
+    events = []
+    agent.on_event = events.append
+    return lambda: [e.get("unasked") for e in events if e["type"] == "tool_result"]
+
+
+def test_a_step_says_that_the_tool_was_allowed_for_the_session(tmp_path):
+    session = CoderSession(tmp_path, _Backend(), auto_approve=False)
+    try:
+        told = _steps(session.agent)
+        session.allowed_tools.add("run_shell")
+        assert _does(session.agent, *SHELL).ok
+        assert told() == ["session"]
+    finally:
+        session.close()
+
+
+def test_a_step_says_it_too_when_a_question_with_a_reason_was_answered_always(tmp_path, monkeypatch):
+    agent = _made(tmp_path, _Person(always=True))
+    told = _steps(agent)
+    _outside(monkeypatch, agent)
+    assert _does(agent, *SHELL).ok and _does(agent, *SHELL).ok
+    assert told() == [None, "session"], "the first was asked about, the second was not"
+
+
+def test_a_step_says_it_too_after_always_in_the_terminal(tmp_path, monkeypatch):
+    agent = _made(tmp_path, None, auto=False)
+    told = _steps(agent)
+    monkeypatch.setattr(display.console, "input", lambda *a, **k: "a")
+    assert _does(agent, *SHELL, interactive=True).ok and _does(agent, *SHELL, interactive=True).ok
+    assert told() == [None, "session"]
+
+
+def test_a_step_that_did_not_run_says_nothing_of_a_question(tmp_path, monkeypatch):
+    session = CoderSession(tmp_path, _Backend(), auto_approve=False)
+    try:
+        session.allowed_tools.add("run_shell")
+        told = _steps(session.agent)
+        monkeypatch.setattr(Agent, "_stopped_by_switch", lambda self, call, tool_def, interactive: (
+            self._step_ended(call, "not_run", "not run") or ToolResult.error("off")))
+        assert not _does(session.agent, *SHELL).ok
+        assert told() == [None]
+    finally:
+        session.close()
+
+
+def test_a_step_that_never_asks_says_nothing_of_a_question(tmp_path):
+    agent = _made(tmp_path, _Person(), auto=False)
+    told = _steps(agent)
+    assert _does(agent, "list_dir", {"path": "."}).ok
+    assert told() == [None]
+
+
+def test_a_saved_conversation_keeps_why_a_step_ran_without_a_question():
+    from localm.plugins.coder import kept_page
+    step = {"type": "tool_result", "tool": "run_shell", "call_id": "c1", "ok": True, "unasked": "session"}
+    call = {"type": "tool_call", "tool": "run_shell", "args": {"command": "make a"}, "call_id": "c1"}
+    shown = kept_page.played(json.loads(json.dumps(kept_page.kept([call, step]))))
+    assert [e.get("unasked") for e in shown if e["type"] == "tool_result"] == ["session"]
