@@ -149,6 +149,7 @@ def _build_fake(launcher_mod, **overrides):
         pass
 
     fake = _Fake()
+    fake._start_note = ""
     fake.messages = []
     fake.status_msg = lambda text, error=False: fake.messages.append((text, error))
     for key, val in base.items():
