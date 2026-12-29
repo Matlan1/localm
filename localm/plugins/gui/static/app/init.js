@@ -58,6 +58,10 @@ const _rawFetch = boundedFetch(window.fetch.bind(window));
 window.__localmRawFetch = _rawFetch;
 window.fetch = async function (input, init) {
   const res = await _rawFetch(input, init);
+  // A server whose restart could not start yet: the reconnect overlay says so.
+  if (res.status === 503 && !window.__localmLocked && _sameOriginUrl(_requestUrl(input))) {
+    _seeRestartWaiting(res.clone());
+  }
   try {
     const hdrs = init && init.headers;
     const sent = hdrs instanceof Headers ? hdrs.get("X-CSRF-Token")
@@ -536,6 +540,17 @@ window.fetchWhoami = fetchWhoami;
 // How many consecutive REACHABLE polls to accept as "the server came back" when
 // there is no per-process id to compare against (the sawDown path, or a /whoami
 // answer with no instance_id).
+async function _seeRestartWaiting(res) {
+  try {
+    if (!(await res.json()).restart_waiting) return;
+  } catch {
+    return;                                                 // some other 503
+  }
+  const who = await fetchWhoami();
+  onServerUnreachable(who && who.instance_id ? { priorInstanceId: who.instance_id }
+    : { sawDown: true });
+}
+
 const _UP_POLLS_WITHOUT_DOWN = 3;   // ~9s at the 3s poll interval
 const _RESTART_OVERDUE_MS = 120000; // without any answer: the overlay says so
 
@@ -576,6 +591,7 @@ export function onServerUnreachable(opts) {
   const priorInstanceId = opts && opts.priorInstanceId;
   let upPolls = 0;
   let silentSince = 0;
+  let saysWaiting = false;
   _reconnectTimer = setInterval(async () => {
     if (priorInstanceId) {
       const who = await fetchWhoami();
@@ -590,7 +606,14 @@ export function onServerUnreachable(opts) {
       if (silentSince && note) note.textContent = "";
       silentSince = 0;
       if (who.instance_id) {
-        if (who.instance_id === priorInstanceId) return;    // still the OLD process - keep waiting
+        if (who.instance_id === priorInstanceId) {          // still the OLD process - keep waiting
+          if (note && (who.restart_waiting || saysWaiting)) {
+            note.textContent = who.restart_waiting
+              ? t("reconnect.restartWaiting", { reason: who.restart_waiting }) : "";
+            saysWaiting = !!who.restart_waiting;
+          }
+          return;
+        }
         // a different instance_id: this IS the new process
       } else if (++upPolls < _UP_POLLS_WITHOUT_DOWN) {
         return;                                             // no id to compare - bounded fallback

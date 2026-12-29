@@ -75,10 +75,13 @@ def register(app: FastAPI, ctx) -> None:
         ``/v1/instances/status``."""
         from localm import instances
         st = request.app.state
-        return instances.whoami_payload(
+        said = instances.whoami_payload(
             instance_id=getattr(st, "instance_id", None),
             mode=getattr(st, "instance_mode", None),
         )
+        if _hs.restart_waiting:
+            said["restart_waiting"] = _hs.restart_waiting
+        return said
 
     # ---------------------------------------------------------------- #
     #  Surface management: on-demand GUI mount                           #

@@ -542,9 +542,8 @@ def _stop_leftover_coder_jobs(crash_dir) -> int:
 
 # What run_server armed for the server it is serving: (the arguments of
 # _arm_crash_guard, the crash watchdog's process, the time.monotonic() it began
-# serving), or None. _rearm_lock serialises arming it again.
+# serving), or None.
 _guard: Optional[tuple] = None
-_rearm_lock = threading.Lock()
 
 
 def _arm_crash_guard(bugreport, host: str, port: int, tls: bool,
@@ -571,21 +570,6 @@ def watchdog_pid() -> Optional[int]:
     guard = _guard
     watchdog = guard[1] if guard else None
     return watchdog.pid if watchdog is not None and watchdog.poll() is None else None
-
-
-def rearm_crash_guard() -> None:
-    """Arm the crash guard again, with a new crash watchdog, for the server that
-    run_server is serving, for a caller that disarmed the guard and goes on serving.
-    The earlier watchdog, when it still runs, is ended first. Nothing when no server
-    is serving or it is stopping. Thread-safe."""
-    with _rearm_lock:
-        if _guard is None or _stopping or _stop_requested:
-            return
-        args, watchdog, since = _guard
-        if watchdog is not None and watchdog.poll() is None:
-            watchdog.terminate()
-            watchdog.wait(timeout=10)
-        _arm_crash_guard(*args, up_for=time.monotonic() - since)
 
 
 def run_server(

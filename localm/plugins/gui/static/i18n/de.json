@@ -3089,6 +3089,7 @@
   "reconnect.reload": "Neu laden",
   "reconnect.unreachable": "LocaLM antwortet nicht. Vielleicht startet es gerade, oder es ist beendet. Es wird weiter versucht...",
   "reconnect.notBack": "LocaLM ist seit 2 Minuten nicht zurückgekommen. Es wird weiter versucht.",
+  "reconnect.restartWaiting": "LocaLM startet neu. Der Start ist noch nicht gelungen: {reason}. Es wird weiter versucht.",
   "reconnect.reset": "Abmelden und Schlüssel neu eingeben",
   "reconnect.shutDown": "LocaLM wurde beendet. Starten Sie es erneut und laden Sie dann diese Seite neu.",
   "reconnect.stillDown": "LocaLM läuft noch nicht. Starten Sie es, und klicken Sie dann auf „Neu laden“.",
