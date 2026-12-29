@@ -124,6 +124,20 @@ def _wait_for(path, seconds=60):
         time.sleep(0.05)
 
 
+def test_wait_for_reads_again_while_the_file_cannot_be_opened(tmp_path, monkeypatch):
+    path = tmp_path / "pid"
+    path.write_text("7", encoding="utf-8")
+    refusals = [PermissionError(13, "in use"), FileNotFoundError(2, "gone")]
+    real = type(path).read_text
+
+    def read(self, *args, **kw):
+        if refusals:
+            raise refusals.pop()
+        return real(self, *args, **kw)
+    monkeypatch.setattr(type(path), "read_text", read)
+    assert _wait_for(path, seconds=10) == "7" and not refusals
+
+
 def _wait_until_unlisted(pid, seconds=30):
     """Wait until the system no longer lists the ended process *pid*."""
     deadline = time.monotonic() + seconds
