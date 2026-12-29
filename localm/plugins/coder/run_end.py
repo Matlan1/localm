@@ -293,8 +293,8 @@ _TESTS = (r"(?:(?:any|all|some)\s+(?:of\s+)?)?(?:(?:the|your|my|our|these|those)
           r"(?:tests?|test\s+suite|suite)")
 _EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands"
                r"|" + _TESTS)
-_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as(?!\s+(?:root|admin\w*|sudo|an?)\b)|since"
-         r"|for\s+(?:now|me)|before\s+I|while\s+doing\s+(?:it|that|so))\b))")
+_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as(?!\s+(?:an?\s+(?:\w+\s+)?)?(?:root|admin\w*|sudo|user)\b)|since"
+         r"|for\s+(?:now|me)|before\s+I|while\s+doing\s+(?:it|that))\b))")
 _ORDER = re.compile(
     r"^(?:(?:please|ok|so),?\s)?(?P<nothing>run\snothing)(?=(?:\sat\sall)?(?:[.!]*$|,\s(?:just|only)\s(?:edit|change|fix|write|read|look)\b))|(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
     r"(?P<order>(?:do\s?not|don'?t|never|no\sneed\sto|^you\smust(?:\snot|n'?t)|^I\s(?:do\snot|don'?t)\swant\syou\sto)\s"

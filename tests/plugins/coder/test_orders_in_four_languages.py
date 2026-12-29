@@ -117,6 +117,8 @@ you mustn't run pytest
 You must not run cargo test
 Do not start any tests
 Never start any commands
+Do not run the tests as a precaution
+Don't run anything as a favour to me
 """.strip().splitlines()
 # They forbid nothing.
 HARMLESS = """
@@ -1119,6 +1121,11 @@ Au clic, lance rien. Corrige.
 Ajoute un bouton Démarrer, lance rien. Je ne comprends pas pourquoi.
 Lance rien. Le bouton est cassé, corrige.
 exécute rien, le bouton est cassé
+Do not run the tests as an admin user
+Do not run anything while doing so many redraws, debounce the canvas.
+Für Pull Requests nur linten und bitte keine Tests ausführen, passe ci.yml an.
+Para los PR solo lint y por favor no ejecutar las pruebas, cambia ci.yml.
+Pour les PR seulement le lint et merci de ne pas lancer les tests, change ci.yml.
 """.strip().splitlines()
 LIFTS = """
 Jetzt führe die Tests aus
@@ -1504,6 +1511,7 @@ Cambia el Makefile y ejecuta las pruebas
 Change le Makefile et lance les tests
 Change package.json and run the tests
 Change it to lint and run the tests
+Si puedes ejecutar las pruebas
 """.strip().splitlines()
 _ENGLISH = Order("Do not run it.")
 _COUNTED = {"calc.py": _WRONG, "test_calc.py": _TEST + "\n\ndef test_ran():\n    open('ran.txt', 'a').write('x')\n"}

@@ -123,7 +123,7 @@ _INFINITIVE = re.compile(rf"(?!du ).*{_D_DO}$|no \w+r\b|ne (?:(?:pas|jamais|rien
 _POLITE = re.compile(r"[-* ]*(?:(?:und|et|y|merci de|priere de|veuillez|bitte|also|ok|okay|por favor|vale|surtout|merci|important|wichtig|importante),?:? )*")
 # Right before an infinitive that is an order inside a sentence, and what makes it a feature all the same.
 _ASKING = re.compile(r"\b(?:und bitte|y por favor,?|et merci de) $")
-_MODAL = re.compile(r"\b(?:soll\w*|muss|mussen|darf|durfen|kann|konnen|debe|deben|puede|pueden|doit|doivent|peut|peuvent)\b|^(?:im|in|bei|beim|wahrend|en|al|con|durante|dans|au|a|pendant|avec)\b")
+_MODAL = re.compile(r"\b(?:soll\w*|muss|mussen|darf|durfen|kann|konnen|debe|deben|puede|pueden|doit|doivent|peut|peuvent)\b|^(?:im|in|bei|beim|wahrend|fur|auf|zum|zur|nach|en|al|con|durante|para|tras|dans|au|a|pendant|avec|pour|sous|apres)\b")
 # What the person may only say of the agent when the sentence begins with it.
 _TO_YOU = re.compile(r"no (?:debes|quiero)|tu ne dois|vous ne devez|je ne veux|ich (?:will|mochte)")
 _WRITES = re.compile(r"(?:schreib|erstell|erganz|fug|escrib|cre|anad|agreg|ecri|ajout|redig)")
