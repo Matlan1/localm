@@ -383,8 +383,11 @@ def test_the_page_gets_reasons_and_box_and_its_answer_counts(tmp_path, monkeypat
         assert card is not None and done[0].ok
         assert card["reasons"] == [{"code": "outside", "args": {}}] and card["exact"] is True
         assert card["box"] == {"code": "tool", "args": {"tool": "write_file"}, "also": ["outside"]}
-        assert session.allowed_tools == set() and _does(session.agent, *OTHER).ok
+        later = threading.Thread(target=lambda: done.append(_does(session.agent, *OTHER)), daemon=True)
+        later.start()
+        later.join(20)
         assert len([e for e in session.history if e["type"] == "confirm_request"]) == 1
+        assert session.allowed_tools == set() and done[1].ok
         from localm.plugins.coder import kept_page
         [asked] = [e for e in kept_page.kept(list(session.history)) if e["type"] == "asked"]
         assert asked["reasons"] == card["reasons"]
