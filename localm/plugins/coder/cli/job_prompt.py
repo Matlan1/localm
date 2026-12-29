@@ -15,6 +15,19 @@ _CHOICES = {"k": "keep", "s": "with_run", "": "with_run", "n": "stop"}
 _SCOPES = {"": "job", "j": "job", "s": "session", "p": "project"}
 
 
+def terminal_answers() -> bool:
+    """Whether someone can read a question and type the answer: stdin is a terminal
+    a person types at (``bugreport.stdin_is_interactive``, which the Windows NUL
+    device is not) and stdout is a terminal. Never raises."""
+    import sys
+
+    from localm.bugreport import stdin_is_interactive
+    try:
+        return stdin_is_interactive() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def _read(prompt: str) -> Optional[str]:
     try:
         return console.input(escape(prompt)).strip().lower()
@@ -57,13 +70,9 @@ def ask_on_terminal(rec: dict) -> Optional[tuple[str, str]]:
 
 def can_ask(*, ci: bool, output_format: Optional[str]) -> bool:
     """Whether someone at a terminal can answer a question in this run."""
-    import sys
     if ci or output_format in ("json", "jsonl"):
         return False
-    try:
-        return sys.stdin.isatty() and sys.stdout.isatty()
-    except (AttributeError, ValueError):
-        return False
+    return terminal_answers()
 
 
 def ask_pending(agent) -> None:

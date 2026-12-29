@@ -504,6 +504,7 @@ def test_the_terminal_says_it_and_takes_the_same_answers(tmp_path, monkeypatch, 
     agent.restricted = False
     for stream in (sys.stdin, sys.stdout):
         monkeypatch.setattr(stream, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _text: typed)
     kept_cli.say_kept_asks(agent)
     said = " ".join(capsys.readouterr().out.split())

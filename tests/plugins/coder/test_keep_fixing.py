@@ -529,7 +529,7 @@ def test_the_question_of_a_terminal_session(tmp_path, monkeypatch, typed, termin
     monkeypatch.setattr(repl, "_setup_readline", lambda _agent: None)
     monkeypatch.setattr(repl, "_stdin_has_buffered_data", lambda: ahead)
     monkeypatch.setattr(repl, "print_info", lambda text, **_k: said.append(text))
-    monkeypatch.setattr(repl.sys, "stdin", type("Input", (), {"isatty": lambda self: terminal})())
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: terminal)
     repl._repl(agent)
     assert done == ran
     assert [s for s in said if "Keep fixing" in s] == ["Tests fail: test_add. Keep fixing? [y/N]"] * asked
@@ -554,6 +554,6 @@ def test_the_terminal_asks_again_after_a_start_that_failed(tmp_path, monkeypatch
     monkeypatch.setattr(repl, "_setup_readline", lambda _agent: None)
     monkeypatch.setattr(repl, "_stdin_has_buffered_data", lambda: False)
     monkeypatch.setattr(repl, "print_info", lambda text, **_k: said.append(text))
-    monkeypatch.setattr(repl.sys, "stdin", type("Input", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: True)
     repl._repl(agent)
     assert len([s for s in said if "Keep fixing" in s]) == 2

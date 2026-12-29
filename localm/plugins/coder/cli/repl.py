@@ -302,8 +302,9 @@ def _asks_keep_fixing(agent: Agent) -> bool:
     """Ask, above the next input line, whether to go on until the tests of the last run
     pass. Returns whether it was asked: not with a goal of its own, not without a
     terminal, and not when the person has typed something already."""
+    from localm.bugreport import stdin_is_interactive
     if (agent.goal_cmd is not None or not agent.may_keep_fixing()
-            or not sys.stdin.isatty() or _stdin_has_buffered_data()):
+            or not stdin_is_interactive() or _stdin_has_buffered_data()):
         return False
     names = [name for red in agent._run_end.tests()["red"] for name in red["tests"]]
     more = f" and {len(names) - 3} more" if len(names) > 3 else ""
