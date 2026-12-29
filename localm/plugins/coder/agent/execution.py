@@ -83,6 +83,8 @@ from .scope import _leads_to_scope, _scope_pattern
 _LANGUAGE_NOTE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "edit_files",
                                   "patch_file"})
 
+# The files a question names at most of those a search_replace could not read.
+_UNREAD_NAMED = 5
 # Held while an agent's _session_allowed set is changed or copied.
 _SESSION_ALLOWED_LOCK = threading.Lock()
 _CALL_CONTEXT = threading.local()
@@ -1416,7 +1418,7 @@ class _ExecutionMixin:
             print_tool_call(call.name, call.args)
         elif self.report_progress and self.on_event is None:
             if self.progress_sink is not None:
-                self._say_progress(tool_call_text(call.name, call.args))
+                self._say_progress(tool_call_text(call.name, call.args), work=True)
             else:
                 print_progress_tool_call(call.name, call.args)
         self._step_called(call)
@@ -1846,14 +1848,33 @@ class _ExecutionMixin:
                 return settled
             if settled:
                 needs_confirm, waived = False, ""
-        # A call certain to fail is answered, not put to a person. Never for one
-        # that reaches localm's own data: the answer quotes the file.
-        if needs_confirm and data_hit is None:
-            doomed = self._pre_confirm_refusal(call)
+        # A call certain to fail or to change nothing is answered, not put to a
+        # person. For one that reaches localm's own data only a file that cannot
+        # be read counts, and the answer quotes nothing of it.
+        finds_nothing = only_looks = False
+        if needs_confirm:
+            preview = self._replace_preview(call) if data_hit is None else None
+            if data_hit is not None:
+                doomed = self._unread_target(call)
+            elif preview is not None:
+                doomed = None if preview.ok else preview.output
+                finds_nothing = preview.ok and preview.outcome == NOTHING
+                if preview.unread:
+                    names = ", ".join(preview.unread[:_UNREAD_NAMED])
+                    more = ", ..." if len(preview.unread) > _UNREAD_NAMED else ""
+                    question.reasons += (Reason("unread", TOOL, {"files": names + more}),)
+            else:
+                doomed = self._pre_confirm_refusal(call)
+            from ..tools.files import flag_is_set
+            only_looks = finds_nothing or (data_hit is None and call.name == "search_replace"
+                                           and flag_is_set(call.args.get("dry_run")))
+            if only_looks:
+                needs_confirm = False
             if doomed is not None:
                 result = self._track_tool_failure(call, ToolResult.error(doomed))
                 if not can_ask:
-                    return self._deny_unconfirmed(call, result, "unconfirmable")
+                    return self._deny_unconfirmed(
+                        call, result, "unconfirmable" if data_hit is None else "localm-data")
                 if interactive:
                     print_tool_error(call.name, result.output)
                 self._step_ended(call, NOT_RUN, "not run: the call cannot succeed",
@@ -2028,6 +2049,8 @@ class _ExecutionMixin:
         # Inject hidden runtime args into specific tools, AFTER the copy so a
         # model-supplied "_parent_agent" cannot win.
         args = dict(call.args)
+        if only_looks:
+            args["dry_run"] = True
         if call.name in _PARENT_AGENT_TOOLS:
             args["_parent_agent"] = self
         # The task-list tools operate on THIS session's state (tools/tasks.py),
@@ -2109,6 +2132,9 @@ class _ExecutionMixin:
         except Exception as e:
             result = ToolResult.error(f"Tool error: {e}")
         duration_s = time.monotonic() - t_start
+        if finds_nothing and result.changes:
+            result = ToolResult.error(
+                "search_replace changed nothing: the files changed while it ran. Send the call again.")
 
         if snapshots and not result.ok:
             self._drop_unchanged_undo_entries(undo_call_id)
@@ -2125,7 +2151,8 @@ class _ExecutionMixin:
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
         result = self._with_names_left(call, result, snapshots)
-        result = self._run_post_tool_hooks(call, result, interactive)
+        if not only_looks:
+            result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:
             key = _call_key(call)
@@ -2481,6 +2508,41 @@ class _ExecutionMixin:
             path, before, content, [self._message_text(m) for m in shown],
             flag_is_set(call.args.get("allow_shrink")))
 
+    def _replace_preview(self, call: ToolCall) -> Optional[ToolResult]:
+        """What the ``search_replace`` *call* would answer (``search_replace_preview``),
+        or None: another tool, a dry run, or it could not be worked out."""
+        if call.name != "search_replace":
+            return None
+        from ..tools.files import search_replace_preview
+        try:
+            return search_replace_preview(self.cwd, call.args, self.restricted, self._scope_filter())
+        except Exception as e:
+            # The call goes on to the tool, which raises and reports the same.
+            from localm.debuglog import logger
+            logger.debug("coder: %s was not checked before approval: %r", call.name, e)
+            return None
+
+    def _unread_target(self, call: ToolCall) -> Optional[str]:
+        """Why the write *call* cannot run: a file it changes cannot be read. It
+        names the file and the error and nothing of its content. None when every
+        file can be read or does not exist, and for any other tool."""
+        if call.name not in _UNDOABLE_TOOLS:
+            return None
+        from ..tools.files import _confine
+        for value in dict.fromkeys(_call_target_paths(call.name, call.args)):
+            try:
+                target = _confine(self.cwd, value)
+            except PermissionError:
+                continue
+            try:
+                if target.is_file():
+                    with open(target, "rb") as f:
+                        f.read(1)
+            except OSError as e:
+                return (f"{call.name} was NOT run: {value} could not be read "
+                        f"({e.strerror or type(e).__name__}). Nothing was changed.")
+        return None
+
     def _pre_confirm_refusal(self, call: ToolCall) -> Optional[str]:
         """Why *call* is certain to be refused whatever the user answers, in the
         words the tool itself would answer with, or None. Checked before anyone
@@ -2494,12 +2556,10 @@ class _ExecutionMixin:
         if call.name == "write_file":
             from ..tools.files import write_call_refusal
             return write_call_refusal(self.cwd, call.args)
-        if call.name in ("search_replace", "edit_notebook_cell"):
-            from ..tools.files import notebook_call_refusal, search_replace_call_refusal
+        if call.name == "edit_notebook_cell":
+            from ..tools.files import notebook_call_refusal
             try:
-                if call.name == "edit_notebook_cell":
-                    return notebook_call_refusal(self.cwd, call.args)
-                return search_replace_call_refusal(self.cwd, call.args, self.restricted, self._scope_filter())
+                return notebook_call_refusal(self.cwd, call.args)
             except Exception as e:
                 # The call goes on to the tool, which raises and reports the same.
                 from localm.debuglog import logger

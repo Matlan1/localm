@@ -1493,7 +1493,8 @@ export function handleCoderEvent(s, ev) {
       // until the next event.
       if (!s.busy) break;
       s.statusText = statusLabel(ev.text || "", ev.code || null, ev.args || null);
-      s.statusWarn = isWarnStatus(ev.text || "", ev.code || null);
+      // A line about work in progress has a phase and is never a warning.
+      s.statusWarn = !ev.phase && isWarnStatus(ev.text || "", ev.code || null);
       // The pill is transient; a warning stays in the feed once per text.
       if (s.statusWarn && s.statusText) {
         flushAssistantBlock(s);

@@ -31,6 +31,7 @@ REASONS = {
     "git_programs": "With this, the git settings of this project start: {programs}.",
     "git_unread": "The git settings of this project cannot be read. Git may start programs here.",
     "data": "This call reaches LocaLM's own data: {file}.",
+    "unread": "Unchanged, not readable: {files}",
     "data_unchecked": "LocaLM could not check whether this call reaches LocaLM's own data.",
     "outside": "In this task the coder has read text from outside, for example a web page.",
     "format": "The model did not write this call in the usual format.",
