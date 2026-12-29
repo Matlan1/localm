@@ -60,10 +60,10 @@ def _mdns_addresses(host: str):
 
 def _model_less_hint(api_mode: bool, *, installed: bool = False) -> str:
     """The console line shown next to "model:" when nothing is loaded yet. *installed*:
-    the registry has a model."""
+    there is a chat model."""
     if installed:
         return "  model: [yellow]none - " + ("a request that names a model loads it" if api_mode
-                                             else "pick one on the Models page") + "[/yellow]"
+                                             else "pick one on the page") + "[/yellow]"
     if api_mode:
         return ("  model: [yellow]none yet - "
                 "add one with `localm pull <name>`[/yellow]")
@@ -1324,12 +1324,12 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
     return app
 
 
-def _launch_url(app, base_url: str, *, pull_spec, model_less: bool) -> str:
+def _launch_url(app, base_url: str, *, pull_spec, no_chat_model: bool) -> str:
     """The URL the launching window or browser tab opens.
 
     base_url, deep-linked to the Models page with a pending download and a
     single-use, spec-bound pull grant (web.mint_pull_grant) for --pull, or to
-    the Models page when model_less. When an API key is set, a single-use launch
+    the Models page when no chat model is installed. When an API key is set, a single-use launch
     grant (web.mint_launch_grant) is added as ``localm_token``, which the GUI
     redeems to sign the opened page in."""
     open_url = base_url
@@ -1339,7 +1339,7 @@ def _launch_url(app, base_url: str, *, pull_spec, model_less: bool) -> str:
         pull_token = mint_pull_grant(app, pull_spec)
         open_url = (f"{base_url}?view=models&pull={quote(pull_spec, safe='')}"
                     f"&pull_token={quote(pull_token, safe='')}")
-    elif model_less:
+    elif no_chat_model:
         open_url = f"{base_url}?view=models"
     from localm import auth as _auth
     from .web import mint_launch_grant
@@ -1355,8 +1355,8 @@ def _launch_url(app, base_url: str, *, pull_spec, model_less: bool) -> str:
 def _announce_server(console, plan: _BindPlan, *, api_mode: bool, model_less: bool,
                      model, display_name: str, model_path, installed: bool) -> None:
     """Retitle the console with the port (and the model, when one is starting),
-    then print the server banner, the model line and the stop hint. *installed*: the
-    registry has a model."""
+    then print the server banner, the model line and the stop hint. *installed*: there
+    is a chat model."""
     from localm.console import show_url
     from localm.winconsole import set_console_title
     _wtitle = f"LocaLM  -  localhost:{plan.port}"
@@ -1880,6 +1880,7 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     """
     from localm import appface, startnotes
     from localm.console import console, show_url
+    from localm.model_manager import auto_chat_candidates
 
     startnotes.read_typed()
     from localm import start_repair
@@ -1922,11 +1923,12 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
             console, engine_for, model, info, mmproj=mmproj, api_mode=api_mode)
         _apply_context_reserve(engine, context_reserve)
     app = _build_app(engine, make_engine, plan, api_mode=api_mode)
-    open_url = _launch_url(app, plan.base_url, pull_spec=pull_spec, model_less=model_less)
+    installed = not model_less or bool(auto_chat_candidates(registry))
+    open_url = _launch_url(app, plan.base_url, pull_spec=pull_spec, no_chat_model=not installed)
 
     _announce_server(console, plan, api_mode=api_mode, model_less=model_less,
                      model=model, display_name=display_name, model_path=model_path,
-                     installed=bool(registry))
+                     installed=installed)
     mdns_advertiser, adv_name = _start_mdns(plan, isolated=isolated)
     _print_reach_hints(console, plan, adv_name, api_mode=api_mode, show_qr=show_qr)
 

@@ -27,7 +27,7 @@ class TestModelLessHint:
         assert "localm pull" in hint
 
     def test_with_models_installed_it_names_the_way_to_one_of_them(self):
-        assert "none - pick one on the Models page" in _model_less_hint(False, installed=True)
+        assert "none - pick one on the page" in _model_less_hint(False, installed=True)
         assert "none - a request that names a model loads it" in _model_less_hint(True, installed=True)
 
 

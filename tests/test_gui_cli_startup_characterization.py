@@ -478,14 +478,14 @@ class TestModelSelection:
         port = gui.serve["port"]
         assert _banner(r.flat, "localm GUI", f"http://127.0.0.1:{port}/")
         assert "Opening with no model loaded - pick one on the Models page." in r.flat
-        assert "model: none - pick one on the Models page" in r.flat
+        assert "model: none - pick one on the page" in r.flat
         assert "Ctrl+C to stop" in r.flat
         url = gui.opened_url()
         assert (url.scheme, url.netloc, url.path) == ("http", f"127.0.0.1:{port}", "/")
-        assert _query(url) == {"view": "models"}
+        assert _query(url) == {}
         assert f"Open the GUI: {gui.opened[0]}" in r.flat
 
-    @pytest.mark.parametrize("args, line", [((), "pick one on the Models page"), (
+    @pytest.mark.parametrize("args, line", [((), "pick one on the page"), (
         ("--api-mode", "--no-browser"), "a request that names a model loads it")])
     def test_a_usable_model_nobody_chose_is_not_loaded(self, gui, args, line):
         gui.register_model("usable")
@@ -495,6 +495,7 @@ class TestModelSelection:
         assert "No model is set to load at start." in r.flat
         assert f"model: none - {line}" in r.flat
         assert "no model loaded" not in r.flat
+        assert not gui.opened or _query(gui.opened_url()) == {}, "the chat opens, not the Models page"
 
     def test_the_start_model_is_built_preloaded_and_unloaded(self, gui):
         path = gui.register_model("usable")
@@ -552,6 +553,7 @@ class TestModelSelection:
         assert r.exit_code == 0, r.output
         assert gui.engines == []
         assert "No model is set to load at start." in r.flat
+        assert "model: none yet - add one on the Models page" in r.flat
         assert _query(gui.opened_url()) == {"view": "models"}
 
     def test_an_unknown_model_name_exits_1_before_anything_starts(self, gui):
@@ -569,7 +571,7 @@ class TestModelSelection:
         assert "Could not load model 'usable': bad weights" in r.flat
         assert "Opening the GUI model-less - pick a model on the Models page." in r.flat
         assert gui.app_engine is None
-        assert "model: none - pick one on the Models page" in r.flat
+        assert "model: none - pick one on the page" in r.flat
         assert _query(gui.opened_url()) == {"view": "models"}
         assert gui.serve["port"]
 

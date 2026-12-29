@@ -226,7 +226,7 @@ def _args(app):
 
 
 @pytest.mark.parametrize("setting, shown", [("beta", "beta"), ("odd", "odd"), (START_WITHOUT_MODEL, None),
-                                            ("gone", None)])
+                                            ("", None), ("gone", None)])
 def test_the_menu_shows_the_setting_and_starts_what_it_shows(
         launcher, models, monkeypatch, tmp_path, setting, shown):
     models("alpha", "beta", odd="unknown")
@@ -234,7 +234,10 @@ def test_the_menu_shows_the_setting_and_starts_what_it_shows(
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "alpha"})
     try:
         assert app.model.get() == (shown or launcher.NO_MODEL_LABEL)
-        assert _args(app) == ["gui", *([] if setting == "gone" else [shown or "--no-model"])]
+        assert _args(app) == ["gui", *([shown] if shown else [])], "without one the server reads the setting"
+        if not shown and setting != "gone":
+            _set("alpha")
+            assert _args(app) == ["gui", "--no-model"], "what the window shows"
         assert (app.model_warn.cget("text") == "gone (no longer in LocaLM) is set to load at start. "
                 "You can choose another one here or in Settings."
                 and bool(app.model_warn.grid_info())) is (setting == "gone")
@@ -297,7 +300,7 @@ def test_the_menu_picks_none_by_itself(launcher, models, monkeypatch, tmp_path, 
     try:
         assert app.model.get() == launcher.NO_MODEL_LABEL and not app.model_warn.grid_info()
         command = app._build_command()
-        assert command is None if mode in ("chat", "coder") else "--no-model" in command
+        assert command is None if mode in ("chat", "coder") else not {"--no-model", "alpha", "beta"} & set(command)
         app.model_display.set("beta")
         app._model_picked()
         app._refresh_models()
@@ -306,20 +309,14 @@ def test_the_menu_picks_none_by_itself(launcher, models, monkeypatch, tmp_path, 
         app.destroy()
 
 
-def test_the_menu_without_the_setting_and_a_chat_with_no_model_set(launcher, models, monkeypatch, tmp_path):
+def test_the_menu_remembers_a_model_for_the_chat_only(launcher, models, monkeypatch, tmp_path):
     models("alpha", "beta")
-    app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "beta"})
-    try:
-        assert _args(app) == ["gui", "beta"]
-    finally:
-        app.destroy()
-    _set(START_WITHOUT_MODEL)
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "chat", "model": "beta"})
     try:
         assert _args(app)[:2] == ["run", "beta"], "a chat needs a model: the remembered one stays"
         app.mode.set("gui")
         app._on_mode_change()
-        assert _args(app) == ["gui", "--no-model"]
+        assert _args(app) == ["gui"]
         app.model_display.set("alpha")
         app._model_picked()
         app._on_mode_change()

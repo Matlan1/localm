@@ -1470,7 +1470,8 @@ function _watchForPreparing(model) {
   }, PREPARES_AFTER_MS);
 }
 
-/** Show or hide the chat area's loading line to match the load in flight. */
+/** Show or hide the chat area's loading line to match the load in flight, and let the
+ *  empty chat page name it. */
 function _renderLoadBanner() {
   const banner = $("chat-load-banner");
   if (!banner) return;
@@ -1484,6 +1485,7 @@ function _renderLoadBanner() {
       : "chat.modelLoadingBanner", { model: loading }) : "";
   }
   banner.hidden = !loading && !_conversion;
+  _refreshEmptyHint();
   _releaseLoadWaiters();
 }
 
@@ -1762,7 +1764,6 @@ export async function refreshModels() {
     }
     _modelsEverRefreshed = true;
     _publishActiveChange(previousActive);
-    _refreshEmptyHint();
     window.dispatchEvent(new CustomEvent("localm:models-refreshed"));
   } catch {
     setStatus("err", t("sidebar.status.serverUnreachable"));

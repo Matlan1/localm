@@ -379,14 +379,14 @@ def load_model_scan() -> dict:
 
 
 def start_model_setting() -> str:
-    """The "Model at start" of Settings: a model name, model_ids.START_WITHOUT_MODEL, or
-    "" when none is set or the settings cannot be read."""
+    """The "Model at start" of Settings: a model name, or ":none"
+    (model_ids.START_WITHOUT_MODEL), also when none is set or the settings cannot be read."""
     try:
         sys.path.insert(0, str(REPO_DIR))
         from localm.config import load_config
-        return load_config().get("start_model") or ""
+        return load_config().get("start_model") or ":none"
     except Exception:
-        return ""
+        return ":none"
 
 
 def start_model_problem(name: str) -> tuple:
@@ -1074,8 +1074,8 @@ class Launcher(tk.Tk):
         self._model_changed()
 
     def _model_to_show(self) -> str:
-        """The model a fresh window shows: the one set in Settings, else the remembered
-        one. Chat and the coder need a model, so "none" counts only for the others."""
+        """The model a fresh window shows: the one set in Settings, or none. Chat and the
+        coder need a model and show the remembered one when none is set."""
         if self._start_model.startswith(":"):
             return NO_MODEL_LABEL if self.mode.get() in ("gui", "serve") else self._remembered_model
         return self._start_model or self._remembered_model
@@ -1382,10 +1382,10 @@ class Launcher(tk.Tk):
             self.status_msg(bad, error=True)
             return None
 
-        # While the note says that the model set in Settings cannot load, and that one is still
-        # set, the server is told nothing: it reads the setting itself, at every restart too,
-        # and says on its page what is wrong.
-        silent = self._start_note and start_model_setting() == self._start_model
+        # While no model is shown because of the setting, and that is still the same, the
+        # server is told nothing: it reads the setting itself, at every restart too, and says
+        # on its page what is wrong with a set model.
+        silent = no_model and start_model_setting() == self._start_model
         named = [] if silent else ["--no-model"] if no_model else [model]
         if mode == "gui":
             cmd += ["gui", *named]
