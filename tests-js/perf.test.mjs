@@ -258,7 +258,8 @@ test("refreshModels() refreshes the estimate when a model is loaded after being 
   const { window } = loadApp({ fetchImpl });
   // Boot with nothing active (the harmless sentinel case) - this call must NOT
   // count as "the transition to compare against" for the real switch below.
-  await waitFor(() => /needed/.test(window.document.getElementById("perf-estimate").textContent));
+  assert.ok(await waitFor(() => window.__localmModelsReady), "the page has started");
+  await window.__localmModelsReady;
   const before = calls.filter((c) => c.u.includes("/api/vram-estimate")).length;
 
   active = "m1";                    // an external client loads a model from a no-model state

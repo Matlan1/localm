@@ -238,9 +238,10 @@ test("applyEmbeddingModel refreshes collections table after a successful switch"
     collectionsAfterSwitch: AFTER_SWITCH,
   });
 
-  // Let the boot chain's own refreshKbSelect() GET (init.js) land first, so it
-  // is never mistaken for the switch's own re-fetch below.
-  await waitFor(() => collectionsGets(calls).length >= 1);
+  // The page's own start is over first, so that none of its requests is mistaken
+  // for the switch's own re-fetch below.
+  assert.ok(await waitFor(() => window.__localmModelsReady), "the page has started");
+  await window.__localmModelsReady;
   const before = calls.length;
 
   runScript(window, `applyEmbeddingModel("new-model");`);
