@@ -424,7 +424,7 @@ def test_a_stop_during_the_teardown_ends_the_restart(server, monkeypatch, stop):
     monkeypatch.setattr(server, "_cancel_generations_for_exit", stopped)
     monkeypatch.setattr(server, "_set_restart_env", lambda: None)
     monkeypatch.setattr(server, "_finish_pending_runtime_update", lambda *a, **kw: None)
-    monkeypatch.setattr(server, "_execv_restart", lambda *a, **kw: pytest.fail("restarted after a stop"))
+    monkeypatch.setattr(os, "execv", lambda *a: pytest.fail("restarted after a stop"))
     try:
         server._do_restart(port=8642, instance_id="abc")
     finally:
