@@ -1091,7 +1091,7 @@ class TestPlainBytesDecideTheMode:
 class TestRuntimeLazyGate:
     @pytest.mark.parametrize("build,expected", [
         ("b13029", True), ("b1400", True), ("b1400-cpu-b13029", True),
-        ("b13361", True), ("b13170", True), ("b1404", True), ("b1404-cpu-b13170", True),
+        ("b13800", True), ("b13799", False), ("b13361", True), ("b13170", True), ("b1404", True), ("b1404-cpu-b13170", True),
         ("b1415", True), ("b1415-cpu-b13614", True), ("b1415-cpu-b13170", False),
         ("b13360", False), ("b1404-cpu-b13361", False), ("b13030", False), ("b20000", False), ("b10653", False), ("b1399", False),
         ("b1288", False), ("b1400-cpu-b13030", False), ("latest", False),

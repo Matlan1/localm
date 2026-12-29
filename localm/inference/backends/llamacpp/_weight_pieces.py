@@ -25,9 +25,9 @@ PIECE_BYTES = 1 << 30
 # Largest allocation a context's memory module (KV cache, recurrent state) is made of.
 CONTEXT_PIECE_BYTES = 256 << 20
 # The line llama_context logs after its memory module is allocated and before its
-# scheduler reads the buffer types' size limit (llama-context.cpp, b13170 to b13683).
+# scheduler reads the buffer types' size limit (llama-context.cpp, b13170 to b13800).
 MEMORY_DONE_LINE = "llama_context: enumerating backends"
-# The line it logs before it allocates that memory a second time (b13683, a device without
+# The line it logs before it allocates that memory a second time (from b13683 on, a device without
 # flash attention for the model), and the first one it logs after that.
 MEMORY_AGAIN_LINES = ("recreating the memory with transposed V", "graph_reserve: reserving a graph")
 _SIZE_MAX = (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1

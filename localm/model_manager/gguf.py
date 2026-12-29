@@ -2167,14 +2167,14 @@ def _tensor_sizes_by_name(path: Path, _parsed: object = _UNSET) -> Optional[dict
 # Tensors the llama.cpp runtime keeps file-mapped (read on demand) whatever the
 # load mode: a tensor an architecture creates with TENSOR_READ_LAZY that is
 # larger than LAZY_TENSOR_MIN_BYTES (lazy_read::add, llama-model-loader.cpp:1192-1201).
-# LAZY_PER_LAYER_EMBD_ARCHES create per_layer_token_embd that way (qwen4exp.cpp:236,
+# LAZY_PER_LAYER_EMBD_ARCHES create per_layer_token_embd that way (qwen4exp.cpp:257,
 # gemma4.cpp:66, deepseek41.cpp:163, hy-v4-flash.cpp:236 at LAZY_TENSOR_SOURCE_TAG).
 # LAZY_CHECKED_BUILDS are the provisioned runtime builds that rule and list hold
-# for, each read at its own source: b13683, b13361, the Intel Mac build b13170 and the
+# for, each read at its own source: b13800, b13683, b13361, the Intel Mac build b13170 and the
 # AMD ROCm build b1404 made from b13170's commit, b13029 with the ROCm build
 # b1400 made from it, and the AMD ROCm build b1415 made from b13614's commit.
-LAZY_TENSOR_SOURCE_TAG = "b13683"
-LAZY_CHECKED_BUILDS = frozenset({"b13683", "b13361", "b13170", "b1404", "b1404-cpu-b13170",
+LAZY_TENSOR_SOURCE_TAG = "b13800"
+LAZY_CHECKED_BUILDS = frozenset({"b13800", "b13683", "b13361", "b13170", "b1404", "b1404-cpu-b13170",
                                  "b13029", "b1400", "b1400-cpu-b13029",
                                  "b1415", "b1415-cpu-b13614"})
 LAZY_TENSOR_MIN_BYTES = 4 * 1024 ** 3

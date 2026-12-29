@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 import localm.setup_llama as sl
 from localm import config, hwdetect
 from localm.plugins.gui.web import attach_gui
-from localm.setup_llama import runtime_dir
+from localm.setup_llama import pins, runtime_dir
 
 
 @pytest.fixture
@@ -28,7 +28,7 @@ def ask(monkeypatch, tmp_path):
 
     def make(line, caps, driver="13.5", backend="cuda", loading="gguf"):
         (tmp_path / runtime_dir._BACKEND_MARKER).write_text(
-            f"{backend} b13683" + (f" for={line}" if line else ""), encoding="utf-8")
+            f"{backend} {pins._PINNED_TAG}" + (f" for={line}" if line else ""), encoding="utf-8")
         monkeypatch.setattr(sl, "runtime_in_use", lambda: {
             "dir": str(tmp_path), "source": "provisioned", "backend": backend})
         asked = []
