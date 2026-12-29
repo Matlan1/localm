@@ -1263,7 +1263,7 @@ class _ExecutionMixin:
         later one, such as that of a tool the run gave up on, is not sent."""
         self._step_called(call, refused=True)
         if self.restricted:
-            summary = self._told_line(summary, call)
+            summary = self._told_line(summary, call, ok)
             if facts.get("output") and not ok:
                 facts["output"] = told(facts["output"], self.cwd, call.args)
         if _step_state().first("ended"):
@@ -1350,19 +1350,21 @@ class _ExecutionMixin:
         has exactly one tool_result whichever way the call ended."""
         if state["called"] and not state["resulted"]:
             state["resulted"] = True
-            self._audit.tool_result(call.name, ok, self._told_line(summary or "", call))
+            self._audit.tool_result(call.name, ok, self._told_line(summary or "", call, ok))
 
     def _audit_tool_call(self, call: ToolCall) -> None:
         self._audit.tool_call(call.name, call.args)
         _audit_state()["called"] = True
 
-    def _told_line(self, text: str, call: ToolCall) -> str:
-        """*text* of localm's own about *call*, as this session is told it
-        (``said_paths.told`` for a session without shell rights)."""
-        return told(text, self.cwd, call.args) if self.restricted else text
+    def _told_line(self, text: str, call: ToolCall, ok: bool = False) -> str:
+        """*text* of localm's own about *call*, as this session is told it:
+        ``said_paths.told`` for a session without shell rights, unless the call
+        succeeded (*ok*)."""
+        return told(text, self.cwd, call.args) if self.restricted and not ok else text
 
     def _audit_tool_result(self, call: ToolCall, result: ToolResult) -> None:
-        self._audit.tool_result(call.name, result.ok, self._told_line(result.summary, call))
+        self._audit.tool_result(call.name, result.ok,
+                                self._told_line(result.summary, call, result.ok))
         _audit_state()["resulted"] = True
 
     def _audit_refused(self, call: ToolCall, summary: str) -> None:

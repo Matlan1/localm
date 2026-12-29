@@ -74,6 +74,20 @@ def test_an_error_names_no_folder_of_this_computer(proj, tool, args):
     _clean(said.output + said.summary, proj)
 
 
+def test_a_call_that_succeeds_has_no_text_rewritten(proj, monkeypatch):
+    from localm.plugins.coder.agent import execution
+
+    rewritten: list = []
+    monkeypatch.setattr(execution, "told", lambda text, *a: rewritten.append(text) or text)
+    agent = _agent(proj)
+    agent.on_event = lambda event: None
+    assert _run(agent, "read_file", path="src/a.py").ok
+    assert _run(agent, "write_file", path="src/b.py", content="y = 1\n").ok
+    assert rewritten == []
+    assert not _run(agent, "read_file", path="gone.py").ok
+    assert rewritten
+
+
 def test_the_owner_is_told_the_full_path(proj):
     said = _run(_agent(proj, restricted=False), "read_file", path="gone.py")
     assert str(proj) in said.output
