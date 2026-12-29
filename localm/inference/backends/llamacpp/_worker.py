@@ -125,6 +125,7 @@ class GgufWorker(VramSizingMixin):
         ctx_vram_window: Optional[int] = None,
         runtime_has_no_gpu: bool = False,
         n_ubatch: int = 0,
+        cpu_threads: int = 0,
     ) -> None:
         self.model_path = model_path
         # With ctx_auto, live_context recomputes the context ceiling
@@ -191,6 +192,7 @@ class GgufWorker(VramSizingMixin):
         # The parent's KV cache element type, None for llama.cpp's default (f16).
         self.kv_cache_type = kv_cache_type
         self._MOE_CACHE_BYTES = max(0, int(moe_cache_size or 0))
+        self.cpu_threads = int(cpu_threads or 0)     # the cpu_threads setting, 0 = automatic
         # True keeps weights held in system RAM out of the GPU backend's pinned
         # host buffer (the gguf_unpin_host_weights setting).
         self.no_host = bool(no_host)
@@ -547,8 +549,10 @@ class GgufWorker(VramSizingMixin):
                               if e.args else (extra,))
                 raise
 
+        from localm import cpu_threads
         from localm.inference.backends.llamacpp import LlamaCpp
 
+        cpu_threads.configure(self.cpu_threads)
         optional: dict[str, Any] = {
             name: value for name, value in (
                 ("mtp_draft_tokens", self.mtp_draft_tokens),

@@ -699,6 +699,21 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
     return False
 
 
+def _check_processor_cores() -> None:
+    """The processor cores a GGUF model gets for the part the processor computes."""
+    from localm import cpu_threads
+    from localm.config import load_config
+    own = cpu_threads.from_config(load_config())
+    text = f"Processor cores for models: {own or cpu_threads.automatic()} "
+    if own:
+        text += "(your setting cpu_threads)"
+    else:
+        allowance = cpu_threads.processor_allowance()
+        text += ("(automatic)" if allowance is None
+                 else f"(automatic; this container may use {allowance:g} processors)")
+    _line(_OK_SYM, text)
+
+
 def _check_card_fit() -> None:
     """Name the parts of localm that leave a graphics card unused, and the command."""
     from rich.markup import escape
@@ -1115,6 +1130,7 @@ def doctor(scan_models):
     if not gpu_in_use:
         _check_adapter_probe()
     _check_card_fit()
+    _check_processor_cores()
     modules = _check_packages()
     _check_hf_backend_usable(modules.get("torch"), modules.get("transformers"))
     _check_plugin_deps()

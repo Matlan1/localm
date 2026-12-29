@@ -292,6 +292,11 @@ CORE_FIELDS: list = [
                  "RAM. 0 is off. No effect while the model is read from disk (\"Memory-map model "
                  "files\"), but the memory stays reserved.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=262144, tier=Tier.CONFIG_WRITE),
+    SettingField("cpu_threads", Widget.NUMBER, "Processor cores for models",
+                 "Processor cores a model uses for the part computed there. 0 is automatic: the "
+                 "fast cores of this PC. Fewer leave more of the PC free, too many make it "
+                 "slower.",
+                 group="Engine", applies=Applies.NEXT_LOAD, min=0, max=512, tier=Tier.CONFIG_WRITE),
     SettingField("use_mmap", Widget.SELECT, "Memory-map model files",
                  "\"Automatic\" reads from disk if part of the model runs on the processor or it "
                  "may not fit in RAM, and warns if that is slow. \"On\" always reads from disk, "

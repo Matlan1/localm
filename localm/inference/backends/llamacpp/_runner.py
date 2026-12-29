@@ -35,7 +35,7 @@ tagged-envelope style of ``voice.py`` rather than shipping exception objects):
     ("load", {model_path, mmproj_path, n_ctx, n_gpu_layers, n_ctx_max, n_ctx_grow,
               vram_overhead_bytes, gpu_split_ratios, n_cpu_moe, use_mmap,
               main_gpu?, adapters?, n_parallel?, kv_cache_type?, moe_cache_size?, no_host?,
-              pin_check?, pin_host_bytes?})
+              pin_check?, pin_host_bytes?, cpu_threads?})
     ("chat_stream", {messages, max_tokens, temperature, top_p, top_k,
                       repeat_penalty, grammar, grammar_lazy, grammar_triggers, seed,
                       thinking?, min_p?, presence_penalty?, frequency_penalty?,
