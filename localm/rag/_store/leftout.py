@@ -702,7 +702,7 @@ class _CollectionLeftOut:
                 self._join_archives(run, first, both, text)
                 same = len({docs[n].get(_BY) for n in both}) == 1
                 docs[first] = {k: v for k, v in docs[text].items()
-                               if k != "missing" and (same or k != _BY)}
+                               if k != "missing" and (same or k not in (_BY, _LIMITED))}
                 text_from[text] = first
                 gone.update(both)
             for other in others:
