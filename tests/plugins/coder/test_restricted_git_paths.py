@@ -216,3 +216,65 @@ def test_another_owner_of_the_repository_names_no_path(tmp_path, monkeypatch):
     result = tool_git_log(proj, _restricted=True)
     assert "dubious ownership" in result.output
     assert "secret-client" not in result.output and "Jane" not in result.output
+
+
+@pytest.mark.parametrize("project, below", [("src", "lib/src/x.py"), ("a", "data/x.txt"), ("app", "webapp/y.py")])
+def test_a_folder_further_down_with_the_projects_name_stays(tmp_path, project, below):
+    repo = tmp_path / "repo"
+    proj = repo / project
+    (proj / below).parent.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "core.autocrlf", "true")
+    (proj / below).write_bytes(b"one\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "start")
+    (proj / below).write_bytes(b"two\n")
+    said = _said(tool_git_diff(proj, _restricted=True))
+    assert f"diff --git a/{below} b/{below}" in said and f"+++ b/{below}" in said
+    assert f" {below} " in said and f"'{below}'" in said
+    _git(repo, "add", "-A")
+    staged = _said(tool_git_diff(proj, staged=True, _restricted=True))
+    assert f"diff --git a/{below} b/{below}" in staged and f"+++ b/{below}" in staged and f" {below} " in staged
+
+
+def test_a_conflict_names_the_file_from_the_project_folder_down(tmp_path):
+    repo = tmp_path / "repo"
+    proj = repo / "src"
+    (proj / "src").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (proj / "src" / "in.py").write_bytes(b"one\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "start")
+    _git(repo, "checkout", "-qb", "other")
+    (proj / "src" / "in.py").write_bytes(b"theirs\n")
+    _git(repo, "commit", "-qam", "theirs")
+    _git(repo, "checkout", "-q", "main")
+    (proj / "src" / "in.py").write_bytes(b"ours\n")
+    _git(repo, "commit", "-qam", "ours")
+    _git(repo, "merge", "other")
+    said = _said(tool_git_diff(proj, _restricted=True))
+    assert "diff --cc src/in.py" in said and "--- a/src/in.py" in said and "+++ b/src/in.py" in said
+    staged = _said(tool_git_diff(proj, staged=True, _restricted=True))
+    assert " src/in.py " in staged and "* Unmerged path src/in.py" in staged
+
+
+@pytest.mark.parametrize("setting", ["diff.noprefix", "diff.mnemonicPrefix"])
+def test_a_path_prefix_setting_names_no_folder_above(tmp_path, setting):
+    proj = _conflict(tmp_path)
+    _git(proj, "config", setting, "true")
+    said = _said(tool_git_diff(proj, _restricted=True))
+    assert "--- a/a.py" in said
+    _names_nothing_above(said, tmp_path)
+
+
+def test_a_blank_in_a_file_name_does_not_start_a_path(tmp_path):
+    repo = tmp_path / "repo"
+    proj = repo / "src"
+    (proj / "my src").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "core.autocrlf", "true")
+    (proj / "my src" / "x.py").write_bytes(b"one\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "start")
+    (proj / "my src" / "x.py").write_bytes(b"two\n")
+    assert "'my src/x.py'" in _said(tool_git_diff(proj, _restricted=True))

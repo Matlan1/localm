@@ -181,9 +181,12 @@ def _git(cwd: Path, *args: str, timeout: int = 10, env: Optional[dict] = None,
 
 # git's settings for a restricted session: paths as the project folder sees them,
 # letters outside ASCII as they are, and no setting of the repository or the user
-# that puts colour codes into the output.
+# that changes the shape of the output (colour codes, path prefixes, submodule
+# headings).
 _RESTRICTED_GIT_CONFIG = ("status.relativePaths=true", "core.quotePath=false",
-                          "color.ui=never", "color.diff=never", "color.status=never")
+                          "color.ui=never", "color.diff=never", "color.status=never",
+                          "diff.noprefix=false", "diff.mnemonicPrefix=false",
+                          "diff.srcPrefix=a/", "diff.dstPrefix=b/", "diff.submodule=short")
 # Wide enough that git's summary never shortens a file name to "...".
 _RESTRICTED_STAT = ("--stat-width=5000", "--stat-name-width=4096", "--stat-graph-width=40")
 
@@ -195,31 +198,45 @@ _NO_GIT_FAR = ("git was not run: a setting of this repository leads to another c
                "or cannot be read.")
 
 
+# A blank inside a quoted file name: what follows it does not start a path.
+_IN_QUOTED_NAME = re.compile(r"""(?:^|[\s(])'[^']*\s$""")
+
+
 def _restricted_words(prefix: str) -> Callable[[str], str]:
     """A rewrite of what git says itself for a restricted session: a path written
     from the repository root is written as seen from the project folder (*prefix*,
     below that root), and every absolute path ``<path>``. Never for file content."""
     parts = [part for part in prefix.split("/") if part]
     heads = [r"[\\/]".join(map(re.escape, parts[:depth])) for depth in range(len(parts), 0, -1)]
-    above = re.compile(rf"(?<![\w.-])(?:{'|'.join(f'({head})' for head in heads)})[\\/]") if heads else None
+    above = re.compile(rf"(?<![\w.\\/-])(?:{'|'.join(f'({head})' for head in heads)})[\\/]") if heads else None
+
+    def seen_from_project(found: re.Match) -> str:
+        if _IN_QUOTED_NAME.search(found.string[:found.start()].rpartition("\n")[2]):
+            return found.group(0)
+        return "../" * ((found.lastindex or 1) - 1)
 
     def words(text: str) -> str:
         if above:
-            text = above.sub(lambda found: "../" * ((found.lastindex or 1) - 1), text)
+            text = above.sub(seen_from_project, text)
         text = _QUOTED_PATH.sub(r"\1<path>\1", text)
         return _BARE_PATH.sub("<path>", _ENDING_PATH.sub("<path>", text))
     return words
 
 
 def _restricted_diff(prefix: str) -> Callable[[str], str]:
-    """A rewrite of ``git diff``'s output that takes *prefix* out of the lines git
-    writes itself (the summary, each file's header, "Unmerged path"). The lines of
-    a hunk, counted from its header, stay as they are."""
+    """A rewrite of ``git diff --relative``'s output that takes *prefix* off the
+    start of the paths git still writes from the repository root: the header lines
+    of a conflict (``diff --cc``) and the summary's "| Unmerged" lines. Every other
+    line, the lines of a hunk included, stays as it is."""
     def body(diff: str) -> str:
         if not prefix:
             return diff
+        conflict_header = re.compile(
+            rf'^((?:diff --(?:cc|combined) |--- (?="?a/)|\+\+\+ (?="?b/))"?(?:[ab]/)?){re.escape(prefix)}')
+        unmerged = re.compile(rf'^( "?){re.escape(prefix)}(?=.*\| Unmerged\s*$)')
         out: list[str] = []
         left: list[int] = []     # lines a hunk still holds: one count per old side, then the new
+        conflict = False
         for line in diff.split("\n"):
             if any(left):
                 if not line.startswith("\\"):
@@ -233,9 +250,13 @@ def _restricted_diff(prefix: str) -> Callable[[str], str]:
             hunk = _HUNK.match(line)
             if hunk:
                 left = [int(part.partition(",")[2] or 1) for part in hunk.group(2).split()]
-            else:
-                line = line.replace(prefix, "")
-            out.append(line)
+                out.append(line)
+                continue
+            if line.startswith("diff "):
+                conflict = not line.startswith("diff --git ")
+            if conflict:
+                line = conflict_header.sub(r"\1", line)
+            out.append(unmerged.sub(r"\1", line))
         return "\n".join(out)
     return body
 
