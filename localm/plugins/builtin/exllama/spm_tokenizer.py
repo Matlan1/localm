@@ -24,7 +24,7 @@ FORMAT = "1"
 PROBES = (
     "Hello, world! It's a test.", "Über den Fluss fährt öfter ein Boot; Straße, Maß und Grüße.",
     "今天天气很好，我们去公园散步。", "def f(x):\n    if x:\n        return  x\n\treturn None\n",
-    "a   b    c  ", "  leading and trailing  ", "👍 🎉 café ‘quotes’ – … € 100°",
+    "a   b    c  ", "  leading and trailing  ", "👍 🎉 café ‘quotes’ \u2013 … € 100°",
     "\n\nTwo blank lines.\n\n", "1234567890 3.14 -42 0x1F", "Ελληνικά, Русский, العربية, हिन्दी, 한국어",
     "▁ already escaped", "x",
 )

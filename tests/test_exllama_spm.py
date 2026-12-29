@@ -27,7 +27,7 @@ CORPUS = [
 ] * 40
 
 LONGER = ("A longer text, mixed: Grüße aus Zürich! 東京は大きい。\n\tindented = [1, 2, 3]  # comment\n"
-          "…and ‘quotes’, “more”, € 5 – 50 % · §12 👩‍🚀 𝔘𝔫𝔦𝔠𝔬𝔡𝔢\r\n" * 3)
+          "…and ‘quotes’, “more”, € 5 \u2013 50 % · §12 👩‍🚀 𝔘𝔫𝔦𝔠𝔬𝔡𝔢\r\n" * 3)
 
 
 def _train(folder: Path, **settings) -> None:
@@ -156,6 +156,11 @@ def test_a_built_folder_goes_with_the_last_model_that_uses_it(builder, model, tm
     exl_tokenizer.forget(second)
     assert not built.exists()
     exl_tokenizer.forget(second)
+
+
+def test_the_built_folders_lie_in_the_plugins_own_folder():
+    from localm.plugins import own_env
+    assert exl_tokenizer.cache_root() == own_env.env_root("exllama") / "tokenizers"
 
 
 def test_removing_a_model_forgets_its_built_tokenizer(tmp_path, monkeypatch):

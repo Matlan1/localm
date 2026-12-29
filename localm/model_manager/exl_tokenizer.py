@@ -8,6 +8,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from localm import config
 from localm.debuglog import logger
 
 #: The file in a built folder that lists the model folders using it, one per line.
@@ -15,8 +16,8 @@ OWNERS = "models.txt"
 
 
 def cache_root() -> Path:
-    from localm.plugins import own_env
-    return own_env.env_root("exllama") / "tokenizers"
+    """A folder of the plugin's own environment folder (``own_env.env_root``)."""
+    return config.home_dir() / "envs" / "exllama" / "tokenizers"
 
 
 def _lock(root: Path):
