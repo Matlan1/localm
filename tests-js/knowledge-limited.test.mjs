@@ -107,7 +107,7 @@ test("the form of a key has the two smaller rights and says what each may change
   assert.equal($("key-knowledge-note").hidden, true);
   win.showKeyChange({ id: "a", name: "phone", scopes: ["chat", "rag:add"] });
   assert.equal($("key-knowledge-note").hidden, false);
-  assert.match($("key-knowledge-note").textContent, /"Search and add" changes only what this key added/);
+  assert.match($("key-knowledge-note").textContent, /"Knowledge: search and add" changes only what this key added/);
   box("rag:add").click();
   assert.equal($("key-change-ends").hidden, false);
   box("rag").click();

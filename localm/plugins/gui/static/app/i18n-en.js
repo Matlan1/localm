@@ -4031,7 +4031,7 @@ export const I18N_EN = {
   "settings.keys.changeEnds": "What this key has running under it ends. The device stays connected.",
   "settings.keys.changeSave": "Save",
   "settings.keys.changeCancel": "Cancel",
-  "settings.keys.knowledgeNote": "\"Knowledge\" may also change and delete what others added. \"Search and add\" changes only what this key added.",
+  "settings.keys.knowledgeNote": "\"Knowledge\" may also change and delete what others added. \"Knowledge: search and add\" changes only what this key added.",
   "settings.keys.ownerKeysLabel": "May use my Claude and OpenAI keys",
   "settings.keys.ownerKeysHelp": "For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.",
   "settings.keys.ownerKeysHelp.short": "On: a coder key may spend yours.",
