@@ -5817,5 +5817,16 @@
   "chat.tool.notice.deferred": "Das braucht erst das Ergebnis einer anderen Abfrage; das Modell soll es danach noch einmal verlangen.",
   "chat.tool.notice.cancelled": "Gestoppt, bevor die Abfrage fertig war.",
   "chat.tool.notice.retried": "Der erste Versuch ist fehlgeschlagen ({error}); dieser zweite Versuch hat funktioniert.",
-  "web.ask.many": "Das Modell möchte diese {count} Web-Abfragen gleichzeitig ausführen:"
+  "web.ask.many": "Das Modell möchte diese {count} Web-Abfragen gleichzeitig ausführen:",
+  "startNote.tls_own_unused": "Ihr Zertifikat ist nicht verwendbar. LocaLM nutzt sein eigenes.",
+  "startNote.tls_new": "LocaLM hat ein neues Zertifikat erstellt. Geräte, die dem alten vertraut haben, zeigen wieder eine Warnung.",
+  "startNote.tls_stand_in": "LocaLM kann sein Zertifikat nicht lesen und nutzt ein vorübergehendes. Geräte, die ihm vertraut haben, zeigen eine Warnung.",
+  "startNote.start_model_gone": "Das Modell {model} kann nicht geladen werden. Stattdessen ist {instead} geladen.",
+  "startNote.start_model_gone_none": "Das Modell {model} kann nicht geladen werden. LocaLM läuft ohne Modell.",
+  "startNote.address_unused": "Die Adresse {address} ist nicht verwendbar. LocaLM ist nur von diesem Computer aus erreichbar.",
+  "startNote.port_moved": "Port {port} war belegt. LocaLM läuft auf Port {instead}.",
+  "startNote.model_list_unread": "Die Modellliste wurde bei diesem Start nicht aktualisiert. Ihre Modelldateien sind unverändert.",
+  "startNote.model_list_new": "Die Modellliste war beschädigt. LocaLM hat den Modellordner neu eingelesen; Modelle von anderen Orten und eigene Namen fehlen in der Liste.",
+  "startNote.plugin_off": "Das Plugin {name} hat den Start beendet und ist ausgeschaltet.",
+  "startNote.turnOn": "Einschalten"
 }

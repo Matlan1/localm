@@ -5817,5 +5817,16 @@
   "chat.tool.notice.deferred": "Esta consulta necesita antes el resultado de otra; se pidió al modelo que vuelva a solicitarla después.",
   "chat.tool.notice.cancelled": "Detenida antes de terminar.",
   "chat.tool.notice.retried": "El primer intento falló ({error}); este segundo intento funcionó.",
-  "web.ask.many": "El modelo quiere ejecutar estas {count} consultas web a la vez:"
+  "web.ask.many": "El modelo quiere ejecutar estas {count} consultas web a la vez:",
+  "startNote.tls_own_unused": "No se puede usar tu certificado, así que LocaLM usa el suyo.",
+  "startNote.tls_new": "LocaLM ha creado un certificado nuevo. Los dispositivos que confiaban en el anterior vuelven a mostrar un aviso.",
+  "startNote.tls_stand_in": "LocaLM no puede leer su certificado y usa uno temporal. Los dispositivos que confiaban en él muestran un aviso.",
+  "startNote.start_model_gone": "No se puede cargar el modelo {model}. En su lugar se ha cargado {instead}.",
+  "startNote.start_model_gone_none": "No se puede cargar el modelo {model}. LocaLM funciona sin modelo.",
+  "startNote.address_unused": "No se puede usar la dirección {address}. Solo se puede acceder a LocaLM desde este equipo.",
+  "startNote.port_moved": "El puerto {port} estaba ocupado. LocaLM está en el puerto {instead}.",
+  "startNote.model_list_unread": "La lista de modelos no se ha actualizado en este arranque. Tus archivos de modelos no han cambiado.",
+  "startNote.model_list_new": "La lista de modelos estaba dañada. LocaLM ha vuelto a leer la carpeta de modelos; los modelos añadidos desde otros lugares y los nombres que les pusiste ya no están en la lista.",
+  "startNote.plugin_off": "El plugin {name} interrumpió el arranque y está desactivado.",
+  "startNote.turnOn": "Activar"
 }

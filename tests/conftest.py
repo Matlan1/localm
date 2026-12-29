@@ -799,6 +799,20 @@ def _a_stubbed_exit_stays_stubbed(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _a_server_start_counts_as_typed(monkeypatch):
+    """A server start a test makes is one a person typed, with no start notes yet, and
+    its data folder is not listed in the checkout."""
+    from localm import datawait, startnotes
+    monkeypatch.setattr(startnotes, "can_ask", lambda: True)
+    monkeypatch.setattr(startnotes, "_console_of_its_own", lambda: False)
+    monkeypatch.setattr(startnotes, "_notes", [])
+    monkeypatch.setattr(startnotes, "_typed", True)
+    monkeypatch.setattr(startnotes, "_replayed", False)
+    monkeypatch.setattr(startnotes, "_from_update", False)
+    monkeypatch.setattr(datawait, "record", lambda folder, root=None: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_localm_home(tmp_path, monkeypatch):
     """Give every test its own LOCALM_HOME.
 

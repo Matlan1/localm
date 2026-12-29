@@ -41,6 +41,7 @@ Standard library only, and no import of localm: ``localm/__init__.py`` imports t
 module before anything else of localm, and it can be loaded by file path.
 """
 
+import json
 import os
 import stat
 import sys
@@ -52,6 +53,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 FOLDER = ".localm-run"
+#: Under a data folder: the folder of the plugin load marks and the start of their file
+#: names, ``<prefix><pid>-<plugin>.json`` (plugins.loadmark writes them).
+LOAD_MARK_FOLDER = "plugin-load"
+LOAD_MARK_PREFIX = "plugin-loading-"
+#: Answers the data folder of the running program, set by localm.config. While None,
+#: ``LOCALM_HOME`` names it.
+data_home = None
 
 #: The kinds of process :func:`enter` names itself. Anything else is "command"
 #: (a localm command), "script" or the dotted name of a localm module.
@@ -1368,6 +1376,35 @@ def _ancestors(pid: int, table: dict) -> set:
     return found
 
 
+def ended(pid: int) -> None:
+    """Remove the load marks of process *pid* from the data folder, keeping one that says
+    its load ran long (``"slow"``). Call it where LocaLM itself ends *pid*, or replaces
+    its program. Nothing is done when no data folder is known. Never raises."""
+    try:
+        home = data_home() if data_home is not None else os.environ.get("LOCALM_HOME", "").strip()
+        if not home:
+            return
+        folder = os.path.join(str(home), LOAD_MARK_FOLDER)
+        names = os.listdir(folder)
+    except Exception:  # ending a process goes on without the data folder
+        return
+    for name in names:
+        if not (name.startswith(f"{LOAD_MARK_PREFIX}{pid}-") and name.endswith(".json")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                mark = json.load(f)
+        except (OSError, ValueError, RecursionError):
+            mark = None
+        if isinstance(mark, dict) and mark.get("slow"):
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _end(entry: Entry, force: bool) -> None:
     """Ask the process of *entry* to end, or end it. Nothing else is ever reached: the
     start time is read through the same handle that ends it."""
@@ -1382,6 +1419,7 @@ def _end(entry: Entry, force: bool) -> None:
                 k32 = _win_dll("kernel32")
                 k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
                 k32.TerminateProcess(handle, 1)
+                ended(entry.pid)
         finally:
             _win_close(handle)
         return
@@ -1397,6 +1435,7 @@ def _end(entry: Entry, force: bool) -> None:
             signal.pidfd_send_signal(fd, sig)
         else:
             os.kill(entry.pid, sig)
+        ended(entry.pid)
     except OSError:
         return
     finally:

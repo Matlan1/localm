@@ -151,11 +151,13 @@ def _should_auto_open_browser(no_browser: bool) -> bool:
     server restart (LOCALM_RESTART_IN_PROGRESS is set, by
     http_server._set_restart_env) and its value, the previous run's GUI
     surface, is anything other than "window": "browser", "1" (no surface
-    recorded), or an unrecognised value. Pops the variable from the
-    environment."""
+    recorded), or an unrecognised value; a restart that could not get its port
+    back opens one all the same. Pops the variable from the environment."""
     import os
+    from localm import startnotes
     restart = os.environ.pop("LOCALM_RESTART_IN_PROGRESS", None)
-    tab_reconnects = restart is not None and restart != "window"
+    moved = any(entry["kind"] == "port_moved" for entry in startnotes.notes())
+    tab_reconnects = restart is not None and restart != "window" and not moved
     return (not no_browser) and (not tab_reconnects)
 
 
@@ -610,6 +612,9 @@ class _BindPlan:
     ssl_keyfile: str | None = None
     port: int = 0
     self_host: str = ""
+    # The address the built-in certificate is made for when host is the loopback
+    # fallback of it; None otherwise.
+    tls_host: str | None = None
 
     @property
     def scheme(self) -> str:
@@ -779,12 +784,53 @@ def _open_attached(url: str) -> None:
         procs.open_for_user(webbrowser.open, open_url)
 
 
+def _record_data_folder() -> None:
+    """Note the data folder this server runs with (datawait.record)."""
+    from localm import datawait
+    from localm.config import home_dir
+    from localm.debuglog import logger
+    try:
+        datawait.record(home_dir())
+    except OSError as e:
+        logger.warning("the data folder could not be noted: %s", e)
+
+
 def _sync_models_folder(console) -> None:
     """Reconcile the model registry with the models folder
     (model_manager.sync_models_dir; local only, no network) and print what
-    changed, plus any note it returns."""
+    changed, plus any note it returns. A damaged model list and backup are set aside
+    and the folder read again; a list that is held by another process or cannot be
+    read is left as it is for this start. Both leave a start note."""
+    from localm import startnotes
+    from localm.config import (ConfigUnreadable, registry_lock_busy,
+                               set_aside_damaged_registry)
     from localm.model_manager import sync_models_dir
-    _sync = sync_models_dir(backfill_mmproj=False)
+
+    def left_alone(why: str) -> None:
+        startnotes.note("model_list_unread",
+                        f"the model list could not be read or saved at this start ({why})")
+        console.print(f"The model list is left as it is: {why}", markup=False)
+
+    try:
+        if registry_lock_busy(wait=5.0):
+            left_alone("another LocaLM holds it")
+            return
+        try:
+            _sync = sync_models_dir(backfill_mmproj=False)
+        except ConfigUnreadable as e:
+            kept = set_aside_damaged_registry()
+            if not kept:
+                left_alone(str(e))
+                return
+            _sync = sync_models_dir(backfill_mmproj=False)
+            names = ", ".join(p.name for p in kept)
+            startnotes.note("model_list_new", "the model list was damaged; it was read "
+                            f"again from the models folder. The old files: {names}")
+            console.print(f"The model list was damaged; kept as {names} and read again "
+                          "from the models folder.", markup=False)
+    except (OSError, ConfigUnreadable) as e:
+        left_alone(str(e))
+        return
     if _sync.changed:
         _bits = []
         if _sync.added:
@@ -862,19 +908,93 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
     return registry, model, model_less
 
 
+#: Seconds a start nobody typed waits for the address of -H, or for a port nobody
+#: chose, before it goes on without it, and between two looks.
+_WAIT_FOR_NETWORK_S = 30.0
+_WAIT_STEP_S = 1.0
+#: The port on the command line that nobody chose: the server appended it when it
+#: restarted or relaunched itself.
+_PORT_UNCHOSEN_ENV = "LOCALM_PORT_UNCHOSEN"
+
+
+def _start_model_if_usable(model: str, registry) -> str:
+    """*model*, named on a start nobody typed, when it resolves and chat can load it.
+    Otherwise the model set to load at the start when that one can, else "" (no
+    model), with a start note."""
+    from localm import startnotes
+    from localm.config import load_config
+    from localm.model_manager.registry import chat_load_refusal, get_operator_model_info
+
+    def usable(name: str) -> bool:
+        return (get_operator_model_info(name) is not None
+                and chat_load_refusal(name, registry) is None)
+
+    if usable(model):
+        return model
+    wanted = str(load_config().get("start_model") or "")
+    stand_in = wanted if wanted in registry and usable(wanted) else ""
+    from pathlib import Path
+    model = model if model in registry else Path(model).name
+    startnotes.note(
+        "start_model_gone",
+        f"the model {model} this server was started with cannot be loaded; "
+        + (f"{stand_in} is loaded instead" if stand_in else "it serves without a model"),
+        model=model, instead=stand_in)
+    return stand_in
+
+
+def _bind_without_the_address(console, plan: _BindPlan, why: str) -> None:
+    """Serve on this computer only instead of the -H address of a start nobody typed,
+    keeping HTTPS where that address had it, and record a start note."""
+    from localm import startnotes
+    message = (f"the address {plan.host} given on the command line is not used ({why}); "
+               "localm serves on this computer only")
+    startnotes.note("address_unused", message, address=plan.host)
+    console.print(message, markup=False)
+    plan.tls_host = plan.host
+    plan.host = "127.0.0.1"
+
+
+def _wait_for_the_address(console, host: str, bind_error) -> str | None:
+    """Why *host* still cannot be bound after up to _WAIT_FOR_NETWORK_S, or None as
+    soon as it can. *bind_error* is cli._bind_preflight_error."""
+    import time
+    end = time.monotonic() + _WAIT_FOR_NETWORK_S
+    error = bind_error(host)
+    if error is not None:
+        console.print(f"Waiting for the address {host}...", markup=False)
+    while error is not None and time.monotonic() < end:
+        time.sleep(_WAIT_STEP_S)
+        error = bind_error(host)
+    return error
+
+
 def _resolve_gui_bind(console, host, *, insecure: bool) -> _BindPlan:
     """Resolve the effective bind host and apply the network-bind guards.
 
     The host is an explicit -H, else the 'bind_host' config key, else loopback
     (cli._resolve_bind_host). _guard_unauthenticated_bind runs first; a
     config-sourced host it left in place is then probed by
-    _check_config_bind_is_bindable."""
-    from localm.cli import _resolve_bind_host
+    _check_config_bind_is_bindable. An -H address of a start nobody typed is
+    replaced by 127.0.0.1 when it has no strong API key, or cannot be bound within
+    _WAIT_FOR_NETWORK_S (_bind_without_the_address)."""
+    from localm import startnotes
+    from localm.cli import _bind_preflight_error, _resolve_bind_host
+    from localm.bindhost import is_loopback_host
     host, host_from_config = _resolve_bind_host(host)
     plan = _BindPlan(host=host, from_config=host_from_config)
+    untyped_address = (not host_from_config and not startnotes.typed()
+                       and not is_loopback_host(host))
+    if untyped_address and not insecure and _gui_bind_warning(host):
+        _bind_without_the_address(console, plan, "no API key that is safe for it is set")
+        return plan
     _guard_unauthenticated_bind(console, plan, insecure=insecure)
     if plan.from_config and plan.fallback is None:
         _check_config_bind_is_bindable(console, plan)
+    elif untyped_address:
+        error = _wait_for_the_address(console, plan.host, _bind_preflight_error)
+        if error is not None:
+            _bind_without_the_address(console, plan, error)
     return plan
 
 
@@ -978,7 +1098,8 @@ def _resolve_gui_tls(console, plan: _BindPlan, *, no_tls: bool, tls_cert,
     from localm.cli import _resolve_tls, _setup_tls_or_exit
     if not plan.from_config:
         plan.ssl_certfile, plan.ssl_keyfile = _setup_tls_or_exit(
-            plan.host, no_tls=no_tls, tls_cert=tls_cert, tls_key=tls_key)
+            plan.tls_host or plan.host, no_tls=no_tls, tls_cert=tls_cert,
+            tls_key=tls_key)
         return
     try:
         plan.ssl_certfile, plan.ssl_keyfile = _resolve_tls(
@@ -1009,22 +1130,108 @@ def _pick_gui_port(console, plan: _BindPlan, port) -> None:
 
     config.pick_port probes the loopback address plan.host covers and, on a
     restart re-exec, waits for the port to free (_restart_port_grace_window).
-    A busy explicit --port exits 1 and is never relocated; a busy default is
-    bumped and reported."""
+    With no --port, the port from Settings, or the next free one at once. For a
+    typed start a busy --port exits 1 and is never relocated. A start nobody typed
+    waits for its --port (_wait_for_the_port). It moves to another one after
+    _WAIT_FOR_NETWORK_S when nobody chose the port, or the update program made the
+    start, and, for a restart, when the port is the one from Settings and another
+    LocaLM holds it. _PORT_UNCHOSEN_ENV records a port that nobody chose."""
+    import os
+    from localm import startnotes
     from localm.bindhost import self_connect_host
-    from localm.config import PortInUseError, pick_port
-    try:
-        chosen_port, was_busy = pick_port(
-            port, host=self_connect_host(plan.host),
-            restart_grace_window=_restart_port_grace_window())
-    except PortInUseError as exc:
-        console.print(f"[red]Port {exc.port} is already in use.[/red] "
-                      "Free it, or choose another with -p/--port.")
-        sys.exit(1)
+    from localm.config import PORT_RANGE, PortInUseError, load_config, pick_port
+    set_port = load_config().get("port", PORT_RANGE[0])
+    nobody_chose = (set_port == PORT_RANGE[0] if port is None
+                    else os.environ.get(_PORT_UNCHOSEN_ENV) == str(port))
+    was_busy = False
+    if port is not None and not startnotes.typed():
+        move_if = None
+        if nobody_chose or startnotes.from_update():
+            move_if = _held_by_anything
+        elif startnotes.replayed() and port == set_port != PORT_RANGE[0]:
+            move_if = _held_by_localm
+        chosen_port = _wait_for_the_port(console, port, plan.host, move_if=move_if)
+        nobody_chose = nobody_chose or chosen_port != port
+    else:
+        try:
+            chosen_port, was_busy = pick_port(
+                port, host=self_connect_host(plan.host),
+                restart_grace_window=_restart_port_grace_window())
+        except PortInUseError as exc:
+            console.print(f"[red]Port {exc.port} is already in use.[/red] "
+                          "Free it, or choose another with -p/--port.")
+            sys.exit(1)
+    startnotes.came_up()
+    if nobody_chose or was_busy:
+        os.environ[_PORT_UNCHOSEN_ENV] = str(chosen_port)
+    else:
+        os.environ.pop(_PORT_UNCHOSEN_ENV, None)
     if was_busy:
         console.print(f"[yellow]Default port busy - using {chosen_port}.[/yellow]")
     plan.port = chosen_port
     plan.self_host = self_connect_host(plan.host)
+
+
+def _port_taken(port: int, host: str) -> bool:
+    """Whether *port* on *host* is in use now: something answers on it, or the socket
+    the server makes cannot be bound because the address is taken. A port this account
+    may not bind is not "in use"."""
+    import errno
+    from localm.bindhost import self_connect_host
+    from localm.config import port_in_use
+    from localm.netlisten import create_listen_socket
+    if port_in_use(port, self_connect_host(host)):
+        return True
+    try:
+        create_listen_socket(host, port).close()
+    except OSError as e:
+        return e.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE))
+    return False
+
+
+def _held_by_anything(port: int, host: str) -> bool:
+    return True
+
+
+def _held_by_localm(port: int, host: str) -> bool:
+    """Whether a LocaLM server answers ``/whoami`` on *port* of this machine, over
+    https with any certificate or over http. No credential is sent, no proxy used and
+    no redirect followed."""
+    import requests
+    from localm.bindhost import self_connect_host, url_host
+    from localm.instances import APP_NAME
+    from localm.loopback_http import local_request
+    for scheme in ("https", "http"):
+        url = f"{scheme}://{url_host(self_connect_host(host))}:{port}/whoami"
+        try:
+            reply = local_request("GET", url, timeout=0.7, verify=False,
+                                  proxies={"http": None, "https": None, "all": None})
+            if reply.status_code == 200 and reply.json().get("app") == APP_NAME:
+                return True
+        except (requests.RequestException, ValueError, AttributeError, RecursionError):
+            continue
+    return False
+
+
+def _wait_for_the_port(console, port: int, host: str, *, move_if) -> int:
+    """*port* once it is free. After _WAIT_FOR_NETWORK_S, when ``move_if(port, host)``
+    is true, the next free port instead, with a start note. Otherwise waits for as
+    long as it takes; *move_if* None never moves."""
+    import time
+    from localm import startnotes
+    from localm.config import PORT_RANGE, get_free_port
+    end = time.monotonic() + _WAIT_FOR_NETWORK_S
+    if _port_taken(port, host):
+        console.print(f"Waiting for port {port}...", markup=False)
+    while _port_taken(port, host):
+        if move_if is not None and time.monotonic() >= end and move_if(port, host):
+            moved = next((p for p in range(PORT_RANGE[0], PORT_RANGE[1] + 1)
+                          if p != port and not _port_taken(p, host)), None) or get_free_port()
+            startnotes.note("port_moved", f"port {port} stayed in use; serving on "
+                            f"{moved}", port=port, instead=moved)
+            return moved
+        time.sleep(_WAIT_STEP_S)
+    return port
 
 
 def _engine_factories(model, *, ctx, gpu_layers, mmproj, device):
@@ -1632,10 +1839,10 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
               help="Serve plain HTTP even on a network bind. Built-in TLS is on "
                    "by default past loopback; this disables it (the API key then "
                    "crosses the network in cleartext - only on a trusted LAN).")
-@click.option("--tls-cert", type=click.Path(exists=True, dir_okay=False), default=None,
+@click.option("--tls-cert", type=click.Path(dir_okay=False), default=None,
               help="Use this certificate (PEM) instead of localm's built-in "
                    "local-CA cert. Requires --tls-key.")
-@click.option("--tls-key", type=click.Path(exists=True, dir_okay=False), default=None,
+@click.option("--tls-key", type=click.Path(dir_okay=False), default=None,
               help="Private key (PEM) for --tls-cert.")
 @click.option("--qr", "show_qr", is_flag=True,
               help="[PoC] Print a scannable QR of the LAN URL at startup so a "
@@ -1678,8 +1885,10 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
       localm gui --no-model
       localm gui --pull bartowski/Qwen2.5-7B-Instruct-GGUF:Qwen2.5-7B-Instruct-Q4_K_M.gguf
     """
-    from localm import appface
+    from localm import appface, startnotes
     from localm.console import console, show_url
+
+    startnotes.read_typed()
 
     # Registered as the command ends, when a window has loaded pythonnet.
     click.get_current_context().call_on_close(
@@ -1696,9 +1905,13 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
         return
 
     _sync_models_folder(console)
+    _record_data_folder()
     registry, model, model_less = _select_startup_model(
         console, model, no_model=no_model, pull_spec=pull_spec, api_mode=api_mode)
     plan = _resolve_gui_bind(console, host, insecure=insecure)
+    if model and not model_less and not startnotes.typed():
+        model = _start_model_if_usable(model, registry)
+        model_less = not model
     info, model_path, display_name = _resolve_startup_model_file(
         console, model, registry, model_less=model_less)
     _resolve_gui_tls(console, plan, no_tls=no_tls, tls_cert=tls_cert, tls_key=tls_key)

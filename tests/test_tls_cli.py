@@ -26,9 +26,7 @@ def test_network_bind_generates_cert():
     assert os.path.isfile(cert) and os.path.isfile(key)
 
 
-def test_a_damaged_ca_refuses_the_network_bind_and_says_how_to_recover(capsys):
-    """The serve path exits 2 with the CA message on the console, and the
-    damaged file is still there."""
+def test_a_damaged_ca_is_replaced_and_the_old_one_kept():
     from localm import tls
     from localm.cli._core import _setup_tls_or_exit
     from localm.config import home_dir
@@ -37,14 +35,25 @@ def test_a_damaged_ca_refuses_the_network_bind_and_says_how_to_recover(capsys):
     tls._leaf_cert_path(home).unlink()
     tls.ca_cert_path(home).write_text("not a certificate", encoding="utf-8")
 
+    cert, key = _setup_tls_or_exit("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+
+    assert cert and key
+    kept = [p for p in tls.tls_dir(home).iterdir() if p.name.startswith("old-")]
+    assert (kept[0] / "ca.crt").read_text(encoding="utf-8") == "not a certificate"
+
+
+def test_when_no_certificate_can_be_made_the_network_bind_is_refused(monkeypatch, capsys):
+    from localm import tls
+    from localm.cli._core import _setup_tls_or_exit
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("no crypto")
+
+    monkeypatch.setattr(tls, "ensure_cert", broken)
     with pytest.raises(SystemExit) as info:
         _setup_tls_or_exit("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
-
     assert info.value.code == 2
-    out = " ".join(capsys.readouterr().out.split())
-    assert "the local CA in" in out and "is damaged" in out
-    assert "Restore ca.crt and ca.key from a backup" in out
-    assert tls.ca_cert_path(home).read_text(encoding="utf-8") == "not a certificate"
+    assert "Refusing to serve" in " ".join(capsys.readouterr().out.split())
 
 
 def test_no_tls_forces_plain_http_even_on_network_bind():
@@ -52,10 +61,8 @@ def test_no_tls_forces_plain_http_even_on_network_bind():
 
 
 def test_user_supplied_pair_overrides(tmp_path):
-    cert = tmp_path / "c.pem"
-    key = tmp_path / "k.pem"
-    cert.write_text("cert")
-    key.write_text("key")
+    from localm import tls
+    cert, key = tls.ensure_cert(tmp_path / "own")
     # An explicit pair is honoured verbatim, even on loopback.
     assert _resolve_tls("127.0.0.1", no_tls=False,
                         tls_cert=str(cert), tls_key=str(key)) == (str(cert), str(key))

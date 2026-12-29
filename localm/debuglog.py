@@ -606,7 +606,11 @@ def _exit_past_dotnet(code: int) -> None:
 def end_process(code: int) -> None:
     """Write out the log (flush_log_handlers), then end this process with exit
     status *code* (_exit_past_dotnet, else os._exit). No atexit handler runs and
-    no thread is joined. Never returns."""
+    no thread is joined. A plugin load it ends is not blamed (procs.ended). Never
+    returns."""
+    procs = sys.modules.get("localm.procs")
+    if procs is not None:
+        procs.ended(os.getpid())
     flush_log_handlers()
     _exit_past_dotnet(code)
     os._exit(code)

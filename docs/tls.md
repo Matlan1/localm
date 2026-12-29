@@ -154,10 +154,13 @@ are in `<LOCALM_HOME>/tls/`, the `tls` folder of your [data folder](data.md).
   if this computer has a new address or name. Your devices do not notice.
 - The CA is issued for about 10 years. It is replaced only when it cannot be reused: in its last 30 days, or when its two files are gone.
   Every device then has to repeat the trust step.
-- If the CA files are damaged, unreadable, or one of them is missing, LocaLM does not replace them. Started with `-H` it stops and
-  says what is wrong. With an address from the settings it runs on this computer only.
+- If the CA files are damaged or one of them is missing, a starting server makes a new CA and keeps the old files in an
+  `old-<date>` folder. The page says so, and every device has to repeat the trust step.
+- If the CA files cannot be read, LocaLM leaves them as they are, serves with a temporary certificate and says so on the page.
+- A certificate of your own that is damaged, or gone when nobody typed the start, is not used: LocaLM serves with its own
+  certificate and says so on the page. A typed command that names a file that is not there answers with that mistake.
 
-To repair a damaged CA, restore `ca.crt` and `ca.key` from a backup, or make a new one:
+To go back to the old CA, stop LocaLM and restore `ca.crt` and `ca.key`. To make a new one at any time:
 
 ```bash
 localm tls regenerate-ca

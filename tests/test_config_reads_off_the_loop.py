@@ -417,7 +417,7 @@ def test_readers_make_the_data_folders_once():
 
 
 _STORE_READS = {"_read_json", "_read_json_checked", "_read_json_state"}
-_WRITERS = {"save_config", "update_config", "update_registry"}
+_WRITERS = {"save_config", "update_config", "update_registry", "set_aside_damaged_registry"}
 
 
 def _calls(fn) -> set:
@@ -448,7 +448,7 @@ def test_every_store_read_in_config_goes_through_the_loop_guard():
 _LOOP_FORBIDDEN = {"ensure_dirs", "_mkdir_or_explain", "save_config", "update_config",
                    "save_registry", "update_registry", "_load_config_checked_now",
                    "_load_registry_now", "_peek_registry_now", "_model_index_now",
-                   "_instance_id_now"}
+                   "_instance_id_now", "set_aside_damaged_registry"}
 
 
 def _direct_calls_in_async_bodies(path: Path):

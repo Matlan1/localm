@@ -11,6 +11,7 @@ import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupt
 import { refreshPerfEstimate } from "./settings-perf.js";
 import { pageText } from "./remedies.js";
 import { onSetupCard, pollSetupCard, setupCardKey, setupCardNode } from "./setup-card.js";
+import { loadStartNotes } from "./start-notes.js";
 
 export const modelSelect = $("model-select");
 export const sidebarUnloadBtn = $("sidebar-unload-btn");
@@ -248,6 +249,7 @@ async function _openLive() {
         ac.opened = true;
         _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
         _stopPolling();
+        loadStartNotes();   // a new server answers: it has its own notes
       }
       try {
         _applyLiveFrame(ev);
@@ -284,6 +286,7 @@ export function startHwStats(intervalMs = 2500) {
   pollActivity();   // ADR-0008 U4: folded into this existing poll, not a new timer
   pollLoadNotices();
   pollSetupCard();
+  loadStartNotes();
   loadInterrupted();
   _liveWanted = typeof document === "undefined" || !document.hidden;
   _liveBackoffMs = LIVE_BACKOFF_MIN_MS;

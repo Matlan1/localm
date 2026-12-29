@@ -33,6 +33,7 @@ from localm.plugins.contract import (API_VERSION, KNOWN_PLUGIN_KEYS,
                                      KNOWN_SURFACE_KEYS,
                                      InferenceBackendDescriptor,
                                      PluginSettingField, PluginSpec, Surface)
+from localm.plugins import loadmark
 from localm.plugins.ids import _check_plugin_name, _is_valid_plugin_name
 from localm.plugins.lookup import SOURCE_MARKER
 
@@ -549,7 +550,7 @@ def _import_module(spec: PluginSpec):
     sys.modules[uniq] = module
     try:
         importlib_spec.loader.exec_module(module)
-    except Exception:
+    except BaseException:
         sys.modules.pop(uniq, None)
         raise
     return module, attr, uniq
@@ -1424,6 +1425,27 @@ class PluginManager:
                 pass
         return out
 
+    def _leave_out_blamed(self) -> None:
+        """Turn off every plugin whose load ended an earlier start (loadmark), and
+        leave a start note for each plugin left off that way until it is turned on."""
+        from localm import startnotes
+        for name in loadmark.take_blamed():
+            if self._is_protected(name):
+                continue
+            try:
+                self._set_enabled(name, False)
+            except PluginConfigWriteError as e:
+                _log.warning("%s", e)
+                continue
+            loadmark.keep_off(name)
+        enabled = self._enabled_set()
+        for name in loadmark.kept_off():
+            if name in enabled:
+                loadmark.forget(name)
+            else:
+                startnotes.note("plugin_off", f"the plugin {name} ended a start and is "
+                                "turned off", name=name)
+
     def _enabled_set(self) -> set:
         """Names enabled in config["plugins_enabled"], plus every protected
         plugin (chat), which is always enabled and never stored there."""
@@ -1450,6 +1472,9 @@ class PluginManager:
                 f"plugin {name!r} could not be {'enabled' if on else 'disabled'}: "
                 f"the settings file (config.json) could not be saved ({reason})"
             ) from e
+        from localm import startnotes
+        loadmark.forget(name)
+        startnotes.drop("plugin_off", name=name)
 
     def _enable_or_unload(self, name: str) -> None:
         """Set *name*'s enabled flag after a load; when the flag cannot be saved,
@@ -1477,6 +1502,7 @@ class PluginManager:
         self._ensure_preinstalled()                # first-run: provision chat etc.
         self._refresh_installed_builtins()         # upgrade: convert old copied installs
         self.discover()
+        self._leave_out_blamed()
         enabled = self._enabled_set()
 
         def _emit(name: str, status: str, error: Optional[str]) -> None:
@@ -1770,10 +1796,13 @@ class PluginManager:
 
     def _safe_load(self, spec: PluginSpec) -> None:
         """``_load(spec)``; a failure is recorded in errors with the installed
-        folder's identity, so a reinstall makes it eligible again."""
+        folder's identity, so a reinstall makes it eligible again. A plugin that
+        calls sys.exit while loading is a failure like any other."""
         try:
             self._load(spec)
-        except Exception as e:
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
             self._errors[spec.name] = f"load failed: {e}"
             self._error_stamps[spec.name] = _dir_stamp(self._plugin_dir(spec))
 
@@ -1781,19 +1810,21 @@ class PluginManager:
         """Import *spec*'s module, call its register(host) and record it as
         loaded. A tools-only manifest (``entry`` and no ``register``) is left
         unloaded with no error. The import runs on the calling thread and
-        register() through ``_on_loop``. Raises when the module or its register
-        callable is missing, or register() raises."""
+        register() through ``_on_loop``, both under the plugin's load mark
+        (loadmark.loading), as is the first-use hook. Raises when the module or its
+        register callable is missing, or register() raises."""
         if spec.tools_only:
             self._forget_errors(spec.name)
             return
-        module, attr, uniq = _import_module(spec)
-        register = getattr(module, attr, None)
-        if not callable(register):
-            _drop_plugin_modules(uniq)
-            raise ValueError(f"plugin {spec.name!r}: no callable {attr!r}")
-        self._on_loop(lambda: self._register(spec, module, register, uniq))
-        _warn_old_data_location(spec)
-        self._maybe_fire_first_use(spec.name)
+        with loadmark.loading(spec.name):
+            module, attr, uniq = _import_module(spec)
+            register = getattr(module, attr, None)
+            if not callable(register):
+                _drop_plugin_modules(uniq)
+                raise ValueError(f"plugin {spec.name!r}: no callable {attr!r}")
+            self._on_loop(lambda: self._register(spec, module, register, uniq))
+            _warn_old_data_location(spec)
+            self._maybe_fire_first_use(spec.name)
 
     def _register(self, spec: PluginSpec, module, register, uniq: str) -> None:
         """Call *register* with a new host and record *spec* as loaded; on a
@@ -1804,7 +1835,7 @@ class PluginManager:
             # Serve a declared surface assets_dir even if register() did not
             # mount it itself.
             host.mount_surface_assets()
-        except Exception:
+        except BaseException:
             # register() can raise after it has already mounted some routes or
             # chat hooks. host.unmount() undoes exactly what THIS host tracked
             # (routes, static mounts, chat hooks, deferred on_startup

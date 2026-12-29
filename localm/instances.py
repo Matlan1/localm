@@ -258,6 +258,7 @@ def register_hold_marker(home: Path, *, instance_id: str, port: int,
         "port": port,
         "host": host,
         "scheme": scheme,
+        "version": _version(),
         "token": token,
         "pid_space": pid_space_id(),
         "start_identity": process_start_identity(os.getpid()),
@@ -673,6 +674,9 @@ def kill_pid(pid: int, *, timeout: float = STOP_TIMEOUT_S,
                 proc.wait(timeout=5)
             except psutil.TimeoutExpired:
                 pass
+        procs = sys.modules.get("localm.procs")
+        if procs is not None:
+            procs.ended(pid)
     except psutil.NoSuchProcess:
         pass
     except Exception as e:

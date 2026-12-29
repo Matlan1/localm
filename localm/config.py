@@ -772,6 +772,9 @@ def temp_dir_in_use(home: Optional[Path] = None) -> Optional[Path]:
 
 
 HOME_DIR = _detect_home()
+# The process record, where it loaded, learns the data folder. It is not imported here.
+if sys.modules.get("localm.procs") is not None:
+    vars(sys.modules["localm.procs"])["data_home"] = home_dir
 # localm's own folder: <data>/models, or <data>/models/localm in a shared one.
 MODELS_DIR = models_folder.own_folder(HOME_DIR)
 REGISTRY_FILE = HOME_DIR / "registry.json"
@@ -2753,6 +2756,34 @@ def save_registry(reg: dict) -> None:
     with _write_lock, _io_lock:
         _atomic_write_json(REGISTRY_FILE, reg)
     _refill_after_write()
+
+
+def set_aside_damaged_registry() -> list:
+    """Rename the model list and its backup to ``<name>.unreadable-<time>`` when
+    neither holds a model list although both can be read, and return the new paths.
+    Returns [] and renames nothing when a copy is usable, a file cannot be read, or
+    neither exists. Raises ConfigLockTimeout when another process holds the list, and
+    OSError when a file cannot be renamed."""
+    # LOCK ORDER: as in update_registry.
+    with _rmw_lock, _cross_process_lock(REGISTRY_FILE), _write_lock, _io_lock:
+        value, state = _read_json_state(REGISTRY_FILE, {})
+        if state != READ_UNREADABLE:
+            return []
+        present = [p for p in (REGISTRY_FILE, REGISTRY_FILE.with_name(REGISTRY_FILE.name + ".bak"))
+                   if p.is_file()]
+        for path in present:
+            try:
+                with open(path, "rb") as f:
+                    f.read(1)
+            except OSError:
+                return []
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        kept = []
+        for path in present:
+            target = path.with_name(f"{path.name}.unreadable-{stamp}")
+            _replace_atomic(path, target, pause=_pause_releasing_io_lock)
+            kept.append(target)
+        return kept
 
 
 def registry_lock_busy(wait: float = 0.5) -> bool:

@@ -89,6 +89,16 @@ def _launch_capture(mod, monkeypatch, app, *, mode="gui"):
     return calls[-1]
 
 
+@pytest.mark.parametrize("mode", ["gui", "serve"])
+def test_a_launched_server_counts_as_not_typed(mod, monkeypatch, tmp_path, mode):
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        _, kwargs = _launch_capture(mod, monkeypatch, app, mode=mode)
+    finally:
+        app.destroy()
+    assert kwargs["env"]["LOCALM_NOT_TYPED"] == "1"
+
+
 def test_a_launch_keeps_the_mode_in_config(mod, monkeypatch, tmp_path):
     _set_config(mode="full")
     app = _app(mod, monkeypatch, tmp_path)

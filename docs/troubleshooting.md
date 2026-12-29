@@ -37,7 +37,12 @@ If the terminal does not find `localm`, use `.\localm.bat` (Windows) or `./local
 | `Port ... is already in use` | Leave out `-p`, and LocaLM takes the next free port. Or choose another with `-p`. |
 | `A localm server is already running for ...` | End it with `localm stop`, or start a second one with `--new`. |
 | `Model not found: ...` | Check the name with `localm list`. |
+| `Waiting for the data folder ...` | The drive or share with your data is not connected. LocaLM starts as soon as it is there. A folder you delete, move or rename yourself on a connected drive is not waited for. To start with a new, empty folder instead, delete `.localm-data-seen` in the LocaLM folder. |
 | It stopped working after an update | See [updating](updating.md). |
+
+A start that nobody typed (a restart, an update, a shortcut, a service) comes up even when a setting or file is broken, and
+the top of the page says what it does without: your certificate, the start model, the address, the port, the model list or a
+plugin. A typed command answers a mistake in it at once.
 
 To see which servers are running:
 

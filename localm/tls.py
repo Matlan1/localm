@@ -501,6 +501,11 @@ class CAUnusable(RuntimeError):
     :func:`ensure_cert`, which never replaces such a CA on its own."""
 
 
+class CADamaged(CAUnusable):
+    """The persisted local CA is damaged or half missing: its files can be read and do
+    not make a CA."""
+
+
 def _start_over_hint(d: Path) -> str:
     return ("To start over with a new CA instead, run `localm tls regenerate-ca` (it "
             f"keeps the old files in {d}): every device that trusted the old CA must "
@@ -508,8 +513,8 @@ def _start_over_hint(d: Path) -> str:
             "on each device).")
 
 
-def _damaged(d: Path, what: str) -> CAUnusable:
-    return CAUnusable(
+def _damaged(d: Path, what: str) -> CADamaged:
+    return CADamaged(
         f"the local CA in {d} is damaged ({what}). localm did not replace it: "
         "devices that trust this CA would stop connecting with no explanation. "
         "Restore ca.crt and ca.key from a backup and start localm again. "
@@ -675,6 +680,7 @@ def _leaf_is_reusable(home: Path, hostnames: list[str], ips: list[str]) -> bool:
     and the only place that notices the CA itself has reached expiry."""
     from cryptography import x509
     from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import padding
 
     cp, kp, cap = _leaf_cert_path(home), _leaf_key_path(home), ca_cert_path(home)
@@ -683,6 +689,9 @@ def _leaf_is_reusable(home: Path, hostnames: list[str], ips: list[str]) -> bool:
     try:
         cert = x509.load_pem_x509_certificate(cp.read_bytes())
         ca = x509.load_pem_x509_certificate(cap.read_bytes())
+        key = serialization.load_pem_private_key(kp.read_bytes(), password=None)
+        if not _same_public_key(cert, key):
+            return False
     except Exception:
         return False
 
@@ -738,6 +747,40 @@ def regenerate_ca(home: Path) -> Optional[Path]:
         _make_ca(home)
     logger.info("made a new local CA in %s on request%s; every device must trust it",
                    d, f" (the old files are in {kept})" if kept else "")
+    return kept
+
+
+def _ca_usable(home: Path) -> bool:
+    """Whether ``ca.crt`` and ``ca.key`` can be read and belong to each other."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    try:
+        cert = x509.load_pem_x509_certificate(ca_cert_path(home).read_bytes())
+        key = serialization.load_pem_private_key(_ca_key_path(home).read_bytes(), password=None)
+        return _same_public_key(cert, key)
+    except Exception:
+        return False
+
+
+def set_aside(home: Path) -> Optional[Path]:
+    """Move every certificate file of ``<home>/tls`` (CA, leaf, their keys and
+    ``meta.json``) into a new ``old-<stamp>`` folder there and return it. The next
+    :func:`ensure_cert` makes a new CA. Nothing is moved, and None returned, when the
+    CA there can be used (another process has just made one). Raises OSError when a
+    file cannot be moved."""
+    from localm.storekit import store_lock
+    home = Path(home)
+    d = tls_dir(home)
+    _lock_down_dir(d)
+    with store_lock(ca_cert_path(home)):
+        if _ca_usable(home):
+            return None
+        kept = d / f"old-{_now().strftime('%Y%m%d-%H%M%S-%f')}"
+        kept.mkdir()
+        for p in (ca_cert_path(home), _ca_key_path(home), *_new_ca_paths(home),
+                  _leaf_cert_path(home), _leaf_key_path(home), _meta_path(home)):
+            if p.exists():
+                os.replace(p, kept / p.name)
     return kept
 
 

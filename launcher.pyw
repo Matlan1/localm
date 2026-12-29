@@ -1648,6 +1648,8 @@ class Launcher(tk.Tk):
         cmd, mode_note = self._mode_fallback(cmd, config_problem, self.mode.get())
 
         try:
+            if self.mode.get() in ("gui", "serve"):
+                env = {**(env or os.environ), "LOCALM_NOT_TYPED": "1"}
             _spawn_detached(cmd, cwd=str(REPO_DIR), env=env,
                             terminal=self.mode.get() in ("chat", "coder"))
         except Exception as e:

@@ -12,6 +12,19 @@
 "use strict";
 
 export const I18N_EN = {
+  // ---- What the server started without ----
+  "startNote.tls_own_unused": "Your certificate cannot be used, so LocaLM uses its own.",
+  "startNote.tls_new": "LocaLM made a new certificate. Devices that trusted the old one show a warning again.",
+  "startNote.tls_stand_in": "LocaLM cannot read its certificate and uses a temporary one. Devices that trusted it show a warning.",
+  "startNote.start_model_gone": "The model {model} cannot be loaded. {instead} is loaded instead.",
+  "startNote.start_model_gone_none": "The model {model} cannot be loaded. LocaLM runs without a model.",
+  "startNote.address_unused": "The address {address} cannot be used. LocaLM is reachable from this computer only.",
+  "startNote.port_moved": "Port {port} was taken. LocaLM is on port {instead}.",
+  "startNote.model_list_unread": "The model list was not updated at this start. Your model files are unchanged.",
+  "startNote.model_list_new": "The model list was damaged. LocaLM read the models folder again; models added from other places and custom names are no longer in the list.",
+  "startNote.plugin_off": "The plugin {name} ended the start and is turned off.",
+  "startNote.turnOn": "Turn on",
+
   // ---- Sidebar navigation ----
   "nav.chat": "Chat",
   "nav.models": "Models",

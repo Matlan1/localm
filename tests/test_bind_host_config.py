@@ -271,10 +271,7 @@ class TestResolveTlsConfig:
         # An explicit CLI pair is honoured verbatim even with tls_enabled=False
         # in config.
         _set(cfg_home, tls_enabled=False)
-        c = tmp_path / "c.pem"
-        k = tmp_path / "k.pem"
-        c.write_text("cert")
-        k.write_text("key")
+        c, k = _mint_pair(cfg_home, tmp_path)
         assert _resolve_tls("127.0.0.1", no_tls=False, tls_cert=str(c),
                             tls_key=str(k)) == (str(c), str(k))
 

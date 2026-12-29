@@ -835,10 +835,14 @@ class Applier:
         self.say(f"Starting localm {h['new']}...")
         if not watch.get("port"):
             return None
-        url = f"{watch.get('scheme') or 'http'}://{watch.get('host') or '127.0.0.1'}:{watch['port']}/whoami"
         begun, said, seen = time.monotonic(), False, ""
         gone = None
         while True:
+            where = self._listens(procs) or watch
+            host = where.get("host") or "127.0.0.1"
+            if ":" in host:
+                host = f"[{host}]"
+            url = f"{where.get('scheme') or 'http'}://{host}:{where['port']}/whoami"
             try:
                 version = whoami(url)
                 if version == h["new"]:
@@ -861,6 +865,37 @@ class Applier:
                 said = True
                 self.say(f"Waiting until localm {h['new']} answers...")
             time.sleep(0.5)
+
+    def _listens(self, procs) -> Optional[dict]:
+        """``{"host", "port", "scheme"}`` from the server entry of the new version that a
+        process :meth:`_new` names wrote into the data folder's ``run`` folder (``*.json``,
+        or ``*.hold`` of an isolated server), or None. For a server on every interface the
+        host is the one of the hand-off. A file that cannot be read is left out."""
+        pids = {e.pid for e in self._new(procs)}
+        watch = self.h.get("watch") or {}
+        folder = self.home / "run"
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return None
+        for name in names:
+            if not name.endswith((".json", ".hold")):
+                continue
+            try:
+                entry = json.loads((folder / name).read_bytes())
+                pid, port, host = entry["pid"], entry["port"], entry["host"]
+                scheme = entry.get("scheme") or "http"
+                version = entry.get("version")
+            except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                    RecursionError):
+                continue
+            if (pid in pids and version == self.h["new"]
+                    and isinstance(port, int) and 0 < port < 65536
+                    and isinstance(host, str) and scheme in ("http", "https")):
+                if host in ("", "0.0.0.0", "::"):
+                    host = watch.get("host") or "127.0.0.1"
+                return {"host": host, "port": port, "scheme": scheme}
+        return None
 
     def _new(self, procs) -> list:
         """The processes of localm that started after the new version was started
@@ -885,6 +920,7 @@ class Applier:
         while True:
             if proc is not None and proc.poll() is None:
                 proc.kill()
+                procs.ended(proc.pid)
             new = self._new(procs)
             if not new and (proc is None or proc.poll() is not None):
                 return
