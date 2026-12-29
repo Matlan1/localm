@@ -36,7 +36,7 @@ async function page(knowledge) {
 }
 
 const COLLECTION = {
-  all: [["Repair", "Add documents", "Re-embed", "Search", "Info", "Delete"], ["Repair", "Add documents", "Re-embed", "Search", "Info", "Delete"]],
+  all: [["Repair", "Add documents", "Compute", "Search", "Info", "Delete"], ["Repair", "Add documents", "Compute", "Search", "Info", "Delete"]],
   add: [["Add documents", "Search", "Info"], ["Add documents", "Search", "Info", "Delete"]],
   search: [["Search", "Info"], ["Search", "Info"]],
 };
@@ -45,7 +45,7 @@ for (const may of ["all", "add", "search"]) {
   test(`a key that may "${may}" is offered just that`, async () => {
     const p = await page(may);
     const plain = (l) => l.toLowerCase().replace(/[^a-z]/g, "");
-    const kinds = (list) => list.map(plain).map((l) => ["repair", "re", "add", "search", "info", "delete"].find((k) => l.startsWith(k)) ?? l);
+    const kinds = (list) => list.map(plain).map((l) => ["repair", "compute", "add", "search", "info", "delete"].find((k) => l.startsWith(k)) ?? l);
     assert.deepEqual(p.rows().map(kinds), COLLECTION[may].map(kinds));
     assert.deepEqual([p.$("kb-embed-row").hidden, p.$("kb-new").hidden, p.$("kb-embed-choice").hidden],
       [may !== "all", may === "search", may === "search"]);

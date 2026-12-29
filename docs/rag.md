@@ -147,11 +147,26 @@ Only the owner can add such files from this computer, and only the owner finds t
 leaves out the whole document, and the whole archive if one is inside it. The lists on the page and the result of a scheduled
 job leave such a file out for that key as well.
 
+Another key cannot remove or replace such a file either, and a wrong name and a hidden one get the same answer. If it deletes the
+collection, your file stays, and the collection with it. A file it uploads whose name looks like credentials goes in with a code,
+for example as `prod (a3f1).env`.
+
 This does not cover:
 
 - Files that another key uploads itself. They go in whole, and every key that can use the collection finds them. If the owner
   uploaded the same file before, or if it was uploaded with version 0.3.6, only the owner and the key that sends it find it.
 - Copies of the text elsewhere, such as in a saved chat.
+
+## What another key may do
+
+| Right | Under **Keys & devices** | What the key can do |
+|---|---|---|
+| `rag` | Knowledge | Everything, for every collection: also change and delete what others added |
+| `rag:add` | Knowledge: search and add | Search, upload documents, make collections. It changes, replaces and removes only what was added with it |
+| `rag:search` | Knowledge: search only | Search |
+
+If a key with `rag:add` uploads `plan.md` and somebody else's `plan.md` is there, its file goes in as `plan (2).md`. Documents added
+before version 0.3.8 belong to nobody: only you and keys with `rag` can remove them.
 
 ## Which folders can be indexed
 

@@ -1093,8 +1093,10 @@ class TestSentToo:
 
     def test_an_open_one_stays_open(self, coll):
         self._send(coll, "k1")
-        assert self._send(coll, "k2") == "skip secrets.json (unchanged)"
-        assert self._finds(coll, "k3") and "sent_by" not in coll._meta["docs"]["upload:secrets.json"]
+        assert self._send(coll, "k2") == "indexed secrets.json (1 chunk)", "each key has its own"
+        docs = coll._meta["docs"]
+        assert self._finds(coll, "k3") and {d.get("by") for d in docs.values()} == {"k1", "k2"}
+        assert not any("sent_by" in d for d in docs.values()) and "upload:secrets.json" not in docs
 
     @pytest.mark.parametrize("force", [False, True])
     def test_an_archive_with_its_key_files(self, coll, tmp_path, force):
@@ -1121,12 +1123,13 @@ class TestSentToo:
         import base64
         files = [{"filename": "secrets.json", "content_b64": base64.b64encode(b"made up swordfish").decode()}]
         _post(app, "owner", "upload", files=files, embed=False)
-        assert _detail(app, "other")["docs"] == []
+        _open_document(app)
+        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:open.md"]
         assert "find it now" in _post(app, "other", "upload", files=files, embed=False)
         assert _post(app, "other", "query", query="swordfish")["hits"]
-        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:secrets.json"]
+        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:open.md", "upload:secrets.json"]
         assert "sent_by" not in json.dumps(_detail(app, "other"))
-        assert _detail(app, "owner")["docs"][0]["sent_by"] == 1
+        assert _detail(app, "owner")["docs"][1]["sent_by"] == 1
 
 
 class TestSearchByAnotherKey:
@@ -1264,6 +1267,13 @@ def _post(app, who, path, status=200, **body):
     raise AssertionError("job still running")
 
 
+def _open_document(app):
+    """A document every key is shown, so that the collection is there for them."""
+    import base64
+    _post(app, "owner", "upload", embed=False, files=[
+        {"filename": "open.md", "content_b64": base64.b64encode(b"for everybody").decode()}])
+
+
 def _detail(app, who):
     return app.state.client.get("/api/rag/collections/kb",
                                 headers=getattr(app.state, who)).json()
@@ -1330,7 +1340,7 @@ class TestRoutes:
         log = _post(app, "other", "add", paths=[str(docs)], embed=False)
         assert "id_rsa" not in log and "passwords.txt" not in log and "left out" not in log
         d = _detail(app, "other")
-        assert "left_out" not in d and {k for doc in d["docs"] for k in doc} == {"path", "chunks"}
+        assert "left_out" not in d and {k for doc in d["docs"] for k in doc} == {"path", "chunks", "own"}
         _post(app, "other", "add", 403, paths=[str(docs)], key_files=True)
         _post(app, "other", "add", 400, paths=[str(docs / "passwords.txt")])
         hits = _post(app, "other", "query", query="MADE UP NOT KEY id_rsa passwords", k=20)
@@ -1347,6 +1357,7 @@ class TestRoutes:
 
     def test_a_link_the_owner_names_stays_closed_to_another_key(self, app, linked):
         _post(app, "owner", "add", paths=[str(linked / ".env")], embed=False)
+        _open_document(app)
         assert _post(app, "owner", "query", query="SECRETVAL")["hits"]
         assert _post(app, "other", "query", query="SECRETVAL")["hits"] == []
 
@@ -1361,6 +1372,7 @@ class TestRoutes:
 
     def test_another_keys_repair_of_key_files_only_says_why_nothing_happens(self, app, docs):
         _post(app, "owner", "add", paths=[str(docs / ".env")], embed=False)
+        _open_document(app)
         log = _post(app, "other", "repair", embed=False, confirm=True)
         assert "not read again: only the owner" in log and ".env" not in log
 

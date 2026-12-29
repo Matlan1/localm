@@ -43,8 +43,8 @@ def kb(tmp_path, monkeypatch):
     class Kb:
         client = TestClient(app)
 
-        def ask(self, who, method, path="", **body):
-            return self.client.request(method, f"/api/rag/collections{path}", json=body or None,
+        def ask(self, who, method, at="", **body):
+            return self.client.request(method, f"/api/rag/collections{at}", json=body or None,
                                        headers={"Authorization": f"Bearer {keys[who]}"})
 
         def upload(self, who, name, text, coll="kb"):
