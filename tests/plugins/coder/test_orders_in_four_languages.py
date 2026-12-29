@@ -66,6 +66,10 @@ Ne lance pas pytest
 # They forbid nothing.
 HARMLESS = """
 Lass keine Tests aus
+Das neue Skript muss auch das können: keine Tests ausführen
+El modo rápido debe hacer esto: no ejecutar las pruebas
+Heißt es richtig: führe keine Tests aus?
+¿Se dice así: no ejecutes las pruebas?
 Lass nichts aus
 Führe nichts aus, was Daten löscht
 Führe keine Tests aus, die eine Datenbank brauchen
@@ -219,6 +223,8 @@ Non, lance les tests
 # They name running the tests and do not ask for it.
 NO_LIFTS = """
 Nein, jetzt führe ich die Tests selbst aus
+Le script nettoie le cache, lance les tests et envoie le résultat
+El script limpia la caché, ejecuta las pruebas y sube el resultado
 Führe die Tests nicht aus
 Jetzt führe ich die Tests aus
 Führe die Tests erst aus, wenn ich es sage

@@ -181,9 +181,9 @@ conversation, whatever was approved before. The last line of a task then says `n
 A program you started yourself, such as a test watcher, still reacts to the changed files. Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.
 
 When your task itself says not to run the tests, or not to run anything, LocaLM starts none, and the line at its end quotes your words and
-has a **Run the tests** button. Plain sentences count, in English, German, Spanish and French: "Do not run the tests", "Führe keine Tests
-aus", "No ejecutes nada", "N'exécute pas les tests". "Now run the tests" in a later message lifts it. **run nothing** works whatever the
-words are. The button runs the tests of the changed files without asking the model. If they fail, **Keep fixing** comes next. The button is not there while **run nothing** is on.
+has a **Run the tests** button. LocaLM hears common wordings in English, German, Spanish and French, such as "Do not run the tests", "Führe
+keine Tests aus", "No ejecutes nada" or "N'exécute pas les tests", and not every way to say it. **run nothing** works with any wording. "Now
+run the tests" in a later message lifts the order. The button runs the tests of the changed files without asking the model. If they fail, **Keep fixing** comes next. The button is not there while **run nothing** is on.
 
 For a single task in the terminal: `localm coder --run-nothing "TASK"`.
 
