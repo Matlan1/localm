@@ -121,7 +121,7 @@ def test_the_tries_are_1_2_5_and_then_every_10_seconds(quiet, monkeypatch):
         hs._execv_restart(8642, "abc")
     finally:
         PROCESS_ENDING.clear()
-    waits = [round(b - a) for a, b in zip(tried, tried[1:])]
+    waits = [round(b - a) for a, b in zip(tried, tried[1:], strict=False)]
     assert waits == [1, 2, 5, 10, 10]
     assert hs.restart_waiting is None and restart_record.ENV not in os.environ
 
