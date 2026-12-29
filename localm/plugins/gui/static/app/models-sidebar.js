@@ -373,13 +373,17 @@ const _NOTICE_ACTIONS = {
   no_memory: { label: "contextSize", owner: true, chat: true,
     run: () => window.gotoSetting?.("n_ctx") },
   start_gone: { label: "startModel", owner: true, run: () => window.gotoSetting?.("start_model") },
-  start_gone_alone: { label: "startModel", owner: true,
-    run: () => window.gotoSetting?.("start_model") },
 };
 
 // Codes whose card shows the server's finding under the translated sentence;
 // these show the whole reason there when the server sent no short finding.
 const _REASON_AS_DETAIL = new Set(["unsupported", "load_failed"]);
+
+/** The name of a start model with why it cannot load behind it; *problem* is "removed",
+ *  "file" or "kind", or empty for the bare name. */
+export function startModelText(name, problem) {
+  return problem ? t(`settings.field.startModel.problem.${problem}`, { name }) : name;
+}
 
 /** The card for one notice: why the model was not loaded and the action that fixes it. */
 export function loadNoticeCard(n) {
@@ -398,7 +402,8 @@ export function loadNoticeCard(n) {
   } else if (n.code === "refused" || !_NOTICE_ACTIONS[n.code]) {
     card.appendChild(el("p", "load-notice-reason", pageText(n.reason)));
   } else {
-    card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`, n)));
+    card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`,
+      { ...n, model: startModelText(n.model, n.problem) })));
     const detail = n.detail || (_REASON_AS_DETAIL.has(n.code) ? n.reason : "");
     if (detail) card.appendChild(el("p", "sub load-notice-detail", pageText(detail)));
     if (_NOTICE_ACTIONS[n.code].owner && !n.owner) {

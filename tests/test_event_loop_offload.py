@@ -522,6 +522,7 @@ def test_the_real_tree_passes_the_gate():
         assert "POST /api/embedding/warmup" in routes
         assert "GET /api/image-proxy" in routes
         assert "GET /api/rag/embedding" in routes
+        assert "DELETE /api/rag/collections/{name}" in routes, "a router of any name counts"
         blocked = {f.route for f in findings if f.gating}
         assert blocked.isdisjoint(
             {"POST /api/embedding/warmup", "GET /api/image-proxy",

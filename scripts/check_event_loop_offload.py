@@ -56,7 +56,8 @@ from typing import Optional
 REPO = Path(__file__).resolve().parents[1]
 
 ROUTE_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
-ROUTE_RECEIVERS = {"app", "_app", "router", "_router"}
+# The name a route is registered on ends in one of these.
+ROUTE_RECEIVERS = ("app", "router")
 
 # Crossing any of these hands the callable to a worker thread, so its body is
 # not on the event loop and is not walked.
@@ -340,7 +341,7 @@ class Analyzer:
                                 and dec.func.attr in ROUTE_METHODS):
                             continue
                         receiver = _dotted(dec.func).rsplit(".", 1)[0]
-                        if receiver.split(".")[-1] not in ROUTE_RECEIVERS:
+                        if not receiver.endswith(ROUTE_RECEIVERS):
                             continue
                         path = (dec.args[0].value
                                 if dec.args and isinstance(dec.args[0], ast.Constant)

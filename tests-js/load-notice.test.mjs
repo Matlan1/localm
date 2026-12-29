@@ -219,20 +219,20 @@ test("a failed embedding model is not offered as a chat model to load", () => {
   assert.deepEqual(buttons(card(w)), ["Dismiss"]);
 });
 
-test("a start model that is gone names the one loaded instead and leads to the setting", () => {
+test("a start model that cannot load says why and leads to the setting", () => {
   const w = load();
   const opened = [];
   w.gotoSetting = (key) => opened.push(key);
-  const gone = (extra) => ({ model: "Beta", code: "start_gone", kind: "start", other: "Alpha", reason: "r",
+  const gone = (extra) => ({ model: "Beta", code: "start_gone", kind: "start", problem: "removed", reason: "r",
     fix: null, at: 300, owner: true, previous: null, ...extra });
   w.applyLoadNotices([gone()]);
-  assert.match(card(w).textContent, /Beta is set to load at start but is no longer available\. Alpha was loaded instead\./);
+  assert.match(card(w).textContent, /Beta \(no longer in LocaLM\) is set to load at start\. LocaLM starts without a model\./);
   assert.deepEqual(buttons(card(w)), ["Open the setting", "Dismiss"]);
   card(w).querySelector("button").click();
   assert.deepEqual(opened, ["start_model"]);
 
-  w.applyLoadNotices([gone({ code: "start_gone_alone", other: "", at: 301 })]);
-  assert.doesNotMatch(card(w).textContent, /instead|\{other\}/);
+  w.applyLoadNotices([gone({ problem: "kind", at: 301 })]);
+  assert.match(card(w).textContent, /Beta \(cannot chat\) is set to load at start\./);
   w.applyLoadNotices([gone({ owner: false, at: 302 })]);
   assert.deepEqual(buttons(card(w)), ["Dismiss"]);
 });
