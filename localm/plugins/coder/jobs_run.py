@@ -271,7 +271,9 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
     that was running, saying what became of it, plus one line when the server
     could not be reached. Never raises."""
     from .jobctl import log_stopped
+    from .leftovers import settle
     from .tools.shell import kept_stop_hint
+    settle(getattr(agent, "job_owner", None))
     lines: list[str] = []
     try:
         if ask is not None:
@@ -420,8 +422,10 @@ def interrupted(agent) -> list[str]:
     stopped, one per kept job that runs on (with how to stop it), and one when
     the server could not be reached. Never raises."""
     from .jobctl import log_stopped
+    from .leftovers import settle
     from .tools.shell import kept_stop_hint
     owner = getattr(agent, "job_owner", None)
+    settle(owner)
     try:
         jobs, problem = run_jobs(agent)
     except Exception as e:                                  # noqa: BLE001

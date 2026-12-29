@@ -60,6 +60,7 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
     than papering over it. ``agent.goal_running`` names the command; the caller clears it."""
     # Live-attribute access so a test patching cli._run_verify is honoured (the
     # name moved into this submodule when cli.py became a package).
+    from ..leftovers import of_run
     _run_verify = _cli._run_verify
     shown = command_text(until_cmd)
     agent.goal_running = until_cmd
@@ -78,7 +79,8 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
     for attempt in range(1, max_iters + 1):
         said = agent._gone_asks
         try:
-            outcome = _run_verify(until_cmd, work_dir)
+            with of_run(getattr(agent, "job_owner", None)):
+                outcome = _run_verify(until_cmd, work_dir)
         finally:
             agent._look_at_list()
         if not interactive and (gone := agent._gone_asks - said):

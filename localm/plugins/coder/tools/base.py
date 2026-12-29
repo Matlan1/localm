@@ -810,9 +810,16 @@ def run_subprocess(
     the result then carries the output read so far.
     """
     argv = platform_shell(argv_or_cmd) if shell_wrap else argv_or_cmd
+    from ..leftovers import Command
     env = command_env(env)
-    result = _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel,
-                              idle_timeout=idle_timeout, stdin=stdin)
+    command = Command(env, argv, cwd)
+    try:
+        result = _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel,
+                                  idle_timeout=idle_timeout, stdin=stdin,
+                                  started=command.started)
+        command.code = result.returncode
+    finally:
+        command.ended()
     said = result.stderr
     if result.returncode not in (None, 0) and isinstance(said, str):
         from localm import sysprog
@@ -931,7 +938,8 @@ def _tree_cpu_seconds(pid: int) -> Optional[float]:
 def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional[dict],
                      cancel: Optional[Callable[[], bool]],
                      idle_timeout: Optional[float] = None,
-                     stdin: Optional[IO[bytes]] = None) -> SubprocessResult:
+                     stdin: Optional[IO[bytes]] = None,
+                     started: Callable[[int], None] = lambda pid: None) -> SubprocessResult:
     """The body of :func:`run_subprocess`: the process is polled every
     _CANCEL_POLL_SECONDS against *cancel* (when given) and killed the moment it
     answers True, at *timeout* (None: no wall-clock limit), or after
@@ -940,7 +948,8 @@ def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional
 
     stdout and stderr are read by daemon threads, so the wait on the process
     never depends on the pipes reaching EOF. Without *stdin* it
-    is the null device: the process never reads the coder's terminal."""
+    is the null device: the process never reads the coder's terminal. *started* is
+    called with the pid."""
     try:
         proc = subprocess.Popen(
             argv, cwd=str(cwd), stdin=subprocess.DEVNULL if stdin is None else stdin,
@@ -950,6 +959,7 @@ def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional
         return SubprocessResult(ok=False, not_found=True, error=str(e))
     except Exception as e:
         return SubprocessResult(ok=False, error=str(e))
+    started(proc.pid)
 
     sinks = (_PipeSink(), _PipeSink())
     last_output = [time.monotonic()]

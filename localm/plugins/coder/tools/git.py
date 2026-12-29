@@ -716,7 +716,11 @@ def git_worktree_remove(repo: Path, path: Path) -> tuple[str, bool]:
     which is precisely the outcome this feature exists to prevent. The caller
     commits the child's work to its branch BEFORE removing, so a dirty tree here
     means something went wrong and the operator needs to know.
+
+    What commands of the child left running in it is ended first.
     """
+    from ..leftovers import end_in
+    end_in(path)
     out, ok = _git(repo, "worktree", "remove", str(path), timeout=60)
     if ok:
         return out, True

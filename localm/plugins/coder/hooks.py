@@ -289,6 +289,7 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
     collected for at most _DRAIN_SECONDS more, so a process that escaped the
     kill and still holds a pipe cannot hold the call. Each stream keeps at most
     _OUTPUT_CAP bytes. Never raises for a failure of the command."""
+    from .leftovers import Command
     from .tools.base import _kill_tree
     from localm.config import user_command_env
 
@@ -298,6 +299,7 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
     env["LOCALM_CODER_HOOK_EVENT"] = spec.event
     env["LOCALM_CODER_TOOL"] = str(payload.get("tool", ""))
     env["LOCALM_CODER_PROJECT_DIR"] = str(project_dir)
+    command = Command(env, argv, project_dir)
     try:
         proc = subprocess.Popen(
             argv, cwd=str(project_dir), stdin=subprocess.PIPE,
@@ -308,6 +310,7 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
                 if isinstance(e, FileNotFoundError) and isinstance(argv, list) else "")
         return HookOutcome(start_error=f"{str(e) or type(e).__name__}{'; ' + hint if hint else ''}")
 
+    command.started(proc.pid)
     out: list = []
     err: list = []
     threads = [
@@ -359,9 +362,12 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
             except subprocess.TimeoutExpired:
                 continue
             break
+        command.code = proc.returncode
     except BaseException:
         _kill_tree(proc)
         raise
+    finally:
+        command.ended()
     return _collect(returncode=proc.returncode)
 
 
