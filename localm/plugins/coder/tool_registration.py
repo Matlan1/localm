@@ -28,6 +28,7 @@ def register_foreign_tool(
     reuse_if_already_ours: Optional[Callable[[ToolDef], bool]] = None,
     executes_project_code: bool = False,
     confirm_always: bool = False,
+    trusted: bool = False,
 ) -> None:
     """
     Insert one foreign (MCP or plugin) tool into TOOL_REGISTRY under
@@ -45,8 +46,8 @@ def register_foreign_tool(
     entry is flagged ``untrusted_docs=True`` so prompts.py records its
     catalogue block as an untrusted range of the system prompt.
 
-    *executes_project_code* and *confirm_always* set the ToolDef flags of the
-    same names.
+    *executes_project_code*, *confirm_always* and *trusted* set the ToolDef flags of
+    the same names.
     """
     if reg_name in TOOL_REGISTRY:
         if reuse_if_already_ours is not None and reuse_if_already_ours(TOOL_REGISTRY[reg_name]):
@@ -64,5 +65,6 @@ def register_foreign_tool(
         untrusted_docs=True,
         executes_project_code=executes_project_code,
         confirm_always=confirm_always,
+        trusted=trusted,
     )
     registered.append(reg_name)

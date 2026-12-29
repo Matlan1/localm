@@ -1804,7 +1804,9 @@ class _ExecutionMixin:
         needs_confirm = gated and configured or bool(open_reasons) or ordinary
         # Why a call that would be asked about runs without a question, for its step.
         waived = "session" if not needs_confirm and (
-            reasons or net_ask or gated and (forced or not self.auto_approve)) else ""
+            reasons or net_ask or gated and (forced or not self.auto_approve)) else (
+            "auto_approve" if gated and not needs_confirm
+            else "trusted" if getattr(tool_def, "trusted", False) is True and not needs_confirm else "")
         # True when the loose call format is the ONLY reason confirmation is
         # required: the same call in the <tool_call> wrapper would run.
         lenient_only = lenient_call and gated and not must_confirm

@@ -475,3 +475,30 @@ def test_a_saved_conversation_keeps_why_a_step_ran_without_a_question():
     call = {"type": "tool_call", "tool": "run_shell", "args": {"command": "make a"}, "call_id": "c1"}
     shown = kept_page.played(json.loads(json.dumps(kept_page.kept([call, step]))))
     assert [e.get("unasked") for e in shown if e["type"] == "tool_result"] == ["session"]
+
+
+def test_a_step_says_that_questions_are_switched_off(tmp_path):
+    agent = _made(tmp_path, _Person())
+    told = _steps(agent)
+    assert _does(agent, *SHELL).ok and _does(agent, "list_dir", {"path": "."}).ok
+    assert told() == ["auto_approve", None], "a tool that never asks says nothing"
+
+
+@pytest.mark.parametrize("trusted,says", [(True, "trusted"), (False, None)])
+def test_a_step_says_that_the_project_trusts_the_mcp_server(tmp_path, monkeypatch, trusted, says):
+    from localm.plugins.coder import mcp
+    server = type("Server", (), {"trusted": trusted, "warnings": [], "name": "s",
+                                 "tools": [{"name": "look", "description": "", "inputSchema": {}}]})()
+    monkeypatch.setattr(mcp, "pooled_server", lambda *a, **k: server)
+    monkeypatch.setattr(mcp, "_make_tool_fn", lambda *a: lambda cwd, **k: ToolResult.success("ran"))
+    monkeypatch.delitem(TOOL_REGISTRY, "mcp_s_look", raising=False)
+    names, _ = mcp.register_mcp_tools(tmp_path, servers={"s": {"command": "x"}})
+    try:
+        person = _Person()
+        agent = _made(tmp_path, person, auto=False)
+        agent._mcp_tool_names = frozenset(names)
+        told = _steps(agent)
+        assert _does(agent, "mcp_s_look", {}).ok
+        assert told() == [says] and len(person.seen) == (0 if trusted else 1)
+    finally:
+        TOOL_REGISTRY.pop("mcp_s_look", None)
