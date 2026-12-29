@@ -21,6 +21,7 @@ from localm import procs
 from localm.plugins.coder import mcp as mcp_mod
 from localm.plugins.coder.mcp import MCPServer, register_mcp_tools
 from localm.plugins.coder.tools.registry import TOOL_REGISTRY
+from tests.plugins.coder.test_background_left import as_another_job, of_another_job
 
 psutil = pytest.importorskip("psutil")
 
@@ -486,7 +487,8 @@ def test_a_restart_reads_nothing_and_keeps_what_was_left(tmp_path, monkeypatch):
         read = []
         real = procs.find_labelled
         monkeypatch.setattr(procs, "find_labelled",
-                            lambda *a, **k: read.append(1) or real(*a, **k))
+                            lambda *a, **k: (None if of_another_job() else read.append(1)) or real(*a, **k))
+        as_another_job(lambda: procs.find_labelled({}, ()))
         (tmp_path / "left").unlink()
         assert server.call_tool("go", {}).ok
         second = _left(tmp_path)
@@ -502,7 +504,9 @@ def test_an_exit_reads_once_for_all_servers(tmp_path, monkeypatch):
     calls = []
     real = procs.end_labelled
     monkeypatch.setattr(procs, "end_labelled",
-                        lambda roots, limit: calls.append(len(roots)) or real(roots, limit))
+                        lambda roots, limit=procs.SCAN_LIMIT_S:
+                        (None if of_another_job() else calls.append(len(roots))) or real(roots, limit))
+    as_another_job(lambda: procs.end_labelled({}))
     servers = {name: _spec(tmp_path / name) for name in ("s", "t")}
     names, warnings = register_mcp_tools(tmp_path, servers=servers)
     assert sorted(names) == ["mcp_s_go", "mcp_t_go"] and not warnings
