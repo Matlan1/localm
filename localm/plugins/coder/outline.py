@@ -27,7 +27,9 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
-from . import grammars, languages, textfile, uses
+from localm import textfile
+
+from . import grammars, languages, uses
 
 
 @dataclass(frozen=True)

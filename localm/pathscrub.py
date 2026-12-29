@@ -307,16 +307,41 @@ def path_scrubber() -> Callable[[str], str]:
     return scrub
 
 
+class OwnerText(str):
+    """A text for the owner that holds what only the owner may read. ``public`` is
+    what anyone else is told instead: :func:`scoped_path_scrubber` returns it. A
+    new string made from this one (a slice, a format, a concatenation) no longer
+    has it."""
+
+    public: str
+
+    def __new__(cls, text: str, public: str = ""):
+        said = super().__new__(cls, text)
+        said.public = public
+        return said
+
+
+class OwnerFields(dict):
+    """A dict whose *owner_only* keys :func:`map_strings` leaves out."""
+
+    def __init__(self, fields: dict, owner_only: tuple = ()):
+        super().__init__(fields)
+        self.owner_only = tuple(owner_only)
+
+
 def scoped_path_scrubber() -> Callable[[str], str]:
     """A scrubber for text handed to a caller who is not the local operator,
     bound to the prefixes resolved ONCE: ``path_scrubber``'s prefixes plus the
     registry model folders (``<path>``), ``scrub_user_paths``, then
     ``scrub_host_paths`` for every other absolute host path. Idempotent, and
-    safe to apply to text ``scrub_paths`` already scrubbed."""
+    safe to apply to text ``scrub_paths`` already scrubbed. For an ``OwnerText``
+    it returns its ``public`` words."""
     prefixes = _machine_prefixes(registry_folders=True)
     roots: list = []
 
     def scrub(text: str) -> str:
+        if isinstance(text, OwnerText):
+            return text.public
         if not text:
             return text
         for prefix, label in prefixes:
@@ -332,11 +357,13 @@ def scoped_path_scrubber() -> Callable[[str], str]:
 def map_strings(value, fn: Callable[[str], str]):
     """*value* with *fn* applied to every string inside it, through nested
     dicts, lists and tuples (tuples come back as lists); dict keys and other
-    values are returned unchanged."""
+    values are returned unchanged. The ``owner_only`` keys of an ``OwnerFields``
+    are left out."""
     if isinstance(value, str):
         return fn(value)
     if isinstance(value, dict):
-        return {k: map_strings(v, fn) for k, v in value.items()}
+        hidden = value.owner_only if isinstance(value, OwnerFields) else ()
+        return {k: map_strings(v, fn) for k, v in value.items() if k not in hidden}
     if isinstance(value, (list, tuple)):
         return [map_strings(v, fn) for v in value]
     return value

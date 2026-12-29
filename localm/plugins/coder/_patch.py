@@ -29,7 +29,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from . import textfile
+from localm import textfile
 
 
 # ---------------------------------------------------------------------------

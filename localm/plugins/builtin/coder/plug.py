@@ -89,6 +89,7 @@ from localm.plugins.coder.providers import (PROVIDERS, Payer, SavedKey,
 from localm.plugins.coder.sessions import CoderSession, SessionUnavailable
 from localm.plugins.coder.turn_limit import MAX_EXTEND
 from localm.executor import get_plugin_executor
+from localm.jsonl import split_jsonl
 from localm.streaming_response import StreamingResponse
 
 _safe_router = APIRouter()
@@ -1373,7 +1374,7 @@ async def session_log(session_id: str, request: Request):
         raise HTTPException(404, "This session's audit log is not on disk "
                                  "(it may have been deleted)")
     entries = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in split_jsonl(Path(path).read_text(encoding="utf-8")):
         try:
             entries.append(json.loads(line))
         except (ValueError, RecursionError):
@@ -1926,6 +1927,10 @@ async def session_delete(session_id: str, request: Request):
         raise HTTPException(504, f"Closing the session timed out: {e}") from e
     if removed is None:
         raise HTTPException(404, f"No such session: {session_id}")
+    lost = getattr(removed.agent, "transcript_error", None)
+    if lost:
+        from localm.inference.http_server import path_formatter
+        return {"status": "closed", "transcript_error": path_formatter(request)(lost)}
     return {"status": "closed"}
 
 
@@ -1982,7 +1987,7 @@ async def coder_history_entries(name: str, request: Request):
         raise HTTPException(400, "Invalid log name")
     path = _confined_file(_audit._SESSIONS_DIR, name, "session log")
     entries = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in split_jsonl(path.read_text(encoding="utf-8")):
         try:
             entries.append(json.loads(line))
         except (ValueError, RecursionError):

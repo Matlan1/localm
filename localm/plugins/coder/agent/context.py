@@ -978,6 +978,9 @@ class _ContextMixin:
         _loose_unasked: dict
         _foreign_calls: dict[str, list]
         _foreign_read: list
+        _answers: list[str]
+        parent: Any
+        def _root_agent(self) -> Any: ...
         _foreign_unread: set
         _project_map: Any
         _refused_quotations: list
@@ -3721,10 +3724,25 @@ ws     ::= [ \t\n\r]*
             cache[key] = new
         return message if new == content else {**message, "content": new}
 
+    def note_answer(self, text: str) -> None:
+        """Keep *text*, which the person typed as an answer or a note: the next user message
+        has it as their words. That of a sub-agent goes into the person's own conversation too."""
+        root = self._root_agent()
+        for agent in (self,) if root is self else (self, root):
+            agent._answers.append(text)
+
+    def _keep_answers(self) -> None:
+        """Make the answers that no user message has taken yet a message of their own."""
+        if self._answers:
+            self._add_user("\n\n".join(self._answers))
+
     def _add_user(self, content: str, *said: str) -> None:
         """Add the user message *content*. *said* are the texts the person typed of it, none
-        when LocaLM wrote all of it: the message keeps them (``said.words_of``), and the
-        session log has them as the person's and the rest as LocaLM's."""
+        when LocaLM wrote all of it: the message keeps them (``said.words_of``), behind the
+        answers since the last one (``note_answer``). The session log has them as the
+        person's and the rest as LocaLM's; that of a sub-agent leaves the person's out."""
+        answers = [self._answers.pop(0) for _ in range(len(self._answers))]
+        said = (*answers, *said)
         message = {"role": "user", "content": content, "said": [str(text) for text in said if text]}
         self._messages.append(message)
         self._foreign_read.append(self._messages[-1])
@@ -3735,7 +3753,7 @@ ws     ::= [ \t\n\r]*
             self._refused_quotations.clear()
         if not text.startswith("<tool_result"):
             self._note_foreign_text(text)
-        for typed in message["said"]:
+        for typed in message["said"] if self.parent is None else ():
             self._audit.user(typed)
         rest = words_of(message, str(content))[1]
         if rest or str(content).startswith(KEEP_FIXING):

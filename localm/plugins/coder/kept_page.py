@@ -14,7 +14,7 @@ KEPT_MAX = 1_000_000
 # The events kept, with the fields that are drawn. Everything else (a question
 # that waits, cards of jobs, notices, states) belongs to the live session only.
 _FIELDS: dict[str, tuple[str, ...]] = {
-    "user": ("text", "queued", "keep_fixing", "run_tests"),
+    "user": ("text", "queued", "answer", "keep_fixing", "run_tests"),
     "history": ("role", "text", "keep_fixing"),
     "assistant_text": ("text",),
     "tool_call": ("tool", "args", "diff", "call_id"),
@@ -34,7 +34,7 @@ _TYPES: dict[str, Any] = {
     "args": dict, "why": dict, "tests": dict, "files": list, "created": list, "warnings": list, "names_off": list,
     "reasons": list,
     "changed_files": list, "duration_s": (int, float),
-    **dict.fromkeys(("ok", "queued", "keep_fixing", "run_tests", "exact", "approved", "timed_out"), bool),
+    **dict.fromkeys(("ok", "queued", "answer", "keep_fixing", "run_tests", "exact", "approved", "timed_out"), bool),
     **dict.fromkeys(("files_total", "diff_left_out", "extend_by", "turns", "total_tokens"), int),
 }
 # A run of streamed text goes on across these, as on the page.
@@ -115,7 +115,7 @@ def kept(events: list[dict], limit: int = KEPT_MAX, cut: bool = False) -> list[d
     if start == 0 and not cut:
         return drawn
     tasks = [i for i, e in enumerate(drawn)
-             if e["type"] == "user" and not (e.get("queued") or e.get("keep_fixing"))]
+             if e["type"] == "user" and not (e.get("queued") or e.get("answer") or e.get("keep_fixing"))]
     whole = [i for i in tasks if i >= start]
     rest = drawn[whole[0]:] if whole else [*(drawn[i] for i in tasks[-1:]), *drawn[start:]]
     # Without the results whose call is not kept.

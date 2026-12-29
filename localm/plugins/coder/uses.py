@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from itertools import accumulate, islice
 from typing import Any, Callable, Iterator, Optional
 
-from . import grammars, languages, textfile
+from localm import textfile
+
+from . import grammars, languages
 from .languages.queries import QUERIES
 
 # The kinds of a place, in the order an answer shows them.

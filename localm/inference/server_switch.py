@@ -50,8 +50,12 @@ def switch_server_model(base_url: str, token: Optional[str],
 
     from localm import tls
     from localm.jsonreply import response_json
+    from localm.model_source_credentials import header_key
     url = f"{base_url.rstrip('/')}/models/load"
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        headers = {"Authorization": f"Bearer {header_key(token)}"} if token else {}
+    except ValueError as e:
+        return None, str(e)
     try:
         resp = requests.post(url, json={"model": model}, headers=headers,
                              timeout=SWITCH_TIMEOUT_S, allow_redirects=False,

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""How the coder reads a text file and writes it back in the same encoding.
+"""How a text file a person may have written is read, and written back in the same encoding.
 
 ``load`` gives the characters and what is needed to write them the same way;
 ``encode`` of the unchanged text gives the file's own bytes again."""

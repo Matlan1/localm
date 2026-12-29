@@ -144,6 +144,8 @@ class _SpyEngine:
     """An engine whose stream reports whether native console output was paused
     while it ran."""
 
+    display_name = "m"
+
     def __init__(self):
         self.paused_during = []
 

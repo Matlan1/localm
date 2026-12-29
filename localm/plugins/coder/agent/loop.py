@@ -42,7 +42,7 @@ from ..hooks import Objections
 from ..said import STEERING
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
-from .. import textfile
+from localm import textfile
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order
@@ -988,6 +988,7 @@ class _LoopMixin:
         _refused_quotations: list
         _answered_with_example: set
         _typed_now: str
+        def _keep_answers(self) -> None: ...
         _read_outside: bool
         _force_not: frozenset
 
@@ -1929,6 +1930,7 @@ class _LoopMixin:
                 final_response = self._end_at_turn_limit(interactive, st, ended)
 
         except KeyboardInterrupt:
+            self._keep_answers()
             if interactive and self._messages:
                 if self._private():
                     if os.path.isfile(self._checkpoint_path):
@@ -1954,6 +1956,7 @@ class _LoopMixin:
             raise
 
         except Exception:
+            self._keep_answers()
             self._save_checkpoint_after_error()
             raise
 

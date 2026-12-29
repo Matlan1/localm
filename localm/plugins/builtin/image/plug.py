@@ -624,7 +624,8 @@ async def _await_job(job, request: Request) -> tuple[str, str]:
             if event is not None:
                 kind = event.get("type")
                 if kind == "line":
-                    last_line = str(event.get("text", ""))
+                    text = event.get("text", "")
+                    last_line = text if isinstance(text, str) else str(text)
                     if event.get("outcome"):
                         outcome = last_line
                 elif kind == "end":
@@ -1048,7 +1049,7 @@ async def imagine_comfy_models(request: Request):
 
 
 @_router.post("/api/imagine/comfy-launch")
-async def imagine_comfy_launch():
+async def imagine_comfy_launch(request: Request):
     """Start (or confirm) ComfyUI is up for the image plugin, without running a
     generation - backs the Workflow panel's "Launch ComfyUI" button. Runs the
     same ensure_available() path a real generation uses, off the event loop
@@ -1073,7 +1074,7 @@ async def imagine_comfy_launch():
             _backend._COMFY_REF.ensure_available, s, timeout=budget)
     except ThreadCallTimeout as e:
         raise HTTPException(504, f"Launching ComfyUI timed out: {e}") from e
-    return {"ok": ok, "message": message, "api_url": s["api_url"]}
+    return {"ok": ok, "message": path_formatter(request)(message), "api_url": s["api_url"]}
 
 
 _host = None

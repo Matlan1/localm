@@ -575,7 +575,7 @@ def ensure_peer_keeps_mode(peer: dict, api_key: Optional[str], mode) -> None:
 
 
 # What a peer's reply says about itself that the caller gets too.
-_PEER_REPLY_HEADERS = ("X-Localm-Samplers",)
+_PEER_REPLY_HEADERS = ("X-Localm-Samplers", "X-Localm-Thinking")
 
 
 async def forward(route: PeerRoute, request, path: str, *,

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -291,6 +292,21 @@ def provider_key_problem(value: str) -> Optional[str]:
     if all("!" <= c <= "~" for c in value):
         return None
     return "an API key holds printable ASCII characters only, without spaces"
+
+
+def header_key(value: str, *, alone: bool = False) -> str:
+    """*value*, a key for a localm or other server given by address, as it is sent
+    in a request header: line breaks at either end taken off and, with *alone*
+    (the header holds nothing but the key), blanks in front. Raises ValueError,
+    whose text never contains *value*, when it holds a control character other
+    than a tab, or a character outside Latin-1."""
+    key = value.strip("\r\n")
+    if alone:
+        key = key.lstrip()
+    if any(c > "\xff" or (c != "\t" and unicodedata.category(c) == "Cc") for c in key):
+        raise ValueError("The server's API key cannot be used: it holds a line break "
+                         "or another character that cannot be sent.")
+    return key
 
 
 def validate_credential_updates(updates: dict) -> dict:

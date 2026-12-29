@@ -1350,6 +1350,7 @@ def _recent_sessions_text(max_chars: int = 8000) -> str:
     """User+assistant content from the newest session JSONL logs (written only in
     log/full mode), newest file first, capped to *max_chars*. Empty when none.
     Prioritises the most recent turns within each file."""
+    from localm.jsonl import split_jsonl
     sdir = _home() / "sessions"
     if not sdir.is_dir():
         return ""
@@ -1369,7 +1370,7 @@ def _recent_sessions_text(max_chars: int = 8000) -> str:
                          f, e)
             continue
         file_pieces = []
-        for line in reversed(raw.splitlines()):
+        for line in reversed(split_jsonl(raw)):
             try:
                 rec = json.loads(line)
             except (ValueError, TypeError, RecursionError):

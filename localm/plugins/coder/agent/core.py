@@ -643,6 +643,8 @@ class Agent(
         self._answered_with_example: set[int] = set()
         # The user's own words in the message that is added next.
         self._typed_now = ""
+        # What the person typed as answers since the last user message (see note_answer).
+        self._answers: list[str] = []
         # Tools a forced turn may not name (see context._forced_call_grammar);
         # set and cleared with _force_tool_grammar.
         self._force_not: frozenset = frozenset()

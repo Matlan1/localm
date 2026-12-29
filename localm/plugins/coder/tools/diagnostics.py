@@ -23,7 +23,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-from .. import pycheck, textfile
+from localm import textfile
+from .. import pycheck
 
 log = logging.getLogger(__name__)
 

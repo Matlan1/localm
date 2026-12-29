@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
 from localm.storekit import atomic_write, replace_file
-from .. import textfile
+from localm import textfile
 from ..indexer import ProjectMap
 from ..audit import SessionMode
 from ..backends.record import ProviderRecord
@@ -881,7 +881,7 @@ class _PersistenceMixin:
                 "resumed_finished_run",
                 "continues a finished run: " + str(data.get("title") or "(untitled session)"))
         from .context import _MAX_PINNED_REQUEST_CHARS
-        self._messages     = data["messages"]
+        self._messages, self._answers = data["messages"], []
         restore(self._messages, data.get("said"), data.get("pinned_requests"),
                 data.get("pinned_requests_dropped"), _MAX_PINNED_REQUEST_CHARS)
         self._turns        = data.get("turns", len(self._messages))

@@ -13,7 +13,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple, Optional
 
-from . import data_guard, textfile, uses
+from localm import textfile
+
+from . import data_guard, uses
 from .indexer import _SKIP_DIRS
 from .languages.queries import QUERIES, Queries
 

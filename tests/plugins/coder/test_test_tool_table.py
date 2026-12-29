@@ -20,11 +20,12 @@ import pytest
 from localm.plugins.coder.languages import testpicks
 from localm.plugins.coder import (languages, predone_checks, project_checks, review_guard,
                                   session_tests, testcalls, testresults, testrunners)
-from tests.plugins.coder.test_language_table import CODER, as_text, lists_of
+from tests.plugins.coder.test_language_table import as_text, lists_of
 
 COMPILE_CHECKS = True
 
 ROOT = Path(__file__).resolve().parents[3]
+CODER = ROOT / "localm" / "plugins" / "coder"
 ANSWERS = ROOT / "tests" / "fixtures" / "coder_test_tool_answers.json"
 
 _LINES = (
@@ -191,6 +192,7 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
 _OTHER_LISTS = {
     "testrunners.py picked": "the build tools whose test files are picked by the names of their classes",
     "langdetect.py package_manager": "names a packageManager field may give",
+    "orders.py _NAMED": "test tools a person names when they say whether to run the tests",
     "schedules.py _COMMAND": "how a command line looks",
     "session_tests.py _COUNTED": "endings of the files whose change outdates a test run",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",

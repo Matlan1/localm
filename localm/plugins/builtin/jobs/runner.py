@@ -1376,6 +1376,21 @@ def _run_coder(job: Job, *, engine=None) -> str:
     # A scheduled run has nobody to ask about its background jobs.
     agent.job_questions = False
     ended = False
+    closed = False
+
+    def close_agent() -> None:
+        nonlocal closed
+        close = getattr(agent, "close", None)
+        if closed or not callable(close):
+            return
+        closed = True
+        try:
+            close()
+        except Exception as e:
+            # Surface, rather than silence, a failed cleanup. Best-effort: the job
+            # result is unaffected.
+            logger.warning("coder agent cleanup failed: %s", e)
+
     live = _current_live_run()
     if live is not None:
         live.agent = agent
@@ -1425,6 +1440,11 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if job_lines:
             text = "\n".join(f"[background job] {line}" for line in job_lines)
             out = f"{out}\n\n{text}" if out else text
+        # Closed here so that a transcript that cannot be written is part of the output.
+        close_agent()
+        lost = getattr(agent, "transcript_error", None)
+        if lost:
+            out = f"{out}\n\n[transcript] not written: {lost}" if out else f"[transcript] not written: {lost}"
         if live is not None and live.stopped:
             raise RunStopped(out)
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
@@ -1440,14 +1460,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if not ended:
             from localm.plugins.coder.runner import end_background_jobs
             end_background_jobs(agent)
-        close = getattr(agent, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception as e:
-                # Surface, rather than silence, a failed cleanup. Best-effort: the job
-                # result is unaffected.
-                logger.warning("coder agent cleanup failed: %s", e)
+        close_agent()
 
 
 def _coder_backend(job: Job):

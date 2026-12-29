@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import textfile
+from localm import textfile
 
 MOST_PLACES = 30      # how many places of one source are named
 _MOST_LINES = 10      # how many lines of one file stand in the short form

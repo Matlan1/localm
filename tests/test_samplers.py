@@ -657,12 +657,13 @@ def test_a_reply_of_another_localm_that_does_not_know_them(
 
     async def forward(*args, **kwargs):
         return Response("{}", media_type=kind,
-                        headers={"X-Localm-Samplers": header} if header else None)
+                        headers={"X-Localm-Thinking": "off", **({"X-Localm-Samplers": header} if header else {})})
     monkeypatch.setattr(peer_routing, "forward", forward)
     served = _served()
     for call in (served.chat, served.complete):
         r = call(dry_multiplier=0.8)
         assert S.report_from_header(r.headers.get("X-Localm-Samplers")) == expected
+        assert r.headers["X-Localm-Thinking"] == "off"
         assert header or "X-Localm-Samplers" not in call().headers
     assert served.calls == []
 
@@ -795,7 +796,7 @@ def test_a_reply_from_another_localm_keeps_the_report(monkeypatch):
     answer = _FakePeerResponse()
     answer.headers["X-Localm-Samplers"] = '{"used":["dry"],"skipped":{}}'
     monkeypatch.setattr("requests.post", lambda *a, **k: answer)
-    assert S.HEADER in peer_routing._PEER_REPLY_HEADERS
+    assert {S.HEADER, "X-Localm-Thinking"} <= set(peer_routing._PEER_REPLY_HEADERS)
     route = peer_routing.PeerRoute(model="m", instance_id="p", host="127.0.0.1",
                                    port=8123, scheme="http", api_key="stand-in-key")
 
