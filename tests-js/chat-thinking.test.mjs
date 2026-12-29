@@ -182,7 +182,7 @@ test("a reply that did not go as chosen says so once for a model and a choice", 
 });
 
 // localm run follows the same table (tests/test_thinking_setting.py).
-const LINES = JSON.parse(readFileSync(new URL("../tests/fixtures/thinking_lines.json", import.meta.url), "utf8"));
+const LINES = JSON.parse(readFileSync(new URL("./fixtures/thinking-lines.json", import.meta.url), "utf8"));
 
 test("the line under a reply on the page", async () => {
   const c = await boot();

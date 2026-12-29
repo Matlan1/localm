@@ -126,7 +126,7 @@ def test_the_terminal_says_what_is_in_force(home, capsys):  # noqa: F811
 
 
 # The page follows the same table (tests-js/chat-thinking.test.mjs).
-LINES = json.loads((Path(__file__).parent / "fixtures/thinking_lines.json").read_text(encoding="utf-8"))
+LINES = json.loads((Path(__file__).parents[1] / "tests-js/fixtures/thinking-lines.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("case", LINES)
