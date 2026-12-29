@@ -194,8 +194,10 @@ def test_a_scan_for_no_project_gives_uv_the_whole_path(repo, tmp_path, monkeypat
 @pytest.mark.skipif(WINDOWS, reason="a script cannot stand in for python.exe")
 def test_uv_does_not_start_the_python_of_the_project(repo, tmp_path, monkeypatch):
     from localm import uv_tool
-    if not uv_tool.find_uv(uv_tool.install_root()):
+    uv = uv_tool.own_uv(uv_tool.install_root())
+    if not uv:
         pytest.skip("this installation has no uv")
+    monkeypatch.setattr(uv_tool, "find_uv", lambda root: uv)
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: tmp_path / "toolchains")
     mark = tmp_path / "started"
     scripts = _environment(repo, "python3")
