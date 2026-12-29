@@ -19,7 +19,7 @@ _FIELDS: dict[str, tuple[str, ...]] = {
     "assistant_text": ("text",),
     "tool_call": ("tool", "args", "diff", "call_id"),
     "tool_result": ("tool", "call_id", "ok", "outcome", "why", "summary", "output", "files",
-                    "files_total", "created", "warnings", "diff", "diff_left_out", "duration_s"),
+                    "files_total", "created", "warnings", "diff", "diff_left_out", "duration_s", "unasked"),
     # A question together with its answer.
     "asked": ("tool", "args", "diff", "agent", "call_id", "exact", "exact_reason", "note", "names_off", "reasons",
               "approved", "timed_out", "verdict", "extend_by"),

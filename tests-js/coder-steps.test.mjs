@@ -678,3 +678,41 @@ test("the page says where the kept steps begin", () => {
   a.tell({ type: "history", role: "user", text: "Old", kept: true }, { type: "earlier", kept: true }, { type: "kept_end" });
   assert.equal(a.feedEl.lastElementChild.textContent, "The steps are kept from here on.");
 });
+
+for (const [why, says] of [["session", "Sie haben das für diese Sitzung zugelassen."],
+  ["read_only", "Der Befehl liest nur innerhalb des Projekts."]]) {
+  test(`an opened step says why it ran without a question: ${why}`, async () => {
+    const a = app();
+    await a.w.applyLanguage("de");
+    a.call("run_shell", { command: "echo eins" })({ unasked: why });
+    a.end();
+    const rows = [...a.feedEl.querySelectorAll(".step-body dl dt")].map((n) => [n.textContent, n.nextElementSibling.textContent]);
+    assert.deepEqual(rows.find(([name]) => name === "Ohne Rückfrage"), ["Ohne Rückfrage", says]);
+    assert.equal(a.feedEl.querySelectorAll(".feed-info").length, 0, "no line of its own in the conversation");
+  });
+}
+
+test("a step that was asked about, and one with a reason this page does not know, have no such row", () => {
+  const a = app();
+  a.call("run_shell", { command: "make" })();
+  a.call("run_shell", { command: "make b" })({ unasked: "later" });
+  assert.ok(![...a.feedEl.querySelectorAll(".step-body dt")].some((n) => n.textContent === "Without asking"));
+});
+
+test("a sub-agent's command that ran without a question is said in the person's language", async () => {
+  const a = app();
+  await a.w.applyLanguage("de");
+  a.tell({ type: "info", code: "child_unasked", name: "tester", command: "echo eins", text: "sub-agent 'tester': echo eins ran without asking" });
+  assert.deepEqual([...a.feedEl.querySelectorAll(".feed-info")].map((n) => n.textContent),
+    ["Unteragent „tester“: echo eins ohne Rückfrage ausgeführt"]);
+});
+
+test("the export says which command ran without a question", () => {
+  const { w } = app();
+  const text = w.coderLogToMarkdown([
+    { type: "tool_call", tool: "run_shell", args: { command: "make" }, call_id: "1" },
+    { type: "tool_result", tool: "run_shell", call_id: "1", ok: true, summary: "$ make", unasked: "session" },
+    { type: "tool_call", tool: "run_shell", args: { command: "make b" }, call_id: "2" },
+    { type: "tool_result", tool: "run_shell", call_id: "2", ok: true, summary: "$ make b" }], "# x");
+  assert.deepEqual(text.split("\n").filter((l) => l.includes("$ make")).map((l) => l.endsWith("(Without asking)")), [true, false]);
+});

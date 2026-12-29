@@ -322,13 +322,15 @@ def test_an_always_allowed_tool_still_says_which_child_used_the_grant(tmp_path):
     session = _gui_session(tmp_path)
     try:
         session.allowed_tools.add("run_shell")
-        assert session._confirm(_Call("run_shell"), agent="child2") is True
-        assert session._confirm(_Call("run_shell")) is True
+        call = ToolCall(name="run_shell", args={"command": "make a"}, raw="", start=0, end=0)
+        assert session._confirm(call, agent="child2") is True
+        assert session._confirm(call) is True
 
-        infos = [e["text"] for e in session.history if e.get("type") == "info"]
-        assert any("sub-agent 'child2'" in t for t in infos)
-        # The parent's own auto-approval names no child.
-        assert any(t.startswith("run_shell auto-approved") for t in infos)
+        # The session's own call says it at its step, not in a line.
+        assert [{k: e.get(k) for k in ("code", "name", "command", "text")}
+                for e in session.history if e.get("type") == "info"] == [
+            {"code": "child_unasked", "name": "child2", "command": "make a",
+             "text": "sub-agent 'child2': make a ran without asking"}]
     finally:
         session.close()
 

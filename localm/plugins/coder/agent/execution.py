@@ -159,6 +159,7 @@ class _Step:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._told: set[str] = set()
+        self.unasked = ""       # why the confirm handler answered yes without a question
 
     def first(self, what: str) -> bool:
         """True the first time *what* ("called", "ended") is asked for."""
@@ -172,6 +173,12 @@ def _step_state() -> _Step:
     """The step the calling thread is executing."""
     step = getattr(_CALL_CONTEXT, "step", None)
     return step if step is not None else _Step()
+
+
+def note_unasked(why: str) -> None:
+    """The confirm handler lets the call of the calling thread run without a question,
+    because of *why* ("session": allowed for the session)."""
+    _step_state().unasked = why
 
 
 @contextlib.contextmanager
@@ -1795,6 +1802,9 @@ class _ExecutionMixin:
         ordinary = (net_ask or gated and (not self.auto_approve or forced)) and not (
             same or ("tool", call.name) in always)
         needs_confirm = gated and configured or bool(open_reasons) or ordinary
+        # Why a call that would be asked about runs without a question, for its step.
+        waived = "session" if not needs_confirm and (
+            reasons or net_ask or gated and (forced or not self.auto_approve)) else ""
         # True when the loose call format is the ONLY reason confirmation is
         # required: the same call in the <tool_call> wrapper would run.
         lenient_only = lenient_call and gated and not must_confirm
@@ -1812,11 +1822,9 @@ class _ExecutionMixin:
         # still denies, as before.
         if (needs_confirm and can_ask and session_allowable and call.name == "run_shell"
                 and self._read_only_shell(call)):
-            needs_confirm = False
-            note = "read-only command inside the project: ran without asking"
+            needs_confirm, waived = False, "read_only"
             if interactive:
-                print_info(f"  ({note})")
-            self._emit("info", text=f"{call.name}: {note}")
+                print_info("  (read-only command inside the project: ran without asking)")
         if net_waived and not needs_confirm:
             note = (f"{call.name}: ran without asking, this unattended run may "
                     "use network tools")
@@ -1826,7 +1834,7 @@ class _ExecutionMixin:
         if session_allowed is None:
             session_allowed = self._session_allowed = set()
         if needs_confirm and session_allowable and allow_key in session_allowed:
-            needs_confirm = False
+            needs_confirm, waived = False, "session"
         # Before a search with no choice of search services made, the person is
         # asked, under net_mode "allow", auto_approve and a session allow too.
         # The answer approves this call.
@@ -1835,7 +1843,7 @@ class _ExecutionMixin:
             if isinstance(settled, ToolResult):
                 return settled
             if settled:
-                needs_confirm = False
+                needs_confirm, waived = False, ""
         # A call certain to fail is answered, not put to a person. Never for one
         # that reaches localm's own data: the answer quotes the file.
         if needs_confirm and data_hit is None:
@@ -2134,11 +2142,13 @@ class _ExecutionMixin:
               and self.progress_sink is None):
             print_progress_tool_output(result)
         outcome, changed = self._outcome_of(call, result, snapshots)
+        waived = waived or _step_state().unasked
         self._step_ended(call, outcome, result.summary, result.why, ok=result.ok,
                          output=_event_output(result.output if result.shown is None
                                               else result.shown),
                          duration_s=duration_s,
                          **changed,
+                         **({"unasked": waived} if waived else {}),
                          **({"warnings": list(result.warnings)} if result.warnings else {}),
                          **({} if result.notice is None else {"notice": result.notice}))
 

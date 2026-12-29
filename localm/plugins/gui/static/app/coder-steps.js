@@ -319,6 +319,8 @@ function stepBody(call, end, asked = []) {
   const took = typeof end?.duration_s === "number"
     ? t("coder.tool.duration", { duration: end.duration_s.toFixed(1) }) : "";
   row(t("coder.step.tool"), seen(call.tool) + took);
+  const unasked = `coder.unasked.${end?.unasked}`;
+  if (hasKey(unasked)) row(t("coder.step.unasked"), t(unasked));
   const diff = end?.diff || call.diff;
   const plan = asked.some((n) => n.classList.contains("plan-body"));
   for (const [name, value] of Object.entries((diff ? slimArgs(call.args) : call.args) || {})) {
