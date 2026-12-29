@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -75,15 +76,62 @@ def test_a_step_that_fails_keeps_the_old_shortcut_and_says_so(tmp_path, monkeypa
     monkeypatch.setattr(gui.subprocess, "run", failing_save)
     said = []
 
-    with pytest.raises(gui.subprocess.CalledProcessError):
+    with pytest.raises(gui.StepFailed) as raised:
         gui.make_shortcut(gui.Plan(shortcut="launcher"), said.append)
 
+    assert str(raised.value) == "the desktop shortcut was not made: disk full"
     assert (desktop / "LocaLM.lnk").read_bytes() == b"old"
     assert not (desktop / "LocaLM.new.lnk").exists()
     assert said == []
 
 
+def _wscript(lnk, script):
+    """Run *script* on the shortcut *lnk* as ``$s`` through WScript.Shell, its answer as text."""
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-Command",
+         f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:T_LNK); {script}"],
+        env={**os.environ, "T_LNK": str(lnk)}, check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def test_an_existing_shortcut_keeps_its_own_settings_and_takes_the_new_choice(tmp_path, monkeypatch):
+    gui = _load()
+    root = tmp_path / "localm"
+    desktop = tmp_path / "Desktop"
+    root.mkdir()
+    desktop.mkdir()
+    (root / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
+    lnk = desktop / "LocaLM.lnk"
+    _wscript(lnk, "$s.TargetPath = $env:ComSpec; $s.Arguments = 'gui'; $s.Hotkey = 'Ctrl+Alt+L';"
+                  " $s.WindowStyle = 7; $s.Save()")
+    monkeypatch.setattr(gui, "ROOT", root)
+    monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
+
+    gui.make_shortcut(gui.Plan(shortcut="launcher"), lambda s: None)
+
+    assert _wscript(lnk, "$s.Hotkey + '|' + $s.WindowStyle + '|' + $s.Arguments") == "Alt+Ctrl+L|7|"
+    assert install_manifest._mentions_folder(lnk, root) is True
+
+
+def test_an_old_shortcut_that_is_no_link_is_made_anew(tmp_path, monkeypatch):
+    gui = _load()
+    root = tmp_path / "localm"
+    desktop = tmp_path / "Desktop"
+    root.mkdir()
+    desktop.mkdir()
+    (root / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
+    (desktop / "LocaLM.lnk").write_bytes(b"old")
+    monkeypatch.setattr(gui, "ROOT", root)
+    monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
+
+    gui.make_shortcut(gui.Plan(shortcut="launcher"), lambda s: None)
+
+    assert install_manifest._mentions_folder(desktop / "LocaLM.lnk", root) is True
+
+
 def test_an_answer_that_is_no_path_is_empty():
     gui = _load()
 
-    assert [gui._printed_path(text) for text in ("", "not base64 !", "  \n")] == ["", "", ""]
+    assert [gui._printed_text(text) for text in ("", "not base64 !", "  \n")] == ["", "", ""]
