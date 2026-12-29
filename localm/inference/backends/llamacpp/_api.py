@@ -11,6 +11,7 @@ Naming convention mirrors the C API exactly (llama_xyz → llama_xyz).
 from __future__ import annotations
 
 import ctypes
+import re
 import sys
 from typing import Any, Optional
 
@@ -127,23 +128,41 @@ def llama_sampler_chain_default_params() -> LlamaSamplerChainParams:
 # ---------------------------------------------------------------------------
 
 _amx_said = False
+# The first upstream build that frees AMX weights with the matching function.
+_AMX_FREE_REPAIRED = 13800
+# The upstream build number in a recorded build: the whole of "b13800", the CPU part
+# of an amd-rocm "b1415-cpu-b13614".
+_UPSTREAM_BUILD_RE = re.compile(r"(?:^|-cpu-)b(\d{5,})$")
+
+
+def _amx_free_repaired() -> bool:
+    """Whether the recorded build of the runtime in use is *_AMX_FREE_REPAIRED* or
+    newer. False for one without a recorded upstream build. Never raises."""
+    from ._loader import build_in_use
+    try:
+        found = _UPSTREAM_BUILD_RE.search(build_in_use() or "")
+    except Exception:  # noqa: BLE001 - an unreadable build counts as an older one
+        return False
+    return found is not None and int(found.group(1)) >= _AMX_FREE_REPAIRED
 
 
 def keep_weights_out_of_amx(params) -> bool:
     """On Windows, set *params*' ``use_extra_bufts`` to False when the loaded
     runtime's CPU device offers the ``AMX`` buffer type
-    (``_loader.cpu_extra_buffer_type_names``): that buffer type releases its
-    ``_aligned_malloc`` block with ``free()``, which corrupts the heap when the
-    model is freed (llama.cpp issue 33655). Logged at DEBUG once per process.
+    (``_loader.cpu_extra_buffer_type_names``) and its build is older than b13800:
+    that buffer type then releases its ``_aligned_malloc`` block with ``free()``,
+    which corrupts the heap when the model is freed (llama.cpp issue 33655). Logged
+    at DEBUG once per process.
     Returns True when it turned the extra buffer types off; False off Windows,
-    without the field, when it is already off, or when the runtime offers no
+    without the field, when it is already off, on a repaired build
+    (:func:`_amx_free_repaired`), or when the runtime offers no
     AMX buffer type or the list cannot be read. Never raises."""
     global _amx_said
     if sys.platform != "win32" or not getattr(params, "use_extra_bufts", False):
         return False
     from ._loader import cpu_extra_buffer_type_names
     names = cpu_extra_buffer_type_names()
-    if not names or "AMX" not in names:
+    if not names or "AMX" not in names or _amx_free_repaired():
         return False
     params.use_extra_bufts = False
     if not _amx_said:

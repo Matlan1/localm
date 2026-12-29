@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """On Windows, a model load whose CPU device offers llama.cpp's AMX weight
-buffer type turns the CPU extra buffer types off, so no weight lands in a buffer
-whose free corrupts the heap (llama.cpp issue 33655); every other load keeps
-the runtime's default."""
+buffer type turns the CPU extra buffer types off when the build is older than b13800,
+so no weight lands in a buffer whose free corrupts the heap (llama.cpp issue 33655);
+every other load keeps the runtime's default."""
 
 import contextlib
 import ctypes
@@ -17,8 +17,9 @@ from localm.inference.backends.llamacpp import _api, _loader, _prefetch_pieces
 
 @pytest.fixture
 def offered(monkeypatch):
-    state = {"names": ["AMX", "CPU_REPACK"]}
+    state = {"names": ["AMX", "CPU_REPACK"], "build": "b13683"}
     monkeypatch.setattr(_loader, "cpu_extra_buffer_type_names", lambda: state["names"])
+    monkeypatch.setattr(_loader, "build_in_use", lambda: state["build"])
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(_api, "_amx_said", False)
     return state
@@ -32,6 +33,24 @@ def test_an_amx_cpu_on_windows_loads_without_the_extra_buffer_types(offered, cap
     assert params.use_extra_bufts is False
     said = [r.getMessage() for r in caplog.records if "AMX weight buffer type" in r.getMessage()]
     assert len(said) == 1 and "33655" in said[0] and "AMX, CPU_REPACK" in said[0]
+
+
+@pytest.mark.parametrize("build, off", [
+    ("b13799", True), ("b13800", False), ("b20000", False),
+    ("b1415-cpu-b13614", True), ("b1422-cpu-b13800", False),
+    ("b1422", True), ("my-b13800-build", True), ("", True), (None, True)])
+def test_amx_stays_off_unless_the_build_is_known_to_free_it_right(offered, build, off):
+    offered["build"] = build
+    params = SimpleNamespace(use_extra_bufts=True)
+    assert _api.keep_weights_out_of_amx(params) is off
+    assert params.use_extra_bufts is not off
+
+
+def test_a_build_that_cannot_be_read_keeps_amx_off(offered, monkeypatch):
+    def fail():
+        raise OSError("gone")
+    monkeypatch.setattr(_loader, "build_in_use", fail)
+    assert _api.keep_weights_out_of_amx(SimpleNamespace(use_extra_bufts=True)) is True
 
 
 @pytest.mark.parametrize("names", [["CPU_REPACK"], [], None])
