@@ -6825,6 +6825,30 @@ _restart_ui: Optional[str] = None
 _gui_mounted_live: bool = False
 
 _GUI_MOUNTED_ENV = "LOCALM_RESTART_GUI_MOUNTED"
+#: What the server before a restart had loaded, as model_for_restart gives it.
+RESTART_MODEL_ENV = "LOCALM_RESTART_MODEL"
+
+
+def model_for_restart() -> str:
+    """The chat model the server that replaces this one starts with, as JSON:
+    ``{"model": <name, "" for none>, "loaded": <bool>}``. ``loaded`` is True for the model
+    in use and for one still being loaded, False for one that was unloaded and that a
+    request naming no model loads again. A model that is not in the registry goes by the
+    path of its file."""
+    name = _active_model_name or _switch_loading
+    loaded = bool(name)
+    name = name or _last_active_model_name or _default_model_name or ""
+    from localm.config import load_registry
+    if name and name not in load_registry():
+        name = str(getattr(_engines.get(name), "model_path", None) or name)
+    return json.dumps({"model": name, "loaded": loaded})
+
+
+def remember_unloaded_model(name: str) -> None:
+    """Make *name* the model that a request naming none loads, without loading it. For a
+    server without a model, before it serves."""
+    global _last_active_model_name
+    _last_active_model_name = name
 
 
 def set_restart_ui(ui: Optional[str]) -> None:
@@ -6865,9 +6889,17 @@ def _set_restart_env() -> None:
     """Set the environment a restart's re-exec'd process inherits:
     LOCALM_RESTART_IN_PROGRESS to the surface recorded by set_restart_ui, or to
     "1" when none is recorded, LOCALM_RESTART_GUI_MOUNTED to "1" when the
-    GUI was mounted live onto this process's API-only app (removed otherwise)."""
+    GUI was mounted live onto this process's API-only app (removed otherwise),
+    LOCALM_RESTART_MODEL to model_for_restart (removed when that fails)."""
     _set_restart_var("LOCALM_RESTART_IN_PROGRESS", _restart_ui or "1")
     _set_restart_var(_GUI_MOUNTED_ENV, "1" if _gui_mounted_live else None)
+    try:
+        model = model_for_restart()
+    except Exception:
+        _dbg_swallow("the loaded model could not be told to the next process; it starts as "
+                     "Model at start says", level="warning")
+        model = None
+    _set_restart_var(RESTART_MODEL_ENV, model)
 
 
 def _remount_gui(app) -> None:

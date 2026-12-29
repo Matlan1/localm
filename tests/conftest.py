@@ -921,6 +921,14 @@ def _process_stop_flags_start_clear():
 
 
 @pytest.fixture(autouse=True)
+def _no_model_of_a_restart(monkeypatch):
+    """No test starts as the server after a restart, and one that sets what a restart
+    tells the next server about its model leaves nothing of it behind."""
+    monkeypatch.setenv("LOCALM_RESTART_MODEL", "")
+    monkeypatch.delenv("LOCALM_RESTART_MODEL")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_owner_key_env(monkeypatch):
     """Every test starts in open mode: the invoking shell's LOCALM_API_KEY is not visible to it."""
     monkeypatch.delenv("LOCALM_API_KEY", raising=False)
