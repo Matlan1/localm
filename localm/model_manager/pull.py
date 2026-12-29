@@ -4474,20 +4474,20 @@ def _policy_head(url: str):
     Raises NetworkPolicyError when a hop is refused, ``UnresolvableHost`` (a
     NetworkPolicyError) when a hop's host cannot be resolved; transport
     errors propagate. The configured Hugging Face token is sent only to the
-    hub endpoint's own host, never to a redirect target."""
+    hub endpoint's own origin (scheme, host and port)."""
     import urllib.parse
 
     from localm import netpolicy
+    from localm.credential_redirects import same_origin
     from localm.discover import _hf_auth_headers
     allow_off = netpolicy.downloads_allowed_when_off()
-    hub_host = urllib.parse.urlparse(_HF_ENDPOINT).hostname
     token = _hf_token()
     history: list = []
     current = url
     while True:
         netpolicy.check_url(current, allow_when_off=allow_off)
         headers = (_hf_auth_headers(token)
-                   if urllib.parse.urlparse(current).hostname == hub_host
+                   if same_origin(current, _HF_ENDPOINT)
                    else None)
         resp = netpolicy.pinned_request(
             "HEAD", current, allow_redirects=False,

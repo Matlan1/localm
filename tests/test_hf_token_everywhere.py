@@ -231,6 +231,30 @@ class TestRawHubRequests:
         assert sent[1][0] == "https://cdn.example.net/blob"
         assert not sent[1][1]
 
+    @pytest.mark.parametrize(("target", "gets_the_token"), [
+        ("http://huggingface.co/blob", False),
+        ("https://huggingface.co:8443/blob", False),
+        ("https://huggingface.co/api/resolve-cache/blob", True),
+        ("/api/resolve-cache/blob", True),
+    ])
+    def test_the_size_probe_sends_the_token_to_the_hubs_own_origin_only(
+            self, saved_token, monkeypatch, target, gets_the_token):
+        sent = []
+
+        def fake_request(method, url, **kw):
+            sent.append((url, kw.get("headers")))
+            if len(sent) == 1:
+                return MagicMock(status_code=302, headers={"Location": target})
+            return MagicMock(status_code=200, headers={"content-length": "4"})
+
+        monkeypatch.setattr("localm.netpolicy.pinned_request", fake_request)
+        monkeypatch.setattr("localm.netpolicy.check_url", lambda *a, **k: None)
+
+        pull_mod._policy_head("https://huggingface.co/o/r/resolve/main/f.gguf")
+
+        assert len(sent) == 2
+        assert bool(sent[1][1]) is gets_the_token
+
     def test_the_size_probe_sends_no_authorization_without_a_token(
             self, no_token, monkeypatch):
         monkeypatch.setattr("localm.model_source_credentials.get_hf_token",
