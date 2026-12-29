@@ -258,7 +258,7 @@ _BAT_ONE_STEP = ('set "UVNAME=Installing"\nset "UVHOW=offer"\n'
                  'if "!errorlevel!"=="0" (echo WORKED) else (echo GAVE-UP)\n')
 
 
-def _run_bat(tmp_path: Path, plan: list, *, answers: str = "", body: str = _BAT_ONE_STEP):
+def _run_bat(tmp_path: Path, plan: list, *, answers: str = "", body: str = _BAT_ONE_STEP, **more: str):
     clone = _clone(tmp_path, plan)
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(clone / ".venv")], check=True,
                    timeout=120)
@@ -278,6 +278,7 @@ def _run_bat(tmp_path: Path, plan: list, *, answers: str = "", body: str = _BAT_
          + "\n:flush\nexit /b 0\n").replace("\n", "\r\n"), encoding="utf-8")
     env = dict(os.environ)
     env["PATH"] = str(tmp_path / "tools") + os.pathsep + env.get("PATH", "")
+    env.update(more)
     result = subprocess.run(["cmd", "/c", str(probe)], cwd=str(clone), env=env, input=answers,
                             capture_output=True, text=True, errors="replace", timeout=120,
                             creationflags=subprocess.CREATE_NO_WINDOW)
@@ -843,10 +844,10 @@ def test_bat_the_pytorch_steps_run_the_uv_of_localms_own_list(tmp_path, listed):
     block = _block(text, "rem  The uv of LocaLM's own list", "\ncall :step_done torch")
     (tmp_path / "which.py").write_text(_SAYS_WHICH_UV, encoding="utf-8")
     own = "type nul > .venv\\Scripts\\uv.exe\n" if listed else ""
-    clone, result = _run_bat(tmp_path, [], body=(
-        'copy /y "%~dp0..\\which.py" scripts\\setup_failure.py >nul\n' + own
-        + f'set "PYTHONPATH={os.pathsep.join(p for p in (str(ROOT), *sys.path) if p)}"\nset "TORCHSPEC=torch"\n'
-        + block + "\n"))
+    # In the environment, not in a line of the file: cmd drops a line of over 8,191 characters.
+    clone, result = _run_bat(
+        tmp_path, [], PYTHONPATH=os.pathsep.join(p for p in dict.fromkeys((str(ROOT), *sys.path)) if p),
+        body='copy /y "%~dp0..\\which.py" scripts\\setup_failure.py >nul\n' + own + 'set "TORCHSPEC=torch"\n' + block + "\n")
     assert _pytorch_commands(clone) == [".venv\\Scripts\\uv.exe" if listed else "uv"] * 3, result.stdout
 
 

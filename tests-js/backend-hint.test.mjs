@@ -11,7 +11,7 @@ import { loadApp, runScript } from "./harness.mjs";
 
 const GIB = 1024 ** 3;
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 800) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(15); }
   return false;

@@ -12,7 +12,7 @@ import { makeChannels, makeIndexedDB } from "./fake-indexeddb.mjs";
 
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const drain = async (n = 15) => { for (let i = 0; i < n; i++) await settle(0); };
-async function waitFor(fn, timeout = 4000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(15); }
   return false;

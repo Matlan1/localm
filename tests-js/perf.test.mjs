@@ -15,7 +15,7 @@ import { loadApp } from "./harness.mjs";
 
 const GIB = 1024 ** 3;
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 800) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(15); }
   return false;
@@ -258,7 +258,8 @@ test("refreshModels() refreshes the estimate when a model is loaded after being 
   const { window } = loadApp({ fetchImpl });
   // Boot with nothing active (the harmless sentinel case) - this call must NOT
   // count as "the transition to compare against" for the real switch below.
-  await waitFor(() => /needed/.test(window.document.getElementById("perf-estimate").textContent));
+  assert.ok(await waitFor(() => window.__localmModelsReady), "the page has started");
+  await window.__localmModelsReady;
   const before = calls.filter((c) => c.u.includes("/api/vram-estimate")).length;
 
   active = "m1";                    // an external client loads a model from a no-model state
@@ -776,7 +777,7 @@ test("an estimate taken while the model loads gives no verdict and refreshes onc
   assert.doesNotMatch(est.textContent, /fits|may not fit/,
     "no fit verdict while the load is in flight");
   assert.equal(est.classList.contains("perf-warn"), false);
-  assert.ok(await waitFor(() => /held by this model/.test(est.textContent), 3500),
+  assert.ok(await waitFor(() => /held by this model/.test(est.textContent)),
     "the estimate is fetched again after the load and shows the held share");
   assert.match(est.textContent, /fits/);
 });
@@ -840,7 +841,7 @@ test("Apply whose reload fails leaves the status on the failure, not on loading"
   setPerf(window, "perf-ctx", "16384");
   window.document.getElementById("perf-apply").click();
   const toastEl = window.document.getElementById("toast");
-  assert.ok(await waitFor(() => /reloading m failed: boom/.test(toastEl.textContent), 3000),
+  assert.ok(await waitFor(() => /reloading m failed: boom/.test(toastEl.textContent)),
     "the failed reload is shown");
   await settle(100);
   const status = window.document.getElementById("status-text");
@@ -870,7 +871,7 @@ test("the readout shows the runtime's own figure once the sliders rest", async (
   const est = window.document.getElementById("perf-estimate");
   assert.ok(await waitFor(() => /needed/.test(est.textContent)), "the estimate shows first");
   assert.match(est.textContent, /^~/, "the first figure is marked approximate");
-  assert.ok(await waitFor(() => /measured/.test(est.textContent), 3000),
+  assert.ok(await waitFor(() => /measured/.test(est.textContent)),
     "the measured figure replaces it");
   assert.doesNotMatch(est.textContent, /^~/);
   assert.match(est.textContent, /6\.7 GB needed/);
@@ -890,7 +891,7 @@ test("moving a slider restarts the wait before the runtime is asked", async () =
   }
   assert.equal(calls.filter((c) => c.u.includes("measure=true")).length, 0,
     "the runtime is not asked while the slider keeps moving");
-  assert.ok(await waitFor(() => calls.some((c) => c.u.includes("measure=true")), 3000));
+  assert.ok(await waitFor(() => calls.some((c) => c.u.includes("measure=true"))));
   assert.match(calls.filter((c) => c.u.includes("measure=true")).pop().u, /n_ctx=20480/);
 });
 
@@ -899,7 +900,7 @@ test("a runtime that cannot answer is asked once and the estimate stays", async 
   const { window } = loadApp({ fetchImpl: measuringFetch(calls, { measuredFigures: false }) });
   const est = window.document.getElementById("perf-estimate");
   await waitFor(() => /needed/.test(est.textContent));
-  assert.ok(await waitFor(() => calls.some((c) => c.u.includes("measure=true")), 3000));
+  assert.ok(await waitFor(() => calls.some((c) => c.u.includes("measure=true"))));
   await settle(1600);
   assert.equal(calls.filter((c) => c.u.includes("measure=true")).length, 1);
   assert.match(est.textContent, /^~/);

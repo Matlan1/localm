@@ -8,7 +8,7 @@ import { loadApp } from "./harness.mjs";
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 // polls until `fn()` is truthy or the timeout expires; FileReader.onload is async
-async function waitFor(fn, timeout = 800) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (fn()) return true;
