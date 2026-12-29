@@ -386,7 +386,7 @@ def rag_add(collection, paths, force, embed, url, yes, key_files):
         ("" if key_files else "Add them all: the same command with --key-files. ")
         + "One file: name it. From an archive: name the archive with --key-files.",
         more=f"localm rag docs {collection} --left-out")
-    _print_removed(console, result["stay_out"], collection,
+    _print_removed(console, result.get("stay_out"), collection,
                    more=f"localm rag docs {collection} --left-out")
     if not force:
         _note_vector_gap(console, collection, had_vectors=had_vectors,
