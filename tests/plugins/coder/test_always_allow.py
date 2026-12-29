@@ -492,10 +492,10 @@ def test_a_step_says_that_the_project_trusts_the_mcp_server(tmp_path, monkeypatc
     monkeypatch.setattr(mcp, "pooled_server", lambda *a, **k: server)
     monkeypatch.setattr(mcp, "_make_tool_fn", lambda *a: lambda cwd, **k: ToolResult.success("ran"))
     monkeypatch.delitem(TOOL_REGISTRY, "mcp_s_look", raising=False)
+    person = _Person()
+    agent = _made(tmp_path, person, auto=False)
     names, _ = mcp.register_mcp_tools(tmp_path, servers={"s": {"command": "x"}})
     try:
-        person = _Person()
-        agent = _made(tmp_path, person, auto=False)
         agent._mcp_tool_names = frozenset(names)
         told = _steps(agent)
         assert _does(agent, "mcp_s_look", {}).ok
