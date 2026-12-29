@@ -31,11 +31,14 @@ REPL commands:
 
 from __future__ import annotations
 
+import codecs
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
 from localm import textfile
+from localm.jsonl import UNDECODED_BYTE
 
 
 _CANDIDATES = ["LOCALCODER.md", ".localcoder/memory.md"]
@@ -287,15 +290,36 @@ def _read_injectable(p: Optional[Path]) -> tuple:
     if p is None:
         return "", False
     try:
-        return textfile.line_feeds(_notes_file_text(p).text).strip(), False
+        return UNDECODED_BYTE.sub("\ufffd", textfile.line_feeds(_notes_file_text(p).text)).strip(), False
     except OSError:
         return "", True
 
 
+# One line with its ending: a line ends at CR or LF only.
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$")
+
+
+def _mostly_utf8(data: bytes) -> Optional[textfile.TextFile]:
+    """*data* as UTF-8 when it is not valid UTF-8 as a whole but most of its
+    characters beyond ASCII are: each other byte is kept as it is, as the
+    surrogate ``jsonl.UNDECODED_BYTE`` matches. None for any other data."""
+    if b"\0" in data:
+        return None
+    bom = codecs.BOM_UTF8 if data.startswith(codecs.BOM_UTF8) else b""
+    text = data[len(bom):].decode("utf-8", "surrogateescape")
+    odd = len(UNDECODED_BYTE.findall(text))
+    good = sum(1 for char in text if ord(char) > 127) - odd
+    if not odd or good < odd:
+        return None
+    return textfile.TextFile(text, "utf-8", bom)
+
+
 def _notes_file_text(p: Path) -> textfile.TextFile:
-    """The file *p* as text, in whatever encoding it has (``textfile.load``).
-    Raises OSError when it cannot be read or is no text."""
-    loaded = textfile.load(p.read_bytes())
+    """The file *p* as text, in whatever encoding it has: UTF-8 with its odd
+    bytes kept (:func:`_mostly_utf8`), else ``textfile.load``. Raises OSError
+    when it cannot be read or is no text."""
+    data = p.read_bytes()
+    loaded = _mostly_utf8(data) or textfile.load(data)
     if loaded is None:
         raise OSError(f"{p} is not a text file")
     return loaded
@@ -343,7 +367,9 @@ def memory_warning(cwd: Path) -> str:
     if unreadable:
         return (f"Project memory {p} could not be read; the agent is running "
                 "without it.")
-    return _overflow_warning(p, raw, _MAX_MEMORY_CHARS, "Project memory", _MEMORY_REMEDY)
+    return " ".join(filter(None, (
+        _odd_bytes_warning(p, "Project memory"),
+        _overflow_warning(p, raw, _MAX_MEMORY_CHARS, "Project memory", _MEMORY_REMEDY))))
 
 
 # User-authored custom instructions, distinct from the project MEMORY above:
@@ -427,8 +453,10 @@ def custom_instructions_warning(cwd: Path, override: Optional[str] = None) -> st
     if unreadable:
         return (f"User instructions {p} could not be read; the agent is running "
                 "without them.")
-    return _overflow_warning(p, raw, _MAX_CUSTOM_INSTRUCTIONS_CHARS,
-                             "User instructions", _INSTRUCTIONS_REMEDY)
+    return " ".join(filter(None, (
+        _odd_bytes_warning(p, "User instructions"),
+        _overflow_warning(p, raw, _MAX_CUSTOM_INSTRUCTIONS_CHARS,
+                          "User instructions", _INSTRUCTIONS_REMEDY))))
 
 
 def is_remembered(cwd: Path, text: str) -> bool:
@@ -438,10 +466,19 @@ def is_remembered(cwd: Path, text: str) -> bool:
     if p is None or not p.is_file():
         return False
     try:
-        lines = _notes_file_text(p).text.splitlines()
+        lines = [line.rstrip("\r\n") for line in _LINE.findall(_notes_file_text(p).text)]
     except OSError:
         return False
     return f"- {text.strip()}" in lines
+
+
+def _odd_bytes_warning(p: Optional[Path], label: str) -> str:
+    """The warning for a *label* file that holds bytes which are not UTF-8 among
+    its UTF-8 text, else "". *p* must be readable or None."""
+    if p is None or not UNDECODED_BYTE.search(_notes_file_text(p).text):
+        return ""
+    return (f"{label} {p} holds bytes that are not UTF-8; they show as \ufffd and are "
+            "kept as they are.")
 
 
 def _save_notes(p: Path, text: str, like: textfile.TextFile) -> None:
@@ -449,10 +486,10 @@ def _save_notes(p: Path, text: str, like: textfile.TextFile) -> None:
     or what it held before (:func:`~localm.storekit.replace_file`). Raises OSError,
     also for a character that encoding cannot hold."""
     from localm.storekit import replace_file
-    problem = textfile.unwritable(like, text)
+    problem = textfile.unwritable(like, UNDECODED_BYTE.sub("", text))
     if problem:
         raise OSError(f"{p} was not changed: {problem}")
-    replace_file(p, textfile.encode(like, text))
+    replace_file(p, like.bom + text.encode(like.codec, "surrogateescape"))
 
 
 def remember(cwd: Path, text: str) -> Path:
@@ -467,6 +504,8 @@ def remember(cwd: Path, text: str) -> Path:
     text = text.strip()
     if not text:
         raise ValueError("Memory entry cannot be empty.")
+    if re.search("[\ud800-\udfff]", text):
+        raise ValueError("Memory entry is not valid text.")
 
     bullet = f"- {text}"
     p = find_memory_file(cwd) or default_memory_file(cwd)
@@ -477,12 +516,12 @@ def remember(cwd: Path, text: str) -> Path:
         like = _notes_file_text(p)
         existing = like.text
         # Exact duplicate guard
-        if bullet in existing.splitlines():
+        if bullet in [line.rstrip("\r\n") for line in _LINE.findall(existing)]:
             return p
         # The new bullet ends its line the way the file's lines end.
         end = "\r\n" if "\r\n" in existing else "\r" if "\r" in existing else "\n" if "\n" in existing else os.linesep
         sep = "" if existing.endswith(("\n", "\r")) else end
-        new_content = existing + sep + bullet + end
+        new_content = existing + sep + textfile.line_feeds(bullet).replace("\n", end) + end
     else:
         # First entry - create with a header
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -512,7 +551,7 @@ def forget(cwd: Path, pattern: str) -> tuple:
 
     lo = pattern.strip().lower()
     like = _notes_file_text(p)
-    lines = like.text.splitlines(keepends=True)
+    lines = _LINE.findall(like.text)
 
     kept: list[str] = []
     removed = 0

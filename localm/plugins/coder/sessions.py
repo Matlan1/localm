@@ -1283,6 +1283,7 @@ class CoderSession:
         """
         from localm.plugins.coder.memory import find_memory_file, memory_warning
         from localm import textfile
+        from localm.jsonl import UNDECODED_BYTE
         p = find_memory_file(self.cwd)
         hidden = self.agent._data_hidden()
         kept = hidden is not None and p is not None and hidden(p)
@@ -1298,7 +1299,7 @@ class CoderSession:
             if loaded is None:
                 unreadable = True
             else:
-                text = textfile.line_feeds(loaded.text)
+                text = UNDECODED_BYTE.sub("\ufffd", textfile.line_feeds(loaded.text))
         return {
             "path": str(p) if p is not None else None,
             "exists": p is not None,

@@ -471,3 +471,34 @@ def test_a_session_shows_notes_in_utf16(tmp_path):
     shown = session.memory()
 
     assert shown["text"] == "- use tabs\n" and shown["unreadable"] is False
+
+
+def test_a_utf8_file_with_one_odd_byte_is_read_as_utf8_and_keeps_the_byte(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    mixed = "- Gr\u00f6\u00dfen und \u0445\u043e\u0440\u043e\u0448\u043e \u00e4\n".encode("utf-8") + b"- caf\xe9 \x81\n"
+    notes.write_bytes(mixed)
+
+    assert load_memory(tmp_path) == "- Gr\u00f6\u00dfen und \u0445\u043e\u0440\u043e\u0448\u043e \u00e4\n- caf\ufffd \ufffd"
+    assert "not UTF-8" in memory_warning(tmp_path)
+    remember(tmp_path, "sch\u00f6n")
+    assert notes.read_bytes() == mixed + "- sch\u00f6n\n".encode("utf-8")
+    assert forget(tmp_path, "gr\u00f6\u00dfen")[1] == 1
+    assert notes.read_bytes() == b"- caf\xe9 \x81\n" + "- sch\u00f6n\n".encode("utf-8")
+
+
+def test_a_byte_that_reads_as_a_line_break_does_not_cut_a_note(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes(b"- one \x85 two \x81\n- three\n")
+
+    assert forget(tmp_path, "two")[1] == 1
+
+    assert notes.read_bytes() == b"- three\n"
+
+
+def test_a_note_of_two_lines_ends_both_the_files_way(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes(b"- a\r\n")
+
+    remember(tmp_path, "b\nc")
+
+    assert notes.read_bytes() == b"- a\r\n- b\r\nc\r\n"
