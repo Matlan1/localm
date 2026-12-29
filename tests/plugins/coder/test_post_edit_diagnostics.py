@@ -96,13 +96,17 @@ RIGHT = [
     "for cmd in 'ab':\n    if cmd == 'b':\n        print(arg, os, f)\n    match cmd:\n        case ('go', arg): pass\n    import os\n    def f(): ...\n",
     "def f():\n    try:\n        print(x)\n    except UnboundLocalError:\n        pass\n    x = 1\n", "print(_('hi'))\n",
     "for i in (1, 2):\n    if i > 1:\n        n += 1\n    else:\n        n = 0\n", "for i in (1, 2):\n    best = i if i == 1 else max(best, i)\n",
-    "for i in (0, 1):\n    s = i and s + 1\n", "import builtins\ntry:\n    unicode\nexcept builtins.NameError:\n    pass\n",
+    "for i in (0, 1):\n    s = i and s + 1\n", "for i in (1, 2):\n    if i == 2:\n        print(m)\n    m = max(m for m in (1, i))\n",
+    "for i in (1, 2):\n    if i == 2:\n        print(y)\n    match i:\n        case 1:\n            for y in (1, 2): print(y)\n",
+    "print(a)  # ruff: ignore[E501] # ruff: ignore[F821]\n", "import builtins\ntry:\n    unicode\nexcept builtins.NameError:\n    pass\n",
     "from contextlib import suppress\nwith suppress(NameError):\n    unicode\n", "print(a)\n# ruff: file-ignore[F821]\n", "# ruff: disable[F821]\nprint(a)\n", "x = a \\\n  + 1  # noqa\n",
 ]
 STILL_WRONG = [
     "def f():\n    y = 1\ndef g():\n    return y\n", "'%s %s' % (1,)\n", "'%(a)s' % (1,)\n", "'%s %s' % {'a': 1}\n", "print(x)\nx = 1\n",
     "for i in (1,):\n    print(typo)\n", "for i in (1,):\n    total += i\n", "for i in (1,):\n    out = (\n        out + [i])\n",
     "for i in (1,):\n    if i > 0:\n        n += i\n    if i < 0: n = n - i\n", "for i in (1,):\n    n = i if n else 0\n",
+    "for i in (1,):\n    match i:\n        case 1:\n            n += 1\n", "for i in (1,):\n    n = n + i if i > 0 else n\n",
+    "for i in (1,):\n    s = sum(k for k in (1, i))\n    print(k)\n",
     "while running:\n    running = False\n", "while not done: done = True\n", "for i in todo:\n    todo = [i]\n",
     "try:\n    jsn.loads('')\nexcept:\n    pass\n", "# ruff: ignore[F821]\nx = 1\nprint(a)\n", "try:\n    a\nexcept ValueError:\n    pass\n", "try:\n    pass\nexcept NameError:\n    a\n",
     "print(a)  # ruff: ignore[F401]\n", "print(b)\n# ruff: disable[F821]\n", "exti(1)\n", "def f():\n    print(max)\n    max = 2\n", "x = 1\ndel x\nprint(x)\n", "x = a\ny = 1  # noqa\n",

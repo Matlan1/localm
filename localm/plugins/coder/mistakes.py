@@ -56,30 +56,38 @@ def _switched_off(src: str) -> list[tuple[int, int, str]]:
         elif kind == "NEWLINE":
             marks += [(first, line, codes) for first, codes in waiting]
             waiting = []
-        elif kind == "COMMENT" and (m := _RUFF.search(token.string)):
-            what, codes = m["what"].lower(), m["codes"].upper()
-            if what == "ignore" and not token.line[:token.start[1]].strip():
-                waiting.append((line, codes))
-            else:
-                marks.append({"ignore": (begin(line), line), "disable": (line, sys.maxsize)}.get(what, (0, sys.maxsize)) + (codes,))
+        elif kind == "COMMENT" and _RUFF.search(token.string):
+            for what, codes in ((m["what"].lower(), m["codes"].upper()) for m in _RUFF.finditer(token.string)):
+                if what == "ignore" and not token.line[:token.start[1]].strip():
+                    waiting.append((line, codes))
+                else:
+                    marks.append({"ignore": (begin(line), line), "disable": (line, sys.maxsize)}.get(what, (0, sys.maxsize)) + (codes,))
         elif kind == "COMMENT" and (m := _NOQA.search(token.string)):
             first, last = (0, sys.maxsize) if m["file"] else (begin(line), line)
             marks.append((first, last, (m["codes"] or "").upper()))
     return marks
 
 
+def _own(statement) -> set[int]:
+    """The ``id`` of each name in *statement* that a comprehension sets for itself."""
+    return {id(n) for one in ast.walk(statement) if isinstance(one, ast.comprehension) for n in ast.walk(one.target)}
+
+
 def _needs(statement) -> set[str]:
-    """The names *statement* reads each time it runs: not those it reads behind a condition."""
-    names, parts = set(), [statement]
+    """The names *statement* reads each time it runs: not those it reads in one case only, nor those that a
+    comprehension in it sets for itself."""
+    names, parts, own = set(), [statement], _own(statement)
     if isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
         names.add(statement.target.id)
     while parts:
         node = parts.pop()
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             names.add(node.id)
+        elif isinstance(node, ast.IfExp):
+            names |= _needs(node.body) & _needs(node.orelse)
         parts += ([node.test] if isinstance(node, ast.IfExp) else node.values[:1] if isinstance(node, ast.BoolOp)
                   else [] if isinstance(node, ast.Lambda) else ast.iter_child_nodes(node))
-    return names
+    return names - {n.id for n in ast.walk(statement) if id(n) in own and isinstance(n, ast.Name)}
 
 
 def _set_in(loop):
@@ -88,10 +96,10 @@ def _set_in(loop):
     for node in (n for part in loop.body for n in ast.walk(part)):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             yield from (a.asname or a.name.split(".")[0] for a in node.names)
-        elif isinstance(node, ast.stmt) and not hasattr(node, "body"):
-            names = [n for n in ast.walk(node) if isinstance(n, ast.Name)]
+        elif isinstance(node, ast.stmt) and not hasattr(node, "body") and not isinstance(node, ast.Match):
+            names, own = [n for n in ast.walk(node) if isinstance(n, ast.Name)], _own(node)
             done.update(map(id, names))
-            yield from {n.id for n in names if isinstance(n.ctx, ast.Store)} - _needs(node)
+            yield from {n.id for n in names if isinstance(n.ctx, ast.Store) and id(n) not in own} - _needs(node)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in done:
             yield node.id
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.MatchAs, ast.MatchStar)) and node.name:
