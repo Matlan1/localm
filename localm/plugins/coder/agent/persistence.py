@@ -122,6 +122,10 @@ class _PersistenceMixin:
         def disabled_tools(self) -> frozenset: ...
 
         _nothing_to_learn: bool
+        _by_commands: dict[str, object]
+        _files_seen: dict[str, object] | None
+        def _cancel_check(self) -> bool: ...
+        def _has_shell_jobs(self) -> bool: ...
 
     _activated_tools: frozenset
     _activated_lock: threading.Lock
@@ -492,6 +496,24 @@ class _PersistenceMixin:
                 continue
         return notes
 
+    def _look_at_files(self, before: bool = False) -> None:
+        """Look at the files of the project, and keep those that changed since the last look as
+        changed by a command. With *before*, right before a command starts, what changed since
+        then is the work of nobody's command, except while a background job of this session
+        may have written it. Nothing is known when the folder has too many files."""
+        from ..predone_checks import Watch, _Stopped
+        watch = self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch())
+        last = self._files_seen
+        try:
+            now = self._files_seen = watch.look(self.cwd, self._cancel_check)
+        except _Stopped:
+            now = self._files_seen = None
+        if last is None or now is None or before and not self._has_shell_jobs():
+            return
+        for file in last.keys() | now.keys():
+            if last.get(file) != now.get(file):
+                self._by_commands.setdefault(file, last.get(file))
+
     def _git_status_map(self) -> dict[str, str] | None:
         """Map of dirty path -> 2-char ``git status --porcelain`` code in cwd, or
         None when cwd is not a git work tree or git is unavailable. Best-effort
@@ -502,20 +524,20 @@ class _PersistenceMixin:
         try:
             if repo_runs_programs(self.cwd):
                 return None
-            r = run_git(("status", "--porcelain"), self.cwd, timeout=10)
+            r = run_git(("status", "--porcelain", "-z", "--", "."), self.cwd, timeout=10)
+            above = run_git(("rev-parse", "--show-prefix"), self.cwd, timeout=10)
         except Exception:
             return None
-        if r.not_found or r.error is not None or r.returncode != 0:
+        if any(done.not_found or done.error is not None or done.returncode != 0 for done in (r, above)):
             return None      # not a git work tree, or git unavailable
         out: dict[str, str] = {}
-        for line in str(r.stdout or "").splitlines():
-            if len(line) < 4:
+        entries = iter(str(r.stdout or "").split("\0"))
+        for entry in entries:
+            if len(entry) < 4:
                 continue
-            code = line[:2]
-            p = line[3:].strip()
-            if " -> " in p:                     # rename: "R  old -> new"
-                p = p.split(" -> ", 1)[1].strip()
-            p = p.strip().strip('"')
+            code, p = entry[:2], entry[3:].removeprefix(str(above.stdout or "").strip("\r\n"))
+            if "R" in code or "C" in code:       # the old name follows as an entry of its own
+                next(entries, None)
             if p:
                 out[p] = code
         return out

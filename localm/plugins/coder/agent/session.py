@@ -289,6 +289,7 @@ class _SessionMixin:
         self._request_text = ""
         self._error_trace.clear()
         self._shell_baseline_captured = False
+        self._by_commands, self._files_seen = {}, None
         # The docs search_tools returned lived in the dropped conversation.
         with self._activated_lock:
             self._activated_tools = frozenset()

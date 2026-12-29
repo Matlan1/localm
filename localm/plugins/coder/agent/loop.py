@@ -1036,6 +1036,9 @@ class _LoopMixin:
         _git_baseline: frozenset | None
 
         def _git_status_map(self) -> dict[str, str] | None: ...
+        def _look_at_files(self, before: bool = False) -> None: ...
+        _by_commands: dict[str, object]
+        _files_seen: dict[str, object] | None
 
         @property
         def stop_pending(self) -> bool: ...
@@ -3905,9 +3908,9 @@ class _LoopMixin:
         if by_commands:
             shown = ", ".join(by_commands[:_MAX_RECORD_PATHS])
             more = len(by_commands) - _MAX_RECORD_PATHS
-            parts.append(f"{len(by_commands)} file(s) changed by commands: {shown}"
+            parts.append(f"{len(by_commands)} file(s) changed while commands ran: {shown}"
                          + (f" and {more} more" if more > 0 else ""))
-        elif self._shell_baseline_captured and self._writing_commands:
+        elif self._shell_baseline_captured and self._writing_commands and not self._by_commands:
             parts.append(f"{self._writing_commands} command(s) ran whose file "
                          "changes are not recorded")
         if not parts:
@@ -3989,10 +3992,17 @@ class _LoopMixin:
                       if (self.cwd / p).exists())
 
     def _changed_by_commands(self, known: set) -> list[str]:
-        """Paths a shell command of this session changed, from the git work
-        tree before its first command and now: without the *known* paths the
-        write tools recorded and without caches a test run leaves. Empty when no
-        command ran or the folder is no git work tree."""
+        """Paths that changed while a shell command of this session ran (``_look_at_files``) and
+        are not as they were before, or are gone: without the *known* paths the write tools recorded, those
+        a check of the project wrote and caches a test run leaves. In a folder with too many
+        files, those that are new in ``git status`` since the first command. Empty when no
+        command ran."""
+        if self._shell_baseline_captured and self._has_shell_jobs():
+            self._look_at_files(before=True)
+        if (seen := self._files_seen) is not None:
+            known = known | {file for *_, files in self._changed_by_checks for file in files}
+            return sorted(f for f, was in self._by_commands.items() if seen.get(f) != was
+                          and f not in known and not _CACHE_DIRS.intersection(f.split("/")))
         if not self._shell_baseline_captured or self._git_baseline is None:
             return []
         current = self._git_status_map()

@@ -618,6 +618,10 @@ class Agent(
         # work tree.
         self._shell_baseline_captured: bool = False
         self._git_baseline: Optional[frozenset] = None
+        # The files a command changed, each with what stood for its content before (None: it
+        # was not there), and the project as the last look saw it (see _look_at_files).
+        self._by_commands: dict[str, object] = {}
+        self._files_seen: Optional[dict[str, object]] = None
         # For the session record: shell commands run since the baseline above
         # that may have written files, and the paths read_file read this run.
         self._writing_commands: int = 0
