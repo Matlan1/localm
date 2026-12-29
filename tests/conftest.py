@@ -927,6 +927,17 @@ def _isolate_owner_key_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _restore_pid_space():
+    """Put procid's cached pid-space id back after every test, so that an id worked
+    out while a test fakes ``sys.platform`` or the host is gone in the next one. See
+    tests/test_conftest_pid_space_restore.py."""
+    from localm import procid
+    before = procid._PID_SPACE
+    yield
+    procid._PID_SPACE = before
+
+
+@pytest.fixture(autouse=True)
 def _reset_comfy_readiness_cache():
     """comfy_client.py's ComfyUI readiness cache (_confirmed_alive) is a
     module-level set, so it persists across tests in one pytest session. Clear
