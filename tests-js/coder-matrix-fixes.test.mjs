@@ -115,14 +115,14 @@ test("a task with a file says what was typed of it", async () => {
     return { ok: true, status: 200, json: async () => ({ status: "started", models: [] }) };
   };
   for (const typed of ["What is in it?", ""]) {
-    runScript(window, `
+    runScript(window, `{
       const a = { info: { id: "a", cwd: "Z:/a" }, feedEl: document.createElement("div"), pendingCards: [], busy: false };
       coder.sessions.set("a", a);
       activateSession("a");
       coder.docs.push({ name: "notes.txt", text: "secret", chars: 6, truncated: false });
       document.getElementById("coder-input").value = ${JSON.stringify(typed)};
       sendCoderTask();
-    `);
+    }`);
     await settle();
     await settle();
   }

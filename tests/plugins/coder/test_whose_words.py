@@ -120,6 +120,7 @@ def test_a_file_attached_on_the_page_is_no_word_of_the_person(tmp_path, monkeypa
         session._thread.join(60)
         assert _said(session.agent) == words
         assert session.agent._messages[0]["content"].startswith(_FILE)
+        assert client.delete(f"/api/coder/sessions/{sid}", headers=owner).status_code == 200
 
 
 def test_messages_left_over_keep_what_was_typed_of_each(tmp_path):
