@@ -64,6 +64,7 @@ def _systems(decisions, answer="run"):
     (["uv.lock"], {("native-decode", WINDOWS), ("native-decode", LINUX), ("voice-stack", LINUX),
                    ("optional-stacks", LINUX), LINT, WINDOW, *REAL_UPDATE}),
     (["localm/update_mechanism/packages.py"], {LINT, *REAL_UPDATE}), (["localm/updater_components.py"], {LINT, *REAL_UPDATE}),
+    (["localm/setup_llama/pins.py"], {LINT}), (["localm/setup_llama/__init__.py"], {LINT, *REAL_UPDATE}),
     (["localm/cli/update_prepare.py"], {LINT, *REAL_UPDATE}), (["scripts/real_update.py"], REAL_UPDATE), (["setup.bat"], set()),
 ])
 def test_a_job_is_needed_for_the_files_it_looks_at(cs, changed, expected):

@@ -133,7 +133,7 @@ JOBS: dict[str, Job] = {
         "real update ({os}, the last release to this build and back)",
         "Update the last release to this build, start it, go back",
         re.compile(r"pyproject\.toml|uv\.lock|hatch_build\.py|runtime/|VERSION"
-                   r"|localm/(update_mechanism|setup_llama)/|localm/(updater\w*|update_package|_apply_update|_finish_update"
+                   r"|localm/(update_mechanism/|setup_llama/(?!pins\.py$))|localm/(updater\w*|update_package|_apply_update|_finish_update"
                    r"|_update_parent|_version|locked_set|hwdetect|card_fit|pyinstall|setup_spec|install_manifest|uv_tool)\.py"
                    r"|localm/cli/(update_prepare|maintenance)\.py|scripts/real_update\.py|\.github/workflows/ci\.yml"
                    r"|scripts/ci_scope\.py"),
