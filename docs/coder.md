@@ -383,9 +383,11 @@ changed:
 - Checkstyle, Spotless, ktlint and detekt
 - `dotnet format`, Fantomas, clang-format and clang-tidy
 
-They only check. Nothing is installed or downloaded. Ruff does not get your environment variables, apart from those it needs to start. If
-its settings take a place from one (`extend = "$NAME/ruff.toml"`), it cannot read them, and LocaLM says so. LocaLM leaves out a program that is missing, or that with the settings of your
+They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
 project would download something or write a file outside of the build folders, and says so.
+
+Ruff gets only the environment variables it needs to start. When its settings take a path from another one
+(`extend = "$NAME/ruff.toml"`), ruff cannot read them, and LocaLM says so.
 
 A problem in a line the task did not change is told to the agent once. The answer names it if the file stayed as it was checked.
 LocaLM does not know whether the task caused it.

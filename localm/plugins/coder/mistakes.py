@@ -39,8 +39,8 @@ _NOQA = re.compile(r"#\s*(?P<file>(?:ruff|flake8)\s*:\s*)?noqa(?:\s*:\s*(?P<code
 def _switched_off(src: str) -> list[tuple[int, int, str]]:
     """``(first line, last line, rules)`` of each ``noqa`` comment and each ``ruff:`` comment that ignores
     or disables rules, "" for every rule. One behind a text or a statement of several lines covers all of
-    them; a disabled rule stays so to the end."""
-    marks, texts, starts, lines = [], {}, [], src.split("\n")
+    them, a ``ruff: ignore`` on a line of its own the next statement; a disabled rule stays so to the end."""
+    marks, texts, starts, lines, waiting = [], {}, [], src.split("\n"), []
 
     def begin(line: int) -> int:
         line = texts.get(line, line)
@@ -53,41 +53,61 @@ def _switched_off(src: str) -> list[tuple[int, int, str]]:
             starts.append(token.start[0])
         elif kind == "STRING" or kind.endswith("STRING_END"):
             texts[line] = min(texts.get(line, line), token.start[0] if kind == "STRING" else starts.pop())
+        elif kind == "NEWLINE":
+            marks += [(first, line, codes) for first, codes in waiting]
+            waiting = []
         elif kind == "COMMENT" and (m := _RUFF.search(token.string)):
-            below = line + (not token.line[:token.start[1]].strip())
-            marks.append({"ignore": (begin(below), below), "disable": (line, sys.maxsize)}.get(
-                m["what"].lower(), (0, sys.maxsize)) + (m["codes"].upper(),))
+            what, codes = m["what"].lower(), m["codes"].upper()
+            if what == "ignore" and not token.line[:token.start[1]].strip():
+                waiting.append((line, codes))
+            else:
+                marks.append({"ignore": (begin(line), line), "disable": (line, sys.maxsize)}.get(what, (0, sys.maxsize)) + (codes,))
         elif kind == "COMMENT" and (m := _NOQA.search(token.string)):
             first, last = (0, sys.maxsize) if m["file"] else (begin(line), line)
             marks.append((first, last, (m["codes"] or "").upper()))
     return marks
 
 
+def _set_in(loop):
+    """``(name, first line, last line)`` of each statement in the body of *loop* that sets a name."""
+    done = set()
+    for node in (n for part in loop.body for n in ast.walk(part)):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield from ((a.asname or a.name.split(".")[0], node.lineno, node.end_lineno) for a in node.names)
+        elif isinstance(node, ast.stmt) and not hasattr(node, "body"):
+            names = [n for n in ast.walk(node) if isinstance(n, ast.Name)]
+            done.update(map(id, names))
+            yield from ((n.id, node.lineno, node.end_lineno) for n in names if isinstance(n.ctx, ast.Store))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in done:
+            yield node.id, node.lineno, node.lineno
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.MatchAs, ast.MatchStar)) and node.name:
+            yield node.name, node.lineno, node.lineno
+
+
 def _may_be_there(tree: ast.Module):
     """Whether the name *name* used at *line* can have a value although pyflakes sees none: ``(name, line) -> bool``.
-    So it is inside a ``try`` that catches a NameError, for a name that is set later in the same loop or deleted
-    in a loop, a ``match`` or a ``with``, for one that stands only in a text such as a quoted type, and in a text that makes names with
-    ``exec`` or ``globals``."""
-    caught, loops, used, deleted, made = [], [], set(), set(), False
+    So it is where a NameError is caught by name, for a name that another statement of the same loop sets or that is
+    deleted in a loop, a ``match`` or a ``with``, for one that stands only in a text such as a quoted type, for ``_``,
+    and in a text that makes names with ``exec`` or ``globals``."""
+    caught, loops, used, deleted, made = [], {}, set(), {"_"}, False
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Try, ast.TryStar)):
-            kinds = [ast.dump(h.type) if h.type is not None else "NameError" for h in node.handlers]
-            if any("NameError" in kind for kind in kinds):
-                caught.append((node.lineno, node.body[-1].end_lineno))
-        elif isinstance(node, _BLOCKS):
-            inside = [n for n in ast.walk(node) if isinstance(n, ast.Name)]
-            deleted |= {n.id for n in inside if isinstance(n.ctx, ast.Del)}
-            if isinstance(node, _LOOPS):
-                loops.append((node.lineno, node.end_lineno, {n.id for n in inside if isinstance(n.ctx, ast.Store)}))
-        elif isinstance(node, ast.Name):
+        if isinstance(node, ast.Name):
             used.add((node.id, node.lineno))
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("exec", "globals"):
             made = True
+        elif isinstance(node, (ast.Try, ast.TryStar, ast.With)):
+            catching = [h.type for h in node.handlers if h.type] if not isinstance(node, ast.With) else [i.context_expr for i in node.items]
+            if any(isinstance(n, ast.Name) and n.id in ("NameError", "UnboundLocalError") for one in catching for n in ast.walk(one)):
+                caught.append((node.lineno, node.body[-1].end_lineno))
+        if isinstance(node, _BLOCKS):
+            deleted |= {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del)}
+        if isinstance(node, _LOOPS):
+            for name, first, last in _set_in(node):
+                loops.setdefault(name, []).append((node.body[0].lineno, node.end_lineno, first, last))
 
     def there(name: str, line: int) -> bool:
-        return (made or name in deleted or (name, line) not in used
-                or any(first <= line <= last for first, last in caught)
-                or any(first <= line <= last and name in names for first, last, names in loops))
+        return (made or name in deleted or (name, line) not in used or any(first <= line <= last for first, last in caught)
+                or any(start <= line <= end and not first <= line <= last for start, end, first, last in loops.get(name, ())))
     return there
 
 

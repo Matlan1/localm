@@ -91,18 +91,24 @@ RIGHT = [
     "print('v: %s' % [1, 2])\n'%s' % []\n", "'abc' % ()\n'100%%' % ()\n", "x = 1\nmatch x:\n    case 1:\n        del x\nprint(x)\n",
     "try:\n    try:\n        raw_input\n    except KeyError:\n        pass\nexcept NameError:\n    pass\n",
     "for i in (1, 2):\n    if i > 1:\n        print(x)\n    x = 2\n", "exec('a = 1')\nprint(a)\n", "globals()['a'] = 1\nprint(a)\n",
-    "from t import Float, A\ndef f(x: Float[A, 'batch dim']): ...\n", "print(a)  # ruff: ignore[F821]\n",
-    "# ruff: ignore[F821]\nprint(a)\n", "print(a)\n# ruff: file-ignore[F821]\n", "# ruff: disable[F821]\nprint(a)\n", "x = a \\\n  + 1  # noqa\n",
+    "from t import Float, A\ndef f(x: Float[A, 'batch']): ...\n", "print(a)  # ruff: ignore[F821]\n",
+    "# ruff: ignore[F821]\nprint(a)\n", "# ruff: ignore[F821]\n\n# and why\nprint(\n    a)\n",
+    "for cmd in 'ab':\n    if cmd == 'b':\n        print(arg, os, f)\n    match cmd:\n        case ('go', arg): pass\n    import os\n    def f(): ...\n",
+    "def f():\n    try:\n        print(x)\n    except UnboundLocalError:\n        pass\n    x = 1\n", "print(_('hi'))\n",
+    "from contextlib import suppress\nwith suppress(NameError):\n    unicode\n", "print(a)\n# ruff: file-ignore[F821]\n", "# ruff: disable[F821]\nprint(a)\n", "x = a \\\n  + 1  # noqa\n",
 ]
 STILL_WRONG = [
     "def f():\n    y = 1\ndef g():\n    return y\n", "'%s %s' % (1,)\n", "'%(a)s' % (1,)\n", "'%s %s' % {'a': 1}\n", "print(x)\nx = 1\n",
-    "for i in (1,):\n    print(typo)\n", "try:\n    a\nexcept ValueError:\n    pass\n", "try:\n    pass\nexcept NameError:\n    a\n",
+    "for i in (1,):\n    print(typo)\n", "for i in (1,):\n    total += i\n", "for i in (1,):\n    out = (\n        out + [i])\n",
+    "while running:\n    running = False\n", "while not done: done = True\n", "for i in todo:\n    todo = [i]\n",
+    "try:\n    jsn.loads('')\nexcept:\n    pass\n", "# ruff: ignore[F821]\nx = 1\nprint(a)\n", "try:\n    a\nexcept ValueError:\n    pass\n", "try:\n    pass\nexcept NameError:\n    a\n",
     "print(a)  # ruff: ignore[F401]\n", "print(b)\n# ruff: disable[F821]\n", "exti(1)\n", "def f():\n    print(max)\n    max = 2\n", "x = 1\ndel x\nprint(x)\n", "x = a\ny = 1  # noqa\n",
 ]
 
 
 def test_right_code_and_style_are_no_mistake():
-    assert [(src, found) for src in RIGHT if (found := pycheck.mistakes_in(src, "m.py"))] == []
+    for src in RIGHT:
+        assert (src, [rule for _, rule, _ in pycheck.mistakes_in(src + "assert (1, 'read to the end')\n", "m.py")]) == (src, ["F631"])
 
 
 def test_what_looks_like_right_code_is_still_found():
@@ -162,8 +168,6 @@ def test_the_checker_answers_and_keeps_out_of_the_way(monkeypatch):
 
 def test_a_text_that_takes_too_long_is_given_up_and_the_next_one_is_answered():
     assert pycheck.mistakes_in(WRONG, "m.py", None, None, 20.0)
-    pycheck.stop_all()
-    pycheck._checkers.clear()
     with pytest.raises(pycheck.CheckUnavailable, match="did not answer within 2s"):
         pycheck.mistakes_in(SLOW, "m.py", None, None, 2.0)
     assert pycheck.mistakes_in("print(a)\n", "m.py", None, None, 2.0) == [(1, "F821", "undefined name 'a'")]
@@ -249,8 +253,8 @@ class TestWhatIsNew:
         assert "1 issue(s)" in self._edit(tmp_path, "assert (1, 'x')\ny = 2\n", "y = 2", "assert (1, 'x')")
 
     def test_a_name_the_file_used_before_is_known_to_it(self, tmp_path):
-        said = self._edit(tmp_path, "print(_('a'))\ny = 2\n", "y = 2", "print(_('b'), other)")
-        assert "'other'" in said and "'_'" not in said
+        said = self._edit(tmp_path, "print(tr('a'))\ny = 2\n", "y = 2", "print(tr('b'), other)")
+        assert "'other'" in said and "'tr'" not in said
 
     def test_a_clean_file_is_looked_at_once(self, tmp_path, looks):
         assert self._edit(tmp_path, "print(a)\ny = 2\n", "print(a)", "print(1)") == "" and len(looks) == 1

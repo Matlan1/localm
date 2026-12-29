@@ -307,12 +307,12 @@ def test_a_wrapper_script_that_would_download_is_not_started(bench, name, wrappe
 
 
 def test_ruff_gets_no_variable_that_settings_could_name_or_that_steers_it(bench, monkeypatch):
-    for name in ("RUFF_OUTPUT_FILE", "RUFF_CACHE_DIR", "MY_TOKEN", "HOME", "Path"):
+    for name in ("RUFF_OUTPUT_FILE", "RUFF_CACHE_DIR", "MY_TOKEN", "HOME", "Path", "PYTHONPATH", "LD_LIBRARY_PATH"):
         monkeypatch.setenv(name, os.environ.get(name) or "x")
     file, _ = _case(bench, "ruff", 1)
     bench.lint(file)
     env = {name.upper() for name in bench.started[0][2]}
-    assert {"PATH", "HOME"} <= env and not env & {"RUFF_OUTPUT_FILE", "RUFF_CACHE_DIR", "MY_TOKEN"}
+    assert {"PATH", "HOME", "PYTHONPATH", "LD_LIBRARY_PATH"} <= env and not env & {"RUFF_OUTPUT_FILE", "RUFF_CACHE_DIR", "MY_TOKEN"}
     file, _ = _case(bench, "flake8", 1)
     bench.lint(file)
     assert "MY_TOKEN" in bench.started[-1][2]
