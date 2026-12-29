@@ -85,25 +85,38 @@ def take_over(me) -> None:
     :class:`localm.procs.Entry`. In the server a restart started (``LOCALM_RESTART_RECORD``
     set, a ``gui`` or ``serve`` command): write this process into the record and, until
     :func:`restore_signals`, have Ctrl+C, SIGTERM, SIGHUP and SIGBREAK delete it before
-    they do what they did before. Never raises."""
+    they do what they did before. A record that is gone was deleted by a stop: the
+    process then ends with status 0. Raises nothing but that SystemExit."""
     global _own
     named = os.environ.get(ENV, "")
     if not named or me is None or me.purpose not in ("gui", "serve"):
         return
+    record = Path(named)
+    if not os.path.lexists(record):
+        _stopped_before_the_start()
     try:
-        record = Path(named)
         data = read(record)
         if data is None:
-            os.environ.pop(ENV, None)
             return
         from localm import procid
         data["successor"] = {"pid": os.getpid(),
                              "identity": procid.process_start_identity(os.getpid())}
         _own = record
         _handle_stops()
-        write(record, data)
+        # Written into the file that is there: one deleted meanwhile is not made again.
+        with open(record, "r+", encoding="utf-8") as f:
+            f.write(json.dumps(data))
+            f.truncate()
+    except FileNotFoundError:
+        _stopped_before_the_start()
     except Exception as e:
         print(f"[localm] the record of this restart cannot be updated: {e}", file=sys.stderr)
+
+
+def _stopped_before_the_start() -> None:
+    os.environ.pop(ENV, None)
+    print("[localm] LocaLM was stopped while it restarted.", file=sys.stderr)
+    sys.exit(0)
 
 
 def _handle_stops() -> None:
@@ -220,9 +233,17 @@ def _lives(who) -> bool:
                                              procid.process_start_identity(int(who["pid"])))
 
 
-def waiting(crash_dir) -> list:
-    """The records whose new process runs and is not armed yet, as ``[record, ...]``."""
-    return [data for _record, data in _records(crash_dir) if _lives(data.get("successor"))]
+def records(crash_dir) -> list:
+    """What every record of a restart under way holds."""
+    return [data for _record, data in _records(crash_dir)]
+
+
+def running(data: dict) -> dict | None:
+    """``{"pid", "identity"}`` of the new process of the record *data* when it runs and its
+    start time is known, so that it can be ended without ending another process that has
+    its pid now; else None."""
+    who = data.get("successor")
+    return who if _lives(who) and who.get("identity") else None
 
 
 def leftovers(crash_dir) -> list:

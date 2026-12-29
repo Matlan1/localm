@@ -324,3 +324,33 @@ def test_only_a_plain_restart_of_the_same_version_is_watched(server, monkeypatch
     server._do_restart(port=8642, instance_id="abc", update=update)
     assert calls["watched"] is watched
     assert calls.get("disarmed", False) is (not watched)
+
+
+def test_a_new_process_whose_record_a_stop_deleted_does_not_start(crash_dir, monkeypatch):
+    monkeypatch.setenv(restart_record.ENV, str(restart_record.path(crash_dir, "abc")))
+    with pytest.raises(SystemExit) as ended:
+        restart_record.take_over(SimpleNamespace(purpose="gui"))
+    assert ended.value.code == 0 and restart_record.ENV not in os.environ
+    assert list(crash_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("successor", [None, {"pid": "own", "identity": None}])
+def test_localm_stop_removes_a_record_without_ending_a_pid_it_cannot_confirm(
+        tmp_path, monkeypatch, sleeper, successor):
+    from localm.cli import main
+    home = tmp_path / "home"
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setattr("localm.config.home_dir", lambda: home)
+    crash_dir = bugreport._crash_dir(home=home)
+    crash_dir.mkdir(parents=True, exist_ok=True)
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    other = sleeper()
+    data = restart_record.read(record)
+    data["successor"] = successor and {**successor, "pid": other.pid}
+    restart_record.write(record, data)
+
+    result = CliRunner().invoke(main, ["stop", "--all"])
+
+    assert result.exit_code == 0, result.output
+    assert not record.exists() and other.poll() is None

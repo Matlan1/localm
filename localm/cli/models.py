@@ -3031,18 +3031,19 @@ def stop_cmd(instance_id, stop_all, timeout):
     crash_dir = bugreport._crash_dir(home=home)
     # A server a restart is still starting has no registry entry of its own yet.
     here = None if instance_id or stop_all else instances._canon(instances.resolve_root_dir())
-    starting = [data for data in restart_record.waiting(crash_dir)
+    starting = [data for data in restart_record.records(crash_dir)
                 if stop_all
                 or (instance_id and str(data.get("instance_id", "")).startswith(instance_id))
                 or (here is not None and instances._canon(data.get("root_dir", "")) == here)]
     any_failed = False
     for data in starting:
-        who, short = data["successor"], str(data.get("instance_id", ""))[:8]
-        # The record first: nothing starts it again once it is gone.
+        who, short = restart_record.running(data), str(data.get("instance_id", ""))[:8]
+        # The record first: nothing starts it again once it is gone, and a new process
+        # that has not read it yet ends when it finds it gone.
         restart_record.cancel(crash_dir, [data.get("instance_id")])
-        if instances.kill_pid(int(who["pid"]),
-                              timeout=instances.STOP_TIMEOUT_S if timeout is None else timeout,
-                              start_identity=who.get("identity")):
+        if who is None or instances.kill_pid(
+                int(who["pid"]), timeout=instances.STOP_TIMEOUT_S if timeout is None else timeout,
+                start_identity=who["identity"]):
             console.print(f"[green]stopped[/green]  {escape(short)}  a restart that was still "
                           f"starting")
         else:
@@ -3055,9 +3056,13 @@ def stop_cmd(instance_id, stop_all, timeout):
         home, is_alive=lambda e: instances.entry_process_state(e)[0] != "gone")
     entries = instances.list_entries(home)
 
-    if starting and not stop_all and not (instance_id and any(
-            str(e.get("instance_id", "")).startswith(instance_id) for e in entries)):
-        sys.exit(1 if any_failed else 0)
+    if starting and not stop_all:
+        if instance_id:
+            alone = not any(str(e.get("instance_id", "")).startswith(instance_id) for e in entries)
+        else:
+            alone = instances.find_attachable(home, instances.resolve_root_dir()) is None
+        if alone:
+            sys.exit(1 if any_failed else 0)
 
     if stop_all:
         targets = entries
