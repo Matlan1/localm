@@ -461,6 +461,8 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
                 finish_agent(agent)
             except Exception as e:     # noqa: BLE001
                 box["close_error"] = e
+            if getattr(agent, "transcript_error", None):
+                box["transcript_error"] = getattr(agent, "transcript_error", None)
             if on_finished is not None:
                 on_finished()
             if box.get("cancelled"):
@@ -482,7 +484,8 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
             raise box["error"]
         if "close_error" in box:
             raise box["close_error"]
-        return _with_job_lines(box["result"], box.get("job_lines"))
+        return _with_transcript_error(_with_job_lines(box["result"], box.get("job_lines")),
+                                      box.get("transcript_error"))
     if given_up == "timeout":
         shown = timeout if requested_timeout is None else requested_timeout
         reason = f"timed out after {shown:g}s"
@@ -503,6 +506,8 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
         for key in ("error", "close_error"):
             if key in box:
                 tails.append(f"{key} while winding down: {box[key]}")
+        if "transcript_error" in box:
+            tails.append(f"[transcript] not written: {box['transcript_error']}")
         response = "\n".join([note, *tails])
     return TaskResult(success=False, response=response, turns=agent.turns,
                       total_tokens=agent.total_tokens,
@@ -554,6 +559,15 @@ def _with_job_lines(result: TaskResult, lines) -> TaskResult:
     import dataclasses
     text = "\n".join(f"[background job] {line}" for line in lines)
     return dataclasses.replace(result, response=f"{result.response}\n\n{text}")
+
+
+def _with_transcript_error(result: TaskResult, why) -> TaskResult:
+    """*result* with a line after its response when the run's transcript could not
+    be written (``Agent.transcript_error``)."""
+    if not why:
+        return result
+    import dataclasses
+    return dataclasses.replace(result, response=f"{result.response}\n\n[transcript] not written: {why}")
 
 
 def _report_late_failure(box: dict) -> None:

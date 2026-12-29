@@ -739,6 +739,8 @@ def main(
         md_path = finish_agent(agent)
         if md_path:
             print_info(f"Session transcript saved → {md_path}")
+        elif agent.transcript_error:
+            print_warning(f"The session transcript could not be written: {agent.transcript_error}")
         if session_mode == SessionMode.PRIVACY:
             clear_shell_history_traces(task=task or "")
         if patch_lost:

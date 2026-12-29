@@ -2419,8 +2419,10 @@ export async function closeCoderSession(s) {
   if (!s) return;
   s.ending = true;
   try {
-    await fetch(`/api/coder/sessions/${s.info.id}`, {
+    const r = await fetch(`/api/coder/sessions/${s.info.id}`, {
       method: "DELETE", headers: authHeaders() });
+    const reason = (await r.json()).transcript_error;
+    if (reason) toast(t("coder.session.transcriptNotWritten", { reason }), true);
   } catch { /* server may already be gone */ }
   dropCoderSession(s);
 }

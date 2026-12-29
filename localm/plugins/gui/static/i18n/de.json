@@ -923,6 +923,7 @@
   "coder.session.alreadyOpenTitle": "In diesem Ordner ist schon eine Sitzung offen",
   "coder.session.busyCannotSwap": "In der offenen Sitzung dieses Ordners arbeitet der Coder noch. Warten Sie, bis er fertig ist, oder beenden Sie sie; dann können Sie mit einer anderen weitermachen.",
   "coder.session.busyTitle": "Der Coder arbeitet noch",
+  "coder.session.transcriptNotWritten": "Das Transkript dieser Sitzung konnte nicht geschrieben werden: {reason}",
   "coder.session.continueLast": "Mit der letzten Sitzung weitermachen",
   "coder.memory.alreadyRemembered": "Das steht schon in der Liste",
   "coder.hooks.ownerOnly": "Hooks und MCP-Server eines Projekts sieht nur der Besitzer. Melden Sie sich auf diesem Gerät mit dem Hauptschlüssel an.",

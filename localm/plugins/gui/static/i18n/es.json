@@ -936,6 +936,7 @@
   "coder.session.alreadyOpenTitle": "Ya hay una sesión abierta en esta carpeta",
   "coder.session.busyCannotSwap": "El coder sigue trabajando en la sesión abierta en esta carpeta. Espera a que termine, o termina la sesión, para continuar con otra.",
   "coder.session.busyTitle": "El coder sigue trabajando",
+  "coder.session.transcriptNotWritten": "No se pudo escribir la transcripción de esta sesión: {reason}",
   "coder.session.continueLast": "Continuar la última sesión",
   "coder.memory.alreadyRemembered": "Eso ya está en la lista",
   "coder.hooks.ownerOnly": "Los hooks y los servidores MCP de un proyecto solo los puede ver el propietario. Inicia sesión en este dispositivo con la clave principal.",
