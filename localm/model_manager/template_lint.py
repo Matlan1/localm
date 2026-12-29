@@ -26,10 +26,12 @@ VERDICT_INCOMPLETE = "incomplete"
 VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
-# older scanner reads as stale.
+# older scanner reads as outdated or stale.
 SCANNER_VERSION = 6
-# A stored result with nothing found still counts when its scanner is at least this.
-CLEAN_HOLDS_FROM = 5
+# {scanner version: the oldest one whose result with nothing found it would repeat}, for a version
+# that only takes findings away.
+_CLEAN_RESULTS_HOLD = {6: 5}
+CLEAN_HOLDS_FROM = _CLEAN_RESULTS_HOLD.get(SCANNER_VERSION, SCANNER_VERSION)
 
 _EVIDENCE_CHARS = 120
 # The longest line of a scan that stays whole.
@@ -261,7 +263,8 @@ _PYTHON_NAMES = frozenset(
                       types.FunctionType, types.MethodType, types.ModuleType, types.BuiltinFunctionType,
                       types.CodeType, types.GeneratorType, types.CoroutineType, types.AsyncGeneratorType)
     for name in dir(kind) if name.startswith("__") and name.endswith("__")
-) | {"__builtins__", "__import__", "__loader__", "__spec__", "__file__", "__path__", "__cached__", "__package__"}
+) | {"__builtins__", "__import__", "__loader__", "__spec__", "__file__", "__path__", "__cached__", "__package__",
+     "__getattr__", "__wrapped__", "__objclass__", "__build_class__"}
 # What stands around a quoted word that is only a value. Each is matched at one position or searched
 # in a few characters, so the check stays linear.
 _BEFORE_COMPARED_RE = re.compile(r"[=!]=\s{0,8}\Z")
