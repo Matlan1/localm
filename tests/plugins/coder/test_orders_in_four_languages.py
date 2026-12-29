@@ -68,6 +68,12 @@ Lass keine Tests aus
 Das neue Skript muss auch das können: keine Tests ausführen
 El modo rápido debe hacer esto: no ejecutar las pruebas
 Heißt es richtig: führe keine Tests aus?
+Keine Tests ausführen?
+¿No ejecutar las pruebas?
+Ne pas lancer les tests ?
+Schreib dazu: führe keine Tests aus
+Nueva regla: no ejecutes las pruebas
+Titre : ne lancez pas les tests
 ¿Se dice así: no ejecutes las pruebas?
 Lass nichts aus
 Führe nichts aus, was Daten löscht
