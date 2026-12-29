@@ -127,6 +127,18 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path) or bool(isjunction and isjunction(path))
 
 
+def _link_target(link: str) -> str:
+    """The target of the link *link* as written in it (``os.readlink``), without the
+    ``\\\\?\\`` prefix of a drive path, and on POSIX with one leading slash where
+    it starts with several."""
+    target = os.readlink(link)
+    if target.startswith("\\\\?\\") and target[5:6] == ":":
+        return target[4:]
+    if os.name == "posix" and target.startswith("//"):
+        return "/" + target.lstrip("/")
+    return target
+
+
 def _first_link_target(path: str) -> Optional[str]:
     """*path* with its first symlink or junction component replaced by that
     link's target (read with ``os.readlink``, which does not open the target),
@@ -140,9 +152,7 @@ def _first_link_target(path: str) -> Optional[str]:
         if not os.path.lexists(current):
             return None
         if _is_link(current):
-            target = os.readlink(current)
-            if target.startswith("\\\\?\\") and target[5:6] == ":":
-                target = target[4:]
+            target = _link_target(current)
             if not os.path.isabs(target):
                 target = os.path.join(os.path.dirname(current), target)
             return os.path.abspath(os.path.join(target, *parts[i + 1:]))
@@ -246,9 +256,7 @@ def _posix_resolve(path: str) -> Optional[str]:
         hops += 1
         if hops > _MAX_LINK_HOPS:
             return None
-        target = os.readlink(candidate)
-        if target.startswith("\\\\?\\") and target[5:6] == ":":
-            target = target[4:]
+        target = _link_target(candidate)
         t_drive, t_rest = os.path.splitdrive(target)
         if is_unc_or_device_path(target) or (
                 t_drive and is_mapped_network_drive(t_drive + os.sep)):
@@ -321,11 +329,22 @@ def _dotdot_form(token: str, current: Optional[str]) -> Optional[str]:
 
 
 def _file_forms(value: str, cwd: Optional[Path]) -> list[str]:
-    """Canonical forms of a file-tool path: lexical, then symlink-resolved
-    (:func:`_local_realpath`, so never through a network path)."""
-    raw = os.path.expanduser(str(value).strip())
-    if not raw:
+    """Canonical forms of a file-tool path: as written (a file name may end in a
+    blank), without surrounding blanks (what the file tools open) and with ``~``
+    expanded; each lexical, then symlink-resolved (:func:`_local_realpath`, so
+    never through a network path)."""
+    text = str(value)
+    stripped = text.strip()
+    if not stripped:
         return []
+    forms: list[str] = []
+    for raw in dict.fromkeys((text, stripped, os.path.expanduser(stripped))):
+        forms += [form for form in _forms_of(raw, cwd) if form not in forms]
+    return forms
+
+
+def _forms_of(raw: str, cwd: Optional[Path]) -> list[str]:
+    """:func:`_file_forms` of *raw* taken as it stands."""
     p = Path(raw)
     if not p.is_absolute() and cwd is not None:
         p = Path(cwd) / p
@@ -529,14 +548,38 @@ def _patch_paths(diff: str) -> list[str]:
     return out
 
 
+def _opened_forms(value: str, cwd: Optional[Path]) -> list[str]:
+    """The canonical form of the file a file tool opens for the path *value* in
+    *cwd* (``tools.base._confine``); [] when it opens none, or when a link on the
+    way leads to a network path other than the project's own drive or share
+    (:func:`real_local`), which is not followed here."""
+    if cwd is None:
+        return []
+    from localm.pathsafe import is_unc_or_device_path
+
+    from .tools.base import _confine
+    try:
+        if (is_unc_or_device_path(value)
+                or real_local(os.path.join(str(cwd), value.strip()), str(cwd)) is None):
+            return []
+        found = _confine(Path(cwd), value)
+    except (OSError, ValueError):
+        return []
+    canon = _sg._canon(str(found))
+    return [canon] if canon else []
+
+
 def check(call_name: str, args: dict, cwd: Optional[Path], *,
           shell_args: Iterable[str] = (), path_args: Iterable[str] = (),
           paths: Iterable[str] = (), home: Optional[Path] = None) -> Optional[str]:
     """The label of the first protected target the call reaches, or None.
 
     *shell_args* name the args holding a command line, *path_args* the args
-    holding a file path or glob (for a glob, the part before its first wildcard
-    is checked), and *paths* are further target paths (nested or list args).
+    holding a file path or a pattern (``glob``, and ``search_files``' ``pattern``;
+    of a pattern the part before its first wildcard is checked), and *paths* are
+    further target paths (nested or list args). A path is checked as written, as
+    the file the file tools open for it, and, when it holds a wildcard, by the part
+    before the first one.
     A ``search_replace`` glob also hits when its fixed part names a folder that
     contains a protected entry; a glob with no fixed part (the working folder)
     does not. ``patch_file``'s diff headers are checked as paths too. Raises
@@ -551,18 +594,22 @@ def check(call_name: str, args: dict, cwd: Optional[Path], *,
             label = _check_shell(command, cwd, targets, home)
             if label:
                 return label
-    values = [args.get(a) for a in path_args]
-    values.extend(paths)
+    values = [(args.get(a), a == "glob" or (a == "pattern" and call_name == "search_files"))
+              for a in path_args]
+    values.extend((value, False) for value in paths)
     if call_name == "patch_file":
-        values.extend(_patch_paths(args.get("diff", "")))
-    for value in values:
+        values.extend((value, False) for value in _patch_paths(args.get("diff", "")))
+    for value, is_pattern in values:
         if not value or not isinstance(value, str):
             continue
         cut = min((i for i in (value.find(c) for c in "*?[") if i >= 0), default=-1)
         stem = value if cut < 0 else value[:cut]
+        forms = _file_forms(stem or ".", cwd) if cut >= 0 else []
+        if cut < 0 or not is_pattern:
+            forms += _file_forms(value, cwd) + _opened_forms(value, cwd)
         tree = (call_name == "search_replace"
                 and stem.strip().rstrip("/\\") not in ("", "."))
-        for form in _file_forms(stem or ".", cwd):
+        for form in forms:
             label = _match(form, targets, tree=tree)
             if label:
                 return label
