@@ -101,7 +101,8 @@ def test_a_copy_that_localm_makes_knows_its_repository(repo, tmp_path, kind):
 
     def git(*args, cwd=repo):
         subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.com", "-c", "commit.gpgsign=false",
-                        "-c", "protocol.file.allow=always", *args], cwd=cwd, check=True, capture_output=True)
+                        "-c", "protocol.file.allow=always", *args], cwd=cwd, check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     top = repo
     git("init", "-q", *([f"--separate-git-dir={tmp_path / 'store'}"] if kind == "separate folder" else []))
     (repo / "backend" / "a.py").write_text("x = 1\n", encoding="utf-8")
