@@ -41,7 +41,8 @@ def notices_for(request: Request) -> list[dict]:
     previous = hs._last_active_model_name
     previous_gone = bool(previous) and not hs._is_reusable(hs._engines.get(previous))
     from localm.config import load_config
-    start_model = load_config().get("start_model")
+    from localm.model_manager.start_model import chosen
+    start_model = chosen(load_config())
     out = []
     for notice in load_notices.snapshot(load_fingerprint):
         if notice.stale and get_model_info(notice.model) is None:

@@ -361,8 +361,10 @@ async function chatModelRows() {
 function optionText(field, opt) {
   if (field.key === "start_model") {
     const problem = opt === field.default ? field.problem : field.missing?.has(opt) && "file";
-    return opt && !opt.startsWith(":") ? startModelText(opt, problem)
-      : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
+    if (opt === ":last" && field.last) {
+      return t("settings.field.startModel.option.lastNamed", { name: startModelText(field.last, problem) });
+    }
+    return opt.startsWith(":") ? fieldCatalogText(field, `option.${opt.slice(1)}`, opt) : startModelText(opt, problem);
   }
   return fieldCatalogText(field, `option.${opt}`,
     opt === "" ? t("settings.field.inheritOption") : tOrFirst([`settings.option.${opt}`], opt));
@@ -2580,7 +2582,9 @@ export async function refreshSettingsPage() {
     const rows = await chatModelRows();
     const stored = startField.default;
     startField.widget = "select";
-    startField.options = [...new Set(["", ":none", ...(stored ? [stored] : []), ...rows.map((m) => m.name)])];
+    startField.default = stored || ":none";
+    startField.last = fields.find((f) => f.key === "last_model")?.default;
+    startField.options = [...new Set([":none", ":last", startField.default, ...rows.map((m) => m.name)])];
     startField.missing = new Set(rows.filter((m) => m.missing).map((m) => m.name));
   }
   if (myToken !== _settingsRenderToken) return;

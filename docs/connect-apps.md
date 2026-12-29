@@ -22,7 +22,7 @@ localm serve llama3.2-3b
   shows it.
 - **Key:** without a key set up in LocaLM, programs on this computer need none. If the program insists on one, type anything.
 - **Model:** the full name, as `localm list` shows it. The model above is called `Llama-3.2-3B-Instruct-Q4_K_M` there. The name
-  `localm` means the model that is loaded.
+  `localm` means the model that is loaded. While none is loaded, such a request is refused.
 
 Some programs only accept fixed names, such as `gpt-4o`. Give your model that name as a second one:
 
