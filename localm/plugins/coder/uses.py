@@ -169,7 +169,7 @@ def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tup
         "getter": [(f"{get}{big}", rf"\b{get}{re.escape(big)}\b", "") for get in ("get", "set", "is") if value]
         + ([(f"set{name[2:]}", rf"\bset{re.escape(name[2:])}\b", "")] if value and re.match("is[A-Z]", name) else []),
         "setter": [(f"{name}_=", rf"\b{re.escape(name)}_=", ".scala")],
-        "property": ([(prop, at, ".kt"), *((prop, r"(?:\{\{|\{%|[$#*]\{|<[#@])[^{}\n]{0,200}" + at, page) for page in _TEMPLATES)] if reads
+        "property": ([(prop, at, ".kt"), *((prop, r"(?:\{\{|\{%|[$#*]\{|<[#@][\w.]*+[ \t(])[^{}\n]{0,200}" + at, page) for page in _TEMPLATES)] if reads
                      else [(prop, rf"{at}|\b{re.escape(prop)}\s*=(?!=)", ".kt")] if sets else []),
         "tag": [(tag, rf"<{re.escape(tag)}\b", "")] if kind else [],
         "file": ([(file, rf"\b{re.escape(file)}s?\b", "")] if kind else [])
