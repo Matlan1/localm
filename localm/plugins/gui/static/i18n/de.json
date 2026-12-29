@@ -1195,6 +1195,7 @@
   "coder.stepWhy.run_nothing": "„Nichts ausführen“ ist an",
   "coder.stepWhy.protected": "geschützter Ordner",
   "coder.stepWhy.refused_already": "in dieser Aufgabe schon abgelehnt",
+  "coder.stepWhy.mistakes": "die Prüfung hat einen Fehler gefunden",
   "coder.stepWhy.ruff": "die Stilprüfung hat etwas gefunden",
   "coder.stepWhy.schedules_itself": "LocaLM richtet Jobs selbst ein",
   "coder.stepWhy.skill": "der geladene Skill erlaubt es nicht",

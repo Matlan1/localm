@@ -141,6 +141,9 @@ dependencies = [
     "tree-sitter-scala~=0.26.14",
     "tree-sitter-swift~=0.7.4",
     "tree-sitter-typescript~=0.23.2",
+    # The coder's look for mistakes in a Python file after an edit. Pure Python.
+    # See localm/plugins/coder/mistakes.py.
+    "pyflakes~=4.1.0",
 ]
 
 [project.optional-dependencies]

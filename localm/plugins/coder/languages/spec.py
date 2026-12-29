@@ -118,6 +118,8 @@ class Linter:
     it was looked at. A problem counts in a changed file and, with ``types``, in a file that imports one, with ``build`` in
     a file that uses a name whose declaration changed.
 
+    A program with ``gets`` sees only the environment variables named there, and ``env``.
+
     ``puts_back`` names the files the program writes by itself, each with ``*`` for any run of characters: they are put
     back the way they were.
 
@@ -135,6 +137,7 @@ class Linter:
     over: str = "files"
     formats: bool = False
     env: Mapping[str, str] = field(default_factory=dict)
+    gets: tuple[str, ...] = ()
     unless: tuple[tuple[str, str], ...] = ()
     reports: tuple[str, ...] = ()
     finding: tuple[str, ...] = PLACED

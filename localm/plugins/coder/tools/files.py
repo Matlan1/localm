@@ -480,10 +480,10 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
 
 def _with_diagnostics(result: ToolResult, cwd: Path, written: dict[Path, Optional[str]],
                       restricted: bool) -> ToolResult:
-    """*result* with the syntax notes for the files *written* (:func:`_syntax_notes`) and the ruff block for the Python
-    files among them appended. *written* maps each to its text before, None for a new file; what it had then is left out.
+    """*result* with the syntax notes for the files *written* (:func:`_syntax_notes`) and the mistakes in the Python
+    files among them (:func:`run_diagnostics`) appended. *written* maps each to its text before, None for a new file; what it had then is left out.
 
-    The ruff block is left out for a restricted session (no process may be
+    The mistakes are left out for a restricted session (no process may be
     spawned). Unchanged when there is nothing to report."""
     written = {p: before and _EOL_RE.sub("\n", before) for p, before in written.items()}
     notes = _syntax_notes(written)
@@ -496,7 +496,7 @@ def _with_diagnostics(result: ToolResult, cwd: Path, written: dict[Path, Optiona
         return result
     if "issue(s):" not in block:
         return result.noted("\n\n" + block)
-    return result.noted("\n\n" + block, "ruff", because("ruff"))
+    return result.noted("\n\n" + block, "mistakes", because("mistakes"))
 
 
 def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
