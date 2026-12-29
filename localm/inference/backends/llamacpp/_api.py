@@ -245,7 +245,7 @@ def _prefetch_left_out(model, path: str, params) -> str:
         experts = int(llama_model_meta_val_str(model, f"{arch}.expert_count") or 0)
         if (experts and not 0 < _upstream_build() < _EXPERTS_NOT_PREFETCHED
                 and (params.tensor_buft_overrides
-                     or 0 < layers <= int(llama_model_meta_val_str(model, f"{arch}.block_count")))):
+                     or 0 < layers <= int(llama_model_meta_val_str(model, f"{arch}.block_count") or 0))):
             return "MoE experts are kept in system RAM"
         from pathlib import Path
         total = ram_reading()[0]
