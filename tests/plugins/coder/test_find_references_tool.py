@@ -172,6 +172,14 @@ def test_what_was_searched_is_said_and_what_may_hold_more(tmp_path, monkeypatch,
     ("total", ("a.scala", "class A { def total = 1 }"), ("b.scala", "class B { def total_=(v: Int) = {} }"), "total_= in b.scala"),
     ("UserCard", ("a.ts", "export class UserCard {}"), ("b.vue", "<user-card />"), "user-card in b.vue"),
     ("UserCard", ("a.rb", "class UserCard; end"), ("b.rb", "has_many :user_cards"), "user_card in b.rb"),
+    ("HTMLParser", ("a.rb", "class HTMLParser; end"), ("b.rb", "require 'html_parser'"), "html_parser in b.rb"),
+    ("User", ("a.rb", "class User; end"), ("b.rb", "belongs_to :user"), "user in b.rb"),
+    ("CartsController", ("a.rb", "class CartsController; end"), ("b.rb", "resources :carts"), "carts in b.rb"),
+    ("isActive", ("a.kt", "class A { var isActive = false }"), ("B.java", "void f(A a) { a.setActive(true); }"), "setActive in B.java"),
+    ("getTotal", ("A.java", "class A { int sum; int getTotal() { return sum; } }"), ("b.html", '<p th:text="${cart.total}">'), "total in b.html"),
+    ("getTotal", ("A.php", "<?php class A { function getTotal() { return 1; } }"), ("b.twig", "{{ cart.total }}"), "total in b.twig"),
+    ("getTotal", ("A.java", "class A { int getTotal() { return 1; } }"), ("b.ftl", "<#if cart.total??>x</#if>"), "total in b.ftl"),
+    ("setTotal", ("A.java", "class A { void setTotal(int t) { } }"), ("b.kt", "val x = A().apply { total = 3 }"), "total in b.kt"),
     ("__total", ("a.py", "class A:\n    def __total(self): pass"), ("b.py", "a._A__total()"), "_ClassName__total in b.py")])
 def test_another_spelling_counts_only_where_it_occurs(tmp_path, name, declared, other, spelled):
     _write(tmp_path, {declared[0]: declared[1] + "\n"})
@@ -179,6 +187,23 @@ def test_another_spelling_counts_only_where_it_occurs(tmp_path, name, declared, 
     _write(tmp_path, {other[0]: other[1] + "\n"})
     assert _said(tmp_path, name) == f"it is also written {spelled}, ask for these too"
     assert _name_of(spelled.split(" in ")[0])[0]
+
+
+@pytest.mark.parametrize("name, declared, other", [
+    ("User", ("User.java", "public class User { int id; }"), ("b.html", "<style>.user { color: red }</style>\n{{ a.user }}")),
+    ("User", ("User.java", "public class User { int id; }"), ("b.kt", "val x = a.user")),
+    ("getName", ("A.java", "class A { String getName() { return n; } }"), ("b.html", "<script>const n = evt.target.name; f({}); g.name</script>")),
+    ("setName", ("A.java", "class A { void setName(String n) { } }"), ("b.html", "{{ a.name }}")),
+    ("getName", ("A.php", "<?php class A { function getName() { return 1; } }"), ("b.twig", "{{ a.names }} {{ a.name() }}")),
+    ("getMessage", ("A.java", "class A { String getMessage() { return m; } }"), ("b.ftl", '<@spring.message "title"/>'))])
+def test_what_only_looks_like_another_spelling_is_not_named(tmp_path, name, declared, other):
+    _write(tmp_path, {declared[0]: declared[1] + "\n", other[0]: other[1] + "\n"})
+    assert _said(tmp_path, name) == ""
+
+
+def test_another_spelling_is_named_once_for_a_file(tmp_path):
+    _write(tmp_path, {"A.java": "class A { void setName(String n) { } }\n", "b.kt": 'fun f(a: A) { a.name = "x" }\n'})
+    assert _said(tmp_path, "setName") == "it is also written name in b.kt, ask for these too"
 
 
 @pytest.mark.parametrize("ending, called, plain", [

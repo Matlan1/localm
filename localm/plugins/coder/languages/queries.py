@@ -189,7 +189,7 @@ QUERIES = {
 (nullsafe_member_call_expression name:(_) @f)
 (scoped_call_expression name:(_) @f)
 (object_creation_expression [(name)(qualified_name)] @f)
-""", traits="one_space", gives=r"\b(?:public|private|protected|readonly)\b(?:(?!\b(?:public|private|protected|readonly)\b)[^;(){}])*\$@\b"),
+""", also=("property",), traits="one_space", gives=r"\b(?:public|private|protected|readonly)\b(?:(?!\b(?:public|private|protected|readonly)\b)[^;(){}])*\$@\b"),
     "python": Queries(_named("function_definition", "class_definition"), """
 (module (expression_statement (assignment left:(identifier) @name) @t))
 (class_definition body:(block (expression_statement (assignment left:(identifier) @name) @t)))

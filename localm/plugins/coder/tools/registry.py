@@ -197,6 +197,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "allow_shrink": {"type": "bool", "description": (
                 "true only when the new content is meant to be much shorter than "
                 "the file it replaces"), "required": False},
+            "keep_numbers": {"type": "bool", "description": (
+                "true only when the user wants line numbers in the file"), "required": False},
         },
         destructive=True,
     ),

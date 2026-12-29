@@ -5,13 +5,17 @@ through every tool that writes a file."""
 
 from __future__ import annotations
 
+import difflib
+import random
 import time
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from localm.plugins.coder import syntaxcheck, versioncheck
+from localm.plugins.coder.session_tests import changed_lines
 from localm.plugins.coder.syntaxcheck import other_syntax_note
 from localm.plugins.coder.tools.files import (
     tool_edit_file, tool_edit_files, tool_patch_file, tool_search_replace, tool_write_file)
@@ -320,6 +324,30 @@ def test_a_changed_map_of_equal_lines_is_made_in_no_time():
 
 def test_equal_lines_between_two_edits_are_the_same_lines():
     assert len(versioncheck.line_map(["one", *["w"] * 900, "end"], ["two", *["w"] * 900, "stop"])) == 900
+
+
+_MIDDLES = {"repeated steps": ["step()", "x = make()", "check(x)", "done()"] * 400, "each line twice": [f"row({n // 2})" for n in range(1600)],
+            "ordinary tests": [f"line_{n}()" for n in range(1600)]}
+
+
+@pytest.mark.parametrize("size", [40, 1600])
+@pytest.mark.parametrize("middle", _MIDDLES)
+def test_edits_far_apart_name_only_the_lines_that_changed(middle, size):
+    old = ["import x", "a = 1", "b = 2", *_MIDDLES[middle][:size], "y = 1", "z = 2", "end"]
+    new = [*old[:2], "b = 3", "c = 4", *old[3:3 + size // 2], "added()", *old[3 + size // 2:-3], "y = 9", *old[-2:]]
+    assert changed_lines("\n".join(new), "\n".join(old), "tests/test_x.py") == [3, 4, 5 + size // 2, len(new) - 2]
+
+
+def test_the_shortest_way_is_a_right_map_and_gives_up_on_texts_with_nothing_in_common():
+    rng = random.Random(5)
+    for _ in range(3000):
+        old, new = ([rng.choice("abc") for _ in range(rng.randrange(12))] for _ in range(2))
+        same = sorted(versioncheck._shortest(old, new).items())
+        assert all(old[at] == new[row] for row, at in same) and all(a[1] < b[1] for a, b in pairwise(same))
+        assert len(same) >= sum(block.size for block in difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks())
+    began = time.process_time()
+    assert versioncheck._shortest([f"a{n}" for n in range(20_000)], [f"b{n}" for n in range(20_000)]) is None
+    assert time.process_time() - began < 3
 
 
 def test_a_deleted_import_is_told_at_the_call_far_below(monkeypatch):

@@ -1539,7 +1539,7 @@ class _ExecutionMixin:
         # not captured as a diff either. The answer quotes the file, so a call
         # reaching localm's own data is checked after its approval.
         if data_hit is None:
-            refused_loss = self._refuse_lost_text(call, interactive)
+            refused_loss = self._refuse_lost_text(call, interactive) or self._refuse_line_numbers(call, interactive)
             if refused_loss is not None:
                 return refused_loss
 
@@ -1994,7 +1994,7 @@ class _ExecutionMixin:
                 return self._not_approved(call, interactive)
 
         if data_hit is not None:
-            refused_loss = self._refuse_lost_text(call, interactive)
+            refused_loss = self._refuse_lost_text(call, interactive) or self._refuse_line_numbers(call, interactive)
             if refused_loss is not None:
                 return refused_loss
 
@@ -2476,6 +2476,100 @@ class _ExecutionMixin:
         self._step_ended(call, NOT_RUN, "not run: the write would lose text of the file",
                          because("would_lose_text"))
         return result
+
+    def _refuse_line_numbers(self, call: ToolCall, interactive: bool) -> Optional[ToolResult]:
+        """The answer to a write *call* whose text carries line numbers of LocaLM's own answers
+        (``line_numbers``), audited and emitted, or None."""
+        found = self._line_number_left(call)
+        if not found:
+            return None
+        path, line = found
+        again = ("Send the whole file again with start_line 1, without the numbers." if getattr(call, "kept_key", None)
+                 else "Send the call again without the numbers.")
+        result = self._track_tool_failure(call, ToolResult.error(
+            f"{call.name} was NOT run and nothing was written. Lines of your text for {path} begin with their line number "
+            f"(`{line[:80]}`). It is not part of the file. {again} If the user wants the numbers in the file, "
+            "use write_file with keep_numbers set to true."))
+        self._audit.notice("line_numbers_in_text", result.output)
+        if interactive:
+            print_tool_error(call.name, result.output)
+        self._step_ended(call, NOT_RUN, "not run: the text carries line numbers", because("line_numbers"))
+        return result
+
+    def _line_number_left(self, call: ToolCall) -> Optional[tuple[str, str]]:
+        """The file and the first line with a line number of an answer that the write *call* would put into it or
+        expects there; None for none, for a write_file with keep_numbers and for a file that cannot be read."""
+        from .._patch import PatchError, apply_diff
+        from ..line_numbers import Shown, in_wanted, left_in, may_carry, shown_lines
+        from ..tools.files import _confine, _resolve_edit, flag_is_set
+        args = call.args
+        seen: list[Shown] = []
+
+        def shown() -> Shown:
+            if not seen:
+                messages = getattr(self, "_shown_messages", None)
+                seen.append(shown_lines(map(self._message_text, self._build_messages() if messages is None else messages)))
+            return seen[0]
+
+        def text_of(path: str) -> str:
+            target = _confine(self.cwd, path)
+            kept = self._patch_overlay.current(target) if self.patch_mode else None
+            return kept if kept is not None else textfile.line_feeds(textfile.read_text(target)) if target.is_file() else ""
+
+        def in_edits(edits: list) -> Optional[tuple[str, str]]:
+            texts: dict[str, tuple[str, str]] = {}              # of each file the text before the call and now
+            for edit in edits:
+                path, old, new = (edit.get(key) for key in ("path", "old", "new")) if isinstance(edit, dict) else (None,) * 3
+                if not (isinstance(path, str) and isinstance(old, str) and isinstance(new, str) and path and old):
+                    continue
+                before, now = texts.get(path) or (text_of(path),) * 2
+                place = _resolve_edit(now, old)
+                if place is None:
+                    if line := in_wanted(old, now, shown):
+                        return path, line
+                    continue
+                texts[path] = before, now[:place[0]] + new + now[place[1]:]
+                if may_carry(new) and (line := left_in(before, texts[path][1], shown)):
+                    return path, line
+            return None
+
+        path = str(args.get("path") or "")
+        line = ""
+        try:
+            if call.name in ("edit_file", "edit_files"):
+                edits = args.get("edits") if call.name == "edit_files" else [args]
+                return in_edits(edits) if isinstance(edits, list) else None
+            if call.name == "write_file" and isinstance(args.get("content"), str) and not flag_is_set(args.get("keep_numbers")):
+                line = left_in(text_of(path), args["content"], shown) if may_carry(args["content"]) else ""
+            elif call.name == "patch_file" and isinstance(args.get("diff"), str):
+                text = text_of(path)
+                try:
+                    line = left_in(text, apply_diff(text, args["diff"]), shown)
+                except PatchError:
+                    line = in_wanted("\n".join(one[1:] for one in args["diff"].split("\n") if one[:1] in (" ", "-") and one[:4] != "--- "),
+                                     text, shown)
+            elif call.name == "edit_notebook_cell" and isinstance(args.get("source"), str) and may_carry(args["source"]):
+                cells = json.loads(text_of(path)).get("cells", [])
+                index = args.get("cell_index")
+                before = "".join(cells[index].get("source", [])) if isinstance(index, int) and 0 <= index < len(cells) else ""
+                line = left_in(before, args["source"], shown)
+            elif (call.name == "search_replace" and isinstance(args.get("replacement"), str) and may_carry(args["replacement"])
+                  and not flag_is_set(args.get("dry_run"))):
+                for name, was, text in self._replacements(args):
+                    if line := left_in(textfile.line_feeds(textfile.decode(was)), text, shown):
+                        return name, line
+        except Exception as e:          # the tool answers for a path, a file or arguments it cannot use
+            from localm.debuglog import logger
+            logger.debug("coder: %s was not looked at for line numbers: %r", call.name, e)
+            return None
+        return (path, line) if line else None
+
+    def _replacements(self, args: dict) -> list[tuple[str, bytes, str]]:
+        """What a search_replace with *args* would change: file, bytes before, text after."""
+        from ..tools.files import tool_search_replace
+        return tool_search_replace(self.cwd, str(args.get("pattern") or ""), args["replacement"], args.get("glob") or "**/*",
+                                   dry_run=True, _restricted=self.restricted, _allowed=self._scope_filter(),
+                                   _overlay=self._patch_overlay if self.patch_mode else None).changes or []
 
     def _overwrite_loss(self, call: ToolCall) -> Optional[str]:
         """Why the ``write_file`` *call* is refused for losing text of the file
