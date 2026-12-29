@@ -86,10 +86,17 @@ def test_the_container_check_says_it_beside_a_failed_load(tmp_path, monkeypatch)
 
 
 def test_a_bug_report_records_the_failure(tmp_path, monkeypatch):
-    from localm.bugreport import diagnostics
+    from localm.bugreport import assembly, diagnostics
     _stand_in(tmp_path, monkeypatch, 18)
 
     diag = diagnostics.collect_diagnostics({"backend": "cuda"})
 
     assert diag["nvidia_smi_failed"] == SAID
     assert diag["nvidia_gpu"] == diagnostics._NOT_DETECTED
+    assert f"- nvidia-smi failed with: {SAID}" in assembly._environment_lines(diag)
+
+
+def test_a_card_whose_memory_cannot_be_read_is_still_a_listed_card(tmp_path, monkeypatch):
+    _stand_in(tmp_path, monkeypatch, 14, rows="0, NVIDIA GeForce RTX 3090, [N/A], [N/A]")
+
+    assert cuda.nvidia_preflight().failed == ""

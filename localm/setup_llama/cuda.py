@@ -229,10 +229,12 @@ def nvidia_preflight() -> NvidiaInfo:
     if cap:
         info.compute_capability = _newest_capability(cap)
         info.capabilities = cap
-    info.gpus = _parse_gpu_memory(_sl._nvidia_smi(
+    memory = _sl._nvidia_smi(
         "--query-gpu=index,name,memory.total,memory.free",
-        "--format=csv,noheader,nounits"))
-    if not info.gpus and getattr(out, "returncode", 0):
+        "--format=csv,noheader,nounits")
+    info.gpus = _parse_gpu_memory(memory)
+    # A listed GPU is a line that starts with its index, whatever its figures read.
+    if not re.search(r"^\d+,", memory, re.MULTILINE) and getattr(out, "returncode", 0):
         said = out.strip().splitlines()[0].strip()
         logger.debug("nvidia-smi ended with %s: %s", out.returncode, said)
         return NvidiaInfo(present=True, failed=said)
