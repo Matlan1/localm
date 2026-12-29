@@ -151,19 +151,21 @@ def test_a_lost_and_a_bent_link_are_noticed(tmp_path):
     assert (found["missing"], found["differ"]) == ([plain], [major])
 
 
-def test_the_media_library_opens_after_llama(tmp_path, monkeypatch):
+@pytest.mark.parametrize("system, name", [
+    ("win32", "mtmd.dll"), ("linux", "libmtmd.so"), ("darwin", "libmtmd.dylib")])
+def test_the_media_library_of_the_system_opens_after_llama(tmp_path, monkeypatch, system, name):
     from localm.inference.backends.llamacpp import _loader, mtmd
-    for name in ("mtmd.dll", "libmtmd.so", "libmtmd.dylib"):
-        (tmp_path / name).write_bytes(b"")
+    (tmp_path / name).write_bytes(b"")
     order = []
 
     def cdll(path, *a, **k):
-        order.append("media")
+        order.append(os.path.basename(path))
         raise OSError("not a library")
+    monkeypatch.setattr(sys, "platform", system)
     monkeypatch.setattr(mtmd, "_lib", None)
     monkeypatch.setattr(_loader, "runtime_binary_dir", lambda: tmp_path)
     monkeypatch.setattr(_loader, "load_lib", lambda: order.append("llama"))
     monkeypatch.setattr(mtmd.ctypes, "CDLL", cdll)
     with pytest.raises(mtmd.MtmdUnavailable):
         mtmd._load_lib()
-    assert order == ["llama", "media"]
+    assert order == ["llama", name]
