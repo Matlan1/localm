@@ -16,6 +16,7 @@ import importlib.util
 import json
 import logging
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -358,6 +359,9 @@ def _command_again(env: dict) -> int:
     argv = [sys.executable, "-P", "-m", "localm",
             *(["coder"] if called == "localcoder" else []), *sys.argv[1:]]
     if sys.platform != "win32":
+        if env.get("LOCALM_RESTART_RECORD"):
+            # Held back until the next process has its handlers (localm.restart_record).
+            signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
         os.execve(sys.executable, argv, env)
     return subprocess.call(argv, env=env)
 

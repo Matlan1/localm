@@ -122,7 +122,7 @@ units = [
     "readline_privacy", "_version", "_venvguard", "_update_parent", "_mp_spawn", "stdio", "kv_cache",
     "multipartform", "voice_formats", "wav_audio", "livefeed", "loopback_http",
     "streaming_response", "runtime_files", "hf_output", "credential_redirects",
-    "cancellation", "_log_digest",
+    "cancellation", "_log_digest", "restart_record",
 ]
 
 [[tier]]

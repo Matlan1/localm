@@ -684,7 +684,7 @@ def test_a_load_that_leaves_every_chosen_card_out_takes_the_lease_of_all(pc):
 
 #: The places that ask for the memory of every card, each with the reason in a word.
 _ASKS_FOR_EVERY_CARD = {
-    "inference/http_server.py::_do_restart": "release",
+    "inference/http_server.py::_restart_once": "release",
     "plugins/builtin/music/backends/native.py::cpu_reason": "music",
     "sysstats.py::_compute_vram": "meter",
     "sysstats.py::_cheap_vram": "meter",
