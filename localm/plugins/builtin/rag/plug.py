@@ -1043,6 +1043,7 @@ async def rag_collections(request: Request):
     from localm import auth, scopes
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
+    from localm.rag.store import is_closing_to
     from localm.inference.http_server import effective_rag_roots
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
@@ -1063,7 +1064,7 @@ async def rag_collections(request: Request):
                      for coll in [Collection.load_and_maybe_backfill(n)]})
         peeked.update(fresh)
     if not owner:
-        names = [n for n in names if peeked[n]]
+        names = [n for n in names if peeked[n] and not is_closing_to(n, sender)]
         names.sort(key=lambda n: peeked[n]["name"])
         for n in names:
             del peeked[n]["docs"]

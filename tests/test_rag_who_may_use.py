@@ -369,7 +369,7 @@ def test_a_run_of_a_key_ends_when_it_is_closed_to_it(kb, elsewhere):
             while not store.is_closing_to("kb", coll.for_key) and time.monotonic() < end:
                 time.sleep(0.01)
             assert kb.found("adds", "marmalade") == 404, "not there from the first moment on"
-            assert kb.ask("adds", "GET", "/kb").status_code == 404
+            assert kb.ask("adds", "GET", "/kb").status_code == 404 and kb.names("adds") == []
     with pytest.raises(JobCancelled):
         coll.add_uploads([{"filename": f"{n}.md", "data": b"pears %d" % n} for n in range(3)],
                          owner=False, sender=coll.for_key, limited=True, on_progress=progress)

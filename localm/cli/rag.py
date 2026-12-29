@@ -327,7 +327,7 @@ def rag_access(collection, everyone, only_me, names):
     if everyone + only_me + bool(names) > 1:
         raise click.UsageError("Use one of --everyone, --only-me and --key.")
     keys = auth.keys_with(scopes.RAG_SEARCH)
-    only = None if everyone else []
+    only: list = []
     for name in names:
         found = [h for h, k in keys.items() if name in (k["id"], k["name"])]
         if len(found) != 1:
@@ -340,7 +340,7 @@ def rag_access(collection, everyone, only_me, names):
         _require_collection(console, coll, collection)
         try:
             if everyone or only_me or names:
-                set_access(collection, only, on_wait=lambda t: console.print(f"  [dim]{escape(t)}[/dim]"))
+                set_access(collection, None if everyone else only, on_wait=lambda t: console.print(f"  [dim]{escape(t)}[/dim]"))
         except OSError as e:
             console.print(f"[red]Nothing was changed: the folder of '{escape(collection)}' could not be moved, "
                           f"another program may have one of its files open ({escape(str(e))}).[/red]")
