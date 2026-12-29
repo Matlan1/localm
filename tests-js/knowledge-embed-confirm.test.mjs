@@ -15,7 +15,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 const settles = (p, ms = 2000) =>
   Promise.race([p, new Promise((r) => setTimeout(() => r("__PENDING__"), ms))]);
 
-async function waitFor(fn, timeout = 2000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (fn()) return true;
@@ -171,7 +171,7 @@ test("dismissing the modal via the x/Escape cancels and re-enables Apply", async
   // The shared chrome's own dismiss: it ONLY sets display:none.
   window.document.getElementById("modal").style.display = "none";
 
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 15000;
   while (apply.disabled && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 25));
   }

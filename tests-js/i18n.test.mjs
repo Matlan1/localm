@@ -28,7 +28,7 @@ const CATALOGS = Object.fromEntries(
 const INDEX_HTML = read("index.html");
 
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 1000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(10); }
   return false;

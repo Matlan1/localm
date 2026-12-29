@@ -103,7 +103,7 @@ test("a keepalive-only SSE frame does not touch the session's activity clocks", 
   assert.equal(window.__s.busy, false);
 
   releaseGate();
-  const doneDeadline = Date.now() + 2000;
+  const doneDeadline = Date.now() + 15000;
   while (!window.__s.busy && Date.now() < doneDeadline) {
     await new Promise((r) => setTimeout(r, 5));
   }

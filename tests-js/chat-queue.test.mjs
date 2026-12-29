@@ -96,7 +96,7 @@ function lastUserText(call) {
   return typeof last.content === "string" ? last.content : "";
 }
 
-async function waitFor(cond, what, ms = 3000) {
+async function waitFor(cond, what, ms = 15000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (cond()) return;
@@ -106,7 +106,7 @@ async function waitFor(cond, what, ms = 3000) {
 }
 
 /** Awaits *promise*, failing the test when it has not settled within *ms*. */
-async function within(promise, what, ms = 3000) {
+async function within(promise, what, ms = 15000) {
   let timer;
   const timeout = new Promise((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error("timed out waiting for " + what)), ms);

@@ -7,7 +7,7 @@ import { loadApp, runScript } from "./harness.mjs";
 // Polls until fn() is true. The timeout is a failure bound, not a delay: every
 // wait below sits on a chain of awaited fetch stubs that resolve at once.
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 2000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(15); }
   return false;

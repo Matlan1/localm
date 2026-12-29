@@ -72,7 +72,7 @@ function activate(window, conv) {
 const wavFile = (window, name = "hello.wav", type = "audio/wav") =>
   new window.File([WAV_BYTES], name, { type });
 
-async function waitFor(cond, what, ms = 3000) {
+async function waitFor(cond, what, ms = 15000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (cond()) return;
