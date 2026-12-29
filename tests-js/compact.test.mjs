@@ -283,6 +283,13 @@ test("F5: pruneBranches returns 0 and archives nothing when every fork still rea
   assert.equal(conv.droppedBranches, undefined);
 });
 
+/** Makes *conv* the chat on screen. */
+function openConv(window, conv) {
+  window.__conv = conv;
+  runScript(window, "chat.conversations = [window.__conv]; chat.activeId = window.__conv.id;");
+  return conv;
+}
+
 test("compaction shows a Compacting status while the summary is written, then removes it", async () => {
   let seen = null;
   let win = null;
@@ -299,7 +306,7 @@ test("compaction shows a Compacting status while the summary is written, then re
   const { window } = loadApp({ fetchImpl: impl });
   win = window;
   runScript(window, "chat.ctxMax = 160;");
-  await window.compactConversation(makeConv(20));
+  await window.compactConversation(openConv(window, makeConv(20)));
   assert.match(seen || "", /Summarising the conversation/);
   assert.equal(window.document.querySelector("#chat-messages .msg-status-indicator"), null);
 });
@@ -315,7 +322,7 @@ test("a Stopped compaction removes its Compacting status row", async () => {
   };
   const { window } = loadApp({ fetchImpl: impl });
   runScript(window, "chat.ctxMax = 160;");
-  const ok = await window.compactConversation(makeConv(20), ac.signal);
+  const ok = await window.compactConversation(openConv(window, makeConv(20)), ac.signal);
   assert.equal(ok, false);
   assert.equal(window.document.querySelector("#chat-messages .msg-status-indicator"), null);
   assert.equal(window.document.querySelectorAll("#chat-messages .msg-row").length, 0);
@@ -449,7 +456,7 @@ test("aborting between rolling passes leaves the conversation unchanged", async 
     onPass: (n) => { if (n === 1) ac.abort(); } });
   const { window } = loadApp({ fetchImpl: impl });
   runScript(window, `chat.ctxMax = ${ctxMax};`);
-  const conv = makeLongConv(24);
+  const conv = openConv(window, makeLongConv(24));
   const before = JSON.stringify(conv.messages);
   const ok = await window.compactConversation(conv, ac.signal);
   assert.equal(ok, false);

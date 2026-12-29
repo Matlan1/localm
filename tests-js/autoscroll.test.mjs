@@ -56,6 +56,8 @@ test("R31: scrolling up mid-stream stops the reply from yanking the view down", 
   doc.getElementById("p-web").checked = false;
 
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
+  window.__conv = conv;
+  runScript(window, "chat.conversations = [window.__conv]; chat.activeId = 'c1';");
   await window.runCompletion(conv);
 
   assert.equal(writes.length, 0,
