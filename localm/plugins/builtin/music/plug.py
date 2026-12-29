@@ -525,7 +525,7 @@ async def music_comfy_models(request: Request):
 
 
 @_router.post("/api/music/comfy-launch")
-async def music_comfy_launch():
+async def music_comfy_launch(request: Request):
     """Start (or confirm) ComfyUI is up for the music plugin, without running a
     generation - backs the Workflow panel's "Launch ComfyUI" button. settings()
     itself is also offloaded (a separate, short budget): it can reach
@@ -547,7 +547,7 @@ async def music_comfy_launch():
             _backend.ensure_available, s, timeout=budget)
     except ThreadCallTimeout as e:
         raise HTTPException(504, f"Launching ComfyUI timed out: {e}") from e
-    return {"ok": ok, "message": message, "api_url": s["api_url"]}
+    return {"ok": ok, "message": path_formatter(request)(message), "api_url": s["api_url"]}
 
 
 _host = None

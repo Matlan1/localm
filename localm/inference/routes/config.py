@@ -16,6 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 
 import localm.inference.http_server as _hs
+from localm.pathscrub import OwnerFields, map_strings
 from localm import scopes
 from localm.sampler_values import START
 from localm.storekit import _CROSS_LOCK_TIMEOUT, REPLACE_WAIT_S
@@ -729,12 +730,13 @@ def register(app: FastAPI, ctx) -> None:
                 "fields": plugin_settings_schema_json(fields, block, is_owner=is_owner)}
 
     @app.get("/v1/comfy/status", dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
-    async def get_comfy_status():
+    async def get_comfy_status(request: Request):
         """Whether ComfyUI is reachable (``alive``) and whether localm launched
         it (``launched_by_localm``), so a client can offer Stop and Restart only
         for a ComfyUI localm controls. Each call pings ComfyUI afresh. When it is
         not reachable and not launched by localm, ``port_held`` names the process
-        occupying its port. Answers 504 if the check times out."""
+        occupying its port; its ``pid`` and ``name`` are for the owner only.
+        Answers 504 if the check times out."""
         # default_api_url is the current base-URL helper.
         from localm.image_gen.comfy import _comfy_alive, default_api_url
         from localm.media.comfy_client import (
@@ -753,17 +755,21 @@ def register(app: FastAPI, ctx) -> None:
             if not alive and not status["launched_by_localm"]:
                 holder = comfy_port_holder(url, timeout=1.0)
                 if holder is not None:
-                    status["port_held"] = {"pid": holder["pid"], "name": holder["name"],
-                                           "message": comfy_port_held_message(url, holder)}
+                    status["port_held"] = OwnerFields(
+                        {"pid": holder["pid"], "name": holder["name"],
+                         "message": comfy_port_held_message(url, holder)}, owner_only=("pid", "name"))
             return status
 
         try:
-            return await run_in_threadpool_bounded(_check, timeout=_COMFY_STATUS_TIMEOUT_S)
+            status = await run_in_threadpool_bounded(_check, timeout=_COMFY_STATUS_TIMEOUT_S)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Checking ComfyUI status timed out: {e}") from e
+        from localm.inference.http_server import path_formatter
+        show = path_formatter(request)
+        return status if show is str else map_strings(status, show)
 
     @app.post("/v1/comfy/stop", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def post_comfy_stop():
+    async def post_comfy_stop(request: Request):
         """Stop ComfyUI: abort the in-flight render, clear the queue, free VRAM,
         and terminate the process localm launched (a ComfyUI the user started
         themselves is aborted but not terminated). Returns ``{ok, message}``;
@@ -774,10 +780,11 @@ def register(app: FastAPI, ctx) -> None:
                 stop_comfy, timeout=_COMFY_STOP_TIMEOUT_S)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Stopping ComfyUI timed out: {e}") from e
-        return {"ok": ok, "message": message}
+        from localm.inference.http_server import path_formatter
+        return {"ok": ok, "message": path_formatter(request)(message)}
 
     @app.post("/v1/comfy/restart", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def post_comfy_restart():
+    async def post_comfy_restart(request: Request):
         """Restart the ComfyUI localm launched: stop it, then launch it again
         with the configured launch command and working folder. Returns
         ``{ok, message}``; 504 if the restart times out."""
@@ -791,4 +798,5 @@ def register(app: FastAPI, ctx) -> None:
             ok, message = await run_in_threadpool_bounded(restart_comfy, timeout=budget)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Restarting ComfyUI timed out: {e}") from e
-        return {"ok": ok, "message": message}
+        from localm.inference.http_server import path_formatter
+        return {"ok": ok, "message": path_formatter(request)(message)}
