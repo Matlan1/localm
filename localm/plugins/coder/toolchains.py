@@ -77,9 +77,12 @@ def _run(argv: list[str], timeout: float = PROBE_TIMEOUT_S,
     from the executable's own folder, with *path* as its PATH when given. Raises
     OSError or ``subprocess.TimeoutExpired``."""
     cwd = os.path.dirname(argv[0]) or None
+    env = user_command_env()
+    if path is not None:
+        env["PATH"] = path
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                           timeout=timeout, creationflags=_NO_WINDOW, cwd=cwd,
-                          check=False, env={**user_command_env(), **({} if path is None else {"PATH": path})})
+                          check=False, env=env)
     out = (done.stdout or b"") + b"\n" + (done.stderr or b"")
     return done.returncode, out.decode("utf-8", "replace")
 
