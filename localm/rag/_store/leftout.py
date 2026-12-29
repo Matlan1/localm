@@ -25,10 +25,13 @@ from .confine import is_credential_path, is_own_secret
 # meta.json blocks: what was left out per folder, the key files of each archive
 # ({"hash", "in", "left", "no_text"}), the chosen key files that hold no text
 # (path to reason). ``"new"`` in a record of the first two: the key files left out
-# there that the owner was not told of yet.
+# there that the owner was not told of yet. The documents that were removed (path to
+# {"at"}, with ``_KEY_FILE`` for a key file and ``"gone"`` while the file does not
+# exist): a folder walk leaves them out until the file itself is named.
 _LEFT_OUT = "left_out"
 _ARCHIVES = "archive_keys"
 _CHOSEN_KEYS = "chosen_keys"
+_REMOVED = "removed"
 
 # Set in the docs entry of a file a key other than the owner's uploaded, and of
 # one that went in as a key file.
@@ -76,7 +79,7 @@ def _below(path: str, root: str) -> bool:
     return os.path.normcase(path).startswith(os.path.normcase(os.path.join(root, "")))
 
 
-def _is_key_name(name: str, text: str) -> bool:
+def is_key_name(name: str, text: str) -> bool:
     """Whether a file named *name* whose text starts with *text* is a key file."""
     return is_secret_index_name(name) and not holds_no_key(name, text)
 
@@ -102,11 +105,13 @@ def senders(entry: dict) -> list:
 
 
 def tidy_left_out(meta: dict) -> dict:
-    """Drop the blocks of this module from *meta* that are not an object. Returns
-    *meta*."""
-    for name in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS):
+    """Drop the blocks of this module from *meta* that are not an object, and the
+    removed documents whose record is none. Returns *meta*."""
+    for name in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS, _REMOVED):
         if name in meta and not isinstance(meta[name], dict):
             del meta[name]
+    if any(not isinstance(rec, dict) for rec in meta.get(_REMOVED, {}).values()):
+        meta[_REMOVED] = {p: rec for p, rec in meta[_REMOVED].items() if isinstance(rec, dict)}
     return meta
 
 
@@ -142,6 +147,8 @@ class KeyRun:
         self.refused: list = []
         # The key files left out per archive this run met.
         self.archives: dict[str, list] = {}
+        # The removed documents a walk met and left out, key files not among them.
+        self.stay_out: set = set()
         self._key_paths: Optional[set] = None
 
     def _block(self, name: str) -> dict:
@@ -157,6 +164,16 @@ class KeyRun:
         return self.owner and (
             self._key_files or str(path) in self._block("docs")
             or str(path) in self._block(_CHOSEN_KEYS))
+
+    def was_removed(self, path: Path) -> bool:
+        """Whether the document *path* was removed and is not in the collection again."""
+        return str(path) in self._block(_REMOVED) and str(path) not in self._block("docs")
+
+    def take_back(self, files: list) -> None:
+        """Forget that *files*, which go in now, were removed; one that was a key file
+        goes in as one. Call before ``is_key_document`` is asked."""
+        records = {str(f): self._block(_REMOVED).pop(str(f), {}) for f in files}
+        self._named = {*self._named, *(p for p, rec in records.items() if rec.get(_KEY_FILE))}
 
     def is_key_document(self, source: str) -> bool:
         """Whether the file at *source* was named, met, listed or chosen as a key
@@ -203,7 +220,7 @@ class KeyRun:
         sent = [*senders(known), *([sender] if closed and sender else [])]
         name = member_parts(source.removeprefix("upload:"))[-1]
         return {**({_KEY_FILE: True} if known.get(_KEY_FILE)
-                   or self.owner and _is_key_name(name, text) else {}),
+                   or self.owner and is_key_name(name, text) else {}),
                 **({_SENT_BY: list(dict.fromkeys(sent))} if sent else {})}
 
     def leaves_out(self, source: str) -> bool:
@@ -342,6 +359,11 @@ class KeyRun:
                 "keys": sorted(keys), "unread": _groups(own(self.unread.get(root, []))),
                 "read": _groups(own(read)) if read is not None else before.get("read") or {},
                 **self._untold(set(keys) & out, before, "keys")}
+        for path, rec in self._block(_REMOVED).items():
+            if any(_below(path, root) for root in self.keys):
+                rec.pop("gone", None)
+                if not os.path.exists(path):
+                    rec["gone"] = True
         if not self.owner:
             return {}
         told = [self._block(_LEFT_OUT)[r] for r in self.keys] + [
@@ -398,7 +420,7 @@ class _CollectionLeftOut:
                 continue
             for m in _MEMBER_RE.finditer(text):
                 names.setdefault(source, set()).add(m.group(1))
-                if _is_key_name(member_parts(m.group(1))[-1], text[m.end():m.end() + 4096]):
+                if is_key_name(member_parts(m.group(1))[-1], text[m.end():m.end() + 4096]):
                     out.setdefault(source, set()).add(m.group(1))
         for source, held in names.items():
             if own := secret_entries_in(held):
@@ -410,7 +432,7 @@ class _CollectionLeftOut:
         nobody but the owner is told of."""
         archives = tidy_left_out(dict(self._meta)).get(_ARCHIVES) or {}
         return {source for source, entry in (self._meta.get("docs") or {}).items()
-                if only_for_owner(source, entry, archives.get(source)) == "key"}
+                if isinstance(entry, dict) and only_for_owner(source, entry, archives.get(source)) == "key"}
 
     def _closed_sources(self, sender: Optional[str] = None) -> set:
         """The documents only the owner may search: key files, and archives holding
@@ -426,7 +448,7 @@ class _CollectionLeftOut:
             entry = docs.get(source) or {}
             if not entry.get(_BY_KEY) and not (sender and sender in senders(entry)) and (
                     entry.get(_KEY_FILE)
-                    or _is_key_name(member_parts(source.removeprefix("upload:"))[-1],
+                    or is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
                     or (maybe_archive(source) and run.held(source))
                     or (not source.startswith("upload:") and is_own_secret(source))):
@@ -436,7 +458,7 @@ class _CollectionLeftOut:
     def _left_out_state(self) -> list:
         """The blocks of this module as they are now, to compare with later."""
         return [json.dumps(self._meta.get(b)) for b in (
-            _LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)]
+            _LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS, _REMOVED)]
 
     def _note_looked(self, roots) -> None:
         """Store that *roots* were looked at now. A write that fails is logged."""
@@ -464,7 +486,8 @@ class _CollectionLeftOut:
         not: ``keys``, the files that look like keys, passwords or certificates
         (``{"path"}``, plus ``members`` for the ones inside an archive);
         ``other``, ``{"reason", "n", "names"}`` per other reason with some of the
-        names; ``at``, when the folder looked at longest ago was looked at, None
+        names; ``removed``, the paths of the documents that were removed and stay out,
+        but for the ones in ``keys`` and the files that do not exist; ``at``, when the folder looked at longest ago was looked at, None
         when that is not known of every folder; and ``recorded``, False when a folder was not
         looked at yet."""
         return self._left_out_from_meta(self._meta, self.dir)
@@ -473,7 +496,7 @@ class _CollectionLeftOut:
     def _left_out_from_meta(cls, meta: dict, coll_dir: Path) -> dict:
         roots, docs = (block if isinstance(block, dict) else {}
                        for block in (meta.get("roots"), meta.get("docs")))
-        meta = tidy_left_out({k: meta[k] for k in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)
+        meta = tidy_left_out({k: meta[k] for k in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS, _REMOVED)
                               if k in meta})
         records = {r: rec for r, rec in (meta.get(_LEFT_OUT) or {}).items() if r in roots}
         chosen, archives = meta.get(_CHOSEN_KEYS) or {}, meta.get(_ARCHIVES) or {}
@@ -500,8 +523,28 @@ class _CollectionLeftOut:
                     {"path": source, "members": rec["left"]}
                     for source, rec in sorted(archives.items()) if rec["left"]],
                 "other": sorted(other.values(), key=lambda g: (-g["n"], g["reason"])),
+                "removed": sorted(p for p, rec in (meta.get(_REMOVED) or {}).items()
+                                  if p not in docs and p not in keys and not rec.get("gone")),
                 "at": min(looked[r] for r in roots) if roots and set(roots) <= set(looked) else None,
                 "recorded": len(records) == len(roots)}
+
+    def _note_removed(self, source: str) -> None:
+        """Record that the document *source* is taken out now, so that it stays out. Not for
+        an upload. Call while it is still in the collection."""
+        if source.startswith("upload:"):
+            return
+        entry = self._meta["docs"][source]
+        missing = isinstance(entry, dict) and entry.get("missing")
+        self._meta.setdefault(_REMOVED, {})[source] = {
+            "at": time.time(),
+            **({_KEY_FILE: True} if source in self.owner_only() else {}),
+            **({"gone": True} if missing else {})}
+
+    def _forget_removed(self, folder: str) -> None:
+        """Drop the records of the removed documents in *folder*."""
+        removed = self._meta.get(_REMOVED) or {}
+        for path in [p for p in removed if _below(p, folder)]:
+            del removed[path]
 
     def _drop_left_out(self, source: str) -> bool:
         """Drop what is recorded about the document or file *source*; whether there

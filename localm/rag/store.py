@@ -80,7 +80,7 @@ from ._store.sidecar import (  # noqa: F401
 from ._store.types import (  # noqa: F401
     ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
     EmbedTextRefused, ProgressFn, TranscribeAudioFn, kept_for_owner_sentence,
-    left_out_sentence, not_indexed_summary)
+    left_out_sentence, not_indexed_summary, removed_sentence)
 from ._store.vectors import (  # noqa: F401
     _NUMPY_DEGRADE_LOGGED, _NUMPY_IS_STUB, _cosine, _first_dim, _maxnorm, _numpy,
     _vectors_finite, _warn_numpy_degrade, _well_formed_vectors)
@@ -358,7 +358,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                   force: bool = False,
                   allow_vector_loss: bool = False,
                   model_name: Optional[str] = None,
-                  key_files: bool = False, named_keys: Iterable[str] = ()) -> dict:
+                  key_files: bool = False, named_keys: Iterable[str] = (),
+                  known_only: bool = False) -> dict:
         """
         Index files/folders. Unchanged files (same size and content hash,
         whatever the mtime) are skipped; changed ones are re-indexed in place.
@@ -392,6 +393,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         result carries ``key_files_kept_for_owner``, the number of indexed files
         left as they are.
 
+        A document that was removed (``remove_doc``) is left out of a folder and named in
+        ``stay_out``, unless it is a key file (``left_out_keys`` names it); a file named in
+        *paths* goes in again. *known_only* takes only what is in the collection when the
+        locks are held.
+
         *model_name*, like ``reembed()``'s, is the EMBEDDING model's name, only
         recorded (as ``embedding_model()``) the first time this collection is
         actually embedded - passing it when *embed_fn* is None is harmless, it is
@@ -414,7 +420,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress=on_progress, policy=policy, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
                     prepared=prepared, key_files=key_files,
-                    named_keys=named_keys)
+                    named_keys=named_keys, known_only=known_only)
 
     def look(self, *, policy: Optional[dict] = None,
              on_progress: Optional[ProgressFn] = None) -> dict:
@@ -627,6 +633,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         return None
 
     def remove_doc(self, source: str) -> bool:
+        """Take the document *source* out; whether it was in. Its file stays out of every
+        later walk of a folder until it is named itself (``add_paths``)."""
         # Same per-collection lock and re-load as add_paths, and the same
         # cross-process lock.
         with _collection_lock(self.name), self._write_lock("a document removal"):
@@ -634,6 +642,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             key = self._stored_doc_key(source)
             if key is None:
                 return False
+            self._note_removed(key)
             self._drop_docs({key})
             self._save()
             return True
@@ -702,6 +711,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                           and not any(_under(k, r) for k in kept)]
                 for root in inside:
                     del self._meta["roots"][root]
+                    self._forget_removed(root)
                 if gone:
                     self._save()
                 return {"removed": len(gone.intersection(here)), "kept": kept}

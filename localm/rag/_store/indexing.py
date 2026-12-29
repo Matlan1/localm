@@ -27,7 +27,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path
 from .leftout import (_CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
-                      _CollectionLeftOut)
+                      _CollectionLeftOut, is_key_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -300,6 +300,9 @@ class _CollectionIndexing(_CollectionLeftOut):
         extension, and a skipped or runtime folder it does not enter, is appended to
         *not_indexed*, when given, as ``{"path", "reason"}``.
 
+        A document that was removed is left out of a folder (``keys.was_removed``) and
+        collected in ``keys.stay_out``.
+
         A file a folder walk meets that looks like a key, a password file or a
         certificate (``is_key_file``) is left out unless ``keys.takes`` says it goes
         in. *keys* collects those per folder, and in ``refused`` what only the owner
@@ -348,6 +351,10 @@ class _CollectionIndexing(_CollectionLeftOut):
                     met.append(str(target))
                     if not keys.takes(target):
                         not_taken.add(target)
+                if keys.was_removed(target):
+                    if not is_key:
+                        keys.stay_out.add(str(target))
+                    continue
                 walked.append(target)
             for d, why in sorted(pruned):
                 leave(d, why, is_credential_path(d.name) or why == INDEX_DIR_REASON)
@@ -400,10 +407,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                           allow_vector_loss: bool = False,
                           model_name: Optional[str] = None,
                           prepared: Optional[dict] = None,
-                          key_files: bool = False, named_keys: Iterable[str] = ()) -> dict:
+                          key_files: bool = False, named_keys: Iterable[str] = (),
+                          known_only: bool = False) -> dict:
         """The add_paths read-modify-write body. MUST run under
         _collection_lock(self.name) after a fresh _load() (see add_paths).
-        *key_files*, *named_keys*: see ``add_paths``.
+        *key_files*, *named_keys*, *known_only*: see ``add_paths``.
 
         *prepared* is ``_prepare_model_reads``' answer: a file in it whose size
         and mtime are unchanged takes its hash and reading from there instead
@@ -426,8 +434,11 @@ class _CollectionIndexing(_CollectionLeftOut):
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files, named)
         files = self._expand(paths, policy, not_indexed, keys)
+        if known_only:
+            files = [f for f in files if str(f) in self._meta["docs"]]
         n_unread = len(not_indexed)
         before = self._left_out_state()
+        keys.take_back(files)
         meta_dirty = keys.mark_documents()
         if not files:
             told = keys.tell([])
@@ -437,7 +448,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks),
-                    "key_files_kept_for_owner": 0, **told}
+                    "key_files_kept_for_owner": 0, "stay_out": sorted(keys.stay_out), **told}
 
         added = updated = skipped = 0
         failed: list = []
@@ -576,7 +587,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "mtime": stat.st_mtime, "size": stat.st_size,
                 "hash": digest,
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
-                **({_KEY_FILE: True} if keys.is_key_document(key)
+                **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
@@ -600,7 +611,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),
-                "key_files_kept_for_owner": kept_for_owner, **told}
+                "key_files_kept_for_owner": kept_for_owner,
+                "stay_out": sorted(keys.stay_out), **told}
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it

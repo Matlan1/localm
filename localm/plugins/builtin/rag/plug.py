@@ -898,10 +898,12 @@ _KEY_FILES_OWNER_ONLY = ("Files that look like keys, passwords or certificates "
                          "are never added with this key.")
 
 
-def _push_index_summary(job, result: dict) -> None:
+def _push_index_summary(job, result: dict, owner: bool = True) -> None:
     """Push the closing lines of an add or upload job: the counts, then the
     files skipped for holding no text (by reason), the number of key files left
-    out, then up to ten failures."""
+    out, that removed documents stay out (without a number when the job is not the
+    *owner*'s), then up to ten failures."""
+    from localm.rag.store import removed_sentence
     not_indexed = (result.get("not_indexed") or []) + (result.get("refused") or [])
     job.push({"type": "line", "text": (
         f"done: {result['added']} added, "
@@ -912,6 +914,10 @@ def _push_index_summary(job, result: dict) -> None:
         f"{_counted(result['chunks'], 'chunk')} total")})
     _push_not_indexed(job, not_indexed)
     _push_left_out_keys(job, result)
+    if n := len(result.get("stay_out") or []):
+        job.push({"type": "line", "text": "  " + (
+            f"{removed_sentence(n)} (Info on the Knowledge page lists {'it' if n == 1 else 'them'})"
+            if owner else "Files removed from this collection earlier stay out.")})
     for f in result["failed"][:10]:
         job.push({"type": "line",
                   "text": f"  failed: {f['path']}: {f['error']}"})
@@ -1258,7 +1264,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         # The indexing work itself is done: mark the outcome before the reporting
         # tail below, so a failure there cannot misreport a completed index.
         job.mark_outcome("done")
-        _push_index_summary(job, result)
+        _push_index_summary(job, result, owner)
         if not owner:
             job.push({"type": "line", "text": _KEY_FILES_OWNER_ONLY})
         return True
@@ -1657,7 +1663,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 classify_fn=self_classify,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
-                policy=policy,
+                policy=policy, known_only=True,
                 allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:

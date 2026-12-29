@@ -139,6 +139,22 @@ def _report_not_indexed(console, result):
                       "images is installed.[/dim]")
 
 
+def _print_removed(console, paths, name, more=""):
+    """List *paths*, documents of the collection *name* that were removed and stay out,
+    and how to add one. *more*: see ``_print_left_out_keys``."""
+    from rich.markup import escape
+    from localm.rag.store import removed_sentence
+    if not paths:
+        return
+    console.print(f"{removed_sentence(len(paths))}:")
+    shown = paths[:20] if more else paths
+    for path in shown:
+        console.print(f"  {escape(path)}")
+    if len(paths) > len(shown):
+        console.print(f"  ... and {len(paths) - len(shown)} more ({escape(more)} lists them)")
+    console.print(f"[dim]Add one: localm rag add {escape(name)} <file>.[/dim]")
+
+
 def _print_left_out_keys(console, keys, how, more=""):
     """List *keys* (``left_out()["keys"]``) by name, then *how* to add them. With
     *more*, at most 20 lines and *more* as the command that lists the rest."""
@@ -370,6 +386,8 @@ def rag_add(collection, paths, force, embed, url, yes, key_files):
         "Add them all: the same command with --key-files. One file: name it. From "
         "an archive: name the archive with --key-files.",
         more=f"localm rag docs {collection} --left-out")
+    _print_removed(console, result["stay_out"], collection,
+                   more=f"localm rag docs {collection} --left-out")
     if not force:
         _note_vector_gap(console, collection, had_vectors=had_vectors,
                          embedded=embed, result=result)
@@ -473,7 +491,7 @@ def rag_repair(collection, embed, url, yes):
     embed_fn = _cli_rag_embed_fn(url) if embed else None
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.add_paths(
-            paths, force=True, embed_fn=embed_fn,
+            paths, force=True, embed_fn=embed_fn, known_only=True,
             allow_vector_loss=allow_loss, transcribe_audio_fn=_audio_transcriber(),
             on_progress=_progress_printer(console))
     console.print(f"[green]repaired: {result['updated']} re-indexed, "
@@ -555,6 +573,8 @@ def rag_resync(collection, embed, url, prune_missing):
         f"Add one: localm rag add {collection} <file>. From an archive: name the "
         "archive with --key-files.",
         more=f"localm rag docs {collection} --left-out")
+    _print_removed(console, result.get("stay_out"), collection,
+                   more=f"localm rag docs {collection} --left-out")
     if result["restored"]:
         console.print(f"[green]{len(result['restored'])} previously missing "
                       f"document(s) are back.[/green]")
@@ -785,6 +805,7 @@ def _print_left_out(console, coll, name):
     if any(k["path"].startswith("upload:") for k in left["keys"]):
         console.print("[dim]An uploaded archive (upload:) is not kept: add its key files "
                       "from the file itself, with --key-files.[/dim]")
+    _print_removed(console, left["removed"], name)
     for group in left["other"]:
         console.print(f"{group['n']} {escape(group['reason'])}")
         for path in group["names"]:
@@ -794,7 +815,7 @@ def _print_left_out(console, coll, name):
     if not left["recorded"]:
         console.print("What was left out of some folders is not recorded yet; "
                       f"'localm rag resync {escape(name)}' records it.")
-    elif not left["keys"] and not left["other"]:
+    elif not left["keys"] and not left["other"] and not left["removed"]:
         console.print("[dim]Nothing was left out.[/dim]")
 
 
@@ -843,8 +864,9 @@ def rag_rm_doc(collection, path):
     """Remove one document from COLLECTION (see 'rag docs' for PATH values).
 
     Drops only this document's chunks (and vectors) from the index; the
-    original file on disk is untouched. Use 'rag rm' to delete the whole
-    collection instead.
+    original file on disk is untouched. It stays out when its folder is added
+    or re-synced again, until 'rag add' names the file itself. Use 'rag rm' to
+    delete the whole collection instead.
     """
     from localm.console import SafeConsole as Console
     from rich.markup import escape
@@ -857,6 +879,9 @@ def rag_rm_doc(collection, path):
     with _refuse_if_locked(console):
         if coll.remove_doc(path):
             console.print(f"[green]Removed '{escape(path)}' from '{escape(collection)}'.[/green]")
+            if not path.startswith("upload:"):
+                console.print("[dim]It is left out when its folder is read again; localm rag add "
+                              f"{escape(collection)} <file> takes it in.[/dim]")
         else:
             console.print(f"[red]Not in this collection:[/red] {escape(path)}")
             sys.exit(1)
