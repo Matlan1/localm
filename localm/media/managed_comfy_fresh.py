@@ -38,7 +38,7 @@ from typing import Callable, Optional
 
 from localm import hwdetect, selfcmd
 from localm._mp_spawn import real_base_python
-from localm.config import load_config
+from localm import config as localm_config
 from localm.debuglog import logger
 from localm.media import managed_comfy as mc
 from localm.media import managed_comfy_provision as _prov
@@ -409,7 +409,7 @@ def provision_fresh(cfg: Optional[dict] = None, *, on_progress: ProgressCb = Non
     The repo / commit / nodes / torch_spec / install_torch args are injection points
     for a fast offline test; production callers pass none and get the real pins +
     detected hardware."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     repo = comfyui_repo or COMFYUI_REPO
     commit = comfyui_commit or COMFYUI_PINNED_COMMIT
     nodes = custom_nodes if custom_nodes is not None else required_custom_nodes().nodes
@@ -571,7 +571,7 @@ def setup_managed_comfy(cfg: Optional[dict] = None, *,
     explicit flag wins; with no flag, nodes present, and interactive, ask via the
     callback (which receives the node count); otherwise default to a clean start. A GUI
     caller passes an explicit bool and interactive=False. Stable signature."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     stack = _prov.discover_user_comfy(cfg)
     if stack is None:
         return provision_fresh(cfg=cfg, on_progress=on_progress)

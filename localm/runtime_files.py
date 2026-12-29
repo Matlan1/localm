@@ -8,8 +8,8 @@ compared by the integrity check (``localm.integrity``).
      "files": {"<path in the folder>": {"size": <bytes>, "mtime_ns": <int>,
                                         "sha256": "<hex>"}, ...}}
 
-It lists every regular file of the folder except localm's own records about the
-runtime (every top-level entry named ``.localm-*``, :func:`own`), the placeholders
+It lists every file of the folder, a link to a file like the file it leads to, except
+localm's own records about the runtime (every top-level entry named ``.localm-*``, :func:`own`), the placeholders
 ``.gitignore`` and ``.gitkeep``, and ``__pycache__``. :func:`compare` reports a file
 of another size without reading it, reads a file whose modification time changed,
 and reads every file when asked for a full comparison. A CPU tier library that
@@ -63,7 +63,7 @@ def listed(folder) -> list:
         if own(rel):
             continue
         try:
-            plain = p.is_file() and not p.is_symlink()
+            plain = p.is_file()
         except OSError:
             plain = True
         if plain:

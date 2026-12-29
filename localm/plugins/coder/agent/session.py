@@ -26,6 +26,7 @@ from ..providers import in_payers_environment
 from ..said import sent, words_of
 from ..audit import SessionMode, unregister_coder_session_mode
 from ..tools.git import ensure_private_state_ignored
+from ..tools.interact import question_of
 
 # Upper bound on how long the CLI's SYNCHRONOUS close-time reflection (see
 # _maybe_store_episode) may hold the process open. An expired deadline is turned
@@ -235,7 +236,7 @@ class _SessionMixin:
 
     def reset(self) -> None:
         """Clear conversation history. Allows answered with "a" end with it."""
-        self._messages = []
+        self._messages, self._answers = [], []
         self._read_outside = self._read_outside and self._keeps_something()
         self._session_allowed, self._always = set(), set()
         store = getattr(self, "_spill_store", None)
@@ -649,6 +650,9 @@ class _SessionMixin:
             encoding="utf-8",
         )
 
+    #: Why ``close`` could not write the transcript, else None.
+    transcript_error: Optional[str] = None
+
     def close(self) -> Path | None:
         """
         Finalise the session.
@@ -657,7 +661,8 @@ class _SessionMixin:
         - Writes a Markdown transcript to ``.localcoder/sessions/`` in
           ``full`` mode, except for a restricted session.
 
-        Returns the path of the Markdown file, or None.
+        Returns the path of the Markdown file, or None. A transcript that cannot
+        be written raises nothing: ``transcript_error`` then holds why.
         Called automatically by the CLI's ``finally`` block. Runs once: a
         later call returns None, so a session closed twice starts no second
         reflection and writes nothing to the closed audit file.
@@ -673,7 +678,12 @@ class _SessionMixin:
             if self.parent is None:
                 unregister_coder_session_mode(self.mode)
         if self.mode == SessionMode.FULL and not getattr(self, "restricted", False):
-            return self._write_session_markdown()
+            try:
+                return self._write_session_markdown()
+            except (OSError, ValueError) as e:
+                self.transcript_error = str(e)
+                from localm.debuglog import logger
+                logger.warning("coder: the session transcript could not be written: %s", e)
         return None
 
     def _maybe_store_episode(self) -> None:
@@ -956,6 +966,8 @@ class _SessionMixin:
                         or (next(iter(args.values()), None) if args else None)
                     )
                     hint_str = f" `{str(hint)[:60]}`" if hint else ""
+                    if question := question_of(call):
+                        hint_str = " " + question.replace("\n", "\n    ")
                     lines.append(f"  - `{call.name}`{hint_str}")
                 # A block that LOOKED like a tool call but whose JSON body never
                 # parsed (loop.py's tool-call repair path persists the raw attempt

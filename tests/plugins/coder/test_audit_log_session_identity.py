@@ -181,3 +181,43 @@ def test_session_log_skips_a_hostile_line_and_keeps_the_rest(
 
     assert after.status_code == 200, after.text
     assert after.json()["entries"] == before["entries"]
+
+
+SEPARATORS = "\u2028\u2029\x85"
+
+
+def test_a_log_line_holding_line_separators_is_written_escaped(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.audit._SESSIONS_DIR", tmp_path)
+    from localm.audit import AuditLog
+    log = AuditLog(label="localcoder")
+    log.user("a" + SEPARATORS + "b")
+    log.close()
+
+    text = log.path.read_text(encoding="utf-8")
+
+    assert not set(SEPARATORS) & set(text)
+    said = [json.loads(line) for line in text.split("\n") if line]
+    assert [r["data"]["content"] for r in said if r["type"] == "user"] == ["a" + SEPARATORS + "b"]
+
+
+def test_both_log_views_show_a_record_holding_line_separators(tmp_path, monkeypatch):
+    proj = tmp_path / "p"
+    proj.mkdir()
+    app = _coder_app(tmp_path, monkeypatch)
+    owner = {"Authorization": "Bearer ownersecret"}
+    record = {"type": "user", "data": {"content": "a" + SEPARATORS + "b"}}
+
+    with TestClient(app) as client:
+        created = client.post("/api/coder/sessions", headers=owner,
+                              json={"cwd": str(proj), "mode": "log"})
+        assert created.status_code == 200, created.text
+        sid = created.json()["id"]
+        live = f"/api/coder/sessions/{sid}/log"
+        path = Path(client.get(live, headers=owner).json()["path"])
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        shown = client.get(live, headers=owner).json()["entries"]
+        past = client.get(f"/api/coder/history/{path.name}", headers=owner).json()["entries"]
+
+    assert record in shown
+    assert record in past

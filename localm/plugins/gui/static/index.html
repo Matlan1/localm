@@ -215,6 +215,13 @@
             &nbsp;&nbsp;
             <button id="compact-conv" class="composer-action" title="Summarises older messages so that the model has room again"
                     data-i18n-title="chat.compactTitle" data-i18n="chat.compact"><span class="btn-ic" data-icon="compact"></span>summarise</button>
+            &nbsp;&nbsp;
+            <select id="p-thinking" class="composer-action" autocomplete="off" aria-label="Thinking" data-i18n-aria-label="settings.field.thinking.label">
+              <option value="">Thinking: as in Settings</option>
+              <option value="on" data-i18n="chat.thinking.on">Thinking: on</option>
+              <option value="off" data-i18n="chat.thinking.off">Thinking: off</option>
+              <option value="auto" data-i18n="chat.thinking.auto">Thinking: as the model does by itself</option>
+            </select>
           </span>
           <span id="chat-usage"></span>
         </div>
@@ -815,7 +822,7 @@
       <div class="page">
         <h2 data-i18n="knowledge.title">Knowledge</h2>
         <div class="sub" data-i18n-rich="knowledge.intro">Add folders or files to a collection, then choose that collection in the settings of a chat. For each message, LocaLM then looks up fitting passages and gives them to the model; you see them above the reply. The search runs on this computer: always by keywords, and with an embedding model also by meaning.</div>
-        <div class="card">
+        <div class="card" id="kb-embed-card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.embedCard.title">Embedding model</h3></div></div>
           <div class="sub" data-i18n="knowledge.embedCard.intro">To find text by meaning too, LocaLM needs a small embedding model, which runs beside your chat model. Choose a built-in one (downloaded once) or one from your list. Without it, LocaLM searches by keywords only.</div>
@@ -829,7 +836,7 @@
           </div>
           <pre id="kb-embed-log" class="job-log" style="display:none"></pre>
         </div>
-        <div class="card">
+        <div class="card" id="kb-rerank-card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.rerankCard.title">Reranking</h3></div></div>
           <div class="sub" data-i18n="knowledge.rerankCard.intro">After the first search, a second model reads the best matches and puts those first that fit the question best. In chat it leaves out unfitting ones. It runs on this computer; without such a model the order of the search stays.</div>
@@ -839,7 +846,7 @@
                   style="display:none;max-width:min(340px,100%)" disabled></select>
           <div id="kb-rerank-status" class="sub" data-i18n="knowledge.rerank.status.checking">Checking…</div>
         </div>
-        <div class="card">
+        <div class="card" id="kb-new">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.newCollectionCard.title">New collection</h3></div></div>
           <div class="row">
@@ -851,7 +858,7 @@
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.collectionsCard.title">Collections</h3></div></div>
-          <div class="check-row"><label title="On: when you add documents, LocaLM uses the embedding model above so that it also finds them by meaning. Off: adding is faster, and LocaLM finds them by keywords only."
+          <div class="check-row" id="kb-embed-choice"><label title="On: when you add documents, LocaLM uses the embedding model above so that it also finds them by meaning. Off: adding is faster, and LocaLM finds them by keywords only."
               data-i18n-title="knowledge.embedCheckbox.title" data-i18n="knowledge.embedCheckbox.label"><input type="checkbox" id="kb-embed" checked> Also make it searchable by meaning</label></div>
           <div id="kb-table"></div>
           <pre id="kb-log" class="job-log" style="display:none"></pre>
@@ -1109,6 +1116,9 @@
                      spellcheck="false" autocomplete="off">
               <div id="key-presets" class="key-presets"></div>
               <div id="key-scopes" class="key-scopes"></div>
+              <div id="key-knowledge-note" hidden>
+                <div class="sub" data-i18n="settings.keys.knowledgeNote">"Knowledge" may also change and delete what others added. "Knowledge: search and add" changes only what this key added.</div>
+              </div>
               <label class="key-expiry-row"><span data-i18n="settings.keys.expiresLabel">Expires</span>
                 <select id="key-expiry" class="key-expiry">
                   <option value="" data-i18n="settings.keys.expireNever">never</option>

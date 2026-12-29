@@ -10,7 +10,7 @@ import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
-import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
+import { keyGateErrorText, loginWithKeyResult, modelCache, startModelText } from "../app/models-sidebar.js";
 import { samplerPanel, samplerSearchText } from "../app/samplers.js";
 import { buildScheduleAnswers, noteGeneralAnswer } from "../app/schedule-answers.js";
 import { addSimpleForms } from "../app/settings-simple.js";
@@ -346,21 +346,22 @@ function offerModelIds(field, input, wrap) {
   });
 }
 
-/** The names of the installed chat models; empty when they cannot be read. */
-async function chatModelNames() {
+/** The rows of the installed chat models; empty when they cannot be read. */
+async function chatModelRows() {
   try {
     const r = await fetch("/api/models?type=llm", { headers: authHeaders() });
     const models = r.ok ? (await r.json()).models : null;
-    return Array.isArray(models) ? models.map((m) => m.name) : [];
+    return Array.isArray(models) ? models : [];
   } catch { return []; }
 }
 
 /** The text of option *opt* of the select *field*: its own words in the catalog, else the
  *  words any setting uses for it, else the option itself (a name or a number). The options
- *  of start_model are model names except the first two. */
+ *  of start_model are model names except the first two, with why one cannot load behind it. */
 function optionText(field, opt) {
   if (field.key === "start_model") {
-    return opt && !opt.startsWith(":") ? opt
+    const problem = opt === field.default ? field.problem : field.missing?.has(opt) && "file";
+    return opt && !opt.startsWith(":") ? startModelText(opt, problem)
       : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
   }
   return fieldCatalogText(field, `option.${opt}`,
@@ -845,6 +846,11 @@ export function buildSettingControl(field) {
     wrap.appendChild(input);
   }
   if (field.suggest && input.type === "text") offerModelIds(field, input, wrap);
+  if (field.key === "start_model" && field.problem) {
+    const line = el("div", "sub start-model-problem", t("settings.field.startModel.startsWithout"));
+    input.addEventListener("change", () => { line.hidden = input.value !== value; });
+    wrap.appendChild(line);
+  }
   appendFieldHelp(wrap, field);
   // The server port: show the LIVE bound port when it is known and differs
   // from the persisted default above (an explicit -p override, or an
@@ -1008,6 +1014,8 @@ export const KEY_SCOPES = [
   ["models:read", "settings.keyScopes.modelsRead"],
   ["models:write", "settings.keyScopes.modelsWrite"],
   ["rag", "settings.keyScopes.rag"],
+  ["rag:add", "settings.keyScopes.ragAdd"],
+  ["rag:search", "settings.keyScopes.ragSearch"],
   ["image", "settings.keyScopes.image"],
   ["music", "settings.keyScopes.music"],
   ["video", "settings.keyScopes.video"],
@@ -1087,11 +1095,12 @@ export function syncKeyChatLine() {
   const can = [...document.querySelectorAll("#key-scopes .key-scope-cb")]
     .some((c) => c.checked && (c.value === "chat" || c.value === "admin"));
   line.textContent = t(can ? "settings.keys.newCanChat" : "settings.keys.newCannotChat");
+  $("key-knowledge-note").hidden = !tickedKeyScopes().some((s) => s === "rag" || s.startsWith("rag:"));
   const ends = $("key-change-ends");
   if (!ends) return;
   const ticked = tickedKeyScopes();
-  const holds = (scope) => ticked.includes("admin") || ticked.includes(scope)
-    || (scope === "coder" && ticked.includes("coder:full"));
+  const wider = { coder: ["coder:full"], "rag:add": ["rag"], "rag:search": ["rag:add", "rag"] };
+  const holds = (scope) => ["admin", scope, ...(wider[scope] || [])].some((s) => ticked.includes(s));
   ends.hidden = !changingKey
     || (changingKey.scopes || []).every((scope) => scope === "chat" || holds(scope));
   ends.textContent = ends.hidden ? "" : t("settings.keys.changeEnds");
@@ -2568,10 +2577,11 @@ export async function refreshSettingsPage() {
   }
   const startField = fields.find((f) => f.key === "start_model");
   if (startField) {
-    const names = await chatModelNames();
+    const rows = await chatModelRows();
     const stored = startField.default;
     startField.widget = "select";
-    startField.options = [...new Set(["", ":none", ...(stored ? [stored] : []), ...names])];
+    startField.options = [...new Set(["", ":none", ...(stored ? [stored] : []), ...rows.map((m) => m.name)])];
+    startField.missing = new Set(rows.filter((m) => m.missing).map((m) => m.name));
   }
   if (myToken !== _settingsRenderToken) return;
 
@@ -3188,7 +3198,7 @@ export async function buildAvatarsSection(form, fields) {
   // Real installed model names, for the per-model override picker below.
   // Best-effort exactly like the /v1/config fetch above: an empty list just
   // means every override row falls back to its own preserved current value.
-  const installedModels = await chatModelNames();
+  const installedModels = (await chatModelRows()).map((m) => m.name);
 
   const panel = el("section", "card settings-section");
   panel.id = "settings-sec-avatars";

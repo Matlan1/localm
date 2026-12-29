@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import sys
-
 
 def say_kept_asks(agent, ask: bool = True, to_stderr: bool = False) -> None:
     """Say which tools *agent* keeps asking about (``Agent.kept_asks``), if any. With *ask*
@@ -13,11 +11,12 @@ def say_kept_asks(agent, ask: bool = True, to_stderr: bool = False) -> None:
     from ..display import print_error, print_info
     from ..kept_asks import TrustStoreUnreadable
     from ..project_config import ProjectConfigUnreadable
+    from .job_prompt import terminal_answers
     if not agent.kept_asks or agent.restricted:
         return
     shown = agent.kept_asks
     print_info(kept_note(shown), to_stderr=to_stderr)
-    if not (ask and sys.stdin.isatty() and sys.stdout.isatty()):
+    if not (ask and terminal_answers()):
         return
     try:
         answer = input("  p = put them back, s = stop asking each time, Enter = leave it: ").strip().lower()

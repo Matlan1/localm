@@ -256,6 +256,8 @@ _BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
 _WORKFLOWS = (".github/workflows/*",)
 _RERANK_CORPUS = ("tests/fixtures/rag_rerank_eval/*",)
 _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
+    "tests/plugins/coder/test_questions_need_a_console.py": (
+        ("localm/plugins/coder/cli/*.py",), "reads every module of the coder CLI for its terminal checks"),
     "tests/plugins/coder/test_providers.py": (
         ("localm/plugins/*.py",), "reads every plugin module for base URLs and default models"),
     "tests/test_amx_weights_windows.py": (_LOCALM_PY, "reads every localm/*.py for direct model loads"),
@@ -285,6 +287,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_language_table.py": (
         ("localm/plugins/coder/*.py",),
         "searches every module of the coder for a second list of languages"),
+    "tests/plugins/coder/test_test_tool_table.py": (
+        ("localm/plugins/coder/*.py",),
+        "searches every module of the coder for a second list of test tools"),
     "tests/test_coder_patterns_stay_fast.py": (
         ("localm/plugins/coder/*.py",),
         "looks at every search pattern in the modules of the coder"),

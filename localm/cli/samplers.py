@@ -118,12 +118,13 @@ def _checked(name: str, text: str) -> Any:
 
 def turn_options(gen_opts: Mapping[str, Any], engine) -> tuple[dict, dict]:
     """``(options, report)``: the arguments of ``chat_stream`` for one reply, from
-    *gen_opts* with its ``samplers`` (what the user gave), and what is known of them
+    *gen_opts* with its ``samplers`` and ``thinking`` (what the user gave), and what is known of them
     before the reply. For an engine in this process the values of Settings are added
     here; a server adds them itself (``saved_samplers.reply_options``)."""
     options = dict(gen_opts)
     added, found = reply_options(engine, options.pop("samplers", None),
-                                 temperature=options.get("temperature"))
+                                 temperature=options.get("temperature"),
+                                 thinking=options.pop("thinking", None))
     options.update(added)
     return options, {} if found is None else {"used": list(found.used),
                                               "skipped": found.skipped}

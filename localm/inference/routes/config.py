@@ -16,6 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 
 import localm.inference.http_server as _hs
+from localm.pathscrub import OwnerFields, map_strings
 from localm import scopes
 from localm.sampler_values import START
 from localm.storekit import _CROSS_LOCK_TIMEOUT, REPLACE_WAIT_S
@@ -62,6 +63,22 @@ def _scrub_media_admin_only(cfg: dict) -> None:
                     break
             if isinstance(node, dict):
                 node.pop(leaf, None)
+
+
+def _start_model_problem(name: Optional[str]) -> str:
+    """start_model.start_problem for the stored ``start_model`` value *name*; "" for none,
+    for a start without a model and when the model list cannot be read. Blocking."""
+    from localm.config import ConfigUnreadable, load_registry
+    from localm.model_ids import START_WITHOUT_MODEL
+    from localm.model_manager.start_model import start_problem
+    if not name or name == START_WITHOUT_MODEL:
+        return ""
+    try:
+        return start_problem(name, load_registry())
+    except (ConfigUnreadable, OSError) as e:
+        from localm.debuglog import logger
+        logger.warning("whether the start model can load was not checked: %s", e)
+        return ""
 
 
 def _credentials_not_saved(reason: str, config_saved: bool) -> str:
@@ -164,6 +181,7 @@ def register(app: FastAPI, ctx) -> None:
                 "effective_chat_mode": limited_chat_mode(ctx.mode).value,
                 "memory_enabled": cfg.get("memory_enabled", True) is not False,
                 "chat_tool_grammar": cfg.get("chat_tool_grammar", True) is not False,
+                "thinking": cfg.get("thinking") or "auto",
                 **await _engine_facts(request)}
 
     @app.get("/v1/config", dependencies=[
@@ -225,11 +243,17 @@ def register(app: FastAPI, ctx) -> None:
         min, max) with each non-secret field's current value as its `default`.
         Secret fields never carry a value. Owner-only fields are omitted for a
         non-owner caller; writing them through ``PATCH /v1/config`` is refused
-        with 403 regardless."""
+        with 403 regardless. ``start_model`` also has ``problem``: why the set model
+        cannot load at the start ("removed", "file" or "kind"), "" when it can, when none
+        is set, or when the model list cannot be read."""
         from localm.config import load_config
         from localm.settings_schema import schema_json
         is_owner = _hs.caller_is_operator(request)
-        return {"fields": schema_json(values=load_config(), is_owner=is_owner)}
+        config = load_config()
+        fields = schema_json(values=config, is_owner=is_owner)
+        problem = await run_in_threadpool(_start_model_problem, config.get("start_model"))
+        next(f for f in fields if f["key"] == "start_model")["problem"] = problem
+        return {"fields": fields}
 
     @app.patch("/v1/config", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def patch_config(body: dict, request: Request):
@@ -706,12 +730,13 @@ def register(app: FastAPI, ctx) -> None:
                 "fields": plugin_settings_schema_json(fields, block, is_owner=is_owner)}
 
     @app.get("/v1/comfy/status", dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
-    async def get_comfy_status():
+    async def get_comfy_status(request: Request):
         """Whether ComfyUI is reachable (``alive``) and whether localm launched
         it (``launched_by_localm``), so a client can offer Stop and Restart only
         for a ComfyUI localm controls. Each call pings ComfyUI afresh. When it is
         not reachable and not launched by localm, ``port_held`` names the process
-        occupying its port. Answers 504 if the check times out."""
+        occupying its port; its ``pid`` and ``name`` are for the owner only.
+        Answers 504 if the check times out."""
         # default_api_url is the current base-URL helper.
         from localm.image_gen.comfy import _comfy_alive, default_api_url
         from localm.media.comfy_client import (
@@ -730,17 +755,21 @@ def register(app: FastAPI, ctx) -> None:
             if not alive and not status["launched_by_localm"]:
                 holder = comfy_port_holder(url, timeout=1.0)
                 if holder is not None:
-                    status["port_held"] = {"pid": holder["pid"], "name": holder["name"],
-                                           "message": comfy_port_held_message(url, holder)}
+                    status["port_held"] = OwnerFields(
+                        {"pid": holder["pid"], "name": holder["name"],
+                         "message": comfy_port_held_message(url, holder)}, owner_only=("pid", "name"))
             return status
 
         try:
-            return await run_in_threadpool_bounded(_check, timeout=_COMFY_STATUS_TIMEOUT_S)
+            status = await run_in_threadpool_bounded(_check, timeout=_COMFY_STATUS_TIMEOUT_S)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Checking ComfyUI status timed out: {e}") from e
+        from localm.inference.http_server import path_formatter
+        show = path_formatter(request)
+        return status if show is str else map_strings(status, show)
 
     @app.post("/v1/comfy/stop", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def post_comfy_stop():
+    async def post_comfy_stop(request: Request):
         """Stop ComfyUI: abort the in-flight render, clear the queue, free VRAM,
         and terminate the process localm launched (a ComfyUI the user started
         themselves is aborted but not terminated). Returns ``{ok, message}``;
@@ -751,10 +780,11 @@ def register(app: FastAPI, ctx) -> None:
                 stop_comfy, timeout=_COMFY_STOP_TIMEOUT_S)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Stopping ComfyUI timed out: {e}") from e
-        return {"ok": ok, "message": message}
+        from localm.inference.http_server import path_formatter
+        return {"ok": ok, "message": path_formatter(request)(message)}
 
     @app.post("/v1/comfy/restart", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def post_comfy_restart():
+    async def post_comfy_restart(request: Request):
         """Restart the ComfyUI localm launched: stop it, then launch it again
         with the configured launch command and working folder. Returns
         ``{ok, message}``; 504 if the restart times out."""
@@ -768,4 +798,5 @@ def register(app: FastAPI, ctx) -> None:
             ok, message = await run_in_threadpool_bounded(restart_comfy, timeout=budget)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Restarting ComfyUI timed out: {e}") from e
-        return {"ok": ok, "message": message}
+        from localm.inference.http_server import path_formatter
+        return {"ok": ok, "message": path_formatter(request)(message)}

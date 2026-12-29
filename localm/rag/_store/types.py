@@ -56,13 +56,6 @@ def removed_sentence(n: int) -> str:
             f"{'stays' if n == 1 else 'stay'} out")
 
 
-def kept_for_owner_sentence(n: int) -> str:
-    """The line that says indexed files were not read again because the run was not
-    the owner's, without their number *n*; empty for none."""
-    return ("Files with keys, passwords or certificates were not read again: only "
-            "the owner's own re-sync does that" if n else "")
-
-
 def not_indexed_summary(items: list, limit: int = 8) -> list[str]:
     """One line per reason among *items* (``{"path", "reason"}`` entries of an
     indexing result's ``not_indexed``), most frequent first: ``"200 binary or

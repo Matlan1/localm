@@ -106,6 +106,26 @@ test("three names stand in the line, a long one is cut, markup stays text", () =
   assert.match(s.feedEl.querySelector(".feed-final").textContent, /^Tests fail: <b>b<\/b>/);
 });
 
+for (const [code, words, expected] of [
+  ["en", "Do not run any tests.", 'not tested: the task says "Do not run any tests."'],
+  ["de", "Führe keine Tests aus.", "nicht getestet: in Ihrer Aufgabe steht „Führe keine Tests aus.“"],
+  ["es", "No ejecutes ninguna prueba.", "sin probar: la tarea dice «No ejecutes ninguna prueba.»"],
+  ["fr", "N'exécute aucun test.", "non testé : votre tâche dit « N'exécute aucun test. »"],
+  ["en", 'do not run <b>x</b> "a" „b“ «c»\n{names} $& now', 'not tested: the task says "do not run <b>x</b> "a" „b“ «c»\n{names} $& now"'],
+]) {
+  test(`the words of the task stand in the line in ${code}: ${words.slice(0, 20)}`, () => {
+    const { window: win } = loadApp();
+    if (code !== "en") runScript(win, `_catalog = ${readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8")};`);
+    const tests = { why: why("order", [words]) };
+    assert.ok(line("finished", tests, [], win).includes(`, ${expected} | `), line("finished", tests, [], win));
+    const s = { info: { id: "s", cwd: "Z:/p" }, feedEl: win.document.createElement("div"), pendingCards: [],
+                eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true };
+    win.handleCoderEvent(s, { type: "final", ok: true, end: "finished", text: "", turns: 1, total_tokens: 1, tests });
+    assert.equal(s.feedEl.querySelector(".feed-final b b"), null);
+    assert.ok(s.feedEl.querySelector(".feed-final").textContent.includes(expected));
+  });
+}
+
 for (const [code, expected] of [
   ["de", "Tests schlagen fehl: test_add (schon vor dieser Aufgabe, seit der letzten Änderung nicht noch einmal gelaufen) | geändert: calc.py"],
   ["es", "Fallan estas pruebas: test_add (ya antes de esta tarea, sin repetir desde el último cambio) | modificado: calc.py"],

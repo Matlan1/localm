@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import tarfile
 import threading
 import time
@@ -1093,8 +1094,10 @@ class TestSentToo:
 
     def test_an_open_one_stays_open(self, coll):
         self._send(coll, "k1")
-        assert self._send(coll, "k2") == "skip secrets.json (unchanged)"
-        assert self._finds(coll, "k3") and "sent_by" not in coll._meta["docs"]["upload:secrets.json"]
+        assert self._send(coll, "k2") == "indexed secrets.json (1 chunk)", "each key has its own"
+        docs = coll._meta["docs"]
+        assert self._finds(coll, "k3") and {d.get("by") for d in docs.values()} == {"k1", "k2"}
+        assert not any("sent_by" in d for d in docs.values()) and "upload:secrets.json" not in docs
 
     @pytest.mark.parametrize("force", [False, True])
     def test_an_archive_with_its_key_files(self, coll, tmp_path, force):
@@ -1121,12 +1124,13 @@ class TestSentToo:
         import base64
         files = [{"filename": "secrets.json", "content_b64": base64.b64encode(b"made up swordfish").decode()}]
         _post(app, "owner", "upload", files=files, embed=False)
-        assert _detail(app, "other")["docs"] == []
+        _open_document(app)
+        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:open.md"]
         assert "find it now" in _post(app, "other", "upload", files=files, embed=False)
         assert _post(app, "other", "query", query="swordfish")["hits"]
-        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:secrets.json"]
+        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:open.md", "upload:secrets.json"]
         assert "sent_by" not in json.dumps(_detail(app, "other"))
-        assert _detail(app, "owner")["docs"][0]["sent_by"] == 1
+        assert _detail(app, "owner")["docs"][1]["sent_by"] == 1
 
 
 class TestSearchByAnotherKey:
@@ -1264,6 +1268,13 @@ def _post(app, who, path, status=200, **body):
     raise AssertionError("job still running")
 
 
+def _open_document(app):
+    """A document every key is shown, so that the collection is there for them."""
+    import base64
+    _post(app, "owner", "upload", embed=False, files=[
+        {"filename": "open.md", "content_b64": base64.b64encode(b"for everybody").decode()}])
+
+
 def _detail(app, who):
     return app.state.client.get("/api/rag/collections/kb",
                                 headers=getattr(app.state, who)).json()
@@ -1299,7 +1310,6 @@ class TestRoutes:
     @pytest.mark.parametrize("path", ["add", "repair", "upload"])
     def test_another_keys_job_has_no_name_and_no_number(self, app, docs, path):
         import base64
-        import re
         z = _zip(docs / "b.zip", "a.md", "id_rsa", "x.pem")
         _post(app, "owner", "add", paths=[str(docs)], key_files=True, embed=False)
         (docs / "new.pem").write_text(FAKE, encoding="utf-8")
@@ -1313,7 +1323,7 @@ class TestRoutes:
         assert "left_out" not in events
         for name in ("b.zip", "new.pem", "x.pem", ".env", "passwords.txt", "id_rsa"):
             assert name not in log
-        assert ("not read again" in log) == (path == "repair")
+        assert "not read again" not in log
         assert not re.search(r"\d+ files? (with|that look)", log)
 
     def test_another_key_gets_the_same_sentence_with_and_without_key_files(self, app, docs):
@@ -1330,7 +1340,7 @@ class TestRoutes:
         log = _post(app, "other", "add", paths=[str(docs)], embed=False)
         assert "id_rsa" not in log and "passwords.txt" not in log and "left out" not in log
         d = _detail(app, "other")
-        assert "left_out" not in d and {k for doc in d["docs"] for k in doc} == {"path", "chunks"}
+        assert "left_out" not in d and {k for doc in d["docs"] for k in doc} == {"path", "chunks", "own"}
         _post(app, "other", "add", 403, paths=[str(docs)], key_files=True)
         _post(app, "other", "add", 400, paths=[str(docs / "passwords.txt")])
         hits = _post(app, "other", "query", query="MADE UP NOT KEY id_rsa passwords", k=20)
@@ -1347,6 +1357,7 @@ class TestRoutes:
 
     def test_a_link_the_owner_names_stays_closed_to_another_key(self, app, linked):
         _post(app, "owner", "add", paths=[str(linked / ".env")], embed=False)
+        _open_document(app)
         assert _post(app, "owner", "query", query="SECRETVAL")["hits"]
         assert _post(app, "other", "query", query="SECRETVAL")["hits"] == []
 
@@ -1359,10 +1370,11 @@ class TestRoutes:
         _post(app, "other", "add", paths=[str(tmp_path / ".localm")], embed=False)
         assert not [d for d in _detail(app, "owner")["docs"] if "chunks" in Path(d["path"]).name]
 
-    def test_another_keys_repair_of_key_files_only_says_why_nothing_happens(self, app, docs):
+    def test_another_keys_repair_answers_as_without_the_owners_key_files(self, app, docs):
         _post(app, "owner", "add", paths=[str(docs / ".env")], embed=False)
-        log = _post(app, "other", "repair", embed=False, confirm=True)
-        assert "not read again: only the owner" in log and ".env" not in log
+        _open_document(app)
+        said = _post(app, "other", "repair", 400, embed=False, confirm=True)["detail"]
+        assert said.startswith("Every document in 'kb' was added via upload")
 
     def test_uploads(self, app, tmp_path):
         import base64
@@ -1399,7 +1411,7 @@ class TestScheduledResync:
         assert "New files that look like keys" in out and "new.pem" not in out
         assert "New files" not in self._run(monkeypatch, owner="x", owner_is_owner_key=True)
 
-    def test_another_keys_job_says_what_it_did_not_read_again(self, app, docs, monkeypatch):
+    def test_another_keys_job_does_not_say_that_it_left_something(self, app, docs, monkeypatch):
         from localm.plugins.builtin.jobs import runner
         _post(app, "owner", "add", paths=[str(docs), str(docs / ".env")], embed=False)
         (docs / ".env").write_text("CHANGED made up", encoding="utf-8")
@@ -1408,8 +1420,8 @@ class TestScheduledResync:
         monkeypatch.setattr(runner, "_creator_rag_roots", lambda job: [])
         out = self._run(monkeypatch, owner="other")
         assert "CHANGED" not in _text(Collection("kb"))
-        assert "Files with keys, passwords or certificates were not read again" in out
-        assert "New files" not in out and "new.pem" not in out
+        assert out.startswith("re-synced 'kb': ") and "not read again" not in out
+        assert not re.search("keys|passwords|certificates|New files|new.pem", out)
 
     @pytest.fixture
     def gone(self, app, docs, linked):
@@ -1426,7 +1438,7 @@ class TestScheduledResync:
         monkeypatch.setattr(runner, "_creator_rag_roots", lambda job: [])
         for out in (self._run(monkeypatch, owner="x"), self._run(monkeypatch, owner="x")):
             assert f"{3 if owner else 1} document(s) are no longer on disk" in out and "notes.md" in out
-            assert (".env" in out, "dev-config" in out, "not listed here" in out) == (owner, owner, not owner)
+            assert (".env" in out, "dev-config" in out) == (owner, owner) and "not listed here" not in out
             assert ("3 chunks over" in out) == owner and ("chunk" in out) == owner
 
     def test_nor_do_the_lists_and_a_repair(self, gone):

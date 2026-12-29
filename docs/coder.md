@@ -180,8 +180,13 @@ conversation, whatever was approved before. The last line of a task then says `n
 
 A program you started yourself, such as a test watcher, still reacts to the changed files. Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.
 
-When your task itself says not to run the tests, the line at its end has a **Run the tests** button. It runs the tests of the changed
-files without asking the model. If they fail, **Keep fixing** comes next. The button is not there while **run nothing** is on.
+When your task itself says not to run the tests, or not to run anything, LocaLM starts none. The line at its end quotes your words and has a
+**Run the tests** button, which runs the tests of the changed files without asking the model. If they fail, **Keep fixing** comes next. The
+button is not there while **run nothing** is on.
+
+LocaLM hears common wordings in English, German, Spanish and French, such as "Do not run the tests", "Führe keine Tests aus", "No ejecutes
+nada" or "N'exécute pas les tests", and not every way to say it. **run nothing** works with any wording. The order holds for its task, or
+until a message of its own says "Now run the tests" while the agent works.
 
 For a single task in the terminal: `localm coder --run-nothing "TASK"`.
 
@@ -610,7 +615,7 @@ The agent saves its sessions by default. That differs from chat, which starts in
 | `log` | The same without the transcript |
 | `privacy` | Nothing by itself. The files the agent edits stay, of course. |
 
-In the transcript, **You** is what you typed. **LocaLM to the model** is what LocaLM added for the model: test results, lessons, attached
+In the transcript, **You** is what you typed, also as an answer to a question or as a note on a plan or step you refused. **LocaLM to the model** is what LocaLM added for the model: test results, lessons, attached
 files, reminders.
 
 Choose with `--mode privacy`, or with **What is kept** in the setup form. For all sessions, set **Saved from the coder** in

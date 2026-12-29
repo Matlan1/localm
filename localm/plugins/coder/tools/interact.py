@@ -89,6 +89,22 @@ def _stop_run(session: Any, reason: str) -> None:
         _display.print_warning(f"[stopped: {reason}]")
 
 
+def _options(options: Any) -> list[str]:
+    """The short answers that ask_user offers for its argument *options*."""
+    if isinstance(options, str):
+        options = options.splitlines()
+    said = [" ".join(str(o).split())[:MAX_OPTION] for o in options or () if isinstance(o, (str, int, float))]
+    return [o for o in said if o]
+
+
+def question_of(call: Any) -> str:
+    """The question of the ask_user *call* with its numbered options, "" for any other call."""
+    question = call.args.get("question") if call.name == "ask_user" else None
+    options = call.args.get("options")
+    return "\n".join([question.strip()[:MAX_QUESTION], *(f"{i}. {o}" for i, o in enumerate(
+        _options(options if isinstance(options, (str, list)) else None), 1))]) if isinstance(question, str) else ""
+
+
 def tool_ask_user(cwd: Path, question=None, options=None,
                   _session: Any = None, _interactive: bool = False) -> ToolResult:
     """Ask the user *question*, optionally offering numbered *options*, and
@@ -108,8 +124,7 @@ def tool_ask_user(cwd: Path, question=None, options=None,
                 isinstance(o, (str, int, float)) for o in options):
             return ToolResult.error(
                 "ask_user 'options' must be a list of short answer strings.")
-        opts = [" ".join(str(o).split())[:MAX_OPTION] for o in options]
-        opts = [o for o in opts if o]
+        opts = _options(options)
         if len(opts) > MAX_OPTIONS:
             return ToolResult.error(
                 f"ask_user takes at most {MAX_OPTIONS} options, got {len(opts)}.")
@@ -145,8 +160,9 @@ def tool_ask_user(cwd: Path, question=None, options=None,
         return ToolResult.success(
             "The user gave no answer. Decide yourself and state the "
             "assumption.", summary="no answer", outcome=NOTHING, why=because("no_answer"))
-    if opts and answer.isdigit() and 1 <= int(answer) <= len(opts):
-        answer = opts[int(answer) - 1]
+    picked = bool(opts) and answer.isdecimal() and 1 <= int(answer) <= len(opts)
+    number, answer = answer, opts[int(answer) - 1] if picked else answer
+    _session.note_answer(f"{int(number)}. {answer}" if picked else answer)
     return ToolResult.success(f"The user answered: {answer}",
                               summary=f"answer: {answer[:60]}")
 
@@ -265,6 +281,8 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
             "Plan mode stays on; give the plan as your final answer.")
 
     if verdict == "revise":
+        if feedback:
+            _session.note_answer(feedback)
         why = (f" The user's feedback: {feedback}" if feedback
                else " The user gave no reason; ask in your reply what to "
                     "change, or revise the plan.")

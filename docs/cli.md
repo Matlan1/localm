@@ -126,6 +126,7 @@ The model can also be a path to a `.gguf` file or a Hugging Face model folder.
 | `-m`, `--max-tokens N` | Longest answer in tokens | `max_tokens` (4096) |
 | `-t`, `--temperature N` | Randomness | `temperature` (0.8) |
 | `--sampler NAME[=VALUE]` | Turns on an [optional sampler](server-api.md#optional-samplers), such as `dry` against repetition. `NAME=off` turns off a saved one. Repeatable. | |
+| `--thinking CHOICE` | Whether the model thinks first: `on`, `off`, or `auto` for what it does by itself | the setting **Thinking** |
 | `--image FILE` | Adds a picture. Repeatable. | |
 | `--audio FILE` | Adds a recording. Formats other than WAV need the voice plugin's packages. Repeatable. | |
 | `-c`, `--ctx N` | Context window in tokens (GGUF) | automatic |
@@ -164,6 +165,7 @@ Type these in the chat:
 | `/save [FILE]` | Saves the conversation as JSON in the current folder (`chat.json`) |
 | `/temp N` | Temperature, 0 to 2 |
 | `/tokens N` | Longest answer in tokens |
+| `/thinking [CHOICE]` | Shows whether the model thinks first, or sets it: `on`, `off` or `auto` |
 | `/sampler [NAME[=VALUE]]` | Shows the optional samplers, or switches one |
 | `/generate-image TEXT` | Makes an image |
 | `/generate-music TAGS` | Makes music |
@@ -206,8 +208,9 @@ localm gui -H 0.0.0.0                  # for other devices in your network
 | `--tls-cert FILE`, `--tls-key FILE` | [Your own certificate](tls.md) (PEM). Give both. | LocaLM's own |
 | `--insecure` | Listens on the network without an API key | |
 
-- Without a model name, it loads **Model at start** from Settings > Model, otherwise the first chat model by name. In a terminal:
-  `localm config start_model MODEL`, or `:none` to start without one.
+- Without a model name, it loads **Model at start** from Settings > Model. If you have set none, it loads the first chat model by
+  name. If the one you set was removed, its file is missing or it cannot chat, LocaLM says so and starts without a model. In a
+  terminal: `localm config start_model MODEL`, or `:none` to start without one.
 - If this folder has a server already, `gui` opens that one, and switches the model if you name another. It refuses `--pull`, `--qr`,
   `--insecure`, the HTTPS options, and a different address or `--mode`.
 - `--ctx`, `--gpu-layers`, `--mmproj`, `--device`, `--debug` and `--keep-diagnostics` do not change a server that is already running.

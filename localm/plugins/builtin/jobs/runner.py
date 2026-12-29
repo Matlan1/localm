@@ -886,7 +886,8 @@ def _run_rag(job: Job) -> str:
     if not name:
         raise JobError("This rag job has no collection. Remove it and add it again with one.")
     coll = Collection(name)
-    if not coll.exists():
+    sender = None if _created_by_owner(job) else job.owner
+    if not coll.exists() or not coll.is_shown_to(sender):
         raise JobError(f"There is no collection '{name}'. Create it on the Knowledge page, "
                        "or remove this job.")
     key_roots = _creator_rag_roots(job)
@@ -894,13 +895,14 @@ def _run_rag(job: Job) -> str:
         raise JobRefused(
             "The key that created this job could not be re-confirmed at run "
             "time, so the job was not run")
-    if key_roots and not Collection.confined_to(name, key_roots):
+    if key_roots and not Collection.confined_to(name, key_roots, sender=sender):
         logger.warning("jobs: job %s was not run: its key's RAG folders do not "
                        "cover collection %s", job.id, name)
         raise JobRefused(
             f"The key that created this job is confined to RAG folders that do "
             f"not cover every document in '{name}', so the job was not run")
-    if not coll.roots() and not coll.documents():
+    docs = coll.documents()
+    if not docs and not coll.roots() or docs and coll.hidden_from(sender).issuperset(docs):
         return (f"'{name}' has nothing to re-sync: no indexed folders and no "
                 f"documents. Index a folder first "
                 f"(localm rag add {name} <folder>).")
@@ -920,13 +922,17 @@ def _run_rag(job: Job) -> str:
     try:
         result = coll.resync(embed_fn=embed_fn,
                              policy=indexing_policy(key_roots=key_roots, owner=owner),
-                             on_progress=_progress)
+                             on_progress=_progress, sender=sender)
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
         # collection. The scheduled tick waits a bounded time and then stands down,
         # recorded as an error rather than a quiet success. The next tick re-walks the
         # same folders.
         raise JobError(f"{e} The next scheduled run will pick this up.") from e
+    told = coll.folders_for(sender)
+    result["roots"] = told
+    for kind in ("unavailable_roots", "blocked_roots"):
+        result[kind] = [r for r in result[kind] if r["root"] in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
     if result["roots"] and len(skipped) >= len(result["roots"]):
         why = "; ".join(f"{r['root']}: {r['reason']}" for r in skipped[:5])
@@ -951,21 +957,19 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     collection to BM25.
 
     Without *owner* the text is for another key: the documents only the owner is told of
-    (``only_owner_is_told``) are neither named nor counted, nor are all chunks."""
+    (``only_owner_is_told``) are neither named nor counted, nor are all chunks, and it does
+    not say that there are some."""
     from localm.rag._store.leftout import only_owner_is_told
-    from localm.rag._store.types import count_noun, kept_for_owner_sentence
+    from localm.rag._store.types import count_noun
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
            + (f"{count_noun(result['chunks'], 'chunk')} over " if owner else "")
            + f"{len(result['roots'])} folder(s)"]
     owner_only = result.get("owner_only") or set()
-    kept_back = []
 
     def told(items: list, path=lambda item: item) -> list:
-        """The *items* this text may name; the others go to *kept_back*."""
-        hidden = [] if owner else [i for i in items if only_owner_is_told(path(i), owner_only)]
-        kept_back.extend(hidden)
-        return [i for i in items if i not in hidden]
+        """The *items* this text may name."""
+        return [i for i in items if owner or not only_owner_is_told(path(i), owner_only)]
 
     missing, restored, pruned = (told(result[k]) for k in ("missing", "restored", "pruned"))
     still_gone = sorted({*missing, *told(result.get("still_missing") or [])})
@@ -993,8 +997,6 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
                    f"(nothing under it was indexed or flagged)")
     not_indexed = told(result.get("not_indexed") or [], lambda i: i["path"])
     failed = told(result["failed"], lambda f: f["path"])
-    if kept_back:
-        out.append("Files that look like keys, passwords or certificates are not listed here.")
     if not_indexed:
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")
@@ -1003,9 +1005,6 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
         # No names and no number.
         out.append("New files that look like keys, passwords or certificates were "
                    "left out. The Knowledge page lists them under Info.")
-    kept = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
-    if kept:
-        out.append(kept)
     if failed:
         out.append(f"{len(failed)} file(s) failed:")
         out.extend(f"  {f['path']}: {f['error']}" for f in failed[:10])
@@ -1377,6 +1376,21 @@ def _run_coder(job: Job, *, engine=None) -> str:
     # A scheduled run has nobody to ask about its background jobs.
     agent.job_questions = False
     ended = False
+    closed = False
+
+    def close_agent() -> None:
+        nonlocal closed
+        close = getattr(agent, "close", None)
+        if closed or not callable(close):
+            return
+        closed = True
+        try:
+            close()
+        except Exception as e:
+            # Surface, rather than silence, a failed cleanup. Best-effort: the job
+            # result is unaffected.
+            logger.warning("coder agent cleanup failed: %s", e)
+
     live = _current_live_run()
     if live is not None:
         live.agent = agent
@@ -1426,6 +1440,11 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if job_lines:
             text = "\n".join(f"[background job] {line}" for line in job_lines)
             out = f"{out}\n\n{text}" if out else text
+        # Closed here so that a transcript that cannot be written is part of the output.
+        close_agent()
+        lost = getattr(agent, "transcript_error", None)
+        if lost:
+            out = f"{out}\n\n[transcript] not written: {lost}" if out else f"[transcript] not written: {lost}"
         if live is not None and live.stopped:
             raise RunStopped(out)
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
@@ -1441,14 +1460,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if not ended:
             from localm.plugins.coder.runner import end_background_jobs
             end_background_jobs(agent)
-        close = getattr(agent, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception as e:
-                # Surface, rather than silence, a failed cleanup. Best-effort: the job
-                # result is unaffected.
-                logger.warning("coder agent cleanup failed: %s", e)
+        close_agent()
 
 
 def _coder_backend(job: Job):

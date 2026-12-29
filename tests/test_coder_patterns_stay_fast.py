@@ -254,7 +254,7 @@ def _took(pattern: re.Pattern, at_start: str, text) -> float:
 
 def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
     """Whether *pattern* needs much more than four times as long for four times the text, in two of three tries, also behind the
-    greatest number of repetitions it allows, and more than twice as long per character for eight times the text."""
+    greatest number of repetitions it allows, and four times as long per character for eight times the text."""
     def much_longer(size: int) -> bool:
         return sum(min(_took(pattern, at_start, text_of(4 * size)) for _ in range(2)) >= 9 * min(
             _took(pattern, at_start, text_of(size)) for _ in range(3)) for _ in range(3)) >= 2
@@ -266,7 +266,7 @@ def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
         return False
     said = pattern.pattern if isinstance(pattern.pattern, str) else pattern.pattern.decode("latin-1")
     behind = 4 * max(map(int, re.findall(r"\{\d*,(\d+)\}", said)), default=0)
-    return (behind <= size or much_longer(behind)) and min(_took(pattern, at_start, text_of(8 * size)) for _ in range(2)) >= 18 * min(
+    return (behind <= size or much_longer(behind)) and min(_took(pattern, at_start, text_of(8 * size)) for _ in range(2)) >= 32 * min(
         _took(pattern, at_start, text_of(size)) for _ in range(3))
 
 
@@ -304,6 +304,13 @@ def test_a_disturbed_measurement_calls_no_pattern_slow(monkeypatch):
     """Every text takes as long as its length says; those of 9,000 to 20,000 characters seem to take 20 times that."""
     monkeypatch.setitem(globals(), "_took", lambda pattern, at_start, text: len(text) * 4e-7 * (20 if 9_000 < len(text) < 20_000 else 1))
     assert not _grows(re.compile("a"), "", lambda size: "a" * size)
+
+
+@pytest.mark.parametrize("power, slow", [(1, False), (2, True)])
+def test_a_long_text_may_cost_more_per_character_once(monkeypatch, power, slow):
+    """From 9,000 characters on each character takes 2.5 times as long, as when the memory for a longer text is claimed anew."""
+    monkeypatch.setitem(globals(), "_took", lambda pattern, at_start, text: (len(text) / 2_500) ** power * (0.0025 if len(text) > 9_000 else 0.001))
+    assert _grows(re.compile("a"), "", lambda size: "a" * size) is slow
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows measures the time of a thread in steps of 15.6 ms")

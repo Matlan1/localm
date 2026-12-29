@@ -181,6 +181,7 @@ def test_declining_the_offer_loads_its_own_copy(world, monkeypatch):
     spawned = _no_spawn(monkeypatch)
     monkeypatch.setattr(_main.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(_main.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: True)
     asked = []
     monkeypatch.setattr(click, "confirm",
                         lambda text, default=None: asked.append(text) or False)
@@ -196,6 +197,7 @@ def test_credential_is_sent_only_after_the_user_agreed(world, monkeypatch):
     _no_spawn(monkeypatch)
     monkeypatch.setattr(_main.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(_main.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: True)
     seen_at_question = []
     monkeypatch.setattr(
         click, "confirm",

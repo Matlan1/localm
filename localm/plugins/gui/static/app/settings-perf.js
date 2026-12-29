@@ -9,6 +9,7 @@
 import { iconEl } from "./icons.js";
 import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, sendingIn, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
+import { hasThinking, noteThinking, parseThinkingHeader } from "./chat-thinking.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, selectedModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
@@ -2427,7 +2428,9 @@ export const pluginCommands = { map: {}, suggest: true };
 // whether the GUI shows host-path config fields and the host file browser. The
 // server ALWAYS enforces - this only avoids rendering dead controls. Defaults to
 // "none" (safe) until the first capabilities load resolves it.
-export const caps = { fsAccess: "none", fsSave: false, networkBind: false, modelScan: false };
+// `knowledge`: what this key may do with Knowledge: "all", "add" (search, and add, change
+// or remove only its own), "search" or "" (nothing).
+export const caps = { fsAccess: "none", fsSave: false, networkBind: false, modelScan: false, knowledge: "all" };
 
 // Resolves once the FIRST /api/capabilities load has finished, whatever it found.
 // `caps` starts at the SAFE default, so a consumer that reads it before that load
@@ -2542,6 +2545,7 @@ export async function refreshPluginCommands() {
     caps.fsSave = data.fs_save === true;
     caps.networkBind = data.network_bind === true;
     caps.modelScan = data.model_scan === true;
+    caps.knowledge = data.knowledge ?? "all";
     setRights(data);
     _step("chat boxes", syncChatRights);
     // The rail comes first, from the plugins whose tab needs no client module, so
@@ -3213,13 +3217,14 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // consecutive botched calls already re-prompted, `ask` the cached net policy,
   // `services` the last webServices answer (unset until a search is asked for),
   // `searchDenied` whether the question about services was denied in this send,
+  // `thought` whether any round of this send came with thinking,
   // `repaired` whether the pending-action repair ran, and `final` that the next
   // completion is the tool-free last one of this send.
   if (!web) {
     if (webAccessOn()) await refreshWebPolicy();
     web = { seen: new Set(), putOff: new Set(), found: new Set(), lookups: 0, stale: 0,
             formatRepairs: 0, ask: null, repaired: false, final: false,
-            evidence: false, max: webMaxLookups() };
+            evidence: false, thought: false, max: webMaxLookups() };
   }
   const contextRouting = await maybeCompactConversation(conv, signal);
   if (signal.aborted) return { stopped: true };
@@ -3373,6 +3378,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // The samplers saved in Settings count in this chat; one the answering model
   // cannot run is left out.
   body.sampler_options = { use_saved: true, skip_unsupported: true };
+  // The chat's own choice; without one the server takes the value of Settings.
+  if (params.thinking === "auto") body.sampler_options.saved_thinking = false;
+  else if (params.thinking) body.chat_template_kwargs = { enable_thinking: params.thinking === "on" };
   if (contextRouting && contextRouting.minContext) body.min_context = contextRouting.minContext;
   for (const k of ["temperature", "top_p", "top_k", "repeat_penalty",
                    "max_tokens", "seed"]) {
@@ -3429,6 +3437,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let unreachable = false;   // the request or its stream ended without an answer from the server
   let pinGone = false;   // the chat's pinned model is no longer registered
   let samplerReport = null;   // what became of the samplers (X-Localm-Samplers)
+  let askedThinking = params.thinking;   // the chat's choice, else what the server says was in force
   let memUsed = null;   // F11: server's "used N memories" summary (X-Localm-Memory)
   let routing = null;   // which model answered, when not the one asked for
   let serverCompacted = false;
@@ -3486,6 +3495,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     memUsed = parseMemoryHeader(r);   // F11: read before the body stream
     routing = parseRoutingHeader(r);
     samplerReport = parseSamplerHeader(r);
+    askedThinking = params.thinking || parseThinkingHeader(r);
     serverCompacted = !!(r.headers && typeof r.headers.get === "function"
         && r.headers.get("X-Localm-Context-Compacted"));
     let streamErr = null;
@@ -3516,6 +3526,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           memUsed = parseMemoryHeader(inStream) || memUsed;
           routing = parseRoutingHeader(inStream) || routing;
           samplerReport = parseSamplerHeader(inStream) || samplerReport;
+          askedThinking = params.thinking || parseThinkingHeader(inStream) || askedThinking;
           if (inStream.headers.get("X-Localm-Context-Compacted")) serverCompacted = true;
         }
         if (chunk.localm_error) {
@@ -3722,6 +3733,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // marks the conversation as server-compacted unless the reply failed.
   if (serverCompacted && readOk && finishReason !== "error") conv.serverCompacted = true;
   const outcome = { stopped: aborted, unreachable };
+  const inRound = hasThinking(reasoning, full);
+  if (inRound || (inRound === null && !web.thought)) web.thought = inRound;
   if (pinGone) {
     dropLive();
     renderChat();
@@ -3775,6 +3788,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         model: answeredBy || undefined,
         stopped: true,
       };
+      noteThinking(reply, askedThinking, web.thought, false);
       if (routedNote) reply.routed = routedNote;
       if (samplerReport) reply.samplers = samplerReport;
       if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
@@ -3838,6 +3852,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       model: answeredBy || undefined,
       failed: true,
     };
+    noteThinking(failedReply, askedThinking, web.thought, false);
     if (routedNote) failedReply.routed = routedNote;
     if (usage) failedReply.usage = usage;
     conv.messages.push(failedReply);
@@ -3900,6 +3915,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     reply.content = thought ? "<think>\n" + thought + "\n</think>\n" + finalText : finalText;
     reply.webUnfinished = true;
   }
+  if (reply.cut) noteThinking(reply, askedThinking, web.thought, false);
   conv.messages.push(reply);
   dropLive();
   saveConversations(conv);
@@ -4044,6 +4060,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   }
   if (webEnabled && web.lookups > 0 && !web.evidence && finalText.trim()) {
     reply.noWebEvidence = true;
+    saveConversations(conv);
+    renderChat();
+  }
+  noteThinking(reply, askedThinking, web.thought, !reply.truncated);
+  if (reply.thinkingNote) {
     saveConversations(conv);
     renderChat();
   }
