@@ -9,6 +9,7 @@ import io
 import json
 import pickle
 import struct
+import time
 import zipfile
 from pathlib import Path
 
@@ -279,6 +280,48 @@ def test_invisible_tag_characters_are_found():
 def test_python_object_access_is_found():
     src = "{{ ''.__class__.__mro__[1].__subclasses__() }}"
     assert "template-python-gadget" in {f.code for f in lint_chat_template(src)}
+
+
+@pytest.mark.parametrize("src", [
+    '{{ lipsum|attr(("__GLOBALS__")|lower) }}',
+    '{% set a = "__GLOBALS__" %}{{ lipsum|attr(a|lower) }}',
+    '{% set a = "__globalz__" %}{{ lipsum|attr(a|replace("z","s")) }}',
+    '{{ lipsum|attr(("__globals__x__")[:11]) }}',
+    '{% for a in ["__GLOBALS__"] %}{{ lipsum|attr(a|lower) }}{% endfor %}',
+    '{{ (lipsum|attr("__globals__"))["__builtins__"]["__import__"]("os").name }}',
+    "{{ x['__class__'] }}",
+    "{{ {'r': '__globals__'}.r }}",
+    "{{ {'r': '__GLOBALS__'}.r|lower }}",
+    "{{ {'r': '___class__'}.r[1:] }}",
+    "{% if a == '__ssalc__'[::-1] %}{% endif %}",
+    "{% if a == '__class__' %}{% endif %}",
+    "{{ '__sentinel__'|replace('sentinel','class') }}",
+    "{{ lipsum|attr('__sentinel__') }}",
+    "{% if x == '__sentinel__' ~ y %}{% endif %}",
+    '{{ x.__anything__ }}',
+    "{% if role == '__sentinel__' %}{% endif %}{{ ''.__class__ }}",
+    "{{ {'role': '__sentinel__'}.__init__ }}",
+])
+def test_a_python_name_or_a_word_that_is_more_than_a_value_is_found(src):
+    assert "template-python-gadget" in {f.code for f in lint_chat_template(src)}
+
+
+@pytest.mark.parametrize("src", [
+    "{% for m in messages + [{'role': '__sentinel__'}] %}{% endfor %}",
+    "{% if message['role'] != '__sentinel__' %}{% endif %}",
+    '{% if "__sentinel__" == message.role %}{% endif %}',
+    "{%- if role == '__sentinel__' and tools -%}{% endif %}",
+    "{% set turns = [{'role': '__sentinel__', 'content': ''}] %}",
+])
+def test_a_quoted_word_that_is_only_a_value_is_not_python_access(src):
+    assert lint_chat_template(src) == []
+
+
+def test_many_quoted_values_are_read_in_linear_time():
+    src = "{% if a == '__b__' " + ("or a == '__b__'" + " " * 50) * 3000 + "%}{% endif %}"
+    start = time.perf_counter()
+    assert lint_chat_template(src) == []
+    assert time.perf_counter() - start < 2.0
 
 
 def test_a_hugging_face_folder_template_is_linted(tmp_path):

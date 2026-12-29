@@ -29,7 +29,7 @@ from . import folder_code
 from .gguf import (PRISMML_TYPES, _fmt_bytes, _starts_with_gguf_magic, scan_gguf,
                    split_gguf_parts)
 from .gguf_dead_bytes import NO_RULE
-from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
+from .template_lint import (CLEAN_HOLDS_FROM, LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
                             SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS,
                             SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS, SKIP_UNUSED,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
@@ -689,12 +689,13 @@ def _judged_by_plain_names(rec: dict, path: Path) -> bool:
 def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:
     """``(state, record)`` of the integrity record on registry *entry*:
     ``missing`` (none), ``unreadable`` (not the shape this localm writes),
-    ``stale`` (another scanner version, or with *path* given the files changed
-    since), ``pending`` (a scan started and did not finish), or ``fresh``.
+    ``stale`` (another scanner version, except a result with nothing found from
+    ``CLEAN_HOLDS_FROM`` on; or with *path* given the files changed since), ``pending`` (a scan started and did not finish), or ``fresh``.
     *record* is the stored dict for every state but ``missing`` and
     ``unreadable``, for ``fresh`` with its lines as ``_for_people`` gives them. A record with findings or an unfinished check of unchanged files stays
     ``fresh`` after the scanner, the loader or the own-code setting changed, and then carries
-    ``outdated`` (True): only a result with nothing found goes ``stale`` for those. A
+    ``outdated`` (True): only a result with nothing found goes ``stale`` for those, and for
+    a changed scanner only one from before ``CLEAN_HOLDS_FROM``. A
     record that ``_judged_by_plain_names`` is ``stale``. Never raises."""
     rec = entry.get(INTEGRITY_KEY) if isinstance(entry, dict) else None
     if rec is None:
@@ -706,7 +707,9 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
     if rec.get("scanner") != SCANNER_VERSION:
         if _keeps_a_problem(rec, path):
             return STATE_FRESH, {**_for_people(rec), "outdated": True}
-        return STATE_STALE, rec
+        if not (rec.get("scanner") in range(CLEAN_HOLDS_FROM, SCANNER_VERSION) and _record_valid(rec)
+                and rec["verdict"] in (VERDICT_CLEAN, VERDICT_PARTIAL)):
+            return STATE_STALE, rec
     if not _record_valid(rec):
         return STATE_UNREADABLE, None
     if path is not None and not stamp_current(path, rec.get("stamp")):

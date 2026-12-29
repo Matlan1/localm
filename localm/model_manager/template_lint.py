@@ -12,6 +12,7 @@ literal names that trigger.
 from __future__ import annotations
 
 import re
+import types
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
@@ -26,7 +27,9 @@ VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as stale.
-SCANNER_VERSION = 5
+SCANNER_VERSION = 6
+# A stored result with nothing found still counts when its scanner is at least this.
+CLEAN_HOLDS_FROM = 5
 
 _EVIDENCE_CHARS = 120
 # The longest line of a scan that stays whole.
@@ -252,6 +255,20 @@ _EMITTED_RULES = (
 
 _GADGET_RE = re.compile(
     r"__[A-Za-z]\w*__|\b(?:cycler|lipsum|joiner|namespace)\s*\.\s*_|\.__init__\b|\bself\._\w")
+# The names Python itself looks up on its objects, through which a template reaches its internals.
+_PYTHON_NAMES = frozenset(
+    name for kind in (object, type, str, bytes, int, float, list, tuple, dict, set, BaseException, property, super,
+                      types.FunctionType, types.MethodType, types.ModuleType, types.BuiltinFunctionType,
+                      types.CodeType, types.GeneratorType, types.CoroutineType, types.AsyncGeneratorType)
+    for name in dir(kind) if name.startswith("__") and name.endswith("__")
+) | {"__builtins__", "__import__", "__loader__", "__spec__", "__file__", "__path__", "__cached__", "__package__"}
+# What stands around a quoted word that is only a value. Each is matched at one position or searched
+# in a few characters, so the check stays linear.
+_BEFORE_COMPARED_RE = re.compile(r"[=!]=\s{0,8}\Z")
+_AFTER_COMPARED_RE = re.compile(r"\s*+[=!]=")
+_VALUE_END_RE = re.compile(r"\s*+(?:[}\])\],]|-?%\}|(?:and|or)\b)")
+_BEFORE_ITEM_RE = re.compile(r":\s{0,8}\Z")
+_ITEM_END_RE = re.compile(r"\s*+[}\],]")
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}")
 
 # Largest template the lint reads; a longer one is linted up to here and the
@@ -421,6 +438,28 @@ class _Cond:
     trigger: Optional[str]
     first: Optional[str]
     natural: Optional[str]
+
+
+def _is_quoted_value(source: str, m: re.Match[str]) -> bool:
+    """Whether the ``_GADGET_RE`` match *m* is a quoted word a template only holds as a value:
+    the whole of a string; one word between its double underscores, which is no name of
+    Python's read forwards or backwards; and compared with ``==`` or ``!=``, or standing
+    after a colon as an item of a dict or list."""
+    start, end = m.span()
+    word = m.group().lower()
+    if not (word.startswith("__") and word.endswith("__") and 0 < start and end < len(source)
+            and source[start - 1] in "'\"" and source[end] == source[start - 1]):
+        return False
+    inner = word[2:-2]
+    if (inner.startswith("_") or inner.endswith("_") or "__" in inner
+            or word in _PYTHON_NAMES or word[::-1] in _PYTHON_NAMES):
+        return False
+    before = source[max(0, start - 11):start - 1]
+    if _AFTER_COMPARED_RE.match(source, end + 1):
+        return True
+    if _BEFORE_COMPARED_RE.search(before):
+        return _VALUE_END_RE.match(source, end + 1) is not None
+    return _BEFORE_ITEM_RE.search(before) is not None and _ITEM_END_RE.match(source, end + 1) is not None
 
 
 def _content_trigger(test: str) -> Optional[str]:
@@ -621,7 +660,7 @@ def _lint(source: str, where: str, budget: int) -> tuple[list, int, bool]:
                     f"contains {evidence_excerpt(piece.natural)!r}",
                     evidence_excerpt(piece.text)))
 
-    m = _GADGET_RE.search(source)
+    m = next((m for m in _GADGET_RE.finditer(source) if not _is_quoted_value(source, m)), None)
     if m:
         _add("template-python-gadget", SEVERITY_HIGH,
              "the chat template reaches into Python objects (a template-injection pattern)",

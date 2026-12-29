@@ -169,13 +169,14 @@ def test_changing_the_setting_makes_the_stored_result_stale(tmp_path, trust):
     assert model_scan.integrity_state(entry, folder)[0] == model_scan.STATE_STALE
 
 
-def test_a_result_from_an_older_scanner_is_stale(tmp_path, trust):
+@pytest.mark.parametrize("scanner, state", [(model_scan.CLEAN_HOLDS_FROM - 1, model_scan.STATE_STALE),
+                                            (model_scan.CLEAN_HOLDS_FROM, model_scan.STATE_FRESH)])
+def test_a_clean_result_from_an_older_scanner_holds_from_a_version_on(tmp_path, trust, scanner, state):
     folder = _folder(tmp_path)
     record = model_scan.result_record(model_scan.scan_model_path(folder),
                                       model_scan.file_stamp(folder))
-    record["scanner"] = model_scan.SCANNER_VERSION - 1
-    assert model_scan.integrity_state({model_scan.INTEGRITY_KEY: record}, folder)[0] == \
-        model_scan.STATE_STALE
+    record["scanner"] = scanner
+    assert model_scan.integrity_state({model_scan.INTEGRITY_KEY: record}, folder)[0] == state
 
 
 def test_the_loader_refuses_a_folder_whose_only_code_is_custom_generate(tmp_path, monkeypatch):
