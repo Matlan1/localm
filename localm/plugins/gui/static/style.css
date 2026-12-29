@@ -1027,7 +1027,8 @@ pre:hover .canvas-btn { opacity: 1; }
   cursor: pointer; font-size: 12px; padding: 0;
 }
 .composer-row .composer-action:hover { color: var(--accent); }
-.composer-row select.composer-action { max-width: 100%; text-overflow: ellipsis; }
+.composer-row > span:has(> select) { min-width: 0; }
+.composer-row select.composer-action { max-width: 100%; text-overflow: ellipsis; field-sizing: content; }
 .composer-row select.composer-action option { background: var(--bg-raised); color: var(--text); }
 .composer-row .composer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 #coder-plan.active, #coder-run-nothing.active {
