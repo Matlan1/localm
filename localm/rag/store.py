@@ -504,9 +504,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         Returns the ``add_paths`` counters plus ``missing`` (newly flagged),
         ``still_missing`` (flagged by an earlier run and still gone),
         ``missing_total``, ``restored``, ``pruned``, ``roots``,
-        ``unavailable_roots`` and ``blocked_roots`` (each ``{root, reason}``), and
+        ``unavailable_roots`` and ``blocked_roots`` (each ``{root, reason}``),
         ``vector_degrade_reason`` (why semantic search is degraded after this run,
-        None when it is fine).
+        None when it is fine), and ``owner_only`` (``owner_only()`` before anything was
+        pruned; empty for the owner's own run).
         """
         prepared, scan = self._prepare_resync_reads(
             describe_image_fn=describe_image_fn,

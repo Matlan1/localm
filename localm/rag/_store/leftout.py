@@ -19,7 +19,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
-from .confine import is_own_secret
+from .confine import is_credential_path, is_own_secret
 
 
 # meta.json blocks: what was left out per folder, the key files of each archive
@@ -60,6 +60,12 @@ def names_key_file(path: str) -> bool:
     writes it."""
     return (is_secret_index_name(member_parts(path)[-1].rpartition(": ")[2])
             or is_own_secret(path))
+
+
+def only_owner_is_told(path: str, owner_only: set) -> bool:
+    """Whether nobody but the owner is told of the file *path*: a document of *owner_only*
+    (``Collection.owner_only``), or one with the name of a key file or in a credential folder."""
+    return path in owner_only or names_key_file(path) or is_credential_path(path)
 
 
 def _below(path: str, root: str) -> bool:
@@ -363,6 +369,13 @@ class _CollectionLeftOut:
             if own := secret_entries_in(held):
                 out.setdefault(source, set()).update(own)
         return out
+
+    def owner_only(self) -> set:
+        """The indexed key files, as far as meta.json says (``only_for_owner``): documents
+        nobody but the owner is told of."""
+        archives = tidy_left_out(dict(self._meta)).get(_ARCHIVES) or {}
+        return {source for source, entry in (self._meta.get("docs") or {}).items()
+                if only_for_owner(source, entry, archives.get(source)) == "key"}
 
     def _closed_sources(self) -> set:
         """The documents only the owner may search: key files, and archives holding
