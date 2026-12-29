@@ -366,11 +366,14 @@ A test run that prints nothing and uses no processor time for 5 minutes is stopp
 ### Checks on every edit
 
 LocaLM checks the syntax after each edit and tells the agent about new errors. An edit that breaks a working Python or TOML file is
-usually refused. In a Python file it also names mistakes that break the file when it runs, for example an undefined name, too few
-values for `%` or `format()`, or `is` with a text. LocaLM looks for them itself: no program of your project starts for that, and the
-settings of your project's linters are not read. A `# noqa` comment switches a line off. Unused imports and other questions of style
-are left to the [linters](#linters-and-formatters) at the end of a task. Turn the look for mistakes off with `diagnostics = false` in
-the [project settings](#project-settings).
+usually refused.
+
+In a Python file it also names mistakes that break the file when it runs, for example an undefined name, too few values for `%` or
+`format()`, or `is` with a text. LocaLM looks for them itself: no program of your project starts for that, and the settings of your
+project's linters are not read. A `# noqa` comment switches a line off.
+
+Unused imports and other questions of style are left to the [linters](#linters-and-formatters) at the end of a task. Turn the look
+for mistakes off with `diagnostics = false` in the [project settings](#project-settings).
 
 ### Linters and formatters
 
