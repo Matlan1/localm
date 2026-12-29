@@ -6834,13 +6834,14 @@ def model_for_restart() -> str:
     ``{"model": <name, "" for none>, "loaded": <bool>}``. ``loaded`` is True for the model
     in use and for one still being loaded, False for one that was unloaded and that a
     request naming no model loads again. A model that is not in the registry goes by the
-    path of its file."""
+    full path of its file."""
     name = _active_model_name or _switch_loading
     loaded = bool(name)
     name = name or _last_active_model_name or _default_model_name or ""
     from localm.config import load_registry
     if name and name not in load_registry():
-        name = str(getattr(_engines.get(name), "model_path", None) or name)
+        path = getattr(_engines.get(name), "model_path", None)
+        name = os.path.abspath(path) if path else name
     return json.dumps({"model": name, "loaded": loaded})
 
 

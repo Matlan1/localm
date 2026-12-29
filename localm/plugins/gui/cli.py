@@ -1290,10 +1290,11 @@ def _model_of_mmproj(named, model, registry, before: dict | None):
     the one *named* on the command line, which can be another one by then."""
     if before is None or not named:
         return model
+    import os
     from localm.model_manager.registry import get_operator_model_info, operator_model_name
     named = operator_model_name(named, reg=registry)
     info = None if named in registry else get_operator_model_info(named)
-    return model if info and str(info[0]) == model else named
+    return model if info and os.path.abspath(info[0]) == model else named
 
 
 def _apply_context_reserve(engine, tokens) -> None:

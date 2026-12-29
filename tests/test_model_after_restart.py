@@ -55,9 +55,11 @@ def test_the_next_server_is_told_what_was_loaded(server, names, told):
     assert {name: os.environ.get(name) for name in before} == before
 
 
-def test_a_model_outside_the_list_goes_by_its_file(server):
-    server(active="loose", engines={"loose": SimpleNamespace(model_path="D:/m/loose.gguf")})
-    assert json.loads(hs.model_for_restart()) == {"model": "D:/m/loose.gguf", "loaded": True}
+def test_a_model_outside_the_list_goes_by_the_full_path_of_its_file(server):
+    server(active="loose", engines={"loose": SimpleNamespace(model_path="m/loose.gguf")})
+    assert json.loads(hs.model_for_restart()) == {"model": os.path.abspath("m/loose.gguf"), "loaded": True}
+    server(active="gone")
+    assert json.loads(hs.model_for_restart()) == {"model": "gone", "loaded": True}
 
 
 def test_a_restart_goes_on_when_the_model_cannot_be_told(server, monkeypatch, caplog):
