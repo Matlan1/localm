@@ -25,7 +25,7 @@ from . import languages
 from .shown_tests import Shown, shown_tests
 from .testresults import narrows
 from .testrunners import TEST_IDLE_TIMEOUT_S
-from . import textfile
+from localm import textfile
 
 # The code whose covering tests are looked up: ending -> test family.
 _CODE_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files for ending in lang.used_in("reminded")}

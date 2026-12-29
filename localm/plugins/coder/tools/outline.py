@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from .. import textfile
+from localm import textfile
 from ..indexer import _shown
 from ..outline import format_outline, outline_source, supported_suffixes
 from .base import _MAX_OUTPUT, ToolResult, _confine

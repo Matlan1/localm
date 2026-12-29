@@ -1282,6 +1282,7 @@ class CoderSession:
         like a memory that is simply empty.
         """
         from localm.plugins.coder.memory import find_memory_file, memory_warning
+        from localm import textfile
         p = find_memory_file(self.cwd)
         hidden = self.agent._data_hidden()
         kept = hidden is not None and p is not None and hidden(p)
@@ -1291,9 +1292,13 @@ class CoderSession:
         unreadable = False
         if p is not None:
             try:
-                text = p.read_text(encoding="utf-8")
+                loaded = textfile.load(p.read_bytes())
             except OSError:
+                loaded = None
+            if loaded is None:
                 unreadable = True
+            else:
+                text = textfile.line_feeds(loaded.text)
         return {
             "path": str(p) if p is not None else None,
             "exists": p is not None,

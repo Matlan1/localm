@@ -15,7 +15,7 @@ from typing import Iterable, Optional
 
 from localm.pathsafe import is_unc_or_device_path
 
-from . import textfile
+from localm import textfile
 
 
 _NO_NEWLINE_MARKER = "\\ No newline at end of file\n"

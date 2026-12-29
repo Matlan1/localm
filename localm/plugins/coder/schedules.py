@@ -19,7 +19,8 @@ from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
-from . import schedule_choices, schedule_rights, textfile
+from localm import textfile
+from . import schedule_choices, schedule_rights
 from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
 

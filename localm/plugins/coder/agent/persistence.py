@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
 from localm.storekit import atomic_write, replace_file
-from .. import textfile
+from localm import textfile
 from ..indexer import ProjectMap
 from ..audit import SessionMode
 from ..backends.record import ProviderRecord

@@ -42,7 +42,7 @@ from ..hooks import Objections
 from ..said import STEERING
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
-from .. import textfile
+from localm import textfile
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order

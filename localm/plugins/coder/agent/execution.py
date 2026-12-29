@@ -33,7 +33,7 @@ from ..display import (
     SEARCH_WIKIPEDIA, NamesOff, SearchQuestion, confirm_search, names_off, offering_search_choice,
     search_question, taking_names_off, visible,
 )
-from .. import textfile
+from localm import textfile
 from ..diffutil import (
     compute_multifile_diff, compute_search_replace_diff, compute_tool_diff, leading_diffs, line_feeds, planned_texts, unified_diff_lines,
     read_old_content_checked, resolve_new_content,

@@ -36,7 +36,7 @@ from .base import (
 # The indexer's skip and file-type tables, shared so grep and the project map
 # classify files the same way.
 from .. import data_guard as _data_guard
-from .. import textfile
+from localm import textfile
 from ..indexer import _SKIP_DIRS, _TEXT_EXTS
 from ..languages import endings as _endings
 from .._patch import closest_snippet as _closest_snippet

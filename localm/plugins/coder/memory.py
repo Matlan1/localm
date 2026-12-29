@@ -35,6 +35,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from localm import textfile
+
 
 _CANDIDATES = ["LOCALCODER.md", ".localcoder/memory.md"]
 
@@ -285,9 +287,18 @@ def _read_injectable(p: Optional[Path]) -> tuple:
     if p is None:
         return "", False
     try:
-        return p.read_text(encoding="utf-8").strip(), False
+        return textfile.line_feeds(_notes_file_text(p).text).strip(), False
     except OSError:
         return "", True
+
+
+def _notes_file_text(p: Path) -> textfile.TextFile:
+    """The file *p* as text, in whatever encoding it has (``textfile.load``).
+    Raises OSError when it cannot be read or is no text."""
+    loaded = textfile.load(p.read_bytes())
+    if loaded is None:
+        raise OSError(f"{p} is not a text file")
+    return loaded
 
 
 _MEMORY_REMEDY = "Trim it, or use /forget <pattern> to drop stale entries."
@@ -427,18 +438,21 @@ def is_remembered(cwd: Path, text: str) -> bool:
     if p is None or not p.is_file():
         return False
     try:
-        lines = p.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
+        lines = _notes_file_text(p).text.splitlines()
+    except OSError:
         return False
     return f"- {text.strip()}" in lines
 
 
-def _save_notes(p: Path, text: str) -> None:
-    """Make the notes file *p* hold *text*, in UTF-8 with the system's line
-    endings: all of it, or what it held before (:func:`~localm.storekit.replace_file`).
-    Raises OSError."""
+def _save_notes(p: Path, text: str, like: textfile.TextFile) -> None:
+    """Make the notes file *p* hold *text* in the encoding of *like*: all of it,
+    or what it held before (:func:`~localm.storekit.replace_file`). Raises OSError,
+    also for a character that encoding cannot hold."""
     from localm.storekit import replace_file
-    replace_file(p, text.replace("\n", os.linesep).encode("utf-8"))
+    problem = textfile.unwritable(like, text)
+    if problem:
+        raise OSError(f"{p} was not changed: {problem}")
+    replace_file(p, textfile.encode(like, text))
 
 
 def remember(cwd: Path, text: str) -> Path:
@@ -460,21 +474,24 @@ def remember(cwd: Path, text: str) -> Path:
     _refuse_own(p)
 
     if p.is_file():
-        existing = p.read_text(encoding="utf-8")
+        like = _notes_file_text(p)
+        existing = like.text
         # Exact duplicate guard
         if bullet in existing.splitlines():
             return p
-        # Ensure there's a newline separator before the new bullet
-        sep = "" if existing.endswith("\n") else "\n"
-        new_content = existing + sep + bullet + "\n"
+        # The new bullet ends its line the way the file's lines end.
+        end = "\r\n" if "\r\n" in existing else "\r" if "\r" in existing else "\n" if "\n" in existing else os.linesep
+        sep = "" if existing.endswith(("\n", "\r")) else end
+        new_content = existing + sep + bullet + end
     else:
         # First entry - create with a header
         p.parent.mkdir(parents=True, exist_ok=True)
-        new_content = f"# Project Memory\n\n{bullet}\n"
+        like = textfile.TextFile("", "utf-8", b"")
+        new_content = f"# Project Memory\n\n{bullet}\n".replace("\n", os.linesep)
 
     from .hook_trust import keep_trust
     with keep_trust(cwd):
-        _save_notes(p, new_content)
+        _save_notes(p, new_content, like)
     return p
 
 
@@ -494,7 +511,8 @@ def forget(cwd: Path, pattern: str) -> tuple:
         return None, 0
 
     lo = pattern.strip().lower()
-    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+    like = _notes_file_text(p)
+    lines = like.text.splitlines(keepends=True)
 
     kept: list[str] = []
     removed = 0
@@ -508,5 +526,5 @@ def forget(cwd: Path, pattern: str) -> tuple:
     if removed:
         from .hook_trust import keep_trust
         with keep_trust(cwd):
-            _save_notes(p, "".join(kept))
+            _save_notes(p, "".join(kept), like)
     return p, removed
