@@ -188,11 +188,12 @@ def test_one_search_serves_every_command_that_ended(leave, monkeypatch):
 def test_a_look_that_cannot_tell_is_repeated_and_then_said(tmp_path, monkeypatch, caplog):
     looks = []
     monkeypatch.setattr(leftovers, "SECOND_LOOK_S", 0.05)
-    monkeypatch.setattr(leftovers.procs, "find_labelled", lambda *a, **k: looks.append(1) or ({}, [(7, "slow")]))
+    monkeypatch.setattr(leftovers.procs, "find_labelled", lambda labels, *a, **k: looks.extend(labels) or ({}, [(7, "slow")]))
     with leftovers.of_run(RUN), caplog.at_level("WARNING", logger="localm"):
-        run_subprocess([sys.executable, "-c", "print(1)"], tmp_path, timeout=30)
+        label = run_subprocess([sys.executable, "-c", f"import os; print(os.environ[{procs.LABEL_ENV!r}])"], tmp_path, timeout=30).stdout.strip().split(";")[-1]
+        procs.find_labelled({"of another job": "0"}, ())
         _until(lambda: not leftovers.pending())
-    assert len(looks) == leftovers.UNFINISHED_LOOKS
+    assert label and looks.count(label) == leftovers.UNFINISHED_LOOKS
     assert "could not be told" in caplog.text
 
 
