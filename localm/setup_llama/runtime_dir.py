@@ -434,12 +434,17 @@ class RuntimeInUseError(Exception):
         super().__init__(f"{len(self.locked)} runtime file(s) in use: {shown}{more}")
 
 
+def _file_or_link(p: Path) -> bool:
+    """Whether *p* is a file or a link that leads to no folder, also one whose file is gone."""
+    return p.is_file() or (p.is_symlink() and not p.is_dir())
+
+
 def _clearable_files(target: Path) -> list[Path]:
-    """The files _clear_target WOULD delete, in deletion order."""
+    """The files and links to files _clear_target WOULD delete, in deletion order."""
     out: list[Path] = []
     try:
         for f in target.iterdir():
-            if f.is_file():
+            if _file_or_link(f):
                 if f.name in _KEPT_ON_CLEAR:
                     continue
                 out.append(f)
@@ -483,7 +488,7 @@ def _files_in_use(target: Path) -> list[Path]:
 
 
 def _clear_target(target: Path) -> list[Path]:
-    """Remove library files left by an earlier provision so a re-provision (or
+    """Remove library files and links left by an earlier provision so a re-provision (or
     a fallback to a different backend) never mixes DLLs from two builds. Only
     touches files in the dir, plus the RUNTIME_SUBDIRS subdirectories
     _copy_blas_library_dirs and the hip library supply may have created (never
@@ -499,7 +504,7 @@ def _clear_target(target: Path) -> list[Path]:
     left: list[Path] = []
     try:
         for f in target.iterdir():
-            if f.is_file():
+            if _file_or_link(f):
                 if f.name in _KEPT_ON_CLEAR:
                     continue
                 try:

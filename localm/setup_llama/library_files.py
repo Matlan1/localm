@@ -5,6 +5,7 @@ the llama/ggml libraries, the ROCm BLAS kernel data, and the license text.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -347,13 +348,31 @@ def _safe_is_file(f: Path) -> bool:
         return False
 
 
+def _put_library(f: Path, dest: Path) -> None:
+    """Put the library *f* down as *dest*. A link to a library beside it
+    (``libllama.so -> libllama.so.1``) stays such a link; any other link, one on
+    Windows and one the drive of *dest* cannot hold become a copy of the file they
+    lead to. Raises ``OSError``."""
+    dest.unlink(missing_ok=True)
+    if f.is_symlink() and sys.platform != "win32":
+        to = os.readlink(f)
+        if to == os.path.basename(to) and _is_wanted(f.with_name(to)):
+            try:
+                os.symlink(to, dest)
+                return
+            except OSError as e:
+                logger.debug("%s is put down as a copy: this drive holds no link (%s)", dest.name, e)
+    shutil.copy2(f, dest)
+
+
 def _copy_binaries(src_dir: Path, target: Path) -> int:
     """Copy the llama/ggml/runtime libraries from *src_dir* (recursively) into
-    *target*. Returns the number of files copied."""
+    *target*, links as :func:`_put_library` says. Returns the number of files and
+    links put down."""
     n = 0
     for f in src_dir.rglob("*"):
         if f.is_file() and _is_wanted(f):
-            shutil.copy2(f, target / f.name)
+            _put_library(f, target / f.name)
             n += 1
     # rocBLAS/hipBLASLt Tensile kernel data (see _BLAS_LIBRARY_DIRS) - a no-op
     # on every non-ROCm backend, since src_dir then has no rocblas/hipblaslt dir.

@@ -40,6 +40,7 @@ import ctypes
 import hashlib
 import os
 import struct
+import sys
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Callable, Iterable, NamedTuple, Optional
@@ -374,9 +375,11 @@ def _resolve_backend_device_name(gpu_index: int) -> Optional[str]:
 
 def _load_lib() -> ctypes.CDLL:
     """Load mtmd.dll from the same runtime dir as llama.dll and bind the minimal
-    API surface. Cached. The llama/ggml deps must already be loaded (they are - the
-    GGUF backend loads the model first), and the runtime dir is on the DLL search
-    path via the loader."""
+    API surface. Cached. Loads the llama and ggml libraries first when they are not
+    (``_loader.load_lib``), which also puts the runtime dir on the DLL search path.
+
+    Raises :class:`MtmdUnavailable` when there is no runtime, it has no mtmd library
+    or that one does not load, and RuntimeError when llama's does not."""
     global _lib
     if _lib is not None:
         return _lib
@@ -384,10 +387,11 @@ def _load_lib() -> ctypes.CDLL:
     binary_dir = _loader.runtime_binary_dir()
     if binary_dir is None:
         raise MtmdUnavailable("native runtime not provisioned")
-    name = "mtmd.dll" if os.name == "nt" else "libmtmd.so"
+    name = {"win32": "mtmd.dll", "darwin": "libmtmd.dylib"}.get(sys.platform, "libmtmd.so")
     path = binary_dir / name
     if not path.exists():
         raise MtmdUnavailable(f"{name} not found (runtime has no multimodal support)")
+    _loader.load_lib()
     try:
         m = ctypes.CDLL(str(path))
     except OSError as e:
