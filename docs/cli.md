@@ -1115,22 +1115,26 @@ localm key list
 | `create NAME` | Makes a key with limited rights and prints it once |
 | `list` | Lists these keys with their IDs, and whether they can chat |
 | `chat ID on`, `chat ID off` | Lets a key chat, or stops it. Its phone or browser stays signed in. |
+| `change ID` | Changes the name, the rights or the expiry of a key. Its phone or browser stays signed in. |
 | `rm ID` | Revokes one |
 | `clear` | Removes all keys |
 
 | Option | For | What it does | Default |
 |---|---|---|---|
 | `--reveal` | `show` | Shows the whole key | |
-| `-s`, `--scope SCOPE` | `create` | A right to give. Required, repeatable. | |
-| `--expires-in SECONDS` | `create` | How long the key works | for ever |
+| `-s`, `--scope SCOPE` | `create`, `change` | A right to give. Repeatable, required for `create`. With `change` these replace all rights the key has. | |
+| `--expires-in SECONDS` | `create`, `change` | How long the key works from now on | for ever |
+| `--never-expires` | `change` | Lets the key work for ever | |
+| `--name NAME` | `change` | Its new name | |
 | `--fs-access ACCESS` | `create` | `none`, or `host` for all files of this computer | `none` |
 | `--rag-root FOLDER` | `create` | Limits Knowledge to [this folder](rag.md#per-key-folder-scoping). Repeatable. | no own limit |
-| `--allow-privileged` | `create` | Permits privileged scopes | refused |
+| `--allow-privileged` | `create`, `change` | Permits privileged scopes | refused |
 | `--allow-owner-provider-keys` | `create` | Lets the coding agent of this key use your OpenAI and Anthropic keys, at your cost. Cannot be changed later. | |
 | `-y`, `--yes` | `rm`, `clear` | Does not ask | asks |
 
 - Privileged scopes (`admin`, `keys:admin`, `plugins:admin`, `config:write`, `coder:full`) are refused by `key create` unless you add
   `--allow-privileged`. They give control over LocaLM.
+- When `key change` takes a right other than `chat` from a key, what runs under it ends: its coder sessions, jobs and open answers.
 - After you remove the last key, LocaLM is open again to every program on this computer. A server open to the network then
   refuses every request until you set a key. Removing the last key always asks, and needs a terminal.
 - The variable `LOCALM_API_KEY` wins over the saved owner key.

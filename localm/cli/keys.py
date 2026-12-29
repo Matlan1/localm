@@ -565,6 +565,76 @@ def key_chat(key_id, switch):
 
 
 
+@key_group.command("change")
+@click.argument("key_id")
+@click.option("--name", default=None, help="Its new name.")
+@click.option("-s", "--scope", "scopes", multiple=True,
+              help="A capability scope (repeatable). The scopes given replace the ones it has.")
+@click.option("--expires-in", "expires_in", type=float, default=None,
+              help="Expire this key after N seconds from now.")
+@click.option("--never-expires", is_flag=True, default=False, help="Let it work for ever.")
+@click.option("--allow-privileged", "allow_privileged", is_flag=True, default=False,
+              help="Allow giving it a privileged scope (admin, keys:admin, plugins:admin, "
+                   "config:write, coder:full) that it does not have yet.")
+def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged):
+    """Change the name, the scopes or the expiry of a named key (IDs: 'localm key list').
+
+    What is not given stays. A phone or browser that is signed in with the key does not
+    have to sign in again. When the key loses a scope other than chat, what runs under it
+    ends."""
+    from localm import auth
+    from localm.config import ConfigUnreadable
+    from rich.markup import escape
+
+    if expires_in is not None and never_expires:
+        raise click.UsageError("Give --expires-in or --never-expires, not both.")
+    wanted: dict = {}
+    if name is not None:
+        wanted["name"] = name
+    if scopes:
+        wanted["scopes"] = list(scopes)
+    if expires_in is not None or never_expires:
+        wanted["expires"] = None if never_expires else time.time() + expires_in
+    if not wanted:
+        raise click.UsageError("Give --name, --scope, --expires-in or --never-expires.")
+    try:
+        from localm.plugins.engine import PluginManager
+        plugin_scopes = PluginManager(None).installed_scopes()
+    except Exception as e:
+        plugin_scopes = set()
+        console.print("[yellow]Note:[/yellow] the installed plugins could not be "
+                      f"read, so only localm's own scopes are known: {escape(str(e))}")
+    problems: list = []
+
+    def change(last_admin_ok=False):
+        return auth.change_key(key_id, **wanted, allow_privileged=allow_privileged,
+                               plugin_scopes=plugin_scopes, last_admin_ok=last_admin_ok,
+                               problems=problems)
+    try:
+        try:
+            changed = change()
+        except auth.LastAdminKey as e:
+            if not click.confirm(f"{e} Change it?"):
+                console.print("[dim]Cancelled.[/dim]")
+                return
+            changed = change(last_admin_ok=True)
+    except PermissionError as e:
+        console.print(f"[red]{escape(str(e))}[/red] To give it anyway, run the command "
+                      "again with --allow-privileged.")
+        sys.exit(1)
+    except (ValueError, ConfigUnreadable) as e:
+        console.print(f"[red]{escape(str(e))}[/red]")
+        sys.exit(1)
+    if changed is None:
+        console.print(f"[red]No such key:[/red] {escape(key_id)}")
+        sys.exit(1)
+    console.print(f"[green]✓[/green] {escape(changed['name'] or key_id)}: "
+                  f"{escape(', '.join(changed['scopes']) or 'no scopes')}; "
+                  f"expires {_fmt_ts(changed['expires']) if changed['expires'] else 'never'}.")
+    for problem in problems:
+        console.print(f"[yellow]{escape(problem)}[/yellow]")
+
+
 @key_group.command("rm")
 @click.argument("key_id")
 @click.option("-y", "--yes", is_flag=True,

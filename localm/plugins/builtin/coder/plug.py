@@ -994,7 +994,9 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # run_tests/git-hooks is RCE, so disabling the executing tools - not just
     # confining the cwd - is the real containment.)
     from fastapi.concurrency import run_in_threadpool
+    from localm import auth
     is_owner, principal, creating_key = await run_in_threadpool(_caller_identity, request)
+    cuts = await run_in_threadpool(auth.cuts_at_start, creating_key)
     # A key carrying the privileged coder:full scope (owner-only to mint) gets the
     # UNRESTRICTED coder, same as the owner; a plain coder-scoped key stays
     # restricted (read + confined edit, no shell).
@@ -1247,7 +1249,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
 
     session = await loop.run_in_executor(get_plugin_executor(), _new_session)
     session.principal = principal      # who owns this session (None = the owner)
-    session.key_hash = creating_key
+    session.key_hash, session.key_cuts = creating_key, cuts
     from localm.plugins.coder import jobctl as _jobctl
     # The background jobs this session's agent may name to its model: every
     # job for the owner, else the ones this key's sessions started.
@@ -1269,10 +1271,9 @@ async def create_session(req: CreateSessionRequest, request: Request):
     if review_note:
         notes.append(review_note)
     if creating_key:
-        from localm import auth
-        if await run_in_threadpool(auth.key_hash_live_checked, creating_key) is False:
+        if await run_in_threadpool(auth.key_hash_live_checked, creating_key, cuts) is False:
             await run_in_threadpool(mgr.remove, session.id)
-            raise HTTPException(401, "The key that opened this session was revoked.")
+            raise HTTPException(401, "The key that opened this session was revoked or lost a right.")
     # Optional resume: restore this cwd's saved conversation into the new
     # session. Owner / coder:full only - a restricted scoped session must not
     # load the owner's prior conversation. The checkpoint read runs off the loop.
@@ -2940,10 +2941,12 @@ async def coder_job_start(req: StartJobRequest, request: Request):
     returned with ``duplicate: true`` and nothing starts."""
     from fastapi.concurrency import run_in_threadpool
 
+    from localm import auth
     from localm.config import approved_coder_command
     from localm.plugins.coder import jobctl
     from localm.plugins.coder.background import JobCapacityError
     is_owner, principal, key_hash = await run_in_threadpool(_caller_identity, request)
+    key_cuts = await run_in_threadpool(auth.cuts_at_start, key_hash)
     if not req.argv or (isinstance(req.argv, list) and not all(req.argv)):
         raise HTTPException(400, "argv must name a command")
     cwd = Path(req.cwd)
@@ -2958,8 +2961,8 @@ async def coder_job_start(req: StartJobRequest, request: Request):
         job, how = await run_in_threadpool(
             _in_callers_environment, request,
             _launch, req.argv, cwd, owner=req.owner, run_label=req.run_label,
-            env=req.env, principal=principal, key_hash=key_hash, label=req.label,
-            disposition=req.disposition)
+            env=req.env, principal=principal, key_hash=key_hash, key_cuts=key_cuts,
+            label=req.label, disposition=req.disposition)
     except JobCapacityError as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
@@ -3168,7 +3171,7 @@ def _stamp_session_key(job) -> None:
         for session in manager.snapshot():
             if (getattr(session.agent, "job_owner", None) == owner
                     and getattr(session, "key_hash", None)):
-                job.key_hash = session.key_hash
+                job.key_hash, job.key_cuts = session.key_hash, getattr(session, "key_cuts", None)
                 jobctl.key_watch.ensure()
                 return
 

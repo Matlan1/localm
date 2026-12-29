@@ -152,7 +152,9 @@ class Job:
     # or open mode started and for a restored record. Set when the job is
     # registered.
     key_hash: Optional[str] = None
-    # True once this job's key was revoked or expired while the job ran.
+    # auth.cuts_at_start of that key when the job was registered.
+    key_cuts: Optional[int] = None
+    # True once this job's key was revoked, expired or lost a right while the job ran.
     key_revoked: bool = False
 
     # ---- durable record -------------------------------------------------- #
@@ -1188,10 +1190,13 @@ class JobManager:
         """Track *job*, sweep expired records, and persist - the shared tail of
         start_cli and start_fn. A job registered inside an
         ``audit.request_privacy`` block is marked private. A job created by a
-        keystore key is cancelled when that key is revoked or expires."""
+        keystore key is cancelled when that key is revoked, expires or loses a right."""
         job._notify = self._persist
         job.private = _in_private_request()
         job.key_hash = self._revocable_key(job.owner) if revocable else None
+        if job.key_hash is not None:
+            from localm.auth import cuts_at_start
+            job.key_cuts = cuts_at_start(job.key_hash)
         with self._lock:
             # _gc() runs here and nowhere else, so this one write also carries any
             # eviction it just made.
@@ -1218,18 +1223,18 @@ class JobManager:
         return owner
 
     def _end_for_key(self, job: Job) -> bool:
-        """End running *job* because its key is gone: cancel it, or let it finish
+        """End running *job* because its key is gone or lost a right: cancel it, or let it finish
         when its command runs and its kind is in ``_FINISHES_AFTER_REVOKE``.
         Returns whether it was cancelled."""
         job.key_revoked = True
         if job.kind in _FINISHES_AFTER_REVOKE and job._proc is not None:
             job.push({"type": "line", "text": "The API key that started this was "
-                      "revoked or has expired. It runs to its end, because stopping "
+                      "revoked, has expired or lost a right. It runs to its end, because stopping "
                       "it half way would leave the install broken."})
             return False
         job.cancel()
         job.push({"type": "line", "text": "Stopped: the API key that started "
-                  "this was revoked or has expired."})
+                  "this was revoked, has expired or lost a right."})
         return True
 
     def cancel_jobs_of_key(self, key_hash: Optional[str]) -> list:
@@ -1240,10 +1245,13 @@ class JobManager:
             jobs = [j for j in self._jobs.values()
                     if j.status == "running" and j.key_hash and not j.key_revoked
                     and (key_hash is None or j.key_hash == key_hash)]
+        return self._cancel_for_key(jobs)
+
+    def _cancel_for_key(self, jobs: list) -> list:
         cancelled = [j for j in jobs if self._end_for_key(j)]
         if cancelled:
             from localm.debuglog import logger
-            logger.info("cancelled %d job(s) whose key was revoked or expired",
+            logger.info("cancelled %d job(s) whose key was revoked, expired or lost a right",
                         len(cancelled))
         return cancelled
 
@@ -1274,17 +1282,16 @@ class JobManager:
                          else j.status == "running" and not j.key_revoked)]
 
     def _check_keys_of_jobs(self) -> None:
-        """Cancel every running job whose key is not live in the keystore
-        (``auth.key_hash_live_checked``; a keystore that cannot be read cancels
+        """Cancel every running job whose key is not live in the keystore or lost a
+        right it had (``auth.key_hash_live_checked``; a keystore that cannot be read cancels
         nothing), and stop again the process of a job already cancelled."""
         from localm import auth
         watched = self._watched_jobs()
         for job in watched:
             if job.cancel_requested:
                 job.cancel()
-        for h in {j.key_hash for j in watched if not j.cancel_requested}:
-            if auth.key_hash_live_checked(h) is False:
-                self.cancel_jobs_of_key(h)
+        self._cancel_for_key([j for j in watched if not j.cancel_requested and
+                              auth.key_hash_live_checked(j.key_hash, j.key_cuts) is False])
 
     def _start_key_watch(self) -> None:
         """Start the daemon thread that runs :meth:`_check_keys_of_jobs` every

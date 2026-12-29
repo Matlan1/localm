@@ -122,7 +122,7 @@ def test_an_unreadable_keystore_cancels_nothing(mgr, monkeypatch):
     a = auth.create_key("a", [scopes.CHAT])
     job = _start(mgr, a["key"])
     with monkeypatch.context() as m:
-        m.setattr(auth, "key_hash_live_checked", lambda h: None)
+        m.setattr(auth, "key_hash_live_checked", lambda h, cuts=None: None)
         mgr._check_keys_of_jobs()
         assert job.status == "running"
     assert auth.revoke_key(a["id"])
@@ -235,7 +235,7 @@ def test_a_job_registered_while_the_keystore_cannot_be_read_stays_revocable(
         mgr, monkeypatch):
     a = auth.create_key("a", [scopes.CHAT])
     with monkeypatch.context() as m:
-        m.setattr(auth, "key_hash_live_checked", lambda h: None)
+        m.setattr(auth, "key_hash_live_checked", lambda h, cuts=None: None)
         job = _start(mgr, a["key"])
         mgr._check_keys_of_jobs()
         assert job.status == "running"

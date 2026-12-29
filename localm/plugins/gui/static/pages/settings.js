@@ -1087,6 +1087,93 @@ export function syncKeyChatLine() {
   const can = [...document.querySelectorAll("#key-scopes .key-scope-cb")]
     .some((c) => c.checked && (c.value === "chat" || c.value === "admin"));
   line.textContent = t(can ? "settings.keys.newCanChat" : "settings.keys.newCannotChat");
+  const ends = $("key-change-ends");
+  if (!ends) return;
+  const ticked = tickedKeyScopes();
+  const holds = (scope) => ticked.includes("admin") || ticked.includes(scope)
+    || (scope === "coder" && ticked.includes("coder:full"));
+  ends.hidden = !changingKey
+    || (changingKey.scopes || []).every((scope) => scope === "chat" || holds(scope));
+  ends.textContent = ends.hidden ? "" : t("settings.keys.changeEnds");
+}
+
+/** The key whose rights the form shows, or null while the form makes a new one. */
+let changingKey = null;
+
+function tickedKeyScopes() {
+  return [...document.querySelectorAll("#key-scopes .key-scope-cb")]
+    .filter((c) => c.checked).map((c) => c.value);
+}
+
+function keyScopeBox(scope, label, extra) {
+  const danger = PRIVILEGED_KEY_SCOPES.has(scope);
+  const lab = el("label", "key-scope" + (danger ? " key-scope-danger" : "") + (extra ? " key-scope-extra" : ""));
+  const cb = document.createElement("input");
+  cb.type = "checkbox"; cb.value = scope; cb.className = "key-scope-cb";
+  cb.addEventListener("change", syncKeyChatLine);
+  lab.appendChild(cb);
+  lab.appendChild(document.createTextNode(" " + label));
+  return lab;
+}
+
+/** Shows the key *k* in the form, to be changed there; null makes it the form for a
+ *  new key again. */
+export function showKeyChange(k) {
+  changingKey = k;
+  const box = $("key-scopes"), expiry = $("key-expiry");
+  for (const old of [...box.querySelectorAll(".key-scope-extra")]) old.remove();
+  for (const old of [...expiry.querySelectorAll('[value="keep"]')]) old.remove();
+  const held = new Set(k ? k.scopes || [] : ["chat"]);
+  const boxes = () => [...box.querySelectorAll(".key-scope-cb")];
+  const known = new Set(boxes().map((c) => c.value));
+  for (const scope of held) if (!known.has(scope)) box.appendChild(keyScopeBox(scope, scope, true));
+  for (const c of boxes()) c.checked = held.has(c.value);
+  if (k && k.expires) {
+    const keep = el("option", "", keyExpiryLabel(k.expires));
+    keep.value = "keep";
+    expiry.prepend(keep);
+  }
+  expiry.value = k && k.expires ? "keep" : "";
+  $("key-name").value = k ? k.name || "" : "";
+  const title = $("key-change-title");
+  title.hidden = !k;
+  title.textContent = k ? t("settings.keys.changeTitle", { name: k.name || k.id }) : "";
+  for (const id of ["key-change-save", "key-change-cancel"]) $(id).hidden = !k;
+  $("key-create").hidden = !!k;
+  const owners = $("key-owner-keys").closest("label");
+  owners.hidden = !!k;
+  let help = owners.nextElementSibling;
+  while (help && help.id !== "key-chat-line") {
+    help.hidden = !!k;
+    help = help.nextElementSibling;
+  }
+  showPresetSkipped([]);
+  syncKeyChatLine();
+  if (k) { title.scrollIntoView({ block: "nearest" }); $("key-name").focus(); }
+}
+
+/** Saves what the form shows as the new name, rights and expiry of the key in it. */
+async function saveKeyChange() {
+  const k = changingKey, save = $("key-change-save");
+  const name = $("key-name").value.trim(), expiry = $("key-expiry").value;
+  if (!name) { toast(t("settings.keys.enterNameToast"), true); return; }
+  const body = { name, scopes: tickedKeyScopes() };
+  if (Number(expiry) > 0) body.expires_in = Number(expiry);
+  else if (expiry === "" && k.expires) body.expires = null;
+  save.disabled = true;
+  try {
+    const r = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`, {
+      method: "PATCH", headers: authHeaders(), body: JSON.stringify(body) });
+    const done = await r.json().catch(() => ({}));
+    if (!r.ok) { toast((typeof done.detail === "string" && done.detail) || r.statusText, true); return; }
+    for (const warning of done.warnings || []) toast(warning, true);
+    showKeyChange(null);
+    refreshKeysPanel();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    save.disabled = false;
+  }
 }
 
 /** Lets the key *k* chat, or stops it, and shows the list again. */
@@ -1236,16 +1323,10 @@ export async function refreshKeysPanel() {
 
   if (!scopesBox.childElementCount) {           // render the checkboxes once
     for (const [scope, labelKey] of KEY_SCOPES) {
-      const danger = PRIVILEGED_KEY_SCOPES.has(scope);
-      const lab = el("label", "key-scope" + (danger ? " key-scope-danger" : ""));
-      const cb = document.createElement("input");
-      cb.type = "checkbox"; cb.value = scope; cb.className = "key-scope-cb";
-      cb.checked = scope === "chat";
-      cb.addEventListener("change", syncKeyChatLine);
-      lab.appendChild(cb);
-      lab.appendChild(document.createTextNode(" " + t(labelKey)));
-      scopesBox.appendChild(lab);
+      scopesBox.appendChild(keyScopeBox(scope, t(labelKey), false));
     }
+    if (changingKey) showKeyChange(changingKey);
+    else scopesBox.querySelector('[value="chat"]').checked = true;
     if (!$("key-scope-note")) {
       const note = el("div", "sub", t("settings.keys.scopeNote"));
       note.id = "key-scope-note";
@@ -1332,6 +1413,11 @@ export async function refreshKeysPanel() {
       chat.onclick = () => { chat.disabled = true; return setKeyChat(k, !k.can_chat); };
       row.appendChild(chat);
     }
+    if (isOwner) {
+      const change = el("button", "btn-secondary", t("settings.keys.changeButton"));
+      change.onclick = () => showKeyChange(k);
+      row.appendChild(change);
+    }
     const rm = el("button", "btn-secondary", t("settings.keys.revokeButton"));
     rm.onclick = () => {
       confirmDanger(t("settings.keys.revokeConfirmTitle", { name: k.name || k.id }),
@@ -1347,6 +1433,7 @@ export async function refreshKeysPanel() {
             for (const warning of done.warnings || []) toast(warning, true);
             const shown = $("key-secret");
             if (shown && shown.dataset.keyId === k.id) clearKeySecretBox(shown);
+            if (changingKey && changingKey.id === k.id) showKeyChange(null);
             refreshKeysPanel();
             return;
           }
@@ -1361,6 +1448,8 @@ export async function refreshKeysPanel() {
     list.appendChild(row);
   }
 
+  $("key-change-save").onclick = saveKeyChange;
+  $("key-change-cancel").onclick = () => showKeyChange(null);
   $("key-create").onclick = async () => {
     const name = ($("key-name").value || "").trim();
     if (!name) { toast(t("settings.keys.enterNameToast"), true); return; }

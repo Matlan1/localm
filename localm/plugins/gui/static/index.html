@@ -1103,6 +1103,7 @@
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.keys.title">Keys &amp; devices</h3></div></div>
               <div class="sub" data-i18n-rich="settings.keys.intro">Create a named key with limited rights to pair another device or person - each key gets only the capabilities you check, and a QR code is shown for scanning. A <b>coder</b> key is restricted (read + edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only. The secret is shown once - revoke a key to unpair that device.</div>
+              <h4 id="key-change-title" hidden></h4>
               <input type="text" id="key-name" placeholder="device or person name (e.g. phone)"
                      data-i18n-placeholder="settings.keys.namePlaceholder"
                      spellcheck="false" autocomplete="off">
@@ -1120,8 +1121,11 @@
                 <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>
               <div class="sub" data-i18n="settings.keys.ownerKeysHelp">For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.</div>
               <div class="sub" id="key-chat-line" role="status"></div>
+              <div class="sub" id="key-change-ends" role="status" hidden></div>
               <div class="actions">
                 <button class="btn-secondary" id="key-create" data-i18n="settings.keys.createButton">Create &amp; show QR</button>
+                <button class="btn-primary" id="key-change-save" hidden data-i18n="settings.keys.changeSave">Save</button>
+                <button class="btn-secondary" id="key-change-cancel" hidden data-i18n="settings.keys.changeCancel">Cancel</button>
               </div>
               <div id="key-secret" class="key-secret" style="display:none"></div>
               <div id="keys-list" class="keys-list"></div>

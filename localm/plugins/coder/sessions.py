@@ -384,6 +384,8 @@ class CoderSession:
         # (the owner key, open mode). The session ends when that key is revoked,
         # removed or expired (SessionManager watches it).
         self.key_hash: Optional[str] = None
+        # auth.cuts_at_start of that key.
+        self.key_cuts: Optional[int] = None
         self.restricted = restricted
         self.model = getattr(backend, "model_id", "")
         # Whether this session's model is a pin: always answered by it, or the
@@ -1842,6 +1844,9 @@ class SessionManager:
         with self._lock:
             ids = [s.id for s in self._sessions.values()
                    if s.key_hash and (key_hash is None or s.key_hash == key_hash)]
+        return self._end_for_key(ids)
+
+    def _end_for_key(self, ids: list[str]) -> list[str]:
         ended = []
         for session_id in ids:
             session = self.remove(session_id)
@@ -1853,31 +1858,32 @@ class SessionManager:
                     try:
                         from .jobctl import log_stopped, release
                         log_stopped(release(owner, include_kept=True),
-                                    f"session {session_id}, whose key was revoked or expired")
+                                    f"session {session_id}, whose key was revoked, expired or lost a right")
                     except Exception:
                         from localm.debuglog import logger
                         logger.warning("coder: stopping the kept jobs of session %s "
                                        "failed", session_id, exc_info=True)
         if ended:
             from localm.debuglog import logger
-            logger.info("coder: ended %d session(s) whose key was revoked or "
-                        "expired", len(ended))
+            logger.info("coder: ended %d session(s) whose key was revoked, "
+                        "expired or lost a right", len(ended))
         return ended
 
     def end_sessions_of_dead_keys(self) -> list[str]:
         """Close and remove every session whose creating keystore key is no
-        longer live (revoked, removed or expired,
-        ``auth.key_hash_live_checked``). A keystore that cannot be read ends
+        longer live (revoked, removed or expired) or lost a right it had then
+        (``auth.key_hash_live_checked``). A keystore that cannot be read ends
         nothing; the first such call of an outage is logged at WARNING, later
         ones in the same outage are not, and the first call that reads the
         keystore again logs one INFO line. Returns the ids ended."""
         from localm import auth
         from localm.debuglog import logger
         with self._lock:
-            hashes = {s.key_hash for s in self._sessions.values() if s.key_hash}
-        ended = []
-        for h in hashes:
-            live = auth.key_hash_live_checked(h)
+            held = [(s.id, s.key_hash, getattr(s, "key_cuts", None))
+                    for s in self._sessions.values() if s.key_hash]
+        ended: list[str] = []
+        for session_id, key_hash, cuts in held:
+            live = auth.key_hash_live_checked(key_hash, cuts)
             if live is None:
                 if not self._keystore_unreadable:
                     self._keystore_unreadable = True
@@ -1890,7 +1896,7 @@ class SessionManager:
                 logger.info("coder: the keystore can be read again; the keys of "
                             "live sessions are checked again")
             if not live:
-                ended.extend(self.end_sessions_of_key(h))
+                ended.extend(self._end_for_key([session_id]))
         return ended
 
     def _start_key_watch(self) -> None:

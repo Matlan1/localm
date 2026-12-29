@@ -35,19 +35,19 @@ _OUTPUT_TAIL_MAX = 64_000
 def start(argv: list | str, cwd: Path | str, *, owner: Optional[str],
           run_label: Optional[str] = None, env: Optional[dict] = None,
           principal: Optional[str] = None,
-          key_hash: Optional[str] = None,
+          key_hash: Optional[str] = None, key_cuts: Optional[int] = None,
           label: Optional[str] = None,
           disposition: str = "with_run") -> bg.ShellJob:
     """The job of :func:`launch`."""
     return launch(argv, cwd, owner=owner, run_label=run_label, env=env,
-                  principal=principal, key_hash=key_hash, label=label,
+                  principal=principal, key_hash=key_hash, key_cuts=key_cuts, label=label,
                   disposition=disposition)[0]
 
 
 def launch(argv: list | str, cwd: Path | str, *, owner: Optional[str],
            run_label: Optional[str] = None, env: Optional[dict] = None,
            principal: Optional[str] = None,
-           key_hash: Optional[str] = None,
+           key_hash: Optional[str] = None, key_cuts: Optional[int] = None,
            label: Optional[str] = None,
            disposition: str = "with_run") -> tuple[bg.ShellJob, dict]:
     """Start *argv* (already routed: an argument list, or the Windows shell
@@ -56,7 +56,8 @@ def launch(argv: list | str, cwd: Path | str, *, owner: Optional[str],
 
     *label* is the command as written (default: *argv* joined). *principal*
     decides who may see it; *key_hash* is the keystore key that started it,
-    whose revoke or expiry stops it (:func:`end_key_jobs`, :class:`KeyWatch`).
+    whose revoke or expiry stops it (:func:`end_key_jobs`, :class:`KeyWatch`), as does
+    a right it lost since *key_cuts* (``auth.cuts_at_start``).
     *disposition* is what the job does when its run ends (``with_run`` or
     ``keep``).
 
@@ -88,7 +89,7 @@ def launch(argv: list | str, cwd: Path | str, *, owner: Optional[str],
         job = bg.ShellJob(argv, folder, label=label, env=env, owner=owner,
                           run_label=run_label)
         job.principal = principal
-        job.key_hash = key_hash
+        job.key_hash, job.key_cuts = key_hash, key_cuts
         job.disposition = disposition
         return job
 
@@ -227,15 +228,19 @@ def end_key_jobs(key_hash: Optional[str]) -> list[tuple[str, str]]:
     started through the jobs route, kept ones too (with None: every job any
     keystore key started). A job records the key it was started with
     (``job.key_hash``), whatever that key's scopes."""
+    return _stop_jobs(lambda job: getattr(job, "key_hash", None) is not None
+                      and key_hash in (None, job.key_hash))
+
+
+def _stop_jobs(chosen) -> list[tuple[str, str]]:
+    """Stop every running job for which *chosen* answers True."""
     from . import leftovers
     leftovers.settle()
     reg = bg.get_registry()
     out: list[tuple[str, str]] = []
     for job_id in reg.ids(kind="shell"):
         job = reg.get(job_id)
-        held = getattr(job, "key_hash", None)
-        if (job is None or not job.active or held is None
-                or (key_hash is not None and held != key_hash)):
+        if job is None or not job.active or not chosen(job):
             continue
         try:
             out.append((job.id, stop(job)))
@@ -265,10 +270,10 @@ def log_stopped(stopped: list[tuple[str, str]], why: str) -> None:
 
 class KeyWatch:
     """While a running job carries a keystore key, check every
-    :data:`KEY_WATCH_S` seconds that its key is still live
-    (``auth.key_hash_live_checked``, the check the coder's session key watch
-    uses) and stop the jobs of a key that was revoked in another process or
-    expired. A keystore that cannot be read stops nothing; the first such check
+    :data:`KEY_WATCH_S` seconds that its key is still live and lost no
+    right (``auth.key_hash_live_checked``, the check the coder's session key watch
+    uses) and stop the jobs of a key that was revoked in another process,
+    expired or lost a right. A keystore that cannot be read stops nothing; the first such check
     of an outage is logged at WARNING."""
 
     def __init__(self, interval: Optional[float] = None) -> None:
@@ -282,15 +287,12 @@ class KeyWatch:
         stopped."""
         from localm import auth
         reg = bg.get_registry()
-        hashes = set()
+        lost: set = set()
         for job_id in reg.ids(kind="shell"):
             job = reg.get(job_id)
-            held = getattr(job, "key_hash", None)
-            if job is not None and job.active and held:
-                hashes.add(held)
-        stopped: list[tuple[str, str]] = []
-        for key_hash in sorted(hashes):
-            live = auth.key_hash_live_checked(key_hash)
+            if job is None or not job.active or not getattr(job, "key_hash", None):
+                continue
+            live = auth.key_hash_live_checked(job.key_hash, getattr(job, "key_cuts", None))
             if live is None:
                 if not self._unreadable:
                     self._unreadable = True
@@ -298,12 +300,12 @@ class KeyWatch:
                     logger.warning("coder: the keystore could not be read, so the "
                                    "keys of running background jobs are not checked "
                                    "until it can be read again")
-                return stopped
+                return []
             self._unreadable = False
             if not live:
-                done = end_key_jobs(key_hash)
-                log_stopped(done, "its key was revoked or expired")
-                stopped.extend(done)
+                lost.add(job_id)
+        stopped = _stop_jobs(lambda job: job.id in lost) if lost else []
+        log_stopped(stopped, "its key was revoked, expired or lost a right")
         return stopped
 
     def _carried(self) -> bool:

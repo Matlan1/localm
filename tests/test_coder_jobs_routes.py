@@ -473,7 +473,7 @@ def test_a_start_or_session_open_is_refused_when_the_key_cannot_be_resolved(
     made = auth.create_key("cli", ["coder:full"], allow_privileged=True)
     key = {"Authorization": f"Bearer {made['key']}"}
     with TestClient(app) as client:
-        monkeypatch.setattr(auth, "key_hash_live_checked", lambda h: None)
+        monkeypatch.setattr(auth, "key_hash_live_checked", lambda h, cuts=None: None)
         r = client.post("/api/coder/jobs", headers=key, json=_start_body(tmp_path))
         s = client.post("/api/coder/sessions", headers=key, json={"cwd": str(tmp_path)})
     assert r.status_code == 503, r.text
@@ -491,7 +491,7 @@ def test_the_owner_key_needs_no_keystore_read_but_an_admin_keystore_key_does(
     admin = {"Authorization": f"Bearer {made['key']}"}
     reads: list = []
 
-    def _unreadable(h):
+    def _unreadable(h, cuts=None):
         reads.append(h)
         return None
 
