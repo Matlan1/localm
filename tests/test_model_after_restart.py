@@ -132,7 +132,7 @@ def test_the_projector_of_the_command_line_stays_with_its_model(gui, tmp_path, m
         gui.register_model(name)
     loose = tmp_path / "loose.gguf"
     loose.write_bytes(b"GGUF" + b"\x00" * 64)
-    named = str(loose) if model == "file" else "beta"
+    named = os.path.relpath(loose) if model == "file" else "beta"
     came, _ = _restarted(gui, str(loose) if model == "file" else model, True, named, "--mmproj", str(projector))
     assert came == [gui.engine.display_name]
     assert gui.engine.kwargs["mmproj_path"] == (str(projector) if gets else None)
