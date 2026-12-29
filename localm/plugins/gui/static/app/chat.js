@@ -932,10 +932,13 @@ export async function connectStore() {
   }
 }
 
-/** True while a reply is being written in *conv*, or a picture, a song or a video
- *  is being made there. */
+// The conversations a message is being sent in and no reply runs in yet.
+export const sendingIn = new Set();
+
+/** True while a message is being sent or a reply written in *conv*, or a picture,
+ *  a song or a video is being made there. */
 function isAtWork(conv) {
-  return (!!chat.abort && chat.abort.conv === conv) ||
+  return sendingIn.has(conv) || (!!chat.abort && chat.abort.conv === conv) ||
     (liveRows.get(conv) || []).some((e) => !("under" in e));
 }
 
@@ -946,6 +949,7 @@ function enterPrivacyMode() {
   const held = chat.conversations.filter((c) => c.tabOnly || isAtWork(c) ||
     (!c._meta && ((c.unsaved && (c.messages.length || (c.branches || []).length)) ||
                   chat.queue.some((q) => q.convId === c.id))));
+  for (const c of chat.conversations) if (!held.includes(c)) _dropped.add(c);
   for (const c of held) keepInTabOnly(c);
   chat.conversations = held;
   chat.queue = chat.queue.filter((q) => held.some((c) => c.id === q.convId));
@@ -1231,7 +1235,8 @@ export function convPersistable(conv) {
 // chat is not written to the server; this browser still keeps it.
 const _deleting = new Set();
 
-// The conversations of a store this page is no longer connected to.
+// The conversations that left the page: those of a store it is no longer connected
+// to, and those privacy mode took out of the list.
 const _dropped = new WeakSet();
 
 // How often each conversation was changed in this page, so a save that ends
@@ -2777,10 +2782,13 @@ export function returnComposer(conv, item) {
   saveDraftsSoon();
 }
 
-/** The message box keeps what it holds and belongs to no conversation. */
+/** The message box keeps what it holds and belongs to no conversation. What was
+ *  typed for a conversation that is no longer in the list is gone. */
 function releaseComposer() {
   _composerOwner = null;
-  _drafts.clear();
+  for (const id of [..._drafts.keys()]) {
+    if (!chat.conversations.some((c) => c.id === id)) _drafts.delete(id);
+  }
 }
 
 function rekeyDraft(old, id) {

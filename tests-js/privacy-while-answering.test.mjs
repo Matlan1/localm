@@ -70,7 +70,8 @@ async function boot({ saved = true } = {}) {
     win.document.querySelectorAll("#conv-list .conv-item")[win.chat.conversations.indexOf(conv)].click();
     await sleep(100);
   };
-  const named = (title) => win.chat.conversations.filter((c) => c.title === title);
+  // Lists made here, not in the page: deepEqual tells the two apart.
+  const named = (title) => [...win.chat.conversations].filter((c) => c.title === title);
   if (!saved) server.failPut = 500;
   $("new-conv").click();
   type("alpha q");
@@ -81,7 +82,7 @@ async function boot({ saved = true } = {}) {
   await waitFor(() => (saved ? !a.unsaved && server.files.has(a.id) : server.puts.length > 0), "the save");
   await sleep(100);
 
-  const texts = (c) => c.messages.map((m) => (typeof m.content === "string" ? m.content : m.content[0].text));
+  const texts = (c) => [...c.messages].map((m) => (typeof m.content === "string" ? m.content : m.content[0].text));
   const shown = () => [...win.document.querySelectorAll("#chat-messages .msg-body")].map((n) => n.textContent.trim());
   let from = 0;
   const setMode = async (mode) => {
@@ -91,13 +92,13 @@ async function boot({ saved = true } = {}) {
     await win.refreshCtxLimit();
     await sleep(100);
   };
+  const inBrowser = () => JSON.stringify([Object.entries(win.localStorage), [...idb.rows().values()]]);
   /** Fails when words of a chat were sent to the store or kept in the browser. */
   const nothingWritten = () => {
     assert.deepEqual(server.calls.slice(from).filter((c) => /^(PUT|DELETE|POST) \/api\/conversations/.test(c)), []);
-    const kept = JSON.stringify([Object.entries(win.localStorage), [...idb.rows().values()]]);
-    assert.doesNotMatch(kept, /alpha|PART/);
+    assert.doesNotMatch(inBrowser(), /alpha|PART/);
   };
-  return { win, $, server, stream, a, open, named, type, enter, texts, shown, setMode, nothingWritten };
+  return { win, $, server, stream, a, open, named, type, enter, texts, shown, setMode, inBrowser, nothingWritten };
 }
 
 const list = (c) => [...c.win.chat.conversations].map((x) => x.title);
@@ -114,6 +115,8 @@ for (const [name, saved, queued] of [["saved", true, false], ["not saved yet", f
     }
     await c.open(c.named("Bee")[0]);
     await c.setMode("privacy");
+    assert.equal(c.win.document.querySelectorAll("#chat-messages .msg-row").length, 0,
+      "with no chat open nothing of it is shown");
     assert.deepEqual(list(c), ["alpha q"], "the saved chat leaves the list, the answering one stays");
     assert.equal(c.a.tabOnly, true);
     assert.equal(c.stream.signal.aborted, false);
@@ -133,6 +136,7 @@ for (const [name, saved, queued] of [["saved", true, false], ["not saved yet", f
     assert.deepEqual(held.map(c.texts), [["alpha q", "PART1 PART2"]]);
     assert.deepEqual([...c.server.files.values()].filter((r) => r.id !== "b1").map((r) => r.messages.length),
       saved ? [1] : [], "the reply is not written afterwards either");
+    assert.doesNotMatch(c.inBrowser(), /PART/);
   });
 }
 
@@ -185,6 +189,73 @@ test("a chat in which a picture is being made stays, too", async () => {
   await c.open(c.a);
   assert.equal(c.shown().length, 4);
   c.nothingWritten();
+});
+
+test("what is typed in the answering chat and not sent stays with it", async () => {
+  const c = await boot();
+  c.type("half a thought");
+  await c.open(c.named("Bee")[0]);
+  assert.equal(c.$("chat-input").value, "");
+  await c.setMode("privacy");
+  assert.equal(c.$("chat-input").value, "");
+  await c.open(c.a);
+  assert.equal(c.$("chat-input").value, "half a thought");
+  c.stream.finish("done");
+  await waitFor(() => !c.win.chat.busy, "the reply");
+  assert.doesNotMatch(c.inBrowser(), /half a thought/);
+});
+
+test("a message that is just being sent: its chat stays and is not written, also after privacy mode is off", async () => {
+  const c = await boot();
+  c.stream.finish("done");
+  await waitFor(() => !c.win.chat.busy && !c.a.unsaved, "the first reply is saved");
+  c.a.pinnedModel = "tiny";
+  let release;
+  const asked = new Promise((r) => (release = r));
+  c.server.hold = (_m, u) => (u.startsWith("/api/models") ? asked : null);
+  c.type("a private question");
+  c.enter();
+  await sleep(50);
+  assert.equal(c.a.messages.length, 2, "still on its way");
+  await c.open(c.named("Bee")[0]);
+  await c.setMode("privacy");
+  assert.deepEqual(list(c), ["alpha q"]);
+  c.server.hold = null;
+  release();
+  await waitFor(() => c.win.chat.busy, "the second reply");
+  c.stream.part("PRIVATE ");
+  await sleep(100);
+  await c.setMode("full");
+  c.stream.finish("ANSWER");
+  await waitFor(() => !c.win.chat.busy, "its end");
+  await sleep(400);
+  assert.deepEqual(c.texts(c.a).slice(2), ["a private question", "PRIVATE ANSWER"]);
+  assert.doesNotMatch(JSON.stringify([...c.server.files.values()]) + c.inBrowser(), /private|PRIVATE/);
+});
+
+test("a save on its way at the switch is the last one", async () => {
+  const c = await boot({ saved: true });
+  let release;
+  const slow = new Promise((r) => (release = r));
+  c.stream.finish("done");
+  await waitFor(() => !c.win.chat.busy, "the first reply");
+  c.type("next");
+  c.enter();
+  await waitFor(() => c.win.chat.busy, "the second reply");
+  c.server.hold = (m) => (m === "PUT" ? slow : null);
+  await waitFor(() => c.server.calls.at(-1).startsWith("PUT") || !c.a.unsaved, "a save");
+  await c.open(c.named("Bee")[0]);
+  await c.setMode("privacy");
+  c.server.hold = null;
+  release();
+  c.stream.finish("LATER");
+  await waitFor(() => !c.win.chat.busy, "its end");
+  await sleep(300);
+  assert.equal(c.a.tabOnly, true);
+  c.nothingWritten();
+  await c.setMode("full");
+  await sleep(400);
+  assert.doesNotMatch(JSON.stringify([...c.server.files.values()]) + c.inBrowser(), /LATER/);
 });
 
 test("with nothing being made every saved chat leaves the list", async () => {
