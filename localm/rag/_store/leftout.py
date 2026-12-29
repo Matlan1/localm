@@ -20,6 +20,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
 from .confine import is_credential_path, is_own_secret
+from .names import Names
 
 
 # meta.json blocks: what was left out per folder, the key files of each archive
@@ -150,9 +151,25 @@ class KeyRun:
         # The removed documents a walk met and left out, key files not among them.
         self.stay_out: set = set()
         self._key_paths: Optional[set] = None
+        self._names: Optional[Names] = None
 
     def _block(self, name: str) -> dict:
         return self._meta.get(name) or {}
+
+    def _known(self) -> Names:
+        if self._names is None:
+            roots = self._block("roots")
+            self._names = Names([*self._block("docs"), *self._block(_REMOVED)],
+                                roots if isinstance(roots, dict) else ())
+        return self._names
+
+    def known_file(self, path: Path) -> Path:
+        """The file *path*, resolved, under the name the collection has it by."""
+        return Path(self._known().file(str(path)))
+
+    def known_folder(self, path: Path) -> Path:
+        """The folder *path*, resolved, under the name the collection has it by."""
+        return Path(self._known().folder(str(path)))
 
     def folder(self, root: str) -> tuple:
         """The lists of the walked folder *root*: key files met, entries left out."""
@@ -181,7 +198,7 @@ class KeyRun:
         file. Ask only after the folders are walked: of these the walk counts, not
         what was listed before."""
         if self._key_paths is None:
-            self._key_paths = set(self._named).union(
+            self._key_paths = {str(self.known_file(Path(n))) for n in self._named}.union(
                 self._block(_CHOSEN_KEYS), *self.keys.values(),
                 *(rec["keys"] for root, rec in self._block(_LEFT_OUT).items()
                   if root not in self.keys))
@@ -379,6 +396,7 @@ class KeyRun:
         *archives*: ``(source, content hash, key files in it or None)`` each. The record
         of an indexed archive whose file changed stays: it is that of the indexed text."""
         self._meta, self._from_text, self._in_text = coll._meta, coll._keys_in_text, None
+        self._names = None
         for source, digest, members in archives:
             rec = self._block(_ARCHIVES).get(source)
             known = self._block("docs").get(source)
@@ -408,6 +426,14 @@ class _CollectionLeftOut:
 
         def _atomic_write(self, filename: str, content: str) -> None:
             """Provided by ``_CollectionFiles`` (files.py)."""
+            ...
+
+        def _drop_docs(self, keys: set) -> None:
+            """Provided by ``Collection`` (store.py)."""
+            ...
+
+        def _sources_with_vectors(self) -> frozenset:
+            """Provided by ``_CollectionIndexing`` (indexing.py)."""
             ...
 
     def _keys_in_text(self) -> dict:
@@ -528,6 +554,55 @@ class _CollectionLeftOut:
                                   if p not in docs and p not in keys and not rec.get("gone")),
                 "at": min(looked[r] for r in roots) if roots and set(roots) <= set(looked) else None,
                 "recorded": len(records) == len(roots)}
+
+    def _join_doubles(self) -> bool:
+        """Make one document of two that are one file under two spellings (``Names``);
+        whether there were any. Of different content the one with the newer file stays, of the
+        same content the one with vectors, else the first. It is a key file when one of
+        them was. A document wins over the record that it was removed. Caller must hold the
+        locks and, when True, save text and records."""
+        docs, removed = self._meta["docs"], self._meta.get(_REMOVED) or {}
+        roots = self._meta.get("roots")
+        roots = roots if isinstance(roots, dict) else {}
+        names = Names([*docs, *(p for p in removed if p not in docs)], roots)
+        changed = False
+        for root in list(roots):
+            if names.folder(root) != root:
+                del roots[root]
+                (self._meta.get(_LEFT_OUT) or {}).pop(root, None)
+                changed = True
+        with_vectors = None
+        for first, second in names.doubles():
+            if first not in docs or not isinstance(docs[first], dict):
+                continue
+            if second in docs and isinstance(docs[second], dict):
+                a, b = docs[first], docs[second]
+                if with_vectors is None:
+                    with_vectors = self._sources_with_vectors()
+                later = ((b.get("mtime") or 0) > (a.get("mtime") or 0) if a.get("hash") != b.get("hash")
+                         else second in with_vectors and first not in with_vectors)
+                stays, goes = (second, first) if later else (first, second)
+                self._join_archives(stays, goes)
+                key_file = a.get(_KEY_FILE) or b.get(_KEY_FILE)
+                self._drop_docs({goes})
+            elif second in removed:
+                stays, key_file = first, removed.pop(second).get(_KEY_FILE)
+            else:
+                continue
+            if key_file:
+                docs[stays][_KEY_FILE] = True
+            changed = True
+        return changed
+
+    def _join_archives(self, stays: str, goes: str) -> None:
+        """Give the archive *stays* the chosen key files of *goes*, its double; when it has
+        not all of them, it is read again."""
+        archives = self._meta.get(_ARCHIVES) or {}
+        have, more = (set(rec["in"]) | set(rec["no_text"]) if rec else set()
+                      for rec in (archives.get(stays), archives.get(goes)))
+        if more - have:
+            archives[stays] = {"hash": None, "in": sorted(have | more), "left": [], "no_text": {}}
+            self._meta["docs"][stays]["hash"] = None
 
     def _note_removed(self, source: str) -> None:
         """Record that the document *source* is taken out now, so that it stays out. Not for

@@ -75,6 +75,8 @@ no option: they use the embedding model if one is installed.
 - **Documents you removed** stay out when their folder is read again. **info** lists them with a button to add them, and
   `localm rag docs NAME --left-out` does in a terminal. Adding the file itself takes it in again.
 - **A folder that cannot be reached** is skipped and left as it was.
+- **A new spelling:** a folder renamed from `docs` to `Docs` on Windows or a Mac stays the same folder, and its documents keep
+  the name they were added under.
 
 | You want to | Run |
 |---|---|
