@@ -234,9 +234,10 @@ def nvidia_preflight() -> NvidiaInfo:
         "--format=csv,noheader,nounits")
     info.gpus = _parse_gpu_memory(memory)
     # A listed GPU is a line that starts with its index, whatever its figures read.
-    if not re.search(r"^\d+,", memory, re.MULTILINE) and getattr(out, "returncode", 0):
+    code = getattr(out, "returncode", 0)
+    if code and not re.search(r"^\d+,", memory, re.MULTILINE):
         said = out.strip().splitlines()[0].strip()
-        logger.debug("nvidia-smi ended with %s: %s", out.returncode, said)
+        logger.debug("nvidia-smi ended with %s: %s", code, said)
         return NvidiaInfo(present=True, failed=said)
     missing = [label for label, value in (("driver version", info.driver_version),
                                           ("CUDA version", info.cuda_capability),
