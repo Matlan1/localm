@@ -79,8 +79,8 @@ def test_no_tool_writes_a_line_number_into_a_file(tmp_path, tool, patch_mode):
 
 
 @pytest.mark.parametrize("text, written", [
-    ("   2: beta\n   3: gamma\n", "beta\ngamma\n"), ("   2: beta\n   3: \n   4: \n", "beta\n\n\n"), ("   2: BETA\n   3: gammas", "BETA\ngammas"), ("   2: beta\r\n   3: gamma\r\n", "beta\ngamma\n")],
-    ids=["as shown", "with empty lines", "changed", "with CR LF"])
+    ("   2: beta\n   3: gamma\n", "beta\ngamma\n"), ("   2: beta\n   3: \n   4: \n", "beta\n\n\n"), ("   2: BETA\n   3: gammas", "BETA\ngammas")],
+    ids=["as shown", "with empty lines", "changed"])
 def test_the_lines_of_a_search_copied_into_a_new_file_lose_their_numbers(tmp_path, text, written):
     _agent_, said = _session(tmp_path, [_GREP, _xml("write_file", path="part.md", content=text)])
     assert _OFF in said and _text(tmp_path / "part.md") == written
@@ -186,7 +186,7 @@ def test_a_file_with_a_separator_of_unicode_can_be_written_whole(tmp_path):
 
 
 @pytest.mark.parametrize("text, bare", [
-    ("1\ta\n2\t\n3\tb\n", "a\n\nb\n"), ("7\ta\n8\tb", "a\nb"), ("   9: a\n  10: b\n", "a\nb\n"), ("1\ta\n3\tb\n", None), ("1\ta\nb\n", None),
+    ("1\ta\n2\t\n3\tb\n", "a\n\nb\n"), ("7\ta\n8\tb", "a\nb"), ("1\ta\r\n2\tb\r\n", "a\r\nb\r\n"), ("   9: a\n  10: b\n", "a\nb\n"), ("1\ta\n3\tb\n", None), ("1\ta\nb\n", None),
     ("1\ta\n", None), ("", None), (" 1\ta\n 2\tb\n", None), ("2\ta\n1\tb\n", None)])
 def test_numbers_are_taken_off_only_when_every_line_has_one_in_a_row(text, bare):
     assert taken_off(text) == bare
