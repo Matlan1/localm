@@ -6147,8 +6147,11 @@ def caller_recorder(recorder, request: Request):
     ``X-Localm-Session-Mode`` apply only to an owner caller (open mode, or an
     ADMIN key or session); any other caller is recorded under the server's
     mode. Returns a :class:`localm.audit.CallerRecorder`, which knows whether the
-    request comes from another program's web page (:func:`other_page`)."""
-    return recorder.for_caller(*_owner_caller_headers(request), other_page=other_page(request))
+    request comes from another program's web page (:func:`other_page`) and whether the
+    coding agent sent it, for any caller."""
+    from localm.audit import CLIENT_ID_HEADER
+    coder = (request.headers.get(CLIENT_ID_HEADER) or "").strip().lower() == "coder"
+    return recorder.for_caller(*_owner_caller_headers(request), other_page=other_page(request), coder=coder)
 
 
 def request_session_mode(request: Request):
@@ -8274,7 +8277,8 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     log and transcript of the session mode in force when it is recorded, and
     *transcript* is ignored."""
     from localm.audit import CallerRecorder, SessionRecorder
-    page = getattr(audit, "other_page", False) is True
+    whose = {"page": getattr(audit, "other_page", False) is True,
+             **({"coder": True} if getattr(audit, "coder", False) is True else {})}
     if isinstance(audit, (SessionRecorder, CallerRecorder)):
         audit, transcript, _mode = audit.current()
     if audit is None:
@@ -8285,15 +8289,15 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
         user_text = _last_user_text(messages)
         last = next((m for m in reversed(messages) if is_user_written(m)), {})
         audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
-                   again=bool(last.get("again")), learn=last.get("learn"), page=page)
-        audit.llm(reply, page=page)
+                   again=bool(last.get("again")), learn=last.get("learn"), **whose)
+        audit.llm(reply, **whose)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
         if transcript is not None:
             recorded = reply
             if outcome != "success":
                 recorded = f"{reply}\n\n[finish_reason: {outcome}]"
-            transcript.exchange(user_text, recorded)
+            transcript.exchange(user_text, recorded, *(["Coder"] if "coder" in whose else []))
     except Exception as e:
         # In log/full mode a failed write silently drops the record; surface it
         # so the gap is discoverable instead of invisible.

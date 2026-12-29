@@ -231,3 +231,28 @@ def test_privacy_mode_writes_nothing(tmp_path, monkeypatch, logs):
     session.close()
     assert not logs.exists() or not list(logs.iterdir())
     assert not list((tmp_path / "project").rglob("*.md"))
+
+
+# --- the log of a server the coder uses ---------------------------------------------------------- #
+
+@pytest.mark.parametrize("client, owner", [("coder", True), ("coder", False), ("chat", True), (None, True)])
+def test_the_log_of_a_server_says_that_the_coder_asked(tmp_path, monkeypatch, logs, client, owner):
+    from types import SimpleNamespace
+    from localm.audit import SessionRecorder
+    from localm.inference import http_server
+    from localm.plugins.builtin.memory import plug
+    monkeypatch.setattr("localm.audit.effective_mode", lambda *a, **k: SessionMode.FULL)
+    monkeypatch.setattr(http_server, "caller_is_operator", lambda request: owner)
+    monkeypatch.setattr(http_server, "other_page", lambda request: False)
+    request = SimpleNamespace(headers={"X-Client-Id": client} if client else {})
+    recorder = http_server.caller_recorder(SessionRecorder(), request)
+    http_server._audit_exchange(recorder, None, [{"role": "user", "content": "what it was told"}], "the answer")
+    [log], [transcript] = logs.glob("*.jsonl"), logs.glob("*.md")
+    rows = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+    marked = [bool(row["data"].get("coder")) for row in rows if row["type"] in ("user", "llm")]
+    monkeypatch.setattr(plug, "_home", lambda: logs.parent)
+    read = plug._unread_sessions_text(0)[0] + plug._session_text(log) + plug._recent_sessions_text()
+    if client == "coder":
+        assert marked == [True, True] and "## Coder\n" in transcript.read_text("utf-8") and read == ""
+    else:
+        assert marked == [False, False] and "## You\n" in transcript.read_text("utf-8") and "what it was told" in read
