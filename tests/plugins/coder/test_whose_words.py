@@ -77,7 +77,7 @@ def test_a_red_test_is_told_by_localm_and_not_by_the_person(tmp_path, logs):
 
 
 def test_the_log_has_a_line_for_the_click_that_keeps_fixing(tmp_path, logs):
-    agent = _run(tmp_path, [_OTHER_WRONG, *["I cannot."] * 4])
+    agent = _run(tmp_path, [_xml("read_file", path="calc.py"), _OTHER_WRONG, *["I cannot."] * 4])
     assert agent.may_keep_fixing()
     agent.keep_fixing()
     [line] = [line for line in _logged(logs, "localm") if line.startswith("[keep fixing]")]
