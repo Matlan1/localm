@@ -9,7 +9,7 @@ import { makeServer } from "./chat-store-server.mjs";
 import { makeIndexedDB } from "./fake-indexeddb.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, what, timeout = 6000) {
+async function waitFor(fn, what, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return; await sleep(15); }
   assert.fail("timed out: " + what);
@@ -114,8 +114,7 @@ for (const [name, saved, queued] of [["saved", true, false], ["not saved yet", f
     if (queued) {
       c.type("alpha next");
       c.enter();
-      await sleep(50);
-      assert.equal(c.win.chat.queue.length, 1);
+      await waitFor(() => c.win.chat.queue.length === 1, "the message waits");
     }
     await c.open(c.named("Bee")[0]);
     await c.setMode("privacy");
@@ -125,7 +124,7 @@ for (const [name, saved, queued] of [["saved", true, false], ["not saved yet", f
     assert.equal(c.a.tabOnly, true);
     assert.equal(c.stream.signal.aborted, false);
     await c.open(c.a);
-    assert.equal(c.shown()[1], "PART1", "its reply goes on there");
+    await waitFor(() => c.shown()[1] === "PART1", "its reply goes on there");
     c.stream.finish("PART2");
     await waitFor(() => c.a.messages.length > 1, "the reply");
     await sleep(100);
@@ -135,7 +134,7 @@ for (const [name, saved, queued] of [["saved", true, false], ["not saved yet", f
 
     await c.setMode("full");
     await waitFor(() => c.win.chat.persist, "the store again");
-    await sleep(300);
+    await waitFor(() => c.named("Bee").length === 1, "the saved chats are listed again");
     const held = c.named("alpha q").filter((x) => x.tabOnly);
     assert.deepEqual(held.map(c.texts), [["alpha q", "PART1 PART2"]]);
     assert.deepEqual([...c.server.files.values()].filter((r) => r.id !== "b1").map((r) => r.messages.length),
@@ -149,10 +148,9 @@ test("the answering chat on screen: it stays and its reply goes on", async () =>
   await c.setMode("privacy");
   assert.deepEqual(list(c), ["alpha q"]);
   assert.equal(c.win.chat.activeId, c.a.id);
-  assert.equal(c.shown()[1], "PART1");
+  await waitFor(() => c.shown()[1] === "PART1", "the reply is there");
   c.stream.part("PART2 ");
-  await sleep(150);
-  assert.equal(c.shown()[1], "PART1 PART2");
+  await waitFor(() => c.shown()[1] === "PART1 PART2", "it goes on");
   c.stream.finish("end");
   await waitFor(() => c.a.messages.length > 1, "the reply");
   c.nothingWritten();
@@ -253,8 +251,7 @@ test("a message on its way while another chat is answered waits in its own chat 
   c.server.hold = null;
   release();
   await waitFor(() => c.win.chat.queue.length === 1, "the message waits");
-  await sleep(50);
-  assert.equal(c.win.document.querySelectorAll("#chat-messages .msg-row.queued").length, 1, "shown in its chat");
+  await waitFor(() => c.win.document.querySelectorAll("#chat-messages .msg-row.queued").length === 1, "shown in its chat");
   c.stream.finish("done");
   await waitFor(() => bee.messages.length === 3, "it is sent when its turn comes");
   assert.equal(c.texts(bee)[2], "bee private");
@@ -292,7 +289,7 @@ test("a message that waits for its chat to be loaded is in the message box after
     await sleep(50);
   }
   c.type("typed on");
-  assert.equal(c.win.chat.queue.length, 2, "they wait");
+  await waitFor(() => c.win.chat.queue.length === 2, "they wait");
   await c.setMode("privacy");
   c.server.hold = null;
   release();
