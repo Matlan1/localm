@@ -86,8 +86,8 @@ def taken_off(text: str) -> Optional[str]:
     """*text* without the numbers when each of its lines, two at least, begins with one and they count up by one, else None."""
     lines = text.split("\n")
     end = lines.pop() if lines[-1] == "" else None
-    read = [_read(line) for line in lines]
-    if len(read) < 2 or not all(one and one.exact and one.number == read[0].number + n for n, one in enumerate(read)):
+    read = [one for line in lines if (one := _read(line)) and one.exact]
+    if len(read) < max(2, len(lines)) or any(one.number != read[0].number + n for n, one in enumerate(read)):
         return None
     return "\n".join([one.text for one in read] + ([] if end is None else [end]))
 
