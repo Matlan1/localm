@@ -34,6 +34,18 @@ subprocess.Popen([sys.executable, "-c", %r, sys.argv[1]], creationflags=%d); tim
        % (PROGRAM, QUIET), QUIET)
 
 
+def of_another_job() -> bool:
+    """Whether the thread that asks follows a job or an ended command, perhaps of another test."""
+    return threading.current_thread().name.startswith(("bgjob-", "coder-leftovers"))
+
+
+def as_another_job(ask) -> None:
+    """Call *ask* on such a thread and wait for it."""
+    thread = threading.Thread(target=ask, name="bgjob-other")
+    thread.start()
+    thread.join()
+
+
 def _until(ask, timeout=30.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -259,6 +271,8 @@ def test_a_label_is_found_on_what_one_that_ended_meanwhile_started(monkeypatch):
         real, asked = procs._table, []
 
         def table():
+            if of_another_job():
+                return real()
             asked.append(1)
             rows = real()
             if len(asked) == 1:
@@ -272,6 +286,7 @@ def test_a_label_is_found_on_what_one_that_ended_meanwhile_started(monkeypatch):
         procs.find_labelled({label: key[1]}, (), above=above)
         assert pid in above
         asked.clear()
+        as_another_job(procs._table)
         found, unread = procs.find_labelled({label: key[1]}, (), 0)
         assert not found and 999999996 in dict(unread), "one it had no time for is said"
     finally:
@@ -292,12 +307,15 @@ def test_one_that_has_ended_and_is_still_listed_has_the_labels_read_again(monkey
         real, asked = procs._table, []
 
         def table():
+            if of_another_job():
+                return real()
             asked.append(1)
             rows = real()
             if len(asked) == 1:
                 rows[ended.pid] = (os.getpid(), procs._number(own[1]), "")
             return rows
         monkeypatch.setattr(procs, "_table", table)
+        as_another_job(procs._table)
         procs.find_labelled({procs.new_label(): own[1]}, ())
         assert len(asked) == 2
     finally:
