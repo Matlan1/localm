@@ -285,7 +285,7 @@ def test_a_record_that_cannot_be_written_makes_one_job_and_is_said(leave, monkey
         leave()
         leftovers.settle()
         leftovers.settle()
-    assert len(_jobs()) == 1 and not leftovers.pending() and "no space" in caplog.text
+    assert len(_jobs()) == 1 and not leftovers.pending() and "is not ended should LocaLM crash" in caplog.text
 
 
 def test_one_that_cannot_be_followed_does_not_hold_up_the_others(leave, monkeypatch, caplog):
