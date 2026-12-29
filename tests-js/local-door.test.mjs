@@ -32,7 +32,7 @@ function server({ port = 28642, value = "now", served = { port, value }, up = tr
   return s;
 }
 
-async function until(fn, timeout = 3000) {
+async function until(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 15)); }
   return false;

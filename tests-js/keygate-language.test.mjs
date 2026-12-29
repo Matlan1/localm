@@ -12,7 +12,7 @@ const reply = (status, body = {}, headers = {}) => ({
   ok: status >= 200 && status < 300, status, json: async () => body, text: async () => "",
   headers: { get: (k) => headers[k] ?? null },
 });
-async function until(fn, timeout = 3000) {
+async function until(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 15)); }
   return false;

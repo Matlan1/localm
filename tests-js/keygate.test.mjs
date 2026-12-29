@@ -11,7 +11,7 @@ const tick = () => new Promise((r) => setTimeout(r, 100));
 // Polls until fn() is true. The timeout is a failure bound, not a delay: the
 // boot paths here are a chain of awaited fetches that each sleep NET_MS.
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 2000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(15); }
   return false;

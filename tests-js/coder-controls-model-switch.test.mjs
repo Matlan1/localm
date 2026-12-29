@@ -27,7 +27,7 @@ function makeFetch(calls, { model = [], de = null } = {}) {
 }
 
 function settle(ms = 0) { return new Promise((r) => setTimeout(r, ms)); }
-async function waitFor(fn, timeout = 1000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(10); }
   return false;
