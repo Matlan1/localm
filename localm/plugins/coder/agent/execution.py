@@ -2474,7 +2474,7 @@ class _ExecutionMixin:
         expects there; None for none, for a write_file with keep_numbers and for a file that cannot be read."""
         from .._patch import PatchError, apply_diff
         from ..line_numbers import Shown, in_wanted, left_in, may_carry, shown_lines
-        from ..tools.files import _confine, _resolve_edit, flag_is_set, tool_search_replace
+        from ..tools.files import _confine, _resolve_edit, flag_is_set
         args = call.args
         seen: list[Shown] = []
 
@@ -2501,12 +2501,9 @@ class _ExecutionMixin:
                     if line := in_wanted(old, now, shown):
                         return path, line
                     continue
-                begin = now.rfind("\n", 0, place[0]) + 1
-                if may_carry(new):              # judged without the blanks before the place, which *new* may stand behind
-                    first = begin if not now[begin:place[0]].strip() else place[0]
-                    if line := left_in(before, now[:first] + new + now[place[1]:], shown):
-                        return path, line
                 texts[path] = before, now[:place[0]] + new + now[place[1]:]
+                if may_carry(new) and (line := left_in(before, texts[path][1], shown)):
+                    return path, line
             return None
 
         path = str(args.get("path") or "")
@@ -2529,16 +2526,27 @@ class _ExecutionMixin:
                 index = args.get("cell_index")
                 before = "".join(cells[index].get("source", [])) if isinstance(index, int) and 0 <= index < len(cells) else ""
                 line = left_in(before, args["source"], shown)
-            elif call.name == "search_replace" and isinstance(args.get("replacement"), str) and may_carry(args["replacement"]):
-                planned = tool_search_replace(self.cwd, str(args.get("pattern") or ""), args["replacement"], args.get("glob") or "**/*",
-                                              dry_run=True, _restricted=self.restricted, _allowed=self._scope_filter(),
-                                              _overlay=self._patch_overlay if self.patch_mode else None)
-                for name, was, text in planned.changes or []:
+            elif (call.name == "search_replace" and isinstance(args.get("replacement"), str) and may_carry(args["replacement"])
+                  and not flag_is_set(args.get("dry_run"))):
+                for name, was, text in self._replacements(args):
                     if line := left_in(textfile.line_feeds(textfile.decode(was)), text, shown):
                         return name, line
         except (OSError, ValueError, TypeError, AttributeError):
             return None                 # the tool answers for a path, a file or arguments it cannot use
         return (path, line) if line else None
+
+    def _replacements(self, args: dict) -> list[tuple[str, bytes, str]]:
+        """What a search_replace with *args* would change: file, bytes before, text after. [] when it cannot be worked out;
+        the tool then answers for the call."""
+        from ..tools.files import tool_search_replace
+        try:
+            return tool_search_replace(self.cwd, str(args.get("pattern") or ""), args["replacement"], args.get("glob") or "**/*",
+                                       dry_run=True, _restricted=self.restricted, _allowed=self._scope_filter(),
+                                       _overlay=self._patch_overlay if self.patch_mode else None).changes or []
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder: search_replace was not looked at for line numbers: %r", e)
+            return []
 
     def _overwrite_loss(self, call: ToolCall) -> Optional[str]:
         """Why the ``write_file`` *call* is refused for losing text of the file

@@ -5,6 +5,7 @@ A person's own tables, lists and listings are written as they are."""
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -48,6 +49,11 @@ _WRONG = {
     "search_replace, a changed line": (_GREP, _xml("search_replace", pattern="^beta$", replacement="   2: beta and more", glob="n.txt")),
     "search_replace, a tab in letters": (_READ, _xml("search_replace", pattern="^beta$", replacement="2\\tbeta2", glob="n.txt")),
     "edit_file, behind the indentation": (_xml("read_file", path="m.js"), _xml("edit_file", path="m.js", old="return x;", new="   2: return x + 1;")),
+    "search_replace, behind the indentation": (_xml("read_file", path="m.js"), _xml("search_replace", pattern="return x;", replacement="   2: return x + 1;", glob="*.js")),
+    "patch_file, behind the indentation": (_xml("read_file", path="m.js"), _xml(
+        "patch_file", path="m.js", diff="@@ -1,3 +1,3 @@\n function f(x) {\n-    return x;\n+    2\treturn x + 1;\n }\n")),
+    "edit_files, half of the numbers unknown": (_READ, _xml("edit_files", edits=[
+        {"path": "n.txt", "old": "alpha", "new": "7\tseven"}, {"path": "n.txt", "old": "gamma", "new": "3\tnew"}])),
     "edit_files, an unknown number before it": (_READ, _xml("edit_files", edits=[
         {"path": "n.txt", "old": "alpha", "new": "7\tseven"}, {"path": "n.txt", "old": "gamma", "new": "3\tnew"}, {"path": "n.txt", "old": "delta", "new": "4\tlast"}])),
     "edit_notebook_cell": (_GREP, _xml("edit_notebook_cell", path="n.ipynb", cell_index=0, source="   2: beta\n   3: gamma")),
@@ -143,7 +149,18 @@ def test_a_table_with_ids_loses_only_the_numbers_of_the_search(tmp_path):
     assert said.count(_REFUSED) == 1 and _text(tmp_path / "b.tsv") == "1\tAnna\n2\tBen\ntotal\n"
 
 
-@pytest.mark.parametrize("text", [_TABLE, _TABLE.replace("Ben", "Benno")])
+@pytest.mark.parametrize("glob", ["/*.py", ".", "//nohost/share/x"])
+def test_the_tool_answers_for_a_glob_it_cannot_use(tmp_path, glob):
+    _agent_, said = _session(tmp_path, [_READ, _xml("search_replace", pattern="alpha", replacement="2\tx", glob=glob)])
+    assert '<tool_result name="search_replace" status="error">' in said and _REFUSED not in said and _text(tmp_path / "n.txt") == _TEXT
+
+
+def test_a_dry_run_is_not_judged(tmp_path):
+    _agent_, said = _session(tmp_path, [_READ, _xml("search_replace", pattern="^beta$", replacement="2\tbeta2", glob="n.txt", dry_run=True)])
+    assert "[dry-run] Would replace 1 match" in said and _REFUSED not in said
+
+
+@pytest.mark.parametrize("text", [_TABLE, _TABLE.replace("\n", "s\n"), _TABLE.replace("Ben", "Christina")])
 def test_a_table_read_back_from_kept_output_is_written(tmp_path, text):
     """read_output puts its own number before the id: only a row with both numbers is a copy of the answer."""
     agent = _agent(tmp_path, _Backend([_xml("write_file", path="b.tsv", content=text), "Done."]), on_event=lambda e: None)
@@ -154,7 +171,7 @@ def test_a_table_read_back_from_kept_output_is_written(tmp_path, text):
 
 
 @pytest.mark.parametrize("before, old, new", [
-    ("1,Anna\n2,Ben\n", "1,Anna\n2,Ben", "1\tAnna\n2\tBen"), ("ports:\n" + "# c\n" * 8, "ports:\n" + "# c\n" * 8, "ports:\n" + "# c\n" * 8 + "  10: metrics\n")])
+    ("1,Anna\n2,Ben\n", "1,Anna\n2,Ben", "1\tAnna\n2\tBen"), ("3,Anna\n1,Annb\n2,Anne\n", "3,Anna\n1,Annb\n2,Anne", "1\tAnnb\n2\tAnne\n3\tAnna"), ("ports:\n" + "# c\n" * 8, "ports:\n" + "# c\n" * 8, "ports:\n" + "# c\n" * 8 + "  10: metrics\n")])
 def test_a_persons_number_that_happens_to_be_that_of_its_line_is_written(tmp_path, before, old, new):
     _session(tmp_path, [_xml("read_file", path="own.txt"), _xml("edit_file", path="own.txt", old=old, new=new)], {"own.txt": before})
     assert _text(tmp_path / "own.txt") == before.replace(old, new)
@@ -168,7 +185,7 @@ def _shown(*lines):
     ("a\nb\n", "a\n2\tX\n", (), "2\tX"), ("a\nb\n", "a\n   2: X\n", (), "   2: X"), ("a\nb\n", "a\n  2: X\n", (), ""),
     ("n\nm\na\nb\n", "n\nm\na\n2\tX\n", ("2\tb",), "2\tX"), ("n\nm\na\nb\n", "n\nm\na\n2\tX\n", (), ""),
     ("", "1\ta\n", (), ""), ("", "1\ta\n", ("1\ta",), "1\ta"), ("", "", (), ""), ("a\n", "", (), ""), ("\n\n", "x\n2\ty\n", (), ""),
-    ("a\nb\nc\n", "a\n2\tb\n7\tq\n9\tr\n", (), ""), ("", "3\treturn x + 1\n", ("3\treturn x",), "3\treturn x + 1"), ("", "3\tcook\n", ("3\treturn x",), ""), ("1\ta\n2\tb\n", "1\ta\n2\tX\n", ("2\tb",), ""), ("a\n", "a\n12345678\tx\n", (), "")])
+    ("a\nb\nc\n", "a\n2\tb\n7\tq\n9\tr\n", (), ""), ("", "3\treturn x + 1\n", ("3\treturn x",), "3\treturn x + 1"), ("", "3\tcook\n", ("3\treturn x",), ""), ("1\ta\n2\tb\n", "1\ta\n2\tX\n", ("2\t2\tb",), ""), ("1\ta\n2\tb\nc\n", "1\ta\n2\tb\n3\tcc\n", ("3\tc",), "3\tcc"), ("a\n", "a\n12345678\tx\n", (), "")])
 def test_which_lines_count(before, after, shown, found):
     assert left_in(before, after, _shown(*shown)) == found
 
@@ -176,17 +193,20 @@ def test_which_lines_count(before, after, shown, found):
 def test_only_answers_that_number_lines_are_known_and_only_when_asked_for():
     block = '<tool_result name="{}" status="ok">\n{}\n</tool_result>'
     said = [block.format("grep", "## a\n→    7: x\n     8: y"), "5\tdictated", block.format("read_file", "1\tid"), block.format("read_output", "3\t4\tz"),
-            block.format("read_output", "[lines 1-1 of o1 (1 lines), from grep]\n12\t→   9: k")]
-    assert shown_lines(said) == {"   7: ": {"x"}, "   8: ": {"y"}, "3\t": {"4\tz"}, "12\t": {"→   9: k"}, "   9: ": {"k"}}
+            block.format("read_output", "[lines 1-1 of o1 (1 lines), from grep]\n12\t→    9: k")]
+    assert {head: list(texts) for head, texts in shown_lines(said).items()} == {
+        "   7: ": ["x"], "   8: ": ["y"], "3\t": ["4\tz"], "12\t": ["→    9: k"], "   9: ": ["k"]}
 
     def never():
         raise AssertionError("the conversation was read for a plain change")
     assert left_in("a\nb\n", "a\nc\n", never) == "" and in_wanted("a\nc", "a\nb\n", never) == ""
 
 
-def test_a_long_file_is_judged_in_no_time():
-    import time
-    text = "".join(f"line {n}\n" for n in range(20_000))
+@pytest.mark.parametrize("changed", [lambda line: line, lambda line: line.replace("abc", "xyz", 1), lambda line: "q" * 90], ids=["the same", "changed", "others"])
+def test_a_long_file_and_a_long_conversation_are_judged_in_no_time(changed):
+    old = [f"line {n} " + "abcdefgh " * 20 for n in range(20_000)]
     began = time.process_time()
-    assert left_in(text, "".join(f"{n}\t{line}\n" for n, line in enumerate(text.splitlines(), 1)), dict) == "1\tline 0"
-    assert time.process_time() - began < 3
+    assert left_in("\n".join(old), "\n".join(f"{n}\t{changed(line)}" for n, line in enumerate(old, 1)), dict).startswith("1\t")
+    many = {f"{n}\t": dict.fromkeys(f"another {k} text" for k in range(3000)) for n in range(1, 201)}
+    assert left_in("", "\n".join(f"{n}\t{line}" for n, line in enumerate(old[:200], 1)), lambda: many) == ""
+    assert time.process_time() - began < 8
