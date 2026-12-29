@@ -299,6 +299,10 @@ def test_python_object_access_is_found():
     "{{ lipsum|attr('__sentinel__') }}",
     "{% if x == '__sentinel__' ~ y %}{% endif %}",
     '{{ x.__anything__ }}',
+    "{{ {'k': '__wrapped__'} }}",
+    "{{ {'k': '__objclass__'} }}",
+    "{{ {'k': '__getattr__'} }}",
+    "{{ {'k': '__build_class__'} }}",
     "{% if role == '__sentinel__' %}{% endif %}{{ ''.__class__ }}",
     "{{ {'role': '__sentinel__'}.__init__ }}",
 ])
