@@ -172,6 +172,13 @@ def test_what_was_searched_is_said_and_what_may_hold_more(tmp_path, monkeypatch,
     ("total", ("a.scala", "class A { def total = 1 }"), ("b.scala", "class B { def total_=(v: Int) = {} }"), "total_= in b.scala"),
     ("UserCard", ("a.ts", "export class UserCard {}"), ("b.vue", "<user-card />"), "user-card in b.vue"),
     ("UserCard", ("a.rb", "class UserCard; end"), ("b.rb", "has_many :user_cards"), "user_card in b.rb"),
+    ("HTMLParser", ("a.rb", "class HTMLParser; end"), ("b.rb", "require 'html_parser'"), "html_parser in b.rb"),
+    ("User", ("a.rb", "class User; end"), ("b.rb", "belongs_to :user"), "user in b.rb"),
+    ("CartsController", ("a.rb", "class CartsController; end"), ("b.rb", "resources :carts"), "carts in b.rb"),
+    ("isActive", ("a.kt", "class A { var isActive = false }"), ("B.java", "void f(A a) { a.setActive(true); }"), "setActive in B.java"),
+    ("getTotal", ("A.java", "class A { int sum; int getTotal() { return sum; } }"), ("b.html", '<p th:text="${cart.total}">'), "total in b.html"),
+    ("getTotal", ("A.php", "<?php class A { function getTotal() { return 1; } }"), ("b.twig", "{{ cart.total }}"), "total in b.twig"),
+    ("setTotal", ("A.java", "class A { void setTotal(int t) { } }"), ("b.kt", "val x = A().apply { total = 3 }"), "total in b.kt"),
     ("__total", ("a.py", "class A:\n    def __total(self): pass"), ("b.py", "a._A__total()"), "_ClassName__total in b.py")])
 def test_another_spelling_counts_only_where_it_occurs(tmp_path, name, declared, other, spelled):
     _write(tmp_path, {declared[0]: declared[1] + "\n"})

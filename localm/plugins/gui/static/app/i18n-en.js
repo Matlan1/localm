@@ -1387,6 +1387,7 @@ export const I18N_EN = {
   "coder.stepWhy.unknown_tool": "no tool has that name",
   "coder.stepWhy.would_change": "trial only, matches: {n}, files: {files}",
   "coder.stepWhy.would_lose_text": "it would have lost text of the file",
+  "coder.stepWhy.line_numbers": "the text carried line numbers that are not part of the file",
   "coder.stepWhy.wrong_arguments": "wrong arguments",
   "coder.stepWhy.search_cut": "search not complete",
   "coder.tool.duration": " · {duration}s",

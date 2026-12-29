@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
@@ -53,7 +54,7 @@ NO_BODY, VALUE = "no body", "value"
 _ANNOUNCED = frozenset({"declaration", "field_declaration", "function_signature", "method_signature",
                         "abstract_method_signature", "function_signature_item"})
 # Endings whose names count in capital and small letters alike.
-_ANY_CASE = re.compile(r"\.ph(?:p\d?|tml)$")
+_ANY_CASE = re.compile(r"\.(?:ph(?:p\d?|tml)|sql|ps[md]?1)$")
 # A mark at a declaration, and those that only describe what they stand at.
 _MARK = re.compile(r"^(?:decorator|annotation|marker_annotation|attribute|attribute_list|attribute_item)$")
 _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|getter|deleter|dataclass|(?:lru_)?cache"
@@ -115,17 +116,41 @@ def needle(name: str, ending: str) -> tuple[str, bool]:
     return short or whole, bool(_ANY_CASE.search(ending))
 
 
-def pattern(name: str, ending: str = "") -> re.Pattern[bytes]:
-    """The whole word *name* in UTF-8 text; ``save!`` and ``empty?`` end where they are
-    written, and are other names than ``save`` in Ruby. ``$`` is a letter of a name in
+def _pattern(name: str, ending: str) -> re.Pattern[bytes]:
+    """*name* in UTF-8 text where no ASCII letter goes on with it, or behind ``\\n``, ``\\r`` or ``\\t``; ``save!`` and ``empty?`` end
+    where they are written, and are other names than ``save`` in Ruby. ``$`` is a letter of a name in
     JavaScript and TypeScript."""
     whole, short = _written(name, ending)
-    letter = rb"[\w\x80-\xff" + (b"$" if ending in _DOLLAR else b"") + b"]"
+    letter = rb"[\w" + (b"$" if ending in _DOLLAR else b"") + b"]"
     end = b""
     if whole[-1].isalnum() or whole[-1] in "_$":
         end = b"(?!" + letter + (rb"|[!?](?!=)" if ending == ".rb" else b"") + b")"
     words = b"|".join(re.escape(word.encode("utf-8")) for word in (whole, short) if word)
-    return re.compile(b"(?<!" + letter + b")(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
+    return re.compile(b"(?:(?<!" + letter + rb")|(?<=\\[nrt]))(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
+
+
+# The first letter of the scripts that put no space between a word and the next (Thai, Chinese, Japanese, Korean).
+_NO_SPACES = "\u0e00"
+
+
+def hits(data: bytes, name: str, ending: str = "") -> Iterator[tuple[int, int, bool]]:
+    """Where the UTF-8 text *data* has the whole word *name*: start, end, and whether it is one only in text and
+    comments: beside a letter of a script without spaces, or behind ``\\n``, ``\\r`` or ``\\t``."""
+    for m in _pattern(name, ending).finditer(data):
+        start, stop = m.span()
+        before, after = data[max(0, start - 4):start].decode("utf-8", "ignore")[-1:], data[stop:stop + 4].decode("utf-8", "ignore")[:1]
+        ahead = data[max(0, start - 60):max(0, start - 1)]
+        escaped = before in ("n", "r", "t") and (len(ahead) - len(ahead.rstrip(b"\\"))) % 2 == 1
+        if before in ("n", "r", "t") and not escaped:
+            continue
+        beside = [one for one in ("" if escaped else before, after)
+                  if one and not one.isascii() and (one.isalnum() or unicodedata.category(one)[0] == "M")]
+        if all(one >= _NO_SPACES for one in beside):
+            yield start, stop, escaped or bool(beside)
+
+
+# Pages that take a value from Java or PHP by the name of its getter without "get".
+_TEMPLATES = (".html", ".twig", ".jsp", ".ftl")
 
 
 def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tuple[str, str, str]]:
@@ -133,16 +158,21 @@ def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tup
     with *ending* declares it with the word *declared* (None: no declaration was found):
     the spelling, a pattern for it, and the ending of the files it stands in ("" for all)."""
     key = GRAMMARS.get(ending, ("",))[0]
-    big, humps = name[:1].upper() + name[1:], re.split(r"(?<=[a-z0-9])(?=[A-Z])", name)
+    big, humps = name[:1].upper() + name[1:], re.split(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", name)
     prop = re.sub(r"^(?:get|set|is)(?=[A-Z])", "", name)
     prop, tag, file = prop[0].lower() + prop[1:], "-".join(humps).lower(), "_".join(humps).lower()
     value, kind = declared in (None, VALUE), len(humps) > 1 and name[0].isupper()
+    given = name.endswith(prop[1:]) and prop != name
+    symbol = file.removesuffix("_controller") if name[0].isupper() and (len(humps) == 1 or humps[-1] == "Controller") else ""
     ways = {
-        "getter": [(f"{get}{big}", rf"\b{get}{re.escape(big)}\b", "") for get in ("get", "set", "is") if value],
+        "getter": [(f"{get}{big}", rf"\b{get}{re.escape(big)}\b", "") for get in ("get", "set", "is") if value]
+        + ([(f"set{name[2:]}", rf"\bset{re.escape(name[2:])}\b", "")] if value and re.match("is[A-Z]", name) else []),
         "setter": [(f"{name}_=", rf"\b{re.escape(name)}_=", ".scala")],
-        "property": [(prop, rf"\.{re.escape(prop)}\b(?!\s*\()", ".kt")] if name.endswith(prop[1:]) and prop != name else [],
+        "property": [(prop, rf"\.{re.escape(prop)}\b(?!\s*\()", where) for where in (".kt", *_TEMPLATES) if given]
+        + ([(prop, rf"\b{re.escape(prop)}\s*=(?!=)", ".kt")] if given and name.startswith("set") else []),
         "tag": [(tag, rf"<{re.escape(tag)}\b", "")] if kind else [],
-        "file": [(file, rf"\b{re.escape(file)}s?\b", "")] if kind else [],
+        "file": ([(file, rf"\b{re.escape(file)}s?\b", "")] if kind else [])
+        + ([(symbol, rf"(?<![\w:]):{re.escape(symbol)}s?\b", ".rb")] if symbol else []),
         "attribute": [(f"{name}Attribute", rf"\b{re.escape(name)}Attribute\b", ".cs")] if declared is None else [],
         "private": [(f"_ClassName{name}", rf"\b_\w+{re.escape(name)}\b", ".py")] if name.startswith("__") else []}
     return [way for which in (QUERIES[key].also if key else ()) for way in ways[which]]
@@ -441,15 +471,15 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
 
     text = data.decode("utf-8", "replace").removeprefix("\ufeff")
     data = text.encode("utf-8")
-    hits = [(m.start(), m.end()) for m in islice(pattern(name, ending).finditer(data), MOST + 1)]
-    if not hits:
+    found = list(islice(hits(data, name, ending), MOST + 1))
+    if not found:
         return [], True
     key = GRAMMARS.get(ending, ("",))[0] if as_code else ""
-    places = _places(ending, data, hits, over, seconds) if as_code else None
+    places = _places(ending, data, [(start, stop) for start, stop, _text in found], over, seconds) if as_code else None
     short = _written(name, ending)[1].encode("utf-8")
     ends = line_starts(text)[1:]
     uses = []
-    for i, (start, stop) in enumerate(hits):
+    for i, (start, stop, only_text) in enumerate(found):
         if over():
             raise TimeoutError("the search took too long")
         at = bisect_right(ends, start)
@@ -459,6 +489,8 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         if before and before.group(2) and key not in _ARROWS:
             before = None
         kind, word, where, binds = places[i] if places else (TEXT, "", "", "")
+        if only_text and kind not in (TEXT, COMMENT):
+            continue
         if kind == DECLARED and "selves" in QUERIES[key].traits:
             before = None
         if short and data[start:stop] == short and word != "attribute":

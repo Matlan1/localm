@@ -71,10 +71,43 @@ def _warn_once(exe: str, message: str) -> None:
         "version check: %s; no version note for this file", message)
 
 
+_MOST_STEPS = 400           # lines taken out and put in, up to which the shortest way is looked for
+
+
+def _shortest(old: list[str], new: list[str]) -> Optional[dict[int, int]]:
+    """:func:`line_map` for the fewest lines taken out and put in (Myers 1986), None when that takes more than
+    :data:`_MOST_STEPS`. A diagonal is the row in *old* less that in *new*."""
+    ends, trail = {1: 0}, []            # of each diagonal the row in *old* reached so far; the same before each step
+    for step in range(min(_MOST_STEPS, len(old) + len(new)) + 1):
+        trail.append(dict(ends))
+        for diagonal in range(-step, step + 1, 2):
+            down = diagonal == -step or diagonal != step and ends[diagonal - 1] < ends[diagonal + 1]
+            row = ends[diagonal + 1] if down else ends[diagonal - 1] + 1
+            while row < len(old) and row - diagonal < len(new) and old[row] == new[row - diagonal]:
+                row += 1
+            ends[diagonal] = row
+            if row < len(old) or row - diagonal < len(new):
+                continue
+            same: dict[int, int] = {}
+            for back in range(step, -1, -1):
+                before = trail[back]
+                down = diagonal == -back or diagonal != back and before[diagonal - 1] < before[diagonal + 1]
+                came = 0 if not back else before[diagonal + 1] if down else before[diagonal - 1] + 1
+                while row > came:
+                    row -= 1
+                    same[row - diagonal] = row
+                row, diagonal = (came, diagonal + 1) if down else (came - 1, diagonal - 1)
+            return same
+    return None
+
+
 def line_map(old: list[str], new: list[str]) -> dict[int, int]:
-    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. Up to 3,000
+    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. The shortest
+    way from one to the other (:func:`_shortest`). For texts further apart, up to 3,000
     lines: the blocks difflib finds, or the equal start and end if those are more lines and no line between them is in both.
     For more: the equal start and end, the longest row of lines that both have once, and the equal lines beside each."""
+    if (same := _shortest(old, new)) is not None:
+        return same
     start, end, least = 0, 0, min(len(old), len(new))
     while start < least and old[start] == new[start]:
         start += 1

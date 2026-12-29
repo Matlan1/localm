@@ -308,7 +308,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
                 one.cut = True
             continue
         small = data.lower()
-        here = [one for one, word in words if word in small and uses.pattern(one.name, ending).search(data)]
+        here = [one for one, word in words if word in small and any(uses.hits(data, one.name, ending))]
         close = [one for one in here if path in known or any(label.encode() in small for label in one.labels)]
         there = uses.declared(data, ending, late, _READ_S) if close or any(len(one.rest) < _OTHERS for one in here) else None
         heads = {_plain(owner): set(map(_plain, bases)) for owner, bases in (there[2] if there else {}).items()}

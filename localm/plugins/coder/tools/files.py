@@ -819,9 +819,9 @@ def write_call_refusal(cwd: Path, args: dict) -> Optional[str]:
 @_reports_in_place_writes
 def tool_write_file(cwd: Path, path: str, content: str,
                     allow_shrink: bool = False, start_line: Optional[int] = None,
-                    _restricted: bool = True) -> ToolResult:
-    """Write *content* as the whole of *path*. *allow_shrink* is read by the
-    session before the call runs (``overwrite_loss_refusal``). A *start_line*
+                    keep_numbers: bool = False, _restricted: bool = True) -> ToolResult:
+    """Write *content* as the whole of *path*. *allow_shrink* and *keep_numbers* are read by the
+    session before the call runs (``overwrite_loss_refusal``, ``line_numbers``). A *start_line*
     other than 1 reaches here only when no lines of a cut call are kept for
     *path* (the session joins and drops it otherwise) and is refused."""
     if start_line not in (None, 1):

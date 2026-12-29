@@ -249,7 +249,12 @@ def test_a_line_has_the_number_read_file_gives_it(text, line):
     ("<?php\nclass A { private $prices;\nfunction f() { return $this->prices; } }\n", ".php", "prices", [2, 3]),
     ("subtotal(1)\ntotal_of(1)\ntotal(1)\n", ".py", "total", [3]),
     ("$format(1);\nformat(1);\n", ".js", "$format", [1]), ("r.save!\nr.save\nr.save!=1\n", ".rb", "save", [2, 3]),
-    ("<?php\n$c->gettotal();\n$c->getTotals();\n", ".php", "getTotal", [2]), ("getTotal(1)\ngettotal(1)\n", ".py", "getTotal", [1])])
+    ("<?php\n$c->gettotal();\n$c->getTotals();\n", ".php", "getTotal", [2]), ("getTotal(1)\ngettotal(1)\n", ".py", "getTotal", [1]),
+    ("SELECT TOTAL(1);\nselect subtotal(1);\n", ".sql", "total", [1]), ("get-total\nGet-Totals\n", ".ps1", "Get-Total", [1]), ("GET-TOTAL\n", ".psm1", "Get-Total", [1]),
+    ("say \u201ctotal\u201d\n\u2192total()\n\u8c03\u7528total\u51fd\u6570\ntotal\uc744\n\u00dctotal\ntotalit\u00e4t\ntotal\u0301\n", ".txt", "total", [1, 2, 3, 4]),
+    ("total(1)\n\u5408\u8ba1total = 1\ntotal\u6570 = 2\n# \u8c03\u7528total\u51fd\u6570\ns = '\u8c03\u7528total\u51fd\u6570'\n", ".py", "total", [1, 4, 5]),
+    ("s = 'a\\ntotal'\ns = 'a\\\\ntotal'\ns = '\\ttotal'\nntotal = 1\n", ".py", "total", [1, 3]),
+    ("\u8c03\u7528\u5408\u8ba1\n\u5408\u8ba1\n", ".md", "\u5408\u8ba1", [1, 2])])
 def test_only_the_whole_name_counts(text, ending, name, lines):
     assert [use.line for use in _find(text, ending, name)] == lines
 
