@@ -177,22 +177,25 @@ def test_what_is_left_takes_no_place_of_a_background_command(leave, tmp_path):
 def test_one_search_serves_every_command_that_ended(leave, monkeypatch):
     searches, real = [], procs.find_labelled
     monkeypatch.setattr(leftovers.procs, "find_labelled",
-                        lambda labels, *a, **k: searches.append(len(labels)) or real(labels, *a, **k))
+                        lambda labels, *a, **k: searches.append(set(labels)) or real(labels, *a, **k))
     with leftovers._look_lock:
         leave()
         leave()
+        both = {command.label for command in leftovers._ended}
+        procs.find_labelled({"of another job": "0"}, ())
     leftovers.settle()
-    assert searches[0] == 2 and len(_jobs()) == 2
+    assert len(both) == 2 and next(one for one in searches if one & both) == both and len(_jobs()) == 2
 
 
 def test_a_look_that_cannot_tell_is_repeated_and_then_said(tmp_path, monkeypatch, caplog):
     looks = []
     monkeypatch.setattr(leftovers, "SECOND_LOOK_S", 0.05)
-    monkeypatch.setattr(leftovers.procs, "find_labelled", lambda *a, **k: looks.append(1) or ({}, [(7, "slow")]))
+    monkeypatch.setattr(leftovers.procs, "find_labelled", lambda labels, *a, **k: looks.extend(labels) or ({}, [(7, "slow")]))
     with leftovers.of_run(RUN), caplog.at_level("WARNING", logger="localm"):
-        run_subprocess([sys.executable, "-c", "print(1)"], tmp_path, timeout=30)
+        label = run_subprocess([sys.executable, "-c", f"import os; print(os.environ[{procs.LABEL_ENV!r}])"], tmp_path, timeout=30).stdout.strip().split(";")[-1]
+        procs.find_labelled({"of another job": "0"}, ())
         _until(lambda: not leftovers.pending())
-    assert len(looks) == leftovers.UNFINISHED_LOOKS
+    assert label and looks.count(label) == leftovers.UNFINISHED_LOOKS
     assert "could not be told" in caplog.text
 
 

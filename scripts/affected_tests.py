@@ -830,6 +830,7 @@ class Graph:
         self.test_top: dict[str, set[str]] = {}    # test file -> top-level names it imports
         self.source_named: dict[str, set[str]] = {}  # module name -> names its string literals spell
         self.extra_users: dict[str, set[str]] = {}   # extra -> modules of a plugin that requires it
+        self.by_definition: dict[tuple, tuple[dict[str, str], dict[str, str]]] = {}   # what _by_definition found
         manifests: list[str] = []
         for root in _SOURCE_ROOTS:
             for rel in _tracked(root):
@@ -1674,6 +1675,7 @@ def _pure(node: ast.AST) -> bool:
     return False
 
 
+@functools.cache
 def _reads_conftest(text: str) -> bool:
     """Whether the test file *text* spells conftest.py in a string literal that
     is not a docstring (a path it reads or loads); a comment or a docstring
@@ -2089,7 +2091,16 @@ def _read_conftest(old_source: str, new_source: str, graph: Graph, test_text
 
 def _by_definition(changed: list[str], graph: Graph, base_ref: str) -> tuple[dict[str, str], dict[str, str]]:
     """``{file: module}`` of the localm modules in *changed* whose change code_units can read by definition, and
-    ``{test file: reason}`` of the test files that are about those definitions."""
+    ``{test file: reason}`` of the test files that are about those definitions. No depth changes it: *graph* keeps it for
+    the next selection of the same change."""
+    key = (base_ref, *((rel, _read_at(base_ref, rel), _read(rel)) for rel in changed if rel.startswith("localm/") and rel.endswith(".py")))
+    if key not in graph.by_definition:
+        graph.by_definition[key] = _read_by_definition(changed, graph, base_ref)
+    return graph.by_definition[key]
+
+
+def _read_by_definition(changed: list[str], graph: Graph, base_ref: str) -> tuple[dict[str, str], dict[str, str]]:
+    """See _by_definition."""
     def inside(mods) -> dict[str, str]:
         return {m: graph.sources[m] for m in mods if graph.sources[m].startswith("localm/")}
     read = functools.cache(_read)

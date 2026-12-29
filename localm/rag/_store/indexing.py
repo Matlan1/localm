@@ -283,6 +283,10 @@ class _CollectionIndexing(_CollectionLeftOut):
             """Provided by ``_CollectionFiles`` (files.py)."""
             ...
 
+        def _save(self, on_progress: Optional[ProgressFn] = None) -> None:
+            """Provided by ``_CollectionFiles`` (files.py)."""
+            ...
+
     @staticmethod
     def _expand(paths: list,
                 policy: Optional[dict] = None,
@@ -301,7 +305,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         *not_indexed*, when given, as ``{"path", "reason"}``.
 
         A document that was removed is left out of a folder (``keys.was_removed``) and
-        collected in ``keys.stay_out``.
+        collected in ``keys.stay_out``. Each file is returned under the name the
+        collection has it by (``keys.known_file``).
 
         A file a folder walk meets that looks like a key, a password file or a
         certificate (``is_key_file``) is left out unless ``keys.takes`` says it goes
@@ -316,10 +321,11 @@ class _CollectionIndexing(_CollectionLeftOut):
             if p.is_file():
                 p = resolve_keeping_mapped_drive(p)
                 if _refused_reason(p, policy) is None:
-                    out.append(p)
+                    out.append(keys.known_file(p))
                 continue
             if not p.is_dir():
                 continue
+            p = keys.known_folder(p)
             met, unread = keys.folder(str(p))
 
             def leave(path, reason: str, hidden: bool, unread=unread) -> None:
@@ -347,10 +353,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                     if why:
                         leave(f, why, True)
                     continue
+                target = keys.known_file(target)
                 if is_key:
                     met.append(str(target))
                     if not keys.takes(target):
-                        not_taken.add(target)
+                        not_taken.add(str(target))
                 if keys.was_removed(target):
                     if not is_key:
                         keys.stay_out.add(str(target))
@@ -359,12 +366,12 @@ class _CollectionIndexing(_CollectionLeftOut):
             for d, why in sorted(pruned):
                 leave(d, why, is_credential_path(d.name) or why == INDEX_DIR_REASON)
         # A file a link says is a key file does not go in under its own name either.
-        out.extend(f for f in walked if f not in not_taken)
-        return list(dict.fromkeys(out))
+        out.extend(f for f in walked if str(f) not in not_taken)
+        return list({str(f): f for f in out}.values())
 
-    def _record_roots(self, paths: list) -> bool:
-        """Persist the FOLDER roots among *paths*. Returns True if anything new
-        was recorded.
+    def _record_roots(self, paths: list, keys: KeyRun) -> bool:
+        """Persist the FOLDER roots among *paths*, under the name the collection has a
+        folder by (``keys.known_folder``). Returns True if anything new was recorded.
 
         Only directories are recorded. An individually added FILE is already
         tracked by its own ``docs`` entry, which ``resync`` re-checks directly.
@@ -387,7 +394,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 rp = Path(p).expanduser()
                 if not rp.is_dir():
                     continue
-                key = str(resolve_keeping_mapped_drive(rp))
+                key = str(keys.known_folder(resolve_keeping_mapped_drive(rp)))
             except (OSError, ValueError) as e:
                 # Already skipped by _expand; logged rather than dropped silently.
                 _log.debug("rag: could not record %s as an index root: %s", p, e)
@@ -417,6 +424,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         and mtime are unchanged takes its hash and reading from there instead
         of being read again."""
         say = on_progress or (lambda _t: None)
+        joined = self._join_doubles()
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
         if known_only:
@@ -430,11 +438,11 @@ class _CollectionIndexing(_CollectionLeftOut):
         # Persist the FOLDER roots now that confinement has accepted them, and
         # before the expand, so an add that finds no indexable file still records
         # the folder.
-        roots_changed = self._record_roots(paths)
-        not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
-        not_indexed: list = []
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files, named)
+        roots_changed = self._record_roots(paths, keys)
+        not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
+        not_indexed: list = []
         files = self._expand(paths, policy, not_indexed, keys)
         n_unread = len(not_indexed)
         before = self._left_out_state()
@@ -442,7 +450,9 @@ class _CollectionIndexing(_CollectionLeftOut):
         meta_dirty = keys.mark_documents()
         if not files:
             told = keys.tell([])
-            if roots_changed or meta_dirty or self._left_out_state() != before:
+            if joined:
+                self._save(on_progress)
+            elif roots_changed or meta_dirty or self._left_out_state() != before:
                 self._save_meta()   # metadata only: this add indexed nothing
             self._note_looked(keys.keys)
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
@@ -594,7 +604,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         told = keys.tell(not_indexed[n_unread:] + [
             {"path": f["path"], "reason": UNREADABLE_REASON} for f in failed])
         not_indexed.extend(keys.no_text() if owner else ())
-        if added or updated:
+        if added or updated or joined:
             self._save(on_progress)
         elif (roots_changed or meta_dirty or self.corrupt
               or self._left_out_state() != before):
