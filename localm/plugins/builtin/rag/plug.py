@@ -56,7 +56,12 @@ from localm.debuglog import logger
 from localm.executor import get_plugin_executor
 from localm.textguard import neutralise
 
+# Which key may use a route: _search_router every key with a right to Knowledge,
+# _add_router one that may add (what it may change is checked in the store), _router
+# one without a limit.
 _router = APIRouter()
+_add_router = APIRouter()
+_search_router = APIRouter()
 
 
 def _counted(n: int, noun: str) -> str:
@@ -625,18 +630,32 @@ async def _get_collection_off_loop(name: str):
         get_plugin_executor(), _get_collection, name)
 
 
+def _caller(request: Request) -> dict:
+    """Who asks, as the store takes it: ``sender``, the key (``principal_id``), None for the
+    owner, and ``limited``, whether it may change only what it added."""
+    from localm import scopes
+    import localm.inference.http_server as _hs
+    if _hs.caller_is_operator(request):
+        return {"sender": None, "limited": False}
+    return {"sender": _hs.principal_id(request),
+            "limited": not _hs.caller_grants(request, scopes.RAG)}
+
+
 _CONFINED_DETAIL = ("This key's RAG access is confined to specific folders, "
                     "and this collection includes documents from outside them.")
 
 
 def _require_rag_confinement(name: str, request: Request) -> list:
-    """Raise 403 when the caller's key carries a per-key rag_roots allowlist
+    """Raise 404 when the caller is not shown collection *name*
+    (``Collection.is_there_for``), and 403 when the caller's key carries a per-key rag_roots allowlist
     and collection *name* holds any host-filesystem document indexed from
     outside those roots (``Collection.confined_to``). A no-op for a caller
     with no rag_roots allowlist (the owner, open mode, or a key that never
     had one set). Returns that allowlist, empty when there is none."""
     from localm.rag import Collection
     from localm.inference.http_server import effective_rag_roots
+    if not Collection.is_there_for(name, _caller(request)["sender"]):
+        raise HTTPException(404, f"No such collection: {name}")
     key_roots = effective_rag_roots(request)
     if key_roots and not Collection.confined_to(name, key_roots):
         raise HTTPException(403, _CONFINED_DETAIL)
@@ -914,6 +933,10 @@ def _push_index_summary(job, result: dict, owner: bool = True) -> None:
         + (f" - {_counted(result['chunks'], 'chunk')} total" if owner else ""))})
     _push_not_indexed(job, not_indexed)
     _push_left_out_keys(job, result)
+    for f in result.get("saved_as") or []:
+        job.push({"type": "line", "text": (
+            f"  {f['name']} is there already. Yours was saved as {f['saved']}." if f["taken"]
+            else f"  {f['name']} was saved as {f['saved']}.")})
     if n := len(result.get("stay_out") or []):
         job.push({"type": "line", "text": "  " + (
             f"{removed_sentence(n)} (Info on the Knowledge page lists {'it' if n == 1 else 'them'})"
@@ -976,7 +999,7 @@ async def _write_off_loop(call):
         raise HTTPException(409, str(e)) from e
 
 
-@_router.get("/api/rag/collections")
+@_search_router.get("/api/rag/collections")
 async def rag_collections(request: Request):
     """List every collection's stats.
 
@@ -1008,32 +1031,32 @@ async def rag_collections(request: Request):
     consistent with disk.
 
     For a key that is not the owner's the numbers do not count the key files
-    (``_as_other_key_sees``)."""
+    (``Collection.detail`` with *sender*), and a collection it is not shown is left out."""
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
-    from localm.inference.http_server import (caller_is_operator, effective_rag_roots,
-                                              principal_id)
+    from localm.inference.http_server import effective_rag_roots
     loop = asyncio.get_running_loop()
-    owner = caller_is_operator(request)
+    sender = _caller(request)["sender"]
+    owner = sender is None
     names = collection_names()
     key_roots = effective_rag_roots(request)
     if key_roots:
         # confined_to returns None for a collection meta.json cannot be
         # read from; both None and False are excluded here.
         names = [n for n in names if Collection.confined_to(n, key_roots)]
-    peeked: dict = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, left_out=False)
+    peeked: dict = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, sender=sender)
                     for n in names}
     cold = [n for n, s in peeked.items() if s is None]
     if cold:
         fresh = await loop.run_in_executor(
             get_plugin_executor(),
-            lambda: {n: coll.stats() if owner else coll.detail(left_out=False) for n in cold
+            lambda: {n: coll.stats() if owner else coll.detail(sender=sender) for n in cold
                      for coll in [Collection.load_and_maybe_backfill(n)]})
         peeked.update(fresh)
     if not owner:
+        names = [n for n in names if peeked[n]]
         for n in names:
-            peeked[n] = {k: v for k, v in _as_other_key_sees(
-                peeked[n], principal_id(request)).items() if k != "docs"}
+            del peeked[n]["docs"]
     # loaded_dim() answers from whatever embedder is already resident and never
     # loads one. Executor-offloaded because it blocks on the same embedder lock a
     # concurrent model load can hold for its full duration. It is None when nothing
@@ -1044,54 +1067,37 @@ async def rag_collections(request: Request):
     return {"collections": [peeked[n] for n in names]}
 
 
-@_router.post("/api/rag/collections")
-async def rag_create(req: RagCreateRequest):
+@_add_router.post("/api/rag/collections")
+async def rag_create(req: RagCreateRequest, request: Request):
     from localm.rag import Collection
+    sender = _caller(request)["sender"]
     try:
         coll = Collection(req.name.strip())
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    if coll.exists():
+    if coll.exists() and coll.is_shown_to(sender):
         raise HTTPException(409, f"Collection already exists: {coll.name}")
     # Off the loop like every other write: create() takes the collection write
     # lock (it can race a delete of the same name), so it can block.
-    await _write_off_loop(coll.create)
-    return coll.stats()
+    await _write_off_loop(lambda: coll.create(sender))
+    return coll.stats() if sender is None else {
+        k: v for k, v in coll.detail(sender=sender).items() if k != "docs"}
 
 
-# What a key other than the owner's gets of a document: no hash, size or time.
-_OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
-
-
-def _as_other_key_sees(detail: dict, sender: Optional[str]) -> dict:
-    """*detail* (``Collection.detail``) for the key *sender* (``principal_id``), not the
-    owner's: without ``left_out`` and without the key files it did not send too, which
-    its numbers do not count either; of every other document only ``_OPEN_DOC_FIELDS``."""
-    shown: list = []
-    hidden: list = []
-    for d in detail["docs"]:
-        hide = d.get("only_for_owner") == "key" and sender not in d.get("sent_by", ())
-        (hidden if hide else shown).append(d)
-    return {**{k: v for k, v in detail.items() if k != "left_out"},
-            "docs": [{k: d[k] for k in _OPEN_DOC_FIELDS if k in d} for d in shown],
-            "n_docs": len(shown),
-            "n_missing": detail["n_missing"] - sum(1 for d in hidden if d.get("missing")),
-            "n_chunks": detail["n_chunks"] - sum(d.get("chunks") or 0 for d in hidden)}
-
-
-@_router.get("/api/rag/collections/{name}")
+@_search_router.get("/api/rag/collections/{name}")
 async def rag_detail(name: str, request: Request):
     """Same shape as rag_collections (``stats()`` fields) plus ``docs``, and
     ``left_out`` for the owner (``Collection.left_out``). Same cheap-versus-fallback
     split and the same ``load_and_maybe_backfill()`` cold path - see its docstring.
     ``docs()`` is meta.json-only and cheap; it is ``stats()``'s eager
     ``Collection(name)`` construction that would pay a full-corpus read just for
-    this page. The owner gets of ``sent_by`` the number. For any other key see
-    ``_as_other_key_sees``."""
+    this page. The owner gets of ``sent_by`` the number, any other key what
+    it is shown (``Collection.detail`` with *sender*)."""
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection
     loop = asyncio.get_running_loop()
-    peeked = Collection.peek_detail(name)
+    sender = _caller(request)["sender"]
+    peeked = Collection.peek_detail(name, sender=sender)
     if peeked is None:
         def load():
             try:
@@ -1100,24 +1106,24 @@ async def rag_detail(name: str, request: Request):
                 raise HTTPException(400, str(e)) from e
             if not coll.exists():
                 raise HTTPException(404, f"No such collection: {name}")
-            return coll.detail()
+            return coll.detail(sender=sender)
         peeked = await loop.run_in_executor(get_plugin_executor(), load)
     _require_rag_confinement(name, request)
+    if not peeked:
+        raise HTTPException(404, f"No such collection: {name}")
     # Best-effort, never a load.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
-    import localm.inference.http_server as _hs
-    if not _hs.caller_is_operator(request):
-        return _as_other_key_sees(peeked, _hs.principal_id(request))
-    for doc in peeked["docs"]:
+    for doc in peeked["docs"] if sender is None else ():
+        doc.pop("by", None)
         if "sent_by" in doc:
             doc["sent_by"] = len(doc["sent_by"])
     return peeked
 
 
-@_router.delete("/api/rag/collections/{name}")
+@_add_router.delete("/api/rag/collections/{name}")
 async def rag_delete(name: str, request: Request):
-    from localm.rag import check_collection_name, delete_collection
+    from localm.rag import NotYours, check_collection_name, delete_collection
     from localm.rag.store import rag_dir
     try:
         checked_name = check_collection_name(name)
@@ -1132,11 +1138,20 @@ async def rag_delete(name: str, request: Request):
         raise HTTPException(404, f"No such collection: {name}")
     _require_rag_confinement(name, request)
     try:
-        if not await _write_off_loop(lambda: delete_collection(name)):
+        who = _caller(request)
+        if not await _write_off_loop(lambda: delete_collection(name, **who)):
             raise HTTPException(404, f"No such collection: {name}")
+    except NotYours as e:
+        raise HTTPException(403, str(e)) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"status": "deleted", "name": name}
+
+
+def _refuse_reindex(req, who: dict) -> None:
+    """403 for ``reindex`` from a key that may change only what it added."""
+    if req.reindex and who["limited"]:
+        raise HTTPException(403, "This key cannot re-index a collection.")
 
 
 async def _unconfirmed_vector_loss(name: str, req, embed_fn):
@@ -1162,16 +1177,18 @@ async def _unconfirmed_vector_loss(name: str, req, embed_fn):
                      "until re-embedded). Send confirm: true to do it.")})
 
 
-@_router.post("/api/rag/collections/{name}/add")
+@_add_router.post("/api/rag/collections/{name}/add")
 async def rag_add(name: str, req: RagAddRequest, request: Request):
     from localm.rag import CollectionLockedError
     coll = _get_collection_unloaded(name)
     _require_rag_confinement(name, request)
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
+    who = _caller(request)
     if req.key_files and not owner:
         raise HTTPException(403, "Only the owner can add files that look like keys, "
                                  "passwords or certificates.")
+    _refuse_reindex(req, who)
     paths = [Path(p).expanduser() for p in req.paths if p.strip()]
     if len(paths) > 50:
         # Bounds the number of top-level paths, not the files within a directory
@@ -1194,7 +1211,11 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
                                   ConfinementError)
     from localm.rag.extract import is_key_file
     from localm.inference.http_server import effective_rag_roots
-    policy = indexing_policy(key_roots=effective_rag_roots(request), owner=owner)
+    key_roots = effective_rag_roots(request)
+    if who["limited"] and not key_roots:
+        raise HTTPException(403, "This key can upload files. It has no folders on the "
+                                 "computer LocaLM runs on.")
+    policy = indexing_policy(key_roots=key_roots, owner=owner)
     addable: list[str] = []
     blocked: list[str] = []
     confined: list[Path] = []
@@ -1257,7 +1278,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 policy=policy, force=req.reindex, allow_vector_loss=req.confirm,
                 key_files=req.key_files, named_keys=named_keys,
-                on_progress=_job_progress(job))
+                on_progress=_job_progress(job), **who)
         except (ValueError, CollectionLockedError) as e:
             # e.g. an embedding-model dimension change, or another process still
             # writing this collection: report on the stream rather than crash.
@@ -1304,7 +1325,7 @@ async def rag_look(name: str, request: Request):
     return {"job_id": job.id}
 
 
-@_router.post("/api/rag/collections/{name}/upload")
+@_add_router.post("/api/rag/collections/{name}/upload")
 async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     """Ingest documents UPLOADED from the caller's OWN DEVICE into the collection.
 
@@ -1330,6 +1351,8 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         raise HTTPException(400, "Too many files in one upload (max 50)")
     import localm.inference.http_server as _hs
     owner, sender = _hs.caller_is_operator(request), _hs.principal_id(request)
+    who = _caller(request)
+    _refuse_reindex(req, who)
     if req.key_files and not owner:
         raise HTTPException(403, "Only the owner can send key_files. The files of this "
                                  "upload go in whole without it.")
@@ -1375,7 +1398,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 force=req.reindex, allow_vector_loss=req.confirm,
                 owner=owner, key_files=req.key_files, on_progress=_job_progress(job),
-                sender=None if owner else sender)
+                **who)
         except (ValueError, CollectionLockedError) as e:
             # A dimension change, or another process still writing this collection:
             # reported on the stream rather than a crash.
@@ -1412,7 +1435,7 @@ def _rerank_disclosure(request: Request, cfg: dict,
     return "(set by the owner)", note
 
 
-@_router.post("/api/rag/collections/{name}/query")
+@_search_router.post("/api/rag/collections/{name}/query")
 async def rag_query(name: str, req: RagQueryRequest, request: Request):
     from localm.rag import check_collection_name
     try:
@@ -1437,6 +1460,8 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         # uses. See TestRagQueryRouteKeyScopedRoots
         # .test_query_missing_collection_gets_404_not_403.
         coll = _get_collection(name)
+        if not owner and not coll.is_shown_to(sender):
+            raise HTTPException(404, f"No such collection: {name}")
         # Re-checks confinement on the loaded instance. See
         # test_confinement_is_decided_on_the_chunks_that_would_be_served.
         if key_roots and not coll.is_confined_to(key_roots):
@@ -1466,7 +1491,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
             "context_used": context_used}
 
 
-@_router.get("/api/rag/rerank")
+@_search_router.get("/api/rag/rerank")
 async def rag_rerank_status(request: Request):
     """Whether Knowledge results are reranked, for the Knowledge page.
 
@@ -1515,6 +1540,7 @@ async def rag_reembed(name: str, request: Request):
     coll = await _get_collection_off_loop(name)
     _require_rag_confinement(name, request)
     jobs = _require_jobs(request)
+    owner = _caller(request)["sender"] is None
     self_embed, _, _ = _self_services(request)
     if self_embed is None:
         raise HTTPException(
@@ -1538,7 +1564,7 @@ async def rag_reembed(name: str, request: Request):
         # below.
         job.mark_outcome("done")
         job.push({"type": "line",
-                  "text": (f"done: {_counted(result['chunks'], 'chunk')} re-embedded at "
+                  "text": (f"done: {_counted(result['chunks'], 'chunk') + ' ' if owner else ''}re-embedded at "
                            f"{result['dim']} dimensions with {result['model']}")})
         return True
 
@@ -1587,7 +1613,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
     policy = None if owner else indexing_policy(key_roots=key_roots)
-    owner_only = set() if owner else coll.owner_only()
+    owner_only = coll.hidden_from(_caller(request)["sender"])
 
     def told(path: str) -> bool:
         return owner or not only_owner_is_told(path, owner_only)
@@ -1702,7 +1728,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     return {"job_id": job.id}
 
 
-@_router.get("/api/rag/embedding")
+@_search_router.get("/api/rag/embedding")
 async def rag_embedding_status(request: Request):
     """Current embedding-model config + availability, for the Knowledge page's
     embedding picker. Cheap: it never loads a model - `dim` is reported only if one
@@ -2078,12 +2104,17 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
     return {"job_id": job.id}
 
 
-@_router.post("/api/rag/collections/{name}/remove-doc")
+@_add_router.post("/api/rag/collections/{name}/remove-doc")
 async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
     coll = await _get_collection_off_loop(name)
     _require_rag_confinement(name, request)
-    if not await _write_off_loop(lambda: coll.remove_doc(req.path)):
-        raise HTTPException(404, f"Not in this collection: {req.path}")
+    from localm.rag import NotYours
+    who = _caller(request)
+    try:
+        if not await _write_off_loop(lambda: coll.remove_doc(req.path, **who)):
+            raise HTTPException(404, f"Not in this collection: {req.path}")
+    except NotYours as e:
+        raise HTTPException(403, str(e)) from e
     return {"status": "removed", "path": req.path}
 
 
@@ -2092,7 +2123,7 @@ _FOLDER_LOOK_S = 5.0
 _DOCS_LOOK_S = 10.0
 
 
-@_router.get("/api/rag/collections/{name}/gone")
+@_search_router.get("/api/rag/collections/{name}/gone")
 async def rag_gone(name: str, request: Request):
     """What the collection holds that is no longer on disk: ``folders`` (``{"folder", "docs"}``),
     ``docs`` (flagged by a re-sync and gone now), ``drives``, the roots of these paths that are not
@@ -2117,7 +2148,7 @@ async def rag_gone(name: str, request: Request):
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
     if not owner:
-        hidden = coll.owner_only()
+        hidden = coll.hidden_from(_hs.principal_id(request))
         folders = {f: [p for p in d if p not in hidden] for f, d in folders.items()}
         flagged = [p for p in flagged if p not in hidden]
     folders = {f: d for f, d in folders.items() if owner or d}
@@ -2148,17 +2179,18 @@ async def rag_gone(name: str, request: Request):
             "docs": [d for d in flagged if states[d] and d not in near], "drives": list(drives), "unsure": unsure if owner else []}
 
 
-@_router.post("/api/rag/collections/{name}/remove-gone")
+@_add_router.post("/api/rag/collections/{name}/remove-gone")
 async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request):
     """Remove exactly the named documents, and for the owner folders, each only when it is still gone."""
     import localm.inference.http_server as _hs
     coll = await _get_collection_off_loop(name)
     _require_rag_confinement(name, request)
-    owner = _hs.caller_is_operator(request)
-    return await _write_off_loop(lambda: coll.remove_gone(req.docs, req.folders if owner else []))
+    owner, who = _hs.caller_is_operator(request), _caller(request)
+    return await _write_off_loop(
+        lambda: coll.remove_gone(req.docs, req.folders if owner else [], **who))
 
 
-@_router.post("/api/rag/extract")
+@_search_router.post("/api/rag/extract")
 async def rag_extract(req: RagExtractRequest):
     """Uploaded chat attachment -> plain text, entirely in memory."""
     from localm.rag import ExtractError, extract_bytes
@@ -2200,7 +2232,10 @@ _host: Any = None
 def register(host) -> None:
     global _host
     _host = host
+    from localm import scopes
     host.mount_router(_router)
+    host.mount_router(_add_router, scopes.RAG_ADD)
+    host.mount_router(_search_router, scopes.RAG_SEARCH)
 
 
 def unregister() -> None:

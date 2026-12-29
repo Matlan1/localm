@@ -5,6 +5,8 @@ the owner chooses them."""
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import os
 import re
@@ -42,6 +44,15 @@ _KEY_FILE = "key_file"
 # In the docs entry of an upload only the owner may search: the keys (``principal_id``)
 # that sent exactly this content too and may search it as well.
 _SENT_BY = "sent_by"
+
+# In a docs entry: the key (``principal_id``) that brought the document, and the file name
+# it was sent under when the document has another. In meta.json: the key that made the
+# collection, and the keys to which a collection they are shown nothing of is open, with
+# the time ({key: when}).
+_BY = "by"
+_SENT_AS = "sent_as"
+_MADE_BY = "made_by"
+_OPENED_BY = "opened_by"
 
 # When each folder was last looked at. Not one of the files a snapshot is made of.
 _LOOKED_FILE = "looked.json"
@@ -97,6 +108,13 @@ def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optiona
             or not source.startswith("upload:") and is_own_secret(source)):
         return "key"
     return "inside" if archive and (archive["in"] or archive["no_text"]) else None
+
+
+class NotYours(ValueError):
+    """A key that may change only what it added asked to change something else."""
+
+    def __init__(self) -> None:
+        super().__init__("This was not added with this key.")
 
 
 def senders(entry: dict) -> list:
@@ -177,6 +195,8 @@ class KeyRun:
         self.archives: dict[str, list] = {}
         # The removed documents a walk met and left out, key files not among them.
         self.stay_out: set = set()
+        # The key that may change only what it added, of whose run this is.
+        self.limited_to: Optional[str] = None
         self._key_paths: Optional[set] = None
         self._names: Optional[Names] = None
 
@@ -208,8 +228,11 @@ class KeyRun:
             or str(path) in self._block(_CHOSEN_KEYS))
 
     def was_removed(self, path: Path) -> bool:
-        """Whether the document *path* was removed and is not in the collection again."""
-        return str(path) in self._block(_REMOVED) and str(path) not in self._block("docs")
+        """Whether the document *path* was removed and is not in the collection again. What
+        a key removed that may change only what it added counts for that key alone."""
+        rec = self._block(_REMOVED).get(str(path))
+        return (rec is not None and rec.get(_BY) in (None, self.limited_to)
+                and str(path) not in self._block("docs"))
 
     def take_back(self, files: list) -> None:
         """Forget that *files*, which go in now, were removed; one that was a key file
@@ -477,10 +500,70 @@ class _CollectionLeftOut:
 
     def owner_only(self) -> set:
         """The indexed key files, as far as meta.json says (``only_for_owner``): documents
-        nobody but the owner is told of."""
-        archives = tidy_left_out(dict(self._meta)).get(_ARCHIVES) or {}
-        return {source for source, entry in (self._meta.get("docs") or {}).items()
-                if isinstance(entry, dict) and only_for_owner(source, entry, archives.get(source)) == "key"}
+        nobody but the owner, and who sent them too, is told of."""
+        return self._hidden_in(self._meta, "")
+
+    def hidden_from(self, sender: Optional[str]) -> set:
+        """The documents the key *sender* is not shown: the key files it did not send too.
+        None, the owner, is shown everything."""
+        return self._hidden_in(self._meta, sender)
+
+    @staticmethod
+    def _hidden_in(meta: dict, sender: Optional[str]) -> set:
+        if sender is None:
+            return set()
+        archives = tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
+        docs = meta.get("docs")
+        return {source for source, entry in (docs if isinstance(docs, dict) else {}).items()
+                if isinstance(entry, dict) and sender not in senders(entry)
+                and only_for_owner(source, entry, archives.get(source)) == "key"}
+
+    def is_shown_to(self, sender: Optional[str]) -> bool:
+        """Whether the collection is there for the key *sender*: not when it holds only
+        documents that key is not shown, unless the key made one of this name since."""
+        return self._shown_in(self._meta, sender)
+
+    @classmethod
+    def _shown_in(cls, meta: dict, sender: Optional[str]) -> bool:
+        docs = meta.get("docs")
+        return (sender is None or not isinstance(docs, dict) or not docs
+                or sender in (meta.get(_OPENED_BY) or {})
+                or len(cls._hidden_in(meta, sender)) < len(docs))
+
+    def _upload_key(self, filename: str, digest: str, sender: Optional[str],
+                    limited: bool) -> str:
+        """Under which name the upload *filename* of the key *sender* goes in: the one its
+        own upload of that name has, else ``upload:<filename>``. Not that one, but the same
+        with a number, when *limited* and another's document has it. A name of a key file,
+        and one of a document the key is not shown, gets a code that follows from the key;
+        the plain name stays for the content the key is not shown, which it then may search
+        (``_SENT_BY``)."""
+        plain = f"upload:{filename}"
+        if sender is None:
+            return plain
+        docs = self._meta["docs"]
+        for key, entry in docs.items():
+            if entry.get(_BY) == sender and entry.get(_SENT_AS) == filename:
+                return key
+        known = docs.get(plain) or {}
+        if known.get(_BY) == sender:
+            return plain
+        base, dot, suffix = filename.rpartition(".")
+        if not base:
+            base, dot, suffix = filename, "", ""
+
+        def named(mark) -> str:
+            return f"upload:{base} ({mark}){dot}{suffix}"
+
+        hidden = plain in self.hidden_from(sender)
+        if hidden and known.get("hash") == digest:
+            return plain
+        if hidden or not known and is_secret_index_name(member_parts(filename)[-1]):
+            code = hashlib.sha256(f"{sender}/{filename}".encode("utf-8", "replace")).hexdigest()
+            return next(k for n in range(4, 65) for k in [named(code[:n])] if k not in docs)
+        if not known or not limited:
+            return plain
+        return next(k for n in itertools.count(2) for k in [named(n)] if k not in docs)
 
     def _closed_sources(self, sender: Optional[str] = None) -> set:
         """The documents only the owner may search: key files, and archives holding
@@ -572,7 +655,7 @@ class _CollectionLeftOut:
                     for source, rec in sorted(archives.items()) if rec["left"]],
                 "other": sorted(other.values(), key=lambda g: (-g["n"], g["reason"])),
                 "removed": sorted(p for p, rec in (meta.get(_REMOVED) or {}).items()
-                                  if p not in docs and p not in keys and not rec.get("gone")),
+                                  if _BY not in rec and p not in docs and p not in keys and not rec.get("gone")),
                 "at": min(looked[r] for r in roots) if roots and set(roots) <= set(looked) else None,
                 "recorded": len(records) == len(roots)}
 
@@ -599,7 +682,9 @@ class _CollectionLeftOut:
             if len(both) > 1:
                 text = _present(first, both, docs, with_vectors)
                 self._join_archives(run, first, both, text)
-                docs[first] = {k: v for k, v in docs[text].items() if k != "missing"}
+                same = len({docs[n].get(_BY) for n in both}) == 1
+                docs[first] = {k: v for k, v in docs[text].items()
+                               if k != "missing" and (same or k != _BY)}
                 text_from[text] = first
                 gone.update(both)
             for other in others:
@@ -632,15 +717,16 @@ class _CollectionLeftOut:
         else:
             archives.pop(first, None)
 
-    def _note_removed(self, source: str) -> None:
-        """Record that the document *source* is taken out now, so that it stays out. Not for
-        an upload. Call while it is still in the collection."""
+    def _note_removed(self, source: str, by: Optional[str] = None) -> None:
+        """Record that the document *source* is taken out now, so that it stays out, for the
+        key *by* alone when given. Not for an upload. Call while it is still in the
+        collection."""
         if source.startswith("upload:"):
             return
         entry = self._meta["docs"][source]
         missing = isinstance(entry, dict) and entry.get("missing")
         self._meta.setdefault(_REMOVED, {})[source] = {
-            "at": time.time(),
+            "at": time.time(), **({_BY: by} if by else {}),
             **({_KEY_FILE: True} if source in self.owner_only() else {}),
             **({"gone": True} if missing else {})}
 

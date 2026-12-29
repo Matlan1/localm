@@ -886,7 +886,7 @@ def _run_rag(job: Job) -> str:
     if not name:
         raise JobError("This rag job has no collection. Remove it and add it again with one.")
     coll = Collection(name)
-    if not coll.exists():
+    if not coll.exists() or not coll.is_shown_to(None if _created_by_owner(job) else job.owner):
         raise JobError(f"There is no collection '{name}'. Create it on the Knowledge page, "
                        "or remove this job.")
     key_roots = _creator_rag_roots(job)

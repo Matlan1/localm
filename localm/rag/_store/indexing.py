@@ -26,7 +26,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path
-from .leftout import (_CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
+from .leftout import (_BY, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
                       _CollectionLeftOut, is_key_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
@@ -55,6 +55,11 @@ _HASH_BLOCK = 1 << 20
 # it raised (None when it needed no reading: unchanged, or tried before), and
 # the ``ArchiveKeys`` an archive was read with.
 _Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys", defaults=(None,))
+
+
+def _brought_by(entry: dict) -> dict:
+    """The marks of the docs *entry* that say who brought the document."""
+    return {k: entry[k] for k in (_BY, _SENT_AS) if entry.get(k)}
 
 
 def _sha256_file(path: Path) -> str:
@@ -415,10 +420,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                           model_name: Optional[str] = None,
                           prepared: Optional[dict] = None,
                           key_files: bool = False, named_keys: Iterable[str] = (),
-                          known_only: bool = False) -> dict:
+                          known_only: bool = False, sender: Optional[str] = None,
+                          limited: bool = False) -> dict:
         """The add_paths read-modify-write body. MUST run under
         _collection_lock(self.name) after a fresh _load() (see add_paths).
-        *key_files*, *named_keys*, *known_only*: see ``add_paths``.
+        *key_files*, *named_keys*, *known_only*, *sender*, *limited*: see ``add_paths``.
 
         *prepared* is ``_prepare_model_reads``' answer: a file in it whose size
         and mtime are unchanged takes its hash and reading from there instead
@@ -440,6 +446,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         # the folder.
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files, named)
+        keys.limited_to = sender if limited else None
         roots_changed = self._record_roots(paths, keys)
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         not_indexed: list = []
@@ -504,6 +511,10 @@ class _CollectionIndexing(_CollectionLeftOut):
                 _finished(index, f"failed {f.name}: {e}")
                 continue
             known = self._meta["docs"].get(key)
+            if limited and known and known.get(_BY) != sender:
+                skipped += 1
+                _finished(index, f"skip {f.name}: not added with this key")
+                continue
             unread = _audio_not_read(f, stat.st_size, transcribe_audio_fn)
             if unread is not None and known is None:
                 not_indexed.append({"path": key, "reason": unread})
@@ -597,6 +608,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
+                **_brought_by(known if known else {_BY: sender}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
@@ -791,10 +803,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                             model_name: Optional[str] = None,
                             prepared: Optional[dict] = None,
                             owner: bool = True, key_files: bool = False,
-                            sender: Optional[str] = None) -> dict:
+                            sender: Optional[str] = None,
+                            limited: bool = False) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
         *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*,
-        *sender*: see ``add_uploads``.
+        *sender*, *limited*: see ``add_uploads``.
 
         Mirrors the per-document body of _add_paths_locked (chunk -> embed ->
         replace-prior-chunks -> record meta), but sourced from in-memory bytes with
@@ -812,6 +825,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         embed_broken = embed_fn is None
         keys = KeyRun(self, owner, key_files)
         closed = self._closed_sources() if not owner else set()
+        saved_as: list = []
         n_total = len(uploads)
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
@@ -829,9 +843,14 @@ class _CollectionIndexing(_CollectionLeftOut):
         for n_done, up in enumerate(uploads, start=1):
             filename = (str(up.get("filename") or "").strip() or "upload")
             data = up.get("data") or b""
-            key = f"upload:{filename}"
             digest = hashlib.sha256(data).hexdigest()
+            key = self._upload_key(filename, digest, sender, limited)
             known = self._meta["docs"].get(key)
+            renamed = key != f"upload:{filename}"
+            if renamed:
+                saved_as.append({"name": filename, "saved": key.removeprefix("upload:"),
+                                 "taken": f"upload:{filename}" in self._meta["docs"].keys()
+                                 - self.hidden_from(sender)})
             same = not force and known and known.get("hash") == digest
             only = (keys.wanted_from_unchanged(key, filename, digest, lambda d=data: d)
                     if same else None)
@@ -900,6 +919,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "size": len(data), "hash": digest, "uploaded": True,
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **keys.upload_marks(key, digest, text, key in closed, sender),
+                **_brought_by(known if known and known.get("hash") == digest else
+                              {_BY: sender, _SENT_AS: filename if renamed else None}),
             }
             _finished(n_done, f"indexed {filename} "
                               f"({count_noun(len(new_chunks), 'chunk')})")
@@ -908,7 +929,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         self._save(on_progress)
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
-                "chunks": len(self._chunks),
+                "chunks": len(self._chunks), "saved_as": saved_as,
                 **({"left_out_keys": [{"path": k, "members": left}
                                       for k, left in keys.archives.items() if left]}
                    if owner else {})}

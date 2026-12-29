@@ -17,7 +17,11 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import _ARCHIVES, _CollectionLeftOut, only_for_owner, senders, tidy_left_out
+from .leftout import (_ARCHIVES, _BY, _MADE_BY, _OPENED_BY, _below, _CollectionLeftOut,
+                      only_for_owner, senders, tidy_left_out)
+
+# What a key other than the owner's gets of a document: no hash, size or time.
+_OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
 
 if TYPE_CHECKING:
     from localm.rag.store import Collection
@@ -100,7 +104,10 @@ class _CollectionIntrospection:
         return self._docs_from_meta(self._meta)
 
     @classmethod
-    def _detail(cls, stats: dict, meta: dict, coll_dir: Path, left_out: bool = True) -> dict:
+    def _detail(cls, stats: dict, meta: dict, coll_dir: Path, left_out: bool = True,
+                sender: Optional[str] = None) -> dict:
+        if sender is not None:
+            return cls._for_key(stats, meta, sender)
         docs, archives = cls._docs_from_meta(meta), tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
         for doc in docs:
             if why := only_for_owner(doc["path"], doc, archives.get(doc["path"])):
@@ -109,6 +116,42 @@ class _CollectionIntrospection:
                 doc["sent_by"] = senders(doc)
         return {**stats, "docs": docs, **({
             "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)} if left_out else {})}
+
+    @classmethod
+    def _for_key(cls, stats: dict, meta: dict, sender: str) -> dict:
+        """``detail()`` as the key *sender* is shown it: without the documents
+        ``_hidden_in`` names, which its numbers do not count either, of every other one
+        only ``_OPEN_DOC_FIELDS``, without ``left_out``, and with ``own`` for what that key
+        added or made. Empty for a collection it is not shown (``_shown_in``)."""
+        if not _CollectionLeftOut._shown_in(meta, sender):
+            return {}
+        hidden = _CollectionLeftOut._hidden_in(meta, sender)
+        docs = cls._docs_from_meta(meta)
+        shown = [d for d in docs if d["path"] not in hidden]
+        kept_back = [d for d in docs if d["path"] in hidden]
+        opened = (meta.get(_OPENED_BY) or {}).get(sender)
+        told = {**stats, "docs": [{**{k: d[k] for k in _OPEN_DOC_FIELDS if k in d},
+                                   "own": d.get(_BY) == sender} for d in shown],
+                "own": opened is not None or meta.get(_MADE_BY) == sender,
+                "n_docs": len(shown),
+                "n_missing": stats["n_missing"] - sum(1 for d in kept_back if d.get("missing")),
+                "n_chunks": stats["n_chunks"] - sum(d.get("chunks") or 0 for d in kept_back),
+                "n_roots": sum(1 for r in cls._roots_from_meta(meta)
+                               if any(_below(d["path"], r) for d in shown)
+                               or not any(_below(d["path"], r) for d in kept_back))}
+        if opened is not None:
+            told["created"] = opened
+            if not shown:
+                told.update(n_chunks=0, n_roots=0, has_vectors=False, vector_dim=None,
+                            vector_degrade_reason=None, corrupt=False, chunks_bad_lines=0)
+        return told
+
+    @classmethod
+    def is_there_for(cls, name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
+        """``is_shown_to(sender)`` of the collection *name* from meta.json alone; True when
+        that cannot be read."""
+        found = cls._peek_meta(name, base) if sender is not None else None
+        return found is None or _CollectionLeftOut._shown_in(found[2], sender)
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
@@ -212,15 +255,15 @@ class _CollectionIntrospection:
 
     @classmethod
     def peek_detail(cls, name: str, base: Optional[Path] = None, *,
-                    left_out: bool = True) -> Optional[dict]:
-        """``detail(left_out=left_out)`` without a load, for the collection routes;
+                    left_out: bool = True, sender: Optional[str] = None) -> Optional[dict]:
+        """``detail(left_out=left_out, sender=sender)`` without a load, for the collection routes;
         meta.json is read once. Same None contract as peek_stats()."""
         found = cls._peek_meta(name, base)
         if found is None:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        return None if stats is None else cls._detail(stats, meta, coll_dir, left_out)
+        return None if stats is None else cls._detail(stats, meta, coll_dir, left_out, sender)
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:
