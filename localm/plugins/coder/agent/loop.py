@@ -40,6 +40,7 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..said import STEERING
+from ..said_paths import told
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
 from .. import textfile
@@ -2628,6 +2629,8 @@ class _LoopMixin:
         if kept.stalls >= cut_writes.MAX_STALLS:
             self._kept_stalled = path
             where = f" They are saved in {kept.stored}." if kept.stored else ""
+            if self.restricted:
+                where = told(where, self.cwd)
             return (f"[tool-call format] Your write_file call for {path} was cut off "
                     f"again without one new complete line, {kept.stalls} times in a "
                     f"row, so it is not asked for again. Its first {count} line(s) are "
@@ -2767,6 +2770,8 @@ class _LoopMixin:
                 continue
             where = (f"saved in {kept.stored}" if kept.stored is not None
                      else "kept in this session's memory only")
+            if self.restricted:
+                where = told(where, self.cwd)
             notes.append(f"{said}; the first {kept.lines} line(s) are {where}.")
         if not notes:
             return written_out(answer)

@@ -10,7 +10,7 @@ import pytest
 import localm.config as cfg
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.parser import ToolCall
-from localm.plugins.coder.said_paths import told, told_note
+from localm.plugins.coder.said_paths import told
 
 
 class _StubBackend:
@@ -30,7 +30,7 @@ def proj(tmp_path, monkeypatch):
     monkeypatch.setattr(cfg, "CONFIG_FILE", home / "config.json")
     monkeypatch.setattr(cfg, "REGISTRY_FILE", home / "registry.json")
     monkeypatch.setattr(cfg, "MODELS_DIR", home / "models")
-    root = tmp_path / "secret-folder-above" / "Proj"
+    root = tmp_path / "secret-folder-above" / "Client Zqx Corp" / "Proj"
     (root / "src").mkdir(parents=True)
     (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
     return root
@@ -108,14 +108,59 @@ def test_a_repr_with_doubled_separators_is_told_from_the_folder(tmp_path):
     assert "src" in said and "a.py" in said
 
 
-def test_only_the_note_of_a_successful_write_is_rewritten(tmp_path):
-    root = tmp_path / "Proj"
-    root.mkdir()
-    content = f"see {root / 'kept.txt'}"
-    note = f"\n[not atomic] a.py could not be replaced in one step ({root / '.a.tmp'})"
-    said = told_note(content + note, root)
-    assert said.startswith(content + "\n[not atomic] ")
-    assert str(root) not in said[len(content):]
+@pytest.mark.parametrize("cut", ["secret-folder-above", "Client"])
+def test_a_guessed_part_of_the_folder_uncovers_nothing_after_it(proj, cut):
+    text = str(proj)
+    guess = text[: text.index(cut) + len(cut)]
+    agent = _agent(proj)
+    for given in ({"old_string": guess, "new_string": "b"}, {"old_string": f"x {guess} y", "new_string": guess}):
+        said = _run(agent, "edit_file", path="gone.py", **given)
+        rest = said.output.replace(guess, "") + said.summary.replace(guess, "")
+        assert not said.ok and "Zqx Corp" not in rest.replace("Client", "") and "Proj" not in rest, said.output
+
+
+@pytest.mark.parametrize("tool", ["read_file", "list_dir", "no_such_tool"])
+def test_an_argument_with_control_characters_is_an_ordinary_error(proj, tool):
+    assert not _run(_agent(proj), tool, path="gone\x005\x00/x").ok
+
+
+def test_the_content_of_a_file_is_never_rewritten(proj):
+    content = f"a = 1\n[not atomic] see {proj / 'kept.txt'}\n"
+    (proj / "src" / "note.py").write_text(content, encoding="utf-8")
+    said = _run(_agent(proj), "read_file", path="src/note.py")
+    assert said.ok and str(proj / "kept.txt") in said.output
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+def test_the_line_about_a_file_written_in_place(proj, monkeypatch, restricted):
+    from localm import storekit
+
+    def in_place(path, data, *args, **kwargs):
+        path.write_bytes(data)
+        return f"{path.name} could not be replaced in one step ({proj / '.hidden.tmp'})"
+
+    monkeypatch.setattr(storekit, "replace_file", in_place)
+    agent = _agent(proj, restricted=restricted)
+    events: list = []
+    agent.on_event = events.append
+    said = _run(agent, "write_file", path="src/new.py", content="y = 2\n")
+    assert said.ok and "[not atomic]" in said.output
+    shown = [e["output"] for e in events if e.get("type") == "tool_result"]
+    for text in [said.output, *shown]:
+        assert (str(proj) in text) is not restricted, text
+
+
+@pytest.mark.parametrize("stalls", [0, 2])
+def test_the_report_of_a_cut_off_write_names_no_folder(proj, tmp_path, monkeypatch, stalls):
+    from localm.plugins.coder.agent import cut_writes
+
+    stored = tmp_path / "home" / "coder" / "kept" / "abc" / "big.py"
+    kept = cut_writes.Kept(text="a\n", stalls=stalls, stored=stored)
+    agent = _agent(proj)
+    agent._kept_writes = {"big.py": kept}
+    monkeypatch.setattr(cut_writes, "standing", lambda *a: "big.py is NOT written")
+    answer = agent._with_kept_report("done")
+    assert "big.py" in answer and str(tmp_path) not in answer, answer
 
 
 def test_undo_names_the_file_from_the_folder(proj):
@@ -176,5 +221,14 @@ def test_the_routes_show_the_folder_whole_to_the_owner_only(proj, monkeypatch, t
         for answer in answers:
             _clean(answer, proj)
         assert answers[0].endswith("Proj")
+        from localm.plugins.coder.sessions import CoderSession
+
+        def fail(self, text):
+            raise RuntimeError(f"model file is missing ({proj / 'm.gguf'})")
+
+        monkeypatch.setattr(CoderSession, "run_estimate", fail)
+        failed = client.post(f"/api/coder/sessions/{sid}/estimate", headers=key, json={"text": "plan it"})
+        assert failed.status_code == 502 and "m.gguf" in failed.text, failed.text
+        _clean(failed.json()["detail"], proj)
         whole = client.get("/api/coder/sessions", headers={"Authorization": f"Bearer {owner}"}).json()["sessions"][0]["cwd"]
         assert Path(whole) == proj.resolve()

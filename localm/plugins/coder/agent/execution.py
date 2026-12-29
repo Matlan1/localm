@@ -44,7 +44,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
-from ..said_paths import told, told_note, told_result
+from ..said_paths import telling, told, told_result
 from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
 from ..testcalls import (
     PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
@@ -1230,7 +1230,7 @@ class _ExecutionMixin:
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
         from ..toolchains import using_context
         try:
-            with using_context(self.language_context):
+            with using_context(self.language_context), telling(self.restricted, self.cwd, call.args):
                 result = self._execute_tool_body(call, interactive)
         except BaseException as exc:
             self._audit_unanswered_call(call, audit_state, False,
@@ -1264,9 +1264,8 @@ class _ExecutionMixin:
         self._step_called(call, refused=True)
         if self.restricted:
             summary = self._told_line(summary, call)
-            if facts.get("output"):
-                said = told if not ok else told_note
-                facts["output"] = said(facts["output"], self.cwd, call.args)
+            if facts.get("output") and not ok:
+                facts["output"] = told(facts["output"], self.cwd, call.args)
         if _step_state().first("ended"):
             self._emit("tool_result", tool=call.name, ok=ok, summary=summary,
                        outcome=outcome, **({"why": why} if why else {}), **facts)

@@ -27,6 +27,7 @@ from localm.pathsafe import is_unc_or_device_path
 from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
+from ..said_paths import as_told
 from .base import (
     DONE, NOTHING, RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
     because,
@@ -672,7 +673,7 @@ def _reports_in_place_writes(tool: Callable) -> Callable:
         finally:
             _write_notes.reset(token)
         if notes and isinstance(result, ToolResult):
-            result = result.noted("\n[not atomic] " + " ".join(dict.fromkeys(notes)))
+            result = result.noted("\n[not atomic] " + as_told(" ".join(dict.fromkeys(notes))))
         return result
     return run
 

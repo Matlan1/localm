@@ -984,13 +984,13 @@ def _for_caller(request: Request, answer: dict, *keys: str, restricted=None) -> 
     return {**answer, **{key: map_strings(answer[key], show) for key in keys if answer.get(key)}}
 
 
-def _refusal(request: Request, text: str, restricted: bool) -> HTTPException:
-    """A 400 whose *text* may name a path; for a session without shell rights, as
+def _refusal(request: Request, text: str, restricted: bool, status: int = 400) -> HTTPException:
+    """An error of *status* whose *text* may name a path; for a session without shell rights, as
     this caller is shown it (``http_server.path_formatter``)."""
     if not restricted:
-        return HTTPException(400, text)
+        return HTTPException(status, text)
     from localm.inference.http_server import path_formatter
-    return HTTPException(400, path_formatter(request)(text))
+    return HTTPException(status, path_formatter(request)(text))
 
 
 @_safe_router.get("/api/coder/sessions")
@@ -1492,7 +1492,8 @@ async def session_estimate(session_id: str, req: EstimateRequest, request: Reque
             409, "Session is closed" if e.reason == "closed"
             else "Session is busy - estimate before starting a task") from e
     except Exception as e:                                     # noqa: BLE001
-        raise HTTPException(502, f"Estimate failed: {type(e).__name__}: {e}") from e
+        raise _refusal(request, f"Estimate failed: {type(e).__name__}: {e}",
+                       session.restricted, status=502) from e
     return result
 
 
