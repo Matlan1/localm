@@ -216,10 +216,10 @@ from localm import auth as _auth
 _REVIEWED_SITES = {
     ("localm/auth.py", "resolve_bearer_headers", "f'Bearer {token}'"),
     ("localm/cli/rag.py", "_cli_rag_embed_fn._embed", "f'Bearer {key}'"),
-    ("localm/inference/http_engine.py", "HttpEngine._headers", "f'Bearer {self._token}'"),
+    ("localm/inference/http_engine.py", "HttpEngine._headers", "f'Bearer {header_key(self._token)}'"),
     ("localm/inference/http_engine.py", "remote_model_status", "f'Bearer {token}'"),
     ("localm/inference/http_engine.py", "remote_model_identity", "f'Bearer {token}'"),
-    ("localm/inference/server_switch.py", "switch_server_model", "f'Bearer {token}'"),
+    ("localm/inference/server_switch.py", "switch_server_model", "f'Bearer {header_key(token)}'"),
     ("localm/plugins/coder/backends/http.py", "HTTPBackend._headers", "f'Bearer {key}'"),
     ("localm/plugins/coder/jobs_remote.py", "RemoteJobs.headers", "f'Bearer {self.token}'"),
     ("localm/plugins/gui/cli.py", "_mount_remote_gui", "f'Bearer {token}'"),
