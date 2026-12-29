@@ -799,9 +799,9 @@ def _a_stubbed_exit_stays_stubbed(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _a_server_start_counts_as_typed(tmp_path, monkeypatch):
+def _a_server_start_counts_as_typed(monkeypatch):
     """A server start a test makes is one a person typed, with no start notes yet, and
-    lists its data folder under tmp_path, not in the checkout."""
+    its data folder is not listed in the checkout."""
     from localm import datawait, startnotes
     monkeypatch.setattr(startnotes, "can_ask", lambda: True)
     monkeypatch.setattr(startnotes, "_console_of_its_own", lambda: False)
@@ -809,11 +809,7 @@ def _a_server_start_counts_as_typed(tmp_path, monkeypatch):
     monkeypatch.setattr(startnotes, "_typed", True)
     monkeypatch.setattr(startnotes, "_replayed", False)
     monkeypatch.setattr(startnotes, "_from_update", False)
-    monkeypatch.setattr(datawait, "ROOT", tmp_path / "install-root")
-    for name in (startnotes.NOT_TYPED_ENV, "LOCALM_CRASH_WATCHDOG_HISTORY",
-                 "LOCALM_UPDATE_STARTED", "LOCALM_UPDATE_SERVED", "LOCALM_PORT_UNCHOSEN"):
-        monkeypatch.setenv(name, "")
-        monkeypatch.delenv(name)
+    monkeypatch.setattr(datawait, "record", lambda folder, root=None: None)
 
 
 @pytest.fixture(autouse=True)

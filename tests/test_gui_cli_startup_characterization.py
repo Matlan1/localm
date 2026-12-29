@@ -324,6 +324,11 @@ class _Startup:
         mp.delenv("LOCALM_RESTART_IN_PROGRESS", raising=False)
         mp.delenv("LOCALM_MODE", raising=False)
         mp.delenv("LOCALM_OWN_CONSOLE", raising=False)
+        # Set and removed, so a mark the start itself writes is gone after the test.
+        for name in ("LOCALM_NOT_TYPED", "LOCALM_CRASH_WATCHDOG_HISTORY",
+                     "LOCALM_UPDATE_STARTED", "LOCALM_UPDATE_SERVED", "LOCALM_PORT_UNCHOSEN"):
+            mp.setenv(name, "")
+            mp.delenv(name)
 
         # The project this invocation runs in keys attach-or-spawn.
         proj = self.tmp_path / "proj"

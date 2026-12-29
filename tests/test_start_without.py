@@ -24,7 +24,19 @@ from localm.console import console
 
 # The real checks, taken before the fixture that makes a test's start typed.
 _REAL_CAN_ASK = startnotes.can_ask
+# The real list writer, taken before the fixture that keeps a test's start from writing it.
+_record = datawait.record
 _REPO = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _no_start_marks(monkeypatch):
+    """No mark of a restart, watchdog, update or launcher start is set, before a test and
+    after it."""
+    for name in (startnotes.NOT_TYPED_ENV, "LOCALM_CRASH_WATCHDOG_HISTORY",
+                 "LOCALM_UPDATE_STARTED", "LOCALM_UPDATE_SERVED", "LOCALM_PORT_UNCHOSEN"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
 
 
 def _kinds():
@@ -280,7 +292,7 @@ def test_a_data_folder_never_used_is_not_waited_for(install):
 def test_an_empty_folder_that_was_in_use_is_waited_for(install, capsys):
     root, data = install
     (data / "registry.json").write_text("{}", encoding="utf-8")
-    datawait.record(data, root)
+    _record(data, root)
     (data / "registry.json").unlink()
     assert datawait.is_missing(data, root)
     back = threading.Timer(0.2, (data / "config.json").write_text, args=("{}",))
@@ -297,14 +309,14 @@ def test_an_empty_folder_that_was_in_use_is_waited_for(install, capsys):
 def test_a_used_folder_that_holds_data_is_not_waited_for(install, holds):
     root, data = install
     (data / holds).write_text("{}", encoding="utf-8")
-    datawait.record(data, root)
+    _record(data, root)
     assert str(data) in (root / datawait.SEEN).read_text(encoding="utf-8").replace("\\\\", "\\")
     assert not datawait.is_missing(data, root)
 
 
 def test_an_empty_folder_is_not_listed_and_gets_no_file(install):
     root, data = install
-    datawait.record(data, root)
+    _record(data, root)
     assert list(data.iterdir()) == []
     assert not (root / datawait.SEEN).exists()
 
@@ -314,7 +326,7 @@ def test_an_empty_folder_is_waited_for_however_its_path_is_written(install, monk
     spelled = data.parent / "other" / ".." / data.name
     (data.parent / "other").mkdir()
     (data / "config.json").write_text("{}", encoding="utf-8")
-    datawait.record(spelled, root)
+    _record(spelled, root)
     (data / "config.json").unlink()
     assert datawait.is_missing(data, root)
 
