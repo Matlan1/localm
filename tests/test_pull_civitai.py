@@ -174,7 +174,7 @@ def _wire_real_destination(monkeypatch, resolved: ResolvedDownload, cfg: dict,
     monkeypatch.setattr(
         "localm.model_manager.sources.CivitAISource.resolve_download",
         lambda self, ref, file, **kw: resolved)
-    monkeypatch.setattr("localm.media.managed_comfy.load_config", lambda: dict(cfg))
+    monkeypatch.setattr("localm.config.load_config", lambda: dict(cfg))
     monkeypatch.setattr("localm.media.managed_comfy.is_managed_comfy_installed",
                         lambda: False)
     monkeypatch.setattr(

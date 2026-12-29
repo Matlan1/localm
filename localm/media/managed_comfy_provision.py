@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from localm import config, selfcmd
-from localm.config import load_config
+from localm import config as localm_config
 from localm.debuglog import logger
 from localm.media import managed_comfy as mc
 from localm.media.comfy_patches import apply_patches as _apply_localm_patches
@@ -332,7 +332,7 @@ def discover_user_comfy(cfg: Optional[dict] = None) -> Optional[UserComfyStack]:
 
     Checks the legacy GLOBAL comfy_workdir first, then falls back to any plugin's own
     comfy.workdir, which is what that plugin's own launch path already uses."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     workdir = cfg.get("comfy_workdir") or _any_plugin_workdir(cfg)
     if not workdir:
         return None
@@ -639,7 +639,7 @@ def provision_by_copy(stack: UserComfyStack, cfg: Optional[dict] = None, *,
     the result actually reads as installed. Returns an honest ProvisionResult; a
     failure at any step stops and reports the real reason. The user's ComfyUI is
     never modified."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     paths = mc.managed_comfy_paths()
     root = paths.root
     log: list = []
