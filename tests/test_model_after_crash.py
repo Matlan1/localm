@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""After a crash the server the watchdog starts loads the model that was loaded."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import localm.inference.http_server as hs
+from localm import portmux
+
+WATCHDOG = Path(__file__).resolve().parents[1] / "scripts" / "crash_recovery_watchdog.py"
+ALPHA = json.dumps({"model": "alpha", "loaded": True})
+ODD = json.dumps({"model": "a \n b \u00e4 \u2028", "loaded": True})
+
+
+def _until(check, seconds=30.0):
+    end = time.monotonic() + seconds
+    while not check() and time.monotonic() < end:
+        time.sleep(0.02)
+    return check()
+
+
+@pytest.mark.parametrize("lines, told", [
+    ([ALPHA], ALPHA), ([ALPHA, ODD], ODD), ([], None), ([ALPHA, "cut of"], ALPHA)])
+@pytest.mark.parametrize("closed_first", [True, False])
+def test_the_server_started_after_a_crash_is_told_what_was_loaded(tmp_path, lines, told, closed_first):
+    out = tmp_path / "started.txt"
+    server = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    (tmp_path / "server-crash.one.marker").write_text(json.dumps({"pid": server.pid}), encoding="utf-8")
+    start = ("import os, pathlib, sys; p = pathlib.Path(sys.argv[1] + '.new'); "
+             "p.write_text(os.environ.get('LOCALM_RESTART_MODEL', 'nothing')); p.rename(sys.argv[1])")
+    env = {k: v for k, v in os.environ.items() if k != hs.RESTART_MODEL_ENV}
+    watchdog = subprocess.Popen(
+        [sys.executable, str(WATCHDOG), "--pid", str(server.pid), "--host", "127.0.0.1", "--port", "9",
+         "--instance-id", "one", "--crash-dir", str(tmp_path), "--listen", "--up-for", "60", "--grace", "0.2",
+         "--poll-interval", "0.1", "--request-timeout", "0.2",
+         "--relaunch-argv", json.dumps([sys.executable, "-c", start, str(out)])],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env)
+    try:
+        for line in lines:
+            watchdog.stdin.write(line.encode("ascii") + (b"" if line == "cut of" else b"\n"))
+        watchdog.stdin.flush()
+        if closed_first:
+            watchdog.stdin.close()
+            time.sleep(0.5)
+            assert watchdog.poll() is None, "the end of the input is not the end of the server"
+        server.kill()
+        assert _until(out.exists)
+        assert out.read_text() == (told or "nothing")
+        assert watchdog.wait(30) == 0
+    finally:
+        for process in (server, watchdog):
+            process.kill()
+            process.wait()
+            if process.stdin and not process.stdin.closed:
+                process.stdin.close()
+
+
+class _Pipe:
+    def __init__(self, fails=None):
+        self.lines, self.fails, self.go = [], fails, threading.Event()
+
+    def write(self, data):
+        self.go.wait(20)
+        if self.fails:
+            raise self.fails
+        self.lines.append(data)
+
+    def flush(self):
+        pass
+
+
+@pytest.fixture
+def telling(monkeypatch):
+    monkeypatch.setattr(portmux, "_told", "")
+    started = []
+
+    def start(pipe):
+        thread = threading.Thread(target=portmux._tell, args=(SimpleNamespace(stdin=pipe),), daemon=True)
+        thread.start()
+        started.append((pipe, thread))
+        return thread
+    yield start
+    for pipe, thread in started:
+        pipe.go.set()
+        pipe.fails = OSError("over")
+        while thread.is_alive():
+            portmux.tell_watchdog(f"end {time.monotonic()}")
+            thread.join(0.05)
+
+
+def test_a_watchdog_that_does_not_read_holds_nothing_up_and_gets_the_newest(telling):
+    pipe = _Pipe()
+    portmux.tell_watchdog("0")
+    telling(pipe)
+    began = time.monotonic()
+    for n in range(1, 2000):
+        portmux.tell_watchdog(str(n))
+    assert time.monotonic() - began < 10, "no line waited for the watchdog"
+    pipe.go.set()
+    assert _until(lambda: pipe.lines and pipe.lines[-1] == b"1999\n") and len(pipe.lines) <= 3
+
+
+def test_a_watchdog_that_is_gone_ends_the_telling_only(telling):
+    pipe = _Pipe(fails=BrokenPipeError("gone"))
+    pipe.go.set()
+    thread = telling(pipe)
+    portmux.tell_watchdog(ALPHA)
+    thread.join(20)
+    assert not thread.is_alive()
+    portmux.tell_watchdog(ODD)
+
+
+def test_the_server_tells_each_change_once(monkeypatch):
+    told = []
+    monkeypatch.setattr(portmux, "tell_watchdog", told.append)
+    for name in ("_active_model_name", "_switch_loading", "_last_active_model_name", "_default_model_name"):
+        monkeypatch.setattr(hs, name, None)
+    monkeypatch.setattr(hs, "_engines", {})
+    real = asyncio.sleep
+    changes = [{}, {"_switch_loading": "alpha"}, {"_switch_loading": None, "_active_model_name": "alpha"}, {},
+               {"_active_model_name": None, "_last_active_model_name": "alpha"}, None]
+
+    async def tick(seconds):
+        await real(0)
+        change = changes.pop(0)
+        if change is None:
+            raise asyncio.CancelledError
+        for name, value in change.items():
+            monkeypatch.setattr(hs, name, value)
+    monkeypatch.setattr(hs.asyncio, "sleep", tick)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(hs._follow_loaded_model())
+    assert [tuple(json.loads(line).values()) for line in told] == [
+        ("", False), ("alpha", True), ("alpha", True), ("alpha", False)]
+    assert all("\n" not in line and line.isascii() for line in told)

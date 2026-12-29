@@ -422,6 +422,7 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             argv += ["--up-for", f"{up_for:.0f}"]
         if restarted:
             argv.append("--restarted")
+        argv.append("--listen")
         me = procs.current()
         here = _procs_here()
         if me is not None and here:
@@ -434,7 +435,7 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             _no_coder_job_teardown(missing, in_container=in_container)
         if debuglog.debug_enabled() and bugreport._diagnostics_allowed():
             argv += ["--log-file", str(debuglog.logs_dir() / "crash-watchdog.log")]
-        kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        kwargs = dict(stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL, close_fds=True)
         if sys.platform == "win32":
             kwargs["creationflags"] = (
@@ -442,7 +443,10 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
         else:
             kwargs["start_new_session"] = True
-        return procs.start(argv, purpose="crash watchdog", **kwargs)
+        watchdog = procs.start(argv, purpose="crash watchdog", **kwargs)
+        threading.Thread(target=_tell, args=(watchdog,), daemon=True,
+                         name="localm-tell-watchdog").start()
+        return watchdog
     except Exception as e:
         try:
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)
@@ -450,6 +454,36 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
                                    in_container=in_container)
         except Exception:
             pass
+
+
+# What the crash watchdog is to know of the loaded model, and set when that changes.
+_told = ""
+_told_changed = threading.Condition()
+
+
+def tell_watchdog(line: str) -> None:
+    """Have the crash watchdog told *line*, one line of ASCII: what the server it starts
+    after a crash is to load. Only the newest counts. Never waits for the watchdog."""
+    global _told
+    with _told_changed:
+        _told = line
+        _told_changed.notify_all()
+
+
+def _tell(watchdog) -> None:
+    """Write each new line of :func:`tell_watchdog` to *watchdog* until it is gone."""
+    said = ""
+    while True:
+        with _told_changed:
+            while _told == said:
+                _told_changed.wait()
+            said = _told
+        try:
+            watchdog.stdin.write(said.encode("ascii") + b"\n")
+            watchdog.stdin.flush()
+        except (OSError, ValueError) as e:
+            _log.info("the crash watchdog is not told the loaded model any more: %s", e)
+            return
 
 
 def _no_coder_job_teardown(why: str, *, in_container: bool) -> None:

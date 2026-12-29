@@ -6844,6 +6844,24 @@ def model_for_restart() -> str:
     return json.dumps({"model": name, "loaded": loaded})
 
 
+async def _follow_loaded_model() -> None:
+    """Tell the crash watchdog what model_for_restart says, at the start and within a
+    second of each change. Runs as a lifespan background task."""
+    from localm import portmux
+    told = None
+    while True:
+        names = (_active_model_name, _switch_loading, _last_active_model_name, _default_model_name)
+        if names != told:
+            try:
+                portmux.tell_watchdog(await asyncio.get_running_loop().run_in_executor(
+                    None, model_for_restart))
+                told = names
+            except Exception:
+                _dbg_swallow("the crash watchdog could not be told the loaded model",
+                             level="debug")
+        await asyncio.sleep(1.0)
+
+
 def remember_unloaded_model(name: str) -> None:
     """Make *name* the model that a request naming none loads, without loading it. For a
     server without a model, before it serves."""
@@ -7727,6 +7745,10 @@ def _make_lifespan():
         # is a cheap no-op while disabled. Cancelled on shutdown so it never
         # outlives the app.
         idle_task = asyncio.create_task(_idle_unload_loop())
+        # Skipped under pytest like its siblings below.
+        told_task = None
+        if "pytest" not in sys.modules:
+            told_task = asyncio.create_task(_follow_loaded_model())
 
         # Heartbeat (_hb_monotonic) vs. the watchdog's disk-writing stall dump:
         # DECOUPLED, on two different gates. The heartbeat is pure in-memory
@@ -7977,6 +7999,8 @@ def _make_lifespan():
                 await model_list_task
             except asyncio.CancelledError:
                 pass
+            if told_task is not None:
+                told_task.cancel()
             idle_task.cancel()
             try:
                 await idle_task
