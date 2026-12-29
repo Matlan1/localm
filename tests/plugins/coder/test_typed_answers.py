@@ -132,12 +132,37 @@ def test_an_answer_outlives_a_stop_in_a_later_step(tmp_path, logs, monkeypatch):
     assert _recap(agent._messages) == ["Ask me.", "One each", "What now?"] == _logged(logs, "user")
 
 
-def test_a_cleared_conversation_takes_no_answer_along(tmp_path):
+@pytest.mark.parametrize("leave", [lambda agent: agent.reset(), lambda agent: agent.resume_checkpoint({"messages": [], "turns": 0})])
+def test_another_conversation_takes_no_answer_along(tmp_path, leave):
     agent = _agent(tmp_path, _Backend(["Fine."]))
     agent.note_answer("One each")
-    agent.reset()
+    leave(agent)
     agent.chat("hello?")
     assert _recap(agent._messages) == ["hello?"]
+
+
+def test_an_answer_outlives_an_error_right_after_it(tmp_path, logs, monkeypatch):  # noqa: F811
+    _typing(monkeypatch, "One each")
+    agent = _made(tmp_path / "p", [_ask("One or two?"), "Fine."])
+    monkeypatch.setattr(Agent, "_compress_results", lambda *_a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        agent.chat("Ask me.")
+    assert _recap(agent._messages) == ["Ask me.", "One each"] and not agent._answers
+
+
+@pytest.mark.parametrize("typed", ["\u00b2", "3", "0"])
+def test_a_number_that_names_no_option_is_the_answer_itself(tmp_path, logs, monkeypatch, typed):  # noqa: F811
+    _typing(monkeypatch, typed)
+    agent = _made(tmp_path / "p", [_ask(options=["shared", "one each"]), "Noted."])
+    agent.chat("Plan a cache.")
+    assert _logged(logs, "user")[-1] == typed and f"The user answered: {typed}\n" in agent._messages[2]["content"]
+
+
+def test_a_stop_right_behind_a_note_takes_the_note_back():
+    from localm.plugins.coder.sessions import _PendingConfirm
+    pending = _PendingConfirm(id="c", tool="exit_plan_mode", args={}, diff=None, verdict="revise", feedback="keep the name")
+    pending.stop()
+    assert (pending.verdict, pending.feedback, pending.answered.is_set()) == (None, "", True)
 
 
 def test_an_answer_is_there_in_a_conversation_opened_again(tmp_path, logs, monkeypatch):  # noqa: F811

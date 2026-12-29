@@ -3731,6 +3731,11 @@ ws     ::= [ \t\n\r]*
         for agent in (self,) if root is self else (self, root):
             agent._answers.append(text)
 
+    def _keep_answers(self) -> None:
+        """Make the answers that no user message has taken yet a message of their own."""
+        if self._answers:
+            self._add_user("\n\n".join(self._answers))
+
     def _add_user(self, content: str, *said: str) -> None:
         """Add the user message *content*. *said* are the texts the person typed of it, none
         when LocaLM wrote all of it: the message keeps them (``said.words_of``), behind the

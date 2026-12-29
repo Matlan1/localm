@@ -208,7 +208,7 @@ class _PendingConfirm:
     def stop(self) -> None:
         """End the question as rejected, also when an answer to it has not been
         read yet. Caller must hold the session's ``_lock``."""
-        self.approved = False
+        self.approved, self.feedback = False, ""
         self.verdict = self.run_checks = None
         self.answered.set()
 

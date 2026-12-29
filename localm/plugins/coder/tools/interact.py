@@ -160,7 +160,7 @@ def tool_ask_user(cwd: Path, question=None, options=None,
         return ToolResult.success(
             "The user gave no answer. Decide yourself and state the "
             "assumption.", summary="no answer", outcome=NOTHING, why=because("no_answer"))
-    picked = bool(opts) and answer.isdigit() and 1 <= int(answer) <= len(opts)
+    picked = bool(opts) and answer.isdecimal() and 1 <= int(answer) <= len(opts)
     number, answer = answer, opts[int(answer) - 1] if picked else answer
     _session.note_answer(f"{int(number)}. {answer}" if picked else answer)
     return ToolResult.success(f"The user answered: {answer}",
