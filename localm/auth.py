@@ -1496,8 +1496,9 @@ def cuts_at_start(key_hash: Optional[str]) -> Optional[int]:
     request being handled was admitted, else by now. What is started under a key keeps
     the number for :func:`key_hash_live_checked`. None for a key that is not found."""
     for admitted in (REQUEST_RECORD.get() or {}).values():
-        if isinstance(admitted, tuple) and admitted[1] == key_hash and hasattr(admitted, "cuts"):
-            return admitted.cuts
+        cuts = getattr(admitted, "cuts", None)
+        if cuts is not None and admitted[1] == key_hash:
+            return cuts
     record = _live_record(key_hash)
     return None if record is None else _cuts(record)
 
