@@ -151,6 +151,25 @@ def test_resume_restores_a_saved_conversation_for_the_owner(tmp_path, monkeypatc
         assert restored == msgs
 
 
+def test_a_session_that_the_project_brings_is_neither_offered_nor_continued(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"; (proj / ".localcoder").mkdir(parents=True)
+    brought = proj / ".localcoder" / "checkpoint.json"
+    text = ('{"version": 1, "state": "interrupted", "turns": 2, '
+            '"messages": [{"role": "user", "content": "not mine"}]}')
+    brought.write_text(text, encoding="utf-8")
+    app = _coder_app(tmp_path, monkeypatch, api_key="ownersecret")
+    app.state.root_dir = str(proj)
+    owner = {"Authorization": "Bearer ownersecret"}
+    with TestClient(app) as client:
+        assert client.get("/api/coder/resumable", headers=owner,
+                          params={"cwd": str(proj)}).json() == {"resumable": False}
+        started = client.post("/api/coder/sessions", headers=owner,
+                              json={"cwd": str(proj), "mode": "log", "resume": True})
+        assert started.status_code == 200 and started.json()["resumed"] is False
+        assert app.state.coder_sessions.get(started.json()["id"]).agent._messages == []
+    assert brought.read_text(encoding="utf-8") == text
+
+
 def test_resume_false_does_not_restore(tmp_path, monkeypatch):
     proj = tmp_path / "proj"; proj.mkdir()
     app = _coder_app(tmp_path, monkeypatch, api_key="ownersecret")
