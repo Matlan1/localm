@@ -701,6 +701,27 @@ class TestWorkerInProcess:
         assert w.count_messages_tokens(parts) == len("<user>ab<assistant>")
         assert w.count_tokens("abc") == 3
 
+    def test_chat_template_json_is_used_when_the_tokenizer_has_no_template(
+            self, tmp_path, fakes, monkeypatch):
+        monkeypatch.setenv("FAKE_CHAT_TEMPLATE", "")
+        d = _model_dir(tmp_path / "m", EXL3_QUANT)
+        (d / "chat_template.json").write_text(json.dumps({"chat_template": "{{ from_json }}"}),
+                                              encoding="utf-8")
+        w = _worker(d, "exl3")
+        assert w._tokenizer.chat_template == "{{ from_json }}"
+        assert list(w.chat_stream(HI))
+
+    def test_a_tokenizers_own_template_wins_over_chat_template_json(self, tmp_path, fakes):
+        d = _model_dir(tmp_path / "m", EXL3_QUANT)
+        (d / "chat_template.json").write_text(json.dumps({"chat_template": "{{ from_json }}"}),
+                                              encoding="utf-8")
+        assert _worker(d, "exl3")._tokenizer.chat_template == "{{ messages }}"
+
+    def test_a_text_part_reaches_a_template_under_both_names(self):
+        parts = [{"role": "user", "content": [{"type": "text", "text": "a"}]}]
+        said = exl_worker._template_messages(parts)[0]["content"]
+        assert said == [{"type": "text", "text": "a", "content": "a"}]
+
     def test_a_missing_chat_template_is_refused(self, tmp_path, fakes, monkeypatch):
         monkeypatch.setenv("FAKE_CHAT_TEMPLATE", "")
         w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")

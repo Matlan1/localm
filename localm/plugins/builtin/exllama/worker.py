@@ -79,7 +79,9 @@ def _template_messages(messages: list[dict]) -> list[dict]:
                     raise UnsupportedInputError(
                         "EXL2 and EXL3 models in localm take text only; this "
                         f"message carries a {part.get('type')!r} part.")
-                parts.append({"type": "text", "text": part.get("text", "")})
+                # Templates name a part's text "text" or "content".
+                text = part.get("text", "")
+                parts.append({"type": "text", "text": text, "content": text})
             out.append({**msg, "content": parts})
         else:
             out.append(msg)
@@ -225,6 +227,10 @@ class ExllamaWorker:
         if not (folder / "tokenizer.json").is_file() and (folder / "tokenizer.model").is_file():
             tokenizer_folder = _beside("spm_tokenizer").built_folder(self.model_path)
         self._tokenizer = AutoTokenizer.from_pretrained(tokenizer_folder, trust_remote_code=False)
+        if not self._tokenizer.chat_template:
+            # transformers reads no chat_template.json for a tokenizer; it is the template of last resort.
+            from localm.model_manager.capabilities import _json_chat_template
+            self._tokenizer.chat_template = _json_chat_template(folder / "chat_template.json")
         self._stop_ids = _stop_token_ids(self.model_path, self._tokenizer)
         runtime = _V3Runtime()
         runtime.load(self.model_path, self.cache_tokens, self.device, self.fmt, tokenizer_folder)
