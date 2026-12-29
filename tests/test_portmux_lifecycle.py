@@ -1820,7 +1820,8 @@ def test_run_server_hands_its_own_arguments_to_the_watchdog_and_the_serve_step(
     portmux.run_server(app, "0.0.0.0", 9011, ssl_certfile=cert, ssl_keyfile=key)
 
     assert spawned == [{"host": "0.0.0.0", "port": 9011, "tls": bool(cert),
-                        "instance_id": "inst-args", "up_for": 0.0}]
+                        "instance_id": "inst-args", "up_for": 0.0,
+                        "restarted": False}]
     if cert:
         assert served == [(app, "0.0.0.0", 9011, cert, key, "warning")]
     else:

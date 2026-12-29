@@ -95,6 +95,8 @@ _active_runs = 0
 _stop_requested = False
 # The current run_server() call has finished serving and is disarming.
 _stopping = False
+# A shutdown was asked of the server of the current run_server() call.
+_stop_noted = False
 # One callable per server currently serving, each ending that server's serve.
 _stop_hooks: list[Callable[[], None]] = []
 
@@ -134,6 +136,27 @@ def stopping() -> bool:
     return any(getattr(s, "should_exit", False) for s in list(_servers))
 
 
+def note_stop() -> None:
+    """Remember that a shutdown was asked of the server being served, before it happens,
+    so that a restart under way does not go on. Nothing when none is served."""
+    global _stop_noted
+    if _active_runs > 0:
+        _stop_noted = True
+
+
+def stop_asked() -> bool:
+    """Whether a stop was asked of the server being served: by a signal, Ctrl+C or
+    :func:`note_stop`."""
+    return stopping() or (_active_runs > 0 and (_stop_requested or _stopping or _stop_noted))
+
+
+def _a_stop_ends_a_restart() -> None:
+    """A stop of a server still starting after a restart: nothing starts it again."""
+    from localm import restart_record
+    if restart_record.pending():
+        restart_record.done()
+
+
 def _track_server(server, serve_task) -> None:
     """Make uvicorn *server* stoppable by _request_stop until *serve_task*
     (its serve() task) is done. A stop requested earlier in the current
@@ -152,6 +175,7 @@ def _request_stop() -> None:
     its stop hook; once the active run_server() call is disarming, only record
     it. Does nothing when no run_server() call is active."""
     global _stop_requested
+    _a_stop_ends_a_restart()
     if _active_runs <= 0:
         return
     _stop_requested = True
@@ -264,6 +288,9 @@ def route_stop_signals(names=STOP_SIGNALS, *, serving_elsewhere: bool = False,
     calls *on_interrupt* once for each, so it must return at once. An ignored or
     otherwise handled SIGINT is left alone, and SIGINT is not taken when the
     wakeup fd cannot be set."""
+    from localm import restart_record
+    # A signal a restart's record still handles is at its default again for this block.
+    restart_record.restore_signals()
     routed = []
     if threading.current_thread() is threading.main_thread():
         for name in names:
@@ -337,13 +364,16 @@ def _crash_watchdog_disabled() -> bool:
 
 
 def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
-                                   instance_id: Optional[str], up_for: float = 0.0):
+                                   instance_id: Optional[str], up_for: float = 0.0,
+                                   restarted: bool = False):
     """Spawn ``scripts/crash_recovery_watchdog.py`` DETACHED, watching this
     process's own pid, so it can relaunch the server if this process dies
     without reaching ``disarm_crash_guard``. Never raises: a watchdog that
     fails to spawn must not block or fail server startup. Set
     ``LOCALM_CRASH_WATCHDOG=off`` to disable it. *up_for* is the seconds this
     server has been serving already; the watchdog counts them as time it watched.
+    *restarted* says that a restart started this server; the watchdog then starts it
+    again also when it dies right away.
     Returns the watchdog's process, or None when none was started."""
     if not instance_id:
         return
@@ -390,6 +420,8 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             argv += ["--restart-history", restart_history]
         if up_for >= 1:
             argv += ["--up-for", f"{up_for:.0f}"]
+        if restarted:
+            argv.append("--restarted")
         me = procs.current()
         here = _procs_here()
         if me is not None and here:
@@ -520,13 +552,25 @@ def _arm_crash_guard(bugreport, host: str, port: int, tls: bool,
     """Arm the crash guard of *bugreport* (``localm.bugreport``) for this server,
     serving for *up_for* seconds so far, and start its crash watchdog."""
     global _guard
+    from localm import restart_record
     bugreport.arm_crash_guard(context={"host": host, "port": port, "tls": tls,
                                        "procs_start": _own_procs_start()},
                               instance_id=instance_id)
+    # Armed: the record of the restart this server came from has done its work.
+    restarted = restart_record.pending()
+    restart_record.done()
     watchdog = _spawn_crash_recovery_watchdog(host=host, port=port, tls=tls,
-                                              instance_id=instance_id, up_for=up_for)
+                                              instance_id=instance_id, up_for=up_for,
+                                              restarted=restarted)
     _guard = ((bugreport, host, port, tls, instance_id), watchdog,
               time.monotonic() - up_for)
+
+
+def watchdog_pid() -> Optional[int]:
+    """The pid of the crash watchdog of the server being served, or None."""
+    guard = _guard
+    watchdog = guard[1] if guard else None
+    return watchdog.pid if watchdog is not None and watchdog.poll() is None else None
 
 
 def rearm_crash_guard() -> None:
@@ -576,18 +620,22 @@ def run_server(
     """
     import uvicorn
 
-    from localm import bugreport
-    global _active_runs, _stop_requested, _stopping, _guard
+    from localm import bugreport, restart_record
+    global _active_runs, _stop_requested, _stopping, _stop_noted, _guard
     # Report a prior hard crash, then arm the crash guard for this run. Disarmed
     # in the finally on a clean exit. instance_id scopes the marker to this
     # instance. *app* is a generic ASGI callable, so .state is read via getattr.
     instance_id = getattr(getattr(app, "state", None), "instance_id", None)
     _stop_requested = False
     _stopping = False
+    _stop_noted = False
     _active_runs += 1
     try:
         with route_stop_signals():
-            _stop_leftover_coder_jobs(bugreport._crash_dir(home=None))
+            crash_dir = bugreport._crash_dir(home=None)
+            _stop_leftover_coder_jobs(crash_dir)
+            for record, data in restart_record.leftovers(crash_dir):
+                restart_record.to_marker(crash_dir, record, data)
             bugreport.check_and_report_prior_crash()
             _arm_crash_guard(bugreport, host, port, bool(ssl_certfile), instance_id)
             try:
@@ -598,6 +646,10 @@ def run_server(
                 _stopping = True
                 _guard = None
                 bugreport.clear_crash_marker(instance_id=instance_id)
+    except KeyboardInterrupt:
+        # Ctrl+C before the server is armed: nothing starts it again.
+        restart_record.done()
+        raise
     finally:
         _active_runs -= 1
 

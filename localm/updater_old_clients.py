@@ -497,25 +497,9 @@ def _option_in_line(line: str, name: str) -> Optional[str]:
 
 
 def _split_windows(line: str) -> Optional[list]:
-    """*line* split into arguments by ``CommandLineToArgvW``; None when it fails or on
-    any other platform than Windows."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
-    shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
-    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
-    count = ctypes.c_int(0)
-    argv = shell32.CommandLineToArgvW(line, ctypes.byref(count))
-    if not argv:
-        return None
-    try:
-        return [argv[i] for i in range(count.value)]
-    finally:
-        kernel32.LocalFree(ctypes.cast(argv, wintypes.HLOCAL))
+    """*line* split as ``localm.cmdline.split_windows_rules`` splits it."""
+    from localm.cmdline import split_windows_rules
+    return split_windows_rules(line)
 
 
 def _option(argv: list, name: str) -> Optional[str]:

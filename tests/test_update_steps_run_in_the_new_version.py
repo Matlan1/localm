@@ -54,7 +54,7 @@ def restart(tmp_path, monkeypatch, updates_dir):
         return False
     monkeypatch.setattr(hs, "_finish_pending_runtime_update", finish)
 
-    def execv_restart(port, instance_id, *, update_steps_done=False):
+    def execv_restart(port, instance_id, *, update_steps_done=False, watched=False, armed=False):
         seen["steps_done"] = update_steps_done
         raise SystemExit(0)
     monkeypatch.setattr(hs, "_execv_restart", execv_restart)

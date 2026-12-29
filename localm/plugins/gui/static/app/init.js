@@ -537,6 +537,7 @@ window.fetchWhoami = fetchWhoami;
 // there is no per-process id to compare against (the sawDown path, or a /whoami
 // answer with no instance_id).
 const _UP_POLLS_WITHOUT_DOWN = 3;   // ~9s at the 3s poll interval
+const _RESTART_OVERDUE_MS = 120000; // without any answer: the overlay says so
 
 // *sawDown* records whether the caller has already OBSERVED the server
 // unreachable. bootAuthProbe has (a thrown fetch is why it calls this), so it
@@ -574,10 +575,20 @@ export function onServerUnreachable(opts) {
   let downSeen = !!(opts && opts.sawDown);
   const priorInstanceId = opts && opts.priorInstanceId;
   let upPolls = 0;
+  let silentSince = 0;
   _reconnectTimer = setInterval(async () => {
     if (priorInstanceId) {
       const who = await fetchWhoami();
-      if (!who) return;                                    // still down - keep waiting
+      const note = document.querySelector("#reconnect-overlay .reconnect-note");
+      if (!who) {                                          // still down - keep waiting
+        silentSince = silentSince || Date.now();
+        if (note && Date.now() - silentSince >= _RESTART_OVERDUE_MS) {
+          note.textContent = t("reconnect.notBack");
+        }
+        return;
+      }
+      if (silentSince && note) note.textContent = "";
+      silentSince = 0;
       if (who.instance_id) {
         if (who.instance_id === priorInstanceId) return;    // still the OLD process - keep waiting
         // a different instance_id: this IS the new process
