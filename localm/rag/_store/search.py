@@ -157,6 +157,7 @@ class _CollectionSearch:
 
     name: str
     dir: Path
+    _meta: dict
     _chunks: list[dict]
     _vectors: Optional[list]
     _note_vector_degrade: Callable[..., None]

@@ -1021,8 +1021,8 @@ async def rag_collections(request: Request):
         # confined_to returns None for a collection meta.json cannot be
         # read from; both None and False are excluded here.
         names = [n for n in names if Collection.confined_to(n, key_roots)]
-    peeked = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, left_out=False)
-              for n in names}
+    peeked: dict = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, left_out=False)
+                    for n in names}
     cold = [n for n, s in peeked.items() if s is None]
     if cold:
         fresh = await loop.run_in_executor(
@@ -1063,7 +1063,7 @@ async def rag_create(req: RagCreateRequest):
 _OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
 
 
-def _as_other_key_sees(detail: dict, sender: str) -> dict:
+def _as_other_key_sees(detail: dict, sender: Optional[str]) -> dict:
     """*detail* (``Collection.detail``) for the key *sender* (``principal_id``), not the
     owner's: without ``left_out`` and without the key files it did not send too, which
     its numbers do not count either; of every other document only ``_OPEN_DOC_FIELDS``."""
