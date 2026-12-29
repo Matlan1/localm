@@ -451,7 +451,7 @@ class _CollectionFiles:
         through replacing."""
         return {
             "n_chunks": len(self._chunks),
-            "has_vectors": self._covered(),
+            "has_vectors": self._has_vectors(self._chunks, self._vectors, self._meta.get("docs")),
             "vector_degrade_reason": self.vector_degrade_reason,
             "corrupt": self.corrupt,
             "chunks_bad_lines": self.chunks_bad_lines,

@@ -36,6 +36,14 @@ class _CollectionIntrospection:
             """Provided by ``Collection`` (store.py)."""
             ...
 
+        def hidden_from(self, sender: Optional[str]) -> set:
+            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
+            ...
+
+        def _closed_sources(self, sender: Optional[str] = None) -> set:
+            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
+            ...
+
     def roots(self) -> list:
         """The folders indexed into this collection, resolved and sorted.
 
@@ -53,21 +61,23 @@ class _CollectionIntrospection:
         """The source paths currently indexed in this collection (for repair)."""
         return list(self._meta.get("docs", {}).keys())
 
-    def _covered(self, hidden: frozenset | set = frozenset()) -> bool:
+    @staticmethod
+    def _has_vectors(chunks: list, vectors: Optional[list], docs: Optional[dict] = None,
+                     hidden: frozenset | set = frozenset()) -> bool:
         """"Has vectors" = whether query() will actually blend embeddings: at least 80% of
-        the chunks have one, NOT "every chunk embedded". A chunk without one of a document
-        that a key other than the owner's brought does not count. *hidden*: documents to
-        leave out.
+        the chunks have one, NOT "every chunk embedded". Of a document in *docs* that a key
+        other than the owner's brought, a chunk without one does not count. *hidden*:
+        documents to leave out.
 
         Shared with _save(), which caches the same value into meta.json, and with
-        _vector_scores."""
-        docs = self._meta.get("docs") or {}
+        _raw_cosines."""
+        docs = docs if isinstance(docs, dict) else {}
         have = lack = 0
-        for i, chunk in enumerate(self._chunks):
+        for i, chunk in enumerate(chunks):
             source = chunk.get("source")
             if source in hidden:
                 continue
-            if self._vectors is not None and i < len(self._vectors) and self._vectors[i]:
+            if vectors and i < len(vectors) and vectors[i]:
                 have += 1
             elif not (isinstance(docs.get(source), dict) and docs[source].get(_BY)):
                 lack += 1
@@ -86,7 +96,7 @@ class _CollectionIntrospection:
                              if isinstance(e, dict) and e.get("missing")),
             "n_roots": len(self.roots()),
             "n_chunks": len(self._chunks),
-            "has_vectors": self._covered(),
+            "has_vectors": self._has_vectors(self._chunks, self._vectors, docs),
             "corrupt": self.corrupt,
             # Count of chunks.jsonl lines _load() had to skip (0 if none), so a
             # caller can name a count instead of a generic "index damaged".

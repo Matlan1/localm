@@ -667,7 +667,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         stats = self.stats()
         if sender is not None:
             hidden = self.hidden_from(sender)
-            stats["has_vectors"] = self._covered(hidden)
+            stats["has_vectors"] = self._has_vectors(self._chunks, self._vectors, self._meta.get("docs"), hidden)
             if self._sources_with_vectors() <= hidden:
                 stats["vector_dim"] = None
         return self._detail(stats, self._meta, self.dir, left_out, sender)

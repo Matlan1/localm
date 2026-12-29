@@ -303,8 +303,9 @@ def test_opening_and_deleting_leaves_the_owners_folders_and_removals(kb, hidden_
 
 
 def test_a_refused_delete_changes_nothing(kb, hidden_only):
-    kb.ask("adds", "POST", name="vault")
-    kb.upload("full", "b.md", "tandems", "vault")
+    for who in ("adds", "full"):
+        kb.ask(who, "POST", name="vault")
+    assert "1 added" in kb.upload("full", "b.md", "tandems", "vault")
     assert kb.ask("adds", "DELETE", "/vault").status_code == 403
     assert kb.docs("adds", "vault") == {"b.md": False}
 
