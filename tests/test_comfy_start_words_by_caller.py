@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from localm import auth, procs
 from localm.media import comfy_client
+from localm.pathscrub import map_strings, scoped_path_scrubber
 
 URL = "http://127.0.0.1:1"
 OWNER_KEY = "owner-key-for-this-test-0001"
@@ -200,3 +201,38 @@ def test_the_status_and_stop_answers_of_a_held_port(served, monkeypatch):
     assert said["config"][0]["message"].startswith("Another program") and said["config"][1].startswith("Another program")
     assert (said["owner"][0]["pid"], said["owner"][0]["name"]) == (4711, "owner-holder.exe")
     assert "4711" in said["owner"][0]["message"] and "4711" in said["owner"][1]
+
+
+def test_another_key_still_learns_that_the_folder_holds_nothing_to_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
+    monkeypatch.setattr("localm.config.load_config", lambda: {})
+    monkeypatch.setattr("localm.media.managed_comfy.is_managed_comfy_installed", lambda: False)
+    folder = tmp_path / "OwnerPrivate"
+    folder.mkdir()
+    events: list = []
+    ok, said = comfy_client.ensure_comfy(URL, workdir=str(folder))
+    comfy_client.push_not_running(type("Job", (), {"push": lambda self, event: events.append(event)})(), said)
+
+    shown = map_strings(events[0], scoped_path_scrubber())
+
+    assert not ok and shown["no_file"] is True and "folder" not in shown
+    _no_private(json.dumps(shown))
+
+
+def test_a_comfyui_that_cannot_be_stopped_is_not_called_another_program(monkeypatch):
+    class _Stuck:
+        pid = 3999999999
+
+        def poll(self):
+            return None
+
+    def refuse(proc):
+        raise PermissionError("OwnerPrivate")
+
+    monkeypatch.setattr(comfy_client, "_spawned_procs", {URL: _Stuck()})
+    monkeypatch.setattr(comfy_client, "_kill_process_tree", refuse)
+
+    ok, said = comfy_client._stop_own_comfy_for_relaunch(URL)
+
+    assert not ok and "OwnerPrivate" in said
+    assert said.public == "The ComfyUI that LocaLM launched could not be stopped."

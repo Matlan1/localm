@@ -2437,12 +2437,13 @@ class ComfyNotRunning(OwnerText):
     for), ``ended`` (the start file stopped with the error ``code``), ``stopped`` (localm stopped it
     before it answered), ``cannotStart`` (``command``) or ``tooSlow`` (no answer after ``seconds``); ``own`` says that it was localm's own ComfyUI.
     It also has ``api_url``, and ``detail`` with the error or the end of ComfyUI's output where
-    there is one."""
+    there is one. ``no_file`` says that a folder was searched and held nothing to start.
+    *public* replaces the reason's words for a caller who is not the owner."""
 
     facts: dict
 
-    def __new__(cls, text: str, reason: str = "", api_url: str = "", **facts):
-        said = super().__new__(cls, text, _NOT_RUNNING_PUBLIC.get(
+    def __new__(cls, text: str, reason: str = "", api_url: str = "", public: str = "", **facts):
+        said = super().__new__(cls, text, public or _NOT_RUNNING_PUBLIC.get(
             reason, "ComfyUI could not be started."))
         said.facts = {"reason": reason, "api_url": api_url, **{k: v for k, v in facts.items() if v}}
         return said
@@ -2551,7 +2552,9 @@ def _stop_own_comfy_for_relaunch(api_url: str) -> tuple[bool, str]:
             if proc.poll() is None:
                 _kill_process_tree(proc)
         except Exception as e:
-            return False, ComfyNotRunning(f"Could not stop the ComfyUI localm launched: {e}", "held", api_url, detail=str(e))
+            return False, ComfyNotRunning(f"Could not stop the ComfyUI localm launched: {e}", "held", api_url,
+                                          public="The ComfyUI that LocaLM launched could not be stopped.",
+                                          detail=str(e))
         from localm.media import comfy_launch_record
         comfy_launch_record.drop_pid(api_url, getattr(proc, "pid", None))
     if not _wait_for_port_release(api_url):
@@ -2657,7 +2660,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             '  localm config comfy_launch_cmd "<path>\\launch-comfyui.bat"\n'
             "Or start ComfyUI yourself first (default http://127.0.0.1:8188), or "
             "set the FLUX_API_URL environment variable if it runs elsewhere.",
-            "noStart", api_url, folder=str(workdir or ""),
+            "noStart", api_url, folder=str(workdir or ""), no_file=bool(workdir),
             starters=list(_LAUNCHER_NAMES_WIN if os.name == "nt" else _LAUNCHER_NAMES_POSIX))
 
     own = launch_cmd == managed_launch_cmd

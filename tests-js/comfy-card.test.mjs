@@ -120,6 +120,9 @@ test("a person who may change settings but is not the owner gets no button for t
     assert.deepEqual(p.buttons(), []);
     assert.ok(p.says().includes(DE["loadNotice.askOwner"]));
   }
+  // Without the owner's facts a searched folder is still said, without its path.
+  await p.show({ ...NO_START, no_file: true });
+  assert.equal(p.says()[1], DE["comfyCard.why.noFileHidden"]);
   // Without the owner's facts there is no command to show.
   await p.show({ reason: "cannotStart" });
   assert.equal(p.says()[1], DE["comfyCard.why.cannotStartHidden"]);

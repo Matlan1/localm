@@ -145,7 +145,7 @@ export function createComfyCard(media, log, again = null) {
     const noStart = found.reason === "noStart";
     // Without the owner's facts the event has no command to show.
     const why = !noStart ? (found.reason === "cannotStart" && !found.command ? "cannotStartHidden" : found.reason)
-      : found.folder ? "noFile" : mayDo("settings") ? "noStart" : "noStartHere";
+      : found.folder ? "noFile" : found.no_file ? "noFileHidden" : mayDo("settings") ? "noStart" : "noStartHere";
     begin(`comfyCard.title.${media}`);
     say(`comfyCard.why.${why}`, { ...found, url: found.api_url, count: found.seconds });
     const warning = el("p", "load-notice-reason");

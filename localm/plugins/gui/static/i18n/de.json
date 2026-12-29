@@ -5753,6 +5753,7 @@
   "comfyCard.why.noStartHere": "LocaLM weiß nicht, wo ComfyUI liegt, und kann es deshalb nicht starten.",
   "comfyCard.why.ownStopped": "Das eigene ComfyUI von LocaLM wurde beim Starten mit einem Fehler beendet. Wenn ein neuer Versuch nicht hilft, entfernen Sie es unter Einstellungen > Medien und richten Sie es neu ein.",
   "comfyCard.why.noFile": "Der Ordner {folder} enthält keine Datei, mit der sich ComfyUI starten lässt.",
+  "comfyCard.why.noFileHidden": "Der für ComfyUI eingestellte Ordner enthält keine Datei, die ComfyUI startet.",
   "comfyCard.why.ended": "Die Startdatei von ComfyUI ist mit einem Fehler abgebrochen (Code {code}).",
   "comfyCard.why.stopped": "ComfyUI wurde gestoppt, bevor es fertig gestartet war.",
   "comfyCard.why.cannotStart": "Der Befehl, der ComfyUI startet, ließ sich nicht ausführen: {command}. Korrigieren Sie die Einstellung „ComfyUI: Startbefehl“.",
