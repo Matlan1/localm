@@ -10,7 +10,7 @@ import copy
 import pytest
 
 from localm.model_manager import model_scan
-from localm.model_manager.template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport
+from localm.model_manager.template_lint import CLEAN_HOLDS_FROM, SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport
 from tests.test_gguf_integrity_scan import basic_tensors, write_gguf
 
 
@@ -149,7 +149,7 @@ def test_a_check_that_was_not_made_reads_as_partly_checked_on_every_surface(tmp_
 def test_a_new_scanner_keeps_showing_a_problem_and_forgets_only_that_nothing_was_found(tmp_path, report, stays):
     path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
     rec = model_scan.result_record(report, model_scan.file_stamp(path))
-    rec["scanner"] = model_scan.SCANNER_VERSION - 1
+    rec["scanner"] = CLEAN_HOLDS_FROM - 1
     entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
     state, shown = model_scan.integrity_state(entry, path)
     assert state == (model_scan.STATE_FRESH if stays else model_scan.STATE_STALE)
