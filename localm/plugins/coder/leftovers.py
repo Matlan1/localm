@@ -137,7 +137,8 @@ def settle(owner: Any = ANY, registry=None) -> None:
 
 def end_in(folder: Path) -> None:
     """End what commands that ran in *folder* or below it left running and nobody kept."""
-    settle()
+    run = _run.get()
+    settle(ANY if run is None else run)
     from .background import LeftJob, get_registry
     registry = get_registry()
     for job in map(registry.get, registry.ids(kind="shell")):
@@ -158,10 +159,13 @@ def _look(owner: Any = ANY, now: bool = False, registry=None) -> None:
         except OSError as e:
             found, unread = {}, [(0, str(e))]
         for command in batch:
-            keys = found.get(command.label)
-            if not _settled(command, keys, bool(unread), now, registry):
-                command.due = time.monotonic() + SECOND_LOOK_S
-                continue
+            try:
+                if not _settled(command, found.get(command.label), bool(unread), now, registry):
+                    command.due = time.monotonic() + SECOND_LOOK_S
+                    continue
+            except Exception:
+                _log().warning("coder: what a command left running cannot be followed: %s",
+                               command.name[:200], exc_info=True)
             with _lock:
                 _ended.remove(command)
 
@@ -199,8 +203,12 @@ def _adopt(command: Command, keys, registry) -> None:
     with contextlib.suppress(RuntimeError):
         job.start_watcher()
         ports.watch(job)
-    for pid in job.pids:
-        procs.record(pid, purpose="coder shell")
+    try:
+        for pid in job.pids:
+            procs.record(pid, purpose="coder shell")
+    except OSError as e:
+        _log().warning("coder: %s is not ended should LocaLM crash, its record cannot be "
+                       "written: %s", job.id, e)
 
 
 def _session() -> int:

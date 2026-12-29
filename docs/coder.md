@@ -257,7 +257,9 @@ other command of the agent. The program counts as a job: a server has its line, 
 - A browser window that opened for you stays.
 - LocaLM cannot find a program that runs under another service (`docker run -d`) or with more rights than LocaLM. Nor one that
   drops the environment variable `STARTED_BY_LOCALM` once the script that started it has ended.
-- `gpg-agent` and `ssh-agent` keep your keys to themselves: on Linux LocaLM cannot read them, so they stay.
+- `gpg-agent` and `ssh-agent` keep your keys to themselves: on Linux LocaLM cannot read them, so they stay. On Windows those of Git
+  stay too.
+- In a terminal session beside a running LocaLM server, **Keep running** works for background jobs only.
 - On macOS a program that detached itself from the script stays, because LocaLM cannot tell whether it shows a window.
 
 In a session, use the **bg** button or `/bg`. From any terminal:

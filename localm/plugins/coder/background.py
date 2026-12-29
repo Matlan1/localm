@@ -1508,8 +1508,14 @@ class JobRegistry:
         out and printed instead.
         """
         from . import leftovers
+        known = self.active()
+        killed = self._kill_for_exit(known)
+        # What a command that ended just now left is looked for after the known ones.
         leftovers.settle(registry=self)
-        running = self.active()
+        return killed + self._kill_for_exit([j for j in self.active() if j not in known])
+
+    def _kill_for_exit(self, running: list) -> int:
+        """Kill *running*, saying so, and what could not be killed. Never raises."""
         if running:
             # Each kill can take a grace period, so announce the pause.
             self._report_at_exit(

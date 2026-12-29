@@ -267,3 +267,39 @@ def test_the_command_of_a_goal_is_one_of_the_run(tmp_path, monkeypatch):
                             goal_met=lambda response, shown: response)
     assert _run_goal_loop(agent, "do it", "make check", 1, tmp_path)[0]
     assert ran == ["me"]
+
+
+def test_the_exit_ends_what_is_known_before_it_looks(leave, tmp_path, monkeypatch):
+    job, _ = jobctl.launch([sys.executable, "-c", "import time; time.sleep(120)"], tmp_path, owner=RUN)
+    ended = []
+    monkeypatch.setattr(leftovers, "settle", lambda *a, **k: ended.append(job.state))
+    assert bg.get_registry().shutdown_all() == 1
+    assert ended == ["killed"]
+
+
+def test_a_record_that_cannot_be_written_makes_one_job_and_is_said(leave, monkeypatch, caplog):
+    def full(pid, *, purpose):
+        raise OSError("no space")
+    monkeypatch.setattr(leftovers.procs, "record", full)
+    with caplog.at_level("WARNING", logger="localm"):
+        leave()
+        leftovers.settle()
+        leftovers.settle()
+    assert len(_jobs()) == 1 and not leftovers.pending() and "no space" in caplog.text
+
+
+def test_one_that_cannot_be_followed_does_not_hold_up_the_others(leave, monkeypatch, caplog):
+    real, first = leftovers._adopt, []
+    def adopt(command, *args):
+        if not first:
+            first.append(command)
+            raise ZeroDivisionError
+        real(command, *args)
+    monkeypatch.setattr(leftovers, "_adopt", adopt)
+    with leftovers._look_lock:
+        _, number = leave()
+        leave()
+    leftovers.settle()
+    assert len(_jobs()) == 1 and not leftovers.pending() and "cannot be followed" in caplog.text
+    import psutil
+    psutil.Process(number).kill()
