@@ -971,16 +971,23 @@ async def provider_model_list(server: str, request: Request):
     return await run_in_threadpool(_list)
 
 
-def _for_caller(request: Request, answer: dict, *keys: str) -> dict:
-    """*answer* with the paths under *keys* as this caller is shown them: whole for
-    the owner, else scrubbed (``http_server.path_formatter``)."""
+def _for_caller(request: Request, answer: dict, *keys: str, restricted=None) -> dict:
+    """*answer* about one session with the paths under *keys* as this caller is shown
+    them: whole for a session with shell rights and for the owner, else scrubbed
+    (``http_server.path_formatter``). *restricted* says whether the session is one
+    without shell rights; None reads it from *answer*."""
+    if not (answer.get("restricted") if restricted is None else restricted):
+        return answer
     from localm.inference.http_server import path_formatter
     show = path_formatter(request)
     return {**answer, **{key: show(answer[key]) for key in keys if answer.get(key)}}
 
 
-def _refusal(request: Request, text: str) -> HTTPException:
-    """A 400 whose *text* may name a path, as this caller is shown it."""
+def _refusal(request: Request, text: str, restricted: bool) -> HTTPException:
+    """A 400 whose *text* may name a path; for a session without shell rights, as
+    this caller is shown it (``http_server.path_formatter``)."""
+    if not restricted:
+        return HTTPException(400, text)
     from localm.inference.http_server import path_formatter
     return HTTPException(400, path_formatter(request)(text))
 
@@ -1033,7 +1040,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         root = getattr(request.app.state, "root_dir", None) or str(Path.cwd())
         cwd = Path(root).expanduser().resolve()
         if not cwd.is_dir():
-            raise _refusal(request, f"Project root is not a directory: {cwd}")
+            raise _refusal(request, f"Project root is not a directory: {cwd}", restricted)
         from localm.plugins.coder import data_guard
         if data_guard.in_data_folder(cwd):
             raise HTTPException(400, data_guard.PROJECT_IN_DATA)
@@ -1199,7 +1206,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
     try:
         demands = await run_in_threadpool(project_demands, cwd)
     except ProjectConfigUnreadable as e:
-        raise _refusal(request, unreadable(e)) from e
+        raise _refusal(request, unreadable(e), restricted) from e
     notes.extend(demands.notes())
     gen_kwargs = dict(demands.values)
     project_turns: int = gen_kwargs.pop("max_turns", 40)
@@ -1234,7 +1241,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         language_context = await loop.run_in_executor(get_plugin_executor(),
                                                       _language_context)
     except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
-        raise _refusal(request, f"Language settings: {e}") from e
+        raise _refusal(request, f"Language settings: {e}", restricted) from e
     notes.extend(language_context.notes)
 
     from localm.inference.http_server import caller_grants
@@ -1394,11 +1401,13 @@ async def session_log(session_id: str, request: Request):
             entries.append(json.loads(line))
         except (ValueError, RecursionError):
             continue
-    from localm.inference.http_server import path_formatter
-    show = path_formatter(request)
-    entries = [{**entry, "data": {**entry["data"], "message": show(entry["data"]["message"])}}
-               if entry.get("type") == "notice" else entry for entry in entries]
-    return _for_caller(request, {"path": str(path), "entries": entries}, "path")
+    if session.restricted:
+        from localm.inference.http_server import path_formatter
+        show = path_formatter(request)
+        entries = [{**entry, "data": {**entry["data"], "message": show(entry["data"]["message"])}}
+                   if entry.get("type") == "notice" else entry for entry in entries]
+    return _for_caller(request, {"path": str(path), "entries": entries}, "path",
+                       restricted=session.restricted)
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/message")
@@ -1794,7 +1803,8 @@ async def session_memory(session_id: str, request: Request):
     restricted session, as its write tools are.
     """
     session = request.state.coder_session
-    return _for_caller(request, session.memory(), "path", "warning")
+    return _for_caller(request, session.memory(), "path", "warning",
+                       restricted=session.restricted)
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/memory")
