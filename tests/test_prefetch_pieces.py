@@ -291,7 +291,8 @@ EXPERTS, LARGER = "MoE experts are kept in system RAM", "the model files are lar
 @pytest.mark.parametrize("fields, experts, gpu, ram, expected", [
     ({"n_gpu_layers": 99, "tensor_buft_overrides": 1}, 8, True, 1000, EXPERTS),
     ({"n_gpu_layers": 10}, 8, True, 1000, EXPERTS),       # 10 of 24 layers on the card
-    ({"n_gpu_layers": 99}, 8, True, 1000, ""),            # every expert on the card
+    ({"n_gpu_layers": 24}, 8, True, 1000, EXPERTS),       # the first layer in RAM
+    ({"n_gpu_layers": 25}, 8, True, 1000, ""),            # every expert on the card
     ({"n_gpu_layers": -1}, 8, True, 1000, ""),
     ({"n_gpu_layers": 10}, None, True, 1000, ""),         # no experts in the model
     ({"n_gpu_layers": 99}, None, True, 59, LARGER),       # both parts together: 60 bytes
@@ -303,17 +304,33 @@ EXPERTS, LARGER = "MoE experts are kept in system RAM", "the model files are lar
 ])
 def test_why_llama_cpp_prefetches_nothing(monkeypatch, tmp_path, fields, experts, gpu, ram, expected):
     from localm import sysstats
-    from localm.inference.backends.llamacpp import _api
+    from localm.inference.backends.llamacpp import _api, _loader
+    monkeypatch.setattr(_loader, "build_in_use", lambda: "b13800")
     for part, size in ((1, 20), (2, 40)):
         (tmp_path / f"m-0000{part}-of-00002.gguf").write_bytes(b"x" * size)
-    meta = {"general.architecture": "qwen3moe",
+    meta = {"general.architecture": "qwen3moe", "qwen3moe.block_count": "24",
             "qwen3moe.expert_count": None if experts is None else str(experts)}
     monkeypatch.setattr(_api, "llama_supports_gpu_offload", lambda: gpu)
     monkeypatch.setattr(_api, "llama_model_meta_val_str", lambda model, key: meta[key])
-    monkeypatch.setattr(_api, "llama_model_n_layer", lambda model: 24)
+    monkeypatch.setattr(_api, "llama_model_n_layer", lambda model: 23)      # without its draft layer
     monkeypatch.setattr(sysstats, "system_ram", lambda: (ram, None))
     path = str(tmp_path / "m-00001-of-00002.gguf")
     assert _api._prefetch_left_out(5, path, _params(**{"load_mode": 1, **fields})) == expected
+
+
+@pytest.mark.parametrize("build, expected", [
+    ("b13697", ""), ("b13698", EXPERTS), ("b1415-cpu-b13614", ""), ("b1422-cpu-b13800", EXPERTS),
+    ("my-own-build", EXPERTS), (None, EXPERTS)])
+def test_a_build_that_prefetches_with_experts_in_ram_is_not_given_that_reason(monkeypatch, build, expected):
+    from localm.inference.backends.llamacpp import _api, _loader
+    meta = {"general.architecture": "qwen3moe", "qwen3moe.expert_count": "8"}
+    monkeypatch.setattr(_loader, "build_in_use", lambda: build)
+    monkeypatch.setattr(_api, "llama_supports_gpu_offload", lambda: True)
+    monkeypatch.setattr(_api, "llama_model_meta_val_str", lambda model, key: meta[key])
+    monkeypatch.setattr("localm.inference.backends.llamacpp._sizing.ram_reading", lambda: (None, None))
+    monkeypatch.setattr("localm.inference.backends.llamacpp._mapped_pages.model_file_names", lambda path: [])
+    params = _params(load_mode=1, n_gpu_layers=99, tensor_buft_overrides=1)
+    assert _api._prefetch_left_out(5, "m.gguf", params) == expected
 
 
 def test_a_reason_that_cannot_be_read_is_none(monkeypatch):

@@ -130,20 +130,22 @@ def llama_sampler_chain_default_params() -> LlamaSamplerChainParams:
 _amx_said = False
 # The first upstream build that frees AMX weights with the matching function.
 _AMX_FREE_REPAIRED = 13800
+# The first upstream build that prefetches nothing with MoE experts in system RAM.
+_EXPERTS_NOT_PREFETCHED = 13698
 # The upstream build number in a recorded build: the whole of "b13800", the CPU part
 # of an amd-rocm "b1415-cpu-b13614".
 _UPSTREAM_BUILD_RE = re.compile(r"(?:^|-cpu-)b(\d{5,})$")
 
 
-def _amx_free_repaired() -> bool:
-    """Whether the recorded build of the runtime in use is *_AMX_FREE_REPAIRED* or
-    newer. False for one without a recorded upstream build. Never raises."""
+def _upstream_build() -> int:
+    """The number of the upstream build recorded for the runtime in use, 0 when none
+    is recorded or it cannot be read. Never raises."""
     from ._loader import build_in_use
     try:
         found = _UPSTREAM_BUILD_RE.search(build_in_use() or "")
-    except Exception:  # noqa: BLE001 - an unreadable build counts as an older one
-        return False
-    return found is not None and int(found.group(1)) >= _AMX_FREE_REPAIRED
+    except Exception:  # noqa: BLE001 - an unreadable build is an unknown one
+        return 0
+    return int(found.group(1)) if found else 0
 
 
 def keep_weights_out_of_amx(params) -> bool:
@@ -154,15 +156,15 @@ def keep_weights_out_of_amx(params) -> bool:
     which corrupts the heap when the model is freed (llama.cpp issue 33655). Logged
     at DEBUG once per process.
     Returns True when it turned the extra buffer types off; False off Windows,
-    without the field, when it is already off, on a repaired build
-    (:func:`_amx_free_repaired`), or when the runtime offers no
+    without the field, when it is already off, on a build recorded as b13800 or newer
+    (:func:`_upstream_build`), or when the runtime offers no
     AMX buffer type or the list cannot be read. Never raises."""
     global _amx_said
     if sys.platform != "win32" or not getattr(params, "use_extra_bufts", False):
         return False
     from ._loader import cpu_extra_buffer_type_names
     names = cpu_extra_buffer_type_names()
-    if not names or "AMX" not in names or _amx_free_repaired():
+    if not names or "AMX" not in names or _upstream_build() >= _AMX_FREE_REPAIRED:
         return False
     params.use_extra_bufts = False
     if not _amx_said:
@@ -230,8 +232,8 @@ def _file_was_mapped(path: str, params) -> bool:
 def _prefetch_left_out(model, path: str, params) -> str:
     """Why llama.cpp prefetches nothing of the mapped *path* it loaded as *model*
     with *params*, "" when no reason is known. There are two, both only with layers on
-    a GPU and without a lock in RAM: MoE experts kept in system RAM (from b13698 on),
-    and model files larger than the RAM. Never raises."""
+    a GPU and without a lock in RAM: MoE experts kept in system RAM, not given for a build
+    recorded as older than b13698, and model files larger than the RAM. Never raises."""
     from ._mapped_pages import model_file_names
     from ._sizing import ram_reading
     from ._structs import get_use_mlock
@@ -241,7 +243,9 @@ def _prefetch_left_out(model, path: str, params) -> str:
             return ""
         arch = llama_model_meta_val_str(model, "general.architecture")
         experts = int(llama_model_meta_val_str(model, f"{arch}.expert_count") or 0)
-        if experts and (params.tensor_buft_overrides or 0 < layers <= llama_model_n_layer(model)):
+        if (experts and not 0 < _upstream_build() < _EXPERTS_NOT_PREFETCHED
+                and (params.tensor_buft_overrides
+                     or 0 < layers <= int(llama_model_meta_val_str(model, f"{arch}.block_count")))):
             return "MoE experts are kept in system RAM"
         from pathlib import Path
         total = ram_reading()[0]
