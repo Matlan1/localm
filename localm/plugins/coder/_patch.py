@@ -29,6 +29,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from . import textfile
+
 
 # ---------------------------------------------------------------------------
 #  Exceptions
@@ -207,7 +209,7 @@ def _closest_index(text: str, old: str, min_score: float = 0.55) -> int:
     """The 0-based line of *text* most like the first non-blank line of *old*
     (what a failed ``old`` string was probably meant to match), or -1 when no
     line is similar enough to help."""
-    text_lines = text.splitlines()
+    text_lines = textfile.lines(text)
     old_lines = [l for l in old.splitlines() if l.strip()]
     if not text_lines or not old_lines:
         return -1
@@ -230,7 +232,7 @@ def closest_snippet(text: str, old: str, min_score: float = 0.55) -> str:
     best_i = _closest_index(text, old, min_score)
     if best_i < 0:
         return ""
-    text_lines = text.splitlines()
+    text_lines = textfile.lines(text)
     old_lines = [l for l in old.splitlines() if l.strip()]
     start = max(0, best_i - 1)
     end = min(len(text_lines), best_i + len(old_lines) + 1)

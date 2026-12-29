@@ -11,6 +11,7 @@ import time
 import pytest
 
 from localm.plugins.coder.line_numbers import in_wanted, left_in, shown_lines, taken_off
+from localm.plugins.coder.run_baseline import added_line_numbers
 from localm.plugins.coder.tools import tool_read_file
 from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import SESSIONS, _run
 from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import _agent as _in_format
@@ -138,7 +139,8 @@ def test_a_read_that_is_cut_has_the_right_numbers_on_both_sides(tmp_path, length
     whole = [number for number, text in shown if lines[number - 1] == text]
     first, last = map(int, re.search(r"lines (\d+)-(\d+) of 6000 are missing", body).groups())
     assert whole[0] == part.get("offset", 1) and whole[-1] == (3499 if part else 6000)
-    assert first - 1 in whole and last + 1 in whole and not any(first < number < last for number in whole)
+    assert first - 1 in whole and not any(first < number <= last for number in whole)
+    assert body.split("] ...\n\n")[1].startswith(f"{last + 1}\t{lines[last]}\n")
 
 
 @pytest.mark.parametrize("text", ["abcd\n" * 6000, "x" * 30_000, "a\n" * 3000 + "y" * 60_000 + "\n" + "b\n" * 3000, "a\n" * 9 + "z" * 20_000],
@@ -164,10 +166,17 @@ def test_every_answer_gives_a_line_the_same_number(tmp_path):
     source = "a = 1\n\x0c\ndef f():\n    return 'x\u2028y\x85z'\n\n\ndef g():\n    return f()\n"
     (tmp_path / "s.py").write_text(source, encoding="utf-8", newline="\n")
     said = {name: _session(tmp_path, [_xml(name, **args)], {})[1] for name, args in (
-        ("read_file", {"path": "s.py"}), ("grep", {"pattern": "def g", "path": "s.py"}), ("outline_file", {"path": "s.py"}), ("find_references", {"name": "f"}))}
+        ("read_file", {"path": "s.py"}), ("grep", {"pattern": "def g", "path": "s.py"}), ("outline_file", {"path": "s.py"}), ("find_references", {"symbol": "f"}))}
     assert "\n3\tdef f():\n4\t    return 'x\u2028y\x85z'\n5\t\n" in said["read_file"] and "7: def g():" in said["grep"]
     assert "L3-4  def f()" in said["outline_file"] and "L7-8  def g()" in said["outline_file"]
     assert "s.py:8 in g: return f()" in said["find_references"] and "s.py:3: def f():" in said["find_references"]
+
+
+def test_a_missed_edit_and_a_dash_name_the_line_a_read_gives(tmp_path):
+    before = "a = 1\x0cb\nc = 2\x0cd\nalpha = 1\nbeta = 2\n"
+    _agent_, said = _session(tmp_path, [_xml("edit_file", path="s.py", old="alpha = 9\nbeta = 9", new="x")], {"s.py": before})
+    assert "   3: alpha = 1\n   4: beta = 2" in said
+    assert added_line_numbers(before, before + "new\n") == {5}
 
 
 def test_a_file_with_a_separator_of_unicode_can_be_written_whole(tmp_path):

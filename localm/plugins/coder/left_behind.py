@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple, Optional
 
-from . import data_guard, uses
+from . import data_guard, textfile, uses
 from .indexer import _SKIP_DIRS
 from .languages.queries import QUERIES, Queries
 
@@ -512,7 +512,7 @@ class LeftBehind:
                     data = _text_of(root / path, lambda *_any: True, None, lambda: False) or b""
                 except (OSError, ValueError):
                     data = b""
-                texts[path] = data.decode("utf-8", "replace").splitlines()
+                texts[path] = textfile.lines(data.decode("utf-8", "replace"))
                 where[path] = {}
                 for number, line in enumerate(texts[path], 1):
                     where[path].setdefault(line.strip(), []).append(number)

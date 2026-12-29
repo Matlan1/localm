@@ -61,9 +61,9 @@ def added_line_numbers(old: str, new: str) -> set:
     """The 1-based numbers of the lines of *new* that *old* does not hold: a line
     of *new* is added when *old* holds fewer copies of it than *new* has up to
     and including it. Linear in the lengths of the two texts."""
-    held = Counter(old.splitlines())
+    held = Counter(textfile.lines(old))
     added: set[int] = set()
-    for number, line in enumerate(new.splitlines(), 1):
+    for number, line in enumerate(textfile.lines(new), 1):
         if held[line] > 0:
             held[line] -= 1
         else:

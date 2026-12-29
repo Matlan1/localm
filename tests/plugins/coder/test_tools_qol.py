@@ -335,7 +335,7 @@ class TestLineCountIsWhatWcReports:
 
 
     def test_the_count_agrees_with_how_a_slice_splits_the_lines(self, tmp_path):
-        (tmp_path / "t.txt").write_text("a\x0cb\n", encoding="utf-8")
+        (tmp_path / "t.txt").write_text("a\x0cb\nc\n", encoding="utf-8")
         assert "<lines>2</lines>" in tool_read_file(tmp_path, "t.txt").output
         r = tool_read_file(tmp_path, "t.txt", offset=2)
-        assert r.ok and "b" in r.output
+        assert r.ok and "2\tc" in r.output and "b" not in r.output.split("<content>")[1].split("</content>")[0]
