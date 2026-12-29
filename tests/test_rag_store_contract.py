@@ -282,7 +282,7 @@ class TestLifecycle:
                            {"path": str(folder.resolve() / "node_modules"),
                             "reason": "node_modules folder (not searched)"}],
                        "truncated": [], "not_found": [], "chunks": 2,
-                       "key_files_kept_for_owner": 0, "refused": [],
+                       "key_files_kept_for_owner": 0, "refused": [], "stay_out": [],
                        "left_out_keys": [{"path": str((folder / "id_rsa").resolve())}],
                        "new_left_out_keys": True}
         rel = sorted(Path(d["path"]).relative_to(folder.resolve()).as_posix()
@@ -387,7 +387,7 @@ class TestResync:
             "unavailable_roots", "blocked_roots", "missing", "still_missing",
             "restored", "pruned", "missing_total", "vector_degrade_reason",
             "key_files_kept_for_owner", "left_out_keys", "new_left_out_keys",
-            "refused"])
+            "refused", "stay_out", "owner_only"])
         b_key = str((folder / "sub" / "b.md").resolve())
         assert (res["added"], res["updated"]) == (1, 1)
         assert res["missing"] == [b_key] and res["missing_total"] == 1

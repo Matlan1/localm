@@ -202,7 +202,7 @@ class TestRagRmDoc:
             f"{r.output!r}")
         assert "is being written by" in r.output, r.output
 
-    def test_a_removed_file_stays_out_and_each_command_says_so(self, runner, docs_dir):
+    def test_a_removed_file_stays_out_and_each_command_says_so(self, runner, ragcli, docs_dir):
         run = lambda *a: runner.invoke(ragcli.rag_group, list(a)).output  # noqa: E731
         run("add", "kb", str(docs_dir))
         target = next(iter(_real_docs("kb")))
@@ -212,4 +212,4 @@ class TestRagRmDoc:
             assert "localm rag add kb <file>" in out and "Nothing was left out" not in out
         assert target not in _real_docs("kb")
         run("add", "kb", target)
-        assert target in _real_docs("kb") and "removed" not in run("resync", "kb")
+        assert target in _real_docs("kb") and "stays out" not in run("resync", "kb")

@@ -105,7 +105,8 @@ class _CollectionIntrospection:
         for doc in docs:
             if why := only_for_owner(doc["path"], doc, archives.get(doc["path"])):
                 doc["only_for_owner"] = why
-            doc["sent_by"] = senders(doc)
+            if "sent_by" in doc:
+                doc["sent_by"] = senders(doc)
         return {**stats, "docs": docs,
                 "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)}
 

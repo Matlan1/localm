@@ -945,12 +945,11 @@ class TestRemoved:
     def _out(coll) -> set:
         return {Path(p).name for p in coll.left_out()["removed"]}
 
-    @pytest.mark.parametrize("how", ["add", "force", "key_files", "parent", "resync", "look", "other", "repair"])
+    @pytest.mark.parametrize("how", ["add", "force", "key_files", "resync", "look", "other", "repair"])
     def test_no_run_over_the_folder_takes_it_in(self, out, docs, other, how):
         known = [d for d in out.documents()]
         run = {"add": lambda: out.add_paths([docs]), "force": lambda: out.add_paths([docs], force=True),
                "key_files": lambda: out.add_paths([docs], key_files=True),
-               "parent": lambda: out.add_paths([docs.parent / "docs" / "..", docs]),
                "resync": out.resync, "look": out.look, "other": lambda: out.add_paths([docs], policy=other),
                "repair": lambda: out.add_paths(known, force=True, known_only=True)}[how]
         res = run()
@@ -958,6 +957,13 @@ class TestRemoved:
         assert self._out(out) == {"notes.md", "box.zip"} and set(_left(out)) == {".env"}
         if how not in ("look", "repair"):
             assert {Path(p).name for p in res["stay_out"]} == {"notes.md", "box.zip"}
+
+    def test_nor_does_the_folder_above_when_it_is_added_later(self, coll, docs):
+        (docs / "sub" / "deep.md").write_text("deep", encoding="utf-8")
+        coll.add_paths([docs / "sub"])
+        coll.remove_doc(str((docs / "sub" / "deep.md").resolve()))
+        coll.add_paths([docs])
+        assert _names(coll) == {"notes.md"} and self._out(coll) == {"deep.md"}
 
     def test_naming_the_file_takes_it_in_for_good(self, out, docs):
         out.add_paths([docs / "notes.md", docs / "box.zip", docs / ".env"])
@@ -1025,7 +1031,8 @@ class TestRemoved:
 
     def test_another_key_reads_no_name_and_no_number(self, app, docs):
         _post(app, "owner", "add", paths=[str(docs)], embed=False)
-        _post(app, "owner", "remove-doc", path=str((docs / "notes.md").resolve()))
+        app.state.client.post("/api/rag/collections/kb/remove-doc", headers=app.state.owner,
+                              json={"path": str((docs / "notes.md").resolve())}).raise_for_status()
         log = _post(app, "other", "add", paths=[str(docs)], embed=False)
         assert "Files removed from this collection earlier stay out." in log and "notes.md" not in log
         assert "1 file removed from this collection earlier stays out" in _post(
@@ -1422,7 +1429,7 @@ class TestScheduledResync:
     def test_a_pgp_key_counts_wherever_it_comes_from(self, app, docs):
         pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nMADE UP, NOT A KEY"
         (docs / "own.asc").write_text(pgp, encoding="utf-8")
-        _post(app, "owner", "add", paths=[str(docs / "own.asc")], embed=False)
+        Collection("kb").add_paths([docs / "own.asc"])
         Collection("kb").add_uploads([{"filename": "sent.asc", "data": pgp.encode()},
                                       {"filename": "guide.asc", "data": b"= A guide\n\ntext"}])
         assert {Path(d["path"]).name: d.get("only_for_owner") for d in _detail(app, "owner")["docs"]} == {

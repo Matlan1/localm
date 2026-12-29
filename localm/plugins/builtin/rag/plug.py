@@ -1069,7 +1069,7 @@ def _as_other_key_sees(detail: dict, sender: str) -> dict:
     shown: list = []
     hidden: list = []
     for d in detail["docs"]:
-        hide = d.get("only_for_owner") == "key" and sender not in d["sent_by"]
+        hide = d.get("only_for_owner") == "key" and sender not in d.get("sent_by", ())
         (hidden if hide else shown).append(d)
     return {**{k: v for k, v in detail.items() if k != "left_out"},
             "docs": [{k: d[k] for k in _OPEN_DOC_FIELDS if k in d} for d in shown],
@@ -1109,7 +1109,8 @@ async def rag_detail(name: str, request: Request):
     if not _hs.caller_is_operator(request):
         return _as_other_key_sees(peeked, _hs.principal_id(request))
     for doc in peeked["docs"]:
-        doc["sent_by"] = len(doc["sent_by"])
+        if "sent_by" in doc:
+            doc["sent_by"] = len(doc["sent_by"])
     return peeked
 
 
