@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for localm.plugins.coder.memory"""
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -157,6 +158,19 @@ def test_a_cut_write_leaves_the_notes_as_they_were(tmp_path, change):
 
     assert notes.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_saved_notes_keep_the_systems_line_endings(tmp_path):
+    notes = remember(tmp_path, "a note")
+    data = notes.read_bytes()
+    assert data.count(os.linesep.encode()) == data.count(b"\\n") > 0
+
+
+def test_forget_without_a_match_writes_nothing(tmp_path):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_bytes(b"- some note\\n")
+    forget(tmp_path, "notpresent")
+    assert notes.read_bytes() == b"- some note\\n"
 
 
 def test_default_memory_file(tmp_path):

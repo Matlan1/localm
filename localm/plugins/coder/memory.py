@@ -505,7 +505,8 @@ def forget(cwd: Path, pattern: str) -> tuple:
         else:
             kept.append(line)
 
-    from .hook_trust import keep_trust
-    with keep_trust(cwd):
-        _save_notes(p, "".join(kept))
+    if removed:
+        from .hook_trust import keep_trust
+        with keep_trust(cwd):
+            _save_notes(p, "".join(kept))
     return p, removed

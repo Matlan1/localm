@@ -44,8 +44,10 @@ class IncompleteWrite(OSError):
 
 
 # Errors of the new-file route that an in-place write may still get past: the
-# folder takes no new files, the rename is refused, or the file is a mount point.
-_IN_PLACE_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EBUSY, errno.EXDEV})
+# folder takes no new files, the rename is refused, the file is a mount point, or
+# the longer name of the new file is over the system's limit (ENOENT on Windows).
+_IN_PLACE_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EBUSY, errno.EXDEV,
+                              errno.ENOENT, errno.ENAMETOOLONG})
 
 
 def _may_write_in_place(e: OSError) -> bool:
@@ -65,7 +67,8 @@ def replace_file(path: Path, data: bytes) -> Optional[str]:
     can leave such a file cut short. The same in-place write is the last resort
     for an existing file when the new file cannot be made or the rename is
     refused (the folder takes no new files, another process holds the file open
-    without allowing a rename, a single-file mount, another device); it is
+    without allowing a rename, a single-file mount, another device, a path too
+    long for the new file's name); it is
     logged as a warning and returned.
 
     On Windows the Hidden and System attributes are kept; the file's own ACL and
