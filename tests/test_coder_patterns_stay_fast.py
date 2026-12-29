@@ -12,9 +12,12 @@ import importlib
 import re
 import re._constants as sc
 import re._parser as sp
+import sys
 import time
 import warnings
 from pathlib import Path
+
+import pytest
 
 import localm.plugins.coder as coder
 from localm.plugins.coder import languages
@@ -235,19 +238,23 @@ def every_pattern() -> dict[tuple, str]:
     return found
 
 
+# The processor time of this thread; on Windows the clock.
+_clock = time.perf_counter if sys.platform == "win32" else time.thread_time
+
+
 def _took(pattern: re.Pattern, at_start: str, text) -> float:
-    began = time.perf_counter()
+    began = _clock()
     if at_start:
         getattr(pattern, at_start)(text)
     else:
         for _ in pattern.finditer(text):
             pass
-    return time.perf_counter() - began
+    return _clock() - began
 
 
 def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
     """Whether *pattern* needs much more than four times as long for four times the text, in two of three tries, also behind the
-    greatest number of repetitions it allows."""
+    greatest number of repetitions it allows, and more than twice as long per character for eight times the text."""
     def much_longer(size: int) -> bool:
         return sum(min(_took(pattern, at_start, text_of(4 * size)) for _ in range(2)) >= 9 * min(
             _took(pattern, at_start, text_of(size)) for _ in range(3)) for _ in range(3)) >= 2
@@ -259,7 +266,8 @@ def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
         return False
     said = pattern.pattern if isinstance(pattern.pattern, str) else pattern.pattern.decode("latin-1")
     behind = 4 * max(map(int, re.findall(r"\{\d*,(\d+)\}", said)), default=0)
-    return behind <= size or much_longer(behind)
+    return (behind <= size or much_longer(behind)) and min(_took(pattern, at_start, text_of(8 * size)) for _ in range(2)) >= 18 * min(
+        _took(pattern, at_start, text_of(size)) for _ in range(3))
 
 
 def slow_text(pattern, flags: int, at_start: str, ends: tuple = ("", "\n\x00")) -> str:
@@ -282,6 +290,30 @@ def slow_text(pattern, flags: int, at_start: str, ends: tuple = ("", "\n\x00")) 
             if _took(compiled, at_start, text_of(2_400)) > max(0.000_1, 13 * short) and _grows(compiled, at_start, text_of):
                 return before + body
     return ""
+
+
+@pytest.mark.parametrize("pattern, slow", [
+    (r"\s*\d+\b", True), (r"\w+@\w+", True), (r"<a.*?</a>", True), (r"(?s)/\*.*?\*/", True),
+    (r"(?:(?:ab){0,60}+;?){0,45}=", True), (r"[^\n]{0,600}x", False),
+    (r"(?<!\s)\s*+\d+\b", False), (r"\d+\b", False), (r"(?i)\b(?:every|cada) (?:\w+ )?(?:day|noche)\b", False)])
+def test_what_is_called_slow(pattern, slow):
+    assert bool(slow_text(pattern, 0, "")) is slow
+
+
+def test_a_disturbed_measurement_calls_no_pattern_slow(monkeypatch):
+    """Every text takes as long as its length says; those of 9,000 to 20,000 characters seem to take 20 times that."""
+    monkeypatch.setitem(globals(), "_took", lambda pattern, at_start, text: len(text) * 4e-7 * (20 if 9_000 < len(text) < 20_000 else 1))
+    assert not _grows(re.compile("a"), "", lambda size: "a" * size)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows measures the time of a thread in steps of 15.6 ms")
+def test_the_time_of_other_programs_does_not_count():
+    class Waits:
+        def finditer(self, _text):
+            time.sleep(0.2)
+            return ()
+
+    assert _took(Waits(), "", "") < 0.05
 
 
 def test_no_pattern_grows_faster_than_its_text():
