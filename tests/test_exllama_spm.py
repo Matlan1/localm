@@ -212,3 +212,13 @@ def test_a_file_that_cannot_be_read_refuses_the_folder(builder, model, name, con
     (model / name).write_text(content, encoding="utf-8")
     with pytest.raises(ModelRefusedError, match=f"The file {name} of this model folder"):
         builder.built_folder(str(model))
+
+
+def test_a_user_defined_newline_stays_out_of_the_character_map(builder, tmp_path):
+    folder = tmp_path / "newlines"
+    folder.mkdir()
+    _train(folder, normalization_rule_name="nmt_nfkc", remove_extra_whitespaces=False,
+           user_defined_symbols=["\n", "\t"])
+    tokenizer, sp = _load(builder.built_folder(str(folder))), _sp(folder)
+    for text in ("first\nsecond\n\n\tthird", *builder.PROBES):
+        assert tokenizer.encode(text, add_special_tokens=False) == sp.encode(text), repr(text)
