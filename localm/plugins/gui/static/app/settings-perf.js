@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -3085,8 +3085,9 @@ function showMediaOffer(conv, offer) {
     renderChat();
     runCompletion(conv);
   } : () => {
+    if (chat.busy) { toast(t("chat.waitForReply"), true); return; }
     drop();
-    if (currentConv() !== conv || chat.busy) return;
+    if (currentConv() !== conv) return;
     if ([...modelSelect.options].some((o) => o.value === offer.suggest)) {
       modelSelect.value = offer.suggest;
       modelSelect.dispatchEvent(new Event("change"));
@@ -3778,6 +3779,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       if (samplerReport) reply.samplers = samplerReport;
       if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
       conv.messages.push(reply);
+      dropLive();
       saveConversations(conv);
       renderChat();
     }
@@ -3839,6 +3841,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     if (routedNote) failedReply.routed = routedNote;
     if (usage) failedReply.usage = usage;
     conv.messages.push(failedReply);
+    dropLive();
     saveConversations(conv);
     renderChat();
     if (!lostToFullCard(full)) toast(t("chat.reply.failedPartwayToast"), true);
@@ -3898,6 +3901,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     reply.webUnfinished = true;
   }
   conv.messages.push(reply);
+  dropLive();
   saveConversations(conv);
   renderChat();
   // A cut-off reply is partial: it is never spoken or parsed for tool calls.
@@ -4391,6 +4395,7 @@ export async function runChatTurn(work, conv) {
     unreachable = !!(out && out.unreachable);
     chat.busy = false;
     chat.abort = null;
+    settleLiveRows(conv);
     renderChat();
   } finally {
     chat.busy = false;

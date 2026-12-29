@@ -4092,12 +4092,9 @@ export function addMessageRow(container, role, text, opts = {}) {
     // text)" note for a body that rendered to nothing, so a live shell that is
     // briefly empty before its first token never flashes it.
     //
-    // imageScope is the ACTIVE conversation, which is the only one the chat view
-    // ever renders - a streaming shell appends to it and renderChat() rebuilds
-    // it. It scopes the reader's "load images from this site" answers, so an
-    // answer given in one conversation is not visible in another. Read here
-    // rather than threaded from the caller so a future caller cannot forget it
-    // and silently share one conversation's answers with the next.
+    // imageScope is the conversation on screen. It scopes the reader's "load
+    // images from this site" answers: one given in a conversation is not visible
+    // in another. The row of a reply elsewhere (addLiveRow) comes without text.
     renderMarkdown(body, text,
                    { final: opts.final, imageScope: "chat:" + (chat.activeId || "") });
   }
@@ -4613,13 +4610,14 @@ function dropRow(conv, row) {
   row.remove();
 }
 
-/** The unsaved rows of *conv* that still belong to its last message; the others
- *  are dropped. */
+/** The unsaved rows of *conv*. While no reply runs in it, those that no longer
+ *  belong to its last message are dropped. */
 function standingRows(conv) {
   const last = conv.messages.at(-1);
+  const answering = !!chat.abort && chat.abort.conv === conv;
   for (const { row, ...e } of liveRows.get(conv) || []) {
     const same = e.under === last || (last && e.under && last.id && last.id === e.under.id);
-    if ("under" in e && !same) dropRow(conv, row);
+    if ("under" in e && !same && !answering) dropRow(conv, row);
   }
   return (liveRows.get(conv) || []).map((e) => e.row);
 }
@@ -4633,7 +4631,8 @@ export function trackLiveRow(conv, row) {
 
 /** Puts *row*, an unsaved row of *conv*, below its last message: at once when that
  *  chat is on screen, and each time it is opened, until its last message is another
- *  one or its next reply starts. Returns the function that takes the row away. */
+ *  one or its next reply starts. While a reply runs in *conv* a new message does not
+ *  take it away. Returns the function that takes the row away. */
 export function showLiveRow(conv, row) {
   const drop = keepRow(conv, { row, under: conv.messages.at(-1) });
   const box = $("chat-messages");
@@ -4655,6 +4654,12 @@ export function addLiveRow(conv, opts = {}) {
  *  screen. */
 export function liveRowStands(conv, row) {
   return conv === currentConv() && standingRows(conv).includes(row);
+}
+
+/** The reply of *conv* has ended: the rows showLiveRow put there during it belong to
+ *  the message that is the last one now. */
+export function settleLiveRows(conv) {
+  for (const e of liveRows.get(conv) || []) if ("under" in e) e.under = conv.messages.at(-1);
 }
 
 /** Takes away the rows showLiveRow put into *conv*. */
@@ -4685,6 +4690,7 @@ export function renderChat() {
   const pending = conv && !chatBusy() ? pendingBranch(conv) : null;
   if (!conv || (conv.messages.length === 0 && !pending)) {
     box.appendChild(buildEmptyHint());
+    if (conv) box.append(...standingRows(conv));
     updateUsageDisplay(null);
     if (typeof renderQueuedIndicator === "function") renderQueuedIndicator();
     return;

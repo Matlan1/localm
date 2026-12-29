@@ -15,7 +15,8 @@ const data = (text, stop) => enc(`data: ${JSON.stringify({ choices: [{ delta: { 
 
 /** Two chats, A and B, each with one answered message; A is open. */
 async function boot() {
-  const s = { sent: 0, holdLoad: null, manual: false, fail: null, holdReply: null, queue: [], wake: null };
+  const s = { sent: 0, holdLoad: null, manual: false, fail: null, holdReply: null, holdKb: null,
+    holdPicture: null, loadFails: false, headers: {}, queue: [], wake: null };
   let active = "old";
   const push = (x) => { s.queue.push(x); if (s.wake) s.wake(); };
   const fetchImpl = async (url, opts = {}) => {
@@ -23,7 +24,7 @@ async function boot() {
     if (u.startsWith("/v1/chat/completions")) {
       s.sent += 1;
       await s.holdReply;
-      if (s.fail) return J({ detail: s.fail }, 500);
+      if (s.fail) return { ...J({ detail: s.fail }, 500), headers: { get: (k) => s.headers[k] || null } };
       const chunks = s.manual ? s.queue : [data("ok", true), null];
       const stopped = new Promise((_, no) => opts.signal?.addEventListener("abort",
         () => no(Object.assign(new Error("aborted"), { name: "AbortError" }))));
@@ -38,10 +39,12 @@ async function boot() {
     }
     if (u.startsWith("/api/models/load")) {
       await s.holdLoad;
+      if (s.loadFails) return J({ detail: "no" }, 500);
       active = "tiny";
       return J({ status: "loaded", model: "tiny", active });
     }
     if (u.startsWith("/api/models")) return J({ models: [{ name: "old" }, { name: "tiny" }], active });
+    if (u.startsWith("/api/rag/collections/")) { await s.holdKb; return J({ hits: [] }); }
     if (u.startsWith("/v1/config")) return J({ chat_system_prompt: "DEFAULT", net_mode: "allow" });
     return J({});
   };
@@ -233,6 +236,123 @@ test("Stop while another chat is on screen leaves nothing there", async () => {
   await c.open(c.a);
   assert.equal(c.rows().length, 4);
   assert.match(c.rows()[3], /^old: W1\s+\[/);
+});
+
+test("searching knowledge and a failed load show in their own chat only", async () => {
+  const c = await boot();
+  let release;
+  c.s.holdKb = new Promise((r) => (release = r));
+  const kb = c.$("p-kb");
+  kb.appendChild(new c.win.Option("notes", "notes"));
+  kb.value = "notes";
+  c.send("hi");
+  await sleep(100);
+  assert.match(c.rows().at(-1), /Searching knowledge/);
+  await c.open(c.b);
+  assert.deepEqual(c.rows(), B);
+  await c.open(c.a);
+  assert.match(c.rows().at(-1), /Searching knowledge/);
+  release();
+  await sleep(100);
+  await c.words("found", true);
+  assert.equal(c.rows().filter((r) => /Searching|found/.test(r)).join(), "old: found");
+  kb.value = "";
+
+  c.s.loadFails = true;
+  const load = c.startLoad();
+  await sleep(50);
+  c.send("more");
+  await sleep(50);
+  await c.open(c.b);
+  load();
+  await sleep(200);
+  assert.deepEqual(c.rows(), B);
+  await c.open(c.a);
+  assert.match(c.rows().at(-1), /tiny did not load, so this message was not answered/);
+});
+
+test("the summary line shows in its own chat only", async () => {
+  const c = await boot();
+  c.win.chat.conversations.find((x) => x.id === c.a).messages.push(...[1, 2, 3, 4, 5, 6].map((n) => (
+    { role: n % 2 ? "user" : "assistant", content: "word " + n })));
+  await c.open(c.b);
+  await c.open(c.a);
+  const own = c.rows();
+  let release;
+  c.s.holdReply = new Promise((r) => (release = r));
+  c.$("compact-conv").click();
+  await sleep(100);
+  assert.match(c.rows().at(-1), /Summarising the conversation/);
+  await c.open(c.b);
+  assert.deepEqual(c.rows(), B);
+  await c.open(c.a);
+  assert.deepEqual(c.rows().slice(0, -1), own);
+  assert.match(c.rows().at(-1), /Summarising the conversation/);
+  c.$("chat-send").click();
+  release();
+  await sleep(200);
+  assert.deepEqual(c.rows(), own);
+});
+
+test("the notice that a chat's fixed model is gone comes back with an empty chat", async () => {
+  const c = await boot();
+  c.$("new-conv").click();
+  await sleep(50);
+  const empty = c.win.chat.activeId;
+  c.win.chat.conversations.find((x) => x.id === empty).pinnedModel = "lost";
+  c.send("hi");
+  await sleep(150);
+  const notices = () => c.win.document.querySelectorAll("#chat-messages .tool-notice-row").length;
+  assert.equal(notices(), 1);
+  await c.open(c.b);
+  assert.equal(notices(), 0);
+  await c.open(empty);
+  assert.equal(notices(), 1);
+});
+
+test("the offer of another model waits while another chat is answered", async () => {
+  const c = await boot();
+  c.s.fail = "cannot do this";
+  c.s.headers["X-Localm-Model-Routing"] = JSON.stringify({ requested: "old", resolved: "old", routed: false,
+    pinned: false, gaps: { vision: "absent" }, unmet: [], suggested: "tiny" });
+  c.send("hi");
+  await sleep(150);
+  const offer = () => c.win.document.querySelector("#chat-messages .media-offer button");
+  assert.ok(offer(), "offered: " + c.rows().join(" | "));
+  assert.equal(c.rows().filter((r) => /error/.test(r)).length, 0, "in place of the error");
+  c.s.fail = null;
+  await c.open(c.b);
+  assert.equal(offer(), null);
+  c.send("something else");
+  await sleep(100);
+  const sent = c.s.sent;
+  await c.open(c.a);
+  offer().click();
+  await sleep(50);
+  assert.equal(c.s.sent, sent);
+  assert.ok(offer(), "the button stays");
+  assert.match(c.$("toast").textContent, /Wait for the current reply/);
+  await c.words("ok", true);
+  offer().click();
+  await sleep(400);
+  assert.equal(c.s.sent, sent + 1, "answered with the other model");
+  assert.equal(offer(), null);
+  await c.words("seen", true);
+  assert.match(c.rows().at(-1), /: seen$/);
+});
+
+test("a picture that is ready first leaves the running reply on screen", async () => {
+  const c = await boot();
+  c.send("hi");
+  await sleep(100);
+  await c.words("W1 ", false);
+  runScript(c.win, `chat.conversations.find((x) => x.id === ${JSON.stringify(c.a)}).messages.push(
+    { role: "assistant", content: "a picture" }); renderChat();`);
+  assert.deepEqual(c.rows().slice(-2), ["old: a picture", "old: W1"]);
+  c.$("chat-send").click();
+  await sleep(150);
+  assert.match(c.rows().at(-1), /^old: W1\s+\[/);
+  assert.equal(c.rows().filter((r) => r.includes("W1")).length, 1);
 });
 
 test("a chat deleted while it answers leaves no row behind", async () => {
