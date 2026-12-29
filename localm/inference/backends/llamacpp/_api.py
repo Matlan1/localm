@@ -214,6 +214,7 @@ def _prefetch_left_out(model, path: str, params) -> str:
     a GPU and without a lock in RAM: MoE experts kept in system RAM (from b13698 on),
     and model files larger than the RAM. Never raises."""
     from ._mapped_pages import model_file_names
+    from ._sizing import ram_reading
     from ._structs import get_use_mlock
     try:
         layers = params.n_gpu_layers
@@ -224,9 +225,7 @@ def _prefetch_left_out(model, path: str, params) -> str:
         if experts and (params.tensor_buft_overrides or 0 < layers <= llama_model_n_layer(model)):
             return "MoE experts are kept in system RAM"
         from pathlib import Path
-
-        from localm.sysstats import system_ram
-        total = system_ram()[0]
+        total = ram_reading()[0]
         size = sum((Path(path).parent / name).stat().st_size for name in model_file_names(path))
         return "the model files are larger than the RAM" if total and size > total else ""
     except Exception as exc:
