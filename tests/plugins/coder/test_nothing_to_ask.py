@@ -100,6 +100,29 @@ def test_a_replacement_that_finds_something_is_asked_about_with_its_change(run, 
     assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "two\n"
 
 
+@pytest.mark.parametrize("shut, said", [(1, "b0.txt"), (6, "b0.txt, b1.txt, b2.txt, b3.txt, b4.txt, ...")])
+@pytest.mark.parametrize("always", [set(), {"search_replace"}])
+def test_the_question_names_the_files_the_replacement_cannot_read(run, tmp_path, monkeypatch, shut, said, always):
+    texts = []
+    push = CoderSession._push
+    monkeypatch.setattr(CoderSession, "_push", lambda self, event: (texts.append(event), push(self, event))[1])
+    (tmp_path / "a.txt").write_text("one\n", encoding="utf-8")
+    undo = []
+    for n in range(shut):
+        (tmp_path / f"b{n}.txt").write_text("one\n", encoding="utf-8")
+        undo.append(_shut(tmp_path / f"b{n}.txt"))
+    try:
+        result, asked = run("search_replace", {"pattern": "one", "replacement": "two", "glob": "*.txt"}, always_confirm=always)
+    finally:
+        for again in undo:
+            again()
+    question, = [e for e in texts if e["type"] == "confirm_request"]
+    assert question["reasons"] == [{"code": "unread", "args": {"files": said}}]
+    assert question["exact"] is bool(always) and question["box"] is None
+    assert result.ok and len(asked) == 1
+    assert [(tmp_path / f).read_text(encoding="utf-8") for f in ("a.txt", "b0.txt")] == ["two\n", "one\n"]
+
+
 def test_a_file_that_changes_after_the_look_is_not_written_unasked(run, tmp_path, monkeypatch):
     (tmp_path / "a.txt").write_text("other\n", encoding="utf-8")
     real = files.search_replace_preview

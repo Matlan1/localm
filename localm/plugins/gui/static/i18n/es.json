@@ -601,6 +601,7 @@
   "coder.askWhy.git_programs": "Con esto, los ajustes de git de este proyecto inician: {programs}.",
   "coder.askWhy.git_unread": "Los ajustes de git de este proyecto no se pueden leer. Es posible que git inicie programas aquí.",
   "coder.askWhy.data": "Esta llamada accede a datos propios de LocaLM: {file}.",
+  "coder.askWhy.unread": "Sin cambios, lectura imposible: {files}",
   "coder.askWhy.data_unchecked": "LocaLM no pudo comprobar si esta llamada accede a datos propios de LocaLM.",
   "coder.askWhy.outside": "En esta tarea, el coder ha leído texto de fuera, por ejemplo una página web.",
   "coder.askWhy.format": "El modelo no escribió esta llamada en el formato habitual.",

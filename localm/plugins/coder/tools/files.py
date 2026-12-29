@@ -3124,6 +3124,7 @@ def tool_search_replace(
             f"[dry-run] Would replace {total} match(es) in {len(changes)} file(s):\n{report}{joins_note}{locked_note}{oversized_note}{unreadable_note}",
             summary=f"[dry-run] {total} replacement(s) in {len(changes)} file(s)",
             outcome=DONE, why=because("would_change", n=total, files=len(changes)),
+            unread=tuple(unreadable),
             changes=[(str(rel), old_bytes, new_text)
                     for _, rel, new_text, _, old_bytes in changes],
         )

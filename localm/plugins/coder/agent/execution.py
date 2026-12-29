@@ -83,6 +83,8 @@ from .scope import _leads_to_scope, _scope_pattern
 _LANGUAGE_NOTE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "edit_files",
                                   "patch_file"})
 
+# The files a question names at most of those a search_replace could not read.
+_UNREAD_NAMED = 5
 # Held while an agent's _session_allowed set is changed or copied.
 _SESSION_ALLOWED_LOCK = threading.Lock()
 _CALL_CONTEXT = threading.local()
@@ -1857,6 +1859,10 @@ class _ExecutionMixin:
             elif preview is not None:
                 doomed = None if preview.ok else preview.output
                 finds_nothing = preview.ok and preview.outcome == NOTHING
+                if preview.unread:
+                    names = ", ".join(preview.unread[:_UNREAD_NAMED])
+                    more = ", ..." if len(preview.unread) > _UNREAD_NAMED else ""
+                    question.reasons += (Reason("unread", TOOL, {"files": names + more}),)
             else:
                 doomed = self._pre_confirm_refusal(call)
             if finds_nothing:
