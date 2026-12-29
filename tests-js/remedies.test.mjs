@@ -453,6 +453,20 @@ test("a refusal for lack of disk space is told in the language of the page", asy
     LANGS.de["said.noRoomForPackages"].replace("{need}", "8.5 GB").replace("{free}", "3.0 GB"));
 });
 
+test("the refusals of an EXL2 or EXL3 model are told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  const family = "This model's family is GPT-2, and LocaLM cannot run it in EXL2 yet.";
+  const german = LANGS.de["said.exlFamily"].replace("{family}", "GPT-2").replace("{format}", "EXL2");
+  assert.equal(p.pageText(family), german);
+  assert.equal(p.pageText(`${family} A GGUF of the same family runs.`), `${german} ${LANGS.de["said.familyAsGguf"]}`);
+  assert.equal(p.pageText("EXL2 models run here with ExLlamaV3 1.7.6, and this installation has 1.8.0, so the model was not loaded. EXL3 models are not affected."),
+    LANGS.de["said.exl2Version"].replace("{wanted}", "1.7.6").replace("{found}", "1.8.0"));
+  assert.equal(p.pageText("This model is quantized with EXL2, and ExLlamaV3 reads only a tokenizer.json, which this folder does not have."),
+    LANGS.de["said.exl2Tokenizer"]);
+  assert.equal(p.pageText("This model file does not fit the model, so it was not loaded. Layer lm_head: q_scale holds torch.int16."),
+    `${LANGS.de["said.exlBadFile"]} Layer lm_head: q_scale holds torch.int16.`);
+});
+
 test("a damaged engine for pictures is told in the language of the page", async () => {
   const { __p: p } = await page("de");
   const files = "ggml-vulkan.dll, stable-diffusion.dll";

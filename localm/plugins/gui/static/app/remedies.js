@@ -489,8 +489,16 @@ export const REMEDIES = {
       "; run 'localm gui' directly"] }
   ],
   "starts": [
-    { "to": "said.noExl2", "says": [
-      "This version of LocaLM cannot run EXL2 models. Use the same model as EXL3 or GGUF"] },
+    { "to": "said.exlFamily", "says": [
+      "This model's family is {family}, and LocaLM cannot run it in {format} yet"] },
+    { "to": "said.familyAsGguf", "says": [
+      "A GGUF of the same family runs"] },
+    { "to": "said.exlBadFile", "says": [
+      "This model file does not fit the model, so it was not loaded"] },
+    { "to": "said.exl2Version", "says": [
+      "EXL2 models run here with ExLlamaV3 {wanted}, and this installation has {found}, so the model was not loaded. EXL3 models are not affected"] },
+    { "to": "said.exl2Tokenizer", "says": [
+      "This model is quantized with EXL2, and ExLlamaV3 reads only a tokenizer.json, which this folder does not have"] },
     { "to": "said.cardTooOld", "says": [
       "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. The card in this PC is older"] },
     { "to": "said.driverTooOld", "says": [
@@ -1652,7 +1660,7 @@ export function pageText(text) {
   const out = String(text ?? "");
   const answer = out.includes("\n") ? undefined : _whole(out, _ANSWERS, "", _ANSWER_PARTS);
   if (answer !== undefined) return answer;
-  return /localm|LocaLM c|graphics card had no |ComfyUI|ExLlama plugin needs |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|graphics card had no |ComfyUI|ExLlama plugin needs |ExLlamaV3 reads |LocaLM cannot run it in EXL|does not fit the model, so |EXL2 models run here |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
