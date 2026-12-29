@@ -41,6 +41,7 @@ from localm.models_folder import SECRET_ENTRIES
 from . import shell_guard as _sg
 
 _FOLDER_LABEL = "localm's data folder"
+_TOO_MANY_LINKS_LABEL = "a path through more links than can be checked"
 _FILES = {label: name for name, label in SECRET_ENTRIES}
 
 _TREE_VERBS = _sg._SECRET_DELETERS | _sg._SECRET_DEST_WRITERS | _sg._SECRET_PERM_WRITERS
@@ -334,6 +335,30 @@ def _which_file(path: str, root: str) -> Optional[str]:
     return None if local is None else os.path.realpath(local)
 
 
+def _too_many_links(value: str, cwd: Optional[Path]) -> bool:
+    """True when the file tools' path *value* in *cwd* leads through more than
+    ``_MAX_LINK_HOPS`` links, so that the file it names is not known here although
+    it can still be opened. Reads links only, and stops at a network place other than
+    the project's own drive or share, which is never opened."""
+    written = str(value).strip()
+    if not written:
+        return False
+    joined = written if cwd is None or os.path.isabs(written) else os.path.join(str(cwd), written)
+    pending = os.path.abspath(joined)
+    root = str(cwd) if cwd is not None else pending
+    for _ in range(_MAX_LINK_HOPS):
+        if _is_network_path(pending) and _leads_away(pending, _near_drives(root), False):
+            return False
+        try:
+            target = _first_link_target(pending)
+        except (OSError, ValueError):
+            return False
+        if target is None:
+            return False
+        pending = target
+    return True
+
+
 def _file_forms(value: str, cwd: Optional[Path]) -> list[str]:
     """Canonical forms of a file-tool path: as written (a file name may end in a
     blank), without surrounding blanks (what the file tools open) and with ``~``
@@ -383,10 +408,13 @@ def file_of(label: str) -> str:
 def protected_file(path: Path, home: Optional[Path] = None, *,
                    targets: Optional[Targets] = None) -> Optional[str]:
     """The label when *path* is, or lies inside, a protected entry of localm's
-    data folder (compared lexically and symlink-resolved), else None. Pass
-    *targets* (``protected_targets()``) to reuse them across many paths."""
+    data folder (compared lexically and symlink-resolved), or leads through more
+    links than can be followed, else None. Pass *targets* (``protected_targets()``)
+    to reuse them across many paths."""
     if targets is None:
         targets = protected_targets(home)
+    if _too_many_links(str(path), None):
+        return _TOO_MANY_LINKS_LABEL
     for form in _file_forms(str(path), None):
         p = _norm(form)
         for target, label in targets:
@@ -587,7 +615,8 @@ def check(call_name: str, args: dict, cwd: Optional[Path], *,
     before the first one.
     A ``search_replace`` glob also hits when its fixed part names a folder that
     contains a protected entry; a glob with no fixed part (the working folder)
-    does not. ``patch_file``'s diff headers are checked as paths too. Raises
+    does not. ``patch_file``'s diff headers are checked as paths too. A path
+    through more links than can be followed is a hit of its own. Raises
     on an internal error; the caller must then treat the call as a hit."""
     if home is None:
         from localm.config import home_dir
@@ -609,6 +638,8 @@ def check(call_name: str, args: dict, cwd: Optional[Path], *,
             continue
         cut = min((i for i in (value.find(c) for c in "*?[") if i >= 0), default=-1)
         stem = value if cut < 0 else value[:cut]
+        if _too_many_links(stem if is_pattern else value, cwd):
+            return _TOO_MANY_LINKS_LABEL
         forms = _file_forms(stem or ".", cwd) if cut >= 0 else []
         if cut < 0 or not is_pattern:
             forms += _file_forms(value, cwd) + _opened_forms(value, cwd)

@@ -269,6 +269,48 @@ def test_links_in_a_project_on_another_drive_reach_no_key_file(proj, monkeypatch
     assert MARKER not in str(_session(proj, restricted, [])._system_prompt)
 
 
+def _long_way(proj, kind: str) -> str:
+    """A path to the key store through more links than the guard follows."""
+    if kind == "folder":
+        _link_dir(proj / "loop", proj)
+        return "loop/" * 33 + "home/auth.json"
+    if kind == "files":
+        target = proj / "home" / "auth.json"
+        try:
+            for i in range(34):
+                (proj / f"hop{i}").symlink_to(target)
+                target = proj / f"hop{i}"
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f"cannot create a file link here: {e}")
+        return "hop33"
+    if sys.platform != "linux":
+        pytest.skip("Linux names")
+    return "/proc/self/root" * 17 + str(proj / "home" / "auth.json")
+
+
+@pytest.mark.parametrize("restricted", [True, False], ids=["shared", "owner"])
+@pytest.mark.parametrize("kind", ["folder", "files", "system"])
+@pytest.mark.parametrize("tool", ["read_file", "edit_file"])
+def test_a_long_way_to_a_key_file_is_no_way_in(proj, tool, kind, restricted):
+    path = _long_way(proj, kind)
+    before = (proj / "home" / "auth.json").read_bytes()
+    asked: list = []
+    result = _run(_session(proj, restricted, asked), tool, **FILE_TOOLS[tool](path))
+    assert (proj / "home" / "auth.json").read_bytes() == before
+    assert MARKER not in result.output and not result.ok
+    assert len(asked) == (0 if restricted else 1)
+
+
+@pytest.mark.parametrize("restricted", [True, False], ids=["shared", "owner"])
+def test_a_search_of_the_project_follows_no_long_way_into_a_key_file(proj, restricted):
+    _long_way(proj, "files")
+    before = (proj / "home" / "auth.json").read_bytes()
+    agent = _session(proj, restricted, [])
+    assert MARKER not in _run(agent, "grep", pattern="note").output
+    _run(agent, "search_replace", pattern="note", replacement="changed")
+    assert (proj / "home" / "auth.json").read_bytes() == before
+
+
 def _trusted(monkeypatch):
     from localm.plugins.coder import memory
     monkeypatch.setattr(memory, "_project_trusted", lambda cwd: True)
