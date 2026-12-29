@@ -3,17 +3,29 @@
 Desktop folder whose name is outside the console's code page, then recorded and uninstalled."""
 from __future__ import annotations
 
+import importlib.util
 import os
+import sys
+from pathlib import Path
 
 import pytest
 
 from localm import install_manifest
-from test_installer_gui import _load
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows shortcuts")
 
 NAMES = ["plain", "O'Brien", "O\u2019Brien", "\u2018a\u201a b\u201b", "Andr\u00e9", "J\u00fcrgen",
          "\u0418\u0432\u0430\u043d", "$(x) `y"]
+
+
+def _load():
+    """installer/gui.py as a module of its own."""
+    path = Path(__file__).resolve().parents[1] / "installer" / "gui.py"
+    spec = importlib.util.spec_from_file_location("localm_installer_gui_shortcut", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 @pytest.mark.parametrize("name", NAMES)
