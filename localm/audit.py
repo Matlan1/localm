@@ -530,6 +530,9 @@ class NullAuditLog:
              learn: bool | None = None, page: bool = False) -> None:
         pass
 
+    def localm(self, content: str) -> None:
+        pass
+
     def llm(self, content: str, tokens: int = 0, reasoning: str = "",
             page: bool = False) -> None:
         pass
@@ -632,6 +635,10 @@ class AuditLog:
                              **({} if learn else {"learn": False}),
                              **({"page": True} if page else {})})
 
+    def localm(self, content: str) -> None:
+        """Record what LocaLM itself told the model beside what the user wrote."""
+        self._write("localm", {"content": content[:2000]})
+
     def llm(self, content: str, tokens: int = 0, reasoning: str = "",
             page: bool = False) -> None:
         """Record one LLM turn. ``reasoning`` (the separated
@@ -661,7 +668,7 @@ class AuditLog:
     def episodes_recalled(self, episodes: list) -> None:
         """Record WHICH past lessons were injected into this session (id + the
         lesson text, which the injected prompt already carries verbatim into the
-        ``user`` entry above). Makes a lesson that steered a run badly traceable
+        ``localm`` entry). Makes a lesson that steered a run badly traceable
         afterwards, and gives the user the id to forget it by."""
         self._write("episodes_recalled", {"episodes": [
             {"id": str(e.get("id", ""))[:64],

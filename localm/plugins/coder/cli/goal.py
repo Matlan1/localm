@@ -71,10 +71,10 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
     mode: dict[str, Any] = {"interactive": True} if interactive else {}
     if attachments:
         response = agent.run_task(_goal_task_wrap(task, until_cmd),
-                                  attachments=attachments, record_request=False, **mode)
+                                  attachments=attachments, record_request=False, typed=task, **mode)
     else:
         response = agent.run_task(_goal_task_wrap(task, until_cmd), record_request=False,
-                                  **mode)
+                                  typed=task, **mode)
     told = False
     for attempt in range(1, max_iters + 1):
         said = agent._gone_asks

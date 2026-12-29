@@ -37,6 +37,7 @@ from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_ch
 from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
+from .said import words_of
 from .session_tests import KEEP_FIXING
 from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
@@ -277,7 +278,7 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
     values of a native call as the agent read them.
 
     One row per user/assistant message with surviving prose, tool-call markup
-    removed. Tool-result envelopes and steering notes are dropped. A turn whose
+    removed; of a user message what the person typed (``said.words_of``). A turn whose
     content was ENTIRELY tool calls keeps a row naming them (see
     test_recap_keeps_a_row_for_a_tool_only_turn).
 
@@ -289,6 +290,11 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
         content = m.get("content")
         if role not in ("user", "assistant") or not isinstance(content, str):
             continue
+        if role == "user":
+            rows += [{"role": role, "text": text.strip()[:4000],
+                      **({"keep_fixing": True} if content.startswith(KEEP_FIXING) else {})}
+                     for text in words_of(m, content)[0] if text.strip()]
+            continue
         # Same splitter as the Markdown transcript (parser.strip_calls_made):
         # it recognises every shape parse_tool_calls does, not just the XML
         # wrapper, so a persisted ```json-fenced or bare-JSON call is removed
@@ -298,14 +304,11 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
         calls, text, malformed = strip_calls_made(
             content, results_follow(messages, index), tool_names=tool_names, schemas=schemas)
         text = text.strip()
-        if text.startswith("<tool_result") or "[user steering note" in text:
-            continue
         if not text:
             text = _tool_only_recap(calls, malformed)
             if not text:
                 continue
-        rows.append({"role": role, "text": text[:4000]} if not text.startswith(KEEP_FIXING)
-                    else {"role": role, "text": "Keep fixing", "keep_fixing": True})
+        rows.append({"role": role, "text": text[:4000]})
     return rows
 
 

@@ -23,7 +23,7 @@ from ..memory import (
 from ..parser import results_follow, strip_calls_made
 from ..prompts import build_subagent_system_prompt, build_system_prompt
 from ..providers import in_payers_environment
-from ..session_tests import KEEP_FIXING
+from ..said import sent, words_of
 from ..audit import SessionMode, unregister_coder_session_mode
 from ..tools.git import ensure_private_state_ignored
 
@@ -619,6 +619,8 @@ class _SessionMixin:
             content = message.get("content")
             if isinstance(content, str):
                 message["content"] = without(content)
+            if message.get("said"):
+                message["said"] = [without(text) for text in message["said"]]
         self._session_title = without(self._session_title)
         # The text of _last_user_request; assigning that counts a new request.
         self.__dict__["_last_user_request_text"] = without(self.__dict__.get("_last_user_request_text", ""))
@@ -637,7 +639,7 @@ class _SessionMixin:
         import json as _json
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            _json.dumps(self._messages, indent=2, ensure_ascii=False),
+            _json.dumps([sent(m) for m in self._messages], indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
 
@@ -856,7 +858,8 @@ class _SessionMixin:
         or to ``.localcoder/sessions/<YYYY-MM-DD_HHMMSS>_<checkpoint id>.md``
         inside the project working directory.
 
-        Tool-result messages (which are large XML blobs) are skipped.
+        Tool-result messages (which are large XML blobs) are skipped. Of a user message
+        what the person typed and what LocaLM wrote each stand under their name.
         Tool calls embedded in assistant messages are extracted and listed
         as bullet points.
         """
@@ -918,15 +921,14 @@ class _SessionMixin:
                     if isinstance(p, dict)
                 )
 
-            # Skip tool-result feed-backs (huge XML blobs)
-            if content.lstrip().startswith("<tool_result"):
+            if role == "user":
+                said, rest = words_of(msg, content)
+                for who, text in [*(("You", text) for text in said), ("LocaLM to the model", rest)]:
+                    if text:
+                        lines += [f"**{who}**: {text[:2000]}", "", "---", ""]
                 continue
 
-            if role == "user":
-                lines.append("**You**: " + ("Keep fixing" if content.startswith(KEEP_FIXING) else content[:2000]))
-                lines.append("")
-
-            elif role == "assistant":
+            if role == "assistant":
                 # Strip tool_call blocks and extract summaries
                 calls, clean, malformed = strip_calls_made(
                     content, results_follow(self._messages, index),
