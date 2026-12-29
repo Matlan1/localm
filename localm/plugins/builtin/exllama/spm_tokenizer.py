@@ -2,7 +2,7 @@
 """A ``tokenizer.json`` for a model folder that holds only a ``tokenizer.model``
 (sentencepiece). :func:`built_folder` builds it once per model folder and content of the source files,
 compares it with sentencepiece and returns the folder that holds it. No file of the model
-folder is run; only :data:`SOURCES` are read."""
+folder is run; only :data:`SOURCES` and the chat template files are read."""
 
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ from localm.model_manager import exl_tokenizer
 
 MODEL_FILE = "tokenizer.model"
 SOURCES = (MODEL_FILE, "tokenizer_config.json", "added_tokens.json", "special_tokens_map.json")
+# The template files transformers reads beside a tokenizer; each wins over the entry in tokenizer_config.json.
+TEMPLATE_FILE = "chat_template.jinja"
+TEMPLATE_FOLDER = "additional_chat_templates"
 # Part of the built folder's name: raised when what is built from the same files changes.
 FORMAT = "1"
 # Text of every kind a prompt brings: what the built file and sentencepiece must read alike.
@@ -60,10 +63,17 @@ def _text(value) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def template_files(folder: Path) -> list[str]:
+    """The names, relative to *folder*, of its chat template files."""
+    names = [TEMPLATE_FILE] if (folder / TEMPLATE_FILE).is_file() else []
+    return names + sorted(f"{TEMPLATE_FOLDER}/{p.name}" for p in (folder / TEMPLATE_FOLDER).glob("*.jinja")
+                          if p.is_file())
+
+
 def digest(folder: Path) -> str:
     """The name of what is built from the source files of *folder*."""
     total = hashlib.sha256(FORMAT.encode())
-    for name in SOURCES:
+    for name in (*SOURCES, *template_files(folder)):
         path = folder / name
         if path.is_file():
             data = path.read_bytes()
@@ -90,7 +100,8 @@ def added_tokens(folder: Path) -> dict[int, tuple[str, bool]]:
 
 
 def build(folder: Path, target: Path) -> None:
-    """Write ``tokenizer.json`` and ``tokenizer_config.json`` for *folder* into *target*.
+    """Write ``tokenizer.json`` and ``tokenizer_config.json`` for *folder* into *target*,
+    and copy its chat template files there.
     Raises ModelRefusedError when the result does not read text as sentencepiece does."""
     import sentencepiece
     from tokenizers import AddedToken, Regex, normalizers, processors
@@ -163,6 +174,9 @@ def build(folder: Path, target: Path) -> None:
     if isinstance(settings.get("chat_template"), (str, list)):
         kept["chat_template"] = settings["chat_template"]
     (target / "tokenizer_config.json").write_text(json.dumps(kept), encoding="utf-8")
+    for name in template_files(folder):
+        (target / name).parent.mkdir(exist_ok=True)
+        shutil.copyfile(folder / name, target / name)
 
 
 def same_text(tokenizer, sp, texts=PROBES) -> None:

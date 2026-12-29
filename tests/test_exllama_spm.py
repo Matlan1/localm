@@ -222,3 +222,37 @@ def test_a_user_defined_newline_stays_out_of_the_character_map(builder, tmp_path
     tokenizer, sp = _load(builder.built_folder(str(folder))), _sp(folder)
     for text in ("first\nsecond\n\n\tthird", *builder.PROBES):
         assert tokenizer.encode(text, add_special_tokens=False) == sp.encode(text), repr(text)
+
+
+def _template(tag: str) -> str:
+    return "{% for m in messages %}" + tag + "{{ m.content }}{% endfor %}"
+
+
+def test_a_template_file_wins_over_the_entry_as_it_does_beside_a_tokenizer_json(builder, model):
+    (model / "tokenizer_config.json").write_text(json.dumps({"chat_template": _template("<entry>")}),
+                                                 encoding="utf-8")
+    assert _load(builder.built_folder(str(model))).chat_template == _template("<entry>")
+    (model / "chat_template.jinja").write_text(_template("<file>"), encoding="utf-8")
+    assert _load(builder.built_folder(str(model))).chat_template == _template("<file>")
+
+
+def test_named_templates_come_along_with_the_default(builder, model):
+    (model / "chat_template.jinja").write_text(_template("<d>"), encoding="utf-8")
+    (model / "additional_chat_templates").mkdir()
+    (model / "additional_chat_templates" / "tool_use.jinja").write_text(_template("<t>"), encoding="utf-8")
+    tokenizer = _load(builder.built_folder(str(model)))
+    assert tokenizer.chat_template == {"default": _template("<d>"), "tool_use": _template("<t>")}
+    said = tokenizer.apply_chat_template([{"role": "user", "content": "hi"}], tokenize=False)
+    assert said == "<d>hi"
+
+
+def test_a_changed_template_file_gives_a_new_folder(builder, model):
+    (model / "chat_template.jinja").write_text(_template("<a>"), encoding="utf-8")
+    first = builder.built_folder(str(model))
+    (model / "chat_template.jinja").write_text(_template("<b>"), encoding="utf-8")
+    second = builder.built_folder(str(model))
+    assert second != first and _load(second).chat_template == _template("<b>")
+
+
+def test_a_folder_without_any_template_has_none_in_the_built_one(builder, model):
+    assert _load(builder.built_folder(str(model))).chat_template is None
