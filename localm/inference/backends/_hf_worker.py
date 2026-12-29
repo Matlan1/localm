@@ -1050,9 +1050,8 @@ def _eos_token_ids(model, tokenizer) -> set:
 
 
 CHAT_TEMPLATE_MISSING_MESSAGE = (
-    "This model defines no chat template, so localm cannot turn a conversation "
-    "into a prompt for it. It is most likely a base (non-chat) checkpoint: use "
-    "an instruct or chat variant of it instead.")
+    "This model's folder holds no chat template, so localm can complete text with "
+    "this model but not chat with it.")
 
 
 CHAT_TEMPLATE_NO_DEFAULT_MESSAGE = (

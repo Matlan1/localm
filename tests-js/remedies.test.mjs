@@ -468,7 +468,7 @@ test("the refusals of an EXL2 or EXL3 model are told in the language of the page
     LANGS.de["said.exlTokenizerDiffers"]);
   assert.equal(p.pageText("The file added_tokens.json of this model folder cannot be read, so the model was not loaded."),
     LANGS.de["said.exlFileUnreadable"].replace("{any}", "added_tokens.json"));
-  assert.equal(p.pageText("This model defines no chat template, so localm cannot turn a conversation into a prompt for it. It is most likely a base (non-chat) checkpoint: use an instruct or chat variant of it instead."),
+  assert.equal(p.pageText("This model's folder holds no chat template, so localm can complete text with this model but not chat with it."),
     LANGS.de["said.noChatTemplate"]);
   const older = "This folder has only a tokenizer.model, which needs newer packages of the ExLlama plugin than the ones installed. "
     + "localm plugin install-deps exllama installs them.";

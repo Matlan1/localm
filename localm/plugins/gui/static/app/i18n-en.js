@@ -5973,7 +5973,7 @@ export const I18N_EN = {
   "said.exlTokenizerDiffers": "No tokenizer.json built from this folder's tokenizer.model reads text the way the file itself does, so the model was not loaded.",
   "said.exlTokenizerPackages": "This folder has only a tokenizer.model, which needs newer packages of the ExLlama plugin than the ones installed.",
   "said.exlFileUnreadable": "The file {any} of this model folder cannot be read, so the model was not loaded.",
-  "said.noChatTemplate": "This model has no chat template, so LocaLM cannot turn a conversation into a prompt for it. It is most likely a base model (not a chat model): use an instruct or chat variant of it instead.",
+  "said.noChatTemplate": "This model's folder holds no chat template, so LocaLM can complete text with this model but not chat with it.",
   "said.cardTooOld": "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. The card in this PC is older.",
   "said.driverTooOld": "The ExLlama plugin needs NVIDIA driver {need} or newer. This PC has {have}.",
   "said.customCode": "{name} needs to run program code that comes with the model. That code could do anything on this computer that you can, so LocaLM does not run it unless you allow it.",
