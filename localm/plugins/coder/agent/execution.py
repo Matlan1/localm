@@ -2558,22 +2558,18 @@ class _ExecutionMixin:
                 for name, was, text in self._replacements(args):
                     if line := left_in(textfile.line_feeds(textfile.decode(was)), text, shown):
                         return name, line
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
-            return None                 # the tool answers for a path, a file or arguments it cannot use
+        except Exception as e:          # the tool answers for a path, a file or arguments it cannot use
+            from localm.debuglog import logger
+            logger.debug("coder: %s was not looked at for line numbers: %r", call.name, e)
+            return None
         return (path, line) if line else None
 
     def _replacements(self, args: dict) -> list[tuple[str, bytes, str]]:
-        """What a search_replace with *args* would change: file, bytes before, text after. [] when it cannot be worked out;
-        the tool then answers for the call."""
+        """What a search_replace with *args* would change: file, bytes before, text after."""
         from ..tools.files import tool_search_replace
-        try:
-            return tool_search_replace(self.cwd, str(args.get("pattern") or ""), args["replacement"], args.get("glob") or "**/*",
-                                       dry_run=True, _restricted=self.restricted, _allowed=self._scope_filter(),
-                                       _overlay=self._patch_overlay if self.patch_mode else None).changes or []
-        except Exception as e:
-            from localm.debuglog import logger
-            logger.debug("coder: search_replace was not looked at for line numbers: %r", e)
-            return []
+        return tool_search_replace(self.cwd, str(args.get("pattern") or ""), args["replacement"], args.get("glob") or "**/*",
+                                   dry_run=True, _restricted=self.restricted, _allowed=self._scope_filter(),
+                                   _overlay=self._patch_overlay if self.patch_mode else None).changes or []
 
     def _overwrite_loss(self, call: ToolCall) -> Optional[str]:
         """Why the ``write_file`` *call* is refused for losing text of the file

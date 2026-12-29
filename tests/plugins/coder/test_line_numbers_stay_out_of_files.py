@@ -155,10 +155,11 @@ def test_the_tool_answers_for_a_glob_it_cannot_use(tmp_path, glob):
     assert '<tool_result name="search_replace" status="error">' in said and _REFUSED not in said and _text(tmp_path / "n.txt") == _TEXT
 
 
-def test_the_tool_answers_for_a_notebook_nested_too_deep(tmp_path):
-    deep = "[" * 100_000
-    _agent_, said = _session(tmp_path, [_GREP, _xml("edit_notebook_cell", path="n.ipynb", cell_index=0, source="   2: beta")], {"n.ipynb": deep})
-    assert '<tool_result name="edit_notebook_cell" status="error">' in said and _REFUSED not in said and _text(tmp_path / "n.ipynb") == deep
+@pytest.mark.parametrize("notebook", ["[" * 100_000, '{"cells": {"a": {}}}', '{"cells": 3}', "[]", "no JSON"],
+                         ids=["too deep", "cells by name", "a number", "a list", "text"])
+def test_the_tool_answers_for_a_notebook_that_is_none(tmp_path, notebook):
+    _agent_, said = _session(tmp_path, [_GREP, _xml("edit_notebook_cell", path="n.ipynb", cell_index=0, source="   2: beta")], {"n.ipynb": notebook})
+    assert '<tool_result name="edit_notebook_cell" status="error">' in said and _REFUSED not in said and _text(tmp_path / "n.ipynb") == notebook
 
 
 def test_a_dry_run_is_not_judged(tmp_path):
