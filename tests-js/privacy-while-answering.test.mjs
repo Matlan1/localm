@@ -233,6 +233,47 @@ test("a message that is just being sent: its chat stays and is not written, also
   assert.doesNotMatch(JSON.stringify([...c.server.files.values()]) + c.inBrowser(), /private|PRIVATE/);
 });
 
+test("a message on its way while another chat is answered waits in its own chat after the switch", async () => {
+  const c = await boot();
+  const bee = c.named("Bee")[0];
+  await c.open(bee);
+  bee.pinnedModel = "tiny";
+  let release;
+  const asked = new Promise((r) => (release = r));
+  c.server.hold = (_m, u) => (u.startsWith("/api/models") ? asked : null);
+  c.type("bee private");
+  c.enter();
+  await sleep(50);
+  await c.setMode("privacy");
+  assert.deepEqual(list(c).sort(), ["Bee", "alpha q"]);
+  c.server.hold = null;
+  release();
+  await waitFor(() => c.win.chat.queue.length === 1, "the message waits");
+  await sleep(50);
+  assert.equal(c.win.document.querySelectorAll("#chat-messages .msg-row.queued").length, 1, "shown in its chat");
+  c.stream.finish("done");
+  await waitFor(() => bee.messages.length === 3, "it is sent when its turn comes");
+  assert.equal(c.texts(bee)[2], "bee private");
+  c.nothingWritten();
+});
+
+test("a chat that privacy mode took out of the list is not written again", async () => {
+  const c = await boot();
+  const bee = c.named("Bee")[0];
+  await c.open(bee);
+  await waitFor(() => bee.messages.length === 2, "Bee is loaded");
+  await c.open(c.a);
+  await c.setMode("privacy");
+  bee.messages.push({ role: "user", content: "came later" });
+  c.stream.finish("done");
+  await waitFor(() => !c.win.chat.busy, "the reply");
+  await c.setMode("full");
+  await waitFor(() => c.win.chat.persist, "the store again");
+  c.win.saveConversations(bee);
+  await sleep(1500);
+  assert.doesNotMatch(JSON.stringify([...c.server.files.values()]) + c.inBrowser(), /came later/);
+});
+
 test("a save on its way at the switch is the last one", async () => {
   const c = await boot({ saved: true });
   let release;

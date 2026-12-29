@@ -4560,6 +4560,7 @@ export async function sendChat() {
   let known;
   sendingIn.add(conv);
   try { known = await resolvePinnedModel(conv); } finally { sendingIn.delete(conv); }
+  item.convId = conv.id;   // privacy mode switched on meanwhile gives the chat a new id
   if (!known) {
     returnComposer(conv, item);
     showPinnedGone(conv);
