@@ -68,10 +68,9 @@ def told(text: str, cwd: Path, given: object = None) -> str:
     """*text* as a session without shell rights is told it: a path below the project
     folder *cwd* written from that folder, the folder itself ".", and every other
     absolute path of this computer replaced (``pathscrub.scoped_path_scrubber``).
-    Where the result holds the rewritten form of a path that stands in *given*,
-    the call's own arguments, the path is put back as the call wrote it. What is
-    put back depends on the rewritten text and *given* only, never on what *text*
-    held before."""
+    A path that stands word for word both in *text* and in *given*, the call's own
+    arguments, is put back where the result holds its rewritten form. Only words
+    of *given* are ever put back."""
     if not text:
         return text
     from localm.pathscrub import scoped_path_scrubber
@@ -81,6 +80,8 @@ def told(text: str, cwd: Path, given: object = None) -> str:
     own: dict[str, str] = {}
     for word in sorted(set(_words_of(given))):
         for spelled in (word, word.replace("\\", "\\\\")):     # also as a repr writes it
+            if spelled not in text or not re.search(_BEFORE + re.escape(spelled) + _AFTER, text):
+                continue
             short = _rewritten(spelled, cwd, scrub)
             if short != spelled and short in said and any(mark in short for mark in "/\\<"):
                 own.setdefault(short, spelled)

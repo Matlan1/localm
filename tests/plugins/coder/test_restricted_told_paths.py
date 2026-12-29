@@ -119,6 +119,13 @@ def test_a_guessed_part_of_the_folder_uncovers_nothing_after_it(proj, cut):
         assert not said.ok and "Zqx Corp" not in rest.replace("Client", "") and "Proj" not in rest, said.output
 
 
+def test_a_path_the_message_does_not_hold_is_not_put_into_it(proj):
+    guess = (proj / "src" / "a.py").as_posix()
+    said = _run(_agent(proj), "edit_file", path="src/a.py", old_string="zzz", new_string=guess)
+    assert not said.ok and "src/a.py" in said.output
+    _clean(said.output + said.summary, proj)
+
+
 @pytest.mark.parametrize("tool", ["read_file", "list_dir", "no_such_tool"])
 def test_an_argument_with_control_characters_is_an_ordinary_error(proj, tool):
     assert not _run(_agent(proj), tool, path="gone\x005\x00/x").ok
