@@ -176,6 +176,7 @@ conversation, whatever was approved before. The last line of a task then says `n
 - A hook of your project still runs before a change, but not after one.
 - A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts. The MCP servers themselves still start.
 - A task with a goal does not start, because the goal needs its command.
+- LocaLM still checks the syntax of each changed file and looks for mistakes in Python files. No program of your project starts for that.
 
 A program you started yourself, such as a test watcher, still reacts to the changed files. Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.
 
@@ -366,8 +367,14 @@ A test run that prints nothing and uses no processor time for 5 minutes is stopp
 ### Checks on every edit
 
 LocaLM checks the syntax after each edit and tells the agent about new errors. An edit that breaks a working Python or TOML file is
-usually refused. If `ruff` is on your `PATH`, unused imports and undefined names in Python files are reported too. Turn that off with
-`diagnostics = false` in the [project settings](#project-settings).
+usually refused.
+
+In a Python file it also names mistakes that break the file when it runs, for example an undefined name, too few values for `%` or
+`format()`, or `is` with a text. LocaLM looks for them itself: no program of your project starts for that, and the settings of your
+project's linters are not read. A `# noqa` comment switches a line off.
+
+Unused imports and other questions of style are left to the [linters](#linters-and-formatters) at the end of a task. Turn the look
+for mistakes off with `diagnostics = false` in the [project settings](#project-settings).
 
 ### Linters and formatters
 
@@ -382,6 +389,9 @@ changed:
 
 They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
 project would download something or write a file outside of the build folders, and says so.
+
+Ruff gets only the environment variables it needs to start. When its settings take a path from another one
+(`extend = "$NAME/ruff.toml"`), ruff cannot read them, and LocaLM says so.
 
 A problem in a line the task did not change is told to the agent once. The answer names it if the file stayed as it was checked.
 LocaLM does not know whether the task caused it.
@@ -444,7 +454,7 @@ max_turns = 60
 | `auto_allow_read_only_shell` | `false`: ask before commands that only read, too |
 | `max_turns`, `max_tokens`, `temperature`, `repeat_penalty`, `seed` | Limits and sampling |
 | `language` | Language and version, see [below](#language-and-version) |
-| `diagnostics` | `false`: no `ruff` after edits |
+| `diagnostics` | `false`: no look for mistakes in Python files after edits |
 | `compaction_flush` | `false`: do not collect notes before the conversation is summarised |
 | `[toolchains]` (T) | Interpreter or compiler per language. A relative path starts at the project folder. |
 | `[mcp.servers.NAME]` (T) | MCP servers, see [MCP](mcp.md) |

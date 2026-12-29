@@ -72,6 +72,8 @@ no option: they use the embedding model if one is installed.
 - **Deleted files:** `resync` marks the document as missing. It stays searchable, and the mark goes away if the file comes back.
   Add `--prune-missing` to remove such entries.
 - **On the page,** adding a folder again does not notice deleted files.
+- **Documents you removed** stay out when their folder is read again. **info** lists them with a button to add them, and
+  `localm rag docs NAME --left-out` does in a terminal. Adding the file itself takes it in again.
 - **A folder that cannot be reached** is skipped and left as it was.
 
 | You want to | Run |
@@ -140,11 +142,13 @@ or `.xz` at the end:
 - in LocaLM's own data folder: the files with keys, settings and scheduled jobs
 
 Only the owner can add such files from this computer, and only the owner finds them in a search. For any other API key, a search
-leaves out the whole document, and the whole archive if one is inside it.
+leaves out the whole document, and the whole archive if one is inside it. The lists on the page and the result of a scheduled
+job leave such a file out for that key as well.
 
 This does not cover:
 
-- Files that another key uploads itself. They go in whole, and every key that can use the collection finds them.
+- Files that another key uploads itself. They go in whole, and every key that can use the collection finds them. If the owner
+  uploaded the same file before, or if it was uploaded with version 0.3.6, only the owner and the key that sends it find it.
 - Copies of the text elsewhere, such as in a saved chat.
 
 ## Which folders can be indexed

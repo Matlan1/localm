@@ -11,7 +11,7 @@ const ok = (body, status = 200) => ({ ok: status < 400, status, statusText: "", 
                                       json: async () => body });
 const key = (n, folder = "D:\\docs") => ({ path: `${folder}\\${n}` });
 const DETAIL = { n_docs: 0, n_chunks: 0, n_roots: 1, docs: [],
-                 left_out: { keys: [], other: [], at: 1_766_545_200, recorded: true } };
+                 left_out: { keys: [], other: [], removed: [], at: 1_766_545_200, recorded: true } };
 
 /** The app with *detail* as the answer of the Info window. A job ends well and sends
  *  *jobKeys* as the files it left out. `calls` holds the POSTs as [route, body]. */
@@ -120,8 +120,8 @@ test("the Info window lists the files with folder and button, and adds one", asy
   assert.match(body.textContent, /Left out: 3 files that look like keys, passwords or certificates/);
   const rows = [...body.querySelectorAll(".kb-file")].map((r) => r.textContent);
   assert.deepEqual(rows, [".env D:\\docsAdd", "b.zip: a.pem, p.env D:\\docs\\oldAdd",
-    "prod.env D:\\docskey file, only you can search itRemove",
-    "k.zip D:\\docskey files inside, only you can search itRemove",
+    "prod.env D:\\docsfile with credentials, only you can search itRemove",
+    "k.zip D:\\docsfiles with credentials inside, only you can search itRemove",
     "notes.md D:\\docs2 passagesRemove"]);
   assert.equal(button(body, "Add").getAttribute("aria-label"), "Add: .env, D:\\docs");
   button(body, "Add").click();
@@ -129,6 +129,38 @@ test("the Info window lists the files with folder and button, and adds one", asy
   await settle();
   assert.deepEqual(calls[0][1].paths, ["D:\\docs\\.env"]);
   assert.equal(button(body, "Add").disabled, false, "the window is drawn again");
+});
+
+test("removed files are a box of their own with Add, and an archive goes in without its key files", async () => {
+  const removed = ["D:\\docs\\old.md", "D:\\docs\\b.zip"];
+  const { win, calls, body, button } = setup({ detail: { ...DETAIL, left_out: { ...DETAIL.left_out, removed } } });
+  await info(win);
+  assert.match(body.textContent, /Left out for other reasons/);
+  const box = body.querySelector("details");
+  assert.equal(box.querySelector("summary").textContent, "2 × removed from this collection");
+  box.open = true;
+  box.dispatchEvent(new win.Event("toggle"));
+  assert.deepEqual([...box.querySelectorAll(".kb-file")].map((r) => r.textContent), ["old.md D:\\docsAdd", "b.zip D:\\docsAdd"]);
+  button(box, "Add").click();
+  await settle();
+  assert.deepEqual(calls[0], ["add", { paths: [removed[0]], embed: true, reindex: false, key_files: false }]);
+});
+
+test("Remove says that the file stays out, but not of an upload; a key file somebody sent too says so", async () => {
+  const docs = [{ path: "D:\\docs\\a.md", chunks: 1, sent_by: 0 }, { path: "upload:b.md", chunks: 1, sent_by: 0 },
+                { path: "upload:secrets.json", chunks: 1, only_for_owner: "key", sent_by: 1 },
+                { path: "upload:k.zip", chunks: 1, only_for_owner: "inside", sent_by: 2 }];
+  const { win, body } = setup({ detail: { ...DETAIL, docs, n_docs: 4 }, add: () => ok({ status: "removed" }) });
+  win.__said = [];
+  runScript(win, "toast = (text) => __said.push(text);");
+  await info(win);
+  assert.match(body.textContent, /secrets\.json.*file with credentials, only you and the API key it was uploaded with can search it/);
+  assert.match(body.textContent, /k\.zip.*files with credentials inside, only you and the API key it was uploaded with can search it/);
+  for (const n of [0, 1]) {
+    [...body.querySelectorAll(".kb-file button")][n].click();
+    await settle();
+  }
+  assert.deepEqual(win.__said, ["Removed. The file is left out when its folder is read again.", "Removed"]);
 });
 
 test("over 20 files fold into a box per folder", async () => {

@@ -1581,8 +1581,11 @@ Sometimes nothing is changed, and the answer asks you first:
 - A collection: `name`, `created`, `n_docs`, `n_missing`, `n_roots`, `n_chunks`, `has_vectors`, `vector_dim`, `corrupt`,
   `chunks_bad_lines`, `vector_degrade_reason` and `dim_mismatch` (made with another embedding model).
 - A document: `path` and `chunks`, with `missing`, `missing_since` or `uploaded` where they apply. The owner also gets size, time,
-  checksum, and `only_for_owner` for files with keys.
-- For the owner, a collection has `left_out`: files left out as `keys` or for `other` reasons, with `at` and `recorded`.
+  checksum, and `only_for_owner` for files with keys. `sent_by` is the number of other keys that uploaded the same file.
+- For the owner, a collection has `left_out`: files left out as `keys` or for `other` reasons, and documents that were `removed`,
+  with `at` and `recorded`.
+- For any other key, the list and its numbers leave out the owner's files with keys. The results of its own jobs do not give the
+  number of all passages.
 - A job of the owner reports key files it left out in an event `{"type": "left_out", "keys": [...]}`.
 
 | Status | Meaning |

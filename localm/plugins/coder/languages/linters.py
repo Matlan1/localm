@@ -14,6 +14,9 @@ _RC = ("", ".json", ".yml", ".yaml", ".js", ".cjs")
 _BIOME = ("biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc")
 # Python keeps no compiled copy of a plugin that lies in the project.
 _PYTHON_ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
+# What ruff needs to start and to find the person's own settings. It fills in any variable that settings name.
+_RUFF_GETS = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+              "XDG_CONFIG_HOME", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE")
 # The formatter of ESLint that names every file it looked at.
 _NAMES_FILES = str(Path(__file__).with_name("names_files.cjs"))
 # A problem that a program names with the line alone; the usual pattern wants a column too.
@@ -51,7 +54,7 @@ WRITTEN_BY_CLANG = (r"-serialize-diagnostics|-Wp,(?:[^\s,\"]*(?<!-Wp),)*-MM?D|-d
 LINTERS = (
     Linter("ruff", _PY, "ruff", ("check", "--no-cache", "--no-fix", "--no-fix-only", "--output-format=concise"),
            ("ruff.toml", ".ruff.toml"), sections={"pyproject.toml": "tool.ruff"}, over="each", code="inside",
-           idle=r"No Python files found", count=r"^All checks passed!"),
+           idle=r"No Python files found", count=r"^All checks passed!", gets=_RUFF_GETS),
     Linter("flake8", _PY, "python", ("--output-file=", "--format=default", "--benchmark"), (".flake8",), env=_PYTHON_ENV,
            sections={"setup.cfg": "flake8", "tox.ini": "flake8"}, count=r"^(?P<count>\d+)\s+total files processed$"),
     Linter("mypy", _PY, "python",

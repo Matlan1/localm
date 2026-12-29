@@ -898,20 +898,26 @@ _KEY_FILES_OWNER_ONLY = ("Files that look like keys, passwords or certificates "
                          "are never added with this key.")
 
 
-def _push_index_summary(job, result: dict) -> None:
+def _push_index_summary(job, result: dict, owner: bool = True) -> None:
     """Push the closing lines of an add or upload job: the counts, then the
     files skipped for holding no text (by reason), the number of key files left
-    out, then up to ten failures."""
+    out, that removed documents stay out, then up to ten failures. When the job is not
+    the *owner*'s, without the number of these documents and of all chunks."""
+    from localm.rag.store import removed_sentence
     not_indexed = (result.get("not_indexed") or []) + (result.get("refused") or [])
     job.push({"type": "line", "text": (
         f"done: {result['added']} added, "
         f"{result['updated']} updated, "
         f"{result['skipped']} unchanged, "
         f"{len(not_indexed)} skipped, "
-        f"{len(result['failed'])} failed - "
-        f"{_counted(result['chunks'], 'chunk')} total")})
+        f"{len(result['failed'])} failed"
+        + (f" - {_counted(result['chunks'], 'chunk')} total" if owner else ""))})
     _push_not_indexed(job, not_indexed)
     _push_left_out_keys(job, result)
+    if n := len(result.get("stay_out") or []):
+        job.push({"type": "line", "text": "  " + (
+            f"{removed_sentence(n)} (Info on the Knowledge page lists {'it' if n == 1 else 'them'})"
+            if owner else "Files removed from this collection earlier stay out.")})
     for f in result["failed"][:10]:
         job.push({"type": "line",
                   "text": f"  failed: {f['path']}: {f['error']}"})
@@ -999,24 +1005,35 @@ async def rag_collections(request: Request):
     and only ever LISTED afterwards would stay on the fallback indefinitely. See
     that method's own docstring for why the lock is acquired before the load
     rather than after, which is what makes the backfilled values provably
-    consistent with disk."""
+    consistent with disk.
+
+    For a key that is not the owner's the numbers do not count the key files
+    (``_as_other_key_sees``)."""
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
-    from localm.inference.http_server import effective_rag_roots
+    from localm.inference.http_server import (caller_is_operator, effective_rag_roots,
+                                              principal_id)
     loop = asyncio.get_running_loop()
+    owner = caller_is_operator(request)
     names = collection_names()
     key_roots = effective_rag_roots(request)
     if key_roots:
         # confined_to returns None for a collection meta.json cannot be
         # read from; both None and False are excluded here.
         names = [n for n in names if Collection.confined_to(n, key_roots)]
-    peeked = {n: Collection.peek_stats(n) for n in names}
+    peeked: dict = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, left_out=False)
+                    for n in names}
     cold = [n for n, s in peeked.items() if s is None]
     if cold:
         fresh = await loop.run_in_executor(
             get_plugin_executor(),
-            lambda: {n: Collection.load_and_maybe_backfill(n).stats() for n in cold})
+            lambda: {n: coll.stats() if owner else coll.detail(left_out=False) for n in cold
+                     for coll in [Collection.load_and_maybe_backfill(n)]})
         peeked.update(fresh)
+    if not owner:
+        for n in names:
+            peeked[n] = {k: v for k, v in _as_other_key_sees(
+                peeked[n], principal_id(request)).items() if k != "docs"}
     # loaded_dim() answers from whatever embedder is already resident and never
     # loads one. Executor-offloaded because it blocks on the same embedder lock a
     # concurrent model load can hold for its full duration. It is None when nothing
@@ -1046,6 +1063,22 @@ async def rag_create(req: RagCreateRequest):
 _OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
 
 
+def _as_other_key_sees(detail: dict, sender: Optional[str]) -> dict:
+    """*detail* (``Collection.detail``) for the key *sender* (``principal_id``), not the
+    owner's: without ``left_out`` and without the key files it did not send too, which
+    its numbers do not count either; of every other document only ``_OPEN_DOC_FIELDS``."""
+    shown: list = []
+    hidden: list = []
+    for d in detail["docs"]:
+        hide = d.get("only_for_owner") == "key" and sender not in d.get("sent_by", ())
+        (hidden if hide else shown).append(d)
+    return {**{k: v for k, v in detail.items() if k != "left_out"},
+            "docs": [{k: d[k] for k in _OPEN_DOC_FIELDS if k in d} for d in shown],
+            "n_docs": len(shown),
+            "n_missing": detail["n_missing"] - sum(1 for d in hidden if d.get("missing")),
+            "n_chunks": detail["n_chunks"] - sum(d.get("chunks") or 0 for d in hidden)}
+
+
 @_router.get("/api/rag/collections/{name}")
 async def rag_detail(name: str, request: Request):
     """Same shape as rag_collections (``stats()`` fields) plus ``docs``, and
@@ -1053,7 +1086,8 @@ async def rag_detail(name: str, request: Request):
     split and the same ``load_and_maybe_backfill()`` cold path - see its docstring.
     ``docs()`` is meta.json-only and cheap; it is ``stats()``'s eager
     ``Collection(name)`` construction that would pay a full-corpus read just for
-    this page. Any other key gets of a document only ``_OPEN_DOC_FIELDS``."""
+    this page. The owner gets of ``sent_by`` the number. For any other key see
+    ``_as_other_key_sees``."""
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection
     loop = asyncio.get_running_loop()
@@ -1074,9 +1108,10 @@ async def rag_detail(name: str, request: Request):
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
     import localm.inference.http_server as _hs
     if not _hs.caller_is_operator(request):
-        peeked.pop("left_out", None)
-        peeked["docs"] = [{k: d[k] for k in _OPEN_DOC_FIELDS if k in d}
-                          for d in peeked["docs"]]
+        return _as_other_key_sees(peeked, _hs.principal_id(request))
+    for doc in peeked["docs"]:
+        if "sent_by" in doc:
+            doc["sent_by"] = len(doc["sent_by"])
     return peeked
 
 
@@ -1231,7 +1266,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         # The indexing work itself is done: mark the outcome before the reporting
         # tail below, so a failure there cannot misreport a completed index.
         job.mark_outcome("done")
-        _push_index_summary(job, result)
+        _push_index_summary(job, result, owner)
         if not owner:
             job.push({"type": "line", "text": _KEY_FILES_OWNER_ONLY})
         return True
@@ -1294,7 +1329,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     if len(req.files) > 50:
         raise HTTPException(400, "Too many files in one upload (max 50)")
     import localm.inference.http_server as _hs
-    owner = _hs.caller_is_operator(request)
+    owner, sender = _hs.caller_is_operator(request), _hs.principal_id(request)
     if req.key_files and not owner:
         raise HTTPException(403, "Only the owner can send key_files. The files of this "
                                  "upload go in whole without it.")
@@ -1339,7 +1374,8 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 force=req.reindex, allow_vector_loss=req.confirm,
-                owner=owner, key_files=req.key_files, on_progress=_job_progress(job))
+                owner=owner, key_files=req.key_files, on_progress=_job_progress(job),
+                sender=None if owner else sender)
         except (ValueError, CollectionLockedError) as e:
             # A dimension change, or another process still writing this collection:
             # reported on the stream rather than a crash.
@@ -1348,11 +1384,10 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         # The upload work itself is done: mark the outcome before the reporting
         # tail below.
         job.mark_outcome("done")
-        _push_index_summary(job, result)
+        _push_index_summary(job, result, owner)
         return True
 
-    from localm.inference.http_server import principal_id
-    job = jobs.start_fn("rag-upload", _index, owner=principal_id(request))
+    job = jobs.start_fn("rag-upload", _index, owner=sender)
     return {"job_id": job.id}
 
 
@@ -1393,7 +1428,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         raise HTTPException(400, "Empty query")
     k = max(1, min(req.k, 20))
     import localm.inference.http_server as _hs
-    owner = _hs.caller_is_operator(request)
+    owner, sender = _hs.caller_is_operator(request), _hs.principal_id(request)
     self_embed, _, _ = _self_services(request)
     loop = asyncio.get_running_loop()
 
@@ -1407,7 +1442,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         if key_roots and not coll.is_confined_to(key_roots):
             raise HTTPException(403, _CONFINED_DETAIL)
         if not owner:
-            coll = coll.open_view()
+            coll = coll.open_view(sender)
         from localm.config import load_config
         from localm.rag.rerank import rerank_plan
         cfg = load_config()
@@ -1548,9 +1583,15 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     coll = await _get_collection_off_loop(name)
     key_roots = _require_rag_confinement(name, request)
     from localm.rag.store import indexing_policy
+    from localm.rag._store.leftout import only_owner_is_told
     import localm.inference.http_server as _hs
-    policy = (None if _hs.caller_is_operator(request)
-              else indexing_policy(key_roots=key_roots))
+    owner = _hs.caller_is_operator(request)
+    policy = None if owner else indexing_policy(key_roots=key_roots)
+    owner_only = set() if owner else coll.owner_only()
+
+    def told(path: str) -> bool:
+        return owner or not only_owner_is_told(path, owner_only)
+
     docs = coll.documents()
     if not docs:
         detail = (f"'{name}' index is corrupt and has no indexed documents to "
@@ -1558,7 +1599,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                    f"'{name}' has no indexed documents.")
         raise HTTPException(400, detail)
     repairable = [d for d in docs if not d.startswith("upload:")]
-    upload_only = len(docs) - len(repairable)
+    upload_only = sum(1 for d in docs if d.startswith("upload:") and told(d))
     if not repairable:
         raise HTTPException(
             400,
@@ -1608,7 +1649,8 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                         continue
                     reason = str(e)
             if reason:
-                job.push({"type": "line", "text": f"skipping {src}: {reason}"})
+                if told(src):
+                    job.push({"type": "line", "text": f"skipping {src}: {reason}"})
             else:
                 sources.append(src)
         if not sources:
@@ -1623,7 +1665,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 classify_fn=self_classify,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
-                policy=policy,
+                policy=policy, known_only=True,
                 allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
@@ -1631,10 +1673,10 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
             return False
         job.mark_outcome("done")
         summary = (f"repaired: {result['updated']} re-indexed, "
-                   f"{result['added']} added - "
-                   f"{_counted(result['chunks'], 'chunk')} total")
+                   f"{result['added']} added"
+                   + (f" - {_counted(result['chunks'], 'chunk')} total" if owner else ""))
         job.push({"type": "line", "text": summary})
-        gone = result.get("not_found") or []
+        gone = [g for g in result.get("not_found") or [] if told(g)]
         if gone:
             job.push({"type": "line", "text": (
                 f"{len(gone)} source(s) no longer exist on disk and were not "
@@ -1650,7 +1692,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         _push_left_out_keys(job, result)
         result["key_files_kept_for_owner"] += kept_for_owner
         _push_kept_for_owner(job, result)
-        for f in result["failed"][:10]:
+        for f in [f for f in result["failed"] if told(f["path"])][:10]:
             job.push({"type": "line",
                       "text": f"  failed: {f['path']}: {f['error']}"})
         return True
@@ -2056,7 +2098,7 @@ async def rag_gone(name: str, request: Request):
     ``docs`` (flagged by a re-sync and gone now), ``drives``, the roots of these paths that are not
     there themselves, ``empty``, what was in a folder that is empty now (``{"folder", "docs", "folders"}``;
     maybe a mount point without its drive), and ``unsure``, the folders that did not answer. Only the owner gets the
-    folders without documents and those that did not answer."""
+    folders without documents, those that did not answer, and the key files."""
     from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
     from localm.rag.store import emptied, is_gone
     coll = await _get_collection_off_loop(name)
@@ -2074,6 +2116,10 @@ async def rag_gone(name: str, request: Request):
         get_plugin_executor(), coll.gone_folders, states)
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
+    if not owner:
+        hidden = coll.owner_only()
+        folders = {f: [p for p in d if p not in hidden] for f, d in folders.items()}
+        flagged = [p for p in flagged if p not in hidden]
     folders = {f: d for f, d in folders.items() if owner or d}
     drives: list = []
     looked: dict = {}

@@ -26,8 +26,8 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path
-from .leftout import (_BY_KEY, _CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
-                      _CollectionLeftOut)
+from .leftout import (_CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
+                      _CollectionLeftOut, is_key_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -300,6 +300,9 @@ class _CollectionIndexing(_CollectionLeftOut):
         extension, and a skipped or runtime folder it does not enter, is appended to
         *not_indexed*, when given, as ``{"path", "reason"}``.
 
+        A document that was removed is left out of a folder (``keys.was_removed``) and
+        collected in ``keys.stay_out``.
+
         A file a folder walk meets that looks like a key, a password file or a
         certificate (``is_key_file``) is left out unless ``keys.takes`` says it goes
         in. *keys* collects those per folder, and in ``refused`` what only the owner
@@ -348,6 +351,10 @@ class _CollectionIndexing(_CollectionLeftOut):
                     met.append(str(target))
                     if not keys.takes(target):
                         not_taken.add(target)
+                if keys.was_removed(target):
+                    if not is_key:
+                        keys.stay_out.add(str(target))
+                    continue
                 walked.append(target)
             for d, why in sorted(pruned):
                 leave(d, why, is_credential_path(d.name) or why == INDEX_DIR_REASON)
@@ -400,10 +407,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                           allow_vector_loss: bool = False,
                           model_name: Optional[str] = None,
                           prepared: Optional[dict] = None,
-                          key_files: bool = False, named_keys: Iterable[str] = ()) -> dict:
+                          key_files: bool = False, named_keys: Iterable[str] = (),
+                          known_only: bool = False) -> dict:
         """The add_paths read-modify-write body. MUST run under
         _collection_lock(self.name) after a fresh _load() (see add_paths).
-        *key_files*, *named_keys*: see ``add_paths``.
+        *key_files*, *named_keys*, *known_only*: see ``add_paths``.
 
         *prepared* is ``_prepare_model_reads``' answer: a file in it whose size
         and mtime are unchanged takes its hash and reading from there instead
@@ -411,6 +419,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         say = on_progress or (lambda _t: None)
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
+        if known_only:
+            paths = [p for p in paths if str(p) in self._meta["docs"]]
         # confine_index_path returns the RESOLVED path it validated, and that is
         # what the walk below starts from, rather than the caller's original
         # string. With no policy it enforces only the hard floor.
@@ -428,6 +438,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         files = self._expand(paths, policy, not_indexed, keys)
         n_unread = len(not_indexed)
         before = self._left_out_state()
+        keys.take_back(files)
         meta_dirty = keys.mark_documents()
         if not files:
             told = keys.tell([])
@@ -437,7 +448,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks),
-                    "key_files_kept_for_owner": 0, **told}
+                    "key_files_kept_for_owner": 0, "stay_out": sorted(keys.stay_out), **told}
 
         added = updated = skipped = 0
         failed: list = []
@@ -446,9 +457,11 @@ class _CollectionIndexing(_CollectionLeftOut):
         describe = _checked(describe_image_fn, say)
         transcribe = _checked(transcribe_audio_fn, say)
         embed_broken = embed_fn is None
+        met = len(files)
+        files = [f for f in files if not keys.is_kept_for_owner(str(f), f.name)]
+        kept_for_owner = met - len(files)
         n_total = len(files)
         last_report = [float("-inf")]
-        kept_for_owner = 0
 
         def _finished(n: int, text: str = "") -> None:
             """Report file *n* of *n_total* done, whatever its outcome, with
@@ -473,10 +486,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                 reason = binary_skip_reason(f.suffix.lower())
                 not_indexed.append({"path": key, "reason": reason})
                 _finished(index, f"skip {f.name}: {reason}")
-                continue
-            if keys.is_kept_for_owner(key, f.name):
-                kept_for_owner += 1
-                _finished(index)
                 continue
             try:
                 stat = f.stat()
@@ -576,15 +585,15 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "mtime": stat.st_mtime, "size": stat.st_size,
                 "hash": digest,
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
-                **({_KEY_FILE: True} if keys.is_key_document(key)
+                **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
-        not_indexed.extend(keys.no_text() if owner else ())
         told = keys.tell(not_indexed[n_unread:] + [
             {"path": f["path"], "reason": UNREADABLE_REASON} for f in failed])
+        not_indexed.extend(keys.no_text() if owner else ())
         if added or updated:
             self._save(on_progress)
         elif (roots_changed or meta_dirty or self.corrupt
@@ -600,7 +609,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),
-                "key_files_kept_for_owner": kept_for_owner, **told}
+                "key_files_kept_for_owner": kept_for_owner,
+                "stay_out": sorted(keys.stay_out), **told}
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it
@@ -683,7 +693,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files)
         todo = [f for f in self._expand(confined, policy, [], keys)
-                if f.suffix.lower() in slow]
+                if f.suffix.lower() in slow and not keys.is_kept_for_owner(str(f), f.name)]
         if not todo:
             return {}
         say = on_progress or (lambda _t, **_: None)
@@ -693,8 +703,6 @@ class _CollectionIndexing(_CollectionLeftOut):
         ready: dict = {}
         for n, f in enumerate(todo, 1):
             key = str(f)
-            if keys.is_kept_for_owner(key, f.name):
-                continue
             try:
                 stat = f.stat()
                 if _audio_not_read(f, stat.st_size, transcribe_audio_fn) is not None:
@@ -757,7 +765,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 key, filename, digest, None, only, lambda d=data: d,
                 lambda choice, _data, d=data, name=filename: _st.extract_bytes(
                     d, name, describe_image_fn=describe, transcribe_audio_fn=transcribe,
-                    on_progress=say, archive_keys=choice), whole=not owner)
+                    on_progress=say, archive_keys=choice),
+                whole=not owner and not keys.is_owners_upload(key, digest))
             ready[digest] = _Ready(len(data), None, digest, outcome, choice)
         return ready
 
@@ -771,10 +780,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                             allow_vector_loss: bool = False,
                             model_name: Optional[str] = None,
                             prepared: Optional[dict] = None,
-                            owner: bool = True, key_files: bool = False) -> dict:
+                            owner: bool = True, key_files: bool = False,
+                            sender: Optional[str] = None) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
-        *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*:
-        see ``add_uploads``.
+        *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*,
+        *sender*: see ``add_uploads``.
 
         Mirrors the per-document body of _add_paths_locked (chunk -> embed ->
         replace-prior-chunks -> record meta), but sourced from in-memory bytes with
@@ -791,6 +801,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         transcribe = _checked(transcribe_audio_fn, say)
         embed_broken = embed_fn is None
         keys = KeyRun(self, owner, key_files)
+        closed = self._closed_sources() if not owner else set()
         n_total = len(uploads)
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
@@ -816,7 +827,13 @@ class _CollectionIndexing(_CollectionLeftOut):
                     if same else None)
             if same and only is None:
                 skipped += 1
-                _finished(n_done, f"skip {filename} (unchanged)")
+                note = ""
+                if sender and key in closed:
+                    known.update(keys.upload_marks(key, digest, "", True, sender))
+                    note = "; searches with this key find it now"
+                elif keys.is_owners_upload(key, digest) and keys.leaves_out(key):
+                    note = "; its files that look like keys are not in this collection"
+                _finished(n_done, f"skip {filename} (unchanged{note})")
                 continue
             tried = None if force else self._tried_before(key, len(data), digest)
             if tried is not None:
@@ -830,7 +847,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                                          archive_keys=choice)
 
             outcome, choice = keys.read(key, filename, digest, prepared.get(digest), only,
-                                        lambda d=data: d, extract, whole=not owner)
+                                        lambda d=data: d, extract,
+                                        whole=not owner and not keys.is_owners_upload(key, digest))
             if isinstance(outcome, ExtractError):
                 keys.note(key, digest, outcome, choice)
                 if only is not None and isinstance(outcome, NoTextToIndex):
@@ -871,7 +889,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             self._meta["docs"][key] = {
                 "size": len(data), "hash": digest, "uploaded": True,
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
-                **({} if owner else {_BY_KEY: True}),
+                **keys.upload_marks(key, digest, text, key in closed, sender),
             }
             _finished(n_done, f"indexed {filename} "
                               f"({count_noun(len(new_chunks), 'chunk')})")

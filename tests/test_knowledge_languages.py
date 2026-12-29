@@ -373,7 +373,7 @@ def test_a_hidden_document_changes_no_hit_for_others(tmp_path, monkeypatch):
     texts = ["How to add a comment to a font", "The comment is short."]
     shown = _collection(tmp_path, [{"id": n, "text": t} for n, t in enumerate(texts)])
     whole = _collection(tmp_path, [{"id": n, "text": t} for n, t in enumerate([*texts, FRENCH, FRENCH, FRENCH])])
-    monkeypatch.setattr(whole, "_closed_sources", lambda: {2, 3, 4})
+    monkeypatch.setattr(whole, "_closed_sources", lambda _sender: {2, 3, 4})
     for question in ("comment font", "comment", "add font", "avec les enfants"):
         strip = [[(h["text"], h["score"]) for h in c.query(question, k=4, relevant_only=True)] for c in (whole.open_view(), shown)]
         assert strip[0] == strip[1]

@@ -910,10 +910,10 @@ def _run_rag(job: Job) -> str:
             live.raise_if_ended()
         lines.append(t)
 
+    owner = _created_by_owner(job)
     try:
         result = coll.resync(embed_fn=embed_fn,
-                             policy=indexing_policy(key_roots=key_roots,
-                                                    owner=_created_by_owner(job)),
+                             policy=indexing_policy(key_roots=key_roots, owner=owner),
                              on_progress=_progress)
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
@@ -931,28 +931,40 @@ def _run_rag(job: Job) -> str:
             f"skipped, so nothing under it was indexed or flagged ({why}).{gone}")
     return _format_rag_result(name, result, lines,
                               embedded=embed_fn is not None,
-                              had_vectors=had_vectors)
+                              had_vectors=had_vectors, owner=owner)
 
 
 def _format_rag_result(name: str, result: dict, lines: list, *,
-                       embedded: bool, had_vectors: bool) -> str:
+                       embedded: bool, had_vectors: bool, owner: bool = False) -> str:
     """Render a re-sync result as the job's output.
 
     Every degrade is stated, not implied: a skipped root, a flagged-missing
     document, a document removed from the index, a per-file failure, a vectors.json the store found corrupt or stale,
     and new documents indexed WITHOUT embeddings into a collection that had
     semantic search, which pushes vector coverage down and can drop the whole
-    collection to BM25."""
-    from localm.rag._store.leftout import names_key_file
+    collection to BM25.
+
+    Without *owner* the text is for another key: the documents only the owner is told of
+    (``only_owner_is_told``) are neither named nor counted, nor are all chunks."""
+    from localm.rag._store.leftout import only_owner_is_told
     from localm.rag._store.types import count_noun, kept_for_owner_sentence
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
-           f"{count_noun(result['chunks'], 'chunk')} over "
-           f"{len(result['roots'])} folder(s)"]
-    still_gone = sorted(set(result["missing"])
-                        | set(result.get("still_missing") or ()))
+           + (f"{count_noun(result['chunks'], 'chunk')} over " if owner else "")
+           + f"{len(result['roots'])} folder(s)"]
+    owner_only = result.get("owner_only") or set()
+    kept_back = []
+
+    def told(items: list, path=lambda item: item) -> list:
+        """The *items* this text may name; the others go to *kept_back*."""
+        hidden = [] if owner else [i for i in items if only_owner_is_told(path(i), owner_only)]
+        kept_back.extend(hidden)
+        return [i for i in items if i not in hidden]
+
+    missing, restored, pruned = (told(result[k]) for k in ("missing", "restored", "pruned"))
+    still_gone = sorted({*missing, *told(result.get("still_missing") or [])})
     if still_gone:
-        newly = len(result["missing"])
+        newly = len(missing)
         out.append(f"{len(still_gone)} document(s) are no longer on disk"
                    + (f" ({newly} flagged by this run)" if newly else "")
                    + f". They are FLAGGED, not removed, so nothing is lost if "
@@ -963,22 +975,20 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
         if len(still_gone) > 10:
             out.append(f"  ... and {len(still_gone) - 10} more "
                        f"('localm rag docs {name}' lists them)")
-    if result["restored"]:
-        out.append(f"{len(result['restored'])} previously missing document(s) "
+    if restored:
+        out.append(f"{len(restored)} previously missing document(s) "
                    f"are back.")
-    if result["pruned"]:
-        out.append(f"{len(result['pruned'])} document(s) removed from the index "
+    if pruned:
+        out.append(f"{len(pruned)} document(s) removed from the index "
                    f"(file gone, or under a credential folder):")
-        out.extend(f"  pruned: {p}" for p in result["pruned"][:10])
+        out.extend(f"  pruned: {p}" for p in pruned[:10])
     for r in result["unavailable_roots"] + result["blocked_roots"]:
         out.append(f"skipped folder {r['root']}: {r['reason']} "
                    f"(nothing under it was indexed or flagged)")
-    # Every key may be able to read this text: nothing about a single key file.
-    not_indexed = [i for i in result.get("not_indexed") or []
-                   if not names_key_file(i["path"])]
-    failed = [f for f in result["failed"] if not names_key_file(f["path"])]
-    if len(failed) < len(result["failed"]):
-        out.append("Files that look like keys, passwords or certificates could not be read.")
+    not_indexed = told(result.get("not_indexed") or [], lambda i: i["path"])
+    failed = told(result["failed"], lambda f: f["path"])
+    if kept_back:
+        out.append("Files that look like keys, passwords or certificates are not listed here.")
     if not_indexed:
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")

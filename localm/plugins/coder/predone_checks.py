@@ -427,11 +427,12 @@ def _run(cwd: Path, linter: languages.Linter, argv: list[str], cancel, may_start
     from .tools.base import run_subprocess
     from .tools.shell import _launch_form
     java = _java_env(active_context(), cwd) if linter.start in ("gradle", "maven") else {}
+    env = {name: value for name, value in os.environ.items() if not linter.gets or name.upper() in linter.gets}
     with tempfile.TemporaryFile() as given:
         given.write(text.encode("utf-8"))
         given.seek(0)
         done = run_subprocess(_launch_form(argv), cwd, timeout=None, cancel=cancel, stdin=given,
-                              idle_timeout=LINT_IDLE_TIMEOUT_S, env={**os.environ, **linter.env, **java})
+                              idle_timeout=LINT_IDLE_TIMEOUT_S, env={**env, **linter.env, **java})
     if done.cancelled:
         raise _Stopped
     if done.not_found or done.error is not None:
