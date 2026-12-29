@@ -144,7 +144,11 @@ def allowed_processors() -> int:
     not say."""
     everything = os.cpu_count() or LEAST_WITH_CORES
     if sys.platform == "win32":
-        mask = _windows_mask()
+        try:
+            mask = _windows_mask()
+        except (OSError, AttributeError) as e:
+            logger.debug("reading the processors of this process failed: %s", e)
+            mask = None
         return mask.bit_count() if mask else everything
     allowed = _affinity()
     return len(allowed) if allowed else everything

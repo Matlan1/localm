@@ -74,6 +74,17 @@ def test_a_system_that_refuses_the_question_stops_no_load(monkeypatch, tmp_path)
     assert (cpu_threads.automatic(), cpu_threads.encoder_threads()) == (6, 11)
 
 
+@pytest.mark.parametrize("error", [OSError("no"), AttributeError("no")])
+def test_a_windows_that_does_not_answer_stops_no_load(monkeypatch, error):
+    def refuse():
+        raise error
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(cpu_threads, "_windows_mask", refuse)
+    monkeypatch.setattr(cpu_threads, "_windows_cores", refuse)
+    assert (cpu_threads.automatic(), cpu_threads.encoder_threads()) == (6, 11)
+
+
 @pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="this system holds no process to processors")
 def test_a_process_held_to_one_processor_gets_one():
     before = os.sched_getaffinity(0)
