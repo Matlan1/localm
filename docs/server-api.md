@@ -177,6 +177,7 @@ A stream may open before the request is checked, because the model has to load f
 | `X-Localm-Model-In-Use` | On a `503`: the model that would have to be unloaded is in use |
 | `X-Localm-Context-Compacted` | `1`: older messages were summarised to fit |
 | `X-Localm-Samplers` | Which [optional samplers](#optional-samplers) were used |
+| `X-Localm-Thinking` | With `use_saved`: whether thinking was `on`, `off`, or left to the model (`auto`) |
 | `X-Localm-Memory` | Which memories were used, see [Memory](#memory-memory-plugin) |
 | `X-Localm-Refusal` | What was refused: `image`, `audio`, `body-size`, or `input` for text the model cannot read (`input-latest`: in the newest message) |
 

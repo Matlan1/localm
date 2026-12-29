@@ -1167,8 +1167,8 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
         unused = unused_line(reported(engine, before, given))
         if unused:
             console.print(f"[dim]({escape(unused)})[/dim]")
-        from .thinking import note as thinking_note
-        said = thinking_note({}, chosen_thinking, full, _answered_by(router, engine))
+        from .thinking import in_force, note as thinking_note
+        said = thinking_note({}, in_force(engine, chosen_thinking), full, _answered_by(router, engine))
         if said:
             console.print(f"[dim]({escape(said)})[/dim]")
     return full
@@ -1376,8 +1376,8 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
                 console.print(f"[dim]({escape(unused)}; /sampler shows all)[/dim]")
             said_unused = unused
         if response:
-            from .thinking import note as thinking_note
-            said = thinking_note(told_thinking, gen_opts.get("thinking"), response,
+            from .thinking import in_force, note as thinking_note
+            said = thinking_note(told_thinking, in_force(engine, gen_opts.get("thinking")), response,
                                  _answered_by(router, engine), finished=not interrupted)
             if said:
                 console.print(f"[dim]({escape(said)})[/dim]")

@@ -9,15 +9,23 @@ from typing import Optional
 
 CHOICES = ("on", "off", "auto")
 _WORDS = {"on": "on", "off": "off", "auto": "as the model does by itself"}
-# Openings of a reasoning block that scrub_text leaves as they are.
-_OTHER_THINKING = re.compile(r"\s*(?:\[THINK\]|<\|START_THINKING\|>|\u25c1think\u25b7)", re.IGNORECASE)
+# A reasoning block at the start of a reply in marks that scrub_text leaves as they are.
+_OTHER_THINKING = re.compile(r"\s*(?:\[THINK\].*\[/THINK\]|<\|START_THINKING\|>.*<\|END_THINKING\|>"
+                             r"|\u25c1think\u25b7.*\u25c1/think\u25b7)", re.IGNORECASE | re.DOTALL)
 
 
 def saved() -> str:
     """The ``thinking`` setting as a choice."""
-    from localm.inference.saved_samplers import saved_thinking
-    value = saved_thinking()
-    return "auto" if value is None else "on" if value else "off"
+    from localm.inference.saved_samplers import saved_thinking, thinking_word
+    return thinking_word(saved_thinking())
+
+
+def in_force(engine, chosen: Optional[str]) -> Optional[str]:
+    """What held for the last reply of *engine*: *chosen* (the chat's own choice), else
+    the setting, which a server names itself; None when it did not."""
+    if chosen or not hasattr(engine, "sampler_report"):
+        return chosen or saved()
+    return getattr(engine, "thinking_in_force", None)
 
 
 def listing(chosen: Optional[str]) -> str:
@@ -28,17 +36,17 @@ def listing(chosen: Optional[str]) -> str:
 
 def has_thinking(text: str) -> bool:
     """True when the raw reply *text* has a reasoning block in it."""
-    from localm.textnorm import scrub_text, split_think
-    return bool(split_think(scrub_text(text))[1].strip() or _OTHER_THINKING.match(text))
+    from localm.textnorm import lone_think_end, scrub_text, split_think
+    answer, reasoning = split_think(scrub_text(text))
+    return bool(reasoning.strip() or lone_think_end(answer) or _OTHER_THINKING.match(text))
 
 
-def note(told: dict, chosen: Optional[str], reply: str, model: str, *,
+def note(told: dict, asked: Optional[str], reply: str, model: str, *,
          finished: bool = True) -> Optional[str]:
-    """The line for a *reply* of *model* that did not go as *chosen* (None: the setting),
-    or None. *told* keeps the last pair of model and choice it was said for, which is not
+    """The line for a *reply* of *model* that did not go as *asked* (in_force(); None:
+    nothing is known), or None. *told* keeps the last pair of model and choice it was said for, which is not
     said again until another one or a reply that went as chosen. *finished* is False for
     an interrupted reply, whose thinking may not have begun."""
-    asked = chosen or saved()
     thought = has_thinking(reply)
     if asked == "on" and not thought and not finished:
         return None

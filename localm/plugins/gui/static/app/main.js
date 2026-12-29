@@ -47,7 +47,7 @@ import * as m18 from "../pages/music.js";
 import * as m19 from "../pages/video.js";
 import * as m20 from "../pages/knowledge.js";
 
-for (const mod of [m0, m1, mWatch, mI18nEn, mI18n, mRem, mIcons, mPk, m2, m3, m4, mCard, mStart, m5, mSmp, m6, m7, m8, mMem, mViews, mSearch, mSteps, mSched, m9, m10, m11, m12, m13, mRm, m14, m15, m16, m17, m18, m19, m20]) {
+for (const mod of [m0, m1, mWatch, mI18nEn, mI18n, mRem, mIcons, mPk, m2, m3, m4, mCard, mStart, m5, mSmp, m6, mThink, m7, m8, mMem, mViews, mSearch, mSteps, mSched, m9, m10, m11, m12, m13, mRm, m14, m15, m16, m17, m18, m19, m20]) {
   for (const name of Object.keys(mod)) {
     try {
       Object.defineProperty(window, name, { get: () => mod[name], configurable: true, enumerable: true });

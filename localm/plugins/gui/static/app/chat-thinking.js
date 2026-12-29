@@ -15,17 +15,25 @@ import { onLanguageReload, t } from "./i18n.js";
 import { modelCache, selectedModel } from "./models-sidebar.js";
 
 const TOLD_KEY = "localm.thinkingTold";
-// Openings of a reasoning block the page does not draw as one.
-const OTHER_THINKING = /^\s*(?:\[THINK\]|<thought>|<\|START_THINKING\|>|\u25c1think\u25b7)/i;
+// A reasoning block at the start of a reply in marks the page does not draw as one.
+const OTHER_THINKING = new RegExp("^\\s*(?:\\[THINK\\].*\\[/THINK\\]|<thought>.*</thought>" +
+  "|<\\|START_THINKING\\|>.*<\\|END_THINKING\\|>|\u25c1think\u25b7.*\u25c1/think\u25b7)", "is");
 
 /** *text* when it is a choice ("on", "off", "auto"), else null. */
 export function thinkingChoice(text) {
   return ["on", "off", "auto"].includes(text) ? text : null;
 }
 
+/** What the server says was in force for its reply (*r*, a response or an object with the
+ *  headers it sent in the stream), or null when it does not say. */
+export function parseThinkingHeader(r) {
+  const get = r.headers && r.headers.get;
+  return thinkingChoice(typeof get === "function" ? r.headers.get("X-Localm-Thinking") : null);
+}
+
 /** What Settings says for the model that answers *conv*, or null when another LocaLM
  *  answers for it (its own Settings count) or this server does not say. */
-export function savedThinking(conv) {
+function savedThinking(conv) {
   const model = pinnedModelName(conv) || selectedModel();
   return modelCache.peer_routes?.[model] ? null : thinkingChoice(chat.thinkingDefault);
 }
@@ -48,10 +56,11 @@ export function hasThinking(reasoning, text) {
 
 let _told = null;   // JSON of [model, choice] of the last note, "" for none, null before it is read
 
-/** Set `reply.thinkingNote` when *reply* did not go as *asked* (a choice, or null):
+/** Set `reply.thinkingNote` when *reply* did not go as *asked* (a choice, or null when
+ *  it is not known what was in force):
  *  "without" for on and no thinking, "anyway" for off and thinking. Not for the pair of
  *  model and choice noted last; a reply that went as asked ends that. *finished* is false
- *  for a stopped reply, whose thinking may not have begun. */
+ *  for a reply that did not come to its end, whose thinking may be missing. */
 export function noteThinking(reply, asked, thought, finished) {
   if (asked === "on" && !thought && !finished) return;
   const note = asked === "on" && !thought ? "without" : asked === "off" && thought ? "anyway" : "";
@@ -62,5 +71,8 @@ export function noteThinking(reply, asked, thought, finished) {
   lsSetScoped(TOLD_KEY, now);
   if (note) reply.thinkingNote = note;
 }
+
+// Another window of this browser wrote what was noted last.
+window.addEventListener("storage", (e) => { if (e.key === TOLD_KEY) _told = e.newValue || ""; });
 
 onLanguageReload(() => showSavedThinking(chat.conversations.find((c) => c.id === chat.activeId)));

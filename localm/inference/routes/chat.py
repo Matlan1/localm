@@ -61,7 +61,8 @@ from localm.inference.protocol import (
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
     RerankRequest, SamplerOptions, grammar_field, make_chunk_id,
 )
-from localm.inference.saved_samplers import SamplerUnsupportedError, choose, saved_thinking
+from localm.inference.saved_samplers import (THINKING_HEADER, SamplerUnsupportedError, choose,
+                                              saved_thinking, thinking_word)
 from localm.streaming_response import StreamingResponse
 
 
@@ -668,7 +669,10 @@ def register(app: FastAPI, ctx) -> None:
             prompt_tokens=prompt_tokens, compact_in_stream=compact_in_stream,
             compacted_here=compacted_here, route=route, grammar_dropped=grammar_dropped,
             routed_placement=routed_placement, include_usage=include_usage(req),
-            sampler_headers=resolved_samplers.header(),
+            setting_headers={
+                **resolved_samplers.header(),
+                **({THINKING_HEADER: thinking_word(asked_thinking)}
+                   if req.sampler_options and req.sampler_options.use_saved else {})},
             recorder=_caller_recorder(request), show_path=_hs.path_formatter(request))
 
     def _prepared_engine(prepared) -> object:
@@ -683,8 +687,9 @@ def register(app: FastAPI, ctx) -> None:
             # Which model answered and why, when the choice needed explaining.
             **_capability_route_header(prepared.route, prepared.routed_placement),
             **_compacted_header(prepared.compacted_here),
-            # Which optional samplers were used, and which were not and why.
-            **prepared.sampler_headers,
+            # Which optional samplers were used, and which were not and why; whether
+            # thinking was on for localm's own chat.
+            **prepared.setting_headers,
         }
 
     def _start_stream(prepared, chunk_id):
@@ -723,7 +728,7 @@ def register(app: FastAPI, ctx) -> None:
             resp.headers[_hk] = _hv
         for _hk, _hv in _compacted_header(compacted_here).items():
             resp.headers[_hk] = _hv
-        for _hk, _hv in prepared.sampler_headers.items():
+        for _hk, _hv in prepared.setting_headers.items():
             resp.headers[_hk] = _hv
         return resp
 

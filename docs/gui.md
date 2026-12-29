@@ -52,8 +52,8 @@ You can write the next message while a reply is still running. It is sent afterw
 message box shortens the older messages.
 
 The list **Thinking** under the message box decides for this chat whether the model thinks before it answers. A new chat follows
-**Settings > Model**. If a reply did not go as chosen, a line under it says so, once until you choose something else or
-another model answers.
+**Settings > Model**. If a reply did not go as chosen, a line under it says so. While nothing
+changes it comes only once: again after another choice, another model, or a reply that did go as chosen.
 
 The search box above the chat list finds chats by title and text. Point at a chat to pin it or move it to a folder.
 

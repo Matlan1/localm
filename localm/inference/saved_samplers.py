@@ -39,6 +39,15 @@ def saved_values(cfg: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     return out
 
 
+# On a reply to localm's own chat: "on", "off" or "auto", what was in force for it.
+THINKING_HEADER = "X-Localm-Thinking"
+
+
+def thinking_word(asked: Optional[bool]) -> str:
+    """``chat_stream``'s ``thinking`` value *asked* as the choice it stands for."""
+    return "auto" if asked is None else "on" if asked else "off"
+
+
 def saved_thinking(cfg: Optional[Mapping[str, Any]] = None) -> Optional[bool]:
     """The ``thinking`` setting of *cfg* (default: config.json) as ``chat_stream``
     takes it: True for "on", False for "off", None for "auto". Any other stored value is

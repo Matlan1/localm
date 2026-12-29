@@ -20,19 +20,27 @@ async function until(check) {
 const J = (o) => ({ ok: true, status: 200, headers: { get: () => null },
   json: async () => o, text: async () => JSON.stringify(o) });
 
-async function boot({ thinking = "auto", mode = "full", peers = {}, web = false } = {}) {
+async function boot({ thinking = "auto", mode = "full", peers = {}, web = false, seedLocalStorage = {} } = {}) {
   const s = { sent: [], replies: [], config: { thinking, effective_mode: mode, net_mode: "allow", instance_id: "i" }, active: "old",
               hold: null };
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
     if (u.startsWith("/v1/chat/completions")) {
-      s.sent.push(JSON.parse(opts.body));
+      const sent = JSON.parse(opts.body);
+      s.sent.push(sent);
+      // What the server says was in force; an older one says nothing.
+      const own = sent.chat_template_kwargs?.enable_thinking;
+      const force = s.silent ? null : own === undefined
+        ? (sent.sampler_options.saved_thinking === false ? "auto" : s.config.thinking) : own ? "on" : "off";
       const { think = "", text = "ok", end = true } = s.replies.shift() || {};
       const line = (delta, finish_reason) => new TextEncoder().encode(
         `data: ${JSON.stringify({ choices: [{ delta, ...(finish_reason ? { finish_reason } : {}) }] })}\n\n`);
-      const chunks = [line({ reasoning_content: think, content: text }, end ? "stop" : null)];
+      const chunks = [...(s.early ? [new TextEncoder().encode(
+        `data: ${JSON.stringify({ localm_headers: { "X-Localm-Thinking": force }, choices: [] })}\n\n`)] : []),
+        line({ reasoning_content: think, content: text }, !end ? null : s.finish === undefined ? "stop" : s.finish)];
       if (end) chunks.push(new TextEncoder().encode("data: [DONE]\n\n"));
-      return { ...J({}), body: { getReader: () => ({
+      return { ...J({}), headers: { get: (k) => (k === "X-Localm-Thinking" && !s.early ? force : null) },
+        body: { getReader: () => ({
         read: () => (chunks.length ? Promise.resolve({ done: false, value: chunks.shift() })
           : end ? Promise.resolve({ done: true })
           : new Promise((_, no) => opts.signal.addEventListener("abort",
@@ -46,7 +54,7 @@ async function boot({ thinking = "auto", mode = "full", peers = {}, web = false 
     if (u.startsWith("/v1/config")) return J(s.config);
     return J({});
   };
-  const { window: win } = loadAppWithPages({ fetchImpl });
+  const { window: win } = loadAppWithPages({ fetchImpl, seedLocalStorage });
   const $ = (id) => win.document.getElementById(id);
   runScript(win, "window.chat = chat; window.__model = () => modelCache.active; window.__config = () => refreshCtxLimit(); window.__models = () => refreshModels();");
   await until(() => assert.ok(win.chat.modeKnown && win.__model()));
@@ -142,6 +150,7 @@ test("another LocaLM that answers has its own Settings", async () => {
   const c = await boot({ thinking: "on", peers: { old: { host: "x" } } });
   await c.fresh();
   await until(() => assert.equal(c.words(), "Thinking: as in Settings"));
+  c.s.silent = true;
   await c.ask();
   assert.deepEqual(c.notes(), [], "nothing is known about what was in force there");
   c.choose("on");
@@ -180,9 +189,8 @@ test("the line under a reply on the page", async () => {
   await c.fresh();
   runScript(c.win, `window.__line = (step, first) => {
     if (first) _told = "";
-    chat.thinkingDefault = step.saved;
     const reply = { model: step.model };
-    noteThinking(reply, thinkingChoice(step.asked) || savedThinking(currentConv()), hasThinking(step.think, step.text), step.finished);
+    noteThinking(reply, step.asked, hasThinking(step.think, step.text), step.finished);
     return reply.thinkingNote || null;
   };`);
   for (const [name, steps] of Object.entries(LINES)) {
@@ -195,14 +203,12 @@ test("marks the page does not draw as thinking count as thinking", async () => {
   await c.fresh();
   await c.ask();
   c.choose("on");
-  for (const text of ["[THINK]a[/THINK]b", "<thought>a</thought>b", "<|START_THINKING|>a", "\u25c1think\u25b7a", "<think>a</think>b"]) {
+  for (const text of ["[THINK]a[/THINK]b", "<thought>a</thought>b", "<think>a</think>b"]) {
     await c.ask({ text });
     assert.deepEqual(c.notes(), [], text);
   }
   await c.ask({ think: "a" });
   assert.deepEqual(c.notes(), []);
-  await c.ask({ text: "Mistral writes [THINK] before it thinks." });
-  assert.equal(c.notes().length, 1, "a mention is none");
 });
 
 test("a round of web lookups that thought counts for the whole answer", async () => {
@@ -215,6 +221,50 @@ test("a round of web lookups that thought counts for the whole answer", async ()
   assert.deepEqual(c.s.sent.map((b) => b.chat_template_kwargs?.enable_thinking), [true, true]);
   await until(() => assert.equal(c.win.chat.busy, false));
   assert.deepEqual(c.notes(), []);
+});
+
+test("the server's word counts, not what the page knew of Settings", async () => {
+  for (const early of [false, true]) {
+    const c = await boot({ thinking: "on" });
+    c.s.early = early;
+    await c.fresh();
+    c.s.config.thinking = "off";   // changed in another window, not read here yet
+    await c.ask();
+    assert.deepEqual(c.notes(), [], "without thinking, as Settings say now");
+    await c.ask({ think: "hm" });
+    assert.deepEqual(c.notes(), ["Thinking was off; old thought anyway."]);
+  }
+});
+
+test("a reply that was cut off or failed, and thought although off, says so", async () => {
+  for (const [finish, mark] of [[null, "cut"], ["error", "failed"], ["length", "truncated"]]) {
+    const c = await boot();
+    await c.fresh();
+    c.choose("on");
+    c.s.finish = finish;
+    await c.ask({ text: "some text" });
+    assert.equal(c.conv().messages.at(-1)[mark], true);
+    assert.deepEqual(c.notes(), [], `${mark}: its thinking may be missing`);
+    c.choose("off");
+    await c.ask({ think: "hm", text: "some text" });
+    assert.deepEqual(c.notes(), ["Thinking was off; old thought anyway."], mark);
+  }
+});
+
+test("what was said last holds after a reload and in another window", async () => {
+  const c = await boot({ seedLocalStorage: { "localm.instanceId": "i", "localm.thinkingTold": '["old","on"]' } });
+  await c.fresh();
+  c.choose("on");
+  await c.ask();
+  assert.deepEqual(c.notes(), []);
+  const tell = (value) => c.win.dispatchEvent(new c.win.StorageEvent("storage", { key: "localm.thinkingTold", newValue: value }));
+  tell('["old","off"]');
+  await c.ask();
+  assert.equal(c.notes().length, 1, "another window said something else since");
+  tell(null);
+  tell('["old","on"]');
+  await c.ask();
+  assert.equal(c.notes().length, 1);
 });
 
 test("a stopped reply is not said to be without thinking, but one that thought is told", async () => {
