@@ -209,3 +209,62 @@ class TestClearRouteDoesNotClaimSuccess:
         assert home not in blob, "the data dir path must not go on the wire"
         assert "PermissionError" not in blob, "no raw exception text on the wire"
         assert "the API key file" in blob, "but it must still say WHAT survived"
+
+
+def _saved_holder_key():
+    from localm import model_source_credentials as creds
+    made = auth.create_key("holder", ["coder"])
+    creds.set_credentials({"anthropic_api_key": "sk-ant-holder-0123456789"}, key_id=made["id"])
+    return creds
+
+
+def test_saved_keys_that_could_not_be_removed_go_on_the_next_clear(runner, monkeypatch):
+    runner.invoke(main, ["key", "generate"])
+    creds = _saved_holder_key()
+    store = creds.credentials_path()
+    with monkeypatch.context() as locked:
+        locked.setattr(creds, "_write_all", _denied)
+        first = runner.invoke(main, ["key", "clear"], input="y\n")
+    assert "could not be removed" in first.output or "NOT fully cleared" in first.output
+    assert "sk-ant-holder" in store.read_text(encoding="utf-8")
+
+    second = runner.invoke(main, ["key", "clear"], input="y\n")
+
+    assert "sk-ant-holder" not in store.read_text(encoding="utf-8"), second.output
+    assert "Removed the Claude and OpenAI keys" in second.output
+    assert "No API key set" in second.output
+
+
+def test_a_browser_that_stayed_signed_in_is_signed_out_on_the_next_clear(runner, monkeypatch):
+    from localm import sessions
+    runner.invoke(main, ["key", "generate"])
+    token = sessions.create(scopes=["admin"], key_hash=None)
+    with monkeypatch.context() as locked:
+        locked.setattr(sessions, "revoke_all", lambda: None)
+        first = runner.invoke(main, ["key", "clear"], input="y\n")
+    assert "NOT signed out" in first.output
+    assert sessions.lookup(token) is not None
+
+    second = runner.invoke(main, ["key", "clear"], input="y\n")
+
+    assert "Browser sessions were signed out" in second.output
+    assert sessions.lookup(token) is None
+    assert "No API key set" in second.output
+
+
+def test_a_clear_with_nothing_left_says_only_that_no_key_is_set(runner):
+    out = runner.invoke(main, ["key", "clear"]).output
+    assert "No API key set" in out
+    assert "Removed" not in out and "signed out" not in out and "Remove them?" not in out
+
+
+def test_leftovers_stay_when_the_person_says_no(runner):
+    from localm import sessions
+    token = sessions.create(scopes=["admin"], key_hash=None)
+    out = runner.invoke(main, ["key", "clear"], input="n\n").output
+    assert "Remove them?" in out and "Kept." in out
+    assert sessions.lookup(token) is not None
+
+
+def _denied(*_a, **_kw):
+    raise PermissionError(13, "The process cannot access the file")

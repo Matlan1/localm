@@ -228,6 +228,85 @@ def key_set(key):
 
 
 
+def _say_not_cleared(failed: list) -> None:
+    """Print what ``auth.clear_api_key`` could not remove."""
+    from rich.markup import escape
+    # A security step that FAILED must never report success. The underlying
+    # warnings go to debuglog only, so without this the user would see a
+    # green tick while the key on disk still granted access.
+    console.print("[red]x[/red] API key NOT fully cleared - credentials may "
+                  "still grant access:")
+    # The CLI is a LOCAL surface: the user owns this machine and needs the
+    # path and the OS error to fix it by hand. The HTTP route shows only
+    # "what" (see clear_api_key's docstring).
+    for item in failed:
+        console.print(f"  [yellow]-[/yellow] {escape(item['what'])}: "
+                      f"{escape(item['path'])} ({escape(item['error'])})")
+    console.print("[dim]Delete the listed file(s) by hand (not the saved keys file, "
+                  "which holds yours too), then run 'localm key clear' again.[/dim]")
+
+
+def _say_sessions(revoked) -> None:
+    """Print what ``sessions.revoke_all`` did: *revoked* sessions, or None when the
+    store could not be written."""
+    from rich.markup import escape
+    from localm import sessions
+    if revoked is None:
+        # Live sessions REMAIN live: a leftover owner cookie keeps full ADMIN
+        # access once any key is configured again.
+        console.print("[red]x[/red] Browser sessions were NOT signed out - a "
+                      "signed-in browser may still have access:")
+        console.print(f"  [yellow]-[/yellow] {escape(str(sessions.sessions_file()))}")
+        console.print("[dim]Re-run 'localm key clear' once that file is "
+                      "writable, or delete it by hand.[/dim]")
+    elif revoked:
+        console.print("[dim]Browser sessions were signed out.[/dim]")
+
+
+def _leftovers() -> list[str]:
+    """What an earlier clear can have left with no key set, in words."""
+    from localm import auth, model_source_credentials, sessions
+    left = []
+    if sessions.any_stored():
+        left.append("browsers that are signed in")
+    saved, read_ok = model_source_credentials.own_credential_names()
+    if saved or not read_ok:
+        left.append("Claude and OpenAI keys saved by removed LocaLM keys")
+    if auth.owner_kdf_file().exists():
+        left.append("records of the removed owner key")
+    return left
+
+
+def _clear_leftovers(yes: bool) -> None:
+    """With no key set, remove what an earlier clear could not (:func:`_leftovers`),
+    after asking unless *yes*. Safe to repeat. Says what it removed or could not
+    remove."""
+    from localm import auth, sessions
+    from localm.debuglog import logger
+    left = _leftovers()
+    if not left:
+        return
+    console.print(f"No API key is set here. Left from before: {', '.join(left)}. A server "
+                  "that has its key from LOCALM_API_KEY loses its browser sign-ins too.")
+    if not yes and not click.confirm("Remove them?"):
+        console.print("[dim]Kept.[/dim]")
+        return
+    try:
+        removed = auth.drop_dead_own_keys()
+    except Exception as e:
+        # clear_api_key meets the same failure next and returns it.
+        logger.debug("saved provider keys not removed yet (%s)", type(e).__name__)
+        removed = 0
+    failed = auth.clear_api_key()
+    revoked = sessions.revoke_all()
+    if failed:
+        _say_not_cleared(failed)
+    if removed:
+        console.print("[dim]Removed the Claude and OpenAI keys that removed LocaLM "
+                      "keys had saved.[/dim]")
+    _say_sessions(revoked)
+
+
 @key_group.command("clear")
 @click.option("-y", "--yes", is_flag=True,
               help="Skip the confirmation prompt (not for removing the last key).")
@@ -238,6 +317,7 @@ def key_clear(yes):
     included; piped input is refused."""
     from localm import auth, sessions
     if not auth.any_key_configured():
+        _clear_leftovers(yes)
         locked = _keyless_locked_text()
         console.print(f"[dim]No API key set; {locked}[/dim]" if locked else
                       "[dim]No API key set (already open mode).[/dim]")
@@ -250,8 +330,6 @@ def key_clear(yes):
             "then accept unauthenticated requests (unless require_auth is on)"):
         console.print("[dim]Cancelled.[/dim]")
         return
-    from rich.markup import escape
-
     failed = auth.clear_api_key()
     # A browser owner session carries its own ADMIN scope snapshot and survives a
     # key roll (sessions are decoupled from the key value), so a leftover owner
@@ -261,35 +339,11 @@ def key_clear(yes):
     # untouched.
     revoked = sessions.revoke_all()
     if failed:
-        # A security step that FAILED must never report success. The underlying
-        # warnings go to debuglog only, so without this the user would see a
-        # green tick while the key on disk still granted access.
-        console.print("[red]x[/red] API key NOT fully cleared - credentials may "
-                      "still grant access:")
-        # The CLI is a LOCAL surface: the user owns this machine and needs the
-        # path and the OS error to fix it by hand. The HTTP route shows only
-        # "what" (see clear_api_key's docstring).
-        for item in failed:
-            console.print(f"  [yellow]-[/yellow] {escape(item['what'])}: "
-                          f"{escape(item['path'])} ({escape(item['error'])})")
-        console.print("[dim]Delete the listed file(s) by hand (not the saved keys file, "
-                      "which holds yours too), then run 'localm key clear' again.[/dim]")
+        _say_not_cleared(failed)
     elif revoked is not None:
         locked = _keyless_locked_text()
         console.print(f"[green]✓[/green] API key cleared - {locked or 'open mode.'}")
-    if revoked is None:
-        # revoke_all returns None only when the store could not be written, which
-        # means live sessions REMAIN live - a leftover owner cookie keeps full
-        # ADMIN access the moment any key is configured again, which is precisely
-        # what this command exists to prevent. Local surface, so it names the
-        # file and the fix.
-        console.print("[red]x[/red] Browser sessions were NOT signed out - a "
-                      "signed-in browser may still have access:")
-        console.print(f"  [yellow]-[/yellow] {escape(str(sessions.sessions_file()))}")
-        console.print("[dim]Re-run 'localm key clear' once that file is "
-                      "writable, or delete it by hand.[/dim]")
-    elif revoked:
-        console.print("[dim]Browser sessions were signed out.[/dim]")
+    _say_sessions(revoked)
     _note_env_override("is still set, so a key remains active from the environment.")
 
 

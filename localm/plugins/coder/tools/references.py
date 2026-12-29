@@ -212,6 +212,7 @@ class _Search:
         self.lost: dict[str, list[str]] = {}   # why files were not searched -> those files
         self.as_text: set[str] = set()         # files with the name that were not read as code
         self.many = self.scoped = False
+        self.data = False
 
     def run(self, root: Path, base: Path, overlay, stopped: Callable[[], bool],
             allowed: Optional[Callable[[str], bool]] = None) -> None:
@@ -224,7 +225,9 @@ class _Search:
         names, self.look = _files(root, base, overlay, late)
         self.part = base.relative_to(root).as_posix() if base != root else ""
         if allowed is not None:
-            names, self.scoped = [name for name in names if allowed(name)], True
+            names, self.scoped = [name for name in names if allowed(name)], getattr(allowed, "scoped", True)
+            note = getattr(allowed, "data_note", None)
+            self.data = note is not None and bool(note(base))
             self.look.linked = [name for name in self.look.linked if allowed(name)]
         targets = data_guard.protected_targets()
         for at, name in enumerate(names):
@@ -336,6 +339,7 @@ class _Search:
             not used and _BY_NAME.fullmatch(self.name) and "tests and the start of a program are called by such a name",
             "" if self.searched else "no file was searched, use grep",
             self.scoped and "only the files of this session's scope were searched",
+            self.data and "LocaLM's data folder was not searched",
             self.look.linked and f"link(s) not followed: {_some(self.look.linked)}",
             _BINARY in self.lost and f"{_BINARY}: {_some(self.lost[_BINARY])}",
             self.aside and f"hidden or ignored files hold the name: {_some(self.aside)}",

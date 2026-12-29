@@ -5247,6 +5247,7 @@
   "why.imatrix": "este GGUF es una matriz de importancia que ayuda a cuantizar un modelo, no un modelo.",
   "said.relocateFailed": "No se aplicó la nueva ubicación de «{name}».",
   "said.noFsAccess": "Esta clave no puede acceder a los archivos de este equipo.",
+  "said.dataFolderProject": "El proyecto está en la carpeta de datos de LocaLM. Una sesión sin permisos de shell no se abre ahí.",
   "said.noteSettings": "Los ajustes que lo nombraban tienen ahora el nombre nuevo: {keys}",
   "said.noteSettingsUnread": "No se pudo leer config.json, así que no se muestran los ajustes que lo nombran: {why}",
   "said.noteWorkflows": "Flujos de trabajo de medios con el nombre nuevo: {count}",

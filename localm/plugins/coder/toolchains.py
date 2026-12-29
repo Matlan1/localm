@@ -874,6 +874,11 @@ class LanguageContext:
         folders = set(find_subprojects(self.cwd))
         folders |= {f for f, *_ in self.settings.languages if f}
         folders |= {f for f, *_ in self.settings.config_languages if f}
+        if self.restricted:
+            from . import data_guard
+            targets = data_guard.protected_targets()
+            folders = {f for f in folders
+                       if not data_guard.in_data_folder(self.cwd / f, targets=targets)}
         return [self.scope(self.cwd / f) for f in sorted(folders)]
 
     def parts_line(self) -> str:

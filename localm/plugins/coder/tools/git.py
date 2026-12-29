@@ -205,7 +205,7 @@ def _restricted_pathspecs(cwd: Path, path: str) -> list[str] | ToolResult:
     from localm.config import home_dir
     from localm.pathsafe import is_unc_or_device_path
 
-    from ..data_guard import protected_file
+    from ..data_guard import in_data_folder
     try:
         root = cwd.resolve()
         if path and not is_unc_or_device_path(path) and (root / path).resolve() == root:
@@ -216,7 +216,7 @@ def _restricted_pathspecs(cwd: Path, path: str) -> list[str] | ToolResult:
                                     or str(prefix.stderr).strip()
                                     or "git found no repository")
         target = _confine(cwd, path or ".")
-        if path and protected_file(target) is not None:
+        if path and in_data_folder(target):
             return ToolResult.error(
                 f"'{path}' is localm's own data, which a restricted session may "
                 "not touch.")

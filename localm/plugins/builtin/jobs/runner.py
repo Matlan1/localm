@@ -1343,7 +1343,10 @@ def _run_coder(job: Job, *, engine=None) -> str:
         hooks = ToolHooks.load(cwd)
         if hooks is None or not (hooks.needs_trust() and hooks.trusted):
             turns = None
+    from localm.plugins.coder import data_guard
     from localm.plugins.coder.agent import Agent
+    if restricted and data_guard.in_data_folder(cwd):
+        raise JobError(data_guard.PROJECT_IN_DATA)
     agent = Agent(
         backend,
         cwd.resolve(),
@@ -1401,6 +1404,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
                          "creating key is not allowed to choose, so it ran in "
                          "the project root instead. Re-create it with the owner "
                          "key or a coder:full key to choose a directory.")
+        if getattr(agent, "left_data_out", False) is True:
+            notes.append("[jobs] LocaLM's data folder was left out of this run: "
+                         "it ran without shell rights.")
         from localm.plugins.coder.demands import kept_note
         notes += [f"[jobs] {note}" for note in [
             *demands.mistakes, *([kept_note(demands.kept)] if demands.kept else [])]]

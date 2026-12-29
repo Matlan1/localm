@@ -583,6 +583,43 @@ def _patch_paths(diff: str) -> list[str]:
     return out
 
 
+PROJECT_IN_DATA = ("The project lies in LocaLM's data folder. "
+                   "A session without shell rights does not open there.")
+
+
+class ProjectInDataFolder(ValueError):
+    """A restricted session asked to open inside localm's data folder."""
+
+
+def _within_folder(norm_path: str, targets: Targets) -> bool:
+    """Whether *norm_path* is localm's data folder or lies inside it."""
+    return any(norm_path == folder or norm_path.startswith(folder + "/")
+               for folder in targets.folders)
+
+
+def in_data_folder(path, cwd: Optional[Path] = None, *,
+                   targets: Optional[Targets] = None) -> bool:
+    """Whether *path*, relative to *cwd*, is localm's data folder or lies inside it,
+    as written or through links. Pass *targets* (``protected_targets()``) to reuse
+    them across many paths. A path through more links than can be followed counts
+    as inside."""
+    if targets is None:
+        targets = protected_targets()
+    if _too_many_links(str(path), cwd):
+        return True
+    return any(_within_folder(_norm(form), targets) for form in _file_forms(str(path), cwd))
+
+
+def data_folder_within(folder: Path, *, targets: Optional[Targets] = None) -> bool:
+    """Whether localm's data folder lies inside *folder* or is it, so that a search
+    of *folder* would meet it."""
+    if targets is None:
+        targets = protected_targets()
+    outer = [_norm(form) for form in _file_forms(str(folder), None)]
+    return any(data == top or data.startswith(top + "/")
+               for data in targets.folders for top in outer)
+
+
 def _opened_forms(value: str, cwd: Optional[Path]) -> list[str]:
     """The canonical form of the file a file tool opens for the path *value* in
     *cwd* (``tools.base._confine``); [] when it opens none, or when a link on the
@@ -606,7 +643,8 @@ def _opened_forms(value: str, cwd: Optional[Path]) -> list[str]:
 
 def check(call_name: str, args: dict, cwd: Optional[Path], *,
           shell_args: Iterable[str] = (), path_args: Iterable[str] = (),
-          paths: Iterable[str] = (), home: Optional[Path] = None) -> Optional[str]:
+          paths: Iterable[str] = (), home: Optional[Path] = None,
+          whole_folder: bool = False) -> Optional[str]:
     """The label of the first protected target the call reaches, or None.
 
     *shell_args* name the args holding a command line, *path_args* the args
@@ -618,7 +656,9 @@ def check(call_name: str, args: dict, cwd: Optional[Path], *,
     A ``search_replace`` glob also hits when its fixed part names a folder that
     contains a protected entry; a glob with no fixed part (the working folder)
     does not. ``patch_file``'s diff headers are checked as paths too. A path
-    through more links than can be followed is a hit of its own. Raises
+    through more links than can be followed is a hit of its own. With
+    *whole_folder* a path anywhere inside the data folder hits, not only the
+    folder itself and its protected entries. Raises
     on an internal error; the caller must then treat the call as a hit."""
     if home is None:
         from localm.config import home_dir
@@ -651,4 +691,6 @@ def check(call_name: str, args: dict, cwd: Optional[Path], *,
             label = _match(form, targets, tree=tree)
             if label:
                 return label
+            if whole_folder and _within_folder(_norm(form), targets):
+                return _FOLDER_LABEL
     return None

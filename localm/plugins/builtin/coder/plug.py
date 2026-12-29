@@ -1015,6 +1015,9 @@ async def create_session(req: CreateSessionRequest, request: Request):
         cwd = Path(root).expanduser().resolve()
         if not cwd.is_dir():
             raise HTTPException(400, f"Project root is not a directory: {cwd}")
+        from localm.plugins.coder import data_guard
+        if data_guard.in_data_folder(cwd):
+            raise HTTPException(400, data_guard.PROJECT_IN_DATA)
     else:
         # req.cwd is client-supplied (HTTP request body) - refuse UNC/device
         # syntax unconditionally, BEFORE cwd.is_dir()/.resolve() below ever

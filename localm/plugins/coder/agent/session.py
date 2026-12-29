@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.textguard import compose_join
@@ -194,6 +194,7 @@ class _SessionMixin:
         # Set by Agent (core.py), which this class is mixed into.
         _session_tests: Any
         _failure_signature: dict
+        def _data_hidden(self) -> Optional[Callable[[Path], bool]]: ...
 
         def _init_tool_hooks(self, cwd: Path) -> None: ...
         def _follow_project(self) -> None: ...
@@ -356,10 +357,15 @@ class _SessionMixin:
         three change nowhere else. A changed mark, or first marked notes, starts
         the provider's record again. The caller rebuilds the prompt."""
         marked, had = self._notes_untrusted(), getattr(self, "_memory", "")
-        self._memory = _agent.load_memory(self.cwd)
+        notes_file = find_injected_memory_file(self.cwd)
+        hidden = self._data_hidden()
+        if hidden is not None and notes_file is not None and hidden(notes_file):
+            self._memory, notes_file = "", None
+        else:
+            self._memory = _agent.load_memory(self.cwd)
         if marked != getattr(self, "_notes_marked", marked) or marked and not had:
             self._restart_record()
-        self._notes_file = find_injected_memory_file(self.cwd)
+        self._notes_file = notes_file
         self._notes_marked = marked
 
     def _sync_notes(self) -> bool:

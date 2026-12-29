@@ -815,6 +815,8 @@ someone who uses your server with a key that has the `coder` scope but not `code
 - **Browser tools** need the setting `browser_enabled` and a one-time setup, see [network access](network.md#the-browser-plugin).
 - **A restricted session** sees only the project folder, cannot change `LOCALCODER.md`, `.localcoder` or `.git`, and gets no MCP
   servers, plugin tools, skills or hooks. See [security](security.md).
+- **A session without shell rights** (a shared key's, or a scheduled job without them) leaves LocaLM's data folder
+  out, also when it lies inside the project, and does not open in a project that lies in it.
 
 ## Limits
 

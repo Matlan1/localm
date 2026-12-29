@@ -110,6 +110,8 @@ files, run commands or send data away. Use `--allow-web` only for a job that nee
 - The project's own MCP servers and skills are used only if you trusted the project for good, with `/hooks trust` in a
   [coding session](coder.md).
 - `--scope` limits the file tools only. Commands can still reach every file your account can.
+- Without `--allow-shell`, a job leaves LocaLM's data folder out, also when it lies inside the project, and its result says so.
+  It does not start in a project that lies in that folder.
 - If **Network access** is on **Ask first**, web tools and `git push` are refused in a job, because nobody is there to answer. To allow
   them for one job, use `--allow-web`. To allow them for all, set **Network tools in unattended coder runs** to **Allow**.
 - A step that asks even in an auto-approved session is refused. Examples are reaching LocaLM's own data folder, and changing

@@ -1272,6 +1272,10 @@ class CoderSession:
         """
         from localm.plugins.coder.memory import find_memory_file, memory_warning
         p = find_memory_file(self.cwd)
+        hidden = self.agent._data_hidden()
+        kept = hidden is not None and p is not None and hidden(p)
+        if kept:
+            p = None
         text = ""
         unreadable = False
         if p is not None:
@@ -1285,7 +1289,7 @@ class CoderSession:
             "unreadable": unreadable,
             "text": text,
             "injected": self.agent._memory,
-            "warning": memory_warning(self.cwd) or None,
+            "warning": None if kept else memory_warning(self.cwd) or None,
         }
 
     def remember(self, text: str) -> dict:

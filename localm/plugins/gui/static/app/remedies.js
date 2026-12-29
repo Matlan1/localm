@@ -1411,6 +1411,8 @@ export const REMEDIES = {
   "answers": [
     { "to": "said.noFsAccess", "says": [
       "This key does not have host filesystem access"] },
+    { "to": "said.dataFolderProject", "says": [
+      "The project lies in LocaLM's data folder. A session without shell rights does not open there."] },
     { "to": "said.noteSettings", "says": [
       "Updated the settings that named it: {keys}"] },
     { "to": "said.noteSettingsUnread", "says": [

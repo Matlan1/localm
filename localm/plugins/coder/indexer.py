@@ -302,6 +302,7 @@ class _Found:
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
     unopened: list[str] = field(default_factory=list)        # folders that could not be opened
+    hidden:   Optional[Callable[[Path], bool]] = None        # folders the session does not see
 
     def add(self, name: str) -> bool:
         """Take the file *name* in when the map knows its kind; False once the cap is reached."""
@@ -378,6 +379,8 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                         found.others["links"] = found.others.get("links", 0) + 1
                     continue
                 is_folder = entry.is_dir(follow_symlinks=False)
+                if is_folder and found.hidden is not None and found.hidden(Path(entry.path)):
+                    continue
                 if not _enters(entry.name) and (is_folder or entry.name.startswith(".")):
                     found.passed.append(f"{folder}/{entry.name}".lstrip("/"))
                     found.tracked += git.below(found.passed[-1]) if git else []
@@ -488,12 +491,13 @@ class _Git:
 
 def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None, *,
                 again: bool = False, level: int = logging.WARNING,
-                stop: Optional[Callable[[], bool]] = None) -> _Found:
+                stop: Optional[Callable[[], bool]] = None,
+                hidden: Optional[Callable[[Path], bool]] = None) -> _Found:
     """The files of the project at *root*, at most *cap* of them, looked for no
     longer than *limit_s* seconds (None: no limit) and until *stop* says so. git says what is ignored when
     *root* is the top folder of a git project. When git gives no answer the folders
     are walked without it; a git that is only too slow for a second look (*again*)
-    gives no files, with ``capped`` set."""
+    gives no files, with ``capped`` set. A folder *hidden* says yes to is not entered."""
     start = time.monotonic()
 
     def late() -> bool:
@@ -501,7 +505,7 @@ def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None
 
     top = os.path.realpath(root)
     if os.path.lexists(os.path.join(top, ".git")):
-        found = _Found(root, cap, late, by_git=True)
+        found = _Found(root, cap, late, by_git=True, hidden=hidden)
         try:
             with _own_git_folder(top) as env:
                 seconds = _GIT_LIST_S if limit_s is None else min(_GIT_LIST_S, limit_s if again else limit_s / 2)
@@ -511,7 +515,7 @@ def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None
             logger.debug("coder: project map: walking the folders without git (%s)", e)
             if again and isinstance(e, TimeoutError):
                 return _Found(root, cap, late, capped=True)
-    found = _Found(root, cap, late)
+    found = _Found(root, cap, late, hidden=hidden)
     _walk(found, None, level, on_progress)
     return found
 
@@ -546,6 +550,8 @@ class ProjectMap:
     left_out: set[str] = field(default_factory=set)
     # True when git listed the files.
     by_git: bool = False
+    # Folders the session the map is for does not see: never entered.
+    hidden: Optional[Callable[[Path], bool]] = None
     # True when the last look for new files was cut short, so that some may be missing.
     look_cut: bool = False
     # Seconds the last look for the files took.
@@ -574,7 +580,8 @@ class ProjectMap:
     def build(cls, root: Path, max_files: int = _MAX_FILE_COUNT, *,
               deadline_s: float | None = _BUILD_DEADLINE_S,
               on_progress=None,
-              cache_path: Path | None = None) -> ProjectMap:
+              cache_path: Path | None = None,
+              hidden: Optional[Callable[[Path], bool]] = None) -> ProjectMap:
         """Scan *root*: index up to *max_files* files in detail and count the rest.
 
         In a git project the files come from git, elsewhere from a walk that never
@@ -595,6 +602,9 @@ class ProjectMap:
         walk) the result is saved back to *cache_path* before returning, ready
         for the next call to reconcile from. build() therefore stays the ONE
         call production code makes into ProjectMap.
+
+        A folder *hidden* says yes to is not entered, now or at a later look; give
+        no *cache_path* with it.
         """
         if cache_path is not None:
             cached = cls.load_cached_and_reconcile(root, cache_path)
@@ -604,11 +614,13 @@ class ProjectMap:
                 return cached
 
         pm = cls(root=root)
+        pm.hidden = hidden
         start = time.monotonic()
         # Collect a bounded set of candidate files, then sort only those. Headroom
         # over max_files because some candidates are dropped below (gone, no file).
         found = _find_files(root, max(_MAX_WALK_FILES, max_files * 4, max_files + 50),
-                            None if deadline_s is None else deadline_s * _FIND_SHARE, on_progress)
+                            None if deadline_s is None else deadline_s * _FIND_SHARE, on_progress,
+                            hidden=hidden)
         pm.look_s = time.monotonic() - start
         pm.others, pm.left_out, pm.by_git = found.others, found.left_out, found.by_git
         pm.truncated = pm.files_capped = pm.walk_capped = found.capped
@@ -839,7 +851,8 @@ class ProjectMap:
         if look:
             known = {f.path.as_posix() for f in self.files} | self.unindexed_paths
             limit = min(max(_LOOK_AGAIN_S, 2 * self.look_s), _LOOK_AGAIN_MAX_S)
-            found = _find_files(self.root, _MAX_WALK_FILES, limit, again=True, level=level)
+            found = _find_files(self.root, _MAX_WALK_FILES, limit, again=True, level=level,
+                                hidden=self.hidden)
             took = self.look_s = time.monotonic() - start
             self.next_look = time.monotonic() + _REST * took if took > _QUICK_S else 0.0
             below = tuple(f"{folder}/" if folder else "" for folder in found.unopened)
