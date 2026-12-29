@@ -2604,6 +2604,26 @@ def _record_config_saved(before: dict, after: dict) -> None:
         mgmt_events.record("config_saved", home=HOME_DIR, keys=changed)
 
 
+class NameLeftInBackup(RuntimeError):
+    """The settings are saved, but their ``.bak`` still holds the earlier ``last_model``."""
+
+
+def _drop_model_name_from_backup() -> Optional[str]:
+    """Make config.json's ``.bak`` a copy of the config.json just written, so that it does
+    not hold the earlier ``last_model``. When that fails the ``.bak`` is deleted; returns
+    why it cannot be, without its path, else None."""
+    bak = CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak")
+    try:
+        _copy_to_backup(CONFIG_FILE, bak)
+    except OSError:
+        try:
+            bak.unlink(missing_ok=True)
+        except OSError as e:
+            return (f"The settings are saved, but {bak.name} still holds the name of the model "
+                    f"that was loaded last ({e.strerror or type(e).__name__}).")
+    return None
+
+
 # update_config()/update_registry() are read-modify-write: read the file, let a
 # mutator edit the in-memory dict, then write it back. _io_lock only serializes
 # that whole cycle within THIS process - a genuinely separate localm OS process
@@ -2613,21 +2633,6 @@ def _record_config_saved(before: dict, after: dict) -> None:
 # read-before-written-back last. A lock FILE closes that gap across processes:
 # os.open(..., O_CREAT | O_EXCL) is an atomic create-only-if-absent op on both
 # Windows and POSIX, so exactly one process at a time can hold the lock.
-def _drop_model_name_from_backup() -> None:
-    """Make config.json's ``.bak`` a copy of the config.json just written, so that it does
-    not hold the earlier ``last_model``. When that fails the ``.bak`` is deleted; raises
-    OSError, naming what is left, when it cannot be."""
-    bak = CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak")
-    try:
-        _copy_to_backup(CONFIG_FILE, bak)
-    except OSError:
-        try:
-            bak.unlink(missing_ok=True)
-        except OSError as e:
-            raise OSError(f"The setting is saved, but {bak.name} still holds the name of the "
-                          f"model that was loaded last: {e}") from e
-
-
 def update_config(mutator: Callable[[dict], None]) -> dict:
     """Atomically read-modify-write the config.
 
@@ -2640,7 +2645,8 @@ def update_config(mutator: Callable[[dict], None]) -> dict:
     reader never waits out the cross-process lock wait. *mutator* receives the
     loaded config dict (defaults merged) and edits it in place; the result is
     persisted with a single atomic write. Use this instead of a bare
-    load_config()/save_config() pair wherever a lost update would matter."""
+    load_config()/save_config() pair wherever a lost update would matter. Raises
+    NameLeftInBackup after the write when the ``.bak`` keeps an earlier ``last_model``."""
     from localm import model_ids
     ensure_dirs()
     # LOCK ORDER: _rmw_lock -> config.json.lock -> _write_lock -> _io_lock. See
@@ -2681,11 +2687,13 @@ def update_config(mutator: Callable[[dict], None]) -> dict:
         # user-set delta hits the disk (see _user_delta / save_config).
         lock.assert_held()
         _atomic_write_json(CONFIG_FILE, _config_for_disk(cfg, written))
-        if before.get("last_model") not in (None, cfg.get("last_model")):
-            _drop_model_name_from_backup()
+        left = (_drop_model_name_from_backup()
+                if before.get("last_model") not in (None, cfg.get("last_model")) else None)
         _unset_blank_choices(cfg)
     _refill_after_write()
     _record_config_saved(before, cfg)
+    if left:
+        raise NameLeftInBackup(left)
     return cfg
 
 

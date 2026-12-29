@@ -2651,10 +2651,13 @@ def config_cmd(key, value):
     # update_config() is the atomic read-modify-write helper; a bare
     # load_config()/save_config() pair has an unlocked window where a
     # concurrent config write can be silently lost.
+    from localm.config import NameLeftInBackup
     try:
         update_config(lambda cfg: cfg.update(validated))
     except ConfigUnreadable as e:
         raise click.ClickException(str(e)) from e
+    except NameLeftInBackup as e:
+        console.print(f"[yellow]{escape(str(e))}[/yellow]")
     # `key` only reaches here after validate_update() proved it is one of
     # DEFAULT_CONFIG's own keys, and is escaped anyway; `value` (a free-text
     # setting like mdns_name) has no such guarantee.

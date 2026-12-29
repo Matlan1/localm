@@ -148,7 +148,29 @@ def test_a_name_that_stays_in_the_backup_is_said(models, monkeypatch):
         note_loaded("beta")
         cfg.CONFIG_FILE.with_name("config.json.bak").mkdir()
         answer = client.patch("/v1/config", json={"start_model": START_WITHOUT_MODEL})
-    assert answer.status_code == 500 and "config.json.bak still holds the name" in answer.text
+        assert answer.status_code == 200 and answer.json()["start_model"] == START_WITHOUT_MODEL
+        (warning,) = answer.json()["warnings"]
+        assert "config.json.bak still holds the name" in warning and str(cfg.CONFIG_FILE.parent) not in warning
+        assert load_config()["start_model"] == START_WITHOUT_MODEL and _kept() is None
+
+        def busy(change):
+            raise cfg.ConfigLockTimeout("held by another")
+        monkeypatch.setattr(cfg, "update_config", busy)
+        answer = client.patch("/v1/config", json={"start_model": "beta"})
+        assert answer.status_code == 503 and answer.headers["Retry-After"]
+
+
+def test_the_terminal_says_that_a_name_stays_in_the_backup(models, monkeypatch):
+    from click.testing import CliRunner
+
+    from localm.cli import main
+    models("beta")
+    _set(START_WITH_LAST)
+    note_loaded("beta")
+    monkeypatch.setattr(cfg, "_drop_model_name_from_backup", lambda: "The backup still holds it.")
+    done = CliRunner().invoke(main, ["config", "start_model", START_WITHOUT_MODEL])
+    assert done.exit_code == 0 and "The backup still holds it." in done.output, done.output
+    assert load_config()["start_model"] == START_WITHOUT_MODEL
 
 
 def test_the_settings_are_written_only_when_the_name_changes(models, monkeypatch):
