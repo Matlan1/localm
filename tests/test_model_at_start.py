@@ -267,6 +267,10 @@ def test_the_menu_picks_nothing_in_place_of_a_start_model_whose_file_is_gone(
         command = app._build_command()
         if mode in ("gui", "serve"):
             assert "--no-model" not in command and not {"alpha", "beta"} & set(command)
+            for changed in ("alpha", ""):
+                _set(changed)
+                assert "--no-model" in app._build_command(), "what the window shows"
+            _set("beta")
         else:
             assert command is None
         path.write_bytes(content)

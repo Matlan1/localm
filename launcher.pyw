@@ -1382,9 +1382,11 @@ class Launcher(tk.Tk):
             self.status_msg(bad, error=True)
             return None
 
-        # While the model set in Settings cannot load, the server is told nothing: it reads
-        # the setting itself, at every restart too, and says on its page what is wrong.
-        named = [] if self._start_note else ["--no-model"] if no_model else [model]
+        # While the note says that the model set in Settings cannot load, and that one is still
+        # set, the server is told nothing: it reads the setting itself, at every restart too,
+        # and says on its page what is wrong.
+        silent = self._start_note and start_model_setting() == self._start_model
+        named = [] if silent else ["--no-model"] if no_model else [model]
         if mode == "gui":
             cmd += ["gui", *named]
             # Expose the GUI on the LAN (phone access). A network bind turns on
