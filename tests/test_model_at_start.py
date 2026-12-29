@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import io
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,16 @@ def test_nothing_loads_in_place_of_a_set_model_that_cannot_and_it_says_so(models
     assert _start("alpha")[:2] == ("alpha", False), "a named one still loads"
 
 
+def test_a_set_model_is_named_when_no_model_is_left(models):
+    registry = models("beta")
+    _set("beta")
+    _break(registry, "removed")
+    picked, model_less, said = _start()
+    assert (picked, model_less) == (None, True)
+    assert "beta (no longer in LocaLM) is set to load at start." in said and "No models registered yet" in said
+    assert [n.problem for n in _held()] == ["removed"]
+
+
 def test_a_model_of_unknown_type_that_can_run_is_a_start_model(models):
     models("alpha", odd="unknown")
     _set("odd")
@@ -199,15 +210,11 @@ def _menu(launcher, monkeypatch, tmp_path, saved):
     from tests._tk_root import build_tk_root
     (tmp_path / "launcher.json").write_text(json.dumps(saved), encoding="utf-8")
     monkeypatch.setattr(launcher, "SETTINGS_FILE", tmp_path / "launcher.json")
-    monkeypatch.setattr(launcher.Launcher, "_refresh_models", lambda self, sync=True: None)
+    monkeypatch.setattr(launcher, "sync_models_dir_safe", lambda: (None, None))
+    monkeypatch.setattr(launcher.Launcher, "_run_in_background", lambda self, work, done: done(work()))
     app = build_tk_root(launcher.Launcher)
     app.withdraw()
-    _read_again(launcher, app)
     return app
-
-
-def _read_again(launcher, app):
-    app._apply_models(launcher.load_models(), {}, launcher.start_model_problem(app._start_model))
 
 
 def _args(app):
@@ -225,12 +232,18 @@ def test_the_menu_shows_the_setting_and_starts_what_it_shows(
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "alpha"})
     try:
         assert app.model.get() == (shown or launcher.NO_MODEL_LABEL)
-        assert _args(app) == ["gui", shown or "--no-model"]
+        assert _args(app) == ["gui", *([] if setting == "gone" else [shown or "--no-model"])]
         assert (app.model_warn.cget("text") == "gone (no longer in LocaLM) is set to load at start. "
                 "You can choose another one here or in Settings."
                 and bool(app.model_warn.grid_info())) is (setting == "gone")
+        if shown:
+            app.model_display.set(shown)
+            app._model_picked()
+            app._refresh_models()
+            assert _args(app) == ["gui", shown], "picked again and read again it stays"
         app.model_display.set("alpha")
         app._model_picked()
+        app._refresh_models()
         assert _args(app) == ["gui", "alpha"] and not app.model_warn.grid_info()
         app.model_display.set(launcher.NO_MODEL_LABEL)
         app._model_picked()
@@ -253,16 +266,19 @@ def test_the_menu_picks_nothing_in_place_of_a_start_model_whose_file_is_gone(
         assert app.model_warn.cget("text").startswith("beta (file not found) is set to load at start.")
         command = app._build_command()
         if mode in ("gui", "serve"):
-            assert command[-1] == "--no-model"
+            assert "--no-model" not in command and not {"alpha", "beta"} & set(command)
         else:
             assert command is None
         path.write_bytes(content)
-        _read_again(launcher, app)
+        app._refresh_models(sync=False)
         assert app.model.get() == "beta" and not app.model_warn.grid_info()
         path.unlink()
+        monkeypatch.setattr(launcher.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, "", ""))
+        app._register_path("alpha.gguf")
+        assert app.model.get() == launcher.NO_MODEL_LABEL and app.model_warn.grid_info()
         app.model_display.set("alpha")
         app._model_picked()
-        _read_again(launcher, app)
+        app._refresh_models()
         assert app.model.get() == "alpha" and not app.model_warn.grid_info()
     finally:
         app.destroy()

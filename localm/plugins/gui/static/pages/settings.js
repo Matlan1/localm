@@ -346,21 +346,22 @@ function offerModelIds(field, input, wrap) {
   });
 }
 
-/** The names of the installed chat models; empty when they cannot be read. */
-async function chatModelNames() {
+/** The rows of the installed chat models; empty when they cannot be read. */
+async function chatModelRows() {
   try {
     const r = await fetch("/api/models?type=llm", { headers: authHeaders() });
     const models = r.ok ? (await r.json()).models : null;
-    return Array.isArray(models) ? models.map((m) => m.name) : [];
+    return Array.isArray(models) ? models : [];
   } catch { return []; }
 }
 
 /** The text of option *opt* of the select *field*: its own words in the catalog, else the
  *  words any setting uses for it, else the option itself (a name or a number). The options
- *  of start_model are model names except the first two; the set one says why it cannot load. */
+ *  of start_model are model names except the first two, with why one cannot load behind it. */
 function optionText(field, opt) {
   if (field.key === "start_model") {
-    return opt && !opt.startsWith(":") ? startModelText(opt, opt === field.default && field.problem)
+    const problem = opt === field.default ? field.problem : field.missing?.has(opt) && "file";
+    return opt && !opt.startsWith(":") ? startModelText(opt, problem)
       : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
   }
   return fieldCatalogText(field, `option.${opt}`,
@@ -2573,10 +2574,11 @@ export async function refreshSettingsPage() {
   }
   const startField = fields.find((f) => f.key === "start_model");
   if (startField) {
-    const names = await chatModelNames();
+    const rows = await chatModelRows();
     const stored = startField.default;
     startField.widget = "select";
-    startField.options = [...new Set(["", ":none", ...(stored ? [stored] : []), ...names])];
+    startField.options = [...new Set(["", ":none", ...(stored ? [stored] : []), ...rows.map((m) => m.name)])];
+    startField.missing = new Set(rows.filter((m) => m.missing).map((m) => m.name));
   }
   if (myToken !== _settingsRenderToken) return;
 
@@ -3193,7 +3195,7 @@ export async function buildAvatarsSection(form, fields) {
   // Real installed model names, for the per-model override picker below.
   // Best-effort exactly like the /v1/config fetch above: an empty list just
   // means every override row falls back to its own preserved current value.
-  const installedModels = await chatModelNames();
+  const installedModels = (await chatModelRows()).map((m) => m.name);
 
   const panel = el("section", "card settings-section");
   panel.id = "settings-sec-avatars";

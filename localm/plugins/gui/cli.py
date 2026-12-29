@@ -881,7 +881,8 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
 
     --no-model: model "" and model_less True. No MODEL argument and an empty
     registry: model unchanged and model_less True. No MODEL argument otherwise:
-    what _model_from_settings says, with model_less True for "" and None.
+    what _model_from_settings says, with model_less True for "" and None. Both ask
+    _model_from_settings, which says that a set model cannot load.
     A MODEL argument is returned with model_less False, a ``localm pull``
     shortcut as the name of the model its pull registered
     (registry.operator_model_name). Each model-less outcome prints its console
@@ -894,11 +895,12 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
         model = ""
         console.print(_no_model_flag_hint(api_mode))
     elif not model:
+        picked = _model_from_settings(console, registry)
         if not registry:
             model_less = True
             console.print(_empty_registry_hint(api_mode, pull_spec))
         else:
-            model = _model_from_settings(console, registry)
+            model = picked
             if not model:
                 model_less = True
                 console.print(_no_model_flag_hint(api_mode) if model == ""

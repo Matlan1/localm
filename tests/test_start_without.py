@@ -666,8 +666,9 @@ def test_a_gone_start_model_gives_way_to_the_one_from_settings(monkeypatch, usab
     from localm import config
     from localm.model_manager import registry as models
     from localm.plugins.gui import cli as guicli
-    monkeypatch.setattr(models, "get_operator_model_info", lambda name: {} if name in usable else None)
-    monkeypatch.setattr(models, "chat_load_refusal", lambda name, registry: None)
+    from localm.model_manager import start_model
+    monkeypatch.setattr(models, "get_operator_model_info", lambda name: None)
+    monkeypatch.setattr(start_model, "start_problem", lambda name, registry: "" if name in usable else "file")
     monkeypatch.setattr(config, "load_config", lambda: {"start_model": "wanted"})
     assert guicli._start_model_if_usable("gone", {"wanted": {}}) == chosen
     assert startnotes.notes()[0]["params"] == {"model": "gone", "instead": chosen}

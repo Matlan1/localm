@@ -230,7 +230,7 @@ ENVIRONMENT = {
         ("LOCALM_HOME", "The [data folder](data.md).", "chosen by setup"),
         ("LOCALM_MODEL", "Model that `localm.bat` starts on Windows when you give it no command, and that `localm mcp` uses for "
                          "calls that name none.",
-         "`localm.bat`: **Model at start**, else the first chat model. `localm mcp`: the first chat model"),
+         "`localm.bat`: **Model at start**, or the first chat model if none is set. `localm mcp`: the first chat model"),
         ("LOCALM_MODE", "`privacy`, `log` or `full` for chat, server and coding agent. Wins over the settings.", "the settings"),
         ("LOCALM_NET_MODE", "`off`, `ask` or `allow`. Wins over **Network access**.", "the setting"),
         ("LOCALM_URL", "Address of another LocaLM server for `localm unload`, `cancel`, `rename`, `comfy` and `plugin config`. "

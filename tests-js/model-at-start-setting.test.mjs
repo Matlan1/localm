@@ -15,7 +15,7 @@ async function drain(times = 30) {
   for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-async function page({ start = null, problem = "", thinking = "auto", models = ["alpha", "first", "none"], modelsStatus = 200 } = {}) {
+async function page({ start = null, problem = "", missing = "", thinking = "auto", models = ["alpha", "first", "none"], modelsStatus = 200 } = {}) {
   const server = { start_model: start, thinking };
   const patches = [];
   const json = (data, status = 200) => ({
@@ -33,7 +33,7 @@ async function page({ start = null, problem = "", thinking = "auto", models = ["
       Object.assign(server, sent);
       return json({});
     }
-    if (url === "/api/models?type=llm") return json({ models: models.map((name) => ({ name })) }, modelsStatus);
+    if (url === "/api/models?type=llm") return json({ models: models.map((name) => ({ name, missing: name === missing })) }, modelsStatus);
     if (url === "/api/capabilities") return json({ plugins: [], core: null, fs_access: "host" });
     return json({ models: [], active: "", conversations: [], plugins: [] });
   } });
@@ -95,6 +95,8 @@ test("a start model that cannot load says why, and what the start does, until an
     assert.deepEqual(p.patches, [{ start_model: "alpha" }]);
     assert.ok(!line() || line().hidden);
   }
+  const other = await page({ start: "alpha", missing: "first" });
+  assert.deepEqual(other.texts("start_model").slice(2), ["alpha", "first (file not found)", "none"]);
   const fine = await page({ start: "alpha" });
   assert.equal(fine.row("start_model").querySelector(".start-model-problem"), null);
 });
