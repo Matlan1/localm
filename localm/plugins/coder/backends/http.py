@@ -2134,6 +2134,7 @@ class HTTPBackend(BaseLLMBackend):
         # how many of them a whole message.
         streamed: set[str] = set()
         parts = whole = 0
+        framed = False      # part of an event stream, which says itself when it ends
 
         with _post_with_retry(
             self._chat_url(),
@@ -2155,7 +2156,7 @@ class HTTPBackend(BaseLLMBackend):
             done = False
             for text in _reply_lines(resp, self._chat_url()):
                 if text.startswith("data:"):
-                    text = text[5:].strip()
+                    framed, text = True, text[5:].strip()
                 if text == "[DONE]":
                     done = True
                     break
@@ -2247,7 +2248,7 @@ class HTTPBackend(BaseLLMBackend):
         typedtext.hand(self._last_reasoning)
         if not routing_noted:
             self._note_routing(headers)
-        if not done and not self.last_finish_reason and not (parts == whole == 1):
+        if not done and not self.last_finish_reason and (framed or not parts == whole == 1):
             raise _incomplete_reply(self._chat_url())
 
         # Emit accumulated tool calls as XML after the stream ends

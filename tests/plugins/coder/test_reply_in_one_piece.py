@@ -121,6 +121,8 @@ def _events(*parts):
 @pytest.mark.parametrize("body", [
     _events(_whole({"content": ""}, None), _piece({"content": "half an ans"})),
     _events(_whole({"content": "He"}, None), _whole({"content": "llo"}, None)),
+    _events(_whole({"content": "Hel", "tool_calls": _calls("a")}, None)),
+    json.dumps(_whole({"content": "He"}, None)) + "\n" + json.dumps(_whole({"content": "llo"}, None)),
 ])
 def test_a_stream_that_begins_with_a_message_and_breaks_off_is_no_answer(served, body):
     with pytest.raises(CoderServerError, match="ended before it was finished"):
