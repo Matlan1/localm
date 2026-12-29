@@ -305,14 +305,18 @@ _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|wher
                        re.IGNORECASE)
 # What a sentence is about that describes a feature, not what the agent does.
 _FEATURE = re.compile(r"\b(?:dry[- ]?run|flag|option|mode|switch|button|command[- ]line)\b", re.IGNORECASE)
+_TESTS_NAMED = re.compile(r"\b(?:tests?|suite)\b", re.IGNORECASE)
+_TEST_IN, _ONLY = re.compile("test", re.IGNORECASE), re.compile(r"\bonly\b", re.IGNORECASE)
 _LOG_LINE = re.compile(r"(?:[>|#$]|\d{4}-\d\d|\[|(?:\w+\s)?(?:ERR!|error|warning|warn|info|debug)\b)",
                        re.IGNORECASE)
 _LIFTS = re.compile(
     r"(?:^|[,.;:!]\s?|\b(?:now|please|and|then|ok|okay|can)\s)(?:re-?)?run\s"
     r"(?:(?:all|of|the|my|your|our|these|unit|full|whole)\s){0,4}"
     r"(?:tests?|suite|pytest|it|them|everything)\b", re.IGNORECASE)
+_DENIES = re.compile(r"n't\b|\b(?:not|never)\b", re.IGNORECASE)
+_MYSELF = re.compile(r"\b(?:I|we)\b", re.IGNORECASE)
 # Quoted text, each pair of marks in one style.
-_QUOTED = re.compile('"[^"]*"|\u201e[^\u201c\u201d"]*[\u201c\u201d"]|\u201c[^\u201d]*\u201d|\u00bb[^\u00ab]*\u00ab|\u00ab[^\u00bb]*\u00bb')
+_QUOTED = re.compile('"[^"]*"|\u201e[^\u201e\u201c\u201d"]*[\u201c\u201d"]|\u201c[^\u201c\u201d]*\u201d|\u00bb[^\u00ab\u00bb]*\u00ab|\u00ab[^\u00ab\u00bb]*\u00bb')
 
 
 def _own_sentences(request: str) -> list[str]:
@@ -362,26 +366,24 @@ def no_run_order(request: str) -> Order:
 
     def add(sentence: str, start: int, tests: bool, tool: str) -> None:
         nonlocal named
-        words = sentence[start:]
+        words = sentence[start:start + _QUOTE_MAX + 1]
         words = words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
         orders.append((tests, words))
         named = named or (words if tool else "")
 
-    for sentence, found in [(s, m) for s in _own_sentences(request) for m in _ORDER.finditer(s)]:
-        if _NO_ORDER.match(sentence):
-            continue
-        if found["them"] and not re.search(
-                r"\b(?:tests?|suite)\b", sentence[:found.end()], re.IGNORECASE):
-            continue
-        if found["tool"] and not _is_test_tool(found["tool"]):
-            continue
-        tests = bool(found["tool"] or re.search(r"test|suite", found["order"], re.IGNORECASE))
-        if _FEATURE.search(sentence[:found.start()]) and not tests:
-            continue
-        if re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
-            continue
-        add(sentence, found.start("order"), tests, found["tool"])
     for sentence in _own_sentences(request):
+        about, feature = _TESTS_NAMED.search(sentence), _FEATURE.search(sentence)
+        last = max((m.start() for m in _TEST_IN.finditer(sentence)), default=-1)
+        only = max((m.start() for m in _ONLY.finditer(sentence) if m.end() <= last), default=-1)     # "only ... test"
+        for found in () if _NO_ORDER.match(sentence) else _ORDER.finditer(sentence):
+            if found["them"] and not (about and about.end() <= found.end()):
+                continue
+            if found["tool"] and not _is_test_tool(found["tool"]):
+                continue
+            tests = bool(found["tool"] or re.search(r"test|suite", found["order"], re.IGNORECASE))
+            if feature and feature.end() <= found.start() and not tests or only >= found.end():
+                continue
+            add(sentence, found.start("order"), tests, found["tool"])
         for said in orders_in(sentence):
             if not said.tool or _is_test_tool(said.tool):
                 add(sentence, *said)
@@ -398,10 +400,12 @@ def named_order(order: Order) -> Order:
 def _lifts(sentence: str) -> bool:
     """Whether *sentence* asks to run the tests; not when it says "not" before that, or "I" or "we"
     in the same clause."""
+    denied = _DENIES.search(sentence)
     for found in _LIFTS.finditer(sentence):
-        before = sentence[:found.end()]
-        if not re.search(r"n't\b|\b(?:not|never)\b", before, re.IGNORECASE) and not re.search(
-                r"\b(?:I|we)\b", re.split(r"[,.;:!]\s", before[:-1])[-1], re.IGNORECASE):
+        if denied and denied.start() < found.end():
+            break
+        clause = max(sentence.rfind(mark, 0, found.end()) for mark in ",.;:!") + 1
+        if not _MYSELF.search(sentence, clause, found.end()):
             return True
     return lifts(sentence)
 

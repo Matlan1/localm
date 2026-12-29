@@ -291,7 +291,7 @@ def test_the_words_and_what_they_are_about(text, words, tests, named):
 
 
 @pytest.mark.parametrize("piece", ["führe die tests ", "führe keine tests aus, ", ", und führe bitte jetzt nun ", "no ejecutes ",
-                                   "ne lance pas ", "bitte, ", "keine tests ", "«", "lance les tests, "])
+                                   "ne lance pas ", "bitte, ", "keine tests ", "«", "lance les tests, ", "and I and run it ", "do not run it and ", "only do not run it and ", "I, and I run it "])
 def test_a_long_text_is_read_at_once(piece):
     text, began = piece * (120_000 // len(piece)), time.perf_counter()
     order_after(text, no_run_order(text))
