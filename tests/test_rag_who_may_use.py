@@ -158,17 +158,22 @@ def test_every_route_answers_a_key_without_access_as_if_there_were_nothing(tmp_p
         beside.upload("owner", "a.md", "the owner writes marmalade", name)
         Collection(name).add_paths([shared])
         Collection(name).reembed(embed_fn=lambda texts: [[1.0, 0.0, 0.0]] * len(texts))
+    if right == "finds":
+        beside.ask("owner", "POST", name="mine")
+        beside.upload("owner", "x.md", "pears", "mine")
     beside.access("owner", coll="only me")
     beside.access("keys", "other", coll="others")
     one = _everything_a_key_can_ask(beside, shared)
+    assert {"only me", "others"} <= set(beside.names("owner")) and beside.found("owner", "marmalade", "only me") == 1
     alone = Install(tmp_path / "alone", monkeypatch).key("it", RIGHTS[right], **own).key("other", ["rag"])
+    if right == "finds":
+        alone.ask("owner", "POST", name="mine")
+        alone.upload("owner", "x.md", "pears", "mine")
     two = _everything_a_key_can_ask(alone, shared)
     assert len(one) == len(two) > 80 and {(m, r) for m, r, *_ in one} == _routes()
     told = [(a, b) for a, b in zip(one, two, strict=True) if a != b]
     assert not told, f"{len(told)} differ, first: {told[0]}"
     assert len({r for _m, r, _n, status, _a in two if status == 200}) >= (5 if right == "finds" else 8)
-    assert beside.names("owner") and {"only me", "others"} <= set(beside.names("owner"))
-    assert beside.found("owner", "marmalade", "only me") == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -191,7 +196,8 @@ def test_the_list_and_the_details_tell_only_the_owner(kb):
     kb.access("keys", "adds")
     assert kb.ask("owner", "GET").json()["collections"][0]["access"]["who"] == "keys"
     assert kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "keys"
-    for body in (kb.ask("adds", "GET").text, kb.ask("adds", "GET", "/kb").text, kb.ask("owner", "GET", "/kb").text):
+    for body in (kb.ask("adds", "GET").text, kb.ask("adds", "GET", "/kb").text,
+                 kb.ask("owner", "GET").text, kb.ask("owner", "GET", "/kb").text):
         assert "only_keys" not in body and kb.hash_of("adds") not in body
     assert "access" not in kb.ask("adds", "GET").json()["collections"][0] and "access" not in kb.ask("adds", "GET", "/kb").json()
 
@@ -200,7 +206,7 @@ def test_no_key_no_question_and_closed_stays_closed(kb):
     kb.access("owner")
     for name in RIGHTS:
         assert auth.revoke_key(kb.ids[name])
-    assert kb.ask("owner", "GET", "/kb").json()["access"] is None
+    assert kb.ask("owner", "GET", "/kb").json().get("access") is None
     kb.key("later", ["rag"])
     assert kb.names("later") == [] and kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "owner"
 
@@ -256,6 +262,7 @@ def test_damaged_it_is_only_for_the_owner(kb, damage):
     (rag_dir() / ".closed" / "kb" / "meta.json").write_text(damage, encoding="utf-8")
     for who in RIGHTS:
         assert kb.names(who) == [] and kb.found(who, "marmalade") == 404 and kb.ask(who, "GET", "/kb").status_code == 404
+        assert kb.ask(who, "GET", "/kb/gone").status_code == 404
     assert kb.names("owner") == ["kb"] and kb.found("owner", "marmalade") == 1
 
 

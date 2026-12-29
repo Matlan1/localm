@@ -106,7 +106,7 @@ export async function refreshKnowledgePage() {
     nameLine.appendChild(el("span", "name", c.name));
     const who = c.access && c.access.who;
     if (who && who !== "all") {
-      nameLine.appendChild(el("span", "job-state st-skipped", who === "owner" ? t("knowledge.access.badge.owner")
+      nameLine.appendChild(el("span", "job-state st-skipped kb-who", who === "owner" ? t("knowledge.access.badge.owner")
         : tn("knowledge.access.badge.keys", c.access.keys.filter((k) => k.may).length)));
     }
     tr.appendChild(nameTd);

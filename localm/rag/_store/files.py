@@ -123,6 +123,7 @@ class _CollectionFiles:
         self.corrupt = False
         self.chunks_bad_lines = 0
         meta_corrupt = self._read_meta()
+        self._meta = with_only_keys(self._meta, self.dir)
         self._read_chunks()
         self._read_vectors()
         self._bm25 = None
@@ -156,10 +157,10 @@ class _CollectionFiles:
                 self.dir, "meta.json", lambda p: p.read_text(encoding="utf-8")))
             if not isinstance(meta, dict):
                 raise ValueError("meta.json is not an object")
-            self._meta = with_only_keys(tidy_left_out(meta), self.dir)
+            self._meta = tidy_left_out(meta)
         except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             self.corrupt = True
-            self._meta = with_only_keys({"name": self.name, "docs": {}}, self.dir)
+            self._meta = {"name": self.name, "docs": {}}
             return True
         return False
 

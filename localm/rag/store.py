@@ -157,11 +157,8 @@ def collection_names(base: Optional[Path] = None) -> list[str]:
         return []
     names = [p.name for folder in (base, base / _CLOSED_DIR) if folder.is_dir()
              for p in folder.iterdir() if p.is_dir() and (p / "meta.json").is_file()]
-    for name in [n for n in names if (base / n / "meta.json").is_file() and is_closed(n, base)]:
-        names.remove(name)
-        if other := _name_apart(name, base):
-            names.append(other)
-    return sorted(set(names))
+    twice = {n for n in names if (base / n / "meta.json").is_file() and is_closed(n, base)}
+    return sorted({*names, *filter(None, [_name_apart(n, base) for n in twice])})
 
 
 def _name_apart(name: str, base: Path) -> Optional[str]:

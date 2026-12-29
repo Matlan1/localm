@@ -4057,7 +4057,7 @@ export const I18N_EN = {
   "settings.keys.changeSave": "Save",
   "settings.keys.changeCancel": "Cancel",
   "settings.keys.coderNote": "With Coder (full) this key can read every file on this computer through commands, also the collections that are closed to it.",
-  "settings.keys.coderNote.short": "With Coder (full) this key can read every file on this computer.",
+  "settings.keys.coderNote.short": "With Coder (full) this key can read every file here.",
   "settings.keys.knowledgeNote": "\"Knowledge\" may also change and delete what others added. \"Knowledge: search and add\" changes only what this key added.",
   "settings.keys.knowledgeNote.short": "Only \"Knowledge\" may change what others added.",
   "settings.keys.ownerKeysLabel": "May use my Claude and OpenAI keys",

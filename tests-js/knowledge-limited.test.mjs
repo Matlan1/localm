@@ -154,7 +154,7 @@ async function info(access, refuse) {
     [...body.querySelectorAll(".key-scope")].find((l) => l.textContent.trim() === label).querySelector("input").click();
     await settle();
   };
-  return { win, body, sent, fields, click, badge: () => win.document.querySelector("#kb-table .job-state.st-skipped")?.textContent };
+  return { win, body, sent, fields, click, badge: () => win.document.querySelector("#kb-table .kb-who")?.textContent };
 }
 
 const KEYS = [{ id: "1", name: "phone", may: true }, { id: "2", name: "laptop", may: true }];

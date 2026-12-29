@@ -40,6 +40,10 @@ class _CollectionIntrospection:
             """Provided by ``_CollectionLeftOut`` (leftout.py)."""
             ...
 
+        def told_only_keys(self) -> dict:
+            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
+            ...
+
         def _closed_sources(self, sender: Optional[str] = None) -> set:
             """Provided by ``_CollectionLeftOut`` (leftout.py)."""
             ...
@@ -106,7 +110,7 @@ class _CollectionIntrospection:
             "vector_degrade_reason": self.vector_degrade_reason,
             "vector_dim": self._vec_dim,
             # Of a closed collection: the keys that may use it besides the owner.
-            **({"only_keys": self._meta[_ONLY_KEYS]} if _ONLY_KEYS in self._meta else {}),
+            **self.told_only_keys(),
         }
 
     def vector_dim(self) -> Optional[int]:

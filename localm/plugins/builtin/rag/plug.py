@@ -1076,7 +1076,7 @@ async def rag_collections(request: Request):
     for n in names:
         peeked[n]["dim_mismatch"] = _dim_mismatch(peeked[n], active_dim)
         if owner:
-            peeked[n]["access"] = _access(peeked[n].pop("only_keys", None), keys)
+            peeked[n].update(_access(peeked[n].pop("only_keys", None), keys))
     return {"collections": [peeked[n] for n in names]}
 
 
@@ -1131,7 +1131,7 @@ async def rag_detail(name: str, request: Request):
     if sender is not None:
         peeked["name"] = name
     else:
-        peeked["access"] = _access(peeked.pop("only_keys", None), auth.keys_with(scopes.RAG_SEARCH))
+        peeked.update(_access(peeked.pop("only_keys", None), auth.keys_with(scopes.RAG_SEARCH)))
     # Best-effort, never a load.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
@@ -1143,14 +1143,15 @@ async def rag_detail(name: str, request: Request):
     return peeked
 
 
-def _access(only_keys: Optional[list], keys: dict) -> Optional[dict]:
-    """Who may use a collection with the list *only_keys*, for the owner: ``who`` ("all",
+def _access(only_keys: Optional[list], keys: dict) -> dict:
+    """Who may use a collection with the list *only_keys*, for the owner, as ``access``: ``who`` ("all",
     "owner" or "keys") and ``keys``, each of *keys* (``auth.keys_with``) as ``{"id", "name",
-    "may"}``. None when there are no keys."""
+    "may"}``. Empty when there are no keys."""
     if not keys:
-        return None
+        return {}
     told = [{"id": k["id"], "name": k["name"], "may": only_keys is None or h in only_keys} for h, k in keys.items()]
-    return {"who": "all" if only_keys is None else "keys" if any(k["may"] for k in told) else "owner", "keys": told}
+    who = "all" if only_keys is None else "keys" if any(k["may"] for k in told) else "owner"
+    return {"access": {"who": who, "keys": told}}
 
 
 @_router.put("/api/rag/collections/{name}/access")
@@ -1172,7 +1173,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
     except OSError as e:
         raise HTTPException(409, f"Nothing was changed for '{name}': its folder could not be moved, "
                                  f"another program may have one of its files open ({e.strerror or e}).") from e
-    return {"access": _access(only, keys)}
+    return _access(only, keys)
 
 
 @_add_router.delete("/api/rag/collections/{name}")

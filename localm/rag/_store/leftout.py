@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
+from localm.rag import store as _st
 from localm.debuglog import logger as _log
 from localm.models_folder import secret_entries_in
 
@@ -566,10 +567,15 @@ class _CollectionLeftOut:
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when only other keys
-        may use it (``_ONLY_KEYS``), not when it holds only
+        may use it (``_ONLY_KEYS``) or it is being closed to that key, not when it holds only
         documents that key is not shown, and not when it is empty and a key deleted it,
         unless a key made one of this name since."""
-        return self._shown_in(self._meta, sender)
+        return not _st.is_closing_to(self.name, sender) and self._shown_in(self._meta, sender)
+
+    def told_only_keys(self) -> dict:
+        """``{"only_keys": the keys that may use it besides the owner}``, empty for an open
+        collection."""
+        return {"only_keys": self._meta[_ONLY_KEYS]} if _ONLY_KEYS in self._meta else {}
 
     @classmethod
     def _shown_in(cls, meta: dict, sender: Optional[str]) -> bool:
