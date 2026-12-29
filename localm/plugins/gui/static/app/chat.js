@@ -576,12 +576,8 @@ export async function compactConversation(conv, signal = null) {
   let summary = earlier;
   // A placeholder assistant row shows "Compacting conversation..." until the
   // summary requests settle.
-  const box = $("chat-messages");
-  const pending = box ? addMessageRow(box, "assistant", "") : null;
-  if (pending) {
-    mountStatusIndicator(pending.body, t("chat.status.compacting"));
-    box.scrollTop = box.scrollHeight;
-  }
+  const pending = addLiveRow(conv);
+  mountStatusIndicator(pending.body, t("chat.status.compacting"));
   try {
     // Runs the passes oldest first; an empty reply ends them with no summary.
     for (const group of groups) {
@@ -595,10 +591,8 @@ export async function compactConversation(conv, signal = null) {
       if (!summary) break;
     }
   } finally {
-    if (pending) {
-      removeStatusIndicator(pending.body);
-      pending.row.remove();
-    }
+    removeStatusIndicator(pending.body);
+    pending.drop();
   }
   if (signal && signal.aborted) return false;
   if (older.some((m, i) => conv.messages[i] !== m)) return false;
@@ -2523,20 +2517,16 @@ export async function resolvePinnedModel(conv) {
 
 /** Removes the pin of *conv* and says in the chat that the model it named no
  *  longer exists, so the person can pick another. The row is not saved with
- *  the chat. Returns the row, or null when there is no chat on screen. */
+ *  the chat (see showLiveRow). */
 export function showPinnedGone(conv) {
   const gone = conv.pinnedModel;
   delete conv.pinnedModel;
   saveConversations(conv);
   syncPinModelToggle(conv);
-  const box = $("chat-messages");
-  if (!box) return null;
   const row = el("div", "msg-row tool-event tool-notice-row");
   row.appendChild(el("div", "msg-role", t("chat.pinGone.label")));
   row.appendChild(el("div", "tool-notice", t("chat.pinGone.notice", { model: gone })));
-  box.appendChild(row);
-  box.scrollTop = box.scrollHeight;
-  return row;
+  showLiveRow(conv, row);
 }
 
 /** The name a model called *name* when it answered has now. */
@@ -4605,15 +4595,71 @@ export function updateUsageDisplay(usage) {
   }
 }
 
-const liveRows = new Set();
+// The unsaved rows of each conversation, as { row, under }. `under` is the
+// message a row belongs to; a row without it stays whatever message follows.
+const liveRows = new WeakMap();
+// Every row now in liveRows.
+const keptRows = new WeakSet();
+
+function keepRow(conv, entry) {
+  liveRows.set(conv, [...(liveRows.get(conv) || []), entry]);
+  keptRows.add(entry.row);
+  return () => dropRow(conv, entry.row);
+}
+
+function dropRow(conv, row) {
+  liveRows.set(conv, (liveRows.get(conv) || []).filter((e) => e.row !== row));
+  keptRows.delete(row);
+  row.remove();
+}
+
+/** The unsaved rows of *conv* that still belong to its last message; the others
+ *  are dropped. */
+function standingRows(conv) {
+  const last = conv.messages.at(-1);
+  for (const { row, ...e } of liveRows.get(conv) || []) {
+    const same = e.under === last || (last && e.under && last.id && last.id === e.under.id);
+    if ("under" in e && !same) dropRow(conv, row);
+  }
+  return (liveRows.get(conv) || []).map((e) => e.row);
+}
 
 /** Keeps *row*, an unsaved status bubble of *conv* (a running media
  *  generation), on screen across re-renders of the chat. Returns the function
- *  that stops keeping it. */
+ *  that takes it away. */
 export function trackLiveRow(conv, row) {
-  const entry = { conv, row };
-  liveRows.add(entry);
-  return () => { liveRows.delete(entry); };
+  return keepRow(conv, { row });
+}
+
+/** Puts *row*, an unsaved row of *conv*, below its last message: at once when that
+ *  chat is on screen, and each time it is opened, until its last message is another
+ *  one or its next reply starts. Returns the function that takes the row away. */
+export function showLiveRow(conv, row) {
+  const drop = keepRow(conv, { row, under: conv.messages.at(-1) });
+  const box = $("chat-messages");
+  if (box && conv === currentConv()) {
+    box.insertBefore(row, box.querySelector(".msg-row.queued"));
+    box.scrollTop = box.scrollHeight;
+  }
+  return drop;
+}
+
+/** An empty assistant bubble of *conv*, shown as showLiveRow does. Returns what
+ *  addMessageRow returns, and `drop`, which takes it away. */
+export function addLiveRow(conv, opts = {}) {
+  const made = addMessageRow(el("div"), "assistant", "", opts);
+  return { ...made, drop: showLiveRow(conv, made.row) };
+}
+
+/** True while *row*, given to showLiveRow, stands in *conv* and that chat is on
+ *  screen. */
+export function liveRowStands(conv, row) {
+  return conv === currentConv() && standingRows(conv).includes(row);
+}
+
+/** Takes away the rows showLiveRow put into *conv*. */
+export function dropLiveRows(conv) {
+  for (const e of liveRows.get(conv) || []) if ("under" in e) dropRow(conv, e.row);
 }
 
 export function renderChat() {
@@ -4722,7 +4768,7 @@ export function renderChat() {
     });
   });
   if (pending) box.appendChild(buildPendingBranchRow(pending));
-  for (const entry of liveRows) if (entry.conv === conv) box.appendChild(entry.row);
+  for (const row of standingRows(conv)) box.appendChild(row);
   // R31: only re-pin to the bottom when the user has not scrolled up. This tail
   // runs on every re-render (incl mid-stream web/finalize), so an unconditional
   // scroll here used to yank a reader back down while a reply was still streaming.
@@ -5406,7 +5452,8 @@ export function createStatusIndicator(text, isWarn = false) {
   return el;
 }
 
-/** Mount a status indicator into a message body and start its 1s elapsed timer. */
+/** Mount a status indicator into a message body and start its 1s elapsed timer,
+ *  which runs while the body is on the page or in a row kept for a chat. */
 export function mountStatusIndicator(bodyEl, text, isWarn = false) {
   if (!bodyEl) return null;
   removeStatusIndicator(bodyEl);
@@ -5415,7 +5462,7 @@ export function mountStatusIndicator(bodyEl, text, isWarn = false) {
   const t0 = Date.now();
   const timerEl = ind.querySelector(".status-timer");
   const intervalId = setInterval(() => {
-    if (!ind.isConnected) {
+    if (!ind.isConnected && !keptRows.has(ind.closest(".msg-row"))) {
       clearInterval(intervalId);
       return;
     }
