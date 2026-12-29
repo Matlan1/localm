@@ -27,12 +27,19 @@ def _no_pre_compaction_flush():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _folder(tmp_path):
+    """The project folder of the agents that ``_make_agent`` builds in a test."""
+    _make_agent.folder = tmp_path
+
+
 # ---------------------------------------------------------------------------
 #  Minimal Agent factory
 # ---------------------------------------------------------------------------
 
 def _make_agent(**kwargs) -> Agent:
-    """Create an Agent with a mock backend - no real LLM, no filesystem writes."""
+    """Create an Agent with a mock backend - no real LLM. Its folder is a real, empty one:
+    ``open()`` takes a MagicMock for file number 1 and closes that file afterwards."""
     backend = MagicMock()
     backend.model_id = "test-model"
     backend.chat.return_value = "Summary of the session."
@@ -45,7 +52,7 @@ def _make_agent(**kwargs) -> Agent:
         MockPM.build.return_value.file_count.return_value = 0
         agent = Agent(
             backend=backend,
-            cwd=MagicMock(),
+            cwd=_make_agent.folder,
             **kwargs,
         )
 
