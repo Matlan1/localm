@@ -26,6 +26,49 @@ _PYTHONS = ((3, 12),)
 _WAIT_S, _MCP_WAIT_S, _NAME_S = 3600.0, 60.0, 60.0
 
 
+#: {signal number: the handler before} of the stop signals the server a restart started
+#: heeds until localm.restart_record.restore_signals gives them back.
+_restart_stops: dict = {}
+
+
+def _heed_restart_stops(argv=None) -> None:
+    """In a process a restart started (``LOCALM_RESTART_RECORD``): in the server (a
+    ``gui`` or ``serve`` command) have Ctrl+C, SIGTERM, SIGHUP and SIGBREAK delete the
+    restart's record before they do what they did before, then, in every such process,
+    let through the stop signals the old server held back over its re-exec."""
+    named = os.environ.get("LOCALM_RESTART_RECORD", "")
+    if not named:
+        return
+    import signal
+    argv = sys.orig_argv if argv is None else argv
+    if not _restart_stops and "--multiprocessing-fork" not in argv and ("gui" in argv or "serve" in argv):
+        def stopped(number, frame):
+            try:
+                os.unlink(named)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                _say(f"{named}: {e}")
+            before = _restart_stops.get(number, signal.SIG_DFL)
+            signal.signal(number, before)
+            if callable(before):
+                before(number, frame)
+            elif before != signal.SIG_IGN:
+                signal.raise_signal(number)
+
+        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
+            number = getattr(signal, name, None)
+            if number is None:
+                continue
+            try:
+                _restart_stops[number] = signal.signal(number, stopped)
+            except (ValueError, OSError) as e:
+                _say(f"{name} cannot be handled: {e}")
+    if hasattr(signal, "pthread_sigmask"):
+        signal.pthread_sigmask(signal.SIG_UNBLOCK,
+                               [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+
+
 def _gate(me=None) -> bool:
     """Whether the files of localm may have been replaced while this waited. *me* is the
     :class:`localm.procs.Entry` of this process."""
@@ -100,13 +143,6 @@ def _gate(me=None) -> bool:
             if window or (code != 3 and not _held(folder)) or time.monotonic() >= end:
                 sys.exit(1)
     except KeyboardInterrupt:
-        # A stop by a person during a restart: nothing starts the server again.
-        named = os.environ.get("LOCALM_RESTART_RECORD")
-        if named and os.path.lexists(named):
-            try:
-                os.unlink(named)
-            except OSError as e:
-                _say(f"{named}: {e}")
         sys.exit(130)
     finally:
         os.environ.pop("LOCALM_UPDATE_PRIMARY", None)
@@ -283,6 +319,7 @@ def _release_launcher() -> None:
 if __name__ == "__main__":
     _gate()
 else:
+    _heed_restart_stops()
     _release_launcher()
     # Without a localm.procs that imports and has enter and current (an update into a
     # release without this gate takes it out, or puts that release's own in place, just

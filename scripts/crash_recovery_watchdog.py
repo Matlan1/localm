@@ -374,11 +374,18 @@ def watch_restart(*, pid: int, server_start: Optional[str], crash_dir: Path, ins
         body = probe_whoami(host, port, scheme, request_timeout)
         return bool(body and body.get("instance_id") not in (None, instance_id))
 
+    def drop() -> None:
+        for _ in range(10):
+            try:
+                record.unlink(missing_ok=True)
+                return
+            except OSError as e:
+                error = e
+                time.sleep(0.1)
+        _log(log_path, f"{record.name} cannot be deleted: {error}")
+
     def done_elsewhere() -> int:
-        try:
-            record.unlink(missing_ok=True)
-        except OSError as e:
-            _log(log_path, f"{record.name} cannot be deleted: {e}")
+        drop()
         _log(log_path, "another LocaLM answers on this address; nothing to start")
         return EXIT_OK
 
@@ -410,7 +417,7 @@ def watch_restart(*, pid: int, server_start: Optional[str], crash_dir: Path, ins
             stopped = (relaunched[-1].returncode in (*_CONSOLE_STOPS, *_SIGNAL_STOPS) if relaunched
                        else successor.stopped_by_a_person())
             if stopped:
-                record.unlink(missing_ok=True)
+                drop()
                 _log(log_path, "the new server was stopped from its console; not starting it again")
                 return EXIT_OK
             data = read_record(record) or data

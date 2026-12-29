@@ -263,8 +263,10 @@ def clear_crash_marker(home=None, instance_id: Optional[str] = None) -> None:
     from localm import restart_record
     try:
         d = _br._crash_dir(home)
-        # A clean stop: the restart this process came from is over, too.
-        restart_record.done()
+        # A clean stop of a server still starting after a restart ends that restart. In
+        # a server that is restarting, the variable for the next process stays.
+        if restart_record.pending():
+            restart_record.done()
         restart_record.cancel(d, [instance_id])
         marker = _crash_marker_path(d, instance_id)
         try:

@@ -95,6 +95,8 @@ _active_runs = 0
 _stop_requested = False
 # The current run_server() call has finished serving and is disarming.
 _stopping = False
+# A shutdown was asked of the server of the current run_server() call.
+_stop_noted = False
 # One callable per server currently serving, each ending that server's serve.
 _stop_hooks: list[Callable[[], None]] = []
 
@@ -134,6 +136,27 @@ def stopping() -> bool:
     return any(getattr(s, "should_exit", False) for s in list(_servers))
 
 
+def note_stop() -> None:
+    """Remember that a shutdown was asked of the server being served, before it happens,
+    so that a restart under way does not go on. Nothing when none is served."""
+    global _stop_noted
+    if _active_runs > 0:
+        _stop_noted = True
+
+
+def stop_asked() -> bool:
+    """Whether a stop was asked of the server being served: by a signal, Ctrl+C or
+    :func:`note_stop`."""
+    return stopping() or (_active_runs > 0 and (_stop_requested or _stopping or _stop_noted))
+
+
+def _a_stop_ends_a_restart() -> None:
+    """A stop of a server still starting after a restart: nothing starts it again."""
+    from localm import restart_record
+    if restart_record.pending():
+        restart_record.done()
+
+
 def _track_server(server, serve_task) -> None:
     """Make uvicorn *server* stoppable by _request_stop until *serve_task*
     (its serve() task) is done. A stop requested earlier in the current
@@ -152,6 +175,7 @@ def _request_stop() -> None:
     its stop hook; once the active run_server() call is disarming, only record
     it. Does nothing when no run_server() call is active."""
     global _stop_requested
+    _a_stop_ends_a_restart()
     if _active_runs <= 0:
         return
     _stop_requested = True
@@ -597,13 +621,14 @@ def run_server(
     import uvicorn
 
     from localm import bugreport, restart_record
-    global _active_runs, _stop_requested, _stopping, _guard
+    global _active_runs, _stop_requested, _stopping, _stop_noted, _guard
     # Report a prior hard crash, then arm the crash guard for this run. Disarmed
     # in the finally on a clean exit. instance_id scopes the marker to this
     # instance. *app* is a generic ASGI callable, so .state is read via getattr.
     instance_id = getattr(getattr(app, "state", None), "instance_id", None)
     _stop_requested = False
     _stopping = False
+    _stop_noted = False
     _active_runs += 1
     try:
         with route_stop_signals():

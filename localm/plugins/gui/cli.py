@@ -1759,11 +1759,8 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
     Returns once the server thread has ended."""
     import signal
     import socket
-    from localm import appface, portmux, restart_record
+    from localm import appface, portmux
     from localm.inference import http_server as hs
-
-    # Before the window's own Ctrl+C handling looks at the signals.
-    restart_record.restore_signals()
 
     def quit_app():
         server_stopped.set()

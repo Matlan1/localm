@@ -29,11 +29,10 @@ ENV = "LOCALM_RESTART_RECORD"
 _PREFIX = "server-restart."
 #: A record with no living watchdog and no living successor is left over after this.
 _LEFTOVER_AFTER_S = 120.0
-_STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK")
+_STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP")
 
-#: The record this process came from, and the handlers :func:`take_over` replaced.
+#: The record this process came from.
 _own: Path | None = None
-_previous: dict = {}
 
 
 def path(crash_dir, instance_id: str) -> Path:
@@ -83,12 +82,11 @@ def hand_over(crash_dir, instance_id: str, *, port, root_dir, watchdog_pid,
 
 def take_over(argv) -> None:
     """Called at the start of the command line (``localm/cli/__init__.py``) with
-    ``sys.orig_argv``. In a process a restart started (``LOCALM_RESTART_RECORD`` set):
-    in the server (a ``gui`` or ``serve`` command) write this process into the record
-    and, until :func:`restore_signals`, have Ctrl+C, SIGTERM, SIGHUP and SIGBREAK delete
-    it before they do what they did before; in every such process the stop signals the
-    old server held back are let through. A record that is gone was deleted by a stop:
-    the server then ends with status 0. Raises nothing but that SystemExit."""
+    ``sys.orig_argv``. In the server a restart started (``LOCALM_RESTART_RECORD`` set, a
+    ``gui`` or ``serve`` command): write this process into the record. A record that is
+    gone was deleted by a stop: the server then ends with status 0. Stop signals are the
+    package root's (``localm._heed_restart_stops``). Raises nothing but that
+    SystemExit."""
     global _own
     named = os.environ.get(ENV, "")
     if not named:
@@ -107,17 +105,20 @@ def take_over(argv) -> None:
         data["successor"] = {"pid": os.getpid(),
                              "identity": procid.process_start_identity(os.getpid())}
         _own = record
-        _handle_stops()
         # Written into the file that is there: one deleted meanwhile is not made again.
         with open(record, "r+", encoding="utf-8") as f:
             f.write(json.dumps(data))
             f.truncate()
+        # A stop that read the record before this was written has moved it away.
+        if not os.path.lexists(record):
+            _stopped_before_the_start()
     except FileNotFoundError:
         _stopped_before_the_start()
     except Exception as e:
         print(f"[localm] the record of this restart cannot be updated: {e}", file=sys.stderr)
     finally:
-        _unblock()
+        import localm
+        localm._heed_restart_stops(argv)
 
 
 def _stopped_before_the_start() -> None:
@@ -126,41 +127,19 @@ def _stopped_before_the_start() -> None:
     sys.exit(0)
 
 
-def _handle_stops() -> None:
-    for name in _STOP_SIGNALS:
-        number = getattr(signal, name, None)
-        if number is None:
-            continue
-        try:
-            _previous[number] = signal.signal(number, _stopped)
-        except (ValueError, OSError):
-            continue
-
-
-def _stopped(number, frame) -> None:
-    """A person's stop before this server is armed: delete the record, then do what the
-    signal did before."""
-    before = _previous.get(number, signal.SIG_DFL)
-    _delete(_own)
-    restore_signals()
-    if callable(before):
-        before(number, frame)
-    elif before != signal.SIG_IGN:
-        signal.raise_signal(number)
-
-
 def restore_signals() -> None:
-    """Give the signals :func:`take_over` handles their earlier handlers. On the main
-    thread only, where a handler can be set; elsewhere nothing happens and they stay
-    handled. Never raises."""
+    """Give the stop signals the package root handles for a restart their earlier
+    handlers. On the main thread only, where a handler can be set; elsewhere nothing
+    happens and they stay handled. Never raises."""
     if threading.current_thread() is not threading.main_thread():
         return
-    while _previous:
-        number, before = _previous.popitem()
+    import localm
+    while localm._restart_stops:
+        number, before = localm._restart_stops.popitem()
         try:
             signal.signal(number, before if before is not None else signal.SIG_DFL)
-        except (ValueError, OSError, TypeError):
-            continue
+        except (ValueError, OSError, TypeError) as e:
+            print(f"[localm] signal {number} keeps its restart handler: {e}", file=sys.stderr)
 
 
 def block_stops():
@@ -177,12 +156,6 @@ def unblock_stops(before) -> None:
     """Undo :func:`block_stops` after a re-exec that did not happen."""
     if before is not None:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
-
-
-def _unblock() -> None:
-    if hasattr(signal, "pthread_sigmask"):
-        signal.pthread_sigmask(signal.SIG_UNBLOCK,
-                               [getattr(signal, n) for n in _STOP_SIGNALS if hasattr(signal, n)])
 
 
 def pending() -> bool:

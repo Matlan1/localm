@@ -5180,9 +5180,13 @@ def _hang_restart_action(app) -> None:
     port = getattr(app.state, "instance_port", None)
     instance_id = getattr(app.state, "instance_id", None)
 
+    from localm import bugreport as _guard_state
+    armed = instance_id is not None and _guard_state.armed_instance_id() == instance_id
+    ran: list = []
+
     def _graceful() -> None:
         try:
-            _do_restart(port=port, instance_id=instance_id)
+            ran.append(_do_restart(port=port, instance_id=instance_id))
         except Exception:
             _dbg_swallow("graceful restart during hang recovery failed; "
                          "forcing re-exec", level="warning")
@@ -5191,7 +5195,8 @@ def _hang_restart_action(app) -> None:
                          daemon=True)
     t.start()
     t.join(45.0)
-    if card_restart.is_set():
+    # Another restart is under way, or a stop ended this one.
+    if card_restart.is_set() or ran == [False] or _stopped_meanwhile(instance_id, armed):
         return
     # _do_restart ends in os.execv, which never returns - so reaching this
     # line at all means the graceful path raised or wedged. Force it.
@@ -5226,7 +5231,7 @@ def _hang_restart_action(app) -> None:
         pass
     _mark_fds_noninheritable()
     _set_restart_env()
-    _execv_restart(port, instance_id, watched=watched)
+    _execv_restart(port, instance_id, watched=watched, armed=armed)
 
 
 def _diagnostics_allowed() -> bool:
@@ -6765,6 +6770,12 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     # The teardown lets loads run again when it does not end the process; this
     # one does, so nothing may start one from before the teardown to the exit.
     PROCESS_ENDING.set()
+    # A restart that has written its record does not start the server again.
+    try:
+        from localm import bugreport, restart_record
+        restart_record.cancel(bugreport._crash_dir(home=None), [instance_id])
+    except Exception:
+        _dbg_swallow("deleting the record of a restart at shutdown failed", level="warning")
     try:
         _shutdown_teardown(instance_id=instance_id)
         end_process(0)
@@ -6779,6 +6790,10 @@ def _request_shutdown(delay: float = 0.25, *,
     see _do_shutdown's docstring."""
     import threading
     import time as _t
+
+    from localm import portmux
+    # At once: a restart under way must not start the server again.
+    portmux.note_stop()
 
     def _run():
         _t.sleep(delay)
@@ -6917,9 +6932,28 @@ def _mark_fds_noninheritable() -> None:
         pass  # never let fd hygiene block the restart
 
 
-@_media_runs_again()
+#: Held while a restart is under way: a second one returns at once.
+_restart_running = threading.Lock()
+
+
 def _do_restart(*, port: Optional[int] = None,
-                instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
+                instance_id: Optional[str] = None, update=None, card: bool = False) -> bool:
+    """:func:`_restart_once`, one at a time. Returns False when another restart is under
+    way and this one did nothing."""
+    if not _restart_running.acquire(blocking=False):
+        from localm.debuglog import logger as _dbg
+        _dbg.info("already restarting")
+        return False
+    try:
+        _restart_once(port=port, instance_id=instance_id, update=update, card=card)
+    finally:
+        _restart_running.release()
+    return True
+
+
+@_media_runs_again()
+def _restart_once(*, port: Optional[int] = None,
+                  instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
     """Restart this server IN PLACE. Unload the model FIRST (clean native
     teardown, like _do_shutdown - a hard re-exec while it is loaded can segfault),
     clear the crash marker so this intentional restart is not reported as a crash,
@@ -7184,11 +7218,8 @@ def _do_restart(*, port: Optional[int] = None,
 
     if update is not None:
         _hand_off_update(update, port)
-    if watched and _stopped_meanwhile(instance_id, armed):
-        from localm.debuglog import logger as _dbg
-        _dbg.info("LocaLM was stopped while it was restarting; not starting it again")
-        return
-    _execv_restart(port, instance_id, update_steps_done=not deferred, watched=watched)
+    _execv_restart(port, instance_id, update_steps_done=not deferred, watched=watched,
+                   armed=armed)
 
 
 def _hand_off_update(prepared, port: Optional[int]) -> None:
@@ -7365,11 +7396,12 @@ def _resume_after_failed_restart() -> None:
 
 
 def _stopped_meanwhile(instance_id: Optional[str], armed: bool) -> bool:
-    """Whether a person stopped this server while it was tearing down for a restart: it
-    is ending, or the crash guard that was armed for it has been cleared."""
-    from localm import bugreport
+    """Whether this server was stopped while it was restarting: it is ending, a stop was
+    asked of it, or the crash guard that was armed for it has been cleared."""
+    from localm import bugreport, portmux
     from localm.vram import PROCESS_ENDING
-    return PROCESS_ENDING.is_set() or (armed and bugreport.armed_instance_id() != instance_id)
+    return (PROCESS_ENDING.is_set() or portmux.stop_asked()
+            or (armed and bugreport.armed_instance_id() != instance_id))
 
 
 def _same_version() -> bool:
@@ -7405,7 +7437,8 @@ def _hand_restart_to_the_watchdog(port: Optional[int], instance_id: str) -> bool
 
 
 def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
-                   update_steps_done: bool = False, watched: bool = False) -> None:
+                   update_steps_done: bool = False, watched: bool = False,
+                   armed: bool = False) -> None:
     """Remove this instance's own registry entry, then re-exec this server with
     os.execv. The re-exec'd process registers under a new instance id.
 
@@ -7421,7 +7454,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
 
     With *watched*, the crash watchdog keeps watching over the re-exec
     (:func:`_hand_restart_to_the_watchdog`); the stop signals are held back until the
-    next process has its handlers.
+    next process has its handlers. A stop asked meanwhile (:func:`_stopped_meanwhile`,
+    with *armed* whether the crash guard was armed when the restart began) ends the
+    restart here: nothing is re-executed and the record is deleted.
 
     When the re-exec raises, every variable the restart set (_set_restart_var) gets
     the value it had before, the entry is written back, the session recorder and the
@@ -7448,6 +7483,16 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         if watched and instance_id and _hand_restart_to_the_watchdog(port, instance_id):
             blocked = restart_record.block_stops()
         procs.ended(os.getpid())
+        # A stop sets its flag before it deletes a record, and the record is written
+        # before the flags are read: a stop is seen here, or takes the record with it.
+        if watched and _stopped_meanwhile(instance_id, armed):
+            from localm.debuglog import logger as _dbg
+            _dbg.info("LocaLM was stopped while it was restarting; not starting it again")
+            restart_record.unblock_stops(blocked)
+            restart_record.cancel(bugreport._crash_dir(home=None), [instance_id])
+            _put_restart_env_back()
+            instances.restore_own(removed)
+            return
         # os.execv, not os.execve: on Windows the C runtime's execve crashes this
         # process when its environment has no "=X:" drive entry.
         # See test_a_restart_without_drive_entries_starts_the_server_again.

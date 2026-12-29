@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+import localm
 from localm import bugreport, instances, procid, restart_record
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +32,7 @@ def _load_wd():
 def clean(monkeypatch):
     monkeypatch.delenv(restart_record.ENV, raising=False)
     monkeypatch.setattr(restart_record, "_own", None)
-    monkeypatch.setattr(restart_record, "_previous", {})
+    monkeypatch.setattr(localm, "_restart_stops", {})
     yield
     restart_record.restore_signals()
 
@@ -120,12 +121,12 @@ def test_ctrl_c_before_the_server_is_armed_deletes_the_record_and_still_interrup
 def test_kill_before_the_server_is_armed_deletes_the_record_and_still_ends(crash_dir):
     _marker(crash_dir)
     record = _hand_over(crash_dir)
-    code = ("import os, signal; from localm import restart_record as r\n"
-            "r.take_over(['python', '-m', 'localm', 'gui'])\n"
+    # "gui" on the command line: the package heeds the stops as it is imported.
+    code = ("import os, signal; import localm\n"
             "os.kill(os.getpid(), signal.SIGTERM)\n"
             "import time; time.sleep(10)\n")
-    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, restart_record.ENV: str(record)},
-                          cwd=ROOT, timeout=60)
+    done = subprocess.run([sys.executable, "-c", code, "gui"],
+                          env={**os.environ, restart_record.ENV: str(record)}, cwd=ROOT, timeout=60)
     assert done.returncode == -signal.SIGTERM and not record.exists()
 
 
@@ -393,7 +394,7 @@ def test_the_signals_are_handed_back_on_the_main_thread_only(crash_dir, monkeypa
     worker = threading.Thread(target=restart_record.restore_signals)
     worker.start()
     worker.join()
-    assert signal.getsignal(signal.SIGTERM) is restart_record._stopped
+    assert signal.getsignal(signal.SIGTERM) is not before
     restart_record.restore_signals()
     assert signal.getsignal(signal.SIGTERM) is before
 
@@ -489,3 +490,72 @@ def test_localm_stop_also_ends_what_a_waiting_start_runs(tmp_path, monkeypatch):
     finally:
         start.kill()
         start.wait()
+
+
+def test_a_stop_after_the_record_was_written_stops_the_re_exec(server, crash_dir, monkeypatch):
+    from localm import portmux
+    _marker(crash_dir)
+    monkeypatch.setattr(server, "_set_restart_env", lambda: None)
+    # Asked while the record is being written, as a stop from another thread is.
+    monkeypatch.setattr(portmux, "stop_asked",
+                        lambda: not (crash_dir / "server-crash.abc.marker").exists())
+    monkeypatch.setattr(os, "execv", lambda *a: pytest.fail("restarted after a stop"))
+    server._execv_restart(8642, "abc", watched=True)
+    assert not restart_record.path(crash_dir, "abc").exists()
+    assert restart_record.ENV not in os.environ
+
+
+def test_a_stop_in_the_old_server_leaves_the_variable_for_the_next_process(crash_dir, monkeypatch):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    monkeypatch.setattr(bugreport, "_crash_dir", lambda home=None: crash_dir)
+    bugreport.clear_crash_marker(instance_id="abc")
+    assert not record.exists() and os.environ[restart_record.ENV] == str(record)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="an open file cannot be renamed there")
+def test_a_stop_that_takes_the_record_while_it_is_written_ends_the_new_server(crash_dir, monkeypatch):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    dumps = json.dumps
+
+    def stop_then_dump(data, **kw):
+        restart_record.cancel(crash_dir, ["abc"])
+        return dumps(data, **kw)
+    monkeypatch.setattr(restart_record.json, "dumps", stop_then_dump)
+    with pytest.raises(SystemExit) as ended:
+        restart_record.take_over(GUI)
+    assert ended.value.code == 0
+
+
+def test_a_second_restart_returns_while_one_runs(server, monkeypatch):
+    seen = []
+
+    def once(**kw):
+        seen.append(server._do_restart(port=8642, instance_id="abc"))
+    monkeypatch.setattr(server, "_restart_once", once)
+    assert server._do_restart(port=8642, instance_id="abc") is True
+    assert seen == [False]
+
+
+def test_a_shutdown_asked_of_the_served_server_is_remembered(monkeypatch):
+    from localm import portmux
+    monkeypatch.setattr(portmux, "_active_runs", 1)
+    monkeypatch.setattr(portmux, "_stop_requested", False)
+    monkeypatch.setattr(portmux, "_stopping", False)
+    monkeypatch.setattr(portmux, "_stop_noted", False)
+    assert not portmux.stop_asked()
+    portmux.note_stop()
+    assert portmux.stop_asked()
+
+
+def test_a_routed_stop_of_a_server_still_starting_ends_the_restart(crash_dir, monkeypatch):
+    from localm import portmux
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    restart_record.take_over(GUI)
+    portmux.request_stop()
+    assert not record.exists()
