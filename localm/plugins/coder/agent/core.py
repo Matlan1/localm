@@ -618,11 +618,11 @@ class Agent(
         # work tree.
         self._shell_baseline_captured: bool = False
         self._git_baseline: Optional[frozenset] = None
-        # The files a command changed, each with what stood for its content before (None: it
-        # was not there), and the project as the last look saw it (see _look_at_files).
+        # What commands changed, with its content before, and the last look (_look_at_files).
         self._by_commands: dict[str, object] = {}
         self._files_seen: Optional[dict[str, object]] = None
-        self._looked_at = 0.0
+        self._looks = True          # False once a look at this folder told nothing
+        self._jobs_over: set = set()       # those the last look found ended
         # The names of the calls whose command may have written files that no look showed.
         self._unrecorded: list[str] = []
         # For the session record: shell commands run since the baseline above

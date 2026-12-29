@@ -11,7 +11,6 @@ import datetime
 import difflib
 import json
 import threading
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -126,8 +125,9 @@ class _PersistenceMixin:
         _by_commands: dict[str, object]
         _files_seen: dict[str, object] | None
         def _cancel_check(self) -> bool: ...
-        def _has_shell_jobs(self, since: float = 0.0) -> bool: ...
-        _looked_at: float
+        def _has_shell_jobs(self) -> bool: ...
+        _jobs_over: set
+        _looks: bool
         _unrecorded: list[str]
 
     _activated_tools: frozenset
@@ -503,25 +503,34 @@ class _PersistenceMixin:
 
     def _look_at_files(self, ran: bool = False) -> bool:
         """Look at the files of the project, and keep in ``_by_commands`` those that changed since
-        the last look: with *ran*, right after a command ended, or when a background job of this
-        session ran since then. Otherwise what changed is no command's work. A file that is
-        again as it was before the commands is dropped. Whether any changed; False too when it
-        cannot be told: after a stop, or in a folder with too many files."""
+        the last look: with *ran*, right after a command ended, or when a background job or what
+        a command left running ran since then, or may have. A file that is again as it was before
+        them is dropped, and a cache is left out. Whether any changed; False too when it cannot be
+        told: after a stop, or in a folder with too many files, which is not looked at again."""
+        if not self._looks:
+            return False
+        from .. import leftovers
+        from ..jobs_run import run_jobs, runs
         from ..predone_checks import Watch, _Stopped
+        from .loop import _CACHE_DIRS
         watch = self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch())
-        last, jobs, self._looked_at = self._files_seen, self._has_shell_jobs(self._looked_at), time.time()
+        last, (found, problem) = self._files_seen, run_jobs(self) if self._has_shell_jobs() else ([], "")
+        jobs = leftovers.pending() or bool(problem) or any(rec.get("id") not in self._jobs_over for rec in found)
+        self._jobs_over = {rec.get("id") for rec in found if not runs(rec)}
         try:
-            now = self._files_seen = watch.look(self.cwd, None if ran else self._cancel_check)
+            now = self._files_seen = watch.look(self.cwd, self._cancel_check if last is None and not ran else None)
+            self._looks = now is not None
         except _Stopped:
             now = self._files_seen = None
         if last is None or now is None or not (ran or jobs):
+            self._unrecorded += ["run_shell_background"] if last is not None and now is None and jobs else []
             return False
         changed = [file for file in last.keys() | now.keys() if last.get(file) != now.get(file)]
         for file in changed:
-            if self._by_commands.setdefault(file, last.get(file)) == now.get(file):
+            if self._by_commands.setdefault(file, last.get(file)) == now.get(file) or _CACHE_DIRS.intersection(file.split("/")):
                 del self._by_commands[file]
-        if changed and jobs:
-            self._unrecorded = [name for name in self._unrecorded if name != "run_shell_background"]
+        if changed and not ran and self._unrecorded.count("run_shell_background") == 1:
+            self._unrecorded.remove("run_shell_background")
         return bool(changed)
 
     def _git_status_map(self) -> dict[str, str] | None:

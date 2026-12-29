@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from localm.plugins.coder import leftovers
 from localm.plugins.coder.parser import ToolCall
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend
 
@@ -95,6 +96,7 @@ def test_a_removed_file_is_named_and_one_put_back_is_not(project):
 def test_what_changed_between_two_commands_is_not_theirs(project):
     agent = _agent(project, _Backend([]))
     _command(agent, _write("a.txt"))
+    leftovers.settle()
     (project / "notes.txt").write_text("by the person\n", encoding="utf-8")
     _command(agent, "print('nothing')\n")
     assert "1 file(s) changed while commands ran: a.txt" in _said(agent)
@@ -108,26 +110,43 @@ def test_what_a_test_run_wrote_after_a_command_is_named(project):
     assert "1 file(s) changed while commands ran: a.txt" in _said(agent)
 
 
-def test_a_change_while_a_job_runs_is_named(project):
-    agent = _agent(project, _Backend([]))
-    _command(agent, "print('nothing')\n")
-    with patch.object(agent, "_has_shell_jobs", return_value=True):
-        (project / "notes.txt").write_text("by the job\n", encoding="utf-8")
-        assert "1 file(s) changed while commands ran: notes.txt" in _said(agent)
+def _jobs(agent, *jobs):
+    """While entered, *jobs* are the shell jobs of the run of *agent*."""
+    return patch.multiple("localm.plugins.coder.jobs_run", run_jobs=lambda _: (list(jobs), None)), patch.object(agent, "_has_shell_jobs", return_value=True)
 
 
-def test_what_is_changed_after_a_job_ended_is_not_its(project):
+@pytest.mark.parametrize("ended", [{"state": "done", "left": 0}, {"state": "done", "left": 2}, {"state": "running", "left": 0}])
+def test_a_job_counts_until_a_look_saw_its_end(project, ended):
     agent = _agent(project, _Backend([]))
     _command(agent, "print('nothing')\n")
-    job = {"kind": "shell", "state": "done", "finished_at": 1.0, "left": 0}
-    with patch("localm.plugins.coder.background.JobRegistry.list_status", return_value=[job]):
-        assert agent._has_shell_jobs() and not agent._has_shell_jobs(2.0)
-        assert agent._has_shell_jobs(0.5)
-        (project / "notes.txt").write_text("by the person\n", encoding="utf-8")
-        assert "notes.txt" not in _said(agent)
-    for still in ({**job, "left": 1}, {**job, "state": "running", "finished_at": None}):
-        with patch("localm.plugins.coder.background.JobRegistry.list_status", return_value=[still]):
-            assert agent._has_shell_jobs(2.0)
+    leftovers.settle()
+    going, over = {"id": "j", **ended}, {"id": "j", "state": "done", "left": 0}
+    for job, name, counts in ((going, "a.txt", True), (over, "notes.txt", ended != {"state": "done", "left": 0}), (over, "gr\u00fc\u00df e.txt", False)):
+        jobs, has = _jobs(agent, job)
+        with jobs, has:
+            (project / name).write_text("changed\n", encoding="utf-8")
+            assert (name in _said(agent)) is counts
+
+
+def test_what_a_command_left_running_writes_before_it_is_found_is_named(project):
+    agent = _agent(project, _Backend([]))
+    _command(agent, "print('nothing')\n")
+    with patch.object(leftovers, "pending", return_value=True):
+        (project / "a.txt").write_text("late\n", encoding="utf-8")
+        assert "1 file(s) changed while commands ran: a.txt" in _said(agent)
+
+
+def test_a_job_whose_changes_are_named_is_not_called_unrecorded(project):
+    agent = _agent(project, _Backend([]))
+    _command(agent, "print('nothing')\n")
+    agent._unrecorded = ["run_shell_background"]
+    jobs, has = _jobs(agent, {"id": "j", "state": "running"})
+    with jobs, has:
+        (project / "a.txt").write_text("late\n", encoding="utf-8")
+        assert _said(agent) == "[session record: 1 file(s) changed while commands ran: a.txt]"
+        agent._unrecorded = ["run_shell_background"] * 2
+        (project / "notes.txt").write_text("late\n", encoding="utf-8")
+        assert "2 command(s) ran whose file changes are not recorded" in _said(agent)
 
 
 def test_caches_are_left_out_and_a_file_of_a_check_is_not(project):
@@ -150,17 +169,20 @@ def test_a_look_that_fails_forgets_nothing(project):
     (project / "notes.txt").write_text("edited before\n", encoding="utf-8")
     agent = _agent(project, _Backend([]))
     _command(agent, _write("notes.txt"))
-    with patch("localm.plugins.coder.predone_checks.Watch.look", return_value=None):
+    with patch("localm.plugins.coder.predone_checks.Watch.look", return_value=None) as look:
         _command(agent, _write("a.txt"))
+        _command(agent, "print('nothing')\n")
         said = _said(agent)
-    assert "2 file(s) changed while commands ran: a.txt, notes.txt; 1 command(s) ran" in said
+    assert "2 file(s) changed while commands ran: a.txt, notes.txt; 2 command(s) ran" in said
+    assert look.call_count == 1
 
 
-def test_a_stop_does_not_hide_what_the_stopped_command_did(project):
+def test_a_stop_ends_only_the_first_look(project):
     agent = _agent(project, _Backend([]))
-    _command(agent, "print('nothing')\n")
     with patch.object(agent, "_cancel_check", return_value=True):
-        (project / "a.txt").write_text("before the end of the stopped command\n", encoding="utf-8")
+        assert not agent._look_at_files() and agent._files_seen is None
+        agent._look_at_files(ran=True)
+        (project / "a.txt").write_text("by the stopped command\n", encoding="utf-8")
         assert agent._look_at_files(ran=True)
     assert "1 file(s) changed while commands ran: a.txt" in _said(agent)
 
@@ -174,8 +196,9 @@ def test_a_file_of_the_folder_before_keeps_its_whole_name(project, tmp_path):
     _call(agent, "edit_file", path="a.txt", old="one", new="1")
     agent.set_cwd(other)
     assert f"1 file(s) changed while commands ran: {(project / 'notes.txt').as_posix()}" in _said(agent)
-    _command(agent, "print('nothing')\n")
-    assert "1 file(s) changed while commands ran: " in _said(agent)
+    _command(agent, _write("a.txt"))
+    agent.set_cwd(project)
+    assert f"2 file(s) changed while commands ran: {(other / 'a.txt').as_posix()}, notes.txt" in _said(agent)
 
 
 def test_what_the_command_of_a_sub_agent_changed_is_named(project):

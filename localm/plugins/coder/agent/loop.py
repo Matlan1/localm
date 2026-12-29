@@ -3993,18 +3993,17 @@ class _LoopMixin:
                       if (self.cwd / p).exists())
 
     def _changed_by_commands(self, known: set) -> list[str]:
-        """Paths that changed while a shell command of this session ran (``_look_at_files``) and
-        are not as they were before, or are gone: without the *known* paths the write tools
-        recorded and without caches a test run leaves. Where the last look told nothing, with
-        those that are new in ``git status`` since the first command."""
-        if self._shell_baseline_captured and self._has_shell_jobs():
+        """Paths that changed while a shell command of this session ran (``_look_at_files``),
+        without the *known* ones the write tools recorded and without caches. Where the last look
+        told nothing, with those that are new in ``git status`` since the first command."""
+        if self._shell_baseline_captured and self._files_seen is not None:
             self._look_at_files()
         names = {*self._by_commands}
         if self._files_seen is None and self._shell_baseline_captured and self._git_baseline is not None:
             names |= set(self._git_status_map() or ()) - self._git_baseline
         found = []
         for path in sorted(names):
-            if any(part in _CACHE_DIRS for part in path.split("/")):
+            if path not in self._by_commands and any(part in _CACHE_DIRS for part in path.split("/")):
                 continue
             if path in known or (path.endswith("/")
                                  and any(k.startswith(path) for k in known)):
@@ -4012,13 +4011,12 @@ class _LoopMixin:
             found.append(path)
         return found
 
-    def _has_shell_jobs(self, since: float = 0.0) -> bool:
+    def _has_shell_jobs(self) -> bool:
         """Whether this run started a background shell job, here or on the
-        localm server that holds its jobs. With *since*, a job here that ended before that
-        time and left nothing running does not count."""
+        localm server that holds its jobs."""
         try:
             from ..background import get_registry
-            if any(st.get("kind") == "shell" and (st.get("left") or (st.get("finished_at") or since) >= since)
+            if any(st.get("kind") == "shell"
                    for st in get_registry().list_status(owner=self.job_owner)):
                 return True
         except Exception:
