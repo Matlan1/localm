@@ -402,7 +402,7 @@ def run_single_task(agent: Agent, task: str, typed: Optional[str] = None) -> Tas
     tool call was denied for want of a confirmation is not a success. A
     background sub-agent the run leaves behind is reported and then
     cancelled. *typed*: as in ``Agent.run_task``."""
-    response = agent.run_task(task, typed=typed)
+    response = agent.run_task(task, **({} if typed is None else {"typed": typed}))
     denied = tuple(agent.denied_unconfirmed)
     success = agent.last_run_ok
     warn_unfinished_background(agent)
