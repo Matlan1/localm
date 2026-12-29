@@ -127,18 +127,6 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path) or bool(isjunction and isjunction(path))
 
 
-def _link_target(link: str) -> str:
-    """The target of the link *link* as written in it (``os.readlink``), without the
-    ``\\\\?\\`` prefix of a drive path, and on POSIX with one leading slash where
-    it starts with several."""
-    target = os.readlink(link)
-    if target.startswith("\\\\?\\") and target[5:6] == ":":
-        return target[4:]
-    if os.name == "posix" and target.startswith("//"):
-        return "/" + target.lstrip("/")
-    return target
-
-
 def _first_link_target(path: str) -> Optional[str]:
     """*path* with its first symlink or junction component replaced by that
     link's target (read with ``os.readlink``, which does not open the target),
@@ -152,7 +140,9 @@ def _first_link_target(path: str) -> Optional[str]:
         if not os.path.lexists(current):
             return None
         if _is_link(current):
-            target = _link_target(current)
+            target = os.readlink(current)
+            if target.startswith("\\\\?\\") and target[5:6] == ":":
+                target = target[4:]
             if not os.path.isabs(target):
                 target = os.path.join(os.path.dirname(current), target)
             return os.path.abspath(os.path.join(target, *parts[i + 1:]))
@@ -256,7 +246,9 @@ def _posix_resolve(path: str) -> Optional[str]:
         hops += 1
         if hops > _MAX_LINK_HOPS:
             return None
-        target = _link_target(candidate)
+        target = os.readlink(candidate)
+        if target.startswith("\\\\?\\") and target[5:6] == ":":
+            target = target[4:]
         t_drive, t_rest = os.path.splitdrive(target)
         if is_unc_or_device_path(target) or (
                 t_drive and is_mapped_network_drive(t_drive + os.sep)):
@@ -330,11 +322,14 @@ def _dotdot_form(token: str, current: Optional[str]) -> Optional[str]:
 
 def _which_file(path: str, root: str) -> Optional[str]:
     """The file the absolute *path* names once every link on the way is followed, for a
-    project at *root*. None when a link leads in a circle or to a network place other than
-    the project's own drive or share (:func:`real_local`), which is never opened."""
+    project at *root*. On Windows, None when a link leads in a circle or to a network place
+    other than the project's own drive or share (:func:`real_local`), which is never
+    opened; POSIX has no such places, and a path with two leading slashes is a local one."""
     real = _local_realpath(path)
     if real is not None:
         return real
+    if os.name == "posix":
+        return os.path.realpath(path)
     local = real_local(path, root)
     return None if local is None else os.path.realpath(local)
 
