@@ -451,12 +451,19 @@ def test_the_menu_keeps_the_model_of_the_chat_over_a_launch_without_one(launcher
 
 
 @pytest.mark.parametrize("mode", ["chat", "coder"])
-def test_the_menu_opens_without_a_model_when_the_remembered_one_is_gone(
-        launcher, models, monkeypatch, tmp_path, mode):
-    models("alpha")
+def test_the_menu_takes_no_other_model_when_the_remembered_one_goes(launcher, models, monkeypatch, tmp_path, mode):
+    models("alpha", "beta")
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": mode, "model": "beta"})
     try:
-        assert app.model.get() == launcher.NO_MODEL_LABEL and app._build_command() is None
+        assert app.model.get() == "beta"
+        models("alpha")
+        app._refresh_models()
+        assert app.model.get() == launcher.NO_MODEL_LABEL and app._build_command() is None, "while it is open"
+    finally:
+        app.destroy()
+    app = _menu(launcher, monkeypatch, tmp_path, {"mode": mode, "model": "beta"})
+    try:
+        assert app.model.get() == launcher.NO_MODEL_LABEL and app._build_command() is None, "before it opens"
     finally:
         app.destroy()
 
