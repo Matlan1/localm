@@ -67,7 +67,7 @@ def _gpu_refusal(fmt: str) -> Optional[str]:
             f"{_ALTERNATIVE}")
 
 
-def _platform_refusal(fmt: str) -> Optional[str]:
+def _platform_refusal(fmt: str = "exl3") -> Optional[str]:
     """The sentence refusing a load on an operating system the plugin does not
     run on (anything but Linux), or None."""
     if sys.platform.startswith("linux"):
