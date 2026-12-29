@@ -258,8 +258,8 @@ def test_the_scan_in_one_folder_says_nothing_about_another_project(repo, tmp_pat
     other = tmp_path / "other"
     other.mkdir()
     toolchains._python_lists.clear()
-    assert toolchains.installed_pythons(exclude=repo / "backend") == ()
     assert [Path(tool.path).parent for tool in toolchains.installed_pythons(exclude=other)] == [scripts]
+    assert toolchains.installed_pythons(exclude=repo / "backend") == ()
 
 
 def test_a_uv_of_the_project_is_passed_over(repo, opened, tmp_path, monkeypatch):
