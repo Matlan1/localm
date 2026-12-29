@@ -71,7 +71,7 @@ def served(tmp_path, monkeypatch):
     for plugin in PAGES:
         app.state.plugin_manager.install(plugin)
     keys = {p: auth.create_key(f"guest-{p}", [p], plugin_scopes=[p])["key"] for p in PAGES}
-    keys["config"] = auth.create_key("guest-config", ["config:write"], allow_privileged=True)["key"]
+    keys["config"] = auth.create_key("guest-config", ["config:read", "config:write"], allow_privileged=True)["key"]
     keys["owner"] = OWNER_KEY
 
     monkeypatch.setattr(comfy_client, "_spawned_procs", {})
@@ -183,3 +183,20 @@ def test_the_openai_images_answer(served, monkeypatch, outcome):
     _no_private(said["image"])
     assert "ComfyUI" in said["image"] or "Another program" in said["image"], said["image"]
     assert owners in said["owner"], said["owner"]
+
+
+def test_the_status_and_stop_answers_of_a_held_port(served, monkeypatch):
+    _app, client, keys, folder = served
+    said = {}
+    for who in ("config", "owner"):
+        _fresh()
+        _outcome(monkeypatch, "held", folder)
+        status = client.get("/v1/comfy/status", headers=_bearer(keys[who]))
+        stopped = client.post("/v1/comfy/stop", headers=_bearer(keys[who]))
+        assert status.status_code == 200 and stopped.status_code == 200, (status.text, stopped.text)
+        said[who] = (status.json()["port_held"], stopped.json()["message"])
+    _no_private(json.dumps(said["config"]))
+    assert set(said["config"][0]) == {"message"}
+    assert said["config"][0]["message"].startswith("Another program") and said["config"][1].startswith("Another program")
+    assert (said["owner"][0]["pid"], said["owner"][0]["name"]) == (4711, "owner-holder.exe")
+    assert "4711" in said["owner"][0]["message"] and "4711" in said["owner"][1]
