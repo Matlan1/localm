@@ -769,7 +769,7 @@
   "coder.final.more": "{names} et {count} de plus",
   "coder.final.old": "déjà avant cette tâche",
   "coder.final.stale": "pas relancé depuis la dernière modification",
-  "coder.why.order": "votre tâche demande de ne rien lancer",
+  "coder.why.order": "votre tâche dit « {names} »",
   "coder.why.nothing": "« ne rien lancer » est activé",
   "coder.why.denied": "lancer des tests n'était pas autorisé",
   "coder.why.missing": "{names} n'est pas installé",
