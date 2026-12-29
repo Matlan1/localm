@@ -18,6 +18,20 @@ function infoLines(s) {
   return [...s.feedEl.querySelectorAll(".feed-info")].map((n) => n.textContent);
 }
 
+test("a line about work in progress is no warning, whatever a file is called", () => {
+  const { window } = loadApp();
+  const s = session(window);
+  const status = (text, phase) => window.handleCoderEvent(s, { type: "status", text, code: null, phase });
+  for (const text of ["Preparing write_file - test_failed.py", "worker: read_file(path='retrying.py')"]) {
+    status(text, text);
+    assert.equal(s.statusText, text);
+    assert.equal(s.statusWarn, false);
+  }
+  assert.deepEqual(infoLines(s), []);
+  status("worker: Loading failed, retrying on the CPU");
+  assert.deepEqual(infoLines(s), ["worker: Loading failed, retrying on the CPU"]);
+});
+
 const NOTICE = "This session changed files a passing check cannot vouch for - " +
   "review these by hand before trusting the result:\n  Test files (x):\n    - tests/test_a.py";
 const BREAKER = "[circuit breaker: run_shell failed 3 times in a row - stopping so you can take a look.]";

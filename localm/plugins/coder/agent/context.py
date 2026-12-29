@@ -982,7 +982,7 @@ class _ContextMixin:
 
         def _always_denied(self) -> list[str]: ...
 
-        def _say_progress(self, text: str) -> None: ...
+        def _say_progress(self, text: str, *, work: bool = False) -> None: ...
 
         name: str
         _loose_unasked: dict
@@ -3474,7 +3474,8 @@ ws     ::= [ \t\n\r]*
                         on_token=lambda piece: None,
                         on_reasoning=lambda piece: None,
                         on_status=progress.status,
-                        on_tool_progress=_CallProgress(self._say_progress),
+                        on_tool_progress=_CallProgress(
+                            lambda text: self._say_progress(text, work=True)),
                     )
                     self._record_prompt_usage(messages)
                     return reply

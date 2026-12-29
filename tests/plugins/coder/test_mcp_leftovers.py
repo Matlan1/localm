@@ -116,10 +116,12 @@ def _spec(folder, mode="shell"):
 
 def _wait_for(path, seconds=60):
     deadline = time.monotonic() + seconds
-    while not path.exists():
-        assert time.monotonic() < deadline, f"{path.name} never appeared"
+    while True:
+        try:
+            return path.read_text(encoding="utf-8")
+        except (FileNotFoundError, PermissionError) as e:
+            assert time.monotonic() < deadline, f"{path.name} could not be read: {e}"
         time.sleep(0.05)
-    return path.read_text(encoding="utf-8")
 
 
 def _wait_until_unlisted(pid, seconds=30):

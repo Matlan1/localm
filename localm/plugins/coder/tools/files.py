@@ -2859,16 +2859,16 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     )
 
 
-def search_replace_call_refusal(cwd: Path, args: dict, restricted: bool = False,
-                                allowed: _Allowed = None) -> Optional[str]:
-    """Why a ``search_replace`` call is certain to change nothing and fail, or
-    None. Writes nothing: it is the tool's own dry run."""
+def search_replace_preview(cwd: Path, args: dict, restricted: bool = False,
+                           allowed: _Allowed = None) -> Optional[ToolResult]:
+    """What a ``search_replace`` call would answer, from the tool's own dry run,
+    which writes nothing. None for a call that is a dry run itself or whose
+    arguments the tool cannot take."""
     pattern, replacement = args.get("pattern"), args.get("replacement")
     if not isinstance(pattern, str) or not isinstance(replacement, str) or flag_is_set(args.get("dry_run")):
         return None
-    result = tool_search_replace(cwd, pattern, replacement, args.get("glob") or "**/*",
-                                 dry_run=True, _restricted=restricted, _allowed=allowed)
-    return None if result.ok else result.output
+    return tool_search_replace(cwd, pattern, replacement, args.get("glob") or "**/*",
+                               dry_run=True, _restricted=restricted, _allowed=allowed)
 
 
 def pattern_in_files(pattern: str, files: Iterable[Path]) -> bool:

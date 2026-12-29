@@ -425,6 +425,7 @@ def tool_spawn_agent(
     if sink is not None:
         child.report_progress = True
         child.progress_sink = sink
+        child.work_sink = _parent_agent.child_progress_sink(name, work=True)
 
     try:
         result_text = child.run_task(full_task)
@@ -447,6 +448,7 @@ def tool_spawn_agent(
         if sink is not None:
             child.report_progress = True
             child.progress_sink = sink
+            child.work_sink = _parent_agent.child_progress_sink(name, work=True)
         result_text = child.run_task(retask)
     turns_used  = child.turns
 
