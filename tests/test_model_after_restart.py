@@ -138,3 +138,14 @@ def test_the_projector_of_the_command_line_stays_with_its_model(gui, tmp_path, m
     assert gui.engine.kwargs["mmproj_path"] == (str(projector) if gets else None)
     if model == "alpha":
         assert gui.app.state.engine_factory("beta").kwargs["mmproj_path"] == str(projector)
+
+
+def test_an_update_hands_it_on_to_the_version_it_starts(monkeypatch, tmp_path):
+    from localm import updater_handoff
+    from localm.update_mechanism import applier
+    told = json.dumps({"model": "alpha", "loaded": True})
+    monkeypatch.setenv(hs.RESTART_MODEL_ENV, told)
+    program = updater_handoff._env(tmp_path)
+    assert program[hs.RESTART_MODEL_ENV] == told
+    monkeypatch.setattr(os, "environ", program)
+    assert applier.Applier(tmp_path, "id", {"old": "1", "new": "2"}).env[hs.RESTART_MODEL_ENV] == told
