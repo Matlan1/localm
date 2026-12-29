@@ -5398,16 +5398,6 @@
                 }
             }
         ],
-        "./localm/plugins/coder/tools/git.py": [
-            {
-                "code": "reportOperatorIssue",
-                "range": {
-                    "startColumn": 10,
-                    "endColumn": 41,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./localm/plugins/coder/tools/parallel.py": [
             {
                 "code": "reportAttributeAccessIssue",

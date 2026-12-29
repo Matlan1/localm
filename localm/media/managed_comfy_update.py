@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from localm.config import load_config
+from localm import config as localm_config
 from localm.debuglog import logger
 from localm.media import comfy_patches
 from localm.media import managed_comfy as mc
@@ -336,7 +336,7 @@ def update_managed_comfy(cfg: Optional[dict] = None, *, on_progress: ProgressCb 
     is for a call the user did not start (:func:`prepare`). Returns an
     honest ProvisionResult: ``status`` is "updated" on success, "noop" when already at
     the pin (patches re-verified), else an error status with the prior install intact."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     repo = comfyui_repo or COMFYUI_REPO
     target = target_commit or COMFYUI_PINNED_COMMIT
     paths = mc.managed_comfy_paths()

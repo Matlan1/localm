@@ -15,7 +15,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import IO, Optional
+from typing import IO, Callable, Optional
 
 from .. import near_git
 from ..data_guard import real_local
@@ -158,18 +158,68 @@ def _not_run(result, command: str) -> Optional[str]:
 
 
 def _git(cwd: Path, *args: str, timeout: int = 10, env: Optional[dict] = None,
-         config: tuple[str, ...] = ()) -> tuple[str, bool]:
+         config: tuple[str, ...] = (),
+         words: Optional[Callable[[str], str]] = None) -> tuple[str, bool]:
     """Run a hardened git command and return (output, ok).
 
     *env* is the base environment (default ``os.environ``); the hardening
-    variables are applied on top of it.
+    variables are applied on top of it. *words* rewrites what git says itself
+    (its error output and why it did not run), never its standard output.
     """
     result = run_git(args, cwd, timeout=timeout, env=env, config=config)
     failed = _not_run(result, args[0])
     if failed is not None:
-        return failed, False
-    out = (result.stdout + result.stderr).strip() or "(no output)"
+        return (words(failed) if words else failed), False
+    stdout, stderr = str(result.stdout), str(result.stderr)
+    if words:
+        stderr = words(stderr)
+    out = (stdout + stderr).strip() or "(no output)"
     return out, result.ok
+
+
+# git's settings for a restricted session: paths as the project folder sees them,
+# letters outside ASCII as they are, and a submodule as one line under its path.
+_RESTRICTED_GIT_CONFIG = ("status.relativePaths=true", "core.quotePath=false",
+                          "diff.submodule=short")
+
+_QUOTED_PATH = re.compile(r"""(['"])(?:[A-Za-z]:[\\/]|/|\\\\).*\1""")
+# An absolute path and the rest of its line: a path may hold blanks.
+_ABSOLUTE_PATH = re.compile(r"""(?<![\w.<>/\\-])(?:[A-Za-z]:[\\/]|/|\\\\).*""")
+_NO_GIT_FAR = ("git was not run: a setting of this repository leads to another computer, "
+               "or cannot be read.")
+
+
+# A blank inside a quoted file name: what follows it does not start a path.
+_IN_QUOTED_NAME = re.compile(r"""(?:^|[\s(])'[^']*\s$""")
+
+
+def _restricted_words(prefix: str) -> Callable[[str], str]:
+    """A rewrite of what git says itself for a restricted session: a path written
+    from the repository root is written as seen from the project folder (*prefix*,
+    below that root), and every absolute path ``<path>``; an unquoted one takes the
+    rest of its line with it. Never for file content."""
+    parts = [part for part in prefix.split("/") if part]
+    heads = [r"[\\/]".join(map(re.escape, parts[:depth])) for depth in range(len(parts), 0, -1)]
+    above = re.compile(rf"(?<![\w.\\/-])(?:{'|'.join(f'({head})' for head in heads)})[\\/]") if heads else None
+
+    def seen_from_project(found: re.Match) -> str:
+        if _IN_QUOTED_NAME.search(found.string[:found.start()].rpartition("\n")[2]):
+            return found.group(0)
+        return "../" * ((found.lastindex or 1) - 1)
+
+    def words(text: str) -> str:
+        if above:
+            text = above.sub(seen_from_project, text)
+        text = _QUOTED_PATH.sub(r"\1<path>\1", text)
+        return _ABSOLUTE_PATH.sub("<path>", text)
+    return words
+
+
+def _project_prefix(cwd: Path) -> str:
+    """The project folder below the repository root, ending in "/", or ""."""
+    found = run_git(("rev-parse", "--show-prefix"), cwd, timeout=10,
+                    config=_RESTRICTED_GIT_CONFIG)
+    return str(found.stdout).strip() if found.ok else ""
 
 
 _RISKY_REFUSAL = ("refused: this repository's configuration or hooks can run "
@@ -180,12 +230,13 @@ _RISKY_REFUSAL = ("refused: this repository's configuration or hooks can run "
 _FAR_PATH = re.compile(r"(?:^|[:)!^])(?:[\\/]{2}|[\\/]\?\?[\\/])")
 
 
-def _refuse_risky(cwd: Path, name: str, path: str = "") -> Optional[ToolResult]:
+def _refuse_risky(cwd: Path, name: str, path: str = "",
+                  restricted: bool = False) -> Optional[ToolResult]:
     if _FAR_PATH.search(str(path or "")):
         return ToolResult.error(f"{name} was not run: '{path}' is outside the project folder.")
     far = far_refusal(cwd, look=True)
     if far is not None:
-        return ToolResult.error(far)
+        return ToolResult.error(_NO_GIT_FAR if restricted else far)
     if repo_runs_programs(cwd):
         return ToolResult.error(f"{name} {_RISKY_REFUSAL}")
     return None
@@ -322,19 +373,22 @@ def _path_unknown(cwd: Path, path: str, spec: str = "",
 def tool_git_status(cwd: Path, _restricted: bool = False) -> ToolResult:
     """Return the output of `git status --short` in the working directory; for a
     restricted session, of the working directory only."""
-    refused = _refuse_risky(cwd, "git status")
+    refused = _refuse_risky(cwd, "git status", restricted=_restricted)
     if refused is not None:
         return refused
     args = ["status", "--short", "--branch"]
+    extra: dict = {}
     if _restricted:
+        words = _restricted_words(_project_prefix(cwd))
         specs = _restricted_pathspecs(cwd, "")
         if not isinstance(specs, ToolResult):
             specs = _linked_out_excludes(cwd, specs)
         if isinstance(specs, ToolResult):
-            return specs
+            return ToolResult.error(words(specs.output))
         if specs:
             args += ["--", *specs]
-    out, ok = _git(cwd, *args)
+        extra = {"config": _RESTRICTED_GIT_CONFIG, "words": words}
+    out, ok = _git(cwd, *args, **extra)
     return ToolResult(ok=ok, output=out, summary=f"git status ({len(out.splitlines())} lines)")
 
 
@@ -348,26 +402,34 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False,
     path   : limit diff to this file or directory (optional)
     staged : if True, show staged changes (`git diff --cached`)
 
-    A restricted session sees the working directory only.
+    A restricted session sees the working directory only, gets no summary above
+    the diff, and sees a conflicted file compared with this side of the merge.
     """
-    refused = _refuse_risky(cwd, "git diff", path)
+    refused = _refuse_risky(cwd, "git diff", path, restricted=_restricted)
     if refused is not None:
         return refused
-    args = ["diff", "--stat", "-p"]
+    # git names paths from the repository root in its summary of a conflicted file
+    # and in a diff of both sides; the restricted form has neither.
+    args = ["diff", "-p"] if _restricted else ["diff", "--stat", "-p"]
     if staged:
         args.append("--cached")
+    elif _restricted:
+        args.append("-2")
     specs = [path] if path else []
+    extra: dict = {}
     if _restricted:
+        words = _restricted_words(_project_prefix(cwd))
         limited = _restricted_pathspecs(cwd, path)
         if not isinstance(limited, ToolResult) and not staged:
             limited = _linked_out_excludes(cwd, limited)
         if isinstance(limited, ToolResult):
-            return limited
+            return ToolResult.error(words(limited.output))
         specs = limited
         args.append("--relative")
+        extra = {"config": _RESTRICTED_GIT_CONFIG, "words": words}
     if specs:
         args += ["--", *specs]
-    out, ok = _git(cwd, *args, timeout=15)
+    out, ok = _git(cwd, *args, timeout=15, **extra)
     if ok and path and specs and out == "(no output)" and _path_unknown(cwd, path, specs[0]):
         return ToolResult.error(_PATH_UNKNOWN.format(path=path))
     out, trunc = _truncate(out)
@@ -378,22 +440,25 @@ def tool_git_log(cwd: Path, n: int = 10, path: str = "",
                  _restricted: bool = False) -> ToolResult:
     """Return the last n commits as a compact log; for a restricted session, the
     commits of the working directory only."""
-    refused = _refuse_risky(cwd, "git log", path)
+    refused = _refuse_risky(cwd, "git log", path, restricted=_restricted)
     if refused is not None:
         return refused
     args = ["log", f"--max-count={n}", "--oneline", "--decorate"]
     specs = [path] if path else []
     config: tuple[str, ...] = ()
+    extra: dict = {}
     if _restricted:
+        words = _restricted_words(_project_prefix(cwd))
         limited = _restricted_pathspecs(cwd, path)
         if isinstance(limited, ToolResult):
-            return limited
+            return ToolResult.error(words(limited.output))
         specs = limited
         # A user's log.follow would report commits of the file under other folders.
-        config = ("log.follow=false",)
+        config = ("log.follow=false", *_RESTRICTED_GIT_CONFIG)
+        extra = {"words": words}
     if specs:
         args += ["--", *specs]
-    out, ok = _git(cwd, *args, config=config)
+    out, ok = _git(cwd, *args, config=config, **extra)
     if (ok and path and specs and out == "(no output)"
             and _path_unknown(cwd, path, specs[0], config)):
         return ToolResult.error(_PATH_UNKNOWN.format(path=path))

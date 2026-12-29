@@ -89,6 +89,7 @@ from ..display import (
     print_warning,
 )
 from . import job_prompt
+from .job_prompt import terminal_answers
 from .goal import _run_goal_loop
 from .estimate import _run_estimate
 from .repl import _repl, ask_for_model
@@ -445,7 +446,7 @@ def main(
     checks_said = settle_project_trust(
         work_dir, trust_flag=trust_hooks,
         can_prompt=(not ci and output_format != "json"
-                    and sys.stdin.isatty() and sys.stdout.isatty()),
+                    and terminal_answers()),
         list_checks=not (task or yes or no_verify), typed_verify=verify_cmd)
 
     # Resolve CI defaults, project config (.localcoder/config.toml), the session
@@ -457,7 +458,7 @@ def main(
     _warn_if_url_leaves_machine(session_mode, provider, url)
     language_context = _resolve_languages(
         work_dir, languages, toolchains, ci,
-        interactive=(not task and not ci and sys.stdin.isatty() and sys.stdout.isatty()))
+        interactive=(not task and not ci and terminal_answers()))
 
     # The in-loop exit-code oracle is for INTERACTIVE sessions (this REPL and the
     # GUI). A one-shot TASK keeps its own outer loop (--until, below), so the two
@@ -582,7 +583,7 @@ def main(
     resolve_hook_trust(
         agent, trust_flag=trust_hooks,
         can_prompt=(not ci and output_format != "json"
-                    and sys.stdin.isatty() and sys.stdout.isatty()))
+                    and terminal_answers()))
     if notes := agent.notes_news():
         print_info(notes[2], to_stderr=bool(task))
     for note in agent.demand_notes:
@@ -1334,8 +1335,7 @@ def _attach_to_peer_decision(peer: dict, model: str, *,
     (Yes is the default); outside one the same model is used, as the offer's
     default. *peer*'s ``active`` is None when the server would not list its
     model without a credential."""
-    interactive = (sys.stdin.isatty() and sys.stdout.isatty()
-                   and not unattended)
+    interactive = terminal_answers() and not unattended
     if not interactive:
         return True
     where = f"{peer['root_dir']} (port {peer['port']})"

@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from localm.config import home_dir, load_config
+from localm import config as localm_config
 from localm.debuglog import logger
 
 # Serializes remove_managed_comfy() callers WITHIN this process: a GUI retry
@@ -105,10 +105,10 @@ def managed_comfy_paths() -> ManagedComfyPaths:
 
     Uses the lazy ``home_dir()``, not the import-frozen HOME_DIR, so it always
     tracks the configured data dir."""
-    root = home_dir() / _INSTALL_DIRNAME
+    root = localm_config.home_dir() / _INSTALL_DIRNAME
     return ManagedComfyPaths(
         root=root,
-        models_dir=home_dir() / _MODELS_DIRNAME,
+        models_dir=localm_config.home_dir() / _MODELS_DIRNAME,
         main_py=root / "main.py",
         venv_python=_venv_python_path(root),
         extra_model_paths=root / "extra_model_paths.yaml",
@@ -379,7 +379,7 @@ def managed_comfy_active(cfg: Optional[dict] = None) -> bool:
     """True when media calls should target the MANAGED instance: the target is
     "own" AND an instance is installed. Either false -> the user's ComfyUI,
     exactly as today."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     if cfg.get("comfy_target", "own") != "own":
         return False
     return is_managed_comfy_installed()
@@ -446,7 +446,7 @@ def resolve_comfy_target(cfg: Optional[dict] = None,
     Media modules can call this to get the URL, workdir, AND launch command at
     once; the URL alone also flows automatically through ``default_api_url()``
     (which consults ``managed_comfy_api_url_if_active``)."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     if managed_comfy_active(cfg):
         return ComfyTarget(api_url=managed_comfy_api_url(),
                            workdir=managed_comfy_workdir(),
@@ -503,7 +503,7 @@ def build_extra_model_paths_config(cfg: Optional[dict] = None) -> dict:
     known, also includes the user's existing ComfyUI models dir
     (``<comfy_workdir>/models``), so the managed ComfyUI sees the user's models
     with zero copying. Structured so the user can hand-add more entries."""
-    cfg = cfg if cfg is not None else load_config()
+    cfg = cfg if cfg is not None else localm_config.load_config()
     paths = managed_comfy_paths()
 
     def _entry(base: Path) -> dict:
@@ -750,7 +750,7 @@ def render_extra_model_paths(cfg: Optional[dict] = None,
             else:
                 lines.append(f"  {key}: {_yaml_squote(str(val))}")
         lines.append("")
-    workdir = (cfg if cfg is not None else load_config()).get("comfy_workdir")
+    workdir = (cfg if cfg is not None else localm_config.load_config()).get("comfy_workdir")
     if workdir:
         copied = user_extra_model_paths_sections(Path(workdir), problems)
         if copied:
