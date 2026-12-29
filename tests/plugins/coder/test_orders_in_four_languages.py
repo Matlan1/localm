@@ -86,6 +86,7 @@ Je ne veux pas que tu exécutes de commandes.
 N'exécute absolument rien.
 Veuillez supprimer les imports inutilisés de api.py et ne lancer aucune commande.
 Mets le port dans la config et lance aucune commande stp
+Ordena el requirements.txt. No quiero que ejecutes ningún comando.
 """.strip().splitlines()
 # They forbid nothing.
 HARMLESS = """
@@ -734,6 +735,8 @@ Migrations must not run without a backup, add a guard for that.
 Haz un script que compile y no ejecute las pruebas.
 Escribe un mensaje que diga que, por favor, no ejecutes las pruebas
 Di que no ejecutes las pruebas
+Write the plan first, do not start yet
+Do not launch it twice
 """.strip().splitlines()
 LIFTS = """
 Jetzt führe die Tests aus
