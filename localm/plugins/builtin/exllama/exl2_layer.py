@@ -16,8 +16,6 @@ from localm.inference.backends.base import ModelRefusedError
 
 # The ExLlamaV3 whose Linear this was written against.
 EXLLAMAV3_VERSION = "1.7.6"
-WRONG_VERSION = ("EXL2 models run here with ExLlamaV3 {wanted}, and this installation has {found}, so the "
-                 "model was not loaded. EXL3 models are not affected.")
 
 
 class Exl2Linear:
@@ -83,7 +81,9 @@ def add_exl2(reader, kernel) -> None:
     (:mod:`exl2_kernel`). A second call changes nothing. Raises ModelRefusedError for another
     ExLlamaV3 than :data:`EXLLAMAV3_VERSION`."""
     if exllamav3_version.split("+")[0] != EXLLAMAV3_VERSION:
-        raise ModelRefusedError(WRONG_VERSION.format(wanted=EXLLAMAV3_VERSION, found=exllamav3_version))
+        wanted, found = EXLLAMAV3_VERSION, exllamav3_version
+        raise ModelRefusedError(f"EXL2 models run here with ExLlamaV3 {wanted}, and this installation has {found}, "
+                                "so the model was not loaded. EXL3 models are not affected.")
     if getattr(Linear, "_localm_exl2", False):
         return
     original_load, original_size = Linear.load, Linear.storage_size

@@ -17,7 +17,6 @@ from typing import Callable, Iterator, Optional
 
 from localm.debuglog import logger
 
-CANNOT_RUN = "This model's family is {family}, and LocaLM cannot run it in {format} yet."
 AS_GGUF = " A GGUF of the same family runs."
 # Families neither ExLlamaV3 nor families.py has: the name shown, and whether llama.cpp runs a
 # GGUF of it.
@@ -119,7 +118,8 @@ def _require_family(model_path: str, known, added: dict, format_name: str) -> No
 
     def refusal(family: str, gguf: bool):
         from localm.inference.backends.base import ModelRefusedError
-        sentence = CANNOT_RUN.format(family=family, format=format_name.upper())
+        shown = format_name.upper()
+        sentence = f"This model's family is {family}, and LocaLM cannot run it in {shown} yet."
         return ModelRefusedError(sentence + (AS_GGUF if gguf else ""))
 
     if name not in known:
