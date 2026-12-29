@@ -66,6 +66,27 @@ for (const may of ["all", "add", "search"]) {
   });
 }
 
+test("a file saved under another name is told in the log", async () => {
+  const p = await page("add");
+  const fetchBefore = p.win.fetch;
+  const events = [{ type: "saved_as", name: "plan.md", saved: "plan (2).md", taken: true },
+    { type: "saved_as", name: "a.env", saved: "a (12ab).env", taken: false },
+    { type: "line", text: "done: 2 added" }, { type: "end", status: "done" }];
+  const text = events.map((e, i) => `data: ${JSON.stringify({ ...e, seq: i + 1 })}\n\n`).join("");
+  p.win.fetch = async (url, opts) => {
+    if (String(url).includes("/upload")) return ok({ job_id: "j1" });
+    if (String(url).includes("/api/jobs/j1/events")) return new Response(text);
+    return fetchBefore(url, opts);
+  };
+  p.win.__files = [new p.win.File(["bicycles"], "plan.md")];
+  runScript(p.win, 'uploadAndIndexFiles("kb", window.__files);');
+  await new Promise((r) => setTimeout(r, 300));
+  const log = p.$("kb-log").textContent;
+  assert.match(log, /plan\.md is there already\. Yours was saved as plan \(2\)\.md\./);
+  assert.match(log, /a\.env was saved as a \(12ab\)\.env\./);
+  assert.match(log, /done: 2 added/);
+});
+
 test("a key that adds uploads from its device, also where the disk of the server is open to it", async () => {
   const p = await page("add");
   p.win.eval("window.__picked = 0; document.addEventListener('click', (e) => { if (e.target.type === 'file') window.__picked++; }, true);");

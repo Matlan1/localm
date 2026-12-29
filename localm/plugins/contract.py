@@ -198,7 +198,7 @@ class Host(Protocol):
 
     def mount_router(self, router: Any, scope: str | None = None) -> None:
         """Mount *router*; every route needs the plugin's scope, or *scope*, a smaller
-        variant of it (``"<scope>:<variant>"``) that the plugin's scope includes."""
+        variant of it that localm knows (ValueError for any other)."""
     def mount_static(self, directory: str, *, url_prefix: str = "") -> str: ...
     # fields is a list[PluginSettingField]. Rendered/validated generically by
     # GET/POST /v1/plugins/<name>/settings - see PluginSettingField above.

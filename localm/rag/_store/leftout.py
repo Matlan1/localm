@@ -47,12 +47,12 @@ _SENT_BY = "sent_by"
 
 # In a docs entry: the key (``principal_id``) that brought the document, and the file name
 # it was sent under when the document has another. In meta.json: the key that made the
-# collection, and the keys to which a collection they are shown nothing of is open, with
-# the time ({key: when}).
+# collection, and, when a key made one of this name although one with only documents it is
+# not shown was there, {"by": the keys, "at": when first, "name": as typed}.
 _BY = "by"
 _SENT_AS = "sent_as"
 _MADE_BY = "made_by"
-_OPENED_BY = "opened_by"
+_OPENED = "opened"
 
 # When each folder was last looked at. Not one of the files a snapshot is made of.
 _LOOKED_FILE = "looked.json"
@@ -232,6 +232,13 @@ class KeyRun:
         a key removed that may change only what it added counts for that key alone."""
         rec = self._block(_REMOVED).get(str(path))
         return (rec is not None and rec.get(_BY) in (None, self.limited_to)
+                and str(path) not in self._block("docs"))
+
+    def kept_out_by_another(self, path: Path) -> bool:
+        """Whether *path* was removed by somebody else than the key ``limited_to``, which
+        may not take it in again."""
+        rec = self._block(_REMOVED).get(str(path))
+        return (rec is not None and rec.get(_BY) != self.limited_to
                 and str(path) not in self._block("docs"))
 
     def take_back(self, files: list) -> None:
@@ -527,17 +534,17 @@ class _CollectionLeftOut:
     def _shown_in(cls, meta: dict, sender: Optional[str]) -> bool:
         docs = meta.get("docs")
         return (sender is None or not isinstance(docs, dict) or not docs
-                or sender in (meta.get(_OPENED_BY) or {})
+                or sender in (meta.get(_OPENED) or {}).get("by", ())
                 or len(cls._hidden_in(meta, sender)) < len(docs))
 
     def _upload_key(self, filename: str, digest: str, sender: Optional[str],
                     limited: bool) -> str:
         """Under which name the upload *filename* of the key *sender* goes in: the one its
-        own upload of that name has, else ``upload:<filename>``. Not that one, but the same
-        with a number, when *limited* and another's document has it. A name of a key file,
-        and one of a document the key is not shown, gets a code that follows from the key;
-        the plain name stays for the content the key is not shown, which it then may search
-        (``_SENT_BY``)."""
+        own upload of that name has, else ``upload:<filename>``, also when just this content
+        is there under it. Not that one, but the same with a number, when it is that of an
+        upload the key sent under another name, or *limited* and another's document has it.
+        A name of a key file, and one of a document the key is not shown, gets a code that
+        follows from the key."""
         plain = f"upload:{filename}"
         if sender is None:
             return plain
@@ -546,7 +553,8 @@ class _CollectionLeftOut:
             if entry.get(_BY) == sender and entry.get(_SENT_AS) == filename:
                 return key
         known = docs.get(plain) or {}
-        if known.get(_BY) == sender:
+        own = known.get(_BY) == sender
+        if known and (known.get("hash") == digest or own and not known.get(_SENT_AS)):
             return plain
         base, dot, suffix = filename.rpartition(".")
         if not base:
@@ -556,12 +564,10 @@ class _CollectionLeftOut:
             return f"upload:{base} ({mark}){dot}{suffix}"
 
         hidden = plain in self.hidden_from(sender)
-        if hidden and known.get("hash") == digest:
-            return plain
         if hidden or not known and is_secret_index_name(member_parts(filename)[-1]):
             code = hashlib.sha256(f"{sender}/{filename}".encode("utf-8", "replace")).hexdigest()
             return next(k for n in range(4, 65) for k in [named(code[:n])] if k not in docs)
-        if not known or not limited:
+        if not known or not limited and not own:
             return plain
         return next(k for n in itertools.count(2) for k in [named(n)] if k not in docs)
 

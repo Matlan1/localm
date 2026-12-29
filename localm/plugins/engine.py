@@ -677,15 +677,16 @@ class PluginHost:
 
     def mount_router(self, router, scope: Optional[str] = None) -> None:
         """Mount *router* on the live app, gating every route with the plugin's
-        capability scope, or with *scope*, a variant of it (``"<scope>:<variant>"``, else
-        ValueError), and remember the routes added for later removal. With
+        capability scope, or with *scope*, a smaller variant of it that localm knows
+        (``scopes.is_part_of``, else ValueError), and remember the routes added for later removal. With
         no app (a backend-only load, see ``PluginManager.load_backend_plugins``)
         nothing is mounted. Raises ValueError, mounting nothing, for a path
         outside /api/ and /v1/, and for a third-party plugin's route that localm
         or another plugin already answers; a first-party plugin's such route is
         mounted and logged at WARNING."""
         scope = scope or self._spec.scope
-        if scope != self._spec.scope and not scope.startswith(f"{self._spec.scope}:"):
+        from localm import scopes
+        if scope != self._spec.scope and not scopes.is_part_of(scope, self._spec.scope):
             raise ValueError(f"plugin {self._spec.name!r}: {scope!r} is no variant of its "
                              f"scope {self._spec.scope!r}")
         if self._app is None:

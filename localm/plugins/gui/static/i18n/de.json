@@ -1663,6 +1663,8 @@
   "knowledge.reembedConfirm.title": "Suche in „{name}“ neu berechnen?",
   "knowledge.removeButton": "Entfernen",
   "knowledge.removed": "Entfernt",
+  "knowledge.savedBeside": "{name} gibt es schon. Ihre Datei wurde als {saved} gespeichert.",
+  "knowledge.savedAs": "{name} wurde als {saved} gespeichert.",
   "knowledge.removedStaysOut": "Entfernt. Die Datei wird ausgelassen, wenn ihr Ordner neu gelesen wird.",
   "knowledge.removeFailedMsg": "Nicht entfernt: {message}",
   "knowledge.repair.failedMsg": "Nicht repariert: {message}",

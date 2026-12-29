@@ -136,6 +136,11 @@ def grants(held: set[str], required: str) -> bool:
             or any(wider in held for wider in _INCLUDED_IN.get(required, ())))
 
 
+def is_part_of(smaller: str, scope: str) -> bool:
+    """Whether *smaller* is one of localm's smaller variants of *scope*."""
+    return scope in _INCLUDED_IN.get(smaller, ())
+
+
 def normalize(scopes) -> list[str]:
     """De-dupe and sort a scope iterable into a stable list (drops blanks)."""
     return sorted({s.strip() for s in scopes if isinstance(s, str) and s.strip()})

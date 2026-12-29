@@ -116,7 +116,7 @@ def test_capabilities_say_what_a_key_may(kb):
 
 def test_a_key_that_adds_never_replaces_what_it_did_not_send(kb):
     said = kb.upload("adds", "plan.md", "a guest writes bicycles")
-    assert "plan.md is there already. Yours was saved as plan (2).md." in said
+    assert '"name": "plan.md", "saved": "plan (2).md", "taken": true' in said
     assert "1 updated" in kb.upload("adds", "plan.md", "a guest writes tricycles")
     assert kb.docs("adds") == {"plan.md": False, "plan (2).md": True}
     assert kb.found("finds", "marmalade") == {"plan.md"} and kb.found("owner", "tricycles") == {"plan (2).md"}
@@ -155,7 +155,7 @@ def test_a_hidden_file_is_told_to_no_key(kb, who):
     assert (there.status_code, there.text) == (404, not_there.text.replace("none", "prod"))
     said = [kb.upload(who, name, "API_TOKEN=standin") for name in ("prod.env", "dev.env")]
     for name, text in zip(("prod", "dev"), said, strict=True):
-        assert f"{name}.env was saved as {name} (" in text and "already" not in text
+        assert f'"name": "{name}.env", "saved": "{name} (' in text and '"taken": false' in text
     assert kb.found("owner", "zebra") == {"prod.env"}
     gone = kb.ask(who, "POST", "/kb/remove-gone", docs=["upload:prod.env", "upload:none.env"]).json()
     assert gone == {"removed": 0, "kept": []}
@@ -241,6 +241,128 @@ def test_a_router_takes_only_a_variant_of_the_plugins_own_right(kb):
     host._app, host._spec = None, type("Spec", (), {"scope": "rag", "name": "rag"})()
     host.audit = lambda *a: None
     host.mount_router(APIRouter(), "rag:add")
-    for scope in ("chat", "ragged", "admin"):
+    for scope in ("chat", "ragged", "admin", "rag:other"):
         with pytest.raises(ValueError, match="no variant"):
             host.mount_router(APIRouter(), scope)
+
+
+def _zip(**members):
+    import io
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, text in members.items():
+            z.writestr(name.replace("_", "."), text)
+    return out.getvalue()
+
+
+def test_the_same_content_is_not_stored_again_and_opens_nothing(kb):
+    kb.upload("adds", "plan.md", "the owner writes marmalade")
+    assert kb.docs("adds") == {"plan.md": False}
+    data = _zip(a_md="harmless", prod_env="API_TOKEN=standin-giraffe")
+    coll, me = Collection("kb"), kb.hash_of("adds")
+    coll.add_uploads([{"filename": "b.zip", "data": data}], key_files=True)
+    coll.add_uploads([{"filename": "b.zip", "data": data}], owner=False, sender=me, limited=True)
+    assert [d for d in kb.docs("owner") if d.startswith("b")] == ["b.zip"]
+    assert kb.found("finds", "giraffe") == set() and kb.found("owner", "giraffe") == {"b.zip"}
+
+
+@pytest.mark.parametrize("who", ["adds", "full"])
+def test_a_file_really_named_like_a_numbered_one_replaces_nothing(kb, who):
+    coll, me = Collection("kb"), kb.hash_of(who)
+    coll.add_uploads([{"filename": "plan.md", "data": b"first bicycles"}], owner=False, sender=me, limited=True)
+    kb.upload(who, "plan (2).md", "second tulips")
+    assert kb.found(who, "bicycles") == {"plan (2).md"}
+    assert kb.found(who, "tulips") == {"plan (2) (2).md"}
+
+
+@pytest.fixture
+def hidden_only(kb, tmp_path):
+    """The collection "vault" of the owner: a folder, a removed file and one hidden file."""
+    folder = tmp_path / "vault"
+    folder.mkdir()
+    (folder / "old.md").write_text("removed by the owner", encoding="utf-8")
+    coll = Collection("vault").create()
+    coll.add_paths([folder])
+    coll.remove_doc(str(folder / "old.md"))
+    coll.add_uploads([{"filename": "prod.env", "data": b"API_TOKEN=standin-lion"}])
+    return folder
+
+
+def test_opening_and_deleting_leaves_the_owners_folders_and_removals(kb, hidden_only):
+    before = Collection("vault")
+    for who in ("adds", "other"):
+        assert kb.ask(who, "POST", name="vault").status_code == 200
+    assert kb.ask("adds", "DELETE", "/vault").status_code == 200
+    assert kb.docs("adds", "vault") == 404 and kb.docs("other", "vault") == {}
+    assert kb.ask("other", "DELETE", "/vault").status_code == 200
+    after = Collection("vault")
+    assert after.roots() == before.roots() != []
+    assert after.left_out()["removed"] == before.left_out()["removed"] != []
+    assert set(kb.docs("owner", "vault")) == {"prod.env"}
+
+
+def test_a_refused_delete_changes_nothing(kb, hidden_only):
+    kb.ask("adds", "POST", name="vault")
+    kb.upload("full", "b.md", "tandems", "vault")
+    assert kb.ask("adds", "DELETE", "/vault").status_code == 403
+    assert kb.docs("adds", "vault") == {"b.md": False}
+
+
+def test_an_opened_collection_looks_like_a_new_one(kb, hidden_only, tmp_path):
+    coll = Collection("vault")
+    coll._vectors, coll._vec_dim = [[1.0, 0.0, 0.0]] * len(coll._chunks), 3
+    coll._meta["created"] = 1000.0
+    coll._save()
+    for name in ("vault", "truly new"):
+        assert kb.ask("adds", "POST", name=name).status_code == 200
+        kb.upload("adds", "a.md", "bicycles", name)
+    for who in ("adds", "finds", "full"):
+        one, two = (kb.ask(who, "GET", f"/{n}").json() for n in ("vault", "truly new"))
+        assert one.pop("created") > 1000 and two.pop("created")
+        assert (one.pop("name"), two.pop("name")) == ("vault", "truly new")
+        assert one == two, who
+    roots = [str(tmp_path / "of the key")]
+    assert Collection.confined_to("vault", roots, sender=kb.hash_of("adds")) is True
+    assert Collection.confined_to("vault", roots) is True, "an upload is no folder"
+
+
+def test_vectors_of_another_model_that_are_all_hidden_stop_no_upload(kb, hidden_only):
+    coll = Collection("vault")
+    coll._vectors, coll._vec_dim = [[1.0, 0.0, 0.0]] * len(coll._chunks), 3
+    coll._save()
+    me = kb.hash_of("adds")
+    Collection("vault").create(me)
+    now = Collection("vault")
+    done = now.add_uploads([{"filename": "a.md", "data": b"bicycles"}], owner=False, sender=me,
+                           limited=True, embed_fn=lambda texts: [[1.0, 0.0]] * len(texts))
+    assert done["added"] == 1 and Collection("vault").vector_dim() == 2
+
+
+def test_documents_of_a_key_without_vectors_leave_the_search_by_meaning_on(kb):
+    embed = lambda texts: [[1.0, 0.0]] * len(texts)  # noqa: E731
+    coll = Collection("kb")
+    coll.reembed(embed_fn=embed)
+    for n in range(5):
+        coll.add_uploads([{"filename": f"{n}.md", "data": b"bicycles %d" % n}], owner=False,
+                         sender=kb.hash_of("adds"), limited=True)
+    assert Collection("kb").stats()["has_vectors"] is True
+    now = Collection("kb")
+    assert now.query("marmalade", embed_fn=embed) and now.vector_degrade_reason is None
+    coll.add_uploads([{"filename": f"own {n}.md", "data": b"tulips %d" % n} for n in range(5)])
+    assert Collection("kb").stats()["has_vectors"] is False, "the owner's own still count"
+
+
+def test_what_the_owner_removed_stays_out_also_when_a_limited_key_names_it(kb, hidden_only):
+    me, file = kb.hash_of("adds"), hidden_only / "old.md"
+    policy = {"mode": "blacklist", "allowed": [], "denied": [], "owner": False}
+    done = Collection("vault").add_paths([file], sender=me, limited=True, policy=policy)
+    assert done["added"] == 0 and Collection("vault").left_out()["removed"] != []
+    assert Collection("vault").add_paths([file])["added"] == 1, "the owner takes it in again"
+
+
+def test_a_scheduled_resync_marks_what_it_brings_in(kb, hidden_only):
+    me = kb.hash_of("full")
+    (hidden_only / "new.md").write_text("tandems", encoding="utf-8")
+    Collection("vault").resync(sender=me, policy={"mode": "blacklist", "allowed": [], "denied": [], "owner": False})
+    assert {d.get("by") for d in Collection("vault").docs() if d["path"].endswith("new.md")} == {me}

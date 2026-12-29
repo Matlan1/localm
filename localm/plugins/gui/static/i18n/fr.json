@@ -1681,6 +1681,8 @@
   "knowledge.reembedConfirm.title": "Recalculer la recherche de « {name} » ?",
   "knowledge.removeButton": "Retirer",
   "knowledge.removed": "Retiré",
+  "knowledge.savedBeside": "{name} existe déjà. Votre fichier a été enregistré sous {saved}.",
+  "knowledge.savedAs": "{name} a été enregistré sous {saved}.",
   "knowledge.removedStaysOut": "Retiré. Le fichier est laissé de côté quand son dossier est relu.",
   "knowledge.removeFailedMsg": "Échec du retrait : {message}",
   "knowledge.repair.failedMsg": "Échec de la réparation : {message}",

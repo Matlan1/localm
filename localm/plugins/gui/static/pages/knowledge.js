@@ -80,7 +80,7 @@ export async function refreshKnowledgePage() {
     // built under a different model. dim_mismatch is null when the server
     // cannot tell, so it only ever adds the badge.
     const staleVectors = c.dim_mismatch === true;
-    const needsReembed = all && (c.n_chunks > 0 && !c.has_vectors && embedReady) || staleVectors;
+    const needsReembed = all && ((c.n_chunks > 0 && !c.has_vectors && embedReady) || staleVectors);
 
     // Drag-and-drop upload directly onto the collection row
     if (adds) tr.addEventListener("dragover", (e) => {
@@ -1019,7 +1019,12 @@ function paintLeftOutLine(name, keys, files = []) {
 async function streamIndexJob(jobId, log, name, files = []) {
   let keys = [];
   paintLeftOutLine(name, keys);
-  const end = await streamJobToLog(jobId, log, (ev) => { if (ev.type === "left_out") keys = ev.keys; });
+  const end = await streamJobToLog(jobId, log, (ev, line) => {
+    if (ev.type === "left_out") keys = ev.keys;
+    if (ev.type === "saved_as") {
+      line("  " + t(ev.taken ? "knowledge.savedBeside" : "knowledge.savedAs", { name: ev.name, saved: ev.saved }));
+    }
+  });
   paintLeftOutLine(name, keys, files);
   return end;
 }

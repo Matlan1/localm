@@ -455,6 +455,15 @@ def _make_self_transcribe_audio(self_url: str):
     return _transcribe
 
 
+def _share_only(report):
+    """*report* (``_job_progress``) without lines, and with the progress in percent: for a
+    job whose numbers count documents its caller is not shown."""
+    def _cb(text: str, *, phase=None, done=None, total=None, unit=None) -> None:
+        percent = round(100 * done / total) if done is not None and total else None
+        report("", phase=phase, done=percent, total=100 if percent is not None else None)
+    return _cb
+
+
 def _describer_with_notes(describe, say):
     """*describe* (a ``_make_self_describe_image`` function) as a plain
     ``DescribeImageFn`` that calls ``say(line)`` the first time each other model
@@ -654,10 +663,11 @@ def _require_rag_confinement(name: str, request: Request) -> list:
     had one set). Returns that allowlist, empty when there is none."""
     from localm.rag import Collection
     from localm.inference.http_server import effective_rag_roots
-    if not Collection.is_there_for(name, _caller(request)["sender"]):
+    sender = _caller(request)["sender"]
+    if not Collection.is_there_for(name, sender):
         raise HTTPException(404, f"No such collection: {name}")
     key_roots = effective_rag_roots(request)
-    if key_roots and not Collection.confined_to(name, key_roots):
+    if key_roots and not Collection.confined_to(name, key_roots, sender=sender):
         raise HTTPException(403, _CONFINED_DETAIL)
     return key_roots
 
@@ -934,9 +944,7 @@ def _push_index_summary(job, result: dict, owner: bool = True) -> None:
     _push_not_indexed(job, not_indexed)
     _push_left_out_keys(job, result)
     for f in result.get("saved_as") or []:
-        job.push({"type": "line", "text": (
-            f"  {f['name']} is there already. Yours was saved as {f['saved']}." if f["taken"]
-            else f"  {f['name']} was saved as {f['saved']}.")})
+        job.push({"type": "saved_as", **f})
     if n := len(result.get("stay_out") or []):
         job.push({"type": "line", "text": "  " + (
             f"{removed_sentence(n)} (Info on the Knowledge page lists {'it' if n == 1 else 'them'})"
@@ -1043,7 +1051,7 @@ async def rag_collections(request: Request):
     if key_roots:
         # confined_to returns None for a collection meta.json cannot be
         # read from; both None and False are excluded here.
-        names = [n for n in names if Collection.confined_to(n, key_roots)]
+        names = [n for n in names if Collection.confined_to(n, key_roots, sender=sender)]
     peeked: dict = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, sender=sender)
                     for n in names}
     cold = [n for n, s in peeked.items() if s is None]
@@ -1262,7 +1270,8 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     embed = req.embed
     self_embed, self_classify, self_describe = _self_services(request)
     self_transcribe = _self_transcriber(request)
-    embed_fn = self_embed if embed else None
+    # A limited key does not choose this: its documents would lessen the search for all.
+    embed_fn = self_embed if embed or who["limited"] else None
     unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
     if unconfirmed is not None:
         return unconfirmed
@@ -1381,7 +1390,8 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     embed = req.embed
     self_embed, self_classify, self_describe = _self_services(request)
     self_transcribe = _self_transcriber(request)
-    embed_fn = self_embed if embed else None
+    # A limited key does not choose this: its documents would lessen the search for all.
+    embed_fn = self_embed if embed or who["limited"] else None
     unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
     if unconfirmed is not None:
         return unconfirmed
@@ -1464,7 +1474,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
             raise HTTPException(404, f"No such collection: {name}")
         # Re-checks confinement on the loaded instance. See
         # test_confinement_is_decided_on_the_chunks_that_would_be_served.
-        if key_roots and not coll.is_confined_to(key_roots):
+        if key_roots and not coll.is_confined_to(key_roots, None if owner else sender):
             raise HTTPException(403, _CONFINED_DETAIL)
         if not owner:
             coll = coll.open_view(sender)
@@ -1553,7 +1563,8 @@ async def rag_reembed(name: str, request: Request):
     def _run(job):
         try:
             result = coll.reembed(
-                embed_fn=self_embed, on_progress=_job_progress(job))
+                embed_fn=self_embed,
+                on_progress=_job_progress(job) if owner else _share_only(_job_progress(job)))
         except (ValueError, RuntimeError, CollectionLockedError) as e:
             # reembed only swaps the index in after the whole set is computed and
             # validated, so the previous one is intact.
@@ -1619,7 +1630,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         return owner or not only_owner_is_told(path, owner_only)
 
     docs = coll.documents()
-    if not docs:
+    if owner_only.issuperset(docs):
         detail = (f"'{name}' index is corrupt and has no indexed documents to "
                    "rebuild from." if coll.corrupt else
                    f"'{name}' has no indexed documents.")

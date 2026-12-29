@@ -1681,6 +1681,8 @@
   "knowledge.reembedConfirm.title": "¿Recalcular la búsqueda de «{name}»?",
   "knowledge.removeButton": "Quitar",
   "knowledge.removed": "Quitado",
+  "knowledge.savedBeside": "{name} ya existe. Tu archivo se guardó como {saved}.",
+  "knowledge.savedAs": "{name} se guardó como {saved}.",
   "knowledge.removedStaysOut": "Quitado. El archivo se deja fuera cuando se vuelve a leer su carpeta.",
   "knowledge.removeFailedMsg": "No se quitó: {message}",
   "knowledge.repair.failedMsg": "No se pudo reparar: {message}",

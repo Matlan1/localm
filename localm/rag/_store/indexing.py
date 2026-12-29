@@ -453,6 +453,9 @@ class _CollectionIndexing(_CollectionLeftOut):
         files = self._expand(paths, policy, not_indexed, keys)
         n_unread = len(not_indexed)
         before = self._left_out_state()
+        if limited:
+            keys.stay_out.update(f for f in files if keys.kept_out_by_another(f))
+            files = [f for f in files if f not in keys.stay_out]
         keys.take_back(files)
         meta_dirty = keys.mark_documents()
         if not files:
@@ -592,7 +595,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             vectors, embed_broken = self._embed_doc(
                 new_chunks, f"[{index}/{len(files)}]", f.name, embed_fn=embed_fn,
                 embed_broken=embed_broken, model_name=model_name, say=say,
-                keep_vectors=key in guarded)
+                keep_vectors=key in guarded, sender=sender)
             # After _embed_doc, which saves and raises when the vectors do not fit.
             keys.note(key, digest, outcome, choice)
 
@@ -906,7 +909,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             vectors, embed_broken = self._embed_doc(
                 new_chunks, f"[{n_done}/{n_total}]", filename, embed_fn=embed_fn,
                 embed_broken=embed_broken, model_name=model_name, say=say,
-                keep_vectors=key in guarded)
+                keep_vectors=key in guarded, sender=sender)
             # After _embed_doc, which saves and raises when the vectors do not fit.
             keys.note(key, digest, outcome, choice)
 
@@ -937,7 +940,8 @@ class _CollectionIndexing(_CollectionLeftOut):
     def _embed_doc(self, new_chunks: list, position: str, label: str, *,
                    embed_fn: Optional[EmbedFn], embed_broken: bool,
                    model_name: Optional[str], say: ProgressFn,
-                   keep_vectors: bool = False) -> tuple[list, bool]:
+                   keep_vectors: bool = False,
+                   sender: Optional[str] = None) -> tuple[list, bool]:
         """Vectors for one document's *new_chunks*, all None when embedding is
         unavailable, fails, or yields non-finite values, and whether embedding is
         now broken for the rest of the batch. A refusal of this document's text
@@ -954,7 +958,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         nothing.
 
         The vectors are labelled with the model *embed_fn*'s result names
-        (``EmbeddedVectors.model``), else with *model_name*."""
+        (``EmbeddedVectors.model``), else with *model_name*. *sender*: see
+        ``_forget_hidden_vectors``."""
         vectors: list = [None] * len(new_chunks)
         if keep_vectors and new_chunks and (embed_fn is None or embed_broken):
             raise self._loss_refusal(label, "no embedding model was available")
@@ -998,7 +1003,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                         # different model: refused rather than stored as
                         # mixed-dim vectors.
                         if (self._vec_dim is not None and new_dim is not None
-                                and new_dim != self._vec_dim):
+                                and new_dim != self._vec_dim
+                                and not self._forget_hidden_vectors(sender)):
                             # Persist every file this call already finished
                             # before raising: the exception HALTS the batch,
                             # and add_paths()/add_uploads() otherwise _save()
@@ -1021,6 +1027,17 @@ class _CollectionIndexing(_CollectionLeftOut):
                             # spanning more than one.
                             self._meta["embedding_model_mixed"] = True
         return vectors, embed_broken
+
+    def _forget_hidden_vectors(self, sender: Optional[str]) -> bool:
+        """Drop the stored vectors when all belong to documents the key *sender* is not
+        shown, so that vectors of the present model, which they do not fit, can go in;
+        whether they were dropped."""
+        held = self._sources_with_vectors()
+        if sender is None or not held <= self.hidden_from(sender):
+            return False
+        self._vectors = [None] * len(self._chunks)
+        self._vec_dim = None
+        return True
 
     def _sources_with_vectors(self) -> frozenset:
         """The sources that have at least one stored vector."""

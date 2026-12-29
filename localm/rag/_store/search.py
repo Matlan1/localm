@@ -505,7 +505,7 @@ class _CollectionSearch:
                 "using BM25 lexical retrieval only", warn=True)
             return None
         present = [v for v in self._vectors if v]
-        if not self._chunks or len(present) / len(self._chunks) < 0.8:
+        if not self._covered():
             # Partial coverage while a collection is still embedding: recorded
             # (visible in stats) but not warned about.
             self._note_vector_degrade(

@@ -1778,6 +1778,8 @@ export const I18N_EN = {
   "knowledge.reembedConfirm.title": "Compute the search of '{name}' anew?",
   "knowledge.removeButton": "Remove",
   "knowledge.removed": "Removed",
+  "knowledge.savedBeside": "{name} is there already. Yours was saved as {saved}.",
+  "knowledge.savedAs": "{name} was saved as {saved}.",
   "knowledge.removedStaysOut": "Removed. The file is left out when its folder is read again.",
   "knowledge.removeFailedMsg": "Remove failed: {message}",
   "knowledge.repair.failedMsg": "Repair failed: {message}",

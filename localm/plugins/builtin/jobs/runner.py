@@ -886,7 +886,8 @@ def _run_rag(job: Job) -> str:
     if not name:
         raise JobError("This rag job has no collection. Remove it and add it again with one.")
     coll = Collection(name)
-    if not coll.exists() or not coll.is_shown_to(None if _created_by_owner(job) else job.owner):
+    sender = None if _created_by_owner(job) else job.owner
+    if not coll.exists() or not coll.is_shown_to(sender):
         raise JobError(f"There is no collection '{name}'. Create it on the Knowledge page, "
                        "or remove this job.")
     key_roots = _creator_rag_roots(job)
@@ -894,13 +895,14 @@ def _run_rag(job: Job) -> str:
         raise JobRefused(
             "The key that created this job could not be re-confirmed at run "
             "time, so the job was not run")
-    if key_roots and not Collection.confined_to(name, key_roots):
+    if key_roots and not Collection.confined_to(name, key_roots, sender=sender):
         logger.warning("jobs: job %s was not run: its key's RAG folders do not "
                        "cover collection %s", job.id, name)
         raise JobRefused(
             f"The key that created this job is confined to RAG folders that do "
             f"not cover every document in '{name}', so the job was not run")
-    if not coll.roots() and not coll.documents():
+    if (not coll.roots() and not coll.documents()
+            or sender is not None and coll.hidden_from(sender).issuperset(coll.documents())):
         return (f"'{name}' has nothing to re-sync: no indexed folders and no "
                 f"documents. Index a folder first "
                 f"(localm rag add {name} <folder>).")
@@ -920,7 +922,7 @@ def _run_rag(job: Job) -> str:
     try:
         result = coll.resync(embed_fn=embed_fn,
                              policy=indexing_policy(key_roots=key_roots, owner=owner),
-                             on_progress=_progress)
+                             on_progress=_progress, sender=sender)
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
         # collection. The scheduled tick waits a bounded time and then stands down,

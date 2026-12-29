@@ -67,7 +67,7 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
-from ._store.leftout import (_BY, _MADE_BY, _OPENED_BY, _REMOVED, KeyRun, NotYours,
+from ._store.leftout import (_BY, _MADE_BY, _OPENED, _REMOVED, KeyRun, NotYours,
                              _CollectionLeftOut, maybe_archive)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
@@ -360,7 +360,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if self.exists():
                 self._load(use_cache=False)
                 if not self.is_shown_to(sender):
-                    self._meta[_OPENED_BY] = {**(self._meta.get(_OPENED_BY) or {}), sender: time.time()}
+                    was = self._meta.get(_OPENED) or {"by": [], "at": time.time(), "name": self.name}
+                    self._meta[_OPENED] = {**was, "by": [*was["by"], sender]}
                     self._save_meta()
                 return self
             self.dir.mkdir(parents=True, exist_ok=True)
@@ -371,19 +372,23 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
     def keep_hidden(self, sender: str, limited: bool) -> bool:
         """Take out what the key *sender* is shown, for a delete by that key; whether
-        something is left. Raises ``NotYours`` (see ``delete_collection``). Caller must
-        hold the locks."""
+        something is left. A collection that was opened (``_OPENED``) stays with its folders
+        and its records of removed documents, which are from before, and stays open to the
+        other keys that made one of its name when *limited*. Raises ``NotYours`` (see
+        ``delete_collection``), changing nothing. Caller must hold the locks."""
         docs, hidden = self._meta["docs"], self.hidden_from(sender)
-        shown = set(docs) - hidden
+        shown, opened = set(docs) - hidden, self._meta.get(_OPENED) or {}
         if limited and (any(docs[d].get(_BY) != sender for d in shown)
-                        or sender != self._meta.get(_MADE_BY)
-                        and sender not in (self._meta.get(_OPENED_BY) or {})):
+                        or sender not in opened.get("by", [self._meta.get(_MADE_BY)])):
             raise NotYours
-        if not hidden:
+        if not hidden and not opened:
             return False
         self._drop_docs(shown)
-        for block in ("roots", _REMOVED, _MADE_BY, _OPENED_BY):
+        others = [k for k in opened.get("by", ()) if limited and k != sender]
+        for block in (_OPENED,) if opened else ("roots", _REMOVED, _MADE_BY):
             self._meta.pop(block, None)
+        if others:
+            self._meta[_OPENED] = {**opened, "by": others}
         self._save()
         return True
 
@@ -454,7 +459,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
             policy=policy, force=force, key_files=key_files)
         with _collection_lock(self.name), self._write_lock("an index", on_progress):
-            self._load_reporting(on_progress)
+            self._load_reporting(on_progress if sender is None else None)
             with self._unchanged_on_refusal():
                 return self._add_paths_locked(
                     paths, embed_fn=embed_fn, classify_fn=classify_fn,
@@ -522,7 +527,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                force: bool = False,
                prune_missing: bool = False,
                allow_vector_loss: bool = False,
-               model_name: Optional[str] = None) -> dict:
+               model_name: Optional[str] = None,
+               sender: Optional[str] = None) -> dict:
         """Bring the index back in line with the folders it was built from.
 
         Re-walks every persisted root through the ORDINARY incremental path
@@ -548,7 +554,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         was legal when it was added but is outside the owner's allowed folders
         now. Callers that run unattended (the jobs runner) always pass one.
 
-        *model_name*: see ``add_paths()`` - forwarded to the same first-embed
+        *model_name*, *sender*: see ``add_paths()`` - the first is forwarded to the same first-embed
         recording. *allow_vector_loss*: see ``add_paths()``.
 
         Returns the ``add_paths`` counters plus ``missing`` (newly flagged),
@@ -564,7 +570,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
             policy=policy, force=force)
         with _collection_lock(self.name), self._write_lock("a re-sync", on_progress):
-            self._load_reporting(on_progress)
+            self._load_reporting(on_progress if sender is None else None)
             with self._unchanged_on_refusal():
                 return self._resync_locked(
                     embed_fn=embed_fn, classify_fn=classify_fn,
@@ -572,7 +578,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                     policy=policy, force=force, prune_missing=prune_missing,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared, scan=scan)
+                    prepared=prepared, scan=scan, sender=sender)
 
     def add_uploads(self, uploads: list, *, embed_fn: Optional[EmbedFn] = None,
                     classify_fn: Optional[ClassifyFn] = None,
@@ -622,7 +628,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
             force=force, owner=owner, key_files=key_files)
         with _collection_lock(self.name), self._write_lock("an upload", on_progress):
-            self._load_reporting(on_progress)
+            self._load_reporting(on_progress if sender is None else None)
             with self._unchanged_on_refusal():
                 return self._add_uploads_locked(
                     uploads, embed_fn=embed_fn, classify_fn=classify_fn,
@@ -658,7 +664,13 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def detail(self, *, left_out: bool = True, sender: Optional[str] = None) -> dict:
         """``stats()`` plus the docs list and, with *left_out*, ``left_out()``. For the key
         *sender* what that key is shown (``_for_key``)."""
-        return self._detail(self.stats(), self._meta, self.dir, left_out, sender)
+        stats = self.stats()
+        if sender is not None:
+            hidden = self.hidden_from(sender)
+            stats["has_vectors"] = self._covered(hidden)
+            if self._sources_with_vectors() <= hidden:
+                stats["vector_dim"] = None
+        return self._detail(stats, self._meta, self.dir, left_out, sender)
 
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored

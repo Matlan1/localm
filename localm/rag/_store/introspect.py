@@ -17,7 +17,7 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import (_ARCHIVES, _BY, _MADE_BY, _OPENED_BY, _below, _CollectionLeftOut,
+from .leftout import (_ARCHIVES, _BY, _MADE_BY, _OPENED, _below, _CollectionLeftOut,
                       only_for_owner, senders, tidy_left_out)
 
 # What a key other than the owner's gets of a document: no hash, size or time.
@@ -53,16 +53,25 @@ class _CollectionIntrospection:
         """The source paths currently indexed in this collection (for repair)."""
         return list(self._meta.get("docs", {}).keys())
 
-    @staticmethod
-    def _has_vectors(chunks: list, vectors: Optional[list]) -> bool:
-        """"Has vectors" = whether query() will actually blend embeddings: the
-        same >=80% coverage threshold _vector_scores uses, NOT "every chunk
-        embedded". A partially-embedded collection (80-99%) still does hybrid
-        retrieval and is reported as having vectors.
+    def _covered(self, hidden: frozenset | set = frozenset()) -> bool:
+        """"Has vectors" = whether query() will actually blend embeddings: at least 80% of
+        the chunks have one, NOT "every chunk embedded". A chunk without one of a document
+        that a key other than the owner's brought does not count. *hidden*: documents to
+        leave out.
 
-        Shared with _save(), which caches the same value into meta.json."""
-        present = [v for v in (vectors or []) if v]
-        return bool(present) and len(present) >= 0.8 * len(chunks)
+        Shared with _save(), which caches the same value into meta.json, and with
+        _vector_scores."""
+        docs = self._meta.get("docs") or {}
+        have = lack = 0
+        for i, chunk in enumerate(self._chunks):
+            source = chunk.get("source")
+            if source in hidden:
+                continue
+            if self._vectors is not None and i < len(self._vectors) and self._vectors[i]:
+                have += 1
+            elif not (isinstance(docs.get(source), dict) and docs[source].get(_BY)):
+                lack += 1
+        return have > 0 and have >= 0.8 * (have + lack)
 
     def stats(self) -> dict:
         docs = self._meta.get("docs", {})
@@ -77,7 +86,7 @@ class _CollectionIntrospection:
                              if isinstance(e, dict) and e.get("missing")),
             "n_roots": len(self.roots()),
             "n_chunks": len(self._chunks),
-            "has_vectors": self._has_vectors(self._chunks, self._vectors),
+            "has_vectors": self._covered(),
             "corrupt": self.corrupt,
             # Count of chunks.jsonl lines _load() had to skip (0 if none), so a
             # caller can name a count instead of a generic "index damaged".
@@ -129,21 +138,21 @@ class _CollectionIntrospection:
         docs = cls._docs_from_meta(meta)
         shown = [d for d in docs if d["path"] not in hidden]
         kept_back = [d for d in docs if d["path"] in hidden]
-        opened = (meta.get(_OPENED_BY) or {}).get(sender)
+        opened = meta.get(_OPENED) or {}
         told = {**stats, "docs": [{**{k: d[k] for k in _OPEN_DOC_FIELDS if k in d},
                                    "own": d.get(_BY) == sender} for d in shown],
-                "own": opened is not None or meta.get(_MADE_BY) == sender,
+                "own": sender in opened.get("by", ()) or not opened and meta.get(_MADE_BY) == sender,
                 "n_docs": len(shown),
                 "n_missing": stats["n_missing"] - sum(1 for d in kept_back if d.get("missing")),
                 "n_chunks": stats["n_chunks"] - sum(d.get("chunks") or 0 for d in kept_back),
                 "n_roots": sum(1 for r in cls._roots_from_meta(meta)
                                if any(_below(d["path"], r) for d in shown)
                                or not any(_below(d["path"], r) for d in kept_back))}
-        if opened is not None:
-            told["created"] = opened
-            if not shown:
-                told.update(n_chunks=0, n_roots=0, has_vectors=False, vector_dim=None,
-                            vector_degrade_reason=None, corrupt=False, chunks_bad_lines=0)
+        if opened:
+            told.update(created=opened["at"], name=opened["name"], corrupt=False,
+                        chunks_bad_lines=0, vector_degrade_reason=None,
+                        n_roots=sum(1 for r in cls._roots_from_meta(meta)
+                                    if any(_below(d["path"], r) for d in shown)))
         return told
 
     @classmethod
@@ -263,6 +272,8 @@ class _CollectionIntrospection:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
+        if sender is not None and meta.get(_OPENED):
+            return None    # how many vectors the key is shown is not in meta.json
         return None if stats is None else cls._detail(stats, meta, coll_dir, left_out, sender)
 
     @staticmethod
@@ -297,10 +308,11 @@ class _CollectionIntrospection:
         return True
 
     @classmethod
-    def confined_to(cls, name: str, key_roots: list, base: Optional[Path] = None
-                    ) -> Optional[bool]:
+    def confined_to(cls, name: str, key_roots: list, base: Optional[Path] = None, *,
+                    sender: Optional[str] = None) -> Optional[bool]:
         """Whether every host-filesystem document indexed into collection
-        *name* resolves under one of *key_roots*. Reads meta.json only, the
+        *name*, as far as the key *sender* is shown it, resolves under one of
+        *key_roots*. Reads meta.json only, the
         same cheap path ``peek_stats``/``peek_detail`` use.
 
         An empty *key_roots* always returns True. Otherwise: True/False from
@@ -317,13 +329,15 @@ class _CollectionIntrospection:
         docs = meta.get("docs", {})
         if not isinstance(docs, dict):
             return None
-        return cls._docs_within_roots(docs.keys(), key_roots)
+        return cls._docs_within_roots(
+            docs.keys() - _CollectionLeftOut._hidden_in(meta, sender), key_roots)
 
-    def is_confined_to(self, key_roots: list) -> bool:
+    def is_confined_to(self, key_roots: list, sender: Optional[str] = None) -> bool:
         """Whether every host-filesystem document THIS loaded instance can
         serve resolves under one of *key_roots*: every key of its docs map and
         the source of every chunk it holds, so the answer describes exactly
-        what ``query()`` returns from this instance.
+        what ``query()`` returns from this instance. Without what neither a list shows
+        nor a search finds for the key *sender*.
 
         An empty *key_roots* returns True. False when this instance's meta.json
         could not be read or its "docs" field is not an object, the cases
@@ -335,6 +349,8 @@ class _CollectionIntrospection:
             return False
         sources = set(docs)
         sources.update(str(c["source"]) for c in self._chunks if c.get("source"))
+        if sender is not None:
+            sources -= self.hidden_from(sender) & self._closed_sources(sender)
         return self._docs_within_roots(sources, key_roots)
 
     @classmethod

@@ -166,7 +166,8 @@ This does not cover:
 | `rag:search` | Knowledge: search only | Search |
 
 If a key with `rag:add` uploads `plan.md` and somebody else's `plan.md` is there, its file goes in as `plan (2).md`. Documents added
-before version 0.3.8 belong to nobody: only you and keys with `rag` can remove them.
+before version 0.3.8 belong to nobody: only you and keys with `rag` can remove them. What such a key adds is always made
+searchable by meaning when an embedding model is there, and a file you removed stays out, also when the key names it.
 
 ## Which folders can be indexed
 
