@@ -448,6 +448,30 @@ def _guarded_lines(resp, url: str) -> Iterator:
         yield line
 
 
+def _reply_lines(resp, url: str) -> Iterator[str]:
+    """The lines of the reply *resp* that are not blank, as text. A reply that is one JSON
+    object over several lines, and no event stream, comes as one line when it has ended."""
+    whole: list[str] = []
+    first = True
+    for line in _guarded_lines(resp, url):
+        text = (line.decode() if isinstance(line, bytes) else line).strip()
+        if whole or first and text.startswith("{") and not _is_json(text):
+            whole.append(text)
+        elif text:
+            yield text
+        first = first and not text
+    if whole:
+        yield "\n".join(whole)
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 def _post_with_retry(url: str, *, headers: dict, json_body: dict,
                      timeout: float | tuple[float, Optional[float]],
                      stream: bool = False,
@@ -2106,6 +2130,11 @@ class HTTPBackend(BaseLLMBackend):
         _last_piece = ""
         # Accumulate streaming native tool_calls: index → {name, arguments_buf}
         _tc_buf: dict[int, dict] = {}
+        # The fields that came in pieces, and how many parts of the reply held a choice and
+        # how many of them a whole message.
+        streamed: set[str] = set()
+        parts = whole = 0
+        framed = False      # part of an event stream, which says itself when it ends
 
         with _post_with_retry(
             self._chat_url(),
@@ -2125,14 +2154,11 @@ class HTTPBackend(BaseLLMBackend):
             if routing_noted:
                 self._note_routing(headers)
             done = False
-            for line in _guarded_lines(resp, self._chat_url()):
-                if not line:
-                    continue
-                text = line.decode() if isinstance(line, bytes) else line
-                if text.startswith("data: "):
-                    text = text[6:]
-                if text in ("[DONE]", ""):
-                    done = text == "[DONE]"
+            for text in _reply_lines(resp, self._chat_url()):
+                if text.startswith("data:"):
+                    framed, text = True, text[5:].strip()
+                if text == "[DONE]":
+                    done = True
                     break
                 try:
                     chunk = _json.loads(text)
@@ -2152,23 +2178,30 @@ class HTTPBackend(BaseLLMBackend):
                 if isinstance(refusal, dict):
                     raise CoderServerError(
                         f"HTTP {refusal.get('status')} error from {self._chat_url()}: "
-                        f"{refusal.get('detail') or 'request refused'}")
+                        f"{_without_key(str(refusal.get('detail') or 'request refused'), self._sent_key)}")
                 failure = chunk.get("error")
                 if failure:
-                    detail = failure.get("message") if isinstance(failure, dict) else failure
-                    detail = _without_key(str(detail), self._sent_key)
-                    raise CoderServerError(
-                        f"The server at {self._chat_url()} reported an error in the reply, "
-                        f"so it was not finished: {detail or 'no reason given'}")
-                finish = (chunk.get("choices") or [{}])[0].get("finish_reason")
+                    raise self._reported_error(failure)
+                choice = (chunk.get("choices") or [{}])[0]
+                finish = choice.get("finish_reason")
                 if finish == "error":
                     raise CoderServerError(
-                        f"server error: {_last_piece.strip() or 'generation failed'}")
+                        f"server error: {_without_key(_last_piece.strip(), self._sent_key) or 'generation failed'}")
                 if isinstance(finish, str) and finish:
                     self.last_finish_reason = finish
                 if grammar_dropped_in(chunk):
                     self.last_grammar_dropped = True
-                delta = (chunk.get("choices") or [{}])[0].get("delta", {})
+                delta = choice.get("delta")
+                parts += bool(chunk.get("choices"))
+                # A server that does not stream sends the whole message at once.
+                if not delta and isinstance(choice.get("message"), dict):
+                    whole += 1
+                    delta = {k: v for k, v in choice["message"].items() if k not in streamed}
+                    delta["tool_calls"] = [{**call, "index": len(_tc_buf) + i}
+                                           for i, call in enumerate(delta.get("tool_calls") or [])]
+                else:
+                    delta = delta or {}
+                    streamed.update(k for k, v in delta.items() if v)
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
                     self.last_reply_compacted = True
@@ -2208,20 +2241,28 @@ class HTTPBackend(BaseLLMBackend):
                     fn = tc_delta.get("function") or {}
                     if fn.get("name"):
                         _tc_buf[idx]["name"] += fn["name"]
-                    if fn.get("arguments"):
-                        _tc_buf[idx]["arguments"] += fn["arguments"]
+                    if args := fn.get("arguments"):
+                        _tc_buf[idx]["arguments"] += args if isinstance(args, str) else _json.dumps(args)
 
         self._last_reasoning = "".join(_reasoning_parts)
         typedtext.hand(self._last_reasoning)
         if not routing_noted:
             self._note_routing(headers)
-        if not done and not self.last_finish_reason:
+        if not done and not self.last_finish_reason and (framed or not parts == whole == 1):
             raise _incomplete_reply(self._chat_url())
 
         # Emit accumulated tool calls as XML after the stream ends
         flushed = self._flush_tool_calls_as_xml(_tc_buf)
         if flushed is not None:
             yield flushed
+
+    def _reported_error(self, failure: Any) -> CoderServerError:
+        """The error for the *failure* that a server names in a reply it had begun."""
+        detail = failure.get("message") if isinstance(failure, dict) else failure
+        detail = _without_key(str(detail or ""), self._sent_key)
+        return CoderServerError(
+            f"The server at {self._chat_url()} reported an error in the reply, "
+            f"so it was not finished: {detail or 'no reason given'}")
 
     def _anthropic_stream(self, messages: list[dict], **kwargs) -> Iterator[str]:
         """
@@ -2252,13 +2293,10 @@ class HTTPBackend(BaseLLMBackend):
         ) as resp:
             _raise_for_status(resp, self._auth_advice(), self._sent_key)
             done = False
-            for line in _guarded_lines(resp, self._chat_url()):
-                if not line:
-                    continue
-                text = line.decode() if isinstance(line, bytes) else line
-                if not text.startswith("data:"):
+            for text in _reply_lines(resp, self._chat_url()):
+                if not text.startswith(("data:", "{")):
                     continue   # skip "event:" lines and blank separators
-                text = text[len("data:"):].strip()
+                text = text.removeprefix("data:").strip()
                 if not text or text == "[DONE]":
                     continue
                 try:
@@ -2266,6 +2304,14 @@ class HTTPBackend(BaseLLMBackend):
                 except Exception:
                     continue
                 etype = evt.get("type")
+                if evt.get("error"):
+                    raise self._reported_error(evt["error"])
+                if etype == "message":
+                    # A server that does not stream sends the whole message at once.
+                    done = True
+                    if whole := self._parse_anthropic_response(evt):
+                        yield whole
+                    break
                 if etype == "message_start":
                     usage = (evt.get("message") or {}).get("usage") or {}
                     in_tok = usage.get("input_tokens", 0)
