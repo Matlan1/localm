@@ -1851,7 +1851,7 @@ class _ExecutionMixin:
         # A call certain to fail or to change nothing is answered, not put to a
         # person. For one that reaches localm's own data only a file that cannot
         # be read counts, and the answer quotes nothing of it.
-        finds_nothing = False
+        finds_nothing = only_looks = False
         if needs_confirm:
             preview = self._replace_preview(call) if data_hit is None else None
             if data_hit is not None:
@@ -1865,7 +1865,10 @@ class _ExecutionMixin:
                     question.reasons += (Reason("unread", TOOL, {"files": names + more}),)
             else:
                 doomed = self._pre_confirm_refusal(call)
-            if finds_nothing:
+            from ..tools.files import flag_is_set
+            only_looks = finds_nothing or (data_hit is None and call.name == "search_replace"
+                                           and flag_is_set(call.args.get("dry_run")))
+            if only_looks:
                 needs_confirm = False
             if doomed is not None:
                 result = self._track_tool_failure(call, ToolResult.error(doomed))
@@ -2046,7 +2049,7 @@ class _ExecutionMixin:
         # Inject hidden runtime args into specific tools, AFTER the copy so a
         # model-supplied "_parent_agent" cannot win.
         args = dict(call.args)
-        if finds_nothing:
+        if only_looks:
             args["dry_run"] = True
         if call.name in _PARENT_AGENT_TOOLS:
             args["_parent_agent"] = self
@@ -2148,7 +2151,8 @@ class _ExecutionMixin:
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
         result = self._with_names_left(call, result, snapshots)
-        result = self._run_post_tool_hooks(call, result, interactive)
+        if not only_looks:
+            result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:
             key = _call_key(call)

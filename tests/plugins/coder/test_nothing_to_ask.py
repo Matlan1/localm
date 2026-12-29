@@ -81,6 +81,24 @@ def test_a_replacement_that_finds_nothing_is_not_asked_about(run, tmp_path, alwa
     assert result.output.startswith("No matches for pattern 'absent'.")
 
 
+@pytest.mark.parametrize("always", [set(), {"search_replace"}])
+def test_a_dry_run_of_the_model_is_not_asked_about_and_writes_nothing(run, tmp_path, always):
+    (tmp_path / "a.txt").write_text("one\n", encoding="utf-8")
+    result, asked = run("search_replace", {"pattern": "one", "replacement": "two", "glob": "*.txt", "dry_run": True}, always_confirm=always)
+    assert (result.ok, asked) == (True, [])
+    assert result.output.startswith("[dry-run] Would replace 1 match(es)")
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "one\n"
+
+
+@pytest.mark.parametrize("pattern, ran", [("absent", []), ("one", ["search_replace"])])
+def test_the_projects_programs_run_only_after_a_call_that_was_approved(run, tmp_path, pattern, ran):
+    (tmp_path / "a.txt").write_text("one\n", encoding="utf-8")
+    after = []
+    run("search_replace", {"pattern": pattern, "replacement": "two", "glob": "*.txt"},
+        _run_post_tool_hooks=lambda call, result, interactive: (after.append(call.name), result)[1])
+    assert after == ran
+
+
 def test_a_replacement_whose_only_file_cannot_be_read_names_it_unasked(run, tmp_path):
     (tmp_path / "a.txt").write_text("one\n", encoding="utf-8")
     undo = _shut(tmp_path / "a.txt")
