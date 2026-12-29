@@ -56,22 +56,42 @@ PYTHON_WORD_CHECKS = {
     "tests/test_settings_section_placement.py": "settings.",
 }
 
-_ENTRY = re.compile(r'"((?:[^"\\]|\\.)+)"\s*:\s*("(?:[^"\\]|\\.)*")')
-_SHOWN = re.compile(r'(<(\w+)\b[^>]*\bdata-i18n(?:-rich)?="([^"]+)"[^>]*>)([^<]*)')
-_TAG = re.compile(r"<\w[^>]*\bdata-i18n[^>]*>")
+#: A piece of a language file: a text in quotation marks, a comment, or what stands between them. One that does not end
+#: reaches to the end of the file, so no place is read twice.
+_PIECE = re.compile(r'(?P<text>"(?:[^"\\]|\\[\s\S]|\\\Z)*(?:"|\Z))|(?P<note>//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))|[^"/]+|/')
+_OPENED = re.compile(r"(<\w+\b[^<>]*>)([^<]*)")
+_KEPT = re.compile(r'\bdata-i18n(?:-rich)?="([^"]+)"')
 _TOLD = re.compile(r'\b(title|placeholder|aria-label)="([^"]*)"')
 _DEFINED = re.compile(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([\w$]+)"
                       r"|^\$\(\"([\w-]+)\"\)|^(?:window|document)\.\w+", re.M)
-_QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'|`((?:[^`\\]|\\.)*)`')
+_QUOTE = re.compile("[\"'`]")
+#: What stands behind a quotation mark, up to the next one that ends it.
+_BEHIND = {'"': re.compile(r'(?:[^"\\\n]|\\.)*'), "'": re.compile(r"(?:[^'\\\n]|\\.)*"), "`": re.compile(r"(?:[^`\\]|\\.)*")}
 _IN_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};])[ \t]*/((?:[^/\\\n*]|\\.)(?:[^/\\\n]|\\.)*)/([a-z]*)", re.M)
 
 
 _USED = re.compile(r"(?<![\w$.-])[A-Za-z_$][\w$]*(?:-[\w$]+)*")
-_KEY = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_KEY = re.compile(r"(?<![\w-])[\w-]+(?:\.[\w-]+)+")
 _KEY_START = re.compile(r"[\"'`]((?:[\w-]+\.)+)(?=[\"'`$\{])")
 _BUILT = re.compile(r"[`\"]([\w-]+\.(?:[\w-]+\.)*)(?:\$\{|\"\s*\+)")
 _ADDRESS = re.compile(r"/(?:api|v1)/[\w-]+(?:/[\w-]+)*")
 _SPELLED = re.compile(r"[\w$]+(?:-[\w$]+)*")
+
+
+def texts_in(text: str):
+    """The texts in quotation marks in *text*, in order. A mark that nothing ends is no text, and none of the same kind
+    up to where its search ended is one either."""
+    at, open_to = 0, dict.fromkeys(_BEHIND, 0)
+    while m := _QUOTE.search(text, at):
+        at = m.end()
+        if m.start() < open_to[m[0]]:
+            continue
+        end = _BEHIND[m[0]].match(text, at).end()
+        if text[end:end + 1] == m[0]:
+            yield text[at:end]
+            at = end + 1
+        else:
+            open_to[m[0]] = end
 
 
 class Words(NamedTuple):
@@ -115,22 +135,41 @@ def _catalog(text: str, rel: str) -> tuple[dict[str, str], str]:
     if rel.endswith(".json"):
         found = json.loads(text or "{}")
         return {key: value if isinstance(value, str) else json.dumps(value) for key, value in found.items()}, ""
-    text = re.sub(r"^[ \t]*(?://[^\n]*|/\*[\s\S]*?\*/)", "", text, flags=re.M)
-    entries = {json.loads(f'"{m[1]}"'): json.loads(m[2]) for m in _ENTRY.finditer(text)}
-    rest = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", _ENTRY.sub("", text))
-    return entries, re.sub(r"[\s,]+", "", rest)
+    pieces = [""]
+    for m in _PIECE.finditer(text):
+        if m["text"]:
+            pieces += [m[0], ""]
+        elif not m["note"]:
+            pieces[-1] += m[0]
+    entries, rest, at = {}, [pieces[0]], 1
+    while at < len(pieces):
+        if pieces[at + 1].strip() == ":" and at + 2 < len(pieces) and len(pieces[at]) > 2:
+            entries[json.loads(pieces[at])] = json.loads(pieces[at + 2])
+            at += 2
+        else:
+            rest.append(pieces[at])
+        rest.append(pieces[at + 1])
+        at += 2
+    return entries, re.sub(r"[\s,]+", "", "".join(rest))
 
 
 def _shown(text: str) -> tuple[dict[str, str], str]:
     """The words of index.html by their place, and the page without them."""
-    words = {f"{n}:{m[3]}": m[4].strip() for n, m in enumerate(_SHOWN.finditer(text))}
-    bare = _SHOWN.sub(lambda m: m[1], text)
+    words: dict[str, str] = {}
+    told: dict[str, str] = {}
 
-    def told(tag: re.Match) -> str:
-        for m in _TOLD.finditer(tag[0]):
-            words[f"{len(words)}:{m[1]}"] = m[2]
-        return _TOLD.sub(lambda m: f"{m[1]}=", tag[0])
-    return words, _TAG.sub(told, bare)
+    def bare(m: re.Match) -> str:
+        tag, said = m[1], m[2]
+        if "data-i18n" not in tag:
+            return m[0]
+        if kept := _KEPT.search(tag):
+            words[f"{len(words)}:{kept[1]}"] = said.strip()
+            said = ""
+        for one in _TOLD.finditer(tag):
+            told[f"told {len(told)}:{one[1]}"] = one[2]
+        return _TOLD.sub(lambda one: f"{one[1]}=", tag) + said
+    page = _OPENED.sub(bare, text)
+    return words | told, page
 
 
 def words_in(rel: str, old: str, new: str) -> tuple[Words, bool]:
@@ -169,8 +208,7 @@ def _compared(text: str) -> tuple[dict[str, set[tuple[str, bool]]], dict[str, se
     have to be in the page as they are by their first word."""
     whole, parts = set(), set()
     text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
-    for m in _QUOTED.finditer(text):
-        said = next(part for part in m.groups() if part is not None)
+    for said in texts_in(text):
         if " " in said.strip() or said[:1].isupper():
             whole.add((_said(said), True))
             parts.add((_said(said), True))
@@ -222,7 +260,7 @@ def _filled(before: str) -> tuple[str, re.Pattern[str]] | None:
 
 @functools.cache
 def _quoted(text: str) -> tuple[str, ...]:
-    return tuple(next(part for part in m.groups() if part is not None) for m in _QUOTED.finditer(text))
+    return tuple(texts_in(text))
 
 
 def _reads_words(text: str, words: Words, shows, rare=lambda said: False) -> str:
@@ -292,8 +330,7 @@ def code_names(old: str, new: str) -> set[str]:
             if not line or line.startswith(("//", "*", "/*", "<!--", "import ")):
                 continue
             owners.add(_owner(lines, n))
-            for m in _QUOTED.finditer(line):
-                said = next(part for part in m.groups() if part is not None)
+            for said in texts_in(line):
                 names.update(_ADDRESS.findall(said))
                 names.update({said, *re.findall(r"[#.]([A-Za-z][\w-]+)", said)} if said[:1] in "#." else {said})
     return {name for name in names if len(name) > 3} | owners - {""}
