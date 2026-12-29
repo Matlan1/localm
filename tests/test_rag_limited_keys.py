@@ -65,7 +65,7 @@ def kb(tmp_path, monkeypatch):
                 if r.status_code == 200 else r.status_code
 
         def found(self, who, word, coll="kb"):
-            r = self.ask(who, "POST", f"/{coll}/query", query=word)
+            r = self.ask(who, "POST", f"/{coll}/query", query=word, k=20)
             return {h["source"].removeprefix("upload:") for h in r.json()["hits"]} \
                 if r.status_code == 200 else r.status_code
 
