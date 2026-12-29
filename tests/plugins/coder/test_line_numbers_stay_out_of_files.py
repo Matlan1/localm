@@ -74,8 +74,8 @@ def test_no_tool_writes_a_line_number_into_a_file(tmp_path, tool, patch_mode):
     assert not agent._patch_overlay.has_changes()
 
 
-@pytest.mark.parametrize("text", ["   2: beta\n   3: gamma\n", "   2: beta\n   3: \n", "   2: BETA\n   3: gammas\n", "   2: beta\r\n   3: gamma\r\n"],
-                         ids=["as shown", "with an empty line", "changed", "with CR LF"])
+@pytest.mark.parametrize("text", ["   2: beta\n   3: gamma\n", "   2: beta\n   3: \n   4: \n", "   2: BETA\n   3: gammas\n", "   2: beta\r\n   3: gamma\r\n"],
+                         ids=["as shown", "with empty lines", "changed", "with CR LF"])
 def test_the_lines_of_a_search_copied_into_a_new_file_are_refused(tmp_path, text):
     _agent_, said = _session(tmp_path, [_GREP, _xml("write_file", path="part.md", content=text)])
     assert _REFUSED in said and not (tmp_path / "part.md").exists()
@@ -188,6 +188,12 @@ def _shown(*lines):
     ("a\nb\nc\n", "a\n2\tb\n7\tq\n9\tr\n", (), ""), ("", "3\treturn x + 1\n", ("3\treturn x",), "3\treturn x + 1"), ("", "3\tcook\n", ("3\treturn x",), ""), ("1\ta\n2\tb\n", "1\ta\n2\tX\n", ("2\t2\tb",), ""), ("1\ta\n2\tb\nc\n", "1\ta\n2\tb\n3\tcc\n", ("3\tc",), "3\tcc"), ("a\n", "a\n12345678\tx\n", (), "")])
 def test_which_lines_count(before, after, shown, found):
     assert left_in(before, after, _shown(*shown)) == found
+
+
+def test_a_line_is_compared_with_what_was_shown_last_with_its_number():
+    others = {f"something else {n}": None for n in range(20)}
+    assert left_in("", "3\treturn x + 1\n", lambda: {"3\t": {**others, "return x": None}}) == "3\treturn x + 1"
+    assert left_in("", "3\treturn x + 1\n", lambda: {"3\t": {"return x": None, **others}}) == ""
 
 
 def test_only_answers_that_number_lines_are_known_and_only_when_asked_for():
