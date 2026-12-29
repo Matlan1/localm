@@ -76,6 +76,15 @@ def test_a_red_test_is_told_by_localm_and_not_by_the_person(tmp_path, logs):
     assert f"User: {_ASK}" in read and "test_add" not in read
 
 
+def test_the_log_has_a_line_for_the_click_that_keeps_fixing(tmp_path, logs):
+    agent = _run(tmp_path, [_OTHER_WRONG, *["I cannot."] * 4])
+    assert agent.may_keep_fixing()
+    agent.keep_fixing()
+    [line] = [line for line in _logged(logs, "localm") if line.startswith("[keep fixing]")]
+    assert _ASK in line and _logged(logs, "user") == [_ASK]
+    assert "**You**: Keep fixing\n" in _transcript(agent, tmp_path)
+
+
 def test_what_is_put_to_a_request_is_no_word_of_the_person(tmp_path, logs):
     agent = _run(tmp_path, ["Read."], "what is in notes.txt?", attachments="\n\n<file>secret plan</file>")
     text = _transcript(agent, tmp_path)

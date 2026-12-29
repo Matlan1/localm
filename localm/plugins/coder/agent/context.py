@@ -25,6 +25,7 @@ from ..display import (
 )
 from ..memory import UNTRUSTED_NOTES
 from ..said import CURRENT, in_messages, sent, without_lines, words_of
+from ..session_tests import KEEP_FIXING
 from ..parser import (
     _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, call_remnant_end,
     invented_result_at, unfinished_call)
@@ -3736,8 +3737,9 @@ ws     ::= [ \t\n\r]*
             self._note_foreign_text(text)
         for typed in message["said"]:
             self._audit.user(typed)
-        if rest := words_of(message, str(content))[1]:
-            self._audit.localm(rest)
+        rest = words_of(message, str(content))[1]
+        if rest or str(content).startswith(KEEP_FIXING):
+            self._audit.localm(rest or str(content))
 
     def _note_lone_reasoning(self, read: list[tuple[str, bool]]) -> None:
         """Keep the start of the reply just read that is reasoning, ended by a
