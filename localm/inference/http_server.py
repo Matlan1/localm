@@ -6852,7 +6852,6 @@ def model_for_restart() -> str:
     return json.dumps({"model": name, "loaded": loaded, "by": _version.AT_START})
 
 
-<<<<<<< HEAD
 async def _follow_loaded_model() -> None:
     """Tell the crash watchdog what model_for_restart says, at the start and within a
     second of each change. Runs as a lifespan background task."""
@@ -6871,19 +6870,12 @@ async def _follow_loaded_model() -> None:
         await asyncio.sleep(1.0)
 
 
-def remember_unloaded_model(name: str) -> None:
-    """Make *name* the model that a request naming none loads, without loading it. For a
-    server without a model, before it serves."""
-    global _last_active_model_name
-    _last_active_model_name = name
-=======
 def set_active_model_aside() -> None:
     """Leave the active model as an unload leaves it: none is active, and a request that
     names none loads that one. For a server that does not serve yet."""
     global _active_model_name, _last_active_model_name, _engine, _inference_sem
     _last_active_model_name, _active_model_name = _active_model_name, None
     _engine = _inference_sem = None
->>>>>>> claude/loaded-model-after-restart
 
 
 def set_restart_ui(ui: Optional[str]) -> None:
