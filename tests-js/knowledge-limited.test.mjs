@@ -169,7 +169,7 @@ test("the owner chooses who may use a collection, and each click counts", async 
   assert.deepEqual(p.fields(), [...answers(2), ["phone", false], ["laptop", false]]);
   await p.click("laptop");
   assert.deepEqual(p.fields(), [...answers(2), ["phone", false], ["laptop", true]]);
-  assert.equal(p.badge(), "1 key");
+  assert.equal(p.badge(), "only 1 key");
   await p.click("Only me");
   assert.deepEqual(p.fields(), answers(1));
   assert.equal(p.badge(), "only me");
