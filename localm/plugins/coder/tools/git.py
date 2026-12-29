@@ -115,6 +115,11 @@ def git_program_can_change(cwd: Path, program: str) -> bool:
     return False
 
 
+def unread_settings(programs: tuple[str, ...]) -> bool:
+    """Whether *programs* (:func:`git_programs`) say that the settings cannot be read."""
+    return any(program.startswith(_UNREAD_SETTINGS) for program in programs)
+
+
 def git_start_note(programs: tuple[str, ...]) -> str:
     """One line naming all *programs* (:func:`git_programs`) for a question, each whole
     and quoted, with control and non-ASCII characters escaped; "" when there are none."""

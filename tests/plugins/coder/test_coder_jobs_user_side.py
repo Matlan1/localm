@@ -138,7 +138,7 @@ def test_stopping_a_kept_job_asks_for_an_exact_approval_under_yes(tmp_path):
     assert len(asked) == 1, asked
     name, exact, reason = asked[0]
     assert name == "kill_shell_job" and exact is True
-    assert job.id in reason and "kept running" in reason, reason
+    assert reason == "You keep this job running."
     assert job.state == "running", "a refused approval still stopped the kept job"
     job.kill()
 

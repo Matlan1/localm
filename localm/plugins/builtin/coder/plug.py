@@ -301,7 +301,7 @@ class MemoryForgetRequest(BaseModel):
 class ConfirmRequest(BaseModel):
     confirm_id: str
     approved: bool
-    always_allow: bool = False        # approve + whitelist the tool this session
+    always_allow: bool = False        # approve, and for this session what the question's box says
     # A plan approval only: "autorun" approves and switches on auto-run for the
     # task; "revise" (approved false) carries the note in feedback.
     verdict: Literal["approve", "autorun", "revise"] | None = None

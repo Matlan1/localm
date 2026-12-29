@@ -90,9 +90,8 @@ In the terminal, answer `y` or `n`. Any other text is a no, and the agent reads 
 session. For commands it covers only that exact command, for web pages only that site.
 
 On the page, the main button says what will happen: **Run** for a command, **Apply change** for a file, **Approve** for other tools.
-The button beside it is the no. The box below allows more than this one call, and says what: ticked for a command, every later
-command in this session runs without a question. A command that reaches LocaLM's own data or stops a server you kept is
-still asked about.
+The button beside it is the no. A yes covers this one call. The box below allows more, for the rest of the session, and says what:
+ticked for a command, every later command in this session runs without a question.
 
 A question on the page waits until you answer. To reject unanswered questions after some time, set **Coder approval timeout (s)** in
 Settings > Plugins > Coder.
@@ -116,16 +115,27 @@ Settings > Plugins > Coder.
 To let edits through but still be asked about commands and tests, use `--yes --interactive-confirm`. On the page, tick
 **Still confirm shell commands** together with auto-approve.
 
-### When it asks again
+### When it asks for another reason
 
-Text from outside can contain instructions meant to misuse the agent. Your earlier approvals stop counting until your next message
-once the agent has read a web page, a search result, an excerpt from a [Knowledge](rag.md) collection, a [skill](skills.md) or the
-output of an MCP tool. In a single task without `--yes`, file changes, commands and web access are then denied.
+Some calls are asked about although you allowed the tool before or use Auto-approve. The question then says why. Its box, or `a` in the
+terminal, covers this reason too, for the rest of the session:
 
-`--yes`, `--ci` and a trusted `auto_approve` turn this protection off. Auto-approve on the page and `/approve` do not.
+| The question says | The box covers |
+|---|---|
+| The coder has read text from outside since your last message: a web page, a search result, an excerpt from a [Knowledge](rag.md) collection, a [skill](skills.md) or the output of an MCP tool. Such text can contain instructions meant to misuse the agent. | the tool |
+| The git settings of the project start programs, or cannot be read | the tool with these programs |
+| It runs code of the project (a hook, the tests, a check) while files are changed without a question | the tool, or exactly this hook or check |
+| The model did not write the call in the usual format | the tool |
+| The call may come from a text the coder has read, or stands only in the model's reasoning | exactly this call |
+| It reaches LocaLM's own keys, settings or jobs, or that could not be checked | exactly this command or call |
+| The safety check for the command did not run | exactly this command |
+| It stops a job that you keep running or that another session started | stopping this job |
 
-Changes to LocaLM's own keys, settings and jobs always need your approval of that exact action. If nobody can answer, they are
-denied. This catches the usual ways. A program that works around it on purpose is not stopped.
+Tools on the project's [`always_confirm`](#project-settings) list are asked about each time and have no box.
+
+If nobody can answer, such a call is denied. `--yes`, `--ci` and a trusted `auto_approve` do not ask after text from outside.
+
+The check for LocaLM's own data catches the usual ways. A program that works around it on purpose is not stopped.
 
 The agent cannot add, turn on or run a job with `localm job` in a command of its own. It has a tool for that, and
 [you turn the job on](jobs.md#jobs-the-coder-sets-up).
@@ -515,8 +525,8 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 - A complaint of a `post_tool_use` hook is repeated at the end of the answer, unless the same hook has accepted the file since or the
   file is gone.
 - If a project has a `pre_tool_use` hook you did not trust, the tools it matches are refused.
-- If file edits run without asking and commands do not, each hook run needs an approval. A single task without `--yes` has nobody to
-  give it, so the hook is refused.
+- If file edits run without asking and commands do not, you are asked before each hook run, until you allow exactly this hook for the
+  session. A single task without `--yes` has nobody to ask, so the hook is refused.
 
 ### Which files it knows
 

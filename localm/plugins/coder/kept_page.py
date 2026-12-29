@@ -21,7 +21,7 @@ _FIELDS: dict[str, tuple[str, ...]] = {
     "tool_result": ("tool", "call_id", "ok", "outcome", "why", "summary", "output", "files",
                     "files_total", "created", "warnings", "diff", "diff_left_out", "duration_s"),
     # A question together with its answer.
-    "asked": ("tool", "args", "diff", "agent", "call_id", "exact", "exact_reason", "note", "names_off",
+    "asked": ("tool", "args", "diff", "agent", "call_id", "exact", "exact_reason", "note", "names_off", "reasons",
               "approved", "timed_out", "verdict", "extend_by"),
     "undone": ("call_id", "why", "text"),
     "final": ("text", "ok", "end", "tests", "changed_files", "turns", "total_tokens"),
@@ -32,6 +32,7 @@ _FIELDS: dict[str, tuple[str, ...]] = {
 # What a field holds that is no text.
 _TYPES: dict[str, Any] = {
     "args": dict, "why": dict, "tests": dict, "files": list, "created": list, "warnings": list, "names_off": list,
+    "reasons": list,
     "changed_files": list, "duration_s": (int, float),
     **dict.fromkeys(("ok", "queued", "keep_fixing", "run_tests", "exact", "approved", "timed_out"), bool),
     **dict.fromkeys(("files_total", "diff_left_out", "extend_by", "turns", "total_tokens"), int),

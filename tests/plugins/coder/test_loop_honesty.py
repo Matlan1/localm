@@ -166,14 +166,16 @@ def test_a_dry_run_write_is_not_asked_for_again(tmp_path):
 # --- a loose call in an unattended run (CFG-074, CODA-014, CODA-077) ------
 
 def test_a_lenient_ask_says_why_on_screen(tmp_path):
-    events: list[dict] = []
-    agent = _make_agent(tmp_path, max_turns=4, auto_approve=True,
-                        confirm_handler=lambda call, agent=None: False)
-    agent.on_event = events.append
+    from localm.plugins.coder.asks import current_question
+    said: list = []
+
+    def handler(call, agent=None):
+        said.append((current_question().lines(), current_question().box_line()))
+        return False
+    agent = _make_agent(tmp_path, max_turns=4, auto_approve=True, confirm_handler=handler)
     loose = ('Creating it now.\n```json\n{"name": "write_file", "args": '
              '{"path": "a.txt", "content": "hi"}}\n```')
     with _scripted(agent, [loose, "Not written."]):
         agent.run_task("create a.txt containing hi")
-    infos = [e.get("text", "") for e in events if e["type"] == "info"]
-    assert any("not written in the <tool_call> format" in t and "even with auto-approve on" in t
-               for t in infos), infos
+    assert said == [(["The model did not write this call in the usual format."],
+                     "always allow write_file in this session, also in another format")]

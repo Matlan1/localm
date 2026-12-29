@@ -33,7 +33,7 @@ test("FIRES-CONTROL: the session's own prompt carries no attribution line", () =
   assert.equal(card.querySelector(".title").textContent, "Run this command?");
 });
 
-test("an exact approval card offers no always-allow box, any other card does", () => {
+test("a question of the person's own list has no always-allow box, any other has one", () => {
   const { window } = loadApp();
   const s = session();
   const exact = window.buildConfirmCard(

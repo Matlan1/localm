@@ -748,6 +748,7 @@ def confirm_search() -> str:
     _last_reject_reason.set("")
     _prompt_ended.set("")
     try:
+        _say_question()
         for text in OFFER_LINES:
             console.print(_sanitized_text(f"  {text}", style="yellow"))
         prompt = _sanitized_text(
@@ -868,6 +869,18 @@ def _command_at_prompt(line: str, answers: str = "") -> bool:
     return False
 
 
+def _say_question() -> None:
+    """The reasons of the question being asked (asks.py), and what "a" covers then."""
+    from .asks import current_question
+    question = current_question()
+    if question is None:
+        return
+    for text in question.lines():
+        console.print(_sanitized_text(f"  {text}", style="yellow"))
+    if question.box is not None:
+        console.print(_sanitized_text(f"  a = {question.box_line()}", style="yellow"))
+
+
 def _record_answer(action: str, reason: str) -> bool:
     if action == "always":
         _last_confirm_always.set(_offer_session_allow.get())
@@ -884,6 +897,7 @@ def confirm_diff(path_label: str) -> bool:
     _last_confirm_always.set(False)
     _last_reject_reason.set("")
     _prompt_ended.set("")
+    _say_question()
     try:
         while True:
             preview = _last_diff_preview
@@ -916,6 +930,7 @@ def confirm(prompt: str) -> bool:
     _last_confirm_always.set(False)
     _last_reject_reason.set("")
     _prompt_ended.set("")
+    _say_question()
     try:
         line = _sanitized_text(f"{prompt} {_answer_hint()}", style="yellow")
         while True:
