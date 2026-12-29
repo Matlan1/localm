@@ -198,7 +198,7 @@ def _watch(tmp_path, crash_dir, then, relaunched, history=()):
     status = {}
 
     def run():
-        status["value"] = wd.run(pid=server.pid, host="127.0.0.1", port=1, scheme="http", instance_id="abc",
+        status["value"] = wd.run(pid=own, host="127.0.0.1", port=1, scheme="http", instance_id="abc",
                                  crash_dir=crash_dir, relaunch_argv=argv, restart_history=list(history),
                                  poll_interval=0.5, grace_s=1.0, request_timeout=0.5, log_path=tmp_path / "wd.log")
     watcher = threading.Thread(target=run, daemon=True)
@@ -207,6 +207,9 @@ def _watch(tmp_path, crash_dir, then, relaunched, history=()):
         end = time.monotonic() + 30
         while not (crash_dir / "server-crash.abc.marker").exists() and time.monotonic() < end:
             time.sleep(0.02)
+        # The server's own pid, as it hands it to its watcher: on Windows a venv's
+        # python.exe is a launcher with another pid.
+        own = json.loads((crash_dir / "server-crash.abc.marker").read_text(encoding="utf-8"))["pid"]
         watcher.start()
         server.wait(timeout=60)
         watcher.join(timeout=90)
