@@ -44,6 +44,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
+from ..said_paths import told, told_note, told_result
 from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
 from ..testcalls import (
     PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
@@ -1236,6 +1237,8 @@ class _ExecutionMixin:
                                         f"aborted: {type(exc).__name__}")
             raise
         else:
+            if self.restricted:
+                result = told_result(result, self.cwd, call.args)
             self._audit_unanswered_call(call, audit_state, result.ok,
                                         result.summary)
             return result
@@ -1259,6 +1262,11 @@ class _ExecutionMixin:
         reason *why* and further *facts*. The first end of a step counts; a
         later one, such as that of a tool the run gave up on, is not sent."""
         self._step_called(call, refused=True)
+        if self.restricted:
+            summary = self._told_line(summary, call)
+            if facts.get("output"):
+                said = told if not ok else told_note
+                facts["output"] = said(facts["output"], self.cwd, call.args)
         if _step_state().first("ended"):
             self._emit("tool_result", tool=call.name, ok=ok, summary=summary,
                        outcome=outcome, **({"why": why} if why else {}), **facts)
@@ -1343,14 +1351,19 @@ class _ExecutionMixin:
         has exactly one tool_result whichever way the call ended."""
         if state["called"] and not state["resulted"]:
             state["resulted"] = True
-            self._audit.tool_result(call.name, ok, summary or "")
+            self._audit.tool_result(call.name, ok, self._told_line(summary or "", call))
 
     def _audit_tool_call(self, call: ToolCall) -> None:
         self._audit.tool_call(call.name, call.args)
         _audit_state()["called"] = True
 
+    def _told_line(self, text: str, call: ToolCall) -> str:
+        """*text* of localm's own about *call*, as this session is told it
+        (``said_paths.told`` for a session without shell rights)."""
+        return told(text, self.cwd, call.args) if self.restricted else text
+
     def _audit_tool_result(self, call: ToolCall, result: ToolResult) -> None:
-        self._audit.tool_result(call.name, result.ok, result.summary)
+        self._audit.tool_result(call.name, result.ok, self._told_line(result.summary, call))
         _audit_state()["resulted"] = True
 
     def _audit_refused(self, call: ToolCall, summary: str) -> None:
@@ -1364,7 +1377,7 @@ class _ExecutionMixin:
 
     def _audit_result_as(self, call: ToolCall, summary: str) -> None:
         """Write the audit tool_result of a failed *call* with *summary*."""
-        self._audit.tool_result(call.name, False, summary)
+        self._audit.tool_result(call.name, False, self._told_line(summary, call))
         _audit_state()["resulted"] = True
 
     def _execute_tool_body(self, call: ToolCall, interactive: bool) -> ToolResult:

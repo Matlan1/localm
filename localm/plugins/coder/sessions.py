@@ -38,6 +38,7 @@ from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
 from .said import words_of
+from .said_paths import told
 from .tools.interact import question_of
 from .session_tests import KEEP_FIXING
 from .turn_limit import FOR_PAGE
@@ -613,7 +614,12 @@ class CoderSession:
         """Number *event*, record it in the history and put it on every open
         stream's queue, or on ``events`` when no stream is open, dropping a
         queue's oldest event when it is full. The history holds text that
-        streams in piece by piece in events of up to ``_JOINED_MAX`` characters."""
+        streams in piece by piece in events of up to ``_JOINED_MAX`` characters.
+        For a session without shell rights, the text of an ``info`` or ``error``
+        event is what ``said_paths.told`` makes of it."""
+        if (self.restricted and event.get("type") in ("info", "error")
+                and isinstance(event.get("text"), str)):
+            event = {**event, "text": told(event["text"], self.cwd)}
         self.last_activity_at = time.time()
         with self._events_lock:
             joined = _joined_text(self.history[-1], event) if self.history else None

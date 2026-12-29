@@ -24,6 +24,7 @@ from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
 from ..said import restore, sent, to_save
+from ..said_paths import told
 from ..tools.base import because
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
@@ -1047,6 +1048,8 @@ class _PersistenceMixin:
         parts, failures = [], []
         for item in group:
             desc, ok = self._undo_one(item)
+            if self.restricted:
+                desc = told(desc, self.cwd)
             (parts if ok else failures).append(desc)
 
         if len(group) == 1 and not failures:

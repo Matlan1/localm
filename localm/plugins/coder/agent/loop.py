@@ -5287,7 +5287,8 @@ class _LoopMixin:
                         try:
                             result = fut.result()
                         except Exception as exc:
-                            result = ToolResult.error(f"Parallel execution error: {exc}")
+                            result = ToolResult.error(
+                                self._told_line(f"Parallel execution error: {exc}", call))
                         ordered[i] = self._result_block(call, result)
                         if interactive:
                             batch_spinner.stop()
