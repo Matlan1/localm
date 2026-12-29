@@ -774,7 +774,7 @@ def temp_dir_in_use(home: Optional[Path] = None) -> Optional[Path]:
 HOME_DIR = _detect_home()
 # The process record, where it loaded, learns the data folder. It is not imported here.
 if sys.modules.get("localm.procs") is not None:
-    sys.modules["localm.procs"].data_home = home_dir
+    vars(sys.modules["localm.procs"])["data_home"] = home_dir
 # localm's own folder: <data>/models, or <data>/models/localm in a shared one.
 MODELS_DIR = models_folder.own_folder(HOME_DIR)
 REGISTRY_FILE = HOME_DIR / "registry.json"
