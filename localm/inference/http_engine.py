@@ -194,7 +194,7 @@ class HttpEngine:
         tokens; it only has an effect when ``pin_model`` is False. *model*
         names the model to answer this request instead of the engine's own,
         pinned.
-        ``thinking=False`` is sent as ``chat_template_kwargs.enable_thinking``.
+        *thinking* True or False is sent as ``chat_template_kwargs.enable_thinking``.
         ``cache_prompt`` is sent when set. *samplers* maps fields of
         ``localm.inference.samplers.VALUES`` to values, sent as they are; what the
         server made of them (``{"used": [...], "skipped": {...}}``) is then in

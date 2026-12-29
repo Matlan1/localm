@@ -25,6 +25,7 @@ import * as mStart from "./start-notes.js";
 import * as m5 from "./models-sidebar.js";
 import * as mSmp from "./samplers.js";
 import * as m6 from "./chat.js";
+import * as mThink from "./chat-thinking.js";
 import * as m7 from "./cmdk.js";
 import * as m8 from "./settings-perf.js";
 import * as mMem from "./memory-window.js";

@@ -83,6 +83,7 @@ export const INSTANCE_SCOPED_KEYS = [
   "localm.coderOpen",
   "localm.backendHintDismissed",
   "localm.recentErrors",
+  "localm.thinkingTold",
 ];
 
 export const INSTANCE_ID_KEY = "localm.instanceId";

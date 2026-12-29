@@ -474,6 +474,9 @@ def _load_options_given() -> list:
                    "xtc, min_p, dynatemp, typical, top_n_sigma, mirostat, adaptive. "
                    "NAME=off switches off one saved in Settings; "
                    "dry_multiplier=1.2 sets one of its values.")
+@click.option("--thinking", default=None, type=click.Choice(["on", "off", "auto"], case_sensitive=False),
+              help="Whether the model thinks before it answers: on, off, or auto for what it "
+                   "does by itself [default: the setting]. Only for models that can do it.")
 @click.option("-c", "--ctx",          default=None,  type=int,   help="Context window (GGUF only).")
 @click.option("-g", "--gpu-layers",   default=None,  type=click.IntRange(0, 1000),   help="GPU layers (GGUF only, 99=all).")
 @click.option("--mmproj",             default=None,
@@ -506,7 +509,7 @@ def _load_options_given() -> list:
                    "handle (an attached image it cannot read, a longer "
                    "conversation than it was trained for) is answered by an "
                    "installed model that can, and says so.")
-def run(model, prompt, system, max_tokens, temperature, sampler_specs, ctx, gpu_layers,
+def run(model, prompt, system, max_tokens, temperature, sampler_specs, thinking, ctx, gpu_layers,
         mmproj, device, images, audios, debug, mode, no_server, pin_model):
     """Run a model - interactive chat or single prompt.
 
@@ -775,6 +778,7 @@ def run(model, prompt, system, max_tokens, temperature, sampler_specs, ctx, gpu_
         "top_k":          cfg["top_k"],
         "repeat_penalty": cfg["repeat_penalty"],
         "samplers":       given_samplers,
+        "thinking":       thinking,
     }
 
     # Accept piped stdin as the prompt
@@ -1107,6 +1111,7 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
     t0 = _time.monotonic()
     first_at: Optional[float] = None
     given = kwargs.get("samplers") or {}
+    chosen_thinking = kwargs.get("thinking")
     stream_kwargs, before = turn_options(kwargs, engine)
     status_lines = _StatusLines()
     if "on_status" not in stream_kwargs:
@@ -1162,7 +1167,16 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
         unused = unused_line(reported(engine, before, given))
         if unused:
             console.print(f"[dim]({escape(unused)})[/dim]")
+        from .thinking import note as thinking_note
+        said = thinking_note({}, chosen_thinking, full, _answered_by(router, engine))
+        if said:
+            console.print(f"[dim]({escape(said)})[/dim]")
     return full
+
+
+def _answered_by(router, engine) -> str:
+    """The name of the model that gave the last reply."""
+    return (router.answered_by(engine) if router is not None else None) or engine.display_name
 
 
 
@@ -1196,6 +1210,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
                                                 UnsupportedInputError)
     sampler_report: dict = {}
     said_unused: Optional[str] = None
+    told_thinking: dict = {}
     if router is None:
         router = _TurnRouter(engine, engine.display_name, pinned=True)
 
@@ -1361,6 +1376,11 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
                 console.print(f"[dim]({escape(unused)}; /sampler shows all)[/dim]")
             said_unused = unused
         if response:
+            from .thinking import note as thinking_note
+            said = thinking_note(told_thinking, gen_opts.get("thinking"), response,
+                                 _answered_by(router, engine), finished=not interrupted)
+            if said:
+                console.print(f"[dim]({escape(said)})[/dim]")
             # Resend and log only the visible answer, never the raw <think>
             # scratchpad (textnorm.strip_think's docstring: "the one helper every
             # INTERNAL consumer of model output must run before storing").
@@ -1638,6 +1658,14 @@ def _handle_command(
                 sampler_report.clear()
         for line in listing(gen_opts.get("samplers") or {}, sampler_report):
             console.print(f"[dim]{escape(line)}[/dim]", soft_wrap=True)
+    elif cmd == "thinking":
+        from .thinking import CHOICES, listing as thinking_listing
+        if arg and arg.lower() not in CHOICES:
+            console.print("[dim]Usage: /thinking on, off or auto[/dim]")
+        else:
+            if arg:
+                gen_opts["thinking"] = arg.lower()
+            console.print(f"[dim]{thinking_listing(gen_opts.get('thinking'))}[/dim]")
     elif cmd == "tokens":
         try:
             requested = int(arg)
@@ -1672,6 +1700,7 @@ def _handle_command(
             "/save-media \\[file]      keep the last generated file (privacy mode)\n"
             "/temp <float>           sampling temperature\n"
             "/sampler \\[name]        show or switch optional samplers (DRY, XTC, min-p)\n"
+            "/thinking \\[on|off|auto] show or set thinking for this chat\n"
             "/tokens <int>           max response tokens"
             "[/dim]"
         )

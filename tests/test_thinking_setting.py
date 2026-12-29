@@ -89,6 +89,80 @@ def test_what_the_request_says_comes_first(home):  # noqa: F811
     assert served.kwargs["thinking"] is False
 
 
+@pytest.mark.parametrize("setting", ["on", "off", "auto"])
+def test_a_chat_can_leave_it_to_the_model(home, setting):  # noqa: F811
+    _set(setting)
+    served = _served()
+    options = {"sampler_options": {**ASK["sampler_options"], "saved_thinking": False}}
+    assert served.chat(**options).status_code == 200
+    assert served.kwargs.get("thinking") is None
+    served.chat(**options, chat_template_kwargs={"enable_thinking": True})
+    assert served.kwargs["thinking"] is True
+
+
+@pytest.mark.parametrize("setting", ["on", "off", "auto"])
+@pytest.mark.parametrize("chosen, means", [("on", True), ("off", False), ("auto", None)])
+def test_a_choice_in_the_terminal_comes_before_the_setting(home, setting, chosen, means):  # noqa: F811
+    from localm.cli import samplers as C
+    _set(setting)
+    given = {"samplers": {}, "thinking": chosen}
+    assert C.turn_options(given, _engine())[0].get("thinking") is means
+    body = _posted(lambda attached: list(attached.chat_stream(HI, **C.turn_options(given, attached)[0])))
+    assert body.get("chat_template_kwargs") == (None if means is None else {"enable_thinking": means})
+    assert body["sampler_options"].get("saved_thinking", True) is (chosen != "auto")
+
+
+def test_the_terminal_says_what_is_in_force(home, capsys):  # noqa: F811
+    from localm.cli.chat import _handle_command
+    _set("on")
+    opts: dict = {"samplers": {}, "thinking": None}
+    for typed, chosen, words in (
+            ("/thinking", None, "thinking: as in Settings (on)"), ("/thinking OFF", "off", "thinking: off"),
+            ("/thinking maybe", "off", "Usage: /thinking on, off or auto"),
+            ("/thinking auto", "auto", "thinking: as the model does by itself")):
+        assert _handle_command(typed, [], opts) is False
+        assert opts["thinking"] == chosen
+        assert words in capsys.readouterr().out
+
+
+def test_the_terminal_names_a_reply_that_did_not_go_as_chosen_once(home):  # noqa: F811
+    from localm.cli.thinking import note
+    _set("on")
+    told: dict = {}
+    without, anyway = "Thinking was on; m answered without it.", "Thinking was off; m thought anyway."
+    for chosen, reply, model, line in (
+            (None, "hi", "m", without), (None, "hi", "m", None), ("on", "hi", "n", without.replace("m ", "n ")),
+            ("on", "<think>a</think>b", "n", None), ("on", "hi", "n", without.replace("m ", "n ")),
+            ("off", "<think>a</think>b", "m", anyway), ("off", "<think>\n\n</think>b", "m", None),
+            ("off", "[THINK]a", "m", anyway), ("auto", "hi", "m", None), ("on", "<thought>a</thought>b", "m", None)):
+        assert note(told, chosen, reply, model) == line, (chosen, reply, model)
+    assert note({}, "on", "part", "m", finished=False) is None
+    assert note({}, "off", "<think>part", "m", finished=False) == anyway
+
+
+@pytest.mark.parametrize("typed, sent, line", [
+    (["--thinking", "on"], (True, None), "Thinking was on; m answered without it."),
+    (["--thinking", "off"], (False, None), None), (["--thinking", "auto"], (None, False), None),
+    ([], (None, None), "Thinking was on; m answered without it.")])
+def test_localm_run_takes_the_option(home, monkeypatch, typed, sent, line):  # noqa: F811
+    from click.testing import CliRunner
+
+    from localm.cli.chat import run
+    _set("on")
+    engine = MagicMock(answered_model="m", sampler_report={"used": [], "skipped": {}})
+    engine.chat_stream.side_effect = lambda *a, **k: iter(["hi there"])
+    monkeypatch.setattr("localm.instances.attach_target",
+                        lambda *a, **k: {"base_url": "http://127.0.0.1:8642/v1", "token": "tok"})
+    monkeypatch.setattr("localm.instances.resolve_root_dir", lambda *a, **k: ".")
+    monkeypatch.setattr("localm.inference.http_engine.HttpEngine", lambda *a, **k: engine)
+    monkeypatch.setattr("localm.inference.http_engine.remote_model_status", lambda *a, **k: ("loaded", "m"))
+    done = CliRunner().invoke(run, ["m", "-p", "hi", *typed])
+    assert done.exit_code == 0, done.output
+    asked = engine.chat_stream.call_args.kwargs
+    assert (asked.get("thinking"), asked["sampler_options"].get("saved_thinking")) == sent
+    assert ("Thinking was" in done.output) is bool(line) and (line or "") in done.output
+
+
 def test_on_gives_way_to_a_fixed_answer_format(home):  # noqa: F811
     _set("on")
     served = _served(tokens=('{"a": 1}',))

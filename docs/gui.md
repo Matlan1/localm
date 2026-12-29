@@ -51,6 +51,10 @@ first one stays loaded when both fit in memory.
 You can write the next message while a reply is still running. It is sent afterwards. When a chat gets long, **summarise** under the
 message box shortens the older messages.
 
+The list **Thinking** under the message box decides for this chat whether the model thinks before it answers. A new chat follows
+**Settings > Model**. If a reply did not go as chosen, a line under it says so, once until you choose something else or
+another model answers.
+
 The search box above the chat list finds chats by title and text. Point at a chat to pin it or move it to a folder.
 
 ### Attach pictures, sound and documents

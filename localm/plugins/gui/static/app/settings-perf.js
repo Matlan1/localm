@@ -9,6 +9,7 @@
 import { iconEl } from "./icons.js";
 import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, sendingIn, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
+import { hasThinking, noteThinking, savedThinking } from "./chat-thinking.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, selectedModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
@@ -3213,13 +3214,14 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // consecutive botched calls already re-prompted, `ask` the cached net policy,
   // `services` the last webServices answer (unset until a search is asked for),
   // `searchDenied` whether the question about services was denied in this send,
+  // `thought` whether any round of this send came with thinking,
   // `repaired` whether the pending-action repair ran, and `final` that the next
   // completion is the tool-free last one of this send.
   if (!web) {
     if (webAccessOn()) await refreshWebPolicy();
     web = { seen: new Set(), putOff: new Set(), found: new Set(), lookups: 0, stale: 0,
             formatRepairs: 0, ask: null, repaired: false, final: false,
-            evidence: false, max: webMaxLookups() };
+            evidence: false, thought: false, max: webMaxLookups() };
   }
   const contextRouting = await maybeCompactConversation(conv, signal);
   if (signal.aborted) return { stopped: true };
@@ -3373,6 +3375,10 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // The samplers saved in Settings count in this chat; one the answering model
   // cannot run is left out.
   body.sampler_options = { use_saved: true, skip_unsupported: true };
+  // The chat's own choice; without one the server takes the value of Settings.
+  if (params.thinking === "auto") body.sampler_options.saved_thinking = false;
+  else if (params.thinking) body.chat_template_kwargs = { enable_thinking: params.thinking === "on" };
+  const askedThinking = params.thinking || savedThinking(conv);
   if (contextRouting && contextRouting.minContext) body.min_context = contextRouting.minContext;
   for (const k of ["temperature", "top_p", "top_k", "repeat_penalty",
                    "max_tokens", "seed"]) {
@@ -3722,6 +3728,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // marks the conversation as server-compacted unless the reply failed.
   if (serverCompacted && readOk && finishReason !== "error") conv.serverCompacted = true;
   const outcome = { stopped: aborted, unreachable };
+  if (hasThinking(reasoning, full)) web.thought = true;
   if (pinGone) {
     dropLive();
     renderChat();
@@ -3775,6 +3782,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         model: answeredBy || undefined,
         stopped: true,
       };
+      noteThinking(reply, askedThinking, web.thought, false);
       if (routedNote) reply.routed = routedNote;
       if (samplerReport) reply.samplers = samplerReport;
       if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
@@ -4044,6 +4052,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   }
   if (webEnabled && web.lookups > 0 && !web.evidence && finalText.trim()) {
     reply.noWebEvidence = true;
+    saveConversations(conv);
+    renderChat();
+  }
+  noteThinking(reply, askedThinking, web.thought, true);
+  if (reply.thinkingNote) {
     saveConversations(conv);
     renderChat();
   }

@@ -11,6 +11,7 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
+import { showSavedThinking, thinkingChoice } from "./chat-thinking.js";
 import { modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal } from "./memory-window.js";
 import { askReasonText, lostToFullCard, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
@@ -175,6 +176,7 @@ export const chat = {
   clips: [],         // audio attachments: {name, data (base64), format, size, seconds}
   ctxMax: 16384,     // context ceiling - refreshed from /v1/config
   systemDefault: "", // default system prompt from Settings; a blank drawer inherits it
+  thinkingDefault: "", // Settings "Thinking": "auto", "on" or "off"; "" when the server does not say
   toolGrammar: true, // chat_tool_grammar from /v1/config - grammar-constrain web-tool calls
   webMaxLookups: null, // chat_web_max_lookups from /v1/config; null = the built-in default
   netOff: false,       // net_mode is "off": the Web access toggle is hidden
@@ -284,7 +286,7 @@ export function truncateAtWord(text, max) {
 export function archiveCopy(m) {
   if (isToolEvent(m)) return { ...m };
   const out = { role: m.role, content: msgText(m) };
-  for (const k of ["id", "tag", "model", "truncated", "stopped", "failed", "cut", "continues", "webUnfinished", "noWebEvidence", "bridge",
+  for (const k of ["id", "tag", "model", "truncated", "stopped", "failed", "cut", "continues", "webUnfinished", "noWebEvidence", "thinkingNote", "bridge",
                    "turn", "refused", "memoryRead"]) {
     if (m[k] !== undefined) out[k] = m[k];
   }
@@ -766,6 +768,8 @@ export async function refreshCtxLimit() {
       // The Settings "Default system prompt": a chat with a blank System prompt
       // field inherits this (the per-chat drawer overrides it).
       chat.systemDefault = (cfg.chat_system_prompt || "").trim();
+      chat.thinkingDefault = cfg.thinking || "";
+      showSavedThinking(currentConv());
       chat.toolGrammar = cfg.chat_tool_grammar !== false;
       if (chatSamplers) chatSamplers.config(cfg);
       applyWebPolicy(cfg);
@@ -1122,7 +1126,7 @@ async function _flushPendingWrites() {
 // server mode (chat.serverPrivacy).
 const CHAT_SCOPED_KEYS = Object.freeze([
   "localm.conversations", "localm.convCollapsed", "localm.webAccess",
-  "localm.speakAloud", "localm.chatOwner",
+  "localm.speakAloud", "localm.chatOwner", "localm.thinkingTold",
 ]);
 
 /** True when *key* must not be kept in localStorage under the confirmed mode. */
@@ -2428,6 +2432,7 @@ export function syncPinModelToggle(conv) {
   box.checked = !!pinned;
   if (label) label.textContent = pinned || modelSelect.value || modelCache.active || t("chat.pinModel.none");
   syncKnowledgeRow();
+  showSavedThinking(conv);
   const note = $("pin-mismatch");
   if (note) {
     const active = modelCache.active;
@@ -2606,6 +2611,7 @@ export const CONV_PARAM_FIELDS = {
   max_tokens: "p-max-tokens",
   seed: "p-seed",
   grammar: "p-grammar",
+  thinking: "p-thinking",
 };
 
 // The id of the conversation whose values the drawer fields currently show;
@@ -3295,6 +3301,7 @@ for (const evt of ["input", "change"]) {
     if (Object.values(CONV_PARAM_FIELDS).includes(e.target.id)) persistChatParams();
   });
 }
+$("p-thinking").addEventListener("change", () => persistChatParams());
 mountChatSamplers($("p-samplers"), {
   onChange: () => { persistChatParams(); updateAdvancedCount($("p-advanced")); },
   onConfig: (first) => (first ? revealFilledAdvanced($("params")) : updateAdvancedCount($("p-advanced"))),
@@ -4769,9 +4776,12 @@ export function renderChat() {
     const evidenceSuffix = m.noWebEvidence
       ? "\n\n*[" + t("chat.web.noEvidence") + "]*"
       : "";
+    const thinkingSuffix = m.thinkingNote
+      ? "\n\n*[" + t(`chat.thinking.${m.thinkingNote}`, { model: modelNameNow(m.model) || t("chat.thinking.model") }) + "]*"
+      : "";
     const noAnswer = failedForCard(m) ? setupCardNoAnswer() : "";
     const said = noAnswer ? `${stripInferenceError(msgText(m))}\n\n*[${noAnswer}]*`
-      : (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix;
+      : (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix + thinkingSuffix;
     addMessageRow(box, m.role, said, {
       images: msgImages(m),
       clips: msgAudioClips(m),
@@ -5077,6 +5087,7 @@ export function chatParams(conv = null) {
     seed: num("seed"),
     system: paramText(conv, "system").trim() || null,
     grammar: paramText(conv, "grammar").trim() || null,
+    thinking: thinkingChoice(paramText(conv, "thinking")),
     samplers: chatSamplers ? chatSamplers.body(shown ? null : conv.params || {}) : {},
   };
 }

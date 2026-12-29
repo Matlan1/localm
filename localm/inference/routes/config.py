@@ -164,6 +164,7 @@ def register(app: FastAPI, ctx) -> None:
                 "effective_chat_mode": limited_chat_mode(ctx.mode).value,
                 "memory_enabled": cfg.get("memory_enabled", True) is not False,
                 "chat_tool_grammar": cfg.get("chat_tool_grammar", True) is not False,
+                "thinking": cfg.get("thinking") or "auto",
                 **await _engine_facts(request)}
 
     @app.get("/v1/config", dependencies=[

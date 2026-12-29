@@ -331,7 +331,8 @@ def register(app: FastAPI, ctx) -> None:
             _touch_activity(engine.display_name)
             asked_thinking = thinking_of(req)
             if (asked_thinking is None and req.reasoning_effort is None
-                    and req.sampler_options and req.sampler_options.use_saved):
+                    and req.sampler_options and req.sampler_options.use_saved
+                    and req.sampler_options.saved_thinking):
                 asked_thinking = await asyncio.get_running_loop().run_in_executor(
                     None, saved_thinking)
 
