@@ -169,7 +169,7 @@ def _json_chat_template(path: Path) -> Optional[str]:
     try:
         if not path.is_file():
             return None
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
     except (OSError, ValueError, RecursionError) as e:
         logger.debug("chat template read failed for %s (%s): %s",
                      path, type(e).__name__, e)

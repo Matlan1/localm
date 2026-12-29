@@ -206,6 +206,8 @@ def test_a_byte_order_mark_is_read(builder, model):
     ("tokenizer_config.json", "[1]"),
     ("tokenizer_config.json", json.dumps({"added_tokens_decoder": {"\u00b2": {"content": "a"}}})),
     ("added_tokens.json", json.dumps({"a": -100000})),
+    ("added_tokens.json", '{"\\ud800": 900}'),
+    ("tokenizer_config.json", json.dumps({"added_tokens_decoder": {"9" * 5000: {"content": "a"}}})),
     ("special_tokens_map.json", "{broken"),
 ])
 def test_a_file_that_cannot_be_read_refuses_the_folder(builder, model, name, content):
@@ -256,3 +258,16 @@ def test_a_changed_template_file_gives_a_new_folder(builder, model):
 
 def test_a_folder_without_any_template_has_none_in_the_built_one(builder, model):
     assert _load(builder.built_folder(str(model))).chat_template is None
+
+
+def test_legacy_false_adds_no_marker_after_a_special_token_before_a_space(builder, model):
+    (model / "tokenizer_config.json").write_text(json.dumps({"legacy": False}), encoding="utf-8")
+    tokenizer, sp = _load(builder.built_folder(str(model))), _sp(model)
+    assert tokenizer.encode("<s> hello", add_special_tokens=False) == [sp.bos_id(), *sp.encode("hello")]
+    assert tokenizer.encode(" hello", add_special_tokens=False) == sp.encode(" hello")
+
+
+def test_a_start_token_the_vocabulary_does_not_hold_refuses_the_folder(builder, model):
+    (model / "tokenizer_config.json").write_text(json.dumps({"bos_token": "<nowhere>"}), encoding="utf-8")
+    with pytest.raises(ModelRefusedError, match="reads text the way"):
+        builder.built_folder(str(model))

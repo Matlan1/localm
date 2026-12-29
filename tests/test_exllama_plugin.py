@@ -716,6 +716,13 @@ class TestWorkerInProcess:
         assert w._tokenizer.chat_template == "{{ from_json }}"
         assert list(w.chat_stream(HI))
 
+    def test_chat_template_json_with_a_byte_order_mark_is_read(self, tmp_path, fakes, monkeypatch):
+        monkeypatch.setenv("FAKE_CHAT_TEMPLATE", "")
+        d = _model_dir(tmp_path / "m", EXL3_QUANT)
+        (d / "chat_template.json").write_text(json.dumps({"chat_template": "{{ from_json }}"}),
+                                              encoding="utf-8-sig")
+        assert _worker(d, "exl3")._tokenizer.chat_template == "{{ from_json }}"
+
     def test_a_tokenizers_own_template_wins_over_chat_template_json(self, tmp_path, fakes):
         d = _model_dir(tmp_path / "m", EXL3_QUANT)
         (d / "chat_template.json").write_text(json.dumps({"chat_template": "{{ from_json }}"}),

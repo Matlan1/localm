@@ -63,6 +63,15 @@ def _text(value) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _encodable(text: str) -> bool:
+    """Whether *text* can be written as UTF-8 (a lone surrogate cannot)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def template_files(folder: Path) -> list[str]:
     """The names, relative to *folder*, of its chat template files."""
     names = [TEMPLATE_FILE] if (folder / TEMPLATE_FILE).is_file() else []
@@ -76,7 +85,10 @@ def digest(folder: Path) -> str:
     for name in (*SOURCES, *template_files(folder)):
         path = folder / name
         if path.is_file():
-            data = path.read_bytes()
+            try:
+                data = path.read_bytes()
+            except OSError as e:
+                raise _unreadable(name) from e
             total.update(f"{name} {len(data)}\n".encode() + data)
     return total.hexdigest()[:32]
 
@@ -86,13 +98,13 @@ def added_tokens(folder: Path) -> dict[int, tuple[str, bool]]:
     ``added_tokens.json`` name. Raises ModelRefusedError for a number that is none."""
     found: dict[int, tuple[str, bool]] = {}
     for text, number in _read_json(folder / "added_tokens.json").items():
-        if type(number) is not int or number < 0:
+        if type(number) is not int or number < 0 or not _encodable(text):
             raise _unreadable("added_tokens.json")
         found[number] = (text, True)
     decoder = _read_json(folder / "tokenizer_config.json").get("added_tokens_decoder")
     for number, entry in (decoder.items() if isinstance(decoder, dict) else ()):
         text = _text(entry)
-        if not number.isdecimal():
+        if not number.isdecimal() or len(number) > 9 or (text is not None and not _encodable(text)):
             raise _unreadable("tokenizer_config.json")
         if text is not None:
             found[int(number)] = (text, bool(entry.get("special", True)) if isinstance(entry, dict) else True)
@@ -110,7 +122,7 @@ def _protect_user_defined(tokenizer, proto) -> None:
     normalize = normalizers.Precompiled(charsmap).normalize_str
     pieces = sorted((p.piece for p in proto.pieces if p.type == 4 and normalize(p.piece) != p.piece),
                     key=len, reverse=True)
-    stand_ins = [chr(0x10FF00 + number) for number in range(len(pieces))]
+    stand_ins = [chr(0x100000 + number) for number in range(len(pieces))]
     if not pieces:
         return
     tokenizer.normalizer = normalizers.Sequence(
@@ -156,11 +168,15 @@ def build(folder: Path, target: Path) -> None:
             [tokenizer.normalizer, normalizers.Replace(Regex("\\A\u2581"), "\u2581\u2581")])
 
     control = [pieces[i] for i in range(len(pieces)) if sp.is_control(i) or sp.is_unknown(i)]
-    tokenizer.add_special_tokens([AddedToken(text, normalized=False, special=True) for text in control])
+    # With "legacy": false the normalizer sees the whole text before these are cut out of it, so only
+    # the start of the text counts as a start. A character map could turn other text into one of them.
+    whole = (not legacy and proto.normalizer_spec.add_dummy_prefix
+             and not proto.normalizer_spec.precompiled_charsmap)
+    tokenizer.add_special_tokens([AddedToken(text, normalized=whole, special=True) for text in control])
     _protect_user_defined(tokenizer, proto)
     for number in sorted(extra):
         text, special = extra[number]
-        token = AddedToken(text, normalized=False, special=special)
+        token = AddedToken(text, normalized=whole, special=special)
         (tokenizer.add_special_tokens if special else tokenizer.add_tokens)([token])
     for number, (text, _) in extra.items():
         if tokenizer.token_to_id(text) != number:
@@ -177,6 +193,8 @@ def build(folder: Path, target: Path) -> None:
     add_eos = settings.get("add_eos_token", False) is True and "eos_token" in chosen
     before = [chosen["bos_token"]] if add_bos else []
     after = [chosen["eos_token"]] if add_eos else []
+    if any(tokenizer.token_to_id(text) is None for text in before + after):
+        raise ModelRefusedError(NOT_THE_SAME)
     if before or after:
         tokenizer.post_processor = processors.TemplateProcessing(
             single=" ".join([*before, "$A", *after]),
