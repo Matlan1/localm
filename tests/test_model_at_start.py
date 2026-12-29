@@ -147,8 +147,13 @@ def test_a_name_that_stays_in_the_backup_is_said(models, monkeypatch):
         _set(START_WITH_LAST)
         note_loaded("beta")
         cfg.CONFIG_FILE.with_name("config.json.bak").mkdir()
+        finished = []
+        for step in ("_refill_after_write", "_record_config_saved"):
+            monkeypatch.setattr(cfg, step, lambda *args, step=step, real=getattr(cfg, step): (
+                finished.append(step), real(*args)))
         answer = client.patch("/v1/config", json={"start_model": START_WITHOUT_MODEL})
         assert answer.status_code == 200 and answer.json()["start_model"] == START_WITHOUT_MODEL
+        assert finished == ["_refill_after_write", "_record_config_saved"], "the save is complete"
         (warning,) = answer.json()["warnings"]
         assert "config.json.bak still holds the name" in warning and str(cfg.CONFIG_FILE.parent) not in warning
         assert load_config()["start_model"] == START_WITHOUT_MODEL and _kept() is None
