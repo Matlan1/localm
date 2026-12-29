@@ -6,8 +6,10 @@ about the project's own checks, and the tests and builds, which are behind it, s
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -93,6 +95,33 @@ def test_an_environment_in_a_folder_of_the_repository_is_its_own_in_a_git_copy(r
     assert not toolchains.of_project(exe, copy / "backend")
 
 
+@pytest.mark.parametrize("kind", ["plain", "separate folder", "submodule"])
+def test_a_copy_that_localm_makes_knows_its_repository(repo, tmp_path, kind):
+    from localm.plugins.coder.tools.git import git_repo_root, git_worktree_add
+
+    def git(*args, cwd=repo):
+        subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.com", "-c", "commit.gpgsign=false",
+                        "-c", "protocol.file.allow=always", *args], cwd=cwd, check=True, capture_output=True)
+    top = repo
+    git("init", "-q", *([f"--separate-git-dir={tmp_path / 'store'}"] if kind == "separate folder" else []))
+    (repo / "backend" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "backend/a.py")
+    git("commit", "-q", "-m", "x")
+    if kind == "submodule":
+        outer = tmp_path / "outer"
+        outer.mkdir()
+        git("init", "-q", cwd=outer)
+        git("submodule", "add", "-q", str(repo), "inner", cwd=outer)
+        top = outer / "inner"
+    exe = str(_environment(top / "backend", "ruff") / ("ruff" + EXE))
+    copy = tmp_path / "copies" / "one"
+    said, made = git_worktree_add(git_repo_root(top), copy, "coder/one")
+    assert made, said
+    assert toolchains.of_project(exe, copy / "backend") and toolchains.of_project(exe, copy)
+    (copy / "frontend").mkdir()
+    assert not toolchains.of_project(exe, copy / "frontend")
+
+
 def test_a_sub_agent_in_its_own_copy_does_not_run_the_ruff_of_the_project_unasked(repo, monkeypatch):
     copy = repo / GIT_COPY
     _worktree(repo, copy)
@@ -105,13 +134,6 @@ def test_a_sub_agent_in_its_own_copy_does_not_run_the_ruff_of_the_project_unaske
     assert project_checks.stand(child, "lint") == ("open", "")
     project_checks.settle(parent, run=False, keep=False)
     assert project_checks.stand(child, "lint") == ("no", "")
-
-
-def test_the_environment_localm_runs_in_is_no_projects_from_below(repo, monkeypatch):
-    exe = str(_environment(repo, "ruff") / ("ruff" + EXE))
-    monkeypatch.setattr(sys, "prefix", str(repo / ".venv"))
-    assert not toolchains.of_project(exe, repo / "backend")
-    assert toolchains.of_project(exe, repo)
 
 
 def test_what_marks_an_environment_need_not_be_readable(repo):
@@ -235,7 +257,7 @@ def _scan(monkeypatch, tmp_path) -> list:
     """What the scan for Pythons starts, instead of starting it."""
     started: list = []
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: tmp_path / "toolchains")
-    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root, skip=None: str(tmp_path / "uv"))
+    monkeypatch.setattr("localm.uv_tool.own_uv", lambda root: str(tmp_path / "uv"))
     monkeypatch.setattr(toolchains, "probe_version", lambda name, path: started.append(path) or "3.11.9")
     monkeypatch.setattr(toolchains, "_run", lambda argv, path=None, **kw: started.append((argv[0], path)) or (0, "[]"))
     return started
@@ -262,20 +284,21 @@ def test_the_scan_in_one_folder_says_nothing_about_another_project(repo, tmp_pat
     assert toolchains.installed_pythons(exclude=repo / "backend") == ()
 
 
-def test_a_uv_of_the_project_is_passed_over(repo, opened, tmp_path, monkeypatch):
+def test_the_uv_of_localm_is_used_and_not_one_of_the_project(repo, opened, tmp_path, monkeypatch):
     from localm import uv_tool
     started: list = []
-    monkeypatch.setattr(uv_tool, "install_root", lambda: tmp_path / "localm")
-    monkeypatch.setattr(uv_tool, "search_places", lambda root: ([], []))
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: tmp_path / "toolchains")
-    monkeypatch.setattr(toolchains, "_run", lambda argv, path=None, **kw: started.append(Path(argv[0])) or (0, "[]"))
-    scripts = _environment(repo, "uv")
-    _path(monkeypatch, scripts)
-    assert toolchains._uv_pythons(opened) == [] and started == []
-    outside = _program(tmp_path / "tools", "uv")
-    _path(monkeypatch, scripts, outside.parent)
+    monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
+    monkeypatch.setattr(uv_tool, "search_places", lambda root: ([], []))
+    monkeypatch.setattr(uv_tool, "bundled_uv", lambda: str(tmp_path / "own" / "uv"))
+    monkeypatch.setattr(toolchains, "_run", lambda argv, path=None, **kw: started.append(argv[0]) or (0, "[]"))
+    monkeypatch.setattr(toolchains.subprocess, "run", lambda argv, **kw: started.append(argv[0]) or SimpleNamespace(
+        returncode=0, stdout=b"", stderr=b""))
+    _path(monkeypatch, _environment(repo, "uv", "python", "python3"))
     toolchains._uv_pythons(opened)
-    assert started == [outside]
+    with pytest.raises(toolchains.ToolchainError, match="no interpreter"):
+        toolchains.install_python("3.11")
+    assert started == [str(tmp_path / "own" / "uv")] * 2
 
 
 def test_a_scan_for_no_project_gives_uv_the_whole_path(repo, tmp_path, monkeypatch):
@@ -290,7 +313,6 @@ def test_uv_does_not_start_the_python_of_the_project(repo, tmp_path, monkeypatch
     uv = uv_tool.own_uv(uv_tool.install_root())
     if not uv:
         pytest.skip("this installation has no uv")
-    monkeypatch.setattr(uv_tool, "find_uv", lambda root, skip=None: uv)
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: tmp_path / "toolchains")
     mark = tmp_path / "started"
     scripts = _environment(repo, "python3")

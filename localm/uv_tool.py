@@ -74,9 +74,8 @@ def search_places(root) -> tuple[list[Path], list[Path]]:
     return before, [home / ".local" / "bin" / UV_NAME, home / ".cargo" / "bin" / UV_NAME]
 
 
-def find_uv(root, skip: Optional[Callable[[str], bool]] = None) -> Optional[str]:
-    """Full path of the uv this install runs, or None. One on PATH for which *skip*
-    returns True is passed over.
+def find_uv(root) -> Optional[str]:
+    """Full path of the uv this install runs, or None.
 
     Order: the contained ``.uv`` copy, the shared uv the install record names, a
     uv in an absolute folder on PATH (never the current folder), then Astral's
@@ -87,7 +86,7 @@ def find_uv(root, skip: Optional[Callable[[str], bool]] = None) -> Optional[str]
     for candidate in before:
         if usable(candidate):
             return str(candidate)
-    on_path = sysprog.find_on_path("uv", skip)
+    on_path = sysprog.find_on_path("uv")
     if on_path:
         return on_path
     for candidate in after:

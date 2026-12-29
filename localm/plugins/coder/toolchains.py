@@ -146,11 +146,23 @@ def _environment_of(folder: str) -> Optional[str]:
     return None
 
 
+# The git worktrees this process made, each with the folder of its repository.
+_copies: dict[str, Path] = {}
+
+
+def copy_made(copy: Path, repo: Path) -> None:
+    """Note that the folder *copy* is a worktree of the repository whose files lie in *repo*."""
+    _copies[_text(copy)] = Path(repo)
+
+
 def _places_of(cwd: Path) -> list[Path]:
     """*cwd*, and when it lies in a git worktree also the same folder of the repository
-    the worktree belongs to."""
+    the worktree belongs to: one of :func:`copy_made`, else one that ``.git`` names."""
     from .tools.base import _protected_entry_targets
     here = Path(os.path.abspath(cwd))
+    for folder in (here, *here.parents):
+        if repo := _copies.get(_text(folder)):
+            return [here, repo / here.relative_to(folder)]
     top = next((folder for folder in (here, *here.parents) if os.path.lexists(folder / ".git")), None)
     if top is None:
         return [here]
@@ -166,8 +178,7 @@ def of_project(path: str, cwd: Path) -> bool:
     """True when the program *path* belongs to the project that is open in *cwd*: it lies in
     *cwd*, or in a Python environment that lies directly in *cwd* or in a folder above it. For a
     git worktree the same folder of its repository counts too. An environment directly in the
-    home folder or in the root of a drive is no project's, nor is the one localm runs in when it
-    lies above.
+    home folder or in the root of a drive is no project's.
 
     *path* counts as given, with the links of its folder resolved, and with its own link
     resolved; one that cannot be resolved belongs to the project. Outside *cwd*, a program in a
@@ -181,8 +192,7 @@ def of_project(path: str, cwd: Path) -> bool:
                    os.path.dirname(os.path.realpath(given))}
         if any(_under_any(folder, open_in) for folder in folders):
             return True
-        own = _spellings(sys.prefix)
-        holders = {os.path.dirname(env) for env in map(_environment_of, folders) if env and _text(env) not in own}
+        holders = {os.path.dirname(env) for env in map(_environment_of, folders) if env}
         home = _spellings(os.path.expanduser("~"))
         return any(_text(holder) not in home and os.path.dirname(holder) != holder
                    and any(_under_any(here, _spellings(holder)) for here in open_in)
@@ -356,14 +366,14 @@ def _path_without(project: Path) -> str:
 
 
 def _uv_pythons(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
-    """``(version, path)`` pairs uv lists as installed, via localm's own uv
-    lookup, which passes over a uv of the project open in *exclude*. uv starts each
-    Python it finds on PATH, so it gets a PATH without the programs of that project. It runs without its configuration
+    """``(version, path)`` pairs that localm's own uv lists as installed. uv starts each
+    Python it finds on PATH, so it gets a PATH without the programs of the project open
+    in *exclude*. It runs without its configuration
     files and with its cache in localm's home folder (:func:`uv_list_argv`); with no
     home folder it is not run."""
     try:
         from localm import uv_tool
-        uv = uv_tool.find_uv(uv_tool.install_root(), None if exclude is None else lambda path: of_project(path, exclude))
+        uv = uv_tool.own_uv(uv_tool.install_root())
     except Exception as e:                                     # noqa: BLE001
         _log().debug("toolchains: uv lookup failed (%s)", e)
         uv = None
@@ -1235,7 +1245,7 @@ def install_python(version: str) -> Toolchain:
     if refusal:
         raise ToolchainError(f"Python {version} was not installed: {refusal}")
     from localm import selfcmd, uv_tool
-    uv = uv_tool.find_uv(uv_tool.install_root())
+    uv = uv_tool.own_uv(uv_tool.install_root())
     if not uv:
         raise ToolchainError(f"Python {version} was not installed: uv was not found "
                              f"({uv_tool.describe_search(uv_tool.install_root())})")
@@ -1269,8 +1279,8 @@ def install_python(version: str) -> Toolchain:
         raise ToolchainError(f"Python {version} was not installed: {last}")
     with _list_lock:
         _python_lists.clear()
-    for tool in installed_pythons(refresh=True):
-        if tool.minor() == _version_tuple(version):
-            return tool
+    for found, path in _home_pythons():
+        if _version_tuple(found) == _version_tuple(version):
+            return Toolchain("python", path, found, "localm home")
     raise ToolchainError(f"uv reported Python {version} installed, but no interpreter "
                          f"of that version was found in {target}")

@@ -704,6 +704,9 @@ def git_worktree_add(repo: Path, path: Path, branch: str,
         _ensure_locally_ignored(repo, WORKTREE_SUBDIR.as_posix() + "/")
 
     out, ok = _git(repo, "worktree", "add", "-b", branch, str(path), base, timeout=60)
+    if ok:
+        from ..toolchains import copy_made
+        copy_made(path, repo)
     return out, ok
 
 
