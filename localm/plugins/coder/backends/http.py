@@ -1813,11 +1813,16 @@ class HTTPBackend(BaseLLMBackend):
     def _current_key(self) -> str:
         """The key to send now. For a provider's base URL it is stripped, and
         raises CoderAuthError when there is none or it is not one printable
-        ASCII word; the message never contains it."""
+        ASCII word. For any other address it is what ``header_key`` returns, and
+        CoderAuthError when that refuses it. No message contains the key."""
         key = self._api_key() if callable(self._api_key) else self._api_key
         provider = providers.by_base_url(self._base_url)
         if provider is None:
-            return key
+            from localm.model_source_credentials import header_key
+            try:
+                return header_key(key or "", alone=self.anthropic)
+            except ValueError as e:
+                raise CoderAuthError(str(e)) from None
         from localm.model_source_credentials import provider_key_problem
         key = (key or "").strip()
         if not key:
