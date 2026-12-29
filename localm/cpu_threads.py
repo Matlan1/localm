@@ -14,6 +14,7 @@ it keeps llama.cpp's own default for its contexts.
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 import platform
 import struct
@@ -85,16 +86,22 @@ def automatic() -> int:
     half of the processors this process may use, at least 4."""
     cores, most = usable_cores(), limit()
     if cores is None:
-        logger.warning("the processor's real cores could not be read; models get half of "
-                       "its %d logical processors", _allowed_processors())
-        return min(most, max(LEAST_WITH_CORES, _allowed_processors() // 2))
+        _say_unreadable(allowed_processors())
+        return min(most, max(LEAST_WITH_CORES, allowed_processors() // 2))
     return max(1, min(most, max(cores.fast, min(LEAST_WITH_CORES, cores.real))))
+
+
+@functools.lru_cache(maxsize=1)
+def _say_unreadable(processors: int) -> None:
+    """Log, once in a process, that the cores could not be read."""
+    logger.warning("the processor's real cores could not be read; models get half of "
+                   "its %d logical processors", processors)
 
 
 def limit() -> int:
     """The most threads that can run at once: the logical processors this process may
     use, and a container's processor allowance rounded down, at least 1."""
-    most = min(MOST, _allowed_processors())
+    most = min(MOST, allowed_processors())
     allowance = processor_allowance()
     if allowance is not None:
         most = min(most, int(allowance))
@@ -122,13 +129,19 @@ def usable_cores() -> Optional[Cores]:
 
 
 def _affinity() -> Optional[set]:
-    """The numbers of the logical processors this process may use (Linux), or None."""
+    """The numbers of the logical processors this process may use (Linux), or None
+    when the system does not say."""
     get = getattr(os, "sched_getaffinity", None)
-    return set(get(0)) if get is not None else None
+    try:
+        return set(get(0)) if get is not None else None
+    except OSError as e:
+        logger.debug("reading the processors of this process failed: %s", e)
+        return None
 
 
-def _allowed_processors() -> int:
-    """The logical processors this process may use."""
+def allowed_processors() -> int:
+    """The logical processors this process may use; all of them when the system does
+    not say."""
     everything = os.cpu_count() or LEAST_WITH_CORES
     if sys.platform == "win32":
         mask = _windows_mask()
@@ -218,7 +231,10 @@ def _count_windows_cores(raw: bytes, mask: Optional[int], maker: str) -> Optiona
 def _windows_mask() -> Optional[int]:
     """The affinity mask of this process, or None when it cannot be read or the PC
     has more than one group of 64 processors, which one mask cannot name."""
+    if sys.platform != "win32":
+        return None
     k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GetActiveProcessorGroupCount.restype = ctypes.c_ushort
     if k.GetActiveProcessorGroupCount() != 1:
         return None
     k.GetCurrentProcess.restype = ctypes.c_void_p
@@ -232,6 +248,8 @@ def _windows_mask() -> Optional[int]:
 
 
 def _windows_cores() -> Optional[Cores]:
+    if sys.platform != "win32":
+        return None
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     ask = k.GetLogicalProcessorInformationEx
     ask.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]

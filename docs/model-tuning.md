@@ -147,9 +147,12 @@ localm config cpu_threads 0    # automatic, the default
 ```
 
 In the page it is **Processor cores for models** (Advanced view). Fewer cores leave more of the PC free. More cores than the
-processor has make answers slower, and so do two models that work on it at the same time, because each takes all the cores.
-The number holds from the next load of a model. `localm doctor` shows the number in use. In a container it is at most what the
+processor has make answers slower, and so do two models that work on it at the same time, because each takes that many cores.
+The number holds from the next load of a model. `localm doctor` shows it. In a container the automatic number is at most what the
 container may use.
+
+Reading a picture and speaking with a GGUF voice model use nearly the whole processor when the setting is automatic. A number of
+your own holds for them too.
 
 ## KV cache type
 

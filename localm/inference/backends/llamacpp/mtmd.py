@@ -233,8 +233,7 @@ class MtmdGpuEncodeFailed(VisionInputError):
 
 
 def _encode_threads() -> int:
-    """Threads for the projector and for speech (``cpu_threads.encoder_threads``);
-    mtmd's own default is a flat 4 regardless of the machine."""
+    """Threads for the projector and for speech (``cpu_threads.encoder_threads``)."""
     from localm import cpu_threads
     return cpu_threads.encoder_threads()
 

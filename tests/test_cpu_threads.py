@@ -21,11 +21,12 @@ from localm.cpu_threads import Cores
 @pytest.fixture(autouse=True)
 def _unconfigured(monkeypatch):
     monkeypatch.setattr(cpu_threads, "_setting", None)
+    cpu_threads._say_unreadable.cache_clear()
 
 
 def _pc(monkeypatch, cores, processors, allowance=None):
     monkeypatch.setattr(cpu_threads, "usable_cores", lambda: cores)
-    monkeypatch.setattr(cpu_threads, "_allowed_processors", lambda: processors)
+    monkeypatch.setattr(cpu_threads, "allowed_processors", lambda: processors)
     monkeypatch.setattr(cpu_threads, "processor_allowance", lambda: allowance)
     monkeypatch.setattr(os, "cpu_count", lambda: processors)
 
@@ -54,11 +55,33 @@ def test_the_automatic_number(monkeypatch, cores, processors, allowance, number)
     assert cpu_threads.automatic() == number
 
 
-def test_cores_that_cannot_be_read_are_logged(monkeypatch, caplog):
+def test_cores_that_cannot_be_read_are_logged_once(monkeypatch, caplog):
     _pc(monkeypatch, None, 12)
     with caplog.at_level("WARNING", logger="localm"):
-        cpu_threads.automatic()
-    assert "12 logical processors" in caplog.text
+        cpu_threads.automatic(), cpu_threads.automatic()
+    assert caplog.text.count("12 logical processors") == 1
+
+
+def test_a_system_that_refuses_the_question_stops_no_load(monkeypatch, tmp_path):
+    def refuse(*a):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "sched_getaffinity", refuse, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(cpu_threads, "_CPU_DIR", tmp_path / NO_FILE)
+    monkeypatch.setattr(cpu_threads, "processor_allowance", lambda: None)
+    assert cpu_threads.allowed_processors() == 12
+    assert (cpu_threads.automatic(), cpu_threads.encoder_threads()) == (6, 11)
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="this system holds no process to processors")
+def test_a_process_held_to_one_processor_gets_one():
+    before = os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0, {min(before)})
+        assert (cpu_threads.allowed_processors(), cpu_threads.automatic()) == (1, 1)
+    finally:
+        os.sched_setaffinity(0, before)
 
 
 def test_this_machine_answers():
@@ -200,6 +223,19 @@ def test_a_containers_processor_allowance(tmp_path, entry, files, allowed):
     proc.write_text(entry + "\n")
     _files(root, files)
     assert cgroup.processors(root, proc) == allowed
+
+
+def test_group_files_that_cannot_be_read_are_no_limit(tmp_path, monkeypatch):
+    proc = tmp_path / "self"
+    proc.write_text("0::/\n4:cpu:/\n")
+    (tmp_path / "cpu.max").write_bytes(b"\xff\xfe 100000")
+    (tmp_path / "cpu").mkdir()
+    (tmp_path / "cpu" / "cpu.cfs_quota_us").write_bytes(b"\xff")
+
+    def refuse(self):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(type(tmp_path), "is_dir", refuse)
+    assert cgroup.processors(tmp_path, proc) is None
 
 
 def test_the_memory_limit_is_still_found_beside_it(tmp_path):
@@ -402,15 +438,17 @@ def test_the_server_sends_the_users_number_to_speech(monkeypatch):
     assert sent[0]["cpu_threads"] == 5
 
 
-@pytest.mark.parametrize("own, allowance, line", [
-    (0, None, "Processor cores for models: 6 (automatic)"),
-    (0, 2.5, "Processor cores for models: 2 (automatic; this container may use 2.5 processors)"),
-    (5, None, "Processor cores for models: 5 (your setting cpu_threads)"),
+@pytest.mark.parametrize("own, allowance, has, line", [
+    (0, None, 12, "Processor cores for models: 6 (automatic)"),
+    (0, 2.5, 12, "Processor cores for models: 2 (automatic; this container may use 2.5 processors)"),
+    (0, None, 16, "Processor cores for models: 6 (automatic; this process may use 12 of 16 processors)"),
+    (5, None, 12, "Processor cores for models: 5 (your setting cpu_threads)"),
 ])
-def test_doctor_names_the_number(monkeypatch, own, allowance, line):
+def test_doctor_names_the_number(monkeypatch, own, allowance, has, line):
     import importlib
     doctor = importlib.import_module("localm.cli.doctor")
     _pc(monkeypatch, Cores(6, 6), 12, allowance)
+    monkeypatch.setattr(os, "cpu_count", lambda: has)
     monkeypatch.setattr("localm.config.load_config", lambda: dict(DEFAULT_CONFIG, cpu_threads=own))
     said = []
     monkeypatch.setattr(doctor, "_line", lambda sym, text: said.append(text))

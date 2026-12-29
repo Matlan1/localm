@@ -15,9 +15,17 @@ def read_int(path: Path) -> int | None:
     ``max`` or is not an integer."""
     try:
         text = path.read_text(encoding="ascii").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return int(text) if text.isdigit() else None
+
+
+def _is_dir(path: Path) -> bool:
+    """Whether *path* is a folder; False when it may not be looked at."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
 
 
 def levels(root: Path, proc_cgroup: Path,
@@ -44,7 +52,7 @@ def levels(root: Path, proc_cgroup: Path,
             base, v2 = root, True
         elif controller in controllers.split(","):
             base, v2 = root / controller, False
-            if not base.is_dir() and (root / controllers).is_dir():
+            if not _is_dir(base) and _is_dir(root / controllers):
                 base = root / controllers
         else:
             continue
@@ -72,7 +80,7 @@ def processors(root: Path | None = None,
         if v2:
             try:
                 parts = (d / "cpu.max").read_text(encoding="ascii").split()
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 continue
             quota, period = (int(p) if p.isdigit() else None for p in (parts + ["", ""])[:2])
         else:

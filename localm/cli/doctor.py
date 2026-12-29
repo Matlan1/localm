@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import os
 import sys
 from typing import Optional
 
@@ -705,12 +706,15 @@ def _check_processor_cores() -> None:
     from localm.config import load_config
     own = cpu_threads.from_config(load_config())
     text = f"Processor cores for models: {own or cpu_threads.automatic()} "
+    allowance, allowed = cpu_threads.processor_allowance(), cpu_threads.allowed_processors()
     if own:
         text += "(your setting cpu_threads)"
+    elif allowance is not None:
+        text += f"(automatic; this container may use {allowance:g} processors)"
+    elif allowed < (os.cpu_count() or allowed):
+        text += f"(automatic; this process may use {allowed} of {os.cpu_count()} processors)"
     else:
-        allowance = cpu_threads.processor_allowance()
-        text += ("(automatic)" if allowance is None
-                 else f"(automatic; this container may use {allowance:g} processors)")
+        text += "(automatic)"
     _line(_OK_SYM, text)
 
 
