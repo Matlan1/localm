@@ -8,6 +8,7 @@ import inspect
 import os
 import stat
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -166,6 +167,16 @@ def test_a_text_that_takes_too_long_is_given_up_and_the_next_one_is_answered():
     with pytest.raises(pycheck.CheckUnavailable, match="did not answer within 2s"):
         pycheck.mistakes_in(SLOW, "m.py", None, None, 2.0)
     assert pycheck.mistakes_in("print(a)\n", "m.py", None, None, 2.0) == [(1, "F821", "undefined name 'a'")]
+
+
+def test_two_agents_at_once_each_get_their_own_answer(tmp_path):
+    def write(n):
+        (tmp_path / str(n)).mkdir()
+        return [tool_write_file(tmp_path / str(n), f"m{k}.py", f"print(name_{n}_{k})\n", _restricted=False).output for k in range(5)]
+    with ThreadPoolExecutor(4) as pool:
+        for n, said in enumerate(pool.map(write, range(4))):
+            assert [f"m{k}.py:1: F821 undefined name 'name_{n}_{k}'" in one for k, one in enumerate(said)] == [True] * 5
+    assert len([c for c in pycheck._checkers.values() if c.proc and c.program]) == 1
 
 
 def test_the_checker_writes_nothing_beside_pyflakes(tmp_path, monkeypatch):
