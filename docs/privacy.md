@@ -156,7 +156,7 @@ Outside privacy mode:
 
 | What | Where |
 |---|---|
-| Log of the session | `sessions/` |
+| Log of the session. An answer you typed to a question of the agent stands in it as you typed it, also a password. | `sessions/` |
 | The session itself, to continue it. It includes what the Coder page showed: your messages, the replies, and each step with its output and the lines of files it changed. With an online model, this includes what was sent and received. | `checkpoints/`, the last 5 finished ones per project |
 | Lessons from earlier sessions, if **Coder learns from earlier sessions** is on. Until a lesson is made, the task, changes and errors it is made from. | `coder/episodes/`, `coder/pending_lessons/` |
 | A map of the project's files | `checkpoints/` |

@@ -615,7 +615,7 @@ The agent saves its sessions by default. That differs from chat, which starts in
 | `log` | The same without the transcript |
 | `privacy` | Nothing by itself. The files the agent edits stay, of course. |
 
-In the transcript, **You** is what you typed. **LocaLM to the model** is what LocaLM added for the model: test results, lessons, attached
+In the transcript, **You** is what you typed, also as an answer to a question or as a note on a plan or step you refused. **LocaLM to the model** is what LocaLM added for the model: test results, lessons, attached
 files, reminders.
 
 Choose with `--mode privacy`, or with **What is kept** in the setup form. For all sessions, set **Saved from the coder** in
