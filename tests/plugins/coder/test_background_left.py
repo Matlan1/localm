@@ -311,6 +311,9 @@ def test_one_that_has_ended_and_is_still_listed_has_the_labels_read_again(monkey
                 return real()
             asked.append(1)
             rows = real()
+            for pid in [p for p in rows if p != os.getpid()]:       # other programs may end meanwhile
+                del rows[pid]
+            rows.whole = True
             if len(asked) == 1:
                 rows[ended.pid] = (os.getpid(), procs._number(own[1]), "")
             return rows
