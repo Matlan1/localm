@@ -1520,7 +1520,7 @@ _COUNTED = {"calc.py": _WRONG, "test_calc.py": _TEST + "\n\ndef test_ran():\n   
 @pytest.mark.parametrize("sentence", ORDERS)
 def test_a_plain_order_is_heard_and_lifts_nothing(sentence):
     order = no_run_order("Fix a.py.\n" + sentence)
-    assert order and order.words in sentence
+    assert order and order.words in sentence.replace("\u2019", "'")
     assert order_after(sentence, _ENGLISH).words
 
 
