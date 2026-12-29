@@ -481,6 +481,9 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
     given_up = _wait_for_worker(worker, timeout, cancel, tick, tick_s)
     if given_up is None:
         if "error" in box:
+            if "transcript_error" in box and isinstance(box["error"], Exception):
+                raise RuntimeError(f"{box['error']}\n\n[transcript] not written: "
+                                   f"{box['transcript_error']}") from box["error"]
             raise box["error"]
         if "close_error" in box:
             raise box["close_error"]

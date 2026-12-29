@@ -68,3 +68,36 @@ def test_the_terminal_says_a_lost_transcript(proj, monkeypatch):  # noqa: F811
                return_value=runner.TaskResult(success=True, response="ok", turns=1, total_tokens=1)):
         r = _invoke(proj, "--yes", "do x")
     assert "The session transcript could not be written: no room here" in _flat(r.output), r.output
+
+
+def test_a_run_that_fails_still_says_the_lost_transcript(tmp_path, monkeypatch):
+    agent = CoderSession(tmp_path, _StubBackend(), mode="full", auto_verify=False).agent
+    _no_room_for_transcripts(tmp_path)
+
+    def fail(agent, task, **kw):
+        raise ValueError("the model went away")
+
+    monkeypatch.setattr(runner, "run_single_task", fail)
+
+    with pytest.raises(RuntimeError, match=r"the model went away\s+\[transcript\] not written: "):
+        runner.run_task_with_timeout(agent, "do it", 60)
+
+
+def test_a_scheduled_job_says_a_lost_transcript_in_its_output(tmp_path, monkeypatch):
+    from localm.plugins.builtin.jobs import runner as jobs
+    from localm.plugins.builtin.jobs.store import Job
+    from localm.plugins.coder.agent import Agent
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALM_MODE", "full")
+    project = tmp_path / "p"
+    project.mkdir()
+    _no_room_for_transcripts(project)
+    monkeypatch.setattr(jobs, "_coder_backend", lambda job: _StubBackend())
+    monkeypatch.setattr(jobs, "_cwd_trusted", lambda job: True)
+    monkeypatch.setattr(jobs, "_shell_still_authorized", lambda job: True)
+    monkeypatch.setattr(Agent, "run_task", lambda self, prompt, **kw: "the answer")
+
+    out = jobs._run_coder(Job(name="j", task_kind="coder", prompt="look around", cwd=str(project),
+                              allow_shell=True))
+
+    assert out.startswith("the answer") and "[transcript] not written: " in out, out
