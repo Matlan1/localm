@@ -22,18 +22,20 @@ from tests._coder_agent import hold_the_real_agent
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALM_HOME", str(tmp_path))
+    data = tmp_path / "home"
+    data.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(data))
     import localm.config as cfg
-    monkeypatch.setattr(cfg, "HOME_DIR", tmp_path)
-    monkeypatch.setattr(cfg, "MODELS_DIR", tmp_path / "models")
-    monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
-    monkeypatch.setattr(cfg, "REGISTRY_FILE", tmp_path / "registry.json")
+    monkeypatch.setattr(cfg, "HOME_DIR", data)
+    monkeypatch.setattr(cfg, "MODELS_DIR", data / "models")
+    monkeypatch.setattr(cfg, "CONFIG_FILE", data / "config.json")
+    monkeypatch.setattr(cfg, "REGISTRY_FILE", data / "registry.json")
     monkeypatch.setenv("LOCALM_NET_MODE", "off")
     monkeypatch.delenv("LOCALM_API_KEY", raising=False)
     monkeypatch.delenv("LOCALM_REQUIRE_AUTH", raising=False)
     # Loading the jobs plugin sets the tracker; this puts it back after a test.
     monkeypatch.setattr(runner, "_run_tracker", None)
-    return tmp_path
+    return data
 
 
 def _job(**kw) -> Job:

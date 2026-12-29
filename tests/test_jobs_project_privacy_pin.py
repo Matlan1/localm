@@ -18,17 +18,19 @@ from tests._coder_agent import hold_the_real_agent
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALM_HOME", str(tmp_path))
+    data = tmp_path / "home"
+    data.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(data))
     monkeypatch.delenv("LOCALM_MODE", raising=False)
     monkeypatch.delenv("LOCALM_API_KEY", raising=False)
     monkeypatch.delenv("LOCALM_REQUIRE_AUTH", raising=False)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     import localm.config as cfg
-    monkeypatch.setattr(cfg, "HOME_DIR", tmp_path)
-    monkeypatch.setattr(cfg, "MODELS_DIR", tmp_path / "models")
-    monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
-    monkeypatch.setattr(cfg, "REGISTRY_FILE", tmp_path / "registry.json")
-    return tmp_path
+    monkeypatch.setattr(cfg, "HOME_DIR", data)
+    monkeypatch.setattr(cfg, "MODELS_DIR", data / "models")
+    monkeypatch.setattr(cfg, "CONFIG_FILE", data / "config.json")
+    monkeypatch.setattr(cfg, "REGISTRY_FILE", data / "registry.json")
+    return data
 
 
 def _write_config(home: Path, **values) -> None:
