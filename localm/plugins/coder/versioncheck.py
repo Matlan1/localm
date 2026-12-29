@@ -30,6 +30,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from localm import cmdline
 from localm.config import user_command_env
 from localm.debuglog import logger
 
@@ -323,8 +324,12 @@ def _entry_flags(entry: dict, root: Path) -> list[str]:
     of it that are used."""
     args = entry.get("arguments")
     if not isinstance(args, list):
+        command = str(entry.get("command", "")).strip()
         try:
-            args = shlex.split(str(entry.get("command", "")), posix=os.name != "nt")
+            if os.name == "nt":
+                args = (cmdline.split_windows_rules(command) or []) if command else []
+            else:
+                args = shlex.split(command)
         except ValueError:
             return []
     base = Path(entry.get("directory", "."))

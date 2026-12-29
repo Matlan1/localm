@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm import netpolicy, procs
+from localm import cmdline, netpolicy, procs
 from localm.http_ssl import verified_urlopen
 from localm.media import held
 from localm.media.comfy_inputs import (
@@ -1274,10 +1274,13 @@ def _derive_workdir_from_cmd(launch_cmd: str) -> Optional[str]:
     right place even when ``comfy_workdir`` was not set. Best-effort: returns the
     parent of the first token that is an existing file, else None."""
     import shlex
-    try:
-        tokens = shlex.split(launch_cmd, posix=(os.name != "nt"))
-    except ValueError:
-        tokens = launch_cmd.split()
+    if os.name == "nt":
+        tokens = [cmdline.first_word(cmdline.windows_line(launch_cmd))]
+    else:
+        try:
+            tokens = shlex.split(launch_cmd)
+        except ValueError:
+            tokens = launch_cmd.split()
     for tok in tokens:
         tok = tok.strip().strip('"').strip("'")
         if not tok:
@@ -2705,10 +2708,9 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     if discovered:
         _say(OwnerText(f"Found a ComfyUI launcher in {workdir}", "Found the ComfyUI launcher."))
     # The command is the user's own config value (their launcher script).
-    # On Windows pass `cmd /S /c "<line>"` as a single string: /S strips the
-    # outer quotes and runs the line verbatim, so quoted executable paths
-    # survive (a `["cmd", "/c", line]` list gets re-quoted by subprocess and
-    # mangles them). POSIX uses shlex.
+    # Windows gets the line as typed (cmdline.windows_line); a batch file through
+    # `cmd /d /s /c "<line>"`, where /s strips the outer quotes and runs the line
+    # verbatim. POSIX splits it with shlex.
     if not workdir:
         # No configured ComfyUI folder: fall back to the launcher file's own
         # folder so a .bat/.sh that uses paths relative to itself (ComfyUI +
@@ -2718,11 +2720,11 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             _say(OwnerText(f"Running the launcher from {workdir}",
                            "Running the ComfyUI launcher."))
     workdir = workdir or None
-    argv = shlex.split(launch_cmd, posix=(_sys.platform != "win32"))
     if _sys.platform == "win32":
-        argv = [a.strip('"\'') for a in argv]
-        if argv and (argv[0].lower().endswith(".bat") or argv[0].lower().endswith(".cmd")):
-            argv = ["cmd", "/d", "/c"] + argv
+        line = cmdline.windows_line(launch_cmd)
+        argv = f'cmd /d /s /c "{line}"' if cmdline.is_batch(cmdline.first_word(line)) else line
+    else:
+        argv = shlex.split(launch_cmd)
     # Redirect the launcher's own stdout+stderr to a log file instead of
     # discarding them, so a ComfyUI that fails to start leaves its reason on
     # disk for the user (and for --debug-discoverable). Best-effort: fall back
