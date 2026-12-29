@@ -441,7 +441,9 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(504, f"Saving the config timed out: {e}") from e
         except ConfigUnreadable as e:
             raise HTTPException(409, str(e)) from e
-        in_use = _hs._resolve_unnamed_model_name()
+        except OSError as e:
+            raise HTTPException(500, f"Saving the settings failed: {e}") from e
+        in_use = _hs.model_loaded_last()
         if "start_model" in validated and in_use:
             from localm.model_manager.start_model import note_loaded
             await run_in_threadpool(note_loaded, in_use)

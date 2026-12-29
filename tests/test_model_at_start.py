@@ -5,6 +5,7 @@ import importlib.util
 import io
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -102,6 +103,10 @@ def _kept():
     return load_config()["last_model"]
 
 
+def _on_disk():
+    return "".join(p.read_text(encoding="utf-8") for p in cfg.CONFIG_FILE.parent.glob("config.json*") if p.is_file())
+
+
 def test_the_model_loaded_last_is_kept_only_while_it_is_chosen(models):
     models("alpha", "beta", "whisper-small", odd="unknown", emb="embedding", vae="vae")
     note_loaded("alpha")
@@ -117,11 +122,33 @@ def test_the_model_loaded_last_is_kept_only_while_it_is_chosen(models):
     assert _start()[:2] == ("alpha", False)
     rename_model("alpha", "zeta")
     assert _start()[:2] == ("zeta", False), "a rename is followed"
-    for other in ("beta", START_WITHOUT_MODEL, ""):
+    for other in ("alpha", START_WITHOUT_MODEL, ""):
+        _set(START_WITH_LAST)
+        note_loaded("odd")
+        note_loaded("beta")
+        assert "odd" not in _on_disk(), "nor the one before"
+        _set(other)
+        assert "last_model" not in _on_disk() and "beta" not in _on_disk()
+
+
+def test_a_name_that_stays_in_the_backup_is_said(models, monkeypatch):
+    from localm.inference.http_server import create_app
+    models("beta")
+    _set(START_WITH_LAST)
+    note_loaded("beta")
+
+    def held(*args, **kwargs):
+        raise PermissionError("held")
+    monkeypatch.setattr(cfg, "_copy_to_backup", held)
+    app = create_app(None)
+    with TestClient(app, headers={"Authorization": f"Bearer {app.state.shell_token}"}) as client:
+        cfg.CONFIG_FILE.with_name("config.json.bak").unlink()
+        assert client.patch("/v1/config", json={"start_model": START_WITHOUT_MODEL}).status_code == 200
         _set(START_WITH_LAST)
         note_loaded("beta")
-        _set(other)
-        assert "last_model" not in cfg.CONFIG_FILE.read_text(encoding="utf-8")
+        cfg.CONFIG_FILE.with_name("config.json.bak").mkdir()
+        answer = client.patch("/v1/config", json={"start_model": START_WITHOUT_MODEL})
+    assert answer.status_code == 500 and "config.json.bak still holds the name" in answer.text
 
 
 def test_a_name_that_cannot_be_kept_does_not_stop_the_load(models, monkeypatch, caplog):
@@ -133,7 +160,8 @@ def test_a_name_that_cannot_be_kept_does_not_stop_the_load(models, monkeypatch, 
 
 
 @pytest.mark.parametrize("result, options, kept", [
-    ("loaded", {}, True), ("already_active", {}, True), ("cancelled", {}, False),
+    ("loaded", {}, True), ("already_active", {}, True), ("already_active", {"preempt": False}, False),
+    ("loaded", {"preempt": False}, True), ("cancelled", {}, False),
     ("loaded", {"activate": False}, False), ("loaded", {"routed": True}, False)])
 def test_a_switch_to_a_model_keeps_it(models, monkeypatch, result, options, kept):
     import asyncio
@@ -246,9 +274,15 @@ def test_choosing_the_last_one_on_the_page_takes_the_one_in_use(models, monkeypa
     models("alpha", "beta")
     app = hs.create_app(None)
     with TestClient(app, headers={"Authorization": f"Bearer {app.state.shell_token}"}) as client:
-        for in_use, kept in ((None, None), ("beta", "beta")):
+        for active, loaded, before, routed, kept in (
+                (None, False, None, (), None), ("beta", True, None, (), "beta"),
+                ("beta", False, None, (), None), (None, False, "beta", (), "beta"),
+                ("beta", True, None, ("beta",), None)):
             _set("alpha")
-            monkeypatch.setattr(hs, "_active_model_name", in_use)
+            monkeypatch.setattr(hs, "_active_model_name", active)
+            monkeypatch.setattr(hs, "_engines", {"beta": SimpleNamespace(loaded=loaded, display_name="beta")})
+            monkeypatch.setattr(hs, "_last_active_model_name", before)
+            monkeypatch.setattr(hs, "_routing_loaded", set(routed))
             assert client.patch("/v1/config", json={"start_model": START_WITH_LAST}).status_code == 200
             assert _kept() == kept
             hidden = [f for f in client.get("/v1/config/schema").json()["fields"] if f["key"] == "last_model"]

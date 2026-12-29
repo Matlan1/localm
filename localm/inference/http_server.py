@@ -908,7 +908,8 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             _load_started.pop(name, None)
             _load_stage.pop(name, None)
         await lease.drop(asyncio.get_running_loop())
-    if activate and not routed and result.get("status") in ("loaded", "already_active"):
+    status = result.get("status")
+    if activate and not routed and (status == "loaded" or (preempt and status == "already_active")):
         from localm.model_manager.start_model import note_loaded
         await asyncio.get_running_loop().run_in_executor(None, note_loaded, name)
     return result
@@ -3346,6 +3347,16 @@ def _resolve_unnamed_model_name() -> str | None:
     to lose its name) would otherwise silently resolve back to the STARTUP
     model instead of the one actually in use."""
     return _active_model_name or _last_active_model_name or _default_model_name
+
+
+def model_loaded_last() -> Optional[str]:
+    """The model in use, or the one that was until it was unloaded. None when there is none,
+    when its load has not ended or failed, and for one that capability routing chose."""
+    name = _active_model_name
+    if name and not _is_reusable(_engines.get(name)):
+        name = None
+    name = name or _last_active_model_name
+    return None if name in _routing_loaded else name
 
 
 def load_registry_checked() -> tuple[dict, bool]:
