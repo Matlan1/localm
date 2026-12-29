@@ -4,22 +4,30 @@ wrote, split the way the programs it names split it."""
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from typing import Optional
 
-# A word wrapped in single quotes, standing on its own.
-_SINGLE_QUOTED_WORD = re.compile(r"""(?<!\S)'([^'"]*)'(?!\S)""")
-_DOUBLE_QUOTED = re.compile(r'("[^"]*")')
+# A double-quoted part, or a word wrapped in single quotes standing on its own.
+_QUOTED = re.compile(r""""[^"]*"|(?<!\S)'[^']*'(?!\S)""")
 _FIRST_WORD = re.compile(r'\s*(?:"([^"]*)"|(\S+))')
 
 
 def windows_line(command: str) -> str:
     """*command*, a line a person typed, as it is handed to Windows: unchanged,
     except that a word wrapped in single quotes, outside double quotes, is
-    wrapped in double quotes."""
-    parts = _DOUBLE_QUOTED.split(command)
-    parts[::2] = [_SINGLE_QUOTED_WORD.sub(r'"\1"', part) for part in parts[::2]]
-    return "".join(parts)
+    written in double quotes (its own double quotes escaped), and that the
+    backslashes ending a double-quoted word are doubled, so that each such word
+    arrives as it reads."""
+    def as_read(found: re.Match) -> str:
+        part = found.group(0)
+        if part.startswith("'"):
+            said = subprocess.list2cmdline([part[1:-1]])
+            return said if said.startswith('"') else '"' + re.sub(r"(\\+)$", r"\1\1", said) + '"'
+        ends_the_word = found.end() == len(command) or command[found.end()].isspace()
+        return re.sub(r'(\\+)"$', r'\1\1"', part) if ends_the_word else part
+
+    return _QUOTED.sub(as_read, command)
 
 
 def first_word(line: str) -> str:

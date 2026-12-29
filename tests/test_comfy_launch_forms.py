@@ -33,6 +33,11 @@ FORMS = {
     "batch, value as its own word": ('"{plain}\\run.bat" --out "D:\\my out"', ["--out", "D:\\my out"]),
     "batch, value inside the word": ('"{plain}\\run.bat" --out="D:\\out"', ["--out=D:\\out"]),
     "spaced batch and spaced value": ('"{spaced}\\run.bat" --out "D:\\my out"', ["--out", "D:\\my out"]),
+    "folder ending in a backslash": ('"{python}" probe.py --out "D:\\out\\"', ["--out", "D:\\out\\"]),
+    "spaced folder ending in a backslash": ('"{python}" probe.py --out "D:\\my out\\" --x',
+                                            ["--out", "D:\\my out\\", "--x"]),
+    "batch, folder ending in a backslash": ('"{plain}\\run.bat" --out "D:\\my out\\"', ["--out", "D:\\my out\\"]),
+    "single-quoted word with double quotes": ('"{python}" probe.py \'say "a b"\'', ['say "a b"']),
 }
 
 
