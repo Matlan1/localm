@@ -7429,7 +7429,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         me = procs.current()
         if me is not None:
             _set_restart_var("LOCALM_RESTARTED_FROM", f"{me.pid}-{me.start}")
-        if watched:
+        if watched and instance_id:
             _hand_restart_to_the_watchdog(port, instance_id)
             blocked = restart_record.block_stops()
         procs.ended(os.getpid())

@@ -325,6 +325,7 @@ def test_only_a_plain_restart_of_the_same_version_is_watched(server, monkeypatch
                         lambda *a, **kw: _version.AT_START if installed == "same" else "9.9.9")
     monkeypatch.setattr(updater, "newer_version_installed", lambda: True)
     monkeypatch.setattr(server, "_hand_off_update", lambda *a: None)
+    monkeypatch.setattr(server, "_set_restart_env", lambda: None)
     monkeypatch.setattr(server, "_execv_restart", lambda *a, **kw: calls.update(kw))
     monkeypatch.setattr(bugreport, "disarm_crash_guard", lambda **kw: calls.setdefault("disarmed", True))
     server._do_restart(port=8642, instance_id="abc", update=update)

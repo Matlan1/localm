@@ -243,7 +243,9 @@ def running(data: dict) -> dict | None:
     start time is known, so that it can be ended without ending another process that has
     its pid now; else None."""
     who = data.get("successor")
-    return who if _lives(who) and who.get("identity") else None
+    if isinstance(who, dict) and who.get("identity") and _lives(who):
+        return who
+    return None
 
 
 def leftovers(crash_dir) -> list:
