@@ -562,13 +562,15 @@ class TestArchives:
         coll.add_paths([docs / "b.zip"])
         path = str((docs / "b.zip").resolve())
         res = coll.add_paths([path], key_files=True)
-        gone = {"path": f"{path}: vault.kdbx", "reason": "key file in an archive, no text could be read"}
+        gone = {"path": f"{path}: vault.kdbx", "reason": "file with credentials in an archive, no text could be read"}
         assert res["not_indexed"] == [gone] and res["skipped"] == 1
         with zipfile.ZipFile(docs / "b.zip", "a") as z:
             z.writestr("b.md", "more")
         assert coll.add_paths([docs / "b.zip"])["new_left_out_keys"] is False
         left = coll.left_out()
         assert left["keys"] == [] and left["other"][0]["names"] == [gone["path"]]
+        coll.add_paths([docs], key_files=True)
+        assert [g["n"] for g in coll.left_out()["other"]] == [1], "in an added folder it counts once too"
 
     def test_adding_a_key_file_keeps_what_the_archive_has(self, coll, docs):
         """The archive did not change: its picture is not described again and its

@@ -593,9 +593,9 @@ class _CollectionIndexing(_CollectionLeftOut):
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
-        not_indexed.extend(keys.no_text() if owner else ())
         told = keys.tell(not_indexed[n_unread:] + [
             {"path": f["path"], "reason": UNREADABLE_REASON} for f in failed])
+        not_indexed.extend(keys.no_text() if owner else ())
         if added or updated:
             self._save(on_progress)
         elif (roots_changed or meta_dirty or self.corrupt

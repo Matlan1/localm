@@ -332,6 +332,17 @@
     "en": "Sent reports", "de": "Gesendete Berichte", "es": "Informes enviados", "fr": "Rapports envoyés"
   },
   {
+    "thing": "file with credentials",
+    "is": "A file that looks like keys, passwords or certificates.",
+    "en": "file with credentials", "de": "Datei mit Zugangsdaten", "es": "archivo con credenciales", "fr": "fichier avec des identifiants",
+    "not": {
+      "en": ["key file*"],
+      "de": ["Schlüsseldatei*"],
+      "es": ["archivo de claves", "archivos de claves"],
+      "fr": ["fichier de clés", "fichiers de clés"]
+    }
+  },
+  {
     "thing": "folder",
     "is": "A folder on the disk.",
     "en": "folder", "de": "Ordner", "es": "carpeta", "fr": "dossier",

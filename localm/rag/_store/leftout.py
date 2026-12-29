@@ -49,7 +49,7 @@ _LOOKED_FILE = "looked.json"
 _MAX_NAMES = 50
 
 UNREADABLE_REASON = "could not be read"
-NO_TEXT_IN_ARCHIVE_REASON = "key file in an archive, no text could be read"
+NO_TEXT_IN_ARCHIVE_REASON = "file with credentials in an archive, no text could be read"
 
 # The line the archive extractors put before each member's text.
 _MEMBER_RE = re.compile(r"^\[file: ([^\n]*)\]\n?", re.MULTILINE)
@@ -332,9 +332,9 @@ class KeyRun:
     def no_text(self) -> list:
         """``{"path", "reason"}`` for each chosen key file inside an archive of this
         run that gave no text."""
-        return [{"path": f"{source}: {member}", "reason": reason}
+        return [{"path": f"{source}: {member}", "reason": NO_TEXT_IN_ARCHIVE_REASON}
                 for source in self.archives
-                for member, reason in self._block(_ARCHIVES)[source]["no_text"].items()]
+                for member in self._block(_ARCHIVES)[source]["no_text"]]
 
     def tell(self, read: Optional[list]) -> dict:
         """Record what the walked folders hold that the collection does not, and
@@ -516,8 +516,8 @@ class _CollectionLeftOut:
         for path, reason in chosen.items():
             add(reason, 1, [path])
         for source, rec in archives.items():
-            for member, reason in rec["no_text"].items():
-                add(reason, 1, [f"{source}: {member}"])
+            for member in rec["no_text"]:
+                add(NO_TEXT_IN_ARCHIVE_REASON, 1, [f"{source}: {member}"])
         looked = cls._looked(coll_dir)
         return {"keys": [{"path": k} for k in sorted(keys)] + [
                     {"path": source, "members": rec["left"]}

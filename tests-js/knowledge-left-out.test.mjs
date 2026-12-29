@@ -120,8 +120,8 @@ test("the Info window lists the files with folder and button, and adds one", asy
   assert.match(body.textContent, /Left out: 3 files that look like keys, passwords or certificates/);
   const rows = [...body.querySelectorAll(".kb-file")].map((r) => r.textContent);
   assert.deepEqual(rows, [".env D:\\docsAdd", "b.zip: a.pem, p.env D:\\docs\\oldAdd",
-    "prod.env D:\\docskey file, only you can search itRemove",
-    "k.zip D:\\docskey files inside, only you can search itRemove",
+    "prod.env D:\\docsfile with credentials, only you can search itRemove",
+    "k.zip D:\\docsfiles with credentials inside, only you can search itRemove",
     "notes.md D:\\docs2 passagesRemove"]);
   assert.equal(button(body, "Add").getAttribute("aria-label"), "Add: .env, D:\\docs");
   button(body, "Add").click();
@@ -154,8 +154,8 @@ test("Remove says that the file stays out, but not of an upload; a key file some
   win.__said = [];
   runScript(win, "toast = (text) => __said.push(text);");
   await info(win);
-  assert.match(body.textContent, /secrets\.json.*key file, only you and the key that uploaded it can search it/);
-  assert.match(body.textContent, /k\.zip.*key files inside, only you and the key that uploaded it can search it/);
+  assert.match(body.textContent, /secrets\.json.*file with credentials, only you and the LocaLM key it was uploaded with can search it/);
+  assert.match(body.textContent, /k\.zip.*files with credentials inside, only you and the LocaLM key it was uploaded with can search it/);
   for (const n of [0, 1]) {
     [...body.querySelectorAll(".kb-file button")][n].click();
     await settle();
