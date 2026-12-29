@@ -1910,7 +1910,8 @@ ws     ::= [ \t\n\r]*
 
         self.__dict__["_compacted_for_record"] = True
         self._messages = [
-            {"role": "user", "content": body, "said": [t for m in older for t in m.get("said") or ()]},
+            {"role": "user", "content": body, "said": [
+                t for m in older if m.get("role") == "user" for t in words_of(m, self._message_text(m))[0]]},
             {"role": "assistant", "content": "Understood. Continuing from this context."},
             *recent,
         ]
@@ -3720,11 +3721,11 @@ ws     ::= [ \t\n\r]*
             cache[key] = new
         return message if new == content else {**message, "content": new}
 
-    def _add_user(self, content: str, said: str = "") -> None:
-        """Add the user message *content*. *said* is what the person typed of it, "" when
-        LocaLM wrote all of it: the message keeps it (``said.words_of``), and the session log
-        has it as the person's and the rest as LocaLM's."""
-        message = {"role": "user", "content": content, "said": [str(said)] if said else []}
+    def _add_user(self, content: str, *said: str) -> None:
+        """Add the user message *content*. *said* are the texts the person typed of it, none
+        when LocaLM wrote all of it: the message keeps them (``said.words_of``), and the
+        session log has them as the person's and the rest as LocaLM's."""
+        message = {"role": "user", "content": content, "said": [str(text) for text in said if text]}
         self._messages.append(message)
         self._foreign_read.append(self._messages[-1])
         text, typed = str(content), str(self._typed_now or "")
@@ -3734,8 +3735,8 @@ ws     ::= [ \t\n\r]*
             self._refused_quotations.clear()
         if not text.startswith("<tool_result"):
             self._note_foreign_text(text)
-        if said:
-            self._audit.user(str(said))
+        for typed in message["said"]:
+            self._audit.user(typed)
         if rest := words_of(message, str(content))[1]:
             self._audit.localm(rest)
 

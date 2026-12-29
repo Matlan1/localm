@@ -656,7 +656,7 @@ class Agent(
         self._reply_usage: dict = {}
         # Mid-task steering: messages queued (possibly from another thread)
         # while the loop runs, delivered at the next turn boundary.
-        self._queued_messages: list[str] = []
+        self._queued_messages: list[tuple[str, str]] = []      # text, what was typed of it
         self._queue_lock = threading.Lock()
         # The model's own task list (tools/tasks.py). Held HERE, not in
         # _messages, so compaction cannot summarise the plan away, and written
@@ -1827,7 +1827,7 @@ class Agent(
             logger.warning("cancel: the run's background shell jobs could not be "
                            "stopped", exc_info=True)
 
-    def queue_message(self, text: str) -> None:
+    def queue_message(self, text: str, typed: Optional[str] = None) -> None:
         """
         Queue a steering message for delivery at the next turn boundary.
 
@@ -1836,16 +1836,16 @@ class Agent(
         conversation before the next LLM call, so the user can redirect a
         running task ("also add logging", "skip the tests") without stopping
         it. Messages queued after a task finishes are delivered at the start
-        of the next one.
+        of the next one. *typed* is what the person typed of *text*, all when None.
         """
         with self._queue_lock:
-            self._queued_messages.append(text)
+            self._queued_messages.append((text, text if typed is None else typed))
 
     def queued_count(self) -> int:
         with self._queue_lock:
             return len(self._queued_messages)
 
-    def _drain_queued(self) -> list[str]:
+    def _drain_queued(self) -> list[tuple[str, str]]:
         with self._queue_lock:
             msgs, self._queued_messages = self._queued_messages, []
         return msgs

@@ -23,7 +23,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from localm.audit import SessionMode
 from localm.pathsafe import is_unc_or_device_path
@@ -950,13 +950,14 @@ class CoderSession:
     #  Public API (called from web handlers)                              #
     # ------------------------------------------------------------------ #
 
-    def send_message(self, text: str, _echo: bool = True) -> str:
+    def send_message(self, text: str, _echo: bool = True, typed: Optional[Sequence[str]] = None) -> str:
         """
         Deliver a user message.
 
         Returns "started" when a new task begins, "queued" when the agent is
         mid-task (the message is injected at the next turn boundary as a
-        steering note), or "closed" when the session is gone.
+        steering note), or "closed" when the session is gone. *typed* are the texts
+        the person typed of *text*, all of it when None.
         """
         with self._lock:
             if self.closed:
@@ -964,7 +965,7 @@ class CoderSession:
             if self.busy:
                 # Mid-task steering: hand the text to the running agent and
                 # record it in the feed so every tab sees it was delivered.
-                self.agent.queue_message(text)
+                self.agent.queue_message(text, None if typed is None else "\n\n".join(typed))
                 self._push({"type": "user", "text": text, "queued": True})
                 return "queued"
             self.busy = True
@@ -976,7 +977,7 @@ class CoderSession:
 
         def _task():
             self._task_files = {f["path"]: f["writes"] for f in self.agent.changed_files()}
-            return self.agent.run_task(text)
+            return self.agent.run_task(text) if typed is None else self.agent.run_task(text, typed=typed)
         self._start(_task)
         return "started"
 
@@ -1069,11 +1070,16 @@ class CoderSession:
                 if leftover and not self.closed:
                     self._push({"type": "info",
                                 "text": "running queued message(s) as a follow-up"})
-                    self.send_message("\n\n".join(leftover), _echo=False)
+                    self._send_left(leftover)
                 self.say_offer()
 
         self._thread = threading.Thread(target=_run, daemon=True)
         self._thread.start()
+
+    def _send_left(self, leftover: list[tuple[str, str]]) -> None:
+        """Send what was queued and not delivered as one message."""
+        self.send_message("\n\n".join(text for text, _ in leftover), _echo=False,
+                          typed=[typed for _, typed in leftover])
 
     def _free(self) -> None:
         """Give back ``busy`` after work that was no task, and run what was sent
@@ -1084,7 +1090,7 @@ class CoderSession:
         if leftover and not self.closed:
             self._push({"type": "info",
                         "text": "running queued message(s) as a follow-up"})
-            self.send_message("\n\n".join(leftover), _echo=False)
+            self._send_left(leftover)
         self.say_offer()
 
     def run_estimate(self, task: str) -> dict:

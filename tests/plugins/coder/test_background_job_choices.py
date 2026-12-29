@@ -314,7 +314,7 @@ def test_a_timed_run_ends_its_jobs_unattended_and_says_so(tmp_path, monkeypatch)
     started = {}
     port = _free_port()
 
-    def _single(a, task):
+    def _single(a, task, **_typed):
         assert a.job_questions is False
         started["res"] = tool_run_shell_background(tmp_path, _server(port), _owner="run-t")
         _wait_ports(_job_id(started["res"]))

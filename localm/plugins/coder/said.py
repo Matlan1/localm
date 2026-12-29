@@ -12,6 +12,7 @@ from .session_tests import KEEP_FIXING
 
 STEERING = "[user steering note"      # how a message that was sent while the coder worked starts
 TOOL_RESULT = "<tool_result"
+SUMMARY = "[Session summary]"
 
 
 def without_lines(text: str, typed: str) -> str:
@@ -21,14 +22,18 @@ def without_lines(text: str, typed: str) -> str:
     return text if at < 0 else text[:at] + text[at + len(typed):]
 
 
-def _lines_at(text: str, typed: str) -> int:
-    """Where *typed* stands in *text* as whole lines first, or -1."""
+def _lines_at(text: str, typed: str, whole: bool = True) -> int:
+    """Where *typed* stands in *text* first with nothing but blanks beside it on its first
+    and last line, or -1. Without *whole* its last line may go on."""
     at = text.find(typed) if typed else -1
     while at >= 0:
         end = at + len(typed)
-        if text[at - 1:at] in ("", "\n") and text[end:end + 1] in ("", "\n"):
+        stop = text.find("\n", end)
+        if not text[text.rfind("\n", 0, at) + 1:at].strip() and not (
+                whole and text[end:stop if stop >= 0 else len(text)].strip()):
             return at
-        at = text.find(typed, at + 1)
+        line = text.find("\n", at)
+        at = text.find(typed, line) if line >= 0 else -1
     return -1
 
 
@@ -80,6 +85,8 @@ def restore(messages: list, saved: Any, requests: Any, dropped: Any, longest: in
             continue
         elif text.lstrip().startswith(TOOL_RESULT):
             message["said"] = []
+        elif text.startswith(SUMMARY):
+            message["said"] = [r for r in known if "\n- " + r in text or _lines_at(text, r) >= 0]
         elif found := max((_request_in(text, r, longest) for r in known), key=len, default=""):
             message["said"] = [found]
         elif isinstance(requests, list) and not dropped:
@@ -91,7 +98,5 @@ def _request_in(text: str, request: str, longest: int) -> str:
     characters everything from its beginning on, else ""."""
     if _lines_at(text, request) >= 0:
         return request
-    if len(request) < longest:
-        return ""
-    at = 0 if text.startswith(request) else text.find("\n" + request) + 1
-    return text[at:] if at or text.startswith(request) else ""
+    at = _lines_at(text, request, whole=False) if len(request) >= longest else -1
+    return text[at:] if at >= 0 else ""
