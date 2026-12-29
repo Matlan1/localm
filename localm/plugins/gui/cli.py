@@ -1450,6 +1450,7 @@ def _start_preload(console, engine) -> None:
     ``LOCALM_FINISH_UPDATE_AFTER_START`` is set (the server restarts shortly to
     install this version's runtime and components, and loads the model then)."""
     import os
+    from localm.config import home_bound
     if engine is None or os.environ.get("LOCALM_FINISH_UPDATE_AFTER_START"):
         return
 
@@ -1462,7 +1463,7 @@ def _start_preload(console, engine) -> None:
         from localm.model_manager.start_model import note_loaded
         note_loaded(engine.display_name)
 
-    threading.Thread(target=_preload, daemon=True, name="preload").start()
+    threading.Thread(target=home_bound(_preload, name="start model"), daemon=True, name="preload").start()
 
 
 def _say_unused_card(console, self_host: str, port: int, stopped: threading.Event) -> None:

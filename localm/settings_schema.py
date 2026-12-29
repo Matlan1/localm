@@ -239,7 +239,7 @@ CORE_FIELDS: list = [
     SettingField("last_model", Widget.HIDDEN, "Model loaded last",
                  "The chat model loaded last, kept while \"Model at start\" is \"The last one "
                  "loaded\".",
-                 group="Engine", tier=Tier.CONFIG_WRITE),
+                 group="Engine", engine_managed=True, tier=Tier.CONFIG_WRITE),
     # Help text in this schema names another setting rather than placing it
     # ("below", "above"): .settings-fields is a TWO-COLUMN grid (style.css), so
     # the next field renders to the RIGHT, not below.
