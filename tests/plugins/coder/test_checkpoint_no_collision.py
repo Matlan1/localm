@@ -5,8 +5,7 @@ one project coexist rather than overwriting each other.
 
 This file covers, bottom-up: the collision itself,
 ``list_checkpoints``/``checkpoint_info`` (the "pick any of them" and "resume the
-latest" halves), title capture, migration of both legacy single-checkpoint
-shapes, and checkpoint_info() as a side-effect-free probe that never claims an
+latest" halves), title capture, migration of the legacy single file, and checkpoint_info() as a side-effect-free probe that never claims an
 id merely by being asked whether something exists.
 """
 
@@ -271,10 +270,10 @@ def test_reset_gives_a_cleared_conversation_a_fresh_identity(home, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-#  Legacy migration: both shapes, not orphaned                                #
+#  The legacy single file is offered and migrated, not orphaned                #
 # --------------------------------------------------------------------------- #
 
-def test_legacy_home_single_file_checkpoint_is_migrated_on_load(home, tmp_path):
+def test_legacy_home_single_file_checkpoint_is_offered_and_migrated_on_load(home, tmp_path):
     """The older shape: ONE file per project, HOME/checkpoints/<digest>.json,
     with no session id and no title."""
     proj = tmp_path / "proj"
@@ -288,6 +287,11 @@ def test_legacy_home_single_file_checkpoint_is_migrated_on_load(home, tmp_path):
         "messages": [{"role": "user", "content": "an old pre-item-3 task"},
                      {"role": "assistant", "content": "ok"}],
     }), encoding="utf-8")
+
+    from localm.plugins.coder.agent.checkpoint import checkpoint_info
+    assert checkpoint_info(proj) == {
+        "state": "interrupted", "interrupted_at": "2026-07-01T00:00:00",
+        "turns": 3, "total_tokens": 50, "messages": 2}
 
     a = _agent(proj)
     data = a.load_checkpoint()
