@@ -379,14 +379,15 @@ def load_model_scan() -> dict:
 
 
 def start_model_setting() -> str:
-    """The "Model at start" of Settings: a model name, model_ids.START_WITHOUT_MODEL, or
-    "" when none is set or the settings cannot be read."""
+    """The model "Model at start" of Settings stands for (start_model.chosen), or ":none",
+    also when the settings cannot be read."""
     try:
         sys.path.insert(0, str(REPO_DIR))
         from localm.config import load_config
-        return load_config().get("start_model") or ""
+        from localm.model_manager.start_model import chosen
+        return chosen(load_config()) or ":none"
     except Exception:
-        return ""
+        return ":none"
 
 
 def start_model_problem(name: str) -> tuple:
@@ -649,11 +650,11 @@ class Launcher(tk.Tk):
         self._start_model = start_model_setting()
         self._remembered_model = saved.get("model", "")
         self._start_note = ""   # says that the model set in Settings is gone
+        self._display_to_name: dict = {}
         self.model = tk.StringVar(value=self._model_to_show())
         # The dropdown shows model_display_name() entries; self.model always
         # holds the registered name.
         self.model_display = tk.StringVar(value=self.model.get())
-        self._display_to_name: dict = {}
         self._model_scan: dict = {}
         self.debug = tk.BooleanVar(value=saved.get("debug", False))
         self.keep_diagnostics = tk.BooleanVar(
@@ -1070,15 +1071,20 @@ class Launcher(tk.Tk):
         if usable or note:
             self.model.set(self._start_model if usable else NO_MODEL_LABEL)
         elif self.model.get() not in names:
-            self.model.set(models[0] if models else NO_MODEL_LABEL)
+            self.model.set(NO_MODEL_LABEL)
         self._model_changed()
 
     def _model_to_show(self) -> str:
-        """The model a fresh window shows: the one set in Settings, else the remembered
-        one. Chat and the coder need a model, so "none" counts only for the others."""
-        if self._start_model.startswith(":"):
-            return NO_MODEL_LABEL if self.mode.get() in ("gui", "serve") else self._remembered_model
-        return self._start_model or self._remembered_model
+        """The model the window shows until the user picks one: the one set in Settings, or
+        none. Chat and the coder need a model and show the remembered one when none is set
+        and it is still in the list."""
+        if not self._start_model.startswith(":"):
+            return self._start_model
+        kept = self._remembered_model
+        gone = self._display_to_name and kept not in self._display_to_name.values()
+        if not kept or gone or self.mode.get() in ("gui", "serve"):
+            return NO_MODEL_LABEL
+        return kept
 
     def _model_picked(self, _event=None) -> None:
         """The user chose a dropdown entry: store the registered name. Any but the model
@@ -1382,10 +1388,10 @@ class Launcher(tk.Tk):
             self.status_msg(bad, error=True)
             return None
 
-        # While the note says that the model set in Settings cannot load, and that one is still
-        # set, the server is told nothing: it reads the setting itself, at every restart too,
-        # and says on its page what is wrong.
-        silent = self._start_note and start_model_setting() == self._start_model
+        # While the window shows what the setting says, and that is still the same, the server
+        # is told nothing: it reads the setting itself, at every restart too, and says on its
+        # page what is wrong with a set model.
+        silent = start_model_setting() == self._start_model
         named = [] if silent else ["--no-model"] if no_model else [model]
         if mode == "gui":
             cmd += ["gui", *named]
@@ -1650,9 +1656,11 @@ class Launcher(tk.Tk):
         if auto_keyed is None:
             return
 
+        if self.model.get() != NO_MODEL_LABEL:
+            self._remembered_model = self.model.get()
         settings_problem = save_settings({
             "mode": self.mode.get(),
-            "model": self.model.get(),
+            "model": self._remembered_model,
             "debug": self.debug.get(),
             "keep_diagnostics": self.keep_diagnostics.get(),
             "port": self.port.get(),

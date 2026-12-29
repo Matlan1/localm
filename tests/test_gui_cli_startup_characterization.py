@@ -478,15 +478,28 @@ class TestModelSelection:
         port = gui.serve["port"]
         assert _banner(r.flat, "localm GUI", f"http://127.0.0.1:{port}/")
         assert "Opening with no model loaded - pick one on the Models page." in r.flat
-        assert "model: none yet - add one on the Models page" in r.flat
+        assert "model: none - pick one on the page" in r.flat
         assert "Ctrl+C to stop" in r.flat
         url = gui.opened_url()
         assert (url.scheme, url.netloc, url.path) == ("http", f"127.0.0.1:{port}", "/")
-        assert _query(url) == {"view": "models"}
+        assert _query(url) == {}
         assert f"Open the GUI: {gui.opened[0]}" in r.flat
 
-    def test_first_usable_registered_model_is_built_preloaded_and_unloaded(self, gui):
+    @pytest.mark.parametrize("args, line", [((), "pick one on the page"), (
+        ("--api-mode", "--no-browser"), "a request that names a model loads it")])
+    def test_a_usable_model_nobody_chose_is_not_loaded(self, gui, args, line):
+        gui.register_model("usable")
+        r = gui.invoke(*args)
+        assert r.exit_code == 0, r.output
+        assert gui.engines == [] and gui.app_engine is None
+        assert "No model is set to load at start." in r.flat
+        assert f"model: none - {line}" in r.flat
+        assert "no model loaded" not in r.flat
+        assert not gui.opened or _query(gui.opened_url()) == {}, "the chat opens, not the Models page"
+
+    def test_the_start_model_is_built_preloaded_and_unloaded(self, gui):
         path = gui.register_model("usable")
+        gui.set_config(start_model="usable")
         r = gui.invoke()
         assert r.exit_code == 0, r.output
         eng = gui.engine
@@ -503,6 +516,16 @@ class TestModelSelection:
         assert gui.titles[-1] == f"LocaLM  -  usable  -  :{port}"
         url = gui.opened_url()
         assert (url.netloc, url.path, url.query) == (f"127.0.0.1:{port}", "/", "")
+
+    def test_a_model_named_at_the_start_is_the_last_one_loaded_once_it_has_loaded(self, gui):
+        gui.register_model("usable")
+        gui.register_model("broken")
+        gui.set_config(start_model=":last")
+        assert gui.invoke("usable", "--no-browser").exit_code == 0
+        assert load_config()["last_model"] == "usable"
+        gui.load_error = RuntimeError("out of memory")
+        assert gui.invoke("broken", "--no-browser").exit_code == 0
+        assert load_config()["last_model"] == "usable"
 
     def test_model_options_reach_the_engine(self, gui, tmp_path):
         gui.register_model("usable")
@@ -539,7 +562,8 @@ class TestModelSelection:
         r = gui.invoke()
         assert r.exit_code == 0, r.output
         assert gui.engines == []
-        assert "No loadable chat models in the registry" in r.flat
+        assert "No model is set to load at start." in r.flat
+        assert "model: none yet - add one on the Models page" in r.flat
         assert _query(gui.opened_url()) == {"view": "models"}
 
     def test_an_unknown_model_name_exits_1_before_anything_starts(self, gui):
@@ -552,19 +576,19 @@ class TestModelSelection:
     def test_engine_construction_failure_degrades_to_model_less(self, gui):
         gui.register_model("usable")
         gui.engine_error = RuntimeError("bad weights")
-        r = gui.invoke()
+        r = gui.invoke("usable")
         assert r.exit_code == 0, r.output
         assert "Could not load model 'usable': bad weights" in r.flat
         assert "Opening the GUI model-less - pick a model on the Models page." in r.flat
         assert gui.app_engine is None
-        assert "model: none yet" in r.flat
-        assert _query(gui.opened_url()) == {"view": "models"}
+        assert "model: none - pick one on the page" in r.flat
+        assert _query(gui.opened_url()) == {}
         assert gui.serve["port"]
 
     def test_background_load_failure_is_reported_and_serving_continues(self, gui):
         gui.register_model("usable")
         gui.load_error = RuntimeError("out of memory")
-        r = gui.invoke("--no-browser")
+        r = gui.invoke("usable", "--no-browser")
         assert r.exit_code == 0, r.output
         assert gui.engine.load_calls == 1
         assert "Background model load failed: out of memory" in r.flat
@@ -1242,6 +1266,7 @@ class TestPull:
 
     def test_pull_does_not_stop_the_startup_model_from_loading(self, gui):
         gui.register_model("usable")
+        gui.set_config(start_model="usable")
         r = gui.invoke("--pull", self.SPEC)
         assert r.exit_code == 0, r.output
         assert gui.engine.kwargs["display_name"] == "usable"

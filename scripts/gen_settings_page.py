@@ -121,7 +121,7 @@ INTRO = {
 # Setting -> the words for a default that is empty.
 EMPTY_DEFAULTS = {
     "binary_dir": "the built-in one",
-    "start_model": "the first chat model in your list",
+    "start_model": "none",
     "spec_source": "as **Multi-Token Prediction (MTP)** says",
     "spec_draft_tokens": "8, or fewer if that is faster with a draft model",
     "spec_draft_model": "none",
@@ -230,7 +230,7 @@ ENVIRONMENT = {
         ("LOCALM_HOME", "The [data folder](data.md).", "chosen by setup"),
         ("LOCALM_MODEL", "Model that `localm.bat` starts on Windows when you give it no command, and that `localm mcp` uses for "
                          "calls that name none.",
-         "`localm.bat`: **Model at start**, or the first chat model if you have chosen none; no chat starts if that one cannot be loaded or you chose to start without a model. `localm mcp`: the first chat model"),
+         "`localm.bat`: **Model at start**; no chat starts if you have chosen none or that one cannot be loaded. `localm mcp`: the first chat model"),
         ("LOCALM_MODE", "`privacy`, `log` or `full` for chat, server and coding agent. Wins over the settings.", "the settings"),
         ("LOCALM_NET_MODE", "`off`, `ask` or `allow`. Wins over **Network access**.", "the setting"),
         ("LOCALM_URL", "Address of another LocaLM server for `localm unload`, `cancel`, `rename`, `comfy` and `plugin config`. "

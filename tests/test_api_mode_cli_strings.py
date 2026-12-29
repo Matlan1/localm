@@ -11,7 +11,6 @@ from localm.plugins.gui.cli import (
     _empty_registry_hint,
     _engine_load_failed_hint,
     _model_less_hint,
-    _no_loadable_model_hint,
     _no_model_flag_hint,
     _phone_lan_hint,
 )
@@ -26,6 +25,10 @@ class TestModelLessHint:
         assert "Models page" not in hint, (
             "api_mode does not serve a Models page - must not point at one")
         assert "localm pull" in hint
+
+    def test_with_models_installed_it_names_the_way_to_one_of_them(self):
+        assert "none - pick one on the page" in _model_less_hint(False, installed=True)
+        assert "none - a request that names a model loads it" in _model_less_hint(True, installed=True)
 
 
 class TestConsoleUrlLine:
@@ -94,22 +97,6 @@ class TestEmptyRegistryHint:
     def test_api_mode_with_pull_spec_still_notes_the_download(self):
         hint = _empty_registry_hint(True, "org/repo:file.gguf")
         assert "Download starting" in hint
-
-
-class TestNoLoadableModelHint:
-    """Registry has entries but none is a loadable chat model."""
-
-    def test_gui_mode_points_at_the_models_page(self):
-        hint = _no_loadable_model_hint(False)
-        assert "GUI" in hint
-        assert "Models page" in hint
-
-    def test_api_mode_does_not_mention_gui_or_models_page(self):
-        hint = _no_loadable_model_hint(True)
-        assert "GUI" not in hint
-        assert "Models page" not in hint, (
-            "api_mode does not serve a Models page - must not point at one")
-        assert "No loadable chat models" in hint
 
 
 class TestEngineLoadFailedHint:

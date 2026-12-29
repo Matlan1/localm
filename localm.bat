@@ -77,9 +77,9 @@ if not "%LOCALM_MODEL%"=="" (
     set "MODEL=%LOCALM_MODEL%"
     goto :run
 )
-rem Default: the model set in Settings to load at the start, else the first chat
-rem model in the registry (start_model.py); ":no-chat" when the set one cannot
-rem load or none is to load, which the command then has said. usebackq strips
+rem Default: the model set in Settings to load at the start (start_model.py);
+rem ":no-chat" when none is set or the set one cannot load, which the command
+rem then has said, and nothing as long as there is no chat model. usebackq strips
 rem the leading quote of the command, so the interpreter path is relative,
 rem unquoted and space-free.
 set "MODEL="

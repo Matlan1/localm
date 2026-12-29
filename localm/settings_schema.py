@@ -232,9 +232,14 @@ CORE_FIELDS: list = [
                  "setup-llama so `--rollback` knows what to return to.",
                  group="Engine", tier=Tier.OWNER),
     SettingField("start_model", Widget.TEXT, "Model at start",
-                 "The model that loads when you start LocaLM without naming one. \"None, I pick "
+                 "The model that loads when you start LocaLM without naming one. \"The last one "
+                 "loaded\" is the chat model loaded last, by you or by a program. \"None, I pick "
                  "one myself\" starts without a model.",
                  group="Engine", tier=Tier.CONFIG_WRITE),
+    SettingField("last_model", Widget.HIDDEN, "Model loaded last",
+                 "The chat model loaded last, kept while \"Model at start\" is \"The last one "
+                 "loaded\".",
+                 group="Engine", engine_managed=True, tier=Tier.CONFIG_WRITE),
     # Help text in this schema names another setting rather than placing it
     # ("below", "above"): .settings-fields is a TWO-COLUMN grid (style.css), so
     # the next field renders to the RIGHT, not below.

@@ -257,6 +257,7 @@ def test_the_verbatim_set_is_exactly_what_we_think_it_is():
     assert _verbatim_hidden_keys() == {
         "plugins",                  # engine_managed: per-plugin state
         "gpu_choice",               # engine_managed: checked on read (gpu_choice._state)
+        "last_model",               # engine_managed: checked on read (start_model.start_problem)
         "bugreport_upload_url",     # admin_only: where bug reports are POSTed
         "bugreport_upload_token",
         "update_url",               # admin_only: the update channel base
@@ -295,7 +296,7 @@ def test_key_presets_is_not_a_passthrough():
 
 def test_engine_managed_keys_are_exactly_the_state_keys():
     from localm import settings_schema as ss
-    assert ss.engine_managed_keys() == {"plugins", "plugins_enabled", "gpu_choice"}
+    assert ss.engine_managed_keys() == {"plugins", "plugins_enabled", "gpu_choice", "last_model"}
 
 
 def test_engine_managed_is_not_admin_only():
