@@ -24,7 +24,7 @@ from ..display import (
     print_streaming_token, print_thinking, spinner_available,
 )
 from ..memory import UNTRUSTED_NOTES
-from ..said import sent, without_lines, words_of
+from ..said import CURRENT, in_messages, sent, without_lines, words_of
 from ..parser import (
     _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, call_remnant_end,
     invented_result_at, unfinished_call)
@@ -1897,7 +1897,7 @@ ws     ::= [ \t\n\r]*
             body = compose(body, "\n\nTask list (set_todos):\n" + render_todos(todos))
 
         if request and not request_in_tail:
-            body = compose(body, "\n\nCurrent request (verbatim):\n", request)
+            body = compose(body, CURRENT, request)
 
         pinned = self._pinned_requests_block(exclude=str(request or ""), kept=recent)
         if pinned:
@@ -1910,8 +1910,7 @@ ws     ::= [ \t\n\r]*
 
         self.__dict__["_compacted_for_record"] = True
         self._messages = [
-            {"role": "user", "content": body, "said": [
-                t for m in older if m.get("role") == "user" for t in words_of(m, self._message_text(m))[0]]},
+            {"role": "user", "content": body, "said": in_messages(older, self._message_text)},
             {"role": "assistant", "content": "Understood. Continuing from this context."},
             *recent,
         ]

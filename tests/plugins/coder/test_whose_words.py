@@ -11,7 +11,8 @@ import pytest
 
 import localm.plugins.coder.agent as agents
 from localm.audit import AuditLog, SessionMode
-from localm.plugins.coder.said import restore, words_of
+from localm.plugins.coder.agent.context import _PINNED_REQUESTS_HEADER, _WORKING_STATE_HEADER
+from localm.plugins.coder.said import restore, without_lines, words_of
 from localm.plugins.coder.session_tests import keep_fixing_request
 from localm.plugins.coder.sessions import CoderSession, recap_rows
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _xml
@@ -186,6 +187,15 @@ def test_a_summary_keeps_what_an_older_version_saved(tmp_path):
                             {"role": "assistant", "content": "fine"}]
     assert agent._compact_history()
     assert _recap(agent._messages) == [f"request {n}" for n in range(4)]
+    agent._messages[2:2] = [{"role": "user", "content": keep_fixing_request("request 3"), "said": []},
+                            {"role": "assistant", "content": "fine"}] * 4
+    assert agent._compact_history()
+    assert _said(agent) == [f"request {n}" for n in range(4)], "a click is no typed text"
+
+
+def test_a_text_that_begins_with_an_empty_line_ends():
+    assert without_lines("please\nfix it", "\nfix it").strip() == "please"
+    assert without_lines("please do not\nfix it now", "\nfix it") == "please do not\nfix it now"
 
 
 def test_a_saved_file_with_long_repeated_text_is_read_at_once():
@@ -250,6 +260,8 @@ def test_a_saved_conversation_keeps_whose_words_they_are(tmp_path, monkeypatch, 
 
 
 _LONG = "x" * 1300
+_SUMMARY = ("[Session summary]\nI fix it.\n\nCurrent request (verbatim):\n{}\n\n" + _PINNED_REQUESTS_HEADER
+            + "\n- two\n\n" + _WORKING_STATE_HEADER + "\nFiles: a.py")
 
 
 @pytest.mark.parametrize("text, requests, dropped, words", [
@@ -264,7 +276,11 @@ _LONG = "x" * 1300
     ("fix it\nand the rest", ["fix it", "fix it\nand the rest"], 0, ["fix it\nand the rest"]),
     ("lesson\n fix it \t\nfile", ["fix it"], 0, ["fix it"]),
     ("I will fix it now", ["fix it"], 0, []),
-    ("[Session summary]\nI fix it.\n\nEarlier requests:\n- one\n- two", ["one", "two", "fix it"], 0, ["one", "two"]),
+    (_SUMMARY.format("one"), ["one", "two", "fix it"], 0, ["two", "one"]),
+    (_SUMMARY.format(_LONG), [_LONG[:1200], "two"], 0, ["two", _LONG]),
+    (_SUMMARY.format(keep_fixing_request("one")), ["one", "two"], 0, ["two"]),
+    (_SUMMARY.format("one"), ..., 0, None),
+    ("I said please\n\nfix it", ["\n\nfix it"], 0, ["fix it"]),
 ])
 def test_a_conversation_saved_before(text, requests, dropped, words):
     messages = [{"role": "user", "content": text}, {"role": "assistant", "content": "ok"}]

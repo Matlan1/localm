@@ -6,18 +6,20 @@ wrote. One without the key is from a conversation saved without it, and nobody k
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from .session_tests import KEEP_FIXING
 
 STEERING = "[user steering note"      # how a message that was sent while the coder worked starts
 TOOL_RESULT = "<tool_result"
 SUMMARY = "[Session summary]"
+CURRENT = "\n\nCurrent request (verbatim):\n"
 
 
 def without_lines(text: str, typed: str) -> str:
     """*text* without the whole lines that are *typed*, the first time they
-    stand there."""
+    stand there; blanks around *typed* do not count."""
+    typed = typed.strip()
     at = _lines_at(text, typed)
     return text if at < 0 else text[:at] + text[at + len(typed):]
 
@@ -32,7 +34,7 @@ def _lines_at(text: str, typed: str, whole: bool = True) -> int:
         if not text[text.rfind("\n", 0, at) + 1:at].strip() and not (
                 whole and text[end:stop if stop >= 0 else len(text)].strip()):
             return at
-        line = text.find("\n", at)
+        line = text.find("\n", at + 1)
         at = text.find(typed, line) if line >= 0 else -1
     return -1
 
@@ -71,7 +73,7 @@ def restore(messages: list, saved: Any, requests: Any, dropped: Any, longest: in
     """Give the user *messages* read from a file their ``said``: from *saved* (``to_save``), or
     for a file without it from the kept *requests*, of which *dropped* are missing and each
     holds at most *longest* characters."""
-    known = [r for r in requests if isinstance(r, str) and r] if isinstance(requests, list) else []
+    known = [r.strip() for r in requests if isinstance(r, str) and r.strip()] if isinstance(requests, list) else []
     for i, message in enumerate(messages):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
@@ -85,12 +87,29 @@ def restore(messages: list, saved: Any, requests: Any, dropped: Any, longest: in
             continue
         elif text.lstrip().startswith(TOOL_RESULT):
             message["said"] = []
-        elif text.startswith(SUMMARY):
-            message["said"] = [r for r in known if "\n- " + r in text or _lines_at(text, r) >= 0]
+        elif text.startswith(SUMMARY) and known:
+            message["said"] = _in_summary(text, known)
         elif found := max((_request_in(text, r, longest) for r in known), key=len, default=""):
             message["said"] = [found]
         elif isinstance(requests, list) and not dropped:
             message["said"] = []
+
+
+def _in_summary(text: str, known: list[str]) -> list[str]:
+    """The requests a saved summary *text* holds: the *known* ones it lists, and the one that
+    was worked on, which it holds whole."""
+    from .agent.context import _PINNED_REQUESTS_HEADER, _WORKING_STATE_HEADER
+    current = text.partition(CURRENT)[2]
+    for header in (_PINNED_REQUESTS_HEADER, _WORKING_STATE_HEADER):
+        current = current.partition("\n\n" + header)[0]
+    return [r for r in known if "\n- " + r in text] + [current] * bool(
+        current and not current.startswith(KEEP_FIXING))
+
+
+def in_messages(messages: list, text_of: Callable[[dict], str]) -> list[str]:
+    """What the person typed in the user messages among *messages*, whose text is *text_of*."""
+    return [typed for m in messages if m.get("role") == "user"
+            and not (text := text_of(m)).startswith(KEEP_FIXING) for typed in words_of(m, text)[0]]
 
 
 def _request_in(text: str, request: str, longest: int) -> str:
