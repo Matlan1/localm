@@ -30,7 +30,7 @@ class Notice:
     """One failed or refused load: the model, a ``code`` naming the reason
     ("custom_code", "damaged", "unreadable", "files_missing", "unsupported",
     "reconvert", "needs_conversion", "newer_runtime", "runtime_missing", "runtime_broken", "no_memory",
-    "crash", "start_gone" or "start_gone_alone" for a :class:`StartModelGone`, "refused"
+    "crash", "start_gone" for a :class:`StartModelGone`, "refused"
     for any other refusal or "load_failed" for any other failure), the full ``reason`` text, the short technical ``detail`` shown with
     the reason ("" for none), the ``fix`` the GUI offers (``{"kind":
     "setting", "key": ...}`` or None), when it happened (``at``, epoch seconds) and the
@@ -39,7 +39,7 @@ class Notice:
     sidebar can switch to, "embedder" for the configured embedding model (recorded under its
     spec), "reranker" for a reranker or named embedding model loaded for one request
     (recorded under its file name), "start" for the model of the ``start_model`` setting.
-    ``other`` names the model loaded in its place ("" for none). ``momentary`` marks a notice whose cause depends on
+    ``problem`` is its start_model.start_problem ("" for every other kind). ``momentary`` marks a notice whose cause depends on
     the moment (free VRAM, a probe without an answer, a runtime error): it is forgotten
     when any model loads."""
 
@@ -53,7 +53,7 @@ class Notice:
     kind: str = "chat"
     momentary: bool = False
     detail: str = ""
-    other: str = ""
+    problem: str = ""
 
     def as_dict(self) -> dict:
         out = asdict(self)
@@ -62,15 +62,16 @@ class Notice:
 
 
 class StartModelGone(FileNotFoundError):
-    """The model set to load at the start is gone, or is no longer one chat can load.
-    *other* is the model loaded in its place, or None."""
+    """The model set to load at the start is gone, or is not one chat can load.
+    *problem* is its start_model.start_problem."""
 
-    def __init__(self, model: str, other: Optional[str]) -> None:
-        self.notice_code = "start_gone" if other else "start_gone_alone"
-        self.notice_other = other or ""
-        super().__init__(f"{model} is set to load at start but is no longer available."
-                         + (f" {other} was loaded instead." if other else "")
-                         + " You can choose another one in Settings > Model > Model at start.")
+    notice_code = "start_gone"
+
+    def __init__(self, model: str, problem: str) -> None:
+        from localm.model_manager.start_model import set_at_start
+        self.notice_problem = problem
+        super().__init__(set_at_start(model, problem) + " LocaLM starts without a model. "
+                         "You can choose another one in Settings > Model > Model at start.")
 
 
 _LOCK = threading.Lock()
@@ -129,7 +130,7 @@ def record(model: str, exc: BaseException, *, fingerprint: str, kind: str = "cha
                     fingerprint=fingerprint, kind=kind, momentary=momentary,
                     detail=str(getattr(exc, "notice_detail", "") or "")
                     or (vc_runtime_line(str(exc)) if code == "runtime_broken" else ""),
-                    other=str(getattr(exc, "notice_other", "") or ""))
+                    problem=str(getattr(exc, "notice_problem", "") or ""))
     with _LOCK:
         _NOTICES[model] = notice
     livefeed.kick("load notice")

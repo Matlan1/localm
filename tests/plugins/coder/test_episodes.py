@@ -1312,8 +1312,8 @@ def test_privacy_recall_opt_in_for_coder(home, tmp_path, monkeypatch):
     assert len(EpisodeStore(tmp_path).all()) == 1             # only the seeded lesson
 
 
-def test_restricted_session_disables_episodic(home, tmp_path):
-    agent = _agent(tmp_path, restricted=True)
+def test_restricted_session_disables_episodic(home, tmp_path_factory):
+    agent = _agent(tmp_path_factory.mktemp("project"), restricted=True)
     assert agent._episodic is False
     assert agent._episode_store is None
 
@@ -1456,19 +1456,20 @@ def test_close_writes_nothing_without_changes(home, tmp_path):
     assert agent._episode_store.all() == []
 
 
-def test_restricted_session_neither_recalls_nor_writes(home, tmp_path):
+def test_restricted_session_neither_recalls_nor_writes(home, tmp_path_factory):
     from localm.audit import SessionMode
+    project = tmp_path_factory.mktemp("project")
     # A pre-existing owner lesson must NOT be recalled by a restricted session,
     # and a restricted session must NOT write a new one.
-    EpisodeStore(tmp_path).add(Episode(task="owner lesson about the database",
-                                       lesson="owner only"))
-    agent = _agent(tmp_path, backend=_ChatBackend(_REPLY),
+    EpisodeStore(project).add(Episode(task="owner lesson about the database",
+                                      lesson="owner only"))
+    agent = _agent(project, backend=_ChatBackend(_REPLY),
                    mode=SessionMode.LOG, restricted=True)
     assert agent._with_episodes("work on the database") == "work on the database"
     agent._changed_files = {"foo.py": {"original": None, "writes": 1,
                                        "last_tool": "write_file"}}
     agent.close()
-    assert len(EpisodeStore(tmp_path).all()) == 1   # only the pre-existing one
+    assert len(EpisodeStore(project).all()) == 1   # only the pre-existing one
 
 
 def test_gui_session_reflects_off_the_event_loop(home, tmp_path):

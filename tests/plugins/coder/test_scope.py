@@ -10,6 +10,7 @@ import contextlib
 import os
 import os.path
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -132,8 +133,12 @@ def _records_touches_outside(root: Path, value=None):
     recorded unconditionally, ahead of both filters. That also covers the one
     case an ancestor-exclusion alone would miss - a value that happens to BE an
     ancestor of cwd.
+
+    Only the calls of this thread count: the gate decides in the thread that asks
+    it, and a background thread of an earlier test may still be reading files.
     """
     touches: list = []
+    asking = threading.get_ident()
     root_s = str(root).replace("\\", "/").lower()
 
     def _norm(p) -> str:
@@ -154,6 +159,8 @@ def _records_touches_outside(root: Path, value=None):
                 s = str(path).replace("\\", "/").lower()
             except Exception:
                 s = ""
+            if threading.get_ident() != asking:
+                return original(path, *a, **kw)
             if s and value_s is not None and s.startswith(value_s):
                 touches.append(f"{label}({path!r})")      # the thing under test
             elif s and not s.startswith(root_s) and s not in anchor:
@@ -431,6 +438,14 @@ class TestScopeEnforcementNeverStatsTheValue:
         assert touches, (
             "a value that is itself an ancestor of cwd escaped the recorder - "
             "the anchor exclusion is swallowing the property under test")
+
+    def test_the_recorder_leaves_out_what_another_thread_reads(self, tmp_path, tmp_path_factory):
+        other = tmp_path_factory.mktemp("read-by-another-thread")
+        with _records_touches_outside(tmp_path, value=other) as touches:
+            reader = threading.Thread(target=os.stat, args=(other,))
+            reader.start()
+            reader.join()
+        assert touches == []
 
     def test_an_in_cwd_absolute_path_in_scope_is_still_allowed(self, tmp_path):
         """BUG-6, unchanged: an absolute path INSIDE cwd that matches the scope

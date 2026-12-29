@@ -82,8 +82,10 @@ class _CollectionResync(_CollectionLeftOut):
     def _resync_locked(self, *, embed_fn, classify_fn, describe_image_fn,
                        on_progress, policy, force, prune_missing,
                        allow_vector_loss=False, model_name=None,
-                       transcribe_audio_fn=None, prepared=None, scan=None) -> dict:
-        """The resync body. MUST run under _collection_lock after _load().
+                       transcribe_audio_fn=None, prepared=None, scan=None,
+                       sender=None) -> dict:
+        """The resync body. MUST run under _collection_lock after _load(). *sender*:
+        see ``_add_paths_locked``.
         *prepared*: see ``_add_paths_locked``. *scan*: the root probe of
         ``_prepare_resync_reads``, used (and its progress lines repeated) when
         the collection's roots are still the ones it probed."""
@@ -110,7 +112,7 @@ class _CollectionResync(_CollectionLeftOut):
                 describe_image_fn=describe_image_fn,
                 transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                 policy=policy, force=force, allow_vector_loss=allow_vector_loss,
-                model_name=model_name, prepared=prepared)
+                model_name=model_name, prepared=prepared, sender=sender)
         else:
             result = {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                       "not_indexed": [], "truncated": [], "not_found": [],

@@ -153,7 +153,8 @@ def register(app: FastAPI, ctx) -> None:
             # to active+tab, and the command-hint map keeps inactive-but-granted
             # entries so "/cmd needs the X plugin" still works for a scoped key.
             for p in state.get("plugins", []):
-                if granted(p.get("scope") or p.get("name") or ""):
+                scope = p.get("scope") or p.get("name") or ""
+                if granted(scopes.RAG_SEARCH if scope == scopes.RAG else scope):
                     plugins.append(p)
         # Three INDEPENDENT optional features, probed independently through
         # _probe_available rather than a shared try block. Each shows its control
@@ -180,6 +181,11 @@ def register(app: FastAPI, ctx) -> None:
                 "fs_save": fs_access == "host" and granted(scopes.CONFIG_WRITE),
                 # Whether POST /api/doctor/run accepts this caller.
                 "model_scan": granted(scopes.CONFIG_WRITE),
+                # What this caller may do with Knowledge: everything, search and add
+                # (changing only what it added), search, or nothing.
+                "knowledge": next((may for scope, may in ((scopes.RAG, "all"),
+                                  (scopes.RAG_ADD, "add"), (scopes.RAG_SEARCH, "search"))
+                                  if granted(scope)), ""),
                 # What this caller may change, for the sentences that name a button.
                 "may": {"owner": caller_is_operator(request),
                         "settings": granted(scopes.CONFIG_WRITE),

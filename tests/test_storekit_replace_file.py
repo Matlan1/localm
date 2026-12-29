@@ -4,6 +4,7 @@ what it held before."""
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import sys
@@ -136,7 +137,9 @@ def test_the_hidden_attribute_is_kept(target):
 
 @pytest.mark.parametrize("failing", ["open", "replace"])
 @pytest.mark.parametrize("error", [PermissionError(13, "denied"), OSError(16, "busy"),
-                                   OSError(18, "cross-device"), OSError(1, "not permitted")])
+                                   OSError(18, "cross-device"), OSError(1, "not permitted"),
+                                   OSError(errno.ENOENT, "path too long"),
+                                   OSError(errno.ENAMETOOLONG, "name too long")])
 def test_a_file_that_cannot_be_replaced_in_one_step_is_written_in_place(target, failing, error):
     with patch.object(storekit.os, failing, side_effect=error), \
             patch.object(storekit.time, "sleep"):
