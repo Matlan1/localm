@@ -233,6 +233,18 @@ def _with_docs(tree: ast.Module):
     yield from (one for one in ast.walk(tree) if isinstance(one, _DEFS))
 
 
+@functools.cache
+def _used_names(text: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]] | None:
+    """The names *text* uses outside its comments, those it reads from an object, and its links; None when it does not parse."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    read = [_spell(one) for one in _with_docs(tree)]
+    return frozenset().union(*(names for _, names, _, _ in read)), frozenset().union(
+        *(attrs for _, _, attrs, _ in read)), frozenset().union(*(links for _, _, _, links in read))
+
+
 def _called(name: str) -> str:
     """The name others use for the unit *name*: the class for one of its special methods."""
     if name.startswith(_IMPORT):
@@ -284,13 +296,7 @@ class Reader:
 
     def _used_in(self, test: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
         """The names the test file uses outside its comments, those it reads from an object, and its links."""
-        try:
-            tree = ast.parse(self.tests.text(test))
-        except (SyntaxError, ValueError):
-            return self._words[test], self._words[test], frozenset()
-        read = [_spell(one) for one in _with_docs(tree)]
-        return frozenset().union(*(names for _, names, _, _ in read)), frozenset().union(
-            *(attrs for _, _, attrs, _ in read)), frozenset().union(*(links for _, _, _, links in read))
+        return _used_names(self.tests.text(test)) or (self._words[test], self._words[test], frozenset())
 
     def _tests_near(self, mod: str, name: str) -> frozenset[str]:
         """The test files that import or name *mod* or a module that imports *name* from it."""
