@@ -302,7 +302,7 @@ def header_key(value: str, *, alone: bool = False) -> str:
     than a tab, or a character outside Latin-1."""
     key = value.strip("\r\n")
     if alone:
-        key = key.lstrip(" \t")
+        key = key.lstrip()
     if any(c > "\xff" or (c != "\t" and unicodedata.category(c) == "Cc") for c in key):
         raise ValueError("The server's API key cannot be used: it holds a line break "
                          "or another character that cannot be sent.")

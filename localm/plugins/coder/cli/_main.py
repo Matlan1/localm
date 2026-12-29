@@ -392,6 +392,12 @@ def main(
 
     work_dir = Path(cwd).resolve() if cwd else Path.cwd()
 
+    # Episodic-memory management: list or clear the lessons stored for this
+    # project, then exit. Needs no model or server.
+    if _handle_episode_flags(work_dir, show_episodes, forget_episodes,
+                             forget_episode_id, show_archive, restore_episode_id):
+        return
+
     # --api-key (also LOCALM_API_KEY) is the key of a server given by address or
     # of a localm server; a run on a provider sends neither.
     if not provider:
@@ -401,12 +407,6 @@ def main(
         except ValueError as e:
             print_error(f"{e} It comes from --api-key or LOCALM_API_KEY.")
             sys.exit(2 if ci else 1)
-
-    # Episodic-memory management: list or clear the lessons stored for this
-    # project, then exit. Needs no model or server.
-    if _handle_episode_flags(work_dir, show_episodes, forget_episodes,
-                             forget_episode_id, show_archive, restore_episode_id):
-        return
 
     if task == "doctor":
         _run_doctor(work_dir, model, url, api_key, native_tools, port, provider,

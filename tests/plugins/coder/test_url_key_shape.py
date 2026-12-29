@@ -38,6 +38,7 @@ def test_outer_line_breaks_are_taken_off_and_blanks_are_kept():
     assert header_key("abc ") == "abc "
     assert header_key(" a b\tc") == " a b\tc"
     assert header_key("  abc", alone=True) == "abc"
+    assert header_key("\xa0abc", alone=True) == "abc"
     assert header_key("\u00fc-key") == "\u00fc-key"
 
 
