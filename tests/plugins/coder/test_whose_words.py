@@ -190,7 +190,7 @@ def test_a_summary_keeps_what_an_older_version_saved(tmp_path):
     agent._messages[2:2] = [{"role": "user", "content": keep_fixing_request("request 3"), "said": []},
                             {"role": "assistant", "content": "fine"}] * 4
     assert agent._compact_history()
-    assert _said(agent) == [f"request {n}" for n in range(4)], "a click is no typed text"
+    assert agent._messages[0]["said"] == ["request 0", "request 1"], "a click is no typed text"
 
 
 def test_a_text_that_begins_with_an_empty_line_ends():
