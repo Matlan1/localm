@@ -5828,5 +5828,7 @@
   "startNote.model_list_unread": "Die Modellliste wurde bei diesem Start nicht aktualisiert. Ihre Modelldateien sind unverändert.",
   "startNote.model_list_new": "Die Modellliste war beschädigt. LocaLM hat den Modellordner neu eingelesen; Modelle von anderen Orten und eigene Namen fehlen in der Liste.",
   "startNote.plugin_off": "Das Plugin {name} hat den Start beendet und ist ausgeschaltet.",
+  "startNote.files_repaired": "LocaLM hat beschädigte Dateien ersetzt ({names}). Die alten liegen in {folder}.",
+  "startNote.packages_repaired": "LocaLM hat beschädigte oder fehlende Pakete installiert: {names}.",
   "startNote.turnOn": "Einschalten"
 }

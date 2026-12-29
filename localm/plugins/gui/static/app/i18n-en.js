@@ -23,6 +23,8 @@ export const I18N_EN = {
   "startNote.model_list_unread": "The model list was not updated at this start. Your model files are unchanged.",
   "startNote.model_list_new": "The model list was damaged. LocaLM read the models folder again; models added from other places and custom names are no longer in the list.",
   "startNote.plugin_off": "The plugin {name} ended the start and is turned off.",
+  "startNote.files_repaired": "LocaLM replaced damaged files ({names}). The old ones are kept in {folder}.",
+  "startNote.packages_repaired": "LocaLM installed damaged or missing packages: {names}.",
   "startNote.turnOn": "Turn on",
 
   // ---- Sidebar navigation ----

@@ -71,10 +71,13 @@ def _wire_gui_cli() -> None:
         # defer_log, NOT logger.debug: this runs at module-import time, before
         # Click invokes main() to install any handler.
         defer_log(logging.DEBUG, "gui CLI not wired (import failed): %s", e)
+        failed = e
 
         @main.command("gui", context_settings={"ignore_unknown_options": True})
         def _gui_stub(**_):
             """The web UI (currently unavailable - see the error below)."""
+            from localm import start_repair
+            start_repair.handle(failed)
             console.print(
                 '[yellow]The GUI could not be loaded.[/yellow]\n'
                 'It is core to localm, not an optional extra, so this usually '

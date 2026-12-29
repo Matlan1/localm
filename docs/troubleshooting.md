@@ -44,6 +44,18 @@ A start that nobody typed (a restart, an update, a shortcut, a service) comes up
 the top of the page says what it does without: your certificate, the start model, the address, the port, the model list or a
 plugin. A typed command answers a mistake in it at once.
 
+A start that fails because a file of LocaLM or a package is damaged or missing is repaired:
+
+- LocaLM puts the release's file back, from a copy it keeps in the LocaLM folder or from the signed build of your version,
+  and reinstalls the package. Then it starts again.
+- The replaced files are kept in `updates/replaced/` in the [data folder](data.md).
+- A file you changed yourself stays. It is replaced only when it is what is broken; where the start still fails, LocaLM
+  asks at the console before it replaces your other changed files.
+- Without internet, a start that needs a download tries again every minute. With the network setting off, nothing is
+  downloaded.
+- This needs one successful start of your version first, and works in an install made from a release, not in a git clone,
+  a pip install or the container image.
+
 To see which servers are running:
 
 ```bash

@@ -27,8 +27,8 @@
 
 [[tier]]
 name = "entry"
-role = "Process entry points. python -m localm resolves to the cli; and the repair, at the start of any process, of a process record that cannot be imported, which the package root calls and which imports only from below, inside its functions. Nothing sits above this."
-units = ["__main__", "procs_repair"]
+role = "Process entry points. python -m localm resolves to the cli; and the repair, at the start of any process, of a process record that cannot be imported, which the package root calls and which imports only from below, inside its functions; and the repair of a start that failed over a damaged file or package, called the same way. Nothing sits above this."
+units = ["__main__", "procs_repair", "start_repair"]
 
 [[tier]]
 name = "cli"

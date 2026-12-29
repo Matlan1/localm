@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from localm import _version, updater, updater_components, updater_runtime
+from localm import _version, start_repair, updater, updater_components, updater_runtime
 from localm.cli import _core
 
 
@@ -85,7 +85,13 @@ def test_a_restart_of_the_installed_or_a_newer_running_version_carries_the_steps
 @pytest.fixture
 def at_start(monkeypatch, updates_dir):
     """The start-time steps of cli._core with the finish and rollback recorded."""
-    seen = {"rolled_back": 0}
+    seen = {"rolled_back": 0, "again": []}
+    monkeypatch.delenv(_core._ROLLED_BACK_ENV, raising=False)
+
+    def run_again(marker):
+        seen["again"].append(marker)
+        raise SystemExit(0)
+    monkeypatch.setattr(start_repair, "run_again", run_again)
 
     def rollback_last(*, installed=None, say=None):
         seen["rolled_back"] += 1
@@ -116,7 +122,8 @@ def test_a_runtime_step_that_fails_at_the_new_versions_start_rolls_the_update_ba
     if rolls_back:
         with pytest.raises(SystemExit) as exc:
             _core._finish_pending_runtime_update("run")
-        assert exc.value.code == 1
+        assert exc.value.code == 0
+        assert at_start["again"] == [_core._ROLLED_BACK_ENV]
         assert updater_components.read_pending() is None
     else:
         _core._finish_pending_runtime_update("run")
@@ -140,10 +147,19 @@ def test_a_component_step_that_fails_at_the_new_versions_start_rolls_the_update_
     if rolls_back:
         with pytest.raises(SystemExit) as exc:
             _core._finish_pending_component_update(command)
-        assert exc.value.code == 1
+        assert exc.value.code == 0
+        assert at_start["again"] == [_core._ROLLED_BACK_ENV]
     else:
         _core._finish_pending_component_update(command)
     assert at_start["rolled_back"] == (1 if rolls_back else 0)
+
+
+def test_the_command_run_again_after_a_rollback_is_not_run_a_third_time(at_start, monkeypatch):
+    monkeypatch.setenv(_core._ROLLED_BACK_ENV, "1")
+    with pytest.raises(SystemExit) as exc:
+        _core._roll_back_update_at_start("the runtime failed")
+    assert exc.value.code == 1
+    assert at_start["rolled_back"] == 1 and at_start["again"] == []
 
 
 def test_a_rollback_that_cannot_be_done_still_stops_the_command(at_start, monkeypatch, capsys):

@@ -277,6 +277,20 @@ if __name__ == "__main__":
     _gate()
 else:
     _release_launcher()
+    # A command of LocaLM whose start fails over a damaged file or package repairs it
+    # (localm.start_repair).
+    _called = os.path.basename(sys.argv[0] if sys.argv else "").lower()
+    if _called.startswith(("localm", "localcoder")) or (
+            _called == "-m" and any(a == "localm" or a.startswith("localm.") for a in sys.orig_argv)):
+        def _after_error(kind, value, trace, before=sys.excepthook):
+            before(kind, value, trace)
+            try:
+                from localm import start_repair
+                start_repair.handle(value)
+            except Exception as e:
+                _say(f"localm: the repair could not run: {type(e).__name__}: {e}")
+
+        sys.excepthook = _after_error
     # Without a localm.procs that imports and has enter and current (an update into a
     # release without this gate takes it out, or puts that release's own in place, just
     # before it replaces this file; or the file is damaged), the gate decides without the
