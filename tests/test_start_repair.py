@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from localm import integrity, start_repair, startnotes, update_package, updater_parts
+from localm import integrity, start_repair, start_repair_run, startnotes, update_package, updater_parts
 from localm.bugreport import LocalmError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,7 +74,7 @@ def _task(root: Path, tmp_path: Path, **more) -> dict:
 
 def _broken(root: Path, error: dict) -> list:
     found = integrity.check(root, write_record=False)
-    return start_repair.broken_files(root, start_repair.spare_dir(root), found["differ"],
+    return start_repair_run.broken_files(root, start_repair.spare_dir(root), found["differ"],
                                      found["missing"], error)
 
 
@@ -178,7 +178,7 @@ def test_a_syntax_error_outside_the_release_touches_nothing(install, tmp_path):
 ])
 def test_what_a_module_binds_at_its_top_level(tmp_path, source, name, expected):
     (tmp_path / "m.py").write_text(source, encoding="utf-8")
-    assert start_repair.defines(tmp_path / "m.py", name) is expected
+    assert start_repair_run.defines(tmp_path / "m.py", name) is expected
 
 
 @pytest.mark.parametrize("make, expected", [
@@ -196,7 +196,7 @@ def test_what_an_error_names(make, expected):
 
 def test_a_broken_file_comes_back_from_the_spare_and_the_old_one_is_kept(install, tmp_path):
     _write(install, "localm/netpolicy.py", "def broken(:\n")
-    repair = start_repair._Repair(_task(install, tmp_path))
+    repair = start_repair_run._Repair(_task(install, tmp_path))
     assert repair.fix()
     assert (install / "localm" / "netpolicy.py").read_text() == FILES["localm/netpolicy.py"]
     assert (repair.aside / "localm" / "netpolicy.py").read_text() == "def broken(:\n"
@@ -211,7 +211,7 @@ def test_a_changed_spare_file_is_not_put_back(install, tmp_path, monkeypatch):
     asked = []
     monkeypatch.setattr(integrity, "repair",
                         lambda paths, **kw: asked.append(paths) or {"repaired": [], "failed": []})
-    assert not start_repair._Repair(_task(install, tmp_path)).fix()
+    assert not start_repair_run._Repair(_task(install, tmp_path)).fix()
     assert asked == [["localm/netpolicy.py"]]
     assert not (install / "localm" / "netpolicy.py").exists()
 
@@ -219,14 +219,14 @@ def test_a_changed_spare_file_is_not_put_back(install, tmp_path, monkeypatch):
 def test_a_file_marked_as_your_own_stays(install, tmp_path):
     _write(install, "localm/netpolicy.py", "def broken(:\n")
     integrity.keep(["localm/netpolicy.py"], install)
-    assert not start_repair._Repair(_task(install, tmp_path)).fix()
+    assert not start_repair_run._Repair(_task(install, tmp_path)).fix()
     assert (install / "localm" / "netpolicy.py").read_text() == "def broken(:\n"
 
 
 def test_a_damaged_list_comes_back_from_the_spare(install, tmp_path):
     _write(install, update_package.NAME, "{")
     (install / "localm" / "netpolicy.py").unlink()
-    assert start_repair._Repair(_task(install, tmp_path)).fix()
+    assert start_repair_run._Repair(_task(install, tmp_path)).fix()
     assert (install / "localm" / "netpolicy.py").is_file()
     assert integrity.statement(install)[0] is not None
 
@@ -236,7 +236,7 @@ def test_other_changed_files_are_replaced_only_on_a_yes(install, tmp_path, monke
     import io
     mine = FILES["localm/netpolicy.py"] + "# mine\n"
     _write(install, "localm/netpolicy.py", mine)
-    repair = start_repair._Repair(_task(install, tmp_path, person=True))
+    repair = start_repair_run._Repair(_task(install, tmp_path, person=True))
     assert not repair.fix()
     monkeypatch.setattr(sys, "stdin", io.StringIO(answer))
     assert repair.ask() is replaced
@@ -248,7 +248,7 @@ def test_other_changed_files_are_replaced_only_on_a_yes(install, tmp_path, monke
 
 def test_where_nobody_sits_the_changed_files_are_listed_and_stay(install, tmp_path, capsys):
     _write(install, "localm/netpolicy.py", "x = 1\n")
-    repair = start_repair._Repair(_task(install, tmp_path))
+    repair = start_repair_run._Repair(_task(install, tmp_path))
     assert not repair.ask()
     said = capsys.readouterr().err
     assert "localm/netpolicy.py" in said and "integrity --repair" in said
@@ -264,8 +264,8 @@ def test_a_download_is_tried_again_for_a_server_start(install, tmp_path, monkeyp
             raise LocalmError("no", reason="no network")
         return {"repaired": list(paths), "failed": []}
     monkeypatch.setattr(integrity, "repair", repair)
-    monkeypatch.setattr(start_repair.time, "sleep", slept.append)
-    run = start_repair._Repair(_task(install, tmp_path))
+    monkeypatch.setattr(start_repair_run.time, "sleep", slept.append)
+    run = start_repair_run._Repair(_task(install, tmp_path))
     run.download(["localm/netpolicy.py"])
     assert len(tries) == 3 and slept == [60.0, 60.0] and run.files == ["localm/netpolicy.py"]
 
@@ -281,7 +281,7 @@ def test_a_download_is_tried_once_where_waiting_cannot_help(install, tmp_path, m
         raise LocalmError("no", reason="refused")
     monkeypatch.setattr(integrity, "repair", repair)
     monkeypatch.setattr(netpolicy, "network_mode", lambda: net)
-    start_repair._Repair(_task(install, tmp_path, server=server)).download(["localm/netpolicy.py"])
+    start_repair_run._Repair(_task(install, tmp_path, server=server)).download(["localm/netpolicy.py"])
     assert tries == [1]
     assert "localm/netpolicy.py" in capsys.readouterr().err
 
@@ -295,8 +295,8 @@ def test_a_second_repair_waits_for_the_first(install, tmp_path, monkeypatch):
     def sleep(seconds):
         waits.append(seconds)
         holder.__exit__(None, None, None)
-    monkeypatch.setattr(start_repair.time, "sleep", sleep)
-    assert start_repair._Repair(_task(install, tmp_path)).locked(lambda: "done") == "done"
+    monkeypatch.setattr(start_repair_run.time, "sleep", sleep)
+    assert start_repair_run._Repair(_task(install, tmp_path)).locked(lambda: "done") == "done"
     assert waits == [2]
 
 
@@ -309,7 +309,7 @@ def test_a_missing_package_is_installed_alone_and_the_set_only_if_that_is_not_en
     states = iter([False, comes_back_alone])
     monkeypatch.setattr(start_repair, "_importable", lambda root, module: next(states))
     error = {"type": "ModuleNotFoundError", "module": "rich.table", "name": None, "file": None}
-    start_repair._Repair(_task(install, tmp_path, error=error)).missing_package()
+    start_repair_run._Repair(_task(install, tmp_path, error=error)).missing_package()
     assert calls[0]["names"] == ["rich"]
     assert calls[1:] == ([] if comes_back_alone else [None])
 
@@ -318,7 +318,7 @@ def test_a_package_the_install_never_had_is_left_alone(install, tmp_path, monkey
     monkeypatch.setattr(updater_parts, "_reinstall_deps",
                         lambda *a, **kw: pytest.fail("installed something"))
     error = {"type": "ModuleNotFoundError", "module": "never_installed_extra", "name": None, "file": None}
-    start_repair._Repair(_task(install, tmp_path, error=error)).missing_package()
+    start_repair_run._Repair(_task(install, tmp_path, error=error)).missing_package()
 
 
 # ------------------------------------------------------- the failing process
@@ -375,7 +375,7 @@ def test_the_second_failure_only_asks_and_the_third_does_nothing(failing, monkey
     lambda root: _write(root, ".localm-update/job.json", "{}"),
     lambda root: _write(root, ".localm-update/spare/VERSION", "0.9\n"),
     lambda root: shutil.rmtree(root / ".localm-update"),
-    lambda root: shutil.rmtree(root / ".venv"),
+    lambda root: setattr(sys, "prefix", str(root / "another-python")),
 ])
 def test_where_it_cannot_repair_it_starts_nothing(install, failing, make):
     make(install)
@@ -416,13 +416,29 @@ def test_the_page_says_what_was_repaired(monkeypatch):
     assert start_repair.SAID_ENV not in os.environ
 
 
-@pytest.mark.parametrize("argv0, hooked", [("localm", True), ("localcoder", True), ("pytest", False)])
-def test_only_a_command_of_localm_gets_the_hook(tmp_path, argv0, hooked):
-    code = (f"import sys; sys.argv=[{argv0!r}]; before=sys.excepthook\n"
-            "import localm; print(sys.excepthook is not before)")
+@pytest.mark.parametrize("argv0, hooked", [
+    ("localm", True), ("localm.exe", True), ("localcoder", True), ("-m", True),
+    (os.path.join("site", "localm", "__main__.py"), True), ("pytest", False),
+    (os.path.join("site", "other", "__main__.py"), False), ("", False)])
+def test_only_a_command_of_localm_gets_the_hook(monkeypatch, argv0, hooked):
+    seen, handed = [], []
+    monkeypatch.setattr(sys, "argv", [argv0])
+    monkeypatch.setattr(sys, "excepthook", lambda *a: seen.append(a[1]))
+    monkeypatch.setattr(start_repair, "handle", handed.append)
+    plain = sys.excepthook
+    start_repair.hook()
+    assert (sys.excepthook is not plain) is hooked
+    error = ImportError("x")
+    sys.excepthook(type(error), error, None)
+    assert seen == [error] and handed == ([error] if hooked else [])
+
+
+def test_the_command_package_installs_the_hook(tmp_path):
+    code = ("import sys; sys.argv=['localm']; before=sys.excepthook\n"
+            "import localm.cli; print(sys.excepthook is not before)")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT,
                           env={**os.environ, "LOCALM_HOME": str(tmp_path)}, check=True)
-    assert done.stdout.strip() == str(hooked)
+    assert done.stdout.strip().endswith("True")
 
 
 def test_a_server_start_that_fails_is_handed_to_the_repair(monkeypatch, tmp_path):
