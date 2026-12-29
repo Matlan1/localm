@@ -41,6 +41,7 @@ from localm.models_folder import SECRET_ENTRIES
 from . import shell_guard as _sg
 
 _FOLDER_LABEL = "localm's data folder"
+_TOO_MANY_LINKS_LABEL = "a path through more links than can be checked"
 _FILES = {label: name for name, label in SECRET_ENTRIES}
 
 _TREE_VERBS = _sg._SECRET_DELETERS | _sg._SECRET_DEST_WRITERS | _sg._SECRET_PERM_WRITERS
@@ -320,24 +321,74 @@ def _dotdot_form(token: str, current: Optional[str]) -> Optional[str]:
     return _sg._canon(resolved) if resolved else None
 
 
+def _which_file(path: str, root: str) -> Optional[str]:
+    """The file the absolute *path* names once every link on the way is followed, for a
+    project at *root*. On Windows, None when a link leads in a circle or to a network place
+    other than the project's own drive or share (:func:`real_local`), which is never
+    opened. On POSIX a link to a target with two leading slashes is followed, a *path* that
+    itself starts that way is not."""
+    real = _local_realpath(path)
+    if real is not None:
+        return real
+    from localm.pathsafe import is_unc_or_device_path
+    if os.name == "posix" and not is_unc_or_device_path(path):
+        return os.path.realpath(path)
+    local = real_local(path, root)
+    return None if local is None else os.path.realpath(local)
+
+
+def _too_many_links(value: str, cwd: Optional[Path]) -> bool:
+    """True when the file tools' path *value* in *cwd* leads through more than
+    ``_MAX_LINK_HOPS`` links, so that the file it names is not known here although
+    it can still be opened. Reads links only, and stops at a network place other than
+    the project's own drive or share, which is never opened."""
+    written = str(value).strip()
+    if not written:
+        return False
+    joined = written if cwd is None or os.path.isabs(written) else os.path.join(str(cwd), written)
+    pending = os.path.abspath(joined)
+    root = str(cwd) if cwd is not None else pending
+    for _ in range(_MAX_LINK_HOPS):
+        if _is_network_path(pending) and _leads_away(pending, _near_drives(root), False):
+            return False
+        try:
+            target = _first_link_target(pending)
+        except (OSError, ValueError):
+            return False
+        if target is None:
+            return False
+        pending = target
+    return True
+
+
 def _file_forms(value: str, cwd: Optional[Path]) -> list[str]:
-    """Canonical forms of a file-tool path: lexical, then symlink-resolved
-    (:func:`_local_realpath`, so never through a network path)."""
-    raw = os.path.expanduser(str(value).strip())
-    if not raw:
+    """Canonical forms of a file-tool path: as written (a file name may end in a
+    blank), without surrounding blanks (what the file tools open) and with ``~``
+    expanded; each lexical, then symlink-resolved (:func:`_which_file`)."""
+    text = str(value)
+    stripped = text.strip()
+    if not stripped:
         return []
+    forms: list[str] = []
+    for raw in dict.fromkeys((text, stripped, os.path.expanduser(stripped))):
+        forms += [form for form in _forms_of(raw, cwd) if form not in forms]
+    return forms
+
+
+def _forms_of(raw: str, cwd: Optional[Path]) -> list[str]:
+    """:func:`_file_forms` of *raw* taken as it stands."""
     p = Path(raw)
     if not p.is_absolute() and cwd is not None:
         p = Path(cwd) / p
     forms = [os.path.abspath(p)]
     from localm.pathsafe import is_unc_or_device_path
+    try:
+        real = _which_file(forms[0], str(cwd) if cwd is not None else forms[0])
+    except (OSError, ValueError):
+        real = None
+    if real:
+        forms.append(real)
     if not is_unc_or_device_path(raw):
-        try:
-            real = _local_realpath(forms[0])
-        except (OSError, ValueError):
-            real = None
-        if real:
-            forms.append(real)
         if os.name == "posix":
             try:
                 through = _posix_resolve(str(p))
@@ -359,10 +410,13 @@ def file_of(label: str) -> str:
 def protected_file(path: Path, home: Optional[Path] = None, *,
                    targets: Optional[Targets] = None) -> Optional[str]:
     """The label when *path* is, or lies inside, a protected entry of localm's
-    data folder (compared lexically and symlink-resolved), else None. Pass
-    *targets* (``protected_targets()``) to reuse them across many paths."""
+    data folder (compared lexically and symlink-resolved), or leads through more
+    links than can be followed, else None. Pass *targets* (``protected_targets()``)
+    to reuse them across many paths."""
     if targets is None:
         targets = protected_targets(home)
+    if _too_many_links(str(path), None):
+        return _TOO_MANY_LINKS_LABEL
     for form in _file_forms(str(path), None):
         p = _norm(form)
         for target, label in targets:
@@ -529,17 +583,42 @@ def _patch_paths(diff: str) -> list[str]:
     return out
 
 
+def _opened_forms(value: str, cwd: Optional[Path]) -> list[str]:
+    """The canonical form of the file a file tool opens for the path *value* in
+    *cwd* (``tools.base._confine``); [] when it opens none, or when a link on the
+    way leads to a network path other than the project's own drive or share
+    (:func:`real_local`), which is not followed here."""
+    if cwd is None:
+        return []
+    from localm.pathsafe import is_unc_or_device_path
+
+    from .tools.base import _confine
+    try:
+        if (is_unc_or_device_path(value)
+                or real_local(os.path.join(str(cwd), value.strip()), str(cwd)) is None):
+            return []
+        found = _confine(Path(cwd), value)
+    except (OSError, ValueError):
+        return []
+    canon = _sg._canon(str(found))
+    return [canon] if canon else []
+
+
 def check(call_name: str, args: dict, cwd: Optional[Path], *,
           shell_args: Iterable[str] = (), path_args: Iterable[str] = (),
           paths: Iterable[str] = (), home: Optional[Path] = None) -> Optional[str]:
     """The label of the first protected target the call reaches, or None.
 
     *shell_args* name the args holding a command line, *path_args* the args
-    holding a file path or glob (for a glob, the part before its first wildcard
-    is checked), and *paths* are further target paths (nested or list args).
+    holding a file path or a pattern (``glob``, and ``search_files``' ``pattern``;
+    of a pattern the part before its first wildcard is checked), and *paths* are
+    further target paths (nested or list args). A path is checked as written, as
+    the file the file tools open for it, and, when it holds a wildcard, by the part
+    before the first one.
     A ``search_replace`` glob also hits when its fixed part names a folder that
     contains a protected entry; a glob with no fixed part (the working folder)
-    does not. ``patch_file``'s diff headers are checked as paths too. Raises
+    does not. ``patch_file``'s diff headers are checked as paths too. A path
+    through more links than can be followed is a hit of its own. Raises
     on an internal error; the caller must then treat the call as a hit."""
     if home is None:
         from localm.config import home_dir
@@ -551,18 +630,24 @@ def check(call_name: str, args: dict, cwd: Optional[Path], *,
             label = _check_shell(command, cwd, targets, home)
             if label:
                 return label
-    values = [args.get(a) for a in path_args]
-    values.extend(paths)
+    values = [(args.get(a), a == "glob" or (a == "pattern" and call_name == "search_files"))
+              for a in path_args]
+    values.extend((value, False) for value in paths)
     if call_name == "patch_file":
-        values.extend(_patch_paths(args.get("diff", "")))
-    for value in values:
+        values.extend((value, False) for value in _patch_paths(args.get("diff", "")))
+    for value, is_pattern in values:
         if not value or not isinstance(value, str):
             continue
         cut = min((i for i in (value.find(c) for c in "*?[") if i >= 0), default=-1)
         stem = value if cut < 0 else value[:cut]
+        if _too_many_links(stem if is_pattern else value, cwd):
+            return _TOO_MANY_LINKS_LABEL
+        forms = _file_forms(stem or ".", cwd) if cut >= 0 else []
+        if cut < 0 or not is_pattern:
+            forms += _file_forms(value, cwd) + _opened_forms(value, cwd)
         tree = (call_name == "search_replace"
                 and stem.strip().rstrip("/\\") not in ("", "."))
-        for form in _file_forms(stem or ".", cwd):
+        for form in forms:
             label = _match(form, targets, tree=tree)
             if label:
                 return label

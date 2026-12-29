@@ -149,6 +149,8 @@ def configured_memory_path(cwd: Path) -> tuple:
                            and parts != [".localcoder", "memory.md"]):
         return None, (f"memory_file {value!r} names a repository or coder "
                       "configuration file")
+    if _localm_own(path):
+        return None, f"memory_file {value!r} is one of LocaLM's own files"
     return path, ""
 
 
@@ -169,6 +171,23 @@ def active_memory_path(cwd: Path) -> tuple:
     return path, ""
 
 
+def _localm_own(path: Path) -> bool:
+    """Whether *path* is, or through a link reaches, one of LocaLM's own key or
+    settings files (``data_guard.protected_file``), never read into a prompt."""
+    from .data_guard import protected_file
+    return protected_file(path) is not None
+
+
+_OWN_FILE = "is one of LocaLM's own files"
+
+
+def _refuse_own(p: Path) -> None:
+    """Raise OSError when *p* is one of LocaLM's own files (:func:`_localm_own`),
+    which notes are never written into."""
+    if _localm_own(p):
+        raise OSError(f"{p} {_OWN_FILE} and was not changed")
+
+
 def find_memory_file(cwd: Path) -> Optional[Path]:
     """Return the memory file for cwd that exists, or None: the project's
     configured ``memory_file`` when one is in force, else the first of the
@@ -182,7 +201,7 @@ def find_memory_file(cwd: Path) -> Optional[Path]:
         p = cwd / name
         if name == _CANDIDATES[0] and notes_link_waits(cwd):
             continue
-        if p.is_file():
+        if p.is_file() and not _localm_own(p):
             return p
     return None
 
@@ -301,6 +320,10 @@ def memory_warning(cwd: Path) -> str:
     if configured is None and notes_link_waits(cwd):
         return _WAITING_LINK + "."
     p = find_memory_file(cwd)
+    if p is None:
+        for name in _CANDIDATES:
+            if (cwd / name).is_file() and _localm_own(cwd / name):
+                return f"Project memory {cwd / name} is not used: it {_OWN_FILE}."
     if p is not None and find_injected_memory_file(cwd) is None:
         return (f"Project memory {p} is not used: the project is not trusted "
                 "(/hooks to review and trust it).")
@@ -335,7 +358,7 @@ def _existing_instructions_file(cwd: Path) -> Optional[Path]:
 def _injected_instructions_file(cwd: Path) -> Optional[Path]:
     """``.localcoder/system.md`` when it exists and the project is trusted."""
     p = _existing_instructions_file(cwd)
-    if p is not None and not _project_trusted(cwd):
+    if p is not None and (not _project_trusted(cwd) or _localm_own(p)):
         return None
     return p
 
@@ -383,6 +406,8 @@ def custom_instructions_warning(cwd: Path, override: Optional[str] = None) -> st
         )
 
     p = _existing_instructions_file(cwd)
+    if p is not None and _localm_own(p):
+        return f"User instructions {p} are not used: it {_OWN_FILE}."
     if p is not None and _injected_instructions_file(cwd) is None:
         return (f"User instructions {p} are not used: the project is not trusted "
                 "(/hooks to review and trust it).")
@@ -423,6 +448,7 @@ def remember(cwd: Path, text: str) -> Path:
     bullet = f"- {text}"
     p = find_memory_file(cwd) or default_memory_file(cwd)
     _refuse_waiting_link(cwd, p)
+    _refuse_own(p)
 
     if p.is_file():
         existing = p.read_text(encoding="utf-8")
@@ -455,6 +481,7 @@ def forget(cwd: Path, pattern: str) -> tuple:
     p = find_memory_file(cwd)
     if p is None:
         _refuse_waiting_link(cwd, cwd / _CANDIDATES[0])
+        _refuse_own(cwd / _CANDIDATES[0])
         return None, 0
 
     lo = pattern.strip().lower()
