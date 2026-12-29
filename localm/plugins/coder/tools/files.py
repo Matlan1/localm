@@ -541,13 +541,34 @@ def _truncation_note(text: str, first_line: int, total_lines: int,
             f"offset={first}, limit=<lines>), or grep for what you need]")
 
 
-_NO_NUMBERS = ("\n[The lines above carry no numbers. For line numbers call outline_file(path): it gives the first and last "
-               "line of each declaration; grep gives those of a text.]")
+_NUMBERED = "\n[LocaLM put a number and a tab before each line; the file itself has neither.]"
+
+
+def _with_numbers(text: str, first_line: int) -> str:
+    """*text* with the number of each line and a tab before it, counted from *first_line* on."""
+    return "".join(f"{n}\t{line}" for n, line in enumerate(text.splitlines(keepends=True), first_line))
+
+
+def _shown_text(text: str, first_line: int, total_lines: int, budget: int) -> tuple[str, bool]:
+    """*text*, read from line *first_line* on, as read_file shows it, and whether it was cut: each line behind its number,
+    within *budget* characters with the numbers, and the notice of the lines a cut leaves out."""
+    if not text:
+        return "", False
+    numbers = len(_with_numbers(text, first_line)) - len(text)
+    room = budget if len(text) + numbers <= budget else budget * len(text) // (len(text) + numbers)
+    output, trunc = _truncate(text, room)
+    if not trunc:
+        return _with_numbers(text, first_line), False
+    half = room // 2
+    cut, *rest = text[-half:].splitlines(keepends=True)         # the end begins inside of a line
+    return (_with_numbers(text[:half], first_line) + output[half:-half] + cut
+            + _with_numbers("".join(rest), first_line + len(text.splitlines()) - len(rest))
+            + _truncation_note(text, first_line, total_lines, room)), True
 
 
 def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                    _overlay=None) -> ToolResult:
-    """Read a file. *offset* (1-based start line) and *limit* (max lines)
+    """Read a file, each line behind its number. *offset* (1-based start line) and *limit* (max lines)
     slice big files so a truncated first read can be followed by targeted
     reads of the middle instead of re-fetching the whole file."""
     try:
@@ -601,25 +622,21 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         sliced = all_lines[start - 1:start - 1 + count]
         end = start + len(sliced) - 1
         text = "".join(sliced)
-        output, trunc = _truncate(text, budget)
-        if trunc:
-            output += _truncation_note(text, start, total_lines, budget)
+        output, trunc = _shown_text(text, start, total_lines, budget)
         range_label = f"{start}-{end} of {total_lines}"
         return ToolResult(
             ok=True,
-            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>" + _NO_NUMBERS
+            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>" + _NUMBERED
                     + _read_syntax_note(p, raw, rel)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
             shown=text,
         )
 
-    output, trunc = _truncate(raw, budget)
-    if trunc:
-        output += _truncation_note(raw, 1, total_lines, budget)
+    output, trunc = _shown_text(raw, 1, total_lines, budget)
     return ToolResult(
         ok=True,
-        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>" + _NO_NUMBERS * (total_lines > 100)
+        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>" + _NUMBERED * bool(raw)
                 + _read_syntax_note(p, raw, rel)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,

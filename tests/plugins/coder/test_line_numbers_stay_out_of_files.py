@@ -5,11 +5,13 @@ A person's own tables, lists and listings are written as they are."""
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import pytest
 
-from localm.plugins.coder.line_numbers import in_wanted, left_in, shown_lines
+from localm.plugins.coder.line_numbers import in_wanted, left_in, shown_lines, taken_off
+from localm.plugins.coder.tools import tool_read_file
 from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import SESSIONS, _run
 from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import _agent as _in_format
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _replies_were, _texts, _xml
@@ -17,7 +19,8 @@ from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _replie
 _TEXT = "alpha\nbeta\ngamma\ndelta\n"
 _NUMBERED = "1\talpha\n2\tbeta\n3\tnew\n4\tdelta\n"
 _JS = "function f(x) {\n    return x;\n}\n"
-_REFUSED = "begin with their line number"
+_REFUSED = "begin with a line number"
+_OFF = "LocaLM took the numbers off."
 _GREP = _xml("grep", pattern="beta|gamma", path="n.txt")
 _READ = _xml("read_file", path="n.txt")
 _CELL = json.dumps({"cells": [{"cell_type": "code", "source": ["x"], "metadata": {}, "outputs": [], "execution_count": None}],
@@ -37,8 +40,8 @@ def _text(path):
 
 
 _WRONG = {
-    "write_file": (_READ, _xml("write_file", path="n.txt", content=_NUMBERED)),
-    "write_file, as grep writes them": (_READ, _xml("write_file", path="n.txt", content="   1: alpha\n   2: beta\n   3: new\n   4: delta\n")),
+    "write_file, one line without": (_READ, _xml("write_file", path="n.txt", content="1\talpha\n2\tbeta\nnew\n4\tdelta\n")),
+    "write_file, a line left out": (_READ, _xml("write_file", path="n.txt", content="1\talpha\n2\tbeta\n4\tdelta\n")),
     "edit_file": (_READ, _xml("edit_file", path="n.txt", old="beta", new="2\tnew")),
     "edit_file, expected lines too": (_READ, _xml("edit_file", path="n.txt", old="2\tbeta\n3\tgamma", new="2\tbeta\n3\tnew")),
     "edit_files": (_READ, _xml("edit_files", edits=[{"path": "n.txt", "old": "alpha", "new": "first"},
@@ -74,23 +77,90 @@ def test_no_tool_writes_a_line_number_into_a_file(tmp_path, tool, patch_mode):
     assert not agent._patch_overlay.has_changes()
 
 
-@pytest.mark.parametrize("text", ["   2: beta\n   3: gamma\n", "   2: beta\n   3: \n   4: \n", "   2: BETA\n   3: gammas\n", "   2: beta\r\n   3: gamma\r\n"],
-                         ids=["as shown", "with empty lines", "changed", "with CR LF"])
-def test_the_lines_of_a_search_copied_into_a_new_file_are_refused(tmp_path, text):
+@pytest.mark.parametrize("text, written", [
+    ("   2: beta\n   3: gamma\n", "beta\ngamma\n"), ("   2: beta\n   3: \n   4: \n", "beta\n\n\n"), ("   2: BETA\n   3: gammas", "BETA\ngammas"), ("   2: beta\r\n   3: gamma\r\n", "beta\ngamma\n")],
+    ids=["as shown", "with empty lines", "changed", "with CR LF"])
+def test_the_lines_of_a_search_copied_into_a_new_file_lose_their_numbers(tmp_path, text, written):
     _agent_, said = _session(tmp_path, [_GREP, _xml("write_file", path="part.md", content=text)])
-    assert _REFUSED in said and not (tmp_path / "part.md").exists()
+    assert _OFF in said and _text(tmp_path / "part.md") == written
 
 
-def test_the_same_call_once_more_is_refused_once_more(tmp_path):
-    write = _xml("write_file", path="n.txt", content=_NUMBERED)
-    _agent_, said = _session(tmp_path, [_READ, write, write])
-    assert said.count(_REFUSED) == 2 and _text(tmp_path / "n.txt") == _TEXT
+@pytest.mark.parametrize("text", [_NUMBERED, "   1: alpha\n   2: beta\n   3: new\n   4: delta\n"], ids=["as a read shows them", "as a search shows them"])
+def test_a_whole_file_sent_back_with_its_numbers_is_written_without_them(tmp_path, text):
+    asked = []
+    agent, said = _session(tmp_path, [_READ, _xml("write_file", path="n.txt", content=text)], auto_approve=False,
+                           confirm_handler=lambda call: asked.append(call.args["content"]) or True)
+    assert _text(tmp_path / "n.txt") == "alpha\nbeta\nnew\ndelta\n" and asked == ["alpha\nbeta\nnew\ndelta\n"]
+    assert said.count(_OFF) == 1 and "set keep_numbers to true" in said
+
+
+def test_the_diff_of_patch_mode_holds_no_numbers(tmp_path):
+    (tmp_path / "n.txt").write_bytes(_TEXT.encode())
+    agent = _agent(tmp_path, _Backend([_READ, _xml("write_file", path="n.txt", content=_NUMBERED), "Done."]), on_event=lambda e: None)
+    agent.patch_mode = True
+    agent.run_task("change n.txt")
+    assert agent._patch_overlay.current(tmp_path / "n.txt") == "alpha\nbeta\nnew\ndelta\n" and _OFF in "\n".join(_texts(agent, "user"))
+
+
+def test_lines_never_read_are_not_lost_with_the_numbers(tmp_path):
+    text = "one\ntwo\nthree, never read\nfour, never read\n"
+    _agent_, said = _session(tmp_path, [_xml("read_file", path="m.txt", limit=2), _xml("write_file", path="m.txt", content="1\tone\n2\tTWO\n")], {"m.txt": text})
+    assert "not in your context" in said and _text(tmp_path / "m.txt") == text
 
 
 @pytest.mark.parametrize("flag, written", [(True, True), ("true", True), (False, False), ("false", False)])
 def test_a_person_who_wants_the_numbers_gets_them(tmp_path, flag, written):
-    _agent_, said = _session(tmp_path, [_READ, _xml("write_file", path="n.txt", content=_NUMBERED, keep_numbers=flag)])
-    assert _text(tmp_path / "n.txt") == (_NUMBERED if written else _TEXT) and (_REFUSED in said) is not written
+    """The text with its numbers is the file itself with them: without the numbers nothing would change, and the way to keep them is told."""
+    numbered = "".join(f"{n}\t{line}\n" for n, line in enumerate(_TEXT.splitlines(), 1))
+    _agent_, said = _session(tmp_path, [_READ, _xml("write_file", path="n.txt", content=numbered, keep_numbers=flag)])
+    assert _text(tmp_path / "n.txt") == (numbered if written else _TEXT) and (_OFF in said) is not written
+
+
+@pytest.mark.parametrize("raw, shown", [
+    (b"a\nb\n", "1\ta\n2\tb\n"), (b"a\nb", "1\ta\n2\tb"), (b"a\r\n\r\nb\r\n", "1\ta\n2\t\n3\tb\n"), (b"\n", "1\t\n"), (b"", ""), (b"1\tAnna\n", "1\t1\tAnna\n")],
+    ids=["lines", "no line end", "CR LF", "an empty line", "empty", "numbers of its own"])
+def test_a_read_shows_the_number_of_each_line_and_a_person_sees_none(tmp_path, raw, shown):
+    (tmp_path / "f.txt").write_bytes(raw)
+    result = tool_read_file(tmp_path, "f.txt")
+    assert result.output.replace("\r\n", "\n").split("<content>\n", 1)[1].split("\n</content>")[0] == shown
+    assert ("[LocaLM put a number" in result.output) is bool(raw) and result.shown.replace("\r\n", "\n") == raw.decode().replace("\r\n", "\n")
+
+
+@pytest.mark.parametrize("length", [7, 40, 41, 300])
+@pytest.mark.parametrize("part", [{}, {"offset": 500, "limit": 3000}])
+def test_a_read_that_is_cut_has_the_right_numbers_on_both_sides(tmp_path, length, part):
+    lines = [f"{n} ".ljust(length, "x") for n in range(1, 6001)]
+    (tmp_path / "f.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    result = tool_read_file(tmp_path, "f.txt", **part)
+    body = result.output.split("<content>\n", 1)[1].split("\n</content>")[0]
+    shown = [(int(number), text) for number, tab, text in (line.partition("\t") for line in body.split("\n")) if tab]
+    assert result.truncated and len(shown) > 10 and all(lines[number - 1].startswith(text) for number, text in shown)
+    whole = [number for number, text in shown if lines[number - 1] == text]
+    first, last = map(int, re.search(r"lines (\d+)-(\d+) of 6000 are missing", body).groups())
+    assert whole[0] == part.get("offset", 1) and whole[-1] == (3499 if part else 6000)
+    assert first - 1 in whole and last + 1 in whole and not any(first < number < last for number in whole)
+
+
+def test_a_read_that_is_cut_stays_within_its_room(tmp_path):
+    """Short lines, whose numbers take as much room as the text: with the notices, no more than a read of one long line."""
+    (tmp_path / "short.txt").write_text("abcd\n" * 6000, encoding="utf-8")
+    (tmp_path / "long.txt").write_text("x" * 30_000, encoding="utf-8")
+    short, long = (len(tool_read_file(tmp_path, name).output) for name in ("short.txt", "long.txt"))
+    assert short <= long + 60
+
+
+@pytest.mark.parametrize("text, bare", [
+    ("1\ta\n2\t\n3\tb\n", "a\n\nb\n"), ("7\ta\n8\tb", "a\nb"), ("   9: a\n  10: b\n", "a\nb\n"), ("1\ta\n3\tb\n", None), ("1\ta\nb\n", None),
+    ("1\ta\n", None), ("", None), (" 1\ta\n 2\tb\n", None), ("2\ta\n1\tb\n", None)])
+def test_numbers_are_taken_off_only_when_every_line_has_one_in_a_row(text, bare):
+    assert taken_off(text) == bare
+
+
+def test_the_numbers_of_a_file_given_along_are_known_and_those_of_a_web_page_are_not(tmp_path):
+    (tmp_path / "f.txt").write_bytes(b"one\ntwo\n")
+    given = f'<attached_file path="f.txt">\n{tool_read_file(tmp_path, "f.txt").output}\n</attached_file>'
+    assert shown_lines([given]) == {"1\t": {"one": None}, "2\t": {"two": None}}
+    assert shown_lines(["<url>https://a.example</url>\n<content>\n1\tone\n</content>"]) == {}
 
 
 def test_nobody_is_asked_about_a_call_that_is_refused_and_the_page_is_told_why(tmp_path):
@@ -205,10 +275,10 @@ def test_a_line_is_compared_with_what_was_shown_last_with_its_number():
 
 def test_only_answers_that_number_lines_are_known_and_only_when_asked_for():
     block = '<tool_result name="{}" status="ok">\n{}\n</tool_result>'
-    said = [block.format("grep", "## a\n→    7: x\n     8: y"), "5\tdictated", block.format("read_file", "1\tid"), block.format("read_output", "3\t4\tz"),
+    said = [block.format("grep", "## a\n→    7: x\n     8: y"), "5\tdictated", block.format("read_file", "<path>a</path>\n<lines>1</lines>\n<content>\n1\tid\n</content>"), block.format("read_output", "3\t4\tz"),
             block.format("read_output", "[lines 1-1 of o1 (1 lines), from grep]\n12\t→    9: k")]
     assert {head: list(texts) for head, texts in shown_lines(said).items()} == {
-        "   7: ": ["x"], "   8: ": ["y"], "3\t": ["4\tz"], "12\t": ["→    9: k"], "   9: ": ["k"]}
+        "1\t": ["id"], "   7: ": ["x"], "   8: ": ["y"], "3\t": ["4\tz"], "12\t": ["→    9: k"], "   9: ": ["k"]}
 
     def never():
         raise AssertionError("the conversation was read for a plain change")

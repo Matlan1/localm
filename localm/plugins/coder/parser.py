@@ -91,6 +91,8 @@ class ToolCall:
     refused: str = ""
     # The path key of the kept lines of a cut write_file this call was joined to.
     kept_key: str = ""
+    # True for a write_file whose text ran without the line numbers it was sent with.
+    numbers_off: bool = False
     # The step the agent loop opened for this call before executing it
     # (agent.execution.open_step), else None.
     step: Optional[tuple] = None

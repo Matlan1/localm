@@ -8,9 +8,11 @@ import re
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, NamedTuple, Optional
 
-# The tools whose answers put a line number in front of each line of a file.
+# The tools whose answers put a line number in front of lines of a file, beside a read (:data:`_READ`).
 NUMBERING = frozenset({"grep", "read_output", "edit_file", "edit_files", "patch_file", "search_replace"})
 _FORM = re.compile(r"( *)(\d{1,7})(\t|: )(.*)")
+# A file as read_file shows it, also to a sub-agent and where a person attached it.
+_READ = re.compile(r"(?s)</lines>\n<content>\n(.*?)\n</content>")
 _COUNTED = re.compile(r"\d+\b")
 _LIKE = 0.5             # from this likeness on (1 is the same) a line is a changed form of another
 _COMPARED = 80          # characters of a line that are compared
@@ -42,7 +44,7 @@ def may_carry(text: str) -> bool:
 
 
 def shown_lines(messages: Iterable[str]) -> Shown:
-    """The lines with a number in the answers of :data:`NUMBERING` tools in *messages*."""
+    """The lines with a number in the files read and in the answers of :data:`NUMBERING` tools in *messages*."""
     found: Shown = {}
 
     def keep(line: str) -> None:
@@ -52,6 +54,9 @@ def shown_lines(messages: Iterable[str]) -> Shown:
             texts[one.text] = None
 
     for message in messages:
+        for text in _READ.findall(message):
+            for line in text.split("\n"):
+                keep(line)
         for block in message.split('<tool_result name="')[1:]:
             tool, lines = block.partition('"')[0], block.partition("\n</tool_result>")[0].split("\n")
             if tool not in NUMBERING:
@@ -75,6 +80,16 @@ def _stems_from(line: str, read: _Line, text: str) -> bool:
     likeness = SequenceMatcher(None, "", text[:_COMPARED].casefold(), autojunk=False)
     likeness.set_seq1(bare[:_COMPARED].casefold())
     return likeness.real_quick_ratio() >= _LIKE and likeness.quick_ratio() >= _LIKE and likeness.ratio() >= _LIKE
+
+
+def taken_off(text: str) -> Optional[str]:
+    """*text* without the numbers when each of its lines, two at least, begins with one and they count up by one, else None."""
+    lines = text.split("\n")
+    end = lines.pop() if lines[-1] == "" else None
+    read = [_read(line) for line in lines]
+    if len(read) < 2 or not all(one and one.exact and one.number == read[0].number + n for n, one in enumerate(read)):
+        return None
+    return "\n".join([one.text for one in read] + ([] if end is None else [end]))
 
 
 def left_in(before: str, after: str, shown: Callable[[], Shown]) -> str:
