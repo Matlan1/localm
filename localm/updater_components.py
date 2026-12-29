@@ -63,6 +63,8 @@ _checked_in_process: set = set()
 # Seconds a failed first-start update waits before the next start tries again.
 RETRY_AFTER_S = 3600.0
 STATE_FILE = "state.json"
+# Tries of the replace of a state file, 50 ms apart.
+_REPLACE_TRIES = 20
 # Marks a venv copy a snapshot made; holds that snapshot folder's path.
 COPY_MARKER = ".localm-venv-copy"
 # The folder, in a snapshot, that keeps the uv folder of the install.
@@ -579,6 +581,31 @@ def _sdcpp():
 
 def _platform() -> Optional[str]:
     return _sdcpp().platform_key()
+
+
+def _write_state(path: Path, state: dict) -> None:
+    """Make the state file *path* hold *state*: all of it, or what it held
+    before. A replace Windows refuses because another program holds the file is
+    tried again. Raises OSError."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(state))
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(_REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == _REPLACE_TRIES - 1:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as e:
+            _warn("update: could not remove %s: %s", tmp, e)
 
 
 def _read_json(path: Path) -> Optional[dict]:
@@ -2151,7 +2178,7 @@ def record_changes(src, name: str, root) -> None:
     if changed is None:
         raise OSError(f"could not read the packages of {Path(root) / '.venv'}")
     info["dists"] = changed
-    (src / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+    _write_state(src / STATE_FILE, state)
 
 
 def backup_version(backup_dir) -> Optional[str]:
@@ -2319,7 +2346,7 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
                 state["components"][name] = _snapshot_uv(root, dest)
             else:
                 state["components"][name] = {}
-            (dest / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+            _write_state(dest / STATE_FILE, state)
     except (OSError, shutil.Error) as e:
         if fresh:
             discard(dest)
@@ -2331,7 +2358,7 @@ def snapshot(names, dest, *, root, home=None, add: bool = False,
                               else root / ".venv", dest,
                               "deps" if name == DEPS else ""))})
             try:
-                (dest / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+                _write_state(dest / STATE_FILE, state)
             except OSError as w:
                 _warn("update: could not rewrite the kept components state %s: %s", dest, w)
         raise OSError(str(e)) from None
