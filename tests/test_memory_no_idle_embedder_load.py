@@ -52,7 +52,8 @@ def home(tmp_path, monkeypatch):
 def client(home):
     app = FastAPI()
     app.include_router(plug._router)
-    app.include_router(rag_plug._router)
+    for router in (rag_plug._router, rag_plug._add_router, rag_plug._search_router):
+        app.include_router(router)
     return TestClient(app)
 
 
