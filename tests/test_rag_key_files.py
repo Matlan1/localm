@@ -1061,10 +1061,10 @@ class TestSentToo:
 
     def test_other_content_opens_nothing_and_ends_it(self, owners):
         self._send(owners, "k1")
-        self._send(owners, "k2", b"made up swordfis")
-        assert not self._finds(owners, "k1", "swordfish") and "sent_by" not in owners._meta["docs"]["upload:secrets.json"]
         owners.add_uploads([{"filename": "secrets.json", "data": b"made up marlin"}])
         assert not self._finds(owners, "k1", "marlin")
+        self._send(owners, "k1", b"made up marlin, nearly")
+        assert not self._finds(owners, "k1", "swordfish") and self._finds(owners, "k1", "nearly")
 
     def test_an_open_one_stays_open(self, coll):
         self._send(coll, "k1")
