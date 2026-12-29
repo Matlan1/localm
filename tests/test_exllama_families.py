@@ -127,10 +127,12 @@ PLAIN = {"hidden_size": 256, "num_attention_heads": 4, "num_key_value_heads": 2,
          "num_hidden_layers": 4, "vocab_size": 100, "rms_norm_eps": 1e-5, "rope_theta": 5000.0}
 
 
-def _build(known, tmp_path, name, config):
+def _build(known, tmp_path, name, config, stored=()):
+    """The family's model for *config*, with *stored* as the file's tensor names."""
     (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
     entry = known[name]
     built = entry["config_class"](str(tmp_path))
+    built.stc = types.SimpleNamespace(has_tensor=set(stored).__contains__)
     return built.model_classes["text"](built)
 
 
@@ -163,18 +165,20 @@ def test_index_is_llama_without_any_scale(families, known, tmp_path):
     assert attention.kwargs["sm_scale"] is None and attention.kwargs["head_dim"] == 64
     assert attention.kwargs["num_kv_heads"] == 2 and mlp.kwargs["activation_fn"] == "silu"
     assert attention.o_proj.post_scale == 1.0 and mlp.downs[0].post_scale == 1.0
-    assert "alt_keys" not in blocks[0].kwargs["attn_norm"].kwargs
+    assert blocks[0].kwargs["attn_norm"].key == "model.layers.0.input_layernorm"
     assert norm.key == "model.norm" and head.key == "lm_head"
     assert head.kwargs["alt_key"] is None and head.post_scale == 1.0
     assert (model.first_block_idx, model.last_kv_module_idx, model.logit_layer_idx) == (1, 4, 6)
 
 
 def test_yi_reads_both_names_of_its_block_norms(families, known, tmp_path):
-    _, blocks, _, _ = _parts(_build(known, tmp_path, "YiForCausalLM", PLAIN))
-    attn_norm, mlp_norm = blocks[2].kwargs["attn_norm"], blocks[2].kwargs["mlp_norm"]
-    assert attn_norm.key == "model.layers.2.input_layernorm"
-    assert attn_norm.kwargs["alt_keys"] == ["model.layers.2.ln1"]
-    assert mlp_norm.kwargs["alt_keys"] == ["model.layers.2.ln2"]
+    usual = [f"model.layers.{i}.{n}.weight" for i in range(4)
+             for n in ("input_layernorm", "post_attention_layernorm")]
+    for stored, first, second in ((usual, "input_layernorm", "post_attention_layernorm"), ((), "ln1", "ln2")):
+        _, blocks, _, _ = _parts(_build(known, tmp_path, "YiForCausalLM", PLAIN, stored))
+        assert blocks[2].kwargs["attn_norm"].key == f"model.layers.2.{first}"
+        assert blocks[2].kwargs["mlp_norm"].key == f"model.layers.2.{second}"
+        assert "alt_keys" not in blocks[2].kwargs["attn_norm"].kwargs
 
 
 def test_granite_applies_the_scales_its_config_names(families, known, tmp_path):

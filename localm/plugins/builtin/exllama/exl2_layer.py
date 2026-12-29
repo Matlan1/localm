@@ -63,16 +63,16 @@ class Exl2Linear:
     def forward(self, x: torch.Tensor, params: dict, out_dtype: torch.dtype | None = None) -> torch.Tensor:
         dtype = out_dtype or self.out_dtype or torch.half
         rows = x.reshape(-1, x.shape[-1])
-        out = torch.empty((rows.shape[0], self.out_features), dtype=dtype, device=x.device)
         weight = self.get_weight_tensor()
-        if dtype == rows.dtype:
-            torch.matmul(rows, weight, out=out)
+        if dtype == rows.dtype == torch.half:
+            out = rows @ weight
         else:
-            # ExLlamaV3's half precision product summed in full precision.
+            # ExLlamaV3's half precision product, summed in full precision.
+            out = torch.empty((rows.shape[0], self.out_features), dtype=dtype, device=x.device)
             ext.hgemm(rows, weight, out)
         if self.bias is not None:
-            out += self.bias
-        return out.view(*x.shape[:-1], self.out_features)
+            out = out + self.bias
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     def unload(self) -> None:
         self.packed = self.bias = None

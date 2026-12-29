@@ -29,7 +29,8 @@ from exllamav3.util.rope import RopeStyle
 class Family:
     """What a family differs from Llama in. *prefix* precedes every tensor name,
     *config_prefix* every ``config.json`` key of the text model. *norm_bias* is added to the
-    stored RMS norm weight. *old_norms* are second names of the two block norms. *tied* is
+    stored RMS norm weight. *old_norms* are the names the two block norms have where a file
+    does not hold the usual ones. *tied* is
     the default of ``tie_word_embeddings``. *text_types* are the ``text_config.model_type`` values the definition reads."""
 
     prefix: str = ""
@@ -42,16 +43,6 @@ class Family:
     tied: bool = False
     text_types: tuple = ()
 
-
-FAMILIES = {
-    "GPT2LMHeadModel": ("GPT-2", True),
-    "GPTBigCodeForCausalLM": ("GPTBigCode", True),
-    "InternLM2ForCausalLM": ("InternLM2", True),
-    "Starcoder2ForCausalLM": ("StarCoder2", True),
-    "DbrxForCausalLM": ("DBRX", True),
-    "Qwen2VLForConditionalGeneration": ("Qwen2-VL", True),
-    "GemmoeForCausalLM": ("Gemmoe", False),
-}
 
 FAMILIES = {
     "YiForCausalLM": Family(old_norms=("ln1", "ln2")),
@@ -120,8 +111,8 @@ class FamilyModel(Model):
         def norm(key, old="", **more):
             if family.layer_norm:
                 return LayerNorm(config=config, key=key, layernorm_eps=config.norm_eps, **more)
-            if old:
-                more["alt_keys"] = [key.rsplit(".", 1)[0] + "." + old]
+            if old and not config.stc.has_tensor(f"{key}.weight"):
+                key = key.rsplit(".", 1)[0] + "." + old
             return RMSNorm(config=config, key=key, rms_norm_eps=config.norm_eps,
                            constant_bias=family.norm_bias, **more)
 
