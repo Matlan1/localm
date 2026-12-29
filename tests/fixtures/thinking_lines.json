@@ -1,0 +1,393 @@
+{
+ "on and no thinking is said once for a model": [
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "n",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "off and thinking is said once for a model": [
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "n",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  }
+ ],
+ "another choice makes it news again": [
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "a reply that went as chosen makes it news again": [
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  }
+ ],
+ "the setting counts for an untouched chat, and is the same choice": [
+  {
+   "asked": null,
+   "saved": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "saved": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": null,
+   "saved": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  }
+ ],
+ "the chat's choice comes before the setting": [
+  {
+   "asked": "off",
+   "saved": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "saved": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  }
+ ],
+ "what the model does by itself is always right": [
+  {
+   "asked": "auto",
+   "saved": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "auto",
+   "saved": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": null,
+   "saved": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": null,
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  }
+ ],
+ "leaving it to the model makes it news again": [
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "auto",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "every mark of thinking counts": [
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "0",
+   "think": "",
+   "text": "<think>a</think>b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "1",
+   "think": "",
+   "text": "[THINK]a[/THINK]b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "2",
+   "think": "",
+   "text": "<thought>a</thought>b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "3",
+   "think": "",
+   "text": "<|START_THINKING|>a<|END_THINKING|>b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "4",
+   "think": "",
+   "text": "\u25c1think\u25b7a\u25c1/think\u25b7b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "5",
+   "think": "",
+   "text": "  \n[THINK]a",
+   "finished": true,
+   "line": "anyway"
+  }
+ ],
+ "an empty block and a mention are no thinking": [
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "<think>\n\n</think>b",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "Mistral writes [THINK] before it thinks.",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "Mistral writes [THINK] before it thinks.",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "a stopped reply": [
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": false,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": false,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "saved": "auto",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "saved": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "part",
+   "finished": false,
+   "line": "anyway"
+  }
+ ]
+}

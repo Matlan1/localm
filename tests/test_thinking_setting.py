@@ -125,19 +125,20 @@ def test_the_terminal_says_what_is_in_force(home, capsys):  # noqa: F811
         assert words in capsys.readouterr().out
 
 
-def test_the_terminal_names_a_reply_that_did_not_go_as_chosen_once(home):  # noqa: F811
+# The page follows the same table (tests-js/chat-thinking.test.mjs).
+LINES = json.loads((Path(__file__).parent / "fixtures/thinking_lines.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", LINES)
+def test_the_line_under_a_reply_in_the_terminal(home, case):  # noqa: F811
     from localm.cli.thinking import note
-    _set("on")
     told: dict = {}
-    without, anyway = "Thinking was on; m answered without it.", "Thinking was off; m thought anyway."
-    for chosen, reply, model, line in (
-            (None, "hi", "m", without), (None, "hi", "m", None), ("on", "hi", "n", without.replace("m ", "n ")),
-            ("on", "<think>a</think>b", "n", None), ("on", "hi", "n", without.replace("m ", "n ")),
-            ("off", "<think>a</think>b", "m", anyway), ("off", "<think>\n\n</think>b", "m", None),
-            ("off", "[THINK]a", "m", anyway), ("auto", "hi", "m", None), ("on", "<thought>a</thought>b", "m", None)):
-        assert note(told, chosen, reply, model) == line, (chosen, reply, model)
-    assert note({}, "on", "part", "m", finished=False) is None
-    assert note({}, "off", "<think>part", "m", finished=False) == anyway
+    for n, step in enumerate(LINES[case]):
+        _set(step["saved"])
+        reply = (f"<think>{step['think']}</think>" if step["think"] else "") + step["text"]
+        line = {"without": f"Thinking was on; {step['model']} answered without it.",
+                "anyway": f"Thinking was off; {step['model']} thought anyway.", None: None}[step["line"]]
+        assert note(told, step["asked"], reply, step["model"], finished=step["finished"]) == line, n
 
 
 @pytest.mark.parametrize("typed, sent, line", [

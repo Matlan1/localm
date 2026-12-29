@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadAppWithPages, runScript } from "./harness.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -169,6 +170,24 @@ test("a reply that did not go as chosen says so once for a model and a choice", 
   await c.open(a);
   assert.equal(c.notes().length, 1, "it stands with its reply");
   assert.equal(c.conv().messages[1].thinkingNote, "without");
+});
+
+// localm run follows the same table (tests/test_thinking_setting.py).
+const LINES = JSON.parse(readFileSync(new URL("../tests/fixtures/thinking_lines.json", import.meta.url), "utf8"));
+
+test("the line under a reply on the page", async () => {
+  const c = await boot();
+  await c.fresh();
+  runScript(c.win, `window.__line = (step, first) => {
+    if (first) _told = "";
+    chat.thinkingDefault = step.saved;
+    const reply = { model: step.model };
+    noteThinking(reply, thinkingChoice(step.asked) || savedThinking(currentConv()), hasThinking(step.think, step.text), step.finished);
+    return reply.thinkingNote || null;
+  };`);
+  for (const [name, steps] of Object.entries(LINES)) {
+    steps.forEach((step, n) => assert.equal(c.win.__line(step, n === 0), step.line, `${name}, step ${n}`));
+  }
 });
 
 test("marks the page does not draw as thinking count as thinking", async () => {
