@@ -68,25 +68,39 @@ def _switched_off(src: str) -> list[tuple[int, int, str]]:
     return marks
 
 
+def _needs(statement) -> set[str]:
+    """The names *statement* reads each time it runs: not those it reads behind a condition."""
+    names, parts = set(), [statement]
+    if isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
+        names.add(statement.target.id)
+    while parts:
+        node = parts.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            names.add(node.id)
+        parts += ([node.test] if isinstance(node, ast.IfExp) else node.values[:1] if isinstance(node, ast.BoolOp)
+                  else [] if isinstance(node, ast.Lambda) else ast.iter_child_nodes(node))
+    return names
+
+
 def _set_in(loop):
-    """``(name, first line, last line)`` of each statement in the body of *loop* that sets a name."""
+    """The names that the body of *loop* sets in a statement that does not need them itself."""
     done = set()
     for node in (n for part in loop.body for n in ast.walk(part)):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            yield from ((a.asname or a.name.split(".")[0], node.lineno, node.end_lineno) for a in node.names)
+            yield from (a.asname or a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.stmt) and not hasattr(node, "body"):
             names = [n for n in ast.walk(node) if isinstance(n, ast.Name)]
             done.update(map(id, names))
-            yield from ((n.id, node.lineno, node.end_lineno) for n in names if isinstance(n.ctx, ast.Store))
+            yield from {n.id for n in names if isinstance(n.ctx, ast.Store)} - _needs(node)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in done:
-            yield node.id, node.lineno, node.lineno
+            yield node.id
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.MatchAs, ast.MatchStar)) and node.name:
-            yield node.name, node.lineno, node.lineno
+            yield node.name
 
 
 def _may_be_there(tree: ast.Module):
     """Whether the name *name* used at *line* can have a value although pyflakes sees none: ``(name, line) -> bool``.
-    So it is where a NameError is caught by name, for a name that another statement of the same loop sets or that is
+    So it is where a NameError is caught by name, for a name that the same loop sets without needing it or that is
     deleted in a loop, a ``match`` or a ``with``, for one that stands only in a text such as a quoted type, for ``_``,
     and in a text that makes names with ``exec`` or ``globals``."""
     caught, loops, used, deleted, made = [], {}, set(), {"_"}, False
@@ -97,17 +111,17 @@ def _may_be_there(tree: ast.Module):
             made = True
         elif isinstance(node, (ast.Try, ast.TryStar, ast.With)):
             catching = [h.type for h in node.handlers if h.type] if not isinstance(node, ast.With) else [i.context_expr for i in node.items]
-            if any(isinstance(n, ast.Name) and n.id in ("NameError", "UnboundLocalError") for one in catching for n in ast.walk(one)):
+            if any(getattr(n, "id", getattr(n, "attr", "")) in ("NameError", "UnboundLocalError") for one in catching for n in ast.walk(one)):
                 caught.append((node.lineno, node.body[-1].end_lineno))
         if isinstance(node, _BLOCKS):
             deleted |= {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del)}
         if isinstance(node, _LOOPS):
-            for name, first, last in _set_in(node):
-                loops.setdefault(name, []).append((node.body[0].lineno, node.end_lineno, first, last))
+            for name in _set_in(node):
+                loops.setdefault(name, []).append((max(node.body[0].lineno, node.lineno + 1), node.end_lineno))
 
     def there(name: str, line: int) -> bool:
         return (made or name in deleted or (name, line) not in used or any(first <= line <= last for first, last in caught)
-                or any(start <= line <= end and not first <= line <= last for start, end, first, last in loops.get(name, ())))
+                or any(first <= line <= last for first, last in loops.get(name, ())))
     return there
 
 
