@@ -32,7 +32,7 @@ _NAMES_SINCE = {(3, 13): ("PythonFinalizationError",),
 _DEFERRED = (3, 14)          # the first version that reads annotations only when they are asked for
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _BLOCKS = (*_LOOPS, ast.Match, ast.With, ast.AsyncWith)
-_RUFF = re.compile(r"#\s*ruff\s*:\s*(?P<what>ignore|file-ignore|disable)\s*\[(?P<codes>[^\]]*)\]", re.I)
+_RUFF = re.compile(r"#\s*ruff\s*:\s*(?P<what>ignore|file-ignore|disable)\s*\[(?P<codes>[^\]#]*)\]", re.I)
 _NOQA = re.compile(r"#\s*(?P<file>(?:ruff|flake8)\s*:\s*)?noqa(?:\s*:\s*(?P<codes>[A-Z]+[0-9]+(?:[,\s]+[A-Z]+[0-9]+)*))?", re.I)
 
 
