@@ -340,11 +340,12 @@ def test_exactly_this_call_of_another_tool_counts_its_timeout(tmp_path, monkeypa
         assert len(person.seen) == asked
 
 
-def test_another_folder_asks_again(tmp_path, monkeypatch):
+@pytest.mark.parametrize("setup", [_data, _outside])
+def test_another_folder_asks_again(tmp_path, monkeypatch, setup):
     person = _Person(always=True)
     agent = _made(tmp_path, person)
-    _data(monkeypatch, agent)
-    assert _does(agent, *SHELL).ok
+    setup(monkeypatch, agent)
+    assert _does(agent, *SHELL).ok and _does(agent, *SHELL).ok and len(person.seen) == 1
     (tmp_path / "other").mkdir()
     agent.set_cwd(tmp_path / "other")
     assert _does(agent, *SHELL).ok and len(person.seen) == 2
@@ -382,8 +383,11 @@ def test_the_page_gets_reasons_and_box_and_its_answer_counts(tmp_path, monkeypat
         assert card is not None and done[0].ok
         assert card["reasons"] == [{"code": "outside", "args": {}}] and card["exact"] is True
         assert card["box"] == {"code": "tool", "args": {"tool": "write_file"}, "also": ["outside"]}
-        assert session.allowed_tools == set() and _does(session.agent, *OTHER).ok
+        later = threading.Thread(target=lambda: done.append(_does(session.agent, *OTHER)), daemon=True)
+        later.start()
+        later.join(20)
         assert len([e for e in session.history if e["type"] == "confirm_request"]) == 1
+        assert session.allowed_tools == set() and done[1].ok
         from localm.plugins.coder import kept_page
         [asked] = [e for e in kept_page.kept(list(session.history)) if e["type"] == "asked"]
         assert asked["reasons"] == card["reasons"]
