@@ -148,6 +148,14 @@ class TestRenamed:
         _again(coll).resync()
         assert _docs(coll, tmp_path) == ["above/docs/a.md", "above/docs/gone.md"]
 
+    def test_a_new_key_file_in_it_is_listed(self, docs, coll):
+        coll.add_paths([docs])
+        now = _rename(docs, "Docs")
+        _write(now / "test.env", "made up marlin")
+        _again(coll).add_paths([now])
+        assert {Path(k["path"]).name for k in _again(coll).left_out()["keys"]} == {
+            "prod.env", "test.env"}
+
     def test_a_chosen_key_file_without_text(self, docs, coll):
         (docs / "server.key").write_bytes(b"\x00\x01\x02" * 60)
         (docs / "prod.env").unlink()
@@ -361,7 +369,7 @@ class TestDoubles:
         if chosen_in.endswith("record"):
             c = _again(coll)
             c._load()
-            del c._meta["archive_keys"][str(docs.resolve() / "z.zip")]
+            del c._meta["archive_keys"][str(now.with_name("docs") / "z.zip")]
             c._meta["archive_keys"][str(now / "z.zip")].update({"in": ["test.env"], "left": ["prod.env"]})
             c._save()
         _again(coll).resync()

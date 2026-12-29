@@ -583,7 +583,8 @@ class _CollectionLeftOut:
         when True, save text and records."""
         docs, removed, chosen = (self._meta.get(k) or {} for k in ("docs", _REMOVED, _CHOSEN_KEYS))
         names, roots, run = _known_names(self._meta), self._meta.get("roots"), KeyRun(self)
-        doubled = [r for r in roots if names.folder(r) != r] if isinstance(roots, dict) else []
+        roots = roots if isinstance(roots, dict) else {}
+        doubled = [r for r in roots if names.folder(r) != r]
         for root in doubled:
             del roots[root]
             (self._meta.get(_LEFT_OUT) or {}).pop(root, None)
