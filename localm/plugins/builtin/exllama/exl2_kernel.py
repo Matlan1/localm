@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 import triton
 import triton.language as tl
@@ -44,6 +46,7 @@ def unpack_into(out: torch.Tensor, packed) -> torch.Tensor:
     precision (rows, columns) tensor on the same card, at least that large."""
     grid = (triton.cdiv(packed.count, _BLOCK_ROWS), triton.cdiv(packed.width, _BLOCK_COLS))
     with torch.cuda.device(out.device):
-        _unpack[grid](out, packed.words, packed.rows, packed.scales, out.stride(0), packed.width, packed.count,
+        kernel: Any = _unpack
+        kernel[grid](out, packed.words, packed.rows, packed.scales, out.stride(0), packed.width, packed.count,
                       BLOCK_ROWS=_BLOCK_ROWS, BLOCK_COLS=_BLOCK_COLS)
     return out

@@ -5,6 +5,8 @@ unpacked each time it is used."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from exllamav3.ext import exllamav3_ext as ext
 from exllamav3.modules.linear import Linear
@@ -26,7 +28,8 @@ class Exl2Linear:
     bc = None
 
     def __init__(self, linear, packed, bias, unpack_into):
-        self.packed, self.unpack_into = packed, unpack_into
+        self.packed: Any = packed
+        self.unpack_into = unpack_into
         self.key, self.out_dtype = linear.key, linear.out_dtype
         self.in_features, self.out_features = linear.in_features, linear.out_features
         self.global_scale = linear.weight_scale

@@ -21,6 +21,10 @@ export const REMEDIES = {
   "gaps": {
     "backend": "(?:amd-rocm|vulkan|cuda|hip|sycl|metal|cpu|auto)",
     "system": "\\w{1,20}",
+    "family": "[^\\n]{1,120}?",
+    "format": "EXL[23]",
+    "wanted": "\\d[\\w.+-]{0,40}",
+    "found": "\\d[\\w.+-]{0,40}",
     "tag": "(?:latest|default|b\\d{3,7})",
     "plugin": "[a-z][a-z0-9_-]*",
     "spec": "[\\w.-]+/[\\w./@:-]*\\w",
