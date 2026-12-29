@@ -979,8 +979,9 @@ def _for_caller(request: Request, answer: dict, *keys: str, restricted=None) -> 
     if not (answer.get("restricted") if restricted is None else restricted):
         return answer
     from localm.inference.http_server import path_formatter
+    from localm.pathscrub import map_strings
     show = path_formatter(request)
-    return {**answer, **{key: show(answer[key]) for key in keys if answer.get(key)}}
+    return {**answer, **{key: map_strings(answer[key], show) for key in keys if answer.get(key)}}
 
 
 def _refusal(request: Request, text: str, restricted: bool) -> HTTPException:
@@ -1309,7 +1310,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         resumed = await loop.run_in_executor(
             get_plugin_executor(), session.resume_from_checkpoint,
             req.resume_checkpoint_id)
-    return {**_for_caller(request, session.info(), "cwd"), "resumed": resumed, "notes": notes}
+    return _for_caller(request, {**session.info(), "resumed": resumed, "notes": notes},
+                       "cwd", "notes")
 
 
 @_session_router.get("/api/coder/sessions/{session_id}/events")
