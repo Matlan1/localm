@@ -88,22 +88,23 @@ def restore(messages: list, saved: Any, requests: Any, dropped: Any, longest: in
         elif text.lstrip().startswith(TOOL_RESULT):
             message["said"] = []
         elif text.startswith(SUMMARY) and known:
-            message["said"] = _in_summary(text, known)
+            message["said"] = _in_summary(text, known, longest)
         elif found := max((_request_in(text, r, longest) for r in known), key=len, default=""):
             message["said"] = [found]
         elif isinstance(requests, list) and not dropped:
             message["said"] = []
 
 
-def _in_summary(text: str, known: list[str]) -> list[str]:
-    """The requests a saved summary *text* holds: the *known* ones it lists, and the one that
-    was worked on, which it holds whole."""
+def _in_summary(text: str, known: list[str], longest: int) -> list[str]:
+    """The *known* requests a saved summary *text* holds: those it lists, and the one that was
+    worked on, whole also when it is known only up to *longest* characters."""
     from .agent.context import _PINNED_REQUESTS_HEADER, _WORKING_STATE_HEADER
     current = text.partition(CURRENT)[2]
     for header in (_PINNED_REQUESTS_HEADER, _WORKING_STATE_HEADER):
         current = current.partition("\n\n" + header)[0]
-    return [r for r in known if "\n- " + r in text] + [current] * bool(
-        current and not current.startswith(KEEP_FIXING))
+    listed = text.partition(_PINNED_REQUESTS_HEADER)[2].partition(_WORKING_STATE_HEADER)[0]
+    found = max((r for r in known if current.startswith(r)), key=len, default="")
+    return [r for r in known if "\n- " + r in listed] + [current if len(found) >= longest else found] * bool(found)
 
 
 def in_messages(messages: list, text_of: Callable[[dict], str]) -> list[str]:

@@ -260,7 +260,7 @@ def test_a_saved_conversation_keeps_whose_words_they_are(tmp_path, monkeypatch, 
 
 
 _LONG = "x" * 1300
-_SUMMARY = ("[Session summary]\nI fix it.\n\nCurrent request (verbatim):\n{}\n\n" + _PINNED_REQUESTS_HEADER
+_SUMMARY = ("[Session summary]\nI fix it.\n\nOpen tasks:\n- one in calc.py\n\nCurrent request (verbatim):\n{}\n\n" + _PINNED_REQUESTS_HEADER
             + "\n- two\n\n" + _WORKING_STATE_HEADER + "\nFiles: a.py")
 
 
