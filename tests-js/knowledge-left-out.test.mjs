@@ -154,8 +154,8 @@ test("Remove says that the file stays out, but not of an upload; a key file some
   win.__said = [];
   runScript(win, "toast = (text) => __said.push(text);");
   await info(win);
-  assert.match(body.textContent, /secrets\.json.*file with credentials, only you and the LocaLM key it was uploaded with can search it/);
-  assert.match(body.textContent, /k\.zip.*files with credentials inside, only you and the LocaLM key it was uploaded with can search it/);
+  assert.match(body.textContent, /secrets\.json.*file with credentials, only you and the API key it was uploaded with can search it/);
+  assert.match(body.textContent, /k\.zip.*files with credentials inside, only you and the API key it was uploaded with can search it/);
   for (const n of [0, 1]) {
     [...body.querySelectorAll(".kb-file button")][n].click();
     await settle();
