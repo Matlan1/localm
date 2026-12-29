@@ -223,6 +223,19 @@ test("a round of web lookups that thought counts for the whole answer", async ()
   assert.deepEqual(c.notes(), []);
 });
 
+test("a round of web lookups whose thinking never ended says nothing", async () => {
+  const c = await boot({ web: true });
+  await c.fresh();
+  c.choose("on");
+  c.s.replies.push({ text: '[THINK]I look it up <tool_call>{"name": "fetch_url", "args": {"url": "https://example.com"}}</tool_call>' });
+  await c.ask({ text: "It says so." });
+  await until(() => assert.equal(c.s.sent.length, 2));
+  await until(() => assert.equal(c.win.chat.busy, false));
+  assert.deepEqual(c.notes(), []);
+  await c.ask({ text: "Short answer." });
+  assert.deepEqual(c.notes(), ["Thinking was on; old answered without it."], "one round without any is told");
+});
+
 test("the server's word counts, not what the page knew of Settings", async () => {
   for (const early of [false, true]) {
     const c = await boot({ thinking: "on" });

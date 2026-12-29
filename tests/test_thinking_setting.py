@@ -206,6 +206,29 @@ def test_localm_run_takes_the_option(home, monkeypatch, typed, sent, line):  # n
     assert ("Thinking was" in done.output) is bool(line) and (line or "") in done.output
 
 
+def test_a_conversation_in_the_terminal_says_it_once(home, monkeypatch, capsys):  # noqa: F811
+    from localm.cli import chat
+    engine = MagicMock(answered_model="m", display_name="m", thinking_in_force="on",
+                       sampler_report={"used": [], "skipped": {}})
+    engine.count_tokens.return_value = engine.count_messages_tokens.return_value = 3
+    engine.context_capacity.return_value = 4096
+    without, anyway = "Thinking was on; m answered without it.", "Thinking was off; m thought anyway."
+    turns = [("cut", "hi", "length", None), ("first", "hi", "stop", without), ("second", "hi", "stop", None),
+             ("/thinking off", None, None, None), ("third", "<think>a</think>b", "stop", anyway),
+             ("fourth", "<think>a</think>b", "stop", None)]
+    left = iter(turns)
+
+    def typed(*a, **k):
+        text, reply, engine.last_finish_reason, _ = next(left, ("/exit", None, None, None))
+        engine.chat_stream.side_effect = lambda *a, **k: iter([reply])
+        print("@@")
+        return text
+    monkeypatch.setattr(chat.console, "input", typed)
+    chat._interactive(engine, None, {"samplers": {}, "thinking": None})
+    said = capsys.readouterr().out.split("@@")[1:]
+    assert [next((x for x in (without, anyway) if x in out), None) for out in said[:len(turns)]] == [t[3] for t in turns]
+
+
 def test_on_gives_way_to_a_fixed_answer_format(home):  # noqa: F811
     _set("on")
     served = _served(tokens=('{"a": 1}',))
