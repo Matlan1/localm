@@ -26,6 +26,8 @@ from pathlib import Path
 TRIED_ENV = "LOCALM_START_REPAIRED"
 #: What that process replaced, as JSON, for the page of this one.
 SAID_ENV = "LOCALM_START_REPAIR_SAID"
+#: Set in the process that runs a command again after its update was rolled back.
+ROLLED_BACK_ENV = "LOCALM_START_AFTER_ROLLBACK"
 _TASK_ENV = "LOCALM_START_REPAIR"
 #: Exit status of the repair: something changed, run the command again.
 RESTART = 75
@@ -39,6 +41,8 @@ _STATE = "spare.json"
 _RETRY_S = 60.0
 
 _tried: str | None = None
+_said = ""
+_rolled_back = False
 _listening = False
 
 _TEXT = {
@@ -153,11 +157,19 @@ def started() -> bool:
 
 
 def take_marker() -> None:
-    """Remove the marker of an earlier repair from the environment, so that nothing this
-    process starts gets it; :func:`handle` still knows it."""
-    global _tried
-    found = os.environ.pop(TRIED_ENV, None)
-    _tried = found or _tried
+    """Remove what the process before this one left in the environment for this one, so
+    that nothing this process starts gets it; :func:`handle`, :func:`tell_page` and
+    :func:`after_rollback` still know it."""
+    global _tried, _said, _rolled_back
+    _tried = os.environ.pop(TRIED_ENV, None) or _tried
+    _said = os.environ.pop(SAID_ENV, None) or _said
+    _rolled_back = bool(os.environ.pop(ROLLED_BACK_ENV, None)) or _rolled_back
+
+
+def after_rollback() -> bool:
+    """Whether this process is the second run of a command whose update was rolled back."""
+    take_marker()
+    return _rolled_back
 
 
 def hook() -> None:
@@ -179,8 +191,10 @@ def hook() -> None:
 def tell_page() -> None:
     """Record as start notes what the process before this one repaired."""
     from localm import startnotes
+    global _said
+    take_marker()
     try:
-        said = json.loads(os.environ.pop(SAID_ENV, "") or "{}")
+        said, _said = json.loads(_said or "{}"), ""
         if said.get("files"):
             startnotes.note("files_repaired", f"replaced damaged files: {said['files']}",
                             names=said["files"], folder=said["folder"])
@@ -228,38 +242,57 @@ def _version_of(root: Path) -> str:
         return ""
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _sources(root: Path, spare: Path, files: dict) -> dict:
+    """``{path: (file to copy, its sha256)}`` for a spare copy of *root*: the install's
+    file, or the one the spare *spare* already holds where only that one has the release's
+    content."""
+    out: dict = {}
+    for rel in [*(r for r in files if _kept_in_spare(r)), *_ROOT_FILES]:
+        source = root.joinpath(*rel.split("/"))
+        stated = (files.get(rel) or {}).get("sha256")
+        digest = _sha(source) if source.is_file() else None
+        if stated and digest != stated:
+            prior = spare.joinpath(*rel.split("/"))
+            if prior.is_file() and _sha(prior) == stated:
+                source, digest = prior, stated
+        if digest is not None:
+            out[rel] = (source, digest)
+    return out
+
+
 def write_spare(root: Path | None = None) -> bool:
     """Write the spare copy of the release install at *root* (default the running one)
-    when it has none of its release list: built beside, then renamed into place.
-    Returns whether it wrote. Never raises; a failure is logged."""
+    when it has none, or one that differs from what it would write now: built beside, then
+    renamed into place. Returns whether it wrote. Never raises; a failure is logged."""
     root = root or install_root()
     try:
         files = _listed(root)
         if not files:
             return False
-        state = {"version": _version_of(root),
-                 "list": hashlib.sha256((root / _LIST).read_bytes()).hexdigest()}
         spare = spare_dir(root)
+        sources = _sources(root, spare, files)
+        state = {"version": _version_of(root), "files": {r: d for r, (_s, d) in sources.items()},
+                 "modules": _modules()}
         try:
-            old = json.loads((spare / _STATE).read_text(encoding="utf-8"))
-            if (old["version"], old["list"]) == (state["version"], state["list"]):
+            if json.loads((spare / _STATE).read_text(encoding="utf-8")) == state:
                 return False
-        except (OSError, ValueError, LookupError, TypeError):
+        except (OSError, ValueError):
             pass
         new = spare.with_name(f"spare.new-{os.getpid()}")
         shutil.rmtree(new, ignore_errors=True)
-        for rel in [*(r for r in files if _kept_in_spare(r)), *_ROOT_FILES]:
-            source = root.joinpath(*rel.split("/"))
-            if source.is_file():
-                target = new.joinpath(*rel.split("/"))
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target)
+        for rel, (source, _digest) in sources.items():
+            target = new.joinpath(*rel.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
         for name in _PACKAGES:
             found = importlib.util.find_spec(name)
             if found is not None and found.submodule_search_locations:
                 shutil.copytree(list(found.submodule_search_locations)[0], new / "packages" / name,
                                 ignore=shutil.ignore_patterns("__pycache__"))
-        state["modules"] = _modules()
         (new / _STATE).write_text(json.dumps(state), encoding="utf-8")
         before = spare.with_name(f"spare.old-{os.getpid()}")
         if spare.exists():
@@ -361,6 +394,7 @@ def _handle(error: BaseException) -> None:
     if not (spare / _STATE).is_file() or _version_of(spare) != _version_of(root):
         _say(_text("en", "no_spare"))
         return
+    _say(f"{type(error).__name__}: {error}")
     handle_, said = tempfile.mkstemp(prefix="localm-repair-", suffix=".json")
     os.close(handle_)
     task = {"root": str(root), "error": describe(error), "asking": _tried == "fixed",
@@ -377,6 +411,8 @@ def _handle(error: BaseException) -> None:
     except OSError:
         text = ""
     if status != RESTART:
+        if status:
+            _say(_text("en", "failed", why=f"exit status {status}"))
         return
     again = {**os.environ, TRIED_ENV: "asked" if _tried == "fixed" else "fixed", SAID_ENV: text}
     try:

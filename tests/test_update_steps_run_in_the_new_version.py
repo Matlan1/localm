@@ -86,7 +86,8 @@ def test_a_restart_of_the_installed_or_a_newer_running_version_carries_the_steps
 def at_start(monkeypatch, updates_dir):
     """The start-time steps of cli._core with the finish and rollback recorded."""
     seen = {"rolled_back": 0, "again": []}
-    monkeypatch.delenv(_core._ROLLED_BACK_ENV, raising=False)
+    monkeypatch.delenv(start_repair.ROLLED_BACK_ENV, raising=False)
+    monkeypatch.setattr(start_repair, "_rolled_back", False)
 
     def run_again(marker):
         seen["again"].append(marker)
@@ -123,7 +124,7 @@ def test_a_runtime_step_that_fails_at_the_new_versions_start_rolls_the_update_ba
         with pytest.raises(SystemExit) as exc:
             _core._finish_pending_runtime_update("run")
         assert exc.value.code == 0
-        assert at_start["again"] == [_core._ROLLED_BACK_ENV]
+        assert at_start["again"] == [start_repair.ROLLED_BACK_ENV]
         assert updater_components.read_pending() is None
     else:
         _core._finish_pending_runtime_update("run")
@@ -148,14 +149,14 @@ def test_a_component_step_that_fails_at_the_new_versions_start_rolls_the_update_
         with pytest.raises(SystemExit) as exc:
             _core._finish_pending_component_update(command)
         assert exc.value.code == 0
-        assert at_start["again"] == [_core._ROLLED_BACK_ENV]
+        assert at_start["again"] == [start_repair.ROLLED_BACK_ENV]
     else:
         _core._finish_pending_component_update(command)
     assert at_start["rolled_back"] == (1 if rolls_back else 0)
 
 
 def test_the_command_run_again_after_a_rollback_is_not_run_a_third_time(at_start, monkeypatch):
-    monkeypatch.setenv(_core._ROLLED_BACK_ENV, "1")
+    monkeypatch.setenv(start_repair.ROLLED_BACK_ENV, "1")
     with pytest.raises(SystemExit) as exc:
         _core._roll_back_update_at_start("the runtime failed")
     assert exc.value.code == 1

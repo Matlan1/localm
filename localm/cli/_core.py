@@ -1003,17 +1003,12 @@ def _repair_start(error: Exception) -> None:
         console.print(f"localm: the repair could not run: {type(e).__name__}: {e}", markup=False)
 
 
-#: Set in the process that runs a command again after its update was rolled back.
-_ROLLED_BACK_ENV = "LOCALM_START_AFTER_ROLLBACK"
-
-
 def _roll_back_update_at_start(why: str) -> None:
     """Roll the last update back (``updater.rollback_last``: components and venv,
     runtime, code) because *why*, print each step and the outcome, and run the command
     again in a new process, which runs the code put back; its exit status ends this one.
     Exits with status 1 when the rollback fails, or when this process already is that
     second run. Never returns."""
-    import os
     from rich.markup import escape
     # Loaded before the rollback replaces the files.
     from localm import _version, start_repair, updater
@@ -1027,13 +1022,13 @@ def _roll_back_update_at_start(why: str) -> None:
                       f"{escape(str(e.reason))}). localm {escape(_version.read_version())} is "
                       "installed; `localm doctor` shows which parts disagree.[/red]")
         raise SystemExit(1) from None
-    if os.environ.pop(_ROLLED_BACK_ENV, None):
+    if start_repair.after_rollback():
         console.print(f"[yellow]localm {escape(_version.read_version())} and its parts were put "
                       "back.[/yellow]")
         raise SystemExit(1)
     console.print(f"[yellow]localm {escape(_version.read_version())} and its parts were put "
                   "back. Starting it again...[/yellow]")
-    start_repair.run_again(_ROLLED_BACK_ENV)
+    start_repair.run_again(start_repair.ROLLED_BACK_ENV)
 
 
 def console_main() -> None:

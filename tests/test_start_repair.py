@@ -45,6 +45,8 @@ def _statement(root: Path) -> None:
 def _clean(monkeypatch):
     monkeypatch.setattr(start_repair, "_tried", None)
     monkeypatch.setattr(start_repair, "_listening", False)
+    monkeypatch.setattr(start_repair, "_said", "")
+    monkeypatch.setattr(start_repair, "_rolled_back", False)
     for name in (start_repair.TRIED_ENV, start_repair.SAID_ENV, "LOCALM_CONSOLE_HIDDEN",
                  "LOCALM_RESTART_IN_PROGRESS", "LOCALM_START_AFTER_ROLLBACK"):
         monkeypatch.delenv(name, raising=False)
@@ -103,7 +105,7 @@ def test_the_spare_holds_the_code_and_scripts_and_no_pages(install):
     assert json.loads((spare / "spare.json").read_text(encoding="utf-8"))["modules"]["rich"]
 
 
-def test_the_spare_is_written_again_only_for_another_release_list(install):
+def test_the_spare_is_written_again_only_when_what_it_holds_would_differ(install):
     assert not start_repair.write_spare(install)
     _write(install, "localm/netpolicy.py", "x = 1\n")
     _statement(install)
@@ -264,6 +266,7 @@ def test_a_download_is_tried_again_for_a_server_start(install, tmp_path, monkeyp
             raise LocalmError("no", reason="no network")
         return {"repaired": list(paths), "failed": []}
     monkeypatch.setattr(integrity, "repair", repair)
+    monkeypatch.setattr(start_repair_run, "_offline", lambda: True)
     monkeypatch.setattr(start_repair_run.time, "sleep", slept.append)
     run = start_repair_run._Repair(_task(install, tmp_path))
     run.download(["localm/netpolicy.py"])
@@ -472,3 +475,109 @@ def test_a_server_that_cannot_be_built_gives_its_port_back(monkeypatch):
     with pytest.raises(AttributeError):
         portmux._run_uvicorn_on_socket(Broken, None, "127.0.0.1", 0, log_level="warning")
     assert made[0].fileno() == -1
+
+
+def test_a_second_run_never_overwrites_a_kept_copy(install, tmp_path):
+    repair = start_repair_run._Repair(_task(install, tmp_path))
+    _write(install, "localm/netpolicy.py", "mine = 1\n")
+    repair.save("localm/netpolicy.py")
+    _write(install, "localm/netpolicy.py", "the release's = 1\n")
+    repair.save("localm/netpolicy.py")
+    assert (repair.aside / "localm" / "netpolicy.py").read_text() == "mine = 1\n"
+    assert repair.aside.name.endswith(f"-{os.getpid()}")
+
+
+def test_one_repair_at_a_time(tmp_path, monkeypatch):
+    waits, order = [], []
+    holder = start_repair_run._one_at_a_time(tmp_path / "x.lock", lambda: None)
+    holder.__enter__()
+
+    def sleep(seconds):
+        order.append("waited")
+        holder.__exit__(None, None, None)
+    monkeypatch.setattr(start_repair_run.time, "sleep", sleep)
+    with start_repair_run._one_at_a_time(tmp_path / "x.lock", lambda: waits.append(1)):
+        order.append("in")
+    assert waits == [1] and order == ["waited", "in"]
+
+
+def test_files_are_not_written_while_a_rollback_holds_the_lock(install, tmp_path, monkeypatch):
+    from localm import updater
+    (install / "localm" / "netpolicy.py").unlink()
+    holder = updater._apply_lock("repair")
+    holder.__enter__()
+    seen = []
+
+    def sleep(seconds):
+        seen.append((install / "localm" / "netpolicy.py").exists())
+        holder.__exit__(None, None, None)
+    monkeypatch.setattr(start_repair_run.time, "sleep", sleep)
+    start_repair_run._Repair(_task(install, tmp_path)).replace(["localm/netpolicy.py"])
+    assert seen == [False] and (install / "localm" / "netpolicy.py").is_file()
+
+
+def test_a_missing_document_or_page_file_is_left(install, tmp_path, monkeypatch):
+    _write(install, "README.md", "x\n")
+    _statement(install)
+    (install / "README.md").unlink()
+    (install / "localm" / "plugins" / "gui" / "static" / "app.js").unlink()
+    monkeypatch.setattr(integrity, "repair", lambda *a, **kw: pytest.fail("downloaded"))
+    assert not start_repair_run._Repair(_task(install, tmp_path)).fix()
+
+
+def test_a_download_the_server_refuses_is_not_tried_again(install, tmp_path, monkeypatch):
+    tries = []
+
+    def repair(paths, **kw):
+        tries.append(1)
+        raise LocalmError("no", reason="this release has no build")
+    monkeypatch.setattr(integrity, "repair", repair)
+    monkeypatch.setattr(start_repair_run, "_offline", lambda: False)
+    start_repair_run._Repair(_task(install, tmp_path)).download(["localm/netpolicy.py"])
+    assert tries == [1]
+
+
+def test_the_spare_keeps_the_release_content_of_a_file_damaged_later(install):
+    spare = start_repair.spare_dir(install) / "localm" / "netpolicy.py"
+    _write(install, "localm/netpolicy.py", "def broken(:\n")
+    start_repair.write_spare(install)
+    assert spare.read_text() == FILES["localm/netpolicy.py"]
+
+
+def test_the_spare_of_a_first_write_over_a_damaged_file_is_renewed(tmp_path):
+    root = tmp_path / "r"
+    for rel, text in FILES.items():
+        _write(root, rel, text)
+    _statement(root)
+    _write(root, "localm/netpolicy.py", "def broken(:\n")
+    assert start_repair.write_spare(root)
+    _write(root, "localm/netpolicy.py", FILES["localm/netpolicy.py"])
+    assert start_repair.write_spare(root)
+    assert (start_repair.spare_dir(root) / "localm" / "netpolicy.py").read_text() == FILES["localm/netpolicy.py"]
+
+
+def test_no_package_step_runs_with_the_network_setting_off(install, tmp_path, monkeypatch):
+    from localm import updater
+
+    def refuse(root):
+        raise LocalmError("the network setting is off", reason="net_mode off")
+    monkeypatch.setattr(updater, "_require_deps_source", refuse)
+    monkeypatch.setattr(updater_parts, "_reinstall_deps", lambda *a, **kw: pytest.fail("installed"))
+    monkeypatch.setattr(start_repair_run, "_importable", lambda root, module: False)
+    error = {"type": "ModuleNotFoundError", "module": "rich", "name": None, "file": None}
+    with pytest.raises(LocalmError):
+        start_repair_run._Repair(_task(install, tmp_path, error=error)).missing_package()
+
+
+def test_a_byte_order_mark_is_no_damage(install):
+    (install / "localm" / "table.json").write_bytes(b"\xef\xbb\xbf" + b'{"a": 2}')
+    assert _broken(install, NOTHING) == []
+
+
+def test_what_the_process_before_left_does_not_reach_children(monkeypatch):
+    for name in (start_repair.TRIED_ENV, start_repair.SAID_ENV, start_repair.ROLLED_BACK_ENV):
+        monkeypatch.setenv(name, "1")
+    start_repair.take_marker()
+    assert not [n for n in (start_repair.TRIED_ENV, start_repair.SAID_ENV,
+                            start_repair.ROLLED_BACK_ENV) if n in os.environ]
+    assert start_repair.after_rollback() and start_repair._tried == "1"

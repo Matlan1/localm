@@ -6,6 +6,7 @@ its own, whose ``localm`` is the spare copy, and is imported nowhere else."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import json
 import os
@@ -18,13 +19,16 @@ from pathlib import Path
 from localm.start_repair import (
     _LIST,
     _RETRY_S,
+    _ROOT_FILES,
     _STATE,
     _TASK_ENV,
     _TEXT,
     RESTART,
+    _kept_in_spare,
     _language,
     _say,
     _text,
+    _version_of,
     spare_dir,
 )
 
@@ -60,10 +64,10 @@ def _parses(path: Path) -> bool:
         if path.suffix == ".py":
             ast.parse(path.read_bytes())
         elif path.suffix == ".json":
-            json.loads(path.read_text(encoding="utf-8"))
+            json.loads(path.read_text(encoding="utf-8-sig"))
         elif path.suffix == ".toml" or path.name == "uv.lock":
             import tomllib
-            tomllib.loads(path.read_text(encoding="utf-8"))
+            tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (ValueError, SyntaxError, RecursionError):
         return False
     return True
@@ -109,6 +113,12 @@ def broken_files(root: Path, spare: Path, differ: list, missing: list, error: di
     return list(dict.fromkeys(out))
 
 
+def _can_stop_a_start(rel: str) -> bool:
+    """Whether the release file *rel* is one a start loads; the pages, documents and
+    launchers are not."""
+    return _kept_in_spare(rel) or rel in _ROOT_FILES
+
+
 def _installed_versions(root: Path) -> dict:
     """``{package: version}`` from the folder names of the install's venv."""
     out: dict = {}
@@ -124,6 +134,50 @@ def _changes(before: dict, after: dict) -> list:
     """``["name old -> new", ...]`` of what differs between two :func:`_installed_versions`."""
     return [f"{name} {before.get(name, '-')} -> {after[name]}"
             for name in sorted(after) if before.get(name) != after[name]]
+
+
+def _offline() -> bool:
+    """Whether the update server cannot be reached at all."""
+    import socket
+    import urllib.parse
+
+    from localm import updater
+    parts = urllib.parse.urlsplit(updater.endpoint()[0] or "")
+    if not parts.hostname:
+        return False
+    port = parts.port or (80 if parts.scheme == "http" else 443)
+    try:
+        socket.create_connection((parts.hostname, port), 10).close()
+    except OSError:
+        return True
+    return False
+
+
+@contextlib.contextmanager
+def _one_at_a_time(path: Path, waiting):
+    """Hold the lock file *path* while the body runs, after ``waiting()`` and a wait when
+    another repair holds it. The lock ends with the process."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        told = False
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if not told:
+                    told = True
+                    waiting()
+                time.sleep(2)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _importable(root: Path, module: str) -> bool:
@@ -144,7 +198,8 @@ class _Repair:
         from localm.config import home_dir
         self.home = home_dir()
         self.language = _language(self.home)
-        self.aside = self.home / "updates" / "replaced" / time.strftime("%Y%m%d-%H%M%S")
+        self.aside = (self.home / "updates" / "replaced"
+                      / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
         self.files: list = []
         self.packages: list = []
 
@@ -169,10 +224,11 @@ class _Repair:
                 time.sleep(2)
 
     def save(self, rel: str) -> None:
-        """Keep the install's file *rel*, if it is there, before it is replaced."""
+        """Keep the install's file *rel*, if it is there, before it is replaced. A copy
+        already kept is left as it is."""
         source = self.root.joinpath(*rel.split("/"))
-        if source.is_file():
-            target = self.aside.joinpath(*rel.split("/"))
+        target = self.aside.joinpath(*rel.split("/"))
+        if source.is_file() and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
 
@@ -180,20 +236,29 @@ class _Repair:
         """Put the release's content at *paths*: from the spare copy where it has it,
         else from the signed build of this version."""
         from localm import integrity
-        manifest, _reason = integrity.statement(self.root)
-        planned, rest, failed = [], [], []
-        for rel in paths:
-            try:
-                data = self.spare.joinpath(*rel.split("/")).read_bytes()
-            except OSError:
-                data = None
-            if data is not None and hashlib.sha256(data).hexdigest() == manifest["files"][rel]["sha256"]:
-                planned.append((rel, data, False))
-            else:
-                rest.append(rel)
-            self.save(rel)
-        if planned:
-            self.files += integrity._write_planned(self.root, planned, failed, _say)
+        rest, failed = [], []
+
+        def from_the_spare() -> None:
+            # An update or a rollback holds the same lock while it changes the files.
+            manifest, _reason = integrity.statement(self.root)
+            if manifest is None or manifest["version"] != _version_of(self.spare):
+                return
+            planned = []
+            for rel in paths:
+                try:
+                    data = self.spare.joinpath(*rel.split("/")).read_bytes()
+                except OSError:
+                    data = None
+                stated = manifest["files"].get(rel, {}).get("sha256")
+                self.save(rel)
+                if data is not None and hashlib.sha256(data).hexdigest() == stated:
+                    planned.append((rel, data, False))
+                else:
+                    rest.append(rel)
+            if planned:
+                self.files += integrity._write_planned(self.root, planned, failed, _say)
+
+        self.locked(from_the_spare)
         if rest:
             self.download(rest)
         for item in failed:
@@ -213,7 +278,8 @@ class _Repair:
                 return
             except (LocalmError, integrity.IntegrityError, OSError) as e:
                 why = str(getattr(e, "reason", "") or e)
-                if network_mode() == "off" or not (self.task["server"] or self.task["person"]):
+                waits = self.task["server"] or self.task["person"]
+                if network_mode() == "off" or not waits or not _offline():
                     self.say("no_download", names=names, why=why)
                     return
                 self.say("download", names=names, why=why)
@@ -231,12 +297,15 @@ class _Repair:
             shutil.copyfile(spare_list, self.root / _LIST)
             self.files.append(_LIST)
         found = integrity.check(self.root, write_record=False)
-        return found["differ"], found["missing"]
+        return ([rel for rel in found["differ"] if _can_stop_a_start(rel)],
+                [rel for rel in found["missing"] if _can_stop_a_start(rel)])
 
     def damaged_packages(self) -> None:
-        from localm import updater_components, updater_parts
+        from localm import updater, updater_components, updater_parts
         found = updater_parts.damaged(self.root, updater_components)
         if found["names"]:
+            # Refused before anything is fetched when the network setting is off.
+            updater._require_deps_source(self.root)
             before = _installed_versions(self.root)
             self.locked(lambda: updater_parts._reinstall_deps(
                 self.root, runner=None, say=_say, found=found))
@@ -246,13 +315,14 @@ class _Repair:
         """Install the package of the module the start lacked, when the install had it
         at the last start that came up; the whole set from the lock only when that does
         not bring it."""
-        from localm import updater_parts
+        from localm import updater, updater_parts
         module = (self.task["error"].get("module") or "").split(".")[0]
         if self.task["error"].get("type") != "ModuleNotFoundError" or module in ("", "localm"):
             return
         known = json.loads((self.spare / _STATE).read_text(encoding="utf-8"))["modules"].get(module)
         if not known or _importable(self.root, module):
             return
+        updater._require_deps_source(self.root)
         before = _installed_versions(self.root)
         found = {"packages": [tuple(p) for p in known], "names": [p[0] for p in known],
                  "folders": [], "partial": [], "clear": [], "foreign": []}
@@ -317,10 +387,12 @@ def run() -> int:
     from localm.update_mechanism import restoring
     os.environ["LOCALM_HOME"] = str(restoring.data_folder(task["root"]))
     repair = _Repair(task)
-    repair.say("looking")
-    changed = False if task["asking"] else repair.fix()
-    if not changed:
-        changed = repair.ask()
+    lock = repair.root / ".localm-update" / "start-repair.lock"
+    with _one_at_a_time(lock, lambda: repair.say("waiting")):
+        repair.say("looking")
+        changed = False if task["asking"] else repair.fix()
+        if not changed:
+            changed = repair.ask()
     repair.report()
     if changed:
         repair.say("again")

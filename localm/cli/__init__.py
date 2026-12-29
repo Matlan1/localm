@@ -27,6 +27,7 @@ require_venv()
 from .. import start_repair  # noqa: E402
 
 start_repair.hook()
+start_repair.take_marker()
 
 from .. import _update_parent  # noqa: E402
 
