@@ -1099,8 +1099,6 @@ export function syncKeyChatLine() {
 
 /** The key whose rights the form shows, or null while the form makes a new one. */
 let changingKey = null;
-/** What the form showed when its boxes were taken away for a new language. */
-let keptKeyForm;
 
 function tickedKeyScopes() {
   return [...document.querySelectorAll("#key-scopes .key-scope-cb")]
@@ -1116,6 +1114,25 @@ function keyScopeBox(scope, label, extra) {
   lab.appendChild(cb);
   lab.appendChild(document.createTextNode(" " + label));
   return lab;
+}
+
+/** Draws the boxes of the form and the note above them in the language of the page.
+ *  What the form shows stays. */
+function buildKeyBoxes() {
+  const box = $("key-scopes");
+  const shown = box.childElementCount ? keyFormNow() : undefined;
+  box.replaceChildren(...KEY_SCOPES.map(([scope, labelKey]) => keyScopeBox(scope, t(labelKey), false)));
+  showKeyChange(changingKey, shown);
+  for (const id of ["key-scope-note", "key-scope-note-short"]) {
+    const old = $(id);
+    if (old) old.remove();
+  }
+  const note = el("div", "sub", t("settings.keys.scopeNote"));
+  note.id = "key-scope-note";
+  box.insertAdjacentElement("beforebegin", note);
+  const short = shortHelpFor(note, t("settings.keys.scopeNote.short"));
+  short.id = "key-scope-note-short";
+  note.after(short);
 }
 
 /** What the form shows now. */
@@ -1330,21 +1347,7 @@ export async function refreshKeysPanel() {
   const card = $("keys-card"), list = $("keys-list"), scopesBox = $("key-scopes");
   if (!card || !list || !scopesBox) return;
 
-  if (!scopesBox.childElementCount) {           // render the checkboxes once
-    for (const [scope, labelKey] of KEY_SCOPES) {
-      scopesBox.appendChild(keyScopeBox(scope, t(labelKey), false));
-    }
-    showKeyChange(changingKey, keptKeyForm);
-    keptKeyForm = undefined;
-    if (!$("key-scope-note")) {
-      const note = el("div", "sub", t("settings.keys.scopeNote"));
-      note.id = "key-scope-note";
-      scopesBox.insertAdjacentElement("beforebegin", note);
-      const short = shortHelpFor(note, t("settings.keys.scopeNote.short"));
-      short.id = "key-scope-note-short";
-      note.after(short);
-    }
-  }
+  if (!scopesBox.childElementCount) buildKeyBoxes();
 
   // The keys card is a settings SECTION; hide/show it via a class so the section
   // nav (built by buildSettingsNav) drops/re-adds its link for non-owners,
@@ -1368,7 +1371,7 @@ export async function refreshKeysPanel() {
   applyOwnerGate(isOwner, window.__LOCALM_AUTH_REQUIRED__ === false);
   const fresh = changingKey && keys.find((k) => k.id === changingKey.id);
   if (changingKey && (!fresh || String(fresh.scopes) !== String(changingKey.scopes))) {
-    showKeyChange(fresh || null);
+    showKeyChange(fresh || null, fresh && { ...keyFormNow(), scopes: fresh.scopes || [] });
   }
   const ownerKeys = $("key-owner-keys");
   ownerKeys.disabled = !mayGrantOwnerKeys;
@@ -2066,17 +2069,7 @@ export function buildSettingsNav() {
 // interface language changes.
 onLanguageReload(() => {
   buildSettingsNav();
-  // refreshKeysPanel only builds the scope checkboxes once (a real fetch cost,
-  // not just a render one - see its own comment). Clear that memo here so the
-  // language switch gets a fresh build with the new catalog, same as every
-  // other language-sensitive element on this page.
-  const scopesBox = $("key-scopes");
-  if (scopesBox && scopesBox.childElementCount) keptKeyForm = keyFormNow();
-  if (scopesBox) scopesBox.replaceChildren();
-  for (const id of ["key-scope-note", "key-scope-note-short"]) {
-    const note = $(id);
-    if (note) note.remove();
-  }
+  if ($("key-scopes")) buildKeyBoxes();
   // The schema-driven fields (CORE_FIELDS label/help, section headings) are
   // painted from fetched data, not markup, so a language switch has to
   // re-fetch and redraw them. refreshSettingsPage() is already safe to call

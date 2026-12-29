@@ -98,7 +98,7 @@ def test_the_key_and_its_browser_have_the_new_rights_at_once(client):
 
 @pytest.mark.parametrize("body", [
     {}, {"nme": "x"}, {"name": 3}, {"name": "  "}, {"scopes": "chat"}, {"scopes": [1]},
-    {"name": "\ud800"}, {"expires_in": 10 ** 400}, {"scopes_before": ["image"]}, {"expires_in": "soon"}, {"expires_in": True}, {"expires_in": -5}, {"expires_in": 0},
+    {"name": "\ud800"}, {"scopes": ["\ud800"]}, {"expires_in": 10 ** 400}, {"scopes_before": ["image"]}, {"expires_in": "soon"}, {"expires_in": True}, {"expires_in": -5}, {"expires_in": 0},
     {"expires": 99999999999}, {"expires": None, "expires_in": 60}, {"name": "x", "chat": True},
     {"scopes": ["chat"], "fs_access": "host"}, {"name": "x", "scopes": ["no:such"]}])
 def test_anything_else_is_refused_and_changes_nothing(client, body):
@@ -146,11 +146,11 @@ def test_a_change_made_for_other_rights_than_the_key_has_is_refused(client):
 @pytest.mark.parametrize("gone", ["demoted", "revoked", "expired"])
 def test_an_admin_key_that_is_none_any_more_when_it_is_written_changes_nothing(client, monkeypatch, gone):
     """Its request was admitted, then the owner's change is written first."""
-    admin = auth.create_key("laptop", ["admin"], allow_privileged=True)
     guest = auth.create_key("guest", ["chat"])
-    real = auth._edit_key
+    real, written = auth._edit_key, []
 
     def late(*args):
+        written.append(args)
         monkeypatch.setattr(auth, "_edit_key", real)
         if gone == "demoted":
             auth.change_key(admin["id"], scopes=["chat"])
@@ -161,9 +161,12 @@ def test_an_admin_key_that_is_none_any_more_when_it_is_written_changes_nothing(c
             time.sleep(0.1)
         return real(*args)
 
-    for target, body in ((admin, {"scopes": ["admin"]}), (guest, {"scopes": ["admin"]}), (guest, {"chat": False})):
+    for own, body in ((True, {"scopes": ["admin"]}), (False, {"scopes": ["admin"]}), (False, {"chat": False})):
+        admin = auth.create_key("laptop", ["admin"], allow_privileged=True)
         monkeypatch.setattr(auth, "_edit_key", late)
-        assert _change(client, admin["key"], target["id"], body).status_code in (401, 403)
+        r = _change(client, admin["key"], (admin if own else guest)["id"], body)
+        assert r.status_code == 403, r.text
+    assert len(written) == 3
     assert _stored(guest["id"])["scopes"] == ["chat"]
 
 

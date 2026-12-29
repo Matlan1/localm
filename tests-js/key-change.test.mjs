@@ -65,12 +65,13 @@ test("rights that changed meanwhile are shown, and a new language keeps what was
   p.box("image").click();
   p.el("key-name").value = "tablet";
   runScript(p.window, "setLanguageReloadOpen(true); document.dispatchEvent(new CustomEvent('localm:language', { detail: {} }));");
+  assert.deepEqual(p.ticked(), ["chat", "gone:plugin"], "before anything was read again");
   await p.window.refreshKeysPanel();
   assert.deepEqual([p.el("key-name").value, p.ticked(), p.el("key-expiry").value, p.el("key-change-ends").hidden],
     ["tablet", ["chat", "gone:plugin"], "keep", false]);
   p.keys[0] = { ...p.keys[0], scopes: ["image"] };
   await p.window.refreshKeysPanel();
-  assert.deepEqual([p.ticked(), p.window.scrolled], [["image"], 1]);
+  assert.deepEqual([p.ticked(), p.window.scrolled, p.el("key-name").value], [["image"], 1, "tablet"]);
   p.keys.shift();
   await p.window.refreshKeysPanel();
   assert.equal(p.el("key-change-title").hidden, true);
