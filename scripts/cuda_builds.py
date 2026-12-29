@@ -49,14 +49,15 @@ ARCHIVES = {
         UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-x64.tar.gz"),
     ("linux", "x64", "cuda-13"): (HYBRIDGROUP, "llama-{tag}-bin-ubuntu-cuda-13-x64.tar.gz"),
 }
-#: Further Linux archives that localm adapts: repository, name, and the toolkit of the pin.
+#: Further Linux archives that localm adapts: repository, name, the toolkit of the pin, and whether
+#: the archive is of the Linux ROCm pin (``pins._HIP_LINUX_TAG``) in place of the checked tag.
 ADAPTED = (
-    (UPSTREAM, "llama-{tag}-bin-ubuntu-rocm-{toolkit}-x64.tar.gz", "10.0"),
-    (UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-arm64.tar.gz", "13.5"),
+    (UPSTREAM, "llama-{tag}-bin-ubuntu-rocm-{toolkit}-x64.tar.gz", "10.0", True),
+    (UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-arm64.tar.gz", "13.5", False),
 )
 #: The versions a Linux library may ask for, besides those older_glibc.py judges: they are in
 #: the libraries of every system localm supports, or in those localm puts beside the engine.
-KNOWN = re.compile(r"GLIBC_.*|GLIBCXX_.*|CXXABI_.*|GCC_3\.[04]|GOMP_4\.[05]|OMP_1\.0|OPENSSL_3\.0\.0"
+KNOWN = re.compile(r"GLIBC_.*|GLIBCXX_.*|CXXABI_.*|GCC_3\.[04]|GOMP_(?:1\.0|4\.[05])|OMP_1\.0|OPENSSL_3\.0\.0"
                    r"|libcu(?:dart|blas|blasLt)\.so\.\d+")
 #: NVIDIA's libraries for a build, in an archive of their own in upstream's release.
 BUNDLES = {
@@ -175,10 +176,11 @@ def archive_name(pattern: str, tag: str, toolkit: str, names) -> str:
                 pattern.format(tag=tag, toolkit=toolkit))
 
 
-def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[str]:
-    """What *table* and *oldest_glibc* state differently from the archives of *tag*;
-    ``get(repo, name)`` returns the path of an archive, *names* are the asset names of
-    upstream's release."""
+def problems(tag: str, table: dict, oldest_glibc: tuple, hip_tag: str, get, names=()) -> list[str]:
+    """What *table* and *oldest_glibc* state differently from the archives of *tag*, and what keeps
+    those of *tag* and the Linux ROCm one of *hip_tag* from an older glibc;
+    ``get(repo, name, tag)`` returns the path of an archive, *names* are the asset names of
+    upstream's release of *tag*."""
     lines = {(*machine, line) for machine, builds in table.items() for line in builds}
     out = [f"no archive is known here for {' '.join(key)}" for key in sorted(lines - set(ARCHIVES))]
     newest = (0,)
@@ -186,7 +188,7 @@ def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[
         toolkit, code, ptx = table[key[:2]][key[2]]
         name = archive_name(pattern, tag, toolkit, names)
         try:
-            archive = get(repo, name)
+            archive = get(repo, name, tag)
             has_code, has_ptx, major, needs = read(archive)
         except (OSError, ValueError, struct.error, tarfile.TarError, zipfile.BadZipFile) as e:
             out.append(f"{name}: {e}")
@@ -199,17 +201,18 @@ def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[
             if stated != there:
                 out.append(f"{archive.name}: {what} for {there or 'nothing'}, "
                            f"the table says {stated} ({' '.join(key)})")
-    for repo, pattern, toolkit in ADAPTED:
-        name = archive_name(pattern, tag, toolkit, names)
+    for repo, pattern, toolkit, hip in ADAPTED:
+        of = hip_tag if hip else tag
+        name = archive_name(pattern, of, toolkit, names)
         try:
-            out += not_adaptable(get(repo, name))
+            out += not_adaptable(get(repo, name, of))
         except (OSError, struct.error, tarfile.TarError) as e:
             out.append(f"{name}: {e}")
     for key, pattern in BUNDLES.items():
         toolkit, code, ptx = table[key[:2]][key[2]]
         name = archive_name(pattern, tag, toolkit, names)
         try:
-            out += math_problems(get(UPSTREAM, name), f"{code} {ptx}")
+            out += math_problems(get(UPSTREAM, name, tag), f"{code} {ptx}")
         except (OSError, struct.error, tarfile.TarError, zipfile.BadZipFile) as e:
             out.append(f"{name}: {e}")
     if newest != oldest_glibc:
@@ -227,17 +230,17 @@ def check(tag: str, folder: Path | None = None, names=()) -> list[str]:
         where = folder or Path(tmp)
         where.mkdir(parents=True, exist_ok=True)
 
-        def get(repo: str, name: str) -> Path:
+        def get(repo: str, name: str, of: str) -> Path:
             path = where / name
             if not path.is_file():
                 print(f"downloading {name}", flush=True)
                 part = path.with_name(path.name + ".part")
-                url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+                url = f"https://github.com/{repo}/releases/download/{of}/{name}"
                 with verified_urlopen(url, timeout=60) as r, part.open("wb") as out:
                     shutil.copyfileobj(r, out)
                 part.replace(path)
             return path
-        return problems(tag, pins._CUDA_BUILDS, pins._CUDA_LINUX_GLIBC, get, names)
+        return problems(tag, pins._CUDA_BUILDS, pins._CUDA_LINUX_GLIBC, pins._HIP_LINUX_TAG, get, names)
 
 
 def main() -> int:

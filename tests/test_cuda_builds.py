@@ -83,14 +83,16 @@ def made(tmp_path):
         names = ["llama-b9-bin-win-cuda-12.4-x64.zip", "llama-b9-bin-win-cuda-13.6-x64.zip",
                  "llama-b9-bin-ubuntu-cuda-12.8-x64.tar.gz"]
         asked: list = []
+        tags: dict = {}
         other = b"GLIBC_2.38\0"
         math = {"cublas": ([50, 75, 86], [120]), "cublasLt": ([50], [75])}
 
         def problems(self, change=None, glibc=b"GLIBC_2.38\0", major=None):
             self.asked = []
 
-            def get(repo, name):
+            def get(repo, name, tag):
                 self.asked.append(name)
+                self.tags[name] = tag
                 key = next((k for k, (_r, pattern) in cuda_builds.ARCHIVES.items()
                             if name == cuda_builds.archive_name(
                                 pattern, "b9", self.table[k[:2]][k[2]][0], self.names)), None)
@@ -107,14 +109,21 @@ def made(tmp_path):
                 text = (f"cudart64_{cuda}.dll\0".encode() if key[0] == "win32"
                         else f"libcudart.so.{cuda}\0".encode() + glibc)
                 return _archive(tmp_path / name, {lib: _library(*chips, text)})
-            return cuda_builds.problems("b9", self.table, (2, 38), get, self.names)
+            return cuda_builds.problems("b9", self.table, (2, 38), "b7", get, self.names)
     return Made()
 
 
 def test_a_table_that_is_right_has_no_problem_and_a_new_toolkit_is_found_by_name(made):
     assert made.problems() == []
     assert "llama-b9-bin-win-cuda-13.6-x64.zip" in made.asked and len(made.asked) == 10
-    assert {"llama-b9-bin-ubuntu-rocm-10.0-x64.tar.gz", "llama-b9-bin-ubuntu-cuda-13.5-arm64.tar.gz"} <= set(made.asked)
+    assert "llama-b9-bin-ubuntu-cuda-13.5-arm64.tar.gz" in made.asked
+
+
+def test_the_linux_rocm_archive_is_read_at_the_tag_it_is_pinned_to(made):
+    made.problems()
+    rocm = "llama-b7-bin-ubuntu-rocm-10.0-x64.tar.gz"
+    assert {name for name, tag in made.tags.items() if tag != "b9"} == {rocm}
+    assert made.tags[rocm] == "b7"
 
 
 def test_a_math_library_that_does_not_serve_a_chip_of_the_table_is_named(made):
@@ -140,7 +149,8 @@ def test_a_linux_archive_that_cannot_be_adapted_to_an_older_glibc_is_named(made,
     assert len(made.problems()) == 5
 
 
-@pytest.mark.parametrize("version, known", [("OMP_1.0", True), ("GOMP_5.0", False), ("libcudart.so.13", True),
+@pytest.mark.parametrize("version, known", [("OMP_1.0", True), ("GOMP_1.0", True), ("GOMP_5.0", False),
+                                            ("libcudart.so.13", True),
                                             ("LIBNEW_1", False)])
 def test_a_need_nobody_knows_stops_the_tool(made, version, known):
     made.other = test_older_glibc.library(("f", "libnew.so.1", version))
