@@ -345,6 +345,14 @@
    "think": "",
    "finished": true,
    "asked": "on",
+   "text": "[THINK]Let me see",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
    "text": "hi",
    "line": "without"
   },
