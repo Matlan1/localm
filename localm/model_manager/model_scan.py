@@ -1048,7 +1048,8 @@ def _with_acknowledgement(registry: dict, names: list, path: Path, rec: dict) ->
 def _keep_findings(report: ScanReport, old: dict) -> dict:
     """Puts back into *report* the findings of the stored result *old* that it lacks and whose
     check was not made this time: all of them when the scan is incomplete, those about weights
-    nothing uses when their loader could not be asked. Returns what the record on *report* has
+    nothing uses when their loader could not be asked, and none about a chat template that was
+    checked in full this time. Returns what the record on *report* has
     to say about the findings that *old* counts but does not list."""
     asked = not _LOADER_NOT_ASKED.intersection(report.skipped) and not (
         report.findings and SKIP_UNUSED in report.skipped)
@@ -1056,8 +1057,10 @@ def _keep_findings(report: ScanReport, old: dict) -> dict:
         return {}
     codes = _record_codes(old) if report.incomplete else _record_codes(old) & _LOADER_FINDINGS
     own = [(f.code, readable(f.message)) for f in report.findings]
+    judged = tuple(f"{readable(where)}: the chat template " for where in report.linted)
     report.findings[:0] = [Finding(f["code"], f.get("severity") or SEVERITY_HIGH, f["message"]) for f in old["findings"]
-                           if f["code"] in codes and (f["code"], f["message"]) not in own]
+                           if f["code"] in codes and (f["code"], f["message"]) not in own
+                           and not (f["code"].startswith("template-") and f["message"].startswith(judged))]
     more = old["finding_count"] - len(old["findings"])
     if not more or not report.incomplete:
         return {}

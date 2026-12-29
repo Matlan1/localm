@@ -86,6 +86,7 @@ class ScanReport:
     ``skipped``    for each line of ``not_judged``, the code (``SKIP_...``) of the check.
     ``loader``     what an answer from a loader in the report depends on (the llama.cpp
                    runtime or the transformers version), or None when none was asked.
+    ``linted``     the names of the chat templates that were checked in full.
 
     ``verdict`` is ``findings`` when anything was found, else ``incomplete``
     when a check could not run, else ``partial`` when one was not made, else
@@ -97,6 +98,7 @@ class ScanReport:
     not_judged: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
     loader: Optional[str] = None
+    linted: set = field(default_factory=set)
 
     @property
     def severity(self) -> Optional[str]:
@@ -130,6 +132,7 @@ class ScanReport:
         self.checked.extend(other.checked)
         self.not_judged.extend(other.not_judged)
         self.skipped.extend(other.skipped)
+        self.linted |= other.linted
         if other.loader:
             self.loader = other.loader
 
@@ -558,6 +561,8 @@ def lint_into(report: ScanReport, source: str, where: str,
     *budget* an ``incomplete`` note. Returns the normalized characters linted."""
     findings, used, cut = _lint(source, where, min(budget, LINT_MAX_NORMALIZED))
     report.findings.extend(findings)
+    if not cut and len(source) <= LINT_MAX_CHARS:
+        report.linted.add(where)
     if cut and budget < LINT_MAX_NORMALIZED:
         report.incomplete.append(
             f"{where} was only partly checked: the chat templates of this model are larger "
