@@ -12,7 +12,7 @@ import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
 import { showSavedThinking, thinkingChoice } from "./chat-thinking.js";
-import { modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
+import { announcedLoadingModel, modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal } from "./memory-window.js";
 import { askReasonText, lostToFullCard, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
@@ -4486,8 +4486,11 @@ export function buildEmptyHint() {
     div.appendChild(why);
     return div;
   }
-  div.appendChild(document.createTextNode(
-    t("chat.empty.blurb", { model: modelCache.active || t("chat.empty.yourModel") })));
+  const model = modelCache.active || modelCache.resumable || announcedLoadingModel();
+  const without = model ? "" : modelCache.limited ? "chat.noModelLimited"
+    : modelCache.models.length ? "chat.empty.noModel" : "";
+  div.appendChild(document.createTextNode(without ? t(without)
+    : t("chat.empty.blurb", { model: model || t("chat.empty.yourModel") })));
   const tip = el("div", "", t("chat.empty.tip"));
   tip.style.marginTop = "10px";
   tip.style.fontSize = "13px";

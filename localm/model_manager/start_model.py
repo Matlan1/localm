@@ -9,6 +9,8 @@ import sys
 
 # start_problem() -> the words behind the model's name on the console and in the start menu.
 PROBLEM_WORDS = {"removed": "no longer in LocaLM", "file": "file not found", "kind": "cannot chat"}
+# Said by a start that loads no model because none was chosen.
+NONE_SET = "No model is set to load at start."
 
 
 def start_problem(name: str, registry: dict) -> str:
@@ -33,24 +35,22 @@ def set_at_start(name: str, problem: str) -> str:
 
 
 def print_double_click_model() -> None:
-    """Print the model the double-click chat starts: the one set to load at the start, else
-    the first chat model by name when none was ever chosen; nothing when there is none. For
-    a set model that cannot load and for a start without a model, print ":no-chat" and say
-    why on stderr."""
+    """Print the model the double-click chat starts: the one set to load at the start.
+    When none is set or the set one cannot load, print ":no-chat" and say why on stderr;
+    with none set and no chat model registered, print nothing."""
     from localm.config import load_config, load_registry
     from localm.model_ids import START_WITHOUT_MODEL
 
     from .registry import is_llm
     registry = load_registry()
-    wanted = load_config().get("start_model") or ""
-    if wanted:
-        if wanted == START_WITHOUT_MODEL:
-            why = "No model is set to load at start."
-        else:
-            problem = start_problem(wanted, registry)
-            why = set_at_start(wanted, problem) if problem else ""
-        if why:
-            print(why, "No chat was started.", file=sys.stderr)
-        print(":no-chat" if why else wanted)
-        return
-    print(next((n for n in sorted(registry) if is_llm(registry[n])), ""))
+    wanted = load_config().get("start_model") or START_WITHOUT_MODEL
+    if wanted == START_WITHOUT_MODEL:
+        if not any(is_llm(entry) for entry in registry.values()):
+            return
+        why = NONE_SET
+    else:
+        problem = start_problem(wanted, registry)
+        why = set_at_start(wanted, problem) if problem else ""
+    if why:
+        print(why, "No chat was started.", file=sys.stderr)
+    print(":no-chat" if why else wanted)

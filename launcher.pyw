@@ -1070,7 +1070,7 @@ class Launcher(tk.Tk):
         if usable or note:
             self.model.set(self._start_model if usable else NO_MODEL_LABEL)
         elif self.model.get() not in names:
-            self.model.set(models[0] if models else NO_MODEL_LABEL)
+            self.model.set(NO_MODEL_LABEL)
         self._model_changed()
 
     def _model_to_show(self) -> str:

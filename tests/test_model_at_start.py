@@ -61,12 +61,17 @@ def _held():
     return list(load_notices._NOTICES.values())
 
 
-def test_without_the_setting_the_first_one_loads(models):
+@pytest.mark.parametrize("setting", ["", START_WITHOUT_MODEL])
+def test_nothing_loads_unless_a_model_was_chosen(models, setting):
     models("beta", "alpha")
-    assert _start()[:2] == ("alpha", False)
+    said = ("", True, "No model is set to load at start.\n")
+    assert _start() == said
     _set("beta")
-    _set("")
-    assert _start()[:2] == ("alpha", False) and not _held()
+    assert _start()[:2] == ("beta", False)
+    _set(setting)
+    assert _start() == said and not _held()
+    models()
+    assert _start()[1:] == (True, "No models registered yet.\n"), "an empty list is said once"
 
 
 def test_the_set_model_loads_and_a_named_one_comes_before_it(models):
@@ -78,11 +83,8 @@ def test_the_set_model_loads_and_a_named_one_comes_before_it(models):
     assert not _held()
 
 
-def test_a_start_without_a_model_and_a_model_called_none(models):
+def test_a_model_called_none_is_a_model(models):
     models("alpha", "none")
-    _set(START_WITHOUT_MODEL)
-    picked, model_less, said = _start()
-    assert (picked, model_less) == ("", True) and "no model loaded" in said
     _set("none")
     assert _start()[:2] == ("none", False)
     assert not _held()
@@ -288,6 +290,22 @@ def test_the_menu_picks_nothing_in_place_of_a_start_model_whose_file_is_gone(
         app.destroy()
 
 
+@pytest.mark.parametrize("mode", ["gui", "serve", "chat", "coder"])
+def test_the_menu_picks_none_by_itself(launcher, models, monkeypatch, tmp_path, mode):
+    models("alpha", "beta")
+    app = _menu(launcher, monkeypatch, tmp_path, {"mode": mode})
+    try:
+        assert app.model.get() == launcher.NO_MODEL_LABEL and not app.model_warn.grid_info()
+        command = app._build_command()
+        assert command is None if mode in ("chat", "coder") else "--no-model" in command
+        app.model_display.set("beta")
+        app._model_picked()
+        app._refresh_models()
+        assert "beta" in app._build_command()
+    finally:
+        app.destroy()
+
+
 def test_the_menu_without_the_setting_and_a_chat_with_no_model_set(launcher, models, monkeypatch, tmp_path):
     models("alpha", "beta")
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "beta"})
@@ -310,7 +328,7 @@ def test_the_menu_without_the_setting_and_a_chat_with_no_model_set(launcher, mod
         app.destroy()
 
 
-@pytest.mark.parametrize("setting, picked", [("", "alpha"), ("beta", "beta"), ("odd", "odd"),
+@pytest.mark.parametrize("setting, picked", [("", ":no-chat"), ("beta", "beta"), ("odd", "odd"),
                                              ("gone", ":no-chat"), (START_WITHOUT_MODEL, ":no-chat")])
 def test_the_double_click_chat_takes_it_too(models, capsys, setting, picked):
     models("alpha", "beta", odd="unknown", aaa="embedding")
@@ -320,4 +338,9 @@ def test_the_double_click_chat_takes_it_too(models, capsys, setting, picked):
     assert out.strip() == picked
     assert err.strip() == {
         "gone": "gone (no longer in LocaLM) is set to load at start. No chat was started.",
+        "": "No model is set to load at start. No chat was started.",
         START_WITHOUT_MODEL: "No model is set to load at start. No chat was started."}.get(setting, "")
+    _set("")
+    models(aaa="embedding")
+    print_double_click_model()
+    assert capsys.readouterr() == ("", ""), "localm.bat then says how to get one"

@@ -86,18 +86,11 @@ class TestLocalmBat:
         assert os.path.normcase(probe["cwd"]) == os.path.normcase(str(here))
         assert probe["argv"] == ["add", ".\\model.gguf"]
 
-    def test_no_argument_opens_the_first_chat_model_not_an_embedder(self, tmp_path):
-        clone = make_windows_clone(tmp_path)
-        reg = {"aaa-embed": {"model_type": "embedding"}, "bbb-vae": {"model_type": "vae"},
-               "zzz-chat": {"model_type": "llm"}, "mmm-legacy": {}}
-        done, probe = run_bat(clone, [], cwd=tmp_path, registry=reg)
-        assert probe is not None, done.stdout + done.stderr
-        assert probe["argv"] == ["run", "mmm-legacy"]
-
-    def test_a_start_model_that_cannot_load_starts_no_chat(self, tmp_path):
+    def test_only_a_start_model_that_can_load_starts_a_chat(self, tmp_path):
         clone = make_windows_clone(tmp_path)
         reg = {"alpha": {}, "beta": {"gone": True}, "zeta": {}}
         for wanted, argv, said in (("zeta", ["run", "zeta"], ""),
+                                   ("", None, "No model is set to load at start."),
                                    (":none", None, "No model is set to load at start."),
                                    ("beta", None, "beta (file not found) is set to load at start.")):
             done, probe = run_bat(clone, [], cwd=tmp_path, registry=reg,

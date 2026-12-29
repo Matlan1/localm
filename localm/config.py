@@ -806,8 +806,8 @@ DEFAULT_CONFIG: dict = {
     # than preference, but kept here because LOCALM_HOME outlives the venv the
     # runtime itself is installed into.
     "llama_runtime_history": [],
-    # The chat model a server started without a MODEL loads: a registered name,
-    # START_WITHOUT_MODEL for none, or None for the first one.
+    # The chat model a server started without a MODEL loads: a registered name, or
+    # START_WITHOUT_MODEL or None for none.
     "start_model": None,
     "n_ctx": 4096,         # initial context window (grows on demand)
     "n_ctx_max": 16384,    # ceiling the window may grow to (0 = unlimited)

@@ -54,18 +54,19 @@ async function page({ start = null, problem = "", missing = "", thinking = "auto
     texts: (key) => [...pick(key).options].map((o) => o.textContent) };
 }
 
-test("Model at start offers the first one, none, and every chat model by its own name", async () => {
+test("Model at start offers none, and every chat model by its own name", async () => {
   const p = await page();
   assert.deepEqual(p.texts("start_model"),
-    ["The first one in the list", "None, I pick one myself", "alpha", "first", "none"]);
-  assert.equal(p.says("start_model"), "The first one in the list");
+    ["None, I pick one myself", "alpha", "first", "none"]);
+  assert.equal(p.says("start_model"), "None, I pick one myself", "nothing chosen is none");
+  assert.equal(p.win.settingsDirty(), false);
   assert.equal(p.row("start_model").classList.contains("view-hidden"), false, "it is in Basic");
 
   await p.choose("start_model", "alpha");
-  await p.choose("start_model", "None, I pick one myself");
   await p.choose("start_model", "none");
-  await p.choose("start_model", "The first one in the list");
-  assert.deepEqual(p.patches.map((sent) => sent.start_model), ["alpha", ":none", "none", null]);
+  await p.choose("start_model", "None, I pick one myself");
+  assert.deepEqual(p.patches.map((sent) => sent.start_model), ["alpha", "none", ":none"]);
+  assert.equal(p.says("start_model"), "None, I pick one myself");
   assert.equal(p.win.settingsDirty(), false);
 });
 
@@ -83,10 +84,10 @@ test("a start model that cannot load says why, and what the start does, until an
     const p = await page({ start: "beta", problem });
     const line = () => p.row("start_model").querySelector(".start-model-problem");
     assert.equal(p.says("start_model"), text);
-    assert.deepEqual(p.texts("start_model").slice(2), [text, "alpha", "first", "none"]);
+    assert.deepEqual(p.texts("start_model").slice(1), [text, "alpha", "first", "none"]);
     assert.equal(line().textContent, "LocaLM starts without a model.");
     assert.equal(p.win.settingsDirty(), false);
-    for (const [at, hidden] of [[3, true], [2, false]]) {
+    for (const [at, hidden] of [[2, true], [1, false]]) {
       p.pick("start_model").selectedIndex = at;
       p.pick("start_model").dispatchEvent(new p.win.Event("change", { bubbles: true }));
       assert.equal(line().hidden, hidden);
@@ -96,7 +97,7 @@ test("a start model that cannot load says why, and what the start does, until an
     assert.ok(!line() || line().hidden);
   }
   const other = await page({ start: "alpha", missing: "first" });
-  assert.deepEqual(other.texts("start_model").slice(2), ["alpha", "first (file not found)", "none"]);
+  assert.deepEqual(other.texts("start_model").slice(1), ["alpha", "first (file not found)", "none"]);
   const fine = await page({ start: "alpha" });
   assert.equal(fine.row("start_model").querySelector(".start-model-problem"), null);
 });

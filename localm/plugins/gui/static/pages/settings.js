@@ -357,12 +357,11 @@ async function chatModelRows() {
 
 /** The text of option *opt* of the select *field*: its own words in the catalog, else the
  *  words any setting uses for it, else the option itself (a name or a number). The options
- *  of start_model are model names except the first two, with why one cannot load behind it. */
+ *  of start_model are model names except the first, with why one cannot load behind it. */
 function optionText(field, opt) {
   if (field.key === "start_model") {
     const problem = opt === field.default ? field.problem : field.missing?.has(opt) && "file";
-    return opt && !opt.startsWith(":") ? startModelText(opt, problem)
-      : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
+    return opt.startsWith(":") ? fieldCatalogText(field, "option.none", opt) : startModelText(opt, problem);
   }
   return fieldCatalogText(field, `option.${opt}`,
     opt === "" ? t("settings.field.inheritOption") : tOrFirst([`settings.option.${opt}`], opt));
@@ -2580,7 +2579,8 @@ export async function refreshSettingsPage() {
     const rows = await chatModelRows();
     const stored = startField.default;
     startField.widget = "select";
-    startField.options = [...new Set(["", ":none", ...(stored ? [stored] : []), ...rows.map((m) => m.name)])];
+    startField.default = stored || ":none";
+    startField.options = [...new Set([":none", startField.default, ...rows.map((m) => m.name)])];
     startField.missing = new Set(rows.filter((m) => m.missing).map((m) => m.name));
   }
   if (myToken !== _settingsRenderToken) return;

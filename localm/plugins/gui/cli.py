@@ -58,8 +58,12 @@ def _mdns_addresses(host: str):
     return None if is_wildcard_host(host) else [host]
 
 
-def _model_less_hint(api_mode: bool) -> str:
-    """The console line shown next to "model:" when nothing is loaded yet."""
+def _model_less_hint(api_mode: bool, *, installed: bool = False) -> str:
+    """The console line shown next to "model:" when nothing is loaded yet. *installed*:
+    the registry has a model."""
+    if installed:
+        return "  model: [yellow]none - " + ("a request that names a model loads it" if api_mode
+                                             else "pick one on the Models page") + "[/yellow]"
     if api_mode:
         return ("  model: [yellow]none yet - "
                 "add one with `localm pull <name>`[/yellow]")
@@ -104,16 +108,6 @@ def _empty_registry_hint(api_mode: bool, pull_spec) -> str:
     return ("[yellow]No models registered yet.[/yellow] "
             "Opening the GUI - add one on the Models page"
             + (" (download starting)…" if pull_spec else "."))
-
-
-def _no_loadable_model_hint(api_mode: bool) -> str:
-    """Console line when the registry has entries but none is a loadable chat model."""
-    base = ("[yellow]No loadable chat models in the registry "
-            "(files missing, not a model, or type 'unknown').[/yellow]")
-    if api_mode:
-        return base
-    return base + (" Opening the GUI - fix, add, or set "
-                    "a model's type on the Models page.")
 
 
 def _engine_load_failed_hint(api_mode: bool) -> str:
@@ -850,19 +844,18 @@ def _sync_models_folder(console) -> None:
 def _model_from_settings(console, registry) -> str | None:
     """The model a start that names none loads, from the ``start_model`` setting:
     the set model when it can load (start_model.start_problem), ``""`` when it cannot or
-    when the setting is a start without a model. With none set, the first of
-    auto_chat_candidates (by name, speech-to-text models last) that get_model_info
-    resolves, or None. A set model that cannot load is said on the console and kept as
-    a load notice for the page."""
+    when none is set, and None for no model in *registry* and none set. Which of the two
+    it was is said on the console, and a set model that cannot load is kept as a load
+    notice for the page."""
     from localm.config import load_config
     from localm.model_ids import START_WITHOUT_MODEL
-    from localm.model_manager import auto_chat_candidates, get_model_info
-    from localm.model_manager.start_model import start_problem
-    wanted = load_config().get("start_model") or ""
+    from localm.model_manager.start_model import NONE_SET, start_problem
+    wanted = load_config().get("start_model") or START_WITHOUT_MODEL
     if wanted == START_WITHOUT_MODEL:
+        if not registry:
+            return None
+        console.print(f"[dim]{NONE_SET}[/dim]")
         return ""
-    if not wanted:
-        return next((n for n in auto_chat_candidates(registry) if get_model_info(n)), None)
     problem = start_problem(wanted, registry)
     if not problem:
         return wanted
@@ -881,8 +874,8 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
 
     --no-model: model "" and model_less True. No MODEL argument and an empty
     registry: model unchanged and model_less True. No MODEL argument otherwise:
-    what _model_from_settings says, with model_less True for "" and None. Both ask
-    _model_from_settings, which says that a set model cannot load.
+    what _model_from_settings says, with model_less True for "". Both ask
+    _model_from_settings, which says why no model loads.
     A MODEL argument is returned with model_less False, a ``localm pull``
     shortcut as the name of the model its pull registered
     (registry.operator_model_name). Each model-less outcome prints its console
@@ -903,8 +896,6 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
             model = picked
             if not model:
                 model_less = True
-                console.print(_no_model_flag_hint(api_mode) if model == ""
-                              else _no_loadable_model_hint(api_mode))
     else:
         from localm.model_manager.registry import operator_model_name
         model = operator_model_name(model, reg=registry)
@@ -1362,9 +1353,10 @@ def _launch_url(app, base_url: str, *, pull_spec, model_less: bool) -> str:
 
 
 def _announce_server(console, plan: _BindPlan, *, api_mode: bool, model_less: bool,
-                     model, display_name: str, model_path) -> None:
+                     model, display_name: str, model_path, installed: bool) -> None:
     """Retitle the console with the port (and the model, when one is starting),
-    then print the server banner, the model line and the stop hint."""
+    then print the server banner, the model line and the stop hint. *installed*: the
+    registry has a model."""
     from localm.console import show_url
     from localm.winconsole import set_console_title
     _wtitle = f"LocaLM  -  localhost:{plan.port}"
@@ -1374,7 +1366,7 @@ def _announce_server(console, plan: _BindPlan, *, api_mode: bool, model_less: bo
     _srv_name = "localm API server" if api_mode else "localm GUI"
     console.print(f"[bold green]{_srv_name}[/bold green] → {show_url(plan.base_url)}")
     if model_less:
-        console.print(_model_less_hint(api_mode))
+        console.print(_model_less_hint(api_mode, installed=installed))
     else:
         console.print(f"  model: [cyan]{display_name or Path(str(model_path)).stem}[/cyan]")
     console.print("  Ctrl+C to stop")
@@ -1877,10 +1869,10 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     """Open the localm web GUI - chat and the coder agent in your browser.
 
     \b
-    MODEL is optional; defaults to the model set in Settings (Model at start), or
-    to the first registered one when none is set there. With no model registered at
-    all, with --no-model, or when the set model cannot load, the GUI still opens so you can add or switch models from the
-    Models page (or pass --pull SPEC to start a download immediately):
+    MODEL is optional; defaults to the model set in Settings (Model at start). With
+    none set there, with --no-model, or when the set model cannot load, the GUI opens
+    without a model: you add or load one on the Models page (or pass --pull SPEC to
+    start a download immediately):
       localm gui
       localm gui gemma4-4b
       localm gui --no-model
@@ -1933,7 +1925,8 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     open_url = _launch_url(app, plan.base_url, pull_spec=pull_spec, model_less=model_less)
 
     _announce_server(console, plan, api_mode=api_mode, model_less=model_less,
-                     model=model, display_name=display_name, model_path=model_path)
+                     model=model, display_name=display_name, model_path=model_path,
+                     installed=bool(registry))
     mdns_advertiser, adv_name = _start_mdns(plan, isolated=isolated)
     _print_reach_hints(console, plan, adv_name, api_mode=api_mode, show_qr=show_qr)
 

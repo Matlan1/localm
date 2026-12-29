@@ -1524,12 +1524,14 @@ export function waitForModelLoad(signal) {
   });
 }
 
-/** Redraw the empty chat page when it is what the chat area shows, so it names
- *  the model that is active now instead of the one it was drawn for. */
+/** Redraw the empty chat page when it is what the chat area shows and would now say
+ *  something else, so it names the model that is active now, or that there is none. */
 function _refreshEmptyHint() {
   const box = $("chat-messages");
   const hint = box && box.children.length === 1 && box.firstElementChild;
-  if (hint && hint.classList.contains("empty-hint")) hint.replaceWith(buildEmptyHint());
+  if (!hint || !hint.classList.contains("empty-hint")) return;
+  const now = buildEmptyHint();
+  if (now.textContent !== hint.textContent) hint.replaceWith(now);
 }
 
 // Tracks whether refreshModels() has completed at least once, so the very first
@@ -1760,6 +1762,7 @@ export async function refreshModels() {
     }
     _modelsEverRefreshed = true;
     _publishActiveChange(previousActive);
+    _refreshEmptyHint();
     window.dispatchEvent(new CustomEvent("localm:models-refreshed"));
   } catch {
     setStatus("err", t("sidebar.status.serverUnreachable"));
