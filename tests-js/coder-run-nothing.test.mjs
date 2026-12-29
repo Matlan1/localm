@@ -61,7 +61,7 @@ test("a change that fails leaves the switch and says so", async () => {
 test("the last line offers to run the tests, and the click shows as a message", async () => {
   const { win, calls, s } = open();
   win.handleCoderEvent(s, { type: "final", text: "Done.", ok: true, end: "finished", changed_files: ["calc.py"],
-                            tests: { why: { group: "order", text: "your task says not to", names: [] } } });
+                            tests: { why: { group: "order", text: "your task says \"Do not run any tests.\"", names: ["Do not run any tests."] } } });
   win.handleCoderEvent(s, { type: "keep_fixing", id: "f1", tests: true });
   const btn = s.feedEl.querySelector(".feed-final button");
   assert.equal(btn.textContent, "Run the tests");

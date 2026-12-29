@@ -9,7 +9,9 @@ first on ``PYTHONPATH``; the copied venv has no site-packages, so the real
 localm is not importable there.
 
 The fake package reads its registry from ``LOCALM_PROBE_REG`` (a JSON object of
-name to entry) and, when started as ``python -m localm``, writes
+name to entry; one with ``gone`` has no file) and its settings from
+``LOCALM_PROBE_CONFIG``, holds the real ``model_ids.py`` and
+``model_manager/start_model.py``, and, when started as ``python -m localm``, writes
 ``{"cwd", "argv"}`` as JSON to ``LOCALM_PROBE_OUT`` and exits with
 ``LOCALM_PROBE_RC`` (default 0).
 """
@@ -40,11 +42,18 @@ _FAKE_CONFIG = (
     "def load_registry():\n"
     "    return json.loads(os.environ.get('LOCALM_PROBE_REG', '{}'))\n"
     "def load_config():\n"
-    "    return {}\n"
+    "    return json.loads(os.environ.get('LOCALM_PROBE_CONFIG', '{}'))\n"
 )
 _FAKE_MODEL_MANAGER = (
     "def is_llm(entry):\n"
     "    return isinstance(entry, dict) and entry.get('model_type', 'llm') == 'llm'\n"
+)
+_FAKE_REGISTRY = (
+    "from localm.model_manager import is_llm\n"
+    "def get_model_info(name, reg):\n"
+    "    return None if reg[name].get('gone') else (name, None)\n"
+    "def chat_load_refusal(name, registry):\n"
+    "    return None if is_llm(registry[name]) else 'refused'\n"
 )
 
 
@@ -76,6 +85,10 @@ def make_windows_clone(tmp_path: Path, script: str = "localm.bat", *,
     (fake / "localm" / "config.py").write_text(_FAKE_CONFIG, encoding="utf-8")
     (fake / "localm" / "model_manager" / "__init__.py").write_text(
         _FAKE_MODEL_MANAGER, encoding="utf-8")
+    (fake / "localm" / "model_manager" / "registry.py").write_text(
+        _FAKE_REGISTRY, encoding="utf-8")
+    for real in ("model_ids.py", "model_manager/start_model.py"):
+        shutil.copy2(ROOT / "localm" / real, fake / "localm" / real)
     return clone
 
 

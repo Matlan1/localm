@@ -9,7 +9,10 @@ taken from the person's request: an order to run nothing.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
+
+from .orders import lifts, orders as orders_in
 
 FINISHED = "finished"
 NOT_FINISHED = "not finished"
@@ -290,35 +293,35 @@ _TESTS = (r"(?:(?:any|all|some)\s+(?:of\s+)?)?(?:(?:the|your|my|our|these|those)
           r"(?:tests?|test\s+suite|suite)")
 _EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands"
                r"|" + _TESTS)
-_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as|since"
-         r"|for\s+(?:now|me)|before\s+I)\b))")
+_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as(?!\s+(?:an?\s+(?:\w+\s+)?)?(?:root|admin\w*|sudo|user)\b)|since"
+         r"|for\s+(?:now|me)|before\s+I|while\s+doing\s+(?:it|that))\b))")
 _ORDER = re.compile(
-    r"(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
-    r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
-    r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
+    r"^(?:(?:please|ok|so),?\s)?(?P<nothing>run\snothing)(?=(?:\sat\sall)?(?:[.!]*$|,\s(?:just|only)\s(?:edit|change|fix|write|read|look)\b))|(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
+    r"(?P<order>(?:do\s?not|don'?t|never|no\sneed\sto|^you\smust(?:\snot|n'?t)|^I\s(?:do\snot|don'?t)\swant\syou\sto)\s"
+    r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test|(?:start|launch)(?=\s(?:any|the\s(?:unit\s)?test)))\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?(?!\s+--test)))?" + _ENDS + ")", re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
                        re.IGNORECASE)
 # What a sentence is about that describes a feature, not what the agent does.
 _FEATURE = re.compile(r"\b(?:dry[- ]?run|flag|option|mode|switch|button|command[- ]line)\b", re.IGNORECASE)
+_TESTS_NAMED = re.compile(r"\b(?:tests?|suite)\b", re.IGNORECASE)
+_TEST_IN, _ONLY = re.compile("test", re.IGNORECASE), re.compile(r"\bonly\b", re.IGNORECASE)
 _LOG_LINE = re.compile(r"(?:[>|#$]|\d{4}-\d\d|\[|(?:\w+\s)?(?:ERR!|error|warning|warn|info|debug)\b)",
                        re.IGNORECASE)
-_LIFTS = re.compile(
-    r"(?:^|[,.;:!]\s?|\b(?:now|please|and|then|ok|okay|can)\s)(?:re-?)?run\s"
-    r"(?:(?:all|of|the|my|your|our|these|unit|full|whole)\s){0,4}"
-    r"(?:tests?|suite|pytest|it|them|everything)\b", re.IGNORECASE)
+# Quoted text, each pair of marks in one style.
+_QUOTED = re.compile('"[^"]*"|\u201e[^\u201e\u201c\u201d"]*[\u201c\u201d"]|\u201c[^\u201c\u201d]*\u201d|\u00bb[^\u00ab\u00bb]*\u00ab|\u00ab[^\u00ab\u00bb]*\u00bb')
 
 
 def _own_sentences(request: str) -> list[str]:
     """The sentences of *request* without code blocks, quoted text and log lines,
     each with single spaces."""
-    text = re.sub(r"```.*?(?:```|\Z)", "\n", str(request or ""), flags=re.DOTALL)
+    text = re.sub(r"```.*?(?:```|\Z)", "\n", unicodedata.normalize("NFC", str(request or "")), flags=re.DOTALL)
     found = []
     for line in text.replace("\u2019", "'").splitlines():
         line = " ".join(line.split())
         if line and not _LOG_LINE.match(line):
-            line = re.sub(r'"[^"]*"', '""', line).replace("`", "")
+            line = _QUOTED.sub('""', line).replace("`", "")
             found += re.split(r"(?<=[.!?]) ", line)
     return found
 
@@ -351,25 +354,33 @@ def no_run_order(request: str) -> Order:
     end of their sentence and at most 80 characters, else "". An order about one
     named thing ("do not run the migrations"), a condition, "without ..." and a
     statement ("the tests don't run on Windows") are none. One about everything goes
-    before one about tests only."""
+    before one about tests only. English is read here, German, Spanish and French in
+    orders.py."""
     orders, named = [], ""
-    for sentence, found in [(s, m) for s in _own_sentences(request) for m in _ORDER.finditer(s)]:
-        if _NO_ORDER.match(sentence):
-            continue
-        if found["them"] and not re.search(
-                r"\b(?:tests?|suite)\b", sentence[:found.end()], re.IGNORECASE):
-            continue
-        if found["tool"] and not _is_test_tool(found["tool"]):
-            continue
-        tests = bool(found["tool"] or re.search(r"test|suite", found["order"], re.IGNORECASE))
-        if _FEATURE.search(sentence[:found.start()]) and not tests:
-            continue
-        if re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
-            continue
-        words = sentence[found.start("order"):]
+
+    def add(sentence: str, start: int, tests: bool, tool: str) -> None:
+        nonlocal named
+        words = sentence[start:start + _QUOTE_MAX + 1]
         words = words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
         orders.append((tests, words))
-        named = named or (words if found["tool"] else "")
+        named = named or (words if tool else "")
+
+    for sentence in _own_sentences(request):
+        about, feature = _TESTS_NAMED.search(sentence), _FEATURE.search(sentence)
+        last = max((m.start() for m in _TEST_IN.finditer(sentence)), default=-1)
+        only = max((m.start() for m in _ONLY.finditer(sentence) if m.end() <= last), default=-1)     # "only ... test"
+        for found in () if _NO_ORDER.match(sentence) else _ORDER.finditer(sentence):
+            if found["them"] and not (about and about.end() <= found.end()):
+                continue
+            if found["tool"] and not _is_test_tool(found["tool"]):
+                continue
+            tests = bool(found["tool"] or re.search(r"test|suite", found["order"] or "", re.IGNORECASE))
+            if feature and feature.end() <= found.start() and not tests or only >= found.end():
+                continue
+            add(sentence, found.start("order" if found["order"] else "nothing"), tests, found["tool"])
+        for said in orders_in(sentence):
+            if not said.tool or _is_test_tool(said.tool):
+                add(sentence, *said)
     tests, words = min(orders, key=lambda order: order[0], default=(False, ""))
     return Order(words, tests, named)
 
@@ -384,7 +395,7 @@ def order_after(message: str, order: Order) -> Order:
     """The order to run nothing that holds after the person's further *message*:
     its own, and *order* with it unless the message asks to run the tests."""
     own = no_run_order(message)
-    if any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
+    if lifts(unicodedata.normalize("NFC", message)):
         return own
     first = order if order and (not own or own.tests and not order.tests) else own
     return Order(first.words, first.tests, own.named or order.named)

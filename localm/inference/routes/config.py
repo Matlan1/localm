@@ -64,6 +64,22 @@ def _scrub_media_admin_only(cfg: dict) -> None:
                 node.pop(leaf, None)
 
 
+def _start_model_problem(name: Optional[str]) -> str:
+    """start_model.start_problem for the stored ``start_model`` value *name*; "" for none,
+    for a start without a model and when the model list cannot be read. Blocking."""
+    from localm.config import ConfigUnreadable, load_registry
+    from localm.model_ids import START_WITHOUT_MODEL
+    from localm.model_manager.start_model import start_problem
+    if not name or name == START_WITHOUT_MODEL:
+        return ""
+    try:
+        return start_problem(name, load_registry())
+    except (ConfigUnreadable, OSError) as e:
+        from localm.debuglog import logger
+        logger.warning("whether the start model can load was not checked: %s", e)
+        return ""
+
+
 def _credentials_not_saved(reason: str, config_saved: bool) -> str:
     """Error detail for a credential write that failed after update_config had
     already saved the rest of the request."""
@@ -225,11 +241,17 @@ def register(app: FastAPI, ctx) -> None:
         min, max) with each non-secret field's current value as its `default`.
         Secret fields never carry a value. Owner-only fields are omitted for a
         non-owner caller; writing them through ``PATCH /v1/config`` is refused
-        with 403 regardless."""
+        with 403 regardless. ``start_model`` also has ``problem``: why the set model
+        cannot load at the start ("removed", "file" or "kind"), "" when it can, when none
+        is set, or when the model list cannot be read."""
         from localm.config import load_config
         from localm.settings_schema import schema_json
         is_owner = _hs.caller_is_operator(request)
-        return {"fields": schema_json(values=load_config(), is_owner=is_owner)}
+        config = load_config()
+        fields = schema_json(values=config, is_owner=is_owner)
+        problem = await run_in_threadpool(_start_model_problem, config.get("start_model"))
+        next(f for f in fields if f["key"] == "start_model")["problem"] = problem
+        return {"fields": fields}
 
     @app.patch("/v1/config", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def patch_config(body: dict, request: Request):

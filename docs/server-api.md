@@ -1514,7 +1514,8 @@ This needs an owner key or a key with `admin`, also on this computer.
 
 ## Knowledge (rag plugin)
 
-Scope: `rag`. These routes exist while the plugin is active. [Knowledge](rag.md) explains collections.
+Scope: `rag`, or a [smaller one](rag.md#what-another-key-may-do): `rag:search` for the lists, the details and the search, `rag:add` also to
+create, upload, add, remove and delete, of its own only. These routes exist while the plugin is active. [Knowledge](rag.md) explains collections.
 
 | Route under `/api/rag` | What it does |
 |---|---|

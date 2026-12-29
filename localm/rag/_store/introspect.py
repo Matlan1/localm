@@ -17,7 +17,11 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import _ARCHIVES, _CollectionLeftOut, only_for_owner, senders, tidy_left_out
+from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
+                      only_for_owner, opened_block, senders, tidy_left_out)
+
+# What a key other than the owner's gets of a document: no hash, size or time.
+_OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
 
 if TYPE_CHECKING:
     from localm.rag.store import Collection
@@ -30,6 +34,14 @@ class _CollectionIntrospection:
     if TYPE_CHECKING:
         def exists(self) -> bool:
             """Provided by ``Collection`` (store.py)."""
+            ...
+
+        def hidden_from(self, sender: Optional[str]) -> set:
+            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
+            ...
+
+        def _closed_sources(self, sender: Optional[str] = None) -> set:
+            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
             ...
 
     def roots(self) -> list:
@@ -50,15 +62,26 @@ class _CollectionIntrospection:
         return list(self._meta.get("docs", {}).keys())
 
     @staticmethod
-    def _has_vectors(chunks: list, vectors: Optional[list]) -> bool:
-        """"Has vectors" = whether query() will actually blend embeddings: the
-        same >=80% coverage threshold _vector_scores uses, NOT "every chunk
-        embedded". A partially-embedded collection (80-99%) still does hybrid
-        retrieval and is reported as having vectors.
+    def _has_vectors(chunks: list, vectors: Optional[list], docs: Optional[dict] = None,
+                     hidden: frozenset | set = frozenset()) -> bool:
+        """"Has vectors" = whether query() will actually blend embeddings: at least 80% of
+        the chunks have one, NOT "every chunk embedded". Of a document in *docs* that a key
+        brought which may change only what it added, a chunk without one does not count. *hidden*:
+        documents to leave out.
 
-        Shared with _save(), which caches the same value into meta.json."""
-        present = [v for v in (vectors or []) if v]
-        return bool(present) and len(present) >= 0.8 * len(chunks)
+        Shared with _save(), which caches the same value into meta.json, and with
+        _raw_cosines."""
+        docs = docs if isinstance(docs, dict) else {}
+        have = lack = 0
+        for i, chunk in enumerate(chunks):
+            source = chunk.get("source")
+            if source in hidden:
+                continue
+            if vectors and i < len(vectors) and vectors[i]:
+                have += 1
+            elif not (isinstance(docs.get(source), dict) and docs[source].get(_LIMITED)):
+                lack += 1
+        return have > 0 and have >= 0.8 * (have + lack)
 
     def stats(self) -> dict:
         docs = self._meta.get("docs", {})
@@ -73,7 +96,7 @@ class _CollectionIntrospection:
                              if isinstance(e, dict) and e.get("missing")),
             "n_roots": len(self.roots()),
             "n_chunks": len(self._chunks),
-            "has_vectors": self._has_vectors(self._chunks, self._vectors),
+            "has_vectors": self._has_vectors(self._chunks, self._vectors, docs),
             "corrupt": self.corrupt,
             # Count of chunks.jsonl lines _load() had to skip (0 if none), so a
             # caller can name a count instead of a generic "index damaged".
@@ -100,7 +123,10 @@ class _CollectionIntrospection:
         return self._docs_from_meta(self._meta)
 
     @classmethod
-    def _detail(cls, stats: dict, meta: dict, coll_dir: Path, left_out: bool = True) -> dict:
+    def _detail(cls, stats: dict, meta: dict, coll_dir: Path, left_out: bool = True,
+                sender: Optional[str] = None) -> dict:
+        if sender is not None:
+            return cls._for_key(stats, meta, sender)
         docs, archives = cls._docs_from_meta(meta), tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
         for doc in docs:
             if why := only_for_owner(doc["path"], doc, archives.get(doc["path"])):
@@ -109,6 +135,51 @@ class _CollectionIntrospection:
                 doc["sent_by"] = senders(doc)
         return {**stats, "docs": docs, **({
             "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)} if left_out else {})}
+
+    @classmethod
+    def _for_key(cls, stats: dict, meta: dict, sender: str) -> dict:
+        """``detail()`` as the key *sender* is shown it: without the documents
+        ``_hidden_in`` names, which its numbers do not count either, of every other one
+        only ``_OPEN_DOC_FIELDS``, without ``left_out``, and with ``own`` for what that key
+        added or made. Empty for a collection it is not shown (``_shown_in``)."""
+        if not _CollectionLeftOut._shown_in(meta, sender):
+            return {}
+        hidden = _CollectionLeftOut._hidden_in(meta, sender)
+        docs = cls._docs_from_meta(meta)
+        shown = [d for d in docs if d["path"] not in hidden]
+        kept_back = [d for d in docs if d["path"] in hidden]
+        opened = opened_block(meta)
+        told = {**stats, "docs": [{**{k: d[k] for k in _OPEN_DOC_FIELDS if k in d},
+                                   "own": d.get(_BY) == sender} for d in shown],
+                "own": sender in opened.get("by", ()) or not opened and meta.get(_MADE_BY) == sender,
+                "n_docs": len(shown),
+                "n_missing": stats["n_missing"] - sum(1 for d in kept_back if d.get("missing")),
+                "n_chunks": stats["n_chunks"] - sum(d.get("chunks") or 0 for d in kept_back),
+                "n_roots": len(cls._folders_for(meta, sender))}
+        if opened:
+            told.update(created=opened["at"], name=opened["name"], corrupt=False,
+                        chunks_bad_lines=0, vector_degrade_reason=None)
+        return told
+
+    @classmethod
+    def _folders_for(cls, meta: dict, sender: Optional[str]) -> list:
+        """The folders of the collection the key *sender* is told of (None: the owner, all):
+        those with a document it is shown, and those without any document, but not of a
+        collection that was opened."""
+        docs = meta.get("docs")
+        if sender is None or not isinstance(docs, dict):
+            return cls._roots_from_meta(meta)
+        hidden, opened = _CollectionLeftOut._hidden_in(meta, sender), opened_block(meta)
+        return [r for r in cls._roots_from_meta(meta)
+                if any(_below(d, r) for d in docs if d not in hidden)
+                or not opened and not any(_below(d, r) for d in hidden)]
+
+    @classmethod
+    def is_there_for(cls, name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
+        """``is_shown_to(sender)`` of the collection *name* from meta.json alone; True when
+        that cannot be read."""
+        found = cls._peek_meta(name, base) if sender is not None else None
+        return found is None or _CollectionLeftOut._shown_in(found[2], sender)
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
@@ -212,15 +283,18 @@ class _CollectionIntrospection:
 
     @classmethod
     def peek_detail(cls, name: str, base: Optional[Path] = None, *,
-                    left_out: bool = True) -> Optional[dict]:
-        """``detail(left_out=left_out)`` without a load, for the collection routes;
+                    left_out: bool = True, sender: Optional[str] = None) -> Optional[dict]:
+        """``detail(left_out=left_out, sender=sender)`` without a load, for the collection routes;
         meta.json is read once. Same None contract as peek_stats()."""
         found = cls._peek_meta(name, base)
         if found is None:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        return None if stats is None else cls._detail(stats, meta, coll_dir, left_out)
+        if stats and sender is not None and _CollectionLeftOut._hidden_in(meta, ""):
+            others = meta[_STATS_CACHE_KEY].get("others")
+            stats = {**stats, **others} if isinstance(others, dict) else None
+        return None if stats is None else cls._detail(stats, meta, coll_dir, left_out, sender)
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:
@@ -254,10 +328,11 @@ class _CollectionIntrospection:
         return True
 
     @classmethod
-    def confined_to(cls, name: str, key_roots: list, base: Optional[Path] = None
-                    ) -> Optional[bool]:
+    def confined_to(cls, name: str, key_roots: list, base: Optional[Path] = None, *,
+                    sender: Optional[str] = None) -> Optional[bool]:
         """Whether every host-filesystem document indexed into collection
-        *name* resolves under one of *key_roots*. Reads meta.json only, the
+        *name*, as far as the key *sender* is shown it, resolves under one of
+        *key_roots*. Reads meta.json only, the
         same cheap path ``peek_stats``/``peek_detail`` use.
 
         An empty *key_roots* always returns True. Otherwise: True/False from
@@ -274,13 +349,15 @@ class _CollectionIntrospection:
         docs = meta.get("docs", {})
         if not isinstance(docs, dict):
             return None
-        return cls._docs_within_roots(docs.keys(), key_roots)
+        return cls._docs_within_roots(
+            docs.keys() - _CollectionLeftOut._hidden_in(meta, sender), key_roots)
 
-    def is_confined_to(self, key_roots: list) -> bool:
+    def is_confined_to(self, key_roots: list, sender: Optional[str] = None) -> bool:
         """Whether every host-filesystem document THIS loaded instance can
         serve resolves under one of *key_roots*: every key of its docs map and
         the source of every chunk it holds, so the answer describes exactly
-        what ``query()`` returns from this instance.
+        what ``query()`` returns from this instance. Without what neither a list shows
+        nor a search finds for the key *sender*.
 
         An empty *key_roots* returns True. False when this instance's meta.json
         could not be read or its "docs" field is not an object, the cases
@@ -292,6 +369,8 @@ class _CollectionIntrospection:
             return False
         sources = set(docs)
         sources.update(str(c["source"]) for c in self._chunks if c.get("source"))
+        if sender is not None:
+            sources -= self.hidden_from(sender) & self._closed_sources(sender)
         return self._docs_within_roots(sources, key_roots)
 
     @classmethod
