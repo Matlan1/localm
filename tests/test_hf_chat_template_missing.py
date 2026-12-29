@@ -1,6 +1,7 @@
 """A chat request to an HF model without a chat template reports a clear typed
 error and the worker stays alive; an untyped exception the worker dies on is
 relayed with its own text instead of an opaque exit code."""
+import json
 import queue
 import threading
 
@@ -334,3 +335,21 @@ class TestOtherProcessorRenders:
         image = decode_image_url(_image_url())
         out = worker._single_image_inputs([image], ["k"], ["k"], "cpu")
         assert "pixel_values" in out["k"]
+
+
+@pytest.mark.parametrize("own, expected", [(None, "{{ 'from json' }}"), ("{{ 'own' }}", "{{ 'own' }}")])
+def test_chat_template_json_is_the_template_of_last_resort_for_a_loaded_model(tmp_path, own, expected):
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    from tests._hf_bigram_model import build
+
+    folder = build(tmp_path / "m", ["hi"], ("<s>", "</s>"), {}, template=own, bos="<s>", eos="</s>")
+    (folder / "chat_template.json").write_text(
+        json.dumps({"chat_template": "{{ 'from json' }}"}), encoding="utf-8")
+    worker = _hf_worker.HFWorker(str(folder), device="cpu")
+    worker.load()
+    try:
+        assert worker._tokenizer.chat_template == expected
+    finally:
+        worker.unload()
+

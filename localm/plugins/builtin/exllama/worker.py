@@ -228,10 +228,8 @@ class ExllamaWorker:
         if not (folder / "tokenizer.json").is_file() and (folder / "tokenizer.model").is_file():
             tokenizer_folder = _beside("spm_tokenizer").built_folder(self.model_path)
         self._tokenizer = AutoTokenizer.from_pretrained(tokenizer_folder, trust_remote_code=False)
-        if not self._tokenizer.chat_template:
-            # transformers reads no chat_template.json for a tokenizer; it is the template of last resort.
-            from localm.model_manager.capabilities import _json_chat_template
-            self._tokenizer.chat_template = _json_chat_template(folder / "chat_template.json")
+        from localm.inference.backends._hf_worker import _template_of_last_resort
+        _template_of_last_resort(self._tokenizer, self.model_path)
         self._stop_ids = _stop_token_ids(self.model_path, self._tokenizer)
         runtime = _V3Runtime()
         runtime.load(self.model_path, self.cache_tokens, self.device, self.fmt, tokenizer_folder)

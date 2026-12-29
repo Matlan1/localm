@@ -1060,6 +1060,17 @@ CHAT_TEMPLATE_NO_DEFAULT_MESSAGE = (
     "prompt for it.")
 
 
+def _template_of_last_resort(tokenizer, model_path) -> None:
+    """Give *tokenizer* the template of the folder's ``chat_template.json`` when it has none;
+    transformers reads that file for processors only."""
+    if tokenizer is None or getattr(tokenizer, "chat_template", None):
+        return
+    from localm.model_manager.capabilities import _json_chat_template
+    template = _json_chat_template(Path(model_path) / "chat_template.json")
+    if template is not None:
+        tokenizer.chat_template = template
+
+
 def _has_usable_template(obj) -> bool:
     """Whether *obj*'s ``chat_template`` is a non-empty string, or a dict with a
     non-empty ``default`` entry (the one ``apply_chat_template`` picks when
@@ -2231,6 +2242,7 @@ class HFWorker:
             self._processor = None
             self.processor_error = shown
             self._tokenizer = _load_text_tokenizer(tr, self.model_path, trust_remote_code)
+        _template_of_last_resort(self._tokenizer, self.model_path)
 
         # --- Model ---
         logger.debug("hf load: loading weights")
