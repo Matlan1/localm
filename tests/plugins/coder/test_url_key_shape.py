@@ -93,7 +93,7 @@ def _sent_by(call) -> bytes:
                          ids=["trailing-blank-is-sent-as-it-is", "trailing-line-break-is-taken-off"])
 def test_what_the_server_receives(key, line):
     def chat(url):
-        with pytest.raises(Exception):
+        with pytest.raises(RuntimeError):
             HTTPBackend(url, "m", api_key=key).chat([{"role": "user", "content": "hi"}])
     assert line in _sent_by(chat)
 
