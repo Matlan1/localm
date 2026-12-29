@@ -30,10 +30,10 @@ from ._core import (
               help="Serve plain HTTP even on a network bind. Built-in TLS is on "
                    "by default past loopback; this disables it (the API key then "
                    "crosses the network in cleartext - only on a trusted LAN).")
-@click.option("--tls-cert", type=click.Path(exists=True, dir_okay=False), default=None,
+@click.option("--tls-cert", type=click.Path(dir_okay=False), default=None,
               help="Use this certificate (PEM) instead of localm's built-in "
                    "local-CA cert. Requires --tls-key.")
-@click.option("--tls-key", type=click.Path(exists=True, dir_okay=False), default=None,
+@click.option("--tls-key", type=click.Path(dir_okay=False), default=None,
               help="Private key (PEM) for --tls-cert.")
 @click.option("--insecure", is_flag=True,
               help="Allow binding past loopback WITHOUT LOCALM_API_KEY set. This "

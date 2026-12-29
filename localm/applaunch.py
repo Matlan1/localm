@@ -399,6 +399,7 @@ def bare_start_command() -> tuple:
     GUI can hide it) only when this process alone holds that console and
     LOCALM_DEBUG is not set; a terminal the person also uses is never hidden."""
     env = dict(os.environ)
+    env["LOCALM_NOT_TYPED"] = "1"
     if not env.get("LOCALM_DEBUG") and _owns_console():
         env.setdefault("LOCALM_OWN_CONSOLE", "1")
     from localm import selfcmd

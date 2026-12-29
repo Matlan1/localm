@@ -55,6 +55,17 @@ def _dispatch(ctrl_type: int, cleanup) -> bool:
     return False
 
 
+def unlink_on_close(paths: set) -> bool:
+    """Remove every file in *paths*, as the set is then, when the console window closes
+    or the person logs off or shuts down. Returns True when installed; no-op off
+    Windows."""
+    def remove() -> None:
+        for path in list(paths):
+            path.unlink(missing_ok=True)
+
+    return _install_handler(remove)
+
+
 def register_console_handler(cleanup) -> bool:
     """On Windows, run *cleanup* when the console window is closed (or the user
     logs off / shuts down) - events that terminate the process WITHOUT running
@@ -64,6 +75,10 @@ def register_console_handler(cleanup) -> bool:
     process. Ctrl+C / Ctrl+Break fall through to Python's default handler so the
     normal KeyboardInterrupt stop still runs. Returns True if installed; no-op
     (False) off Windows or when no console is attached."""
+    return _install_handler(cleanup)
+
+
+def _install_handler(cleanup) -> bool:
     if sys.platform != "win32":
         return False
     try:

@@ -1707,6 +1707,9 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
         items.append(_Item(cfg, "file", "remove"))
     elif cfg.exists():
         items.append(_Item(cfg, "file", "warn", "not in the install record"))
+    seen = root / _home_cfg.SEEN_NAME
+    if seen.is_file():
+        items.append(_Item(seen, "file", "remove"))
     moved_away = bool(old_root) and not os.path.exists(old_root)
 
     def shortcut(f: str) -> _Item:

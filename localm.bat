@@ -71,6 +71,8 @@ echo %* | findstr /I /C:"--debug" >nul && set "HOLD=1"
 )
 
 :chat
+setlocal
+set "LOCALM_NOT_TYPED=1"
 if not "%LOCALM_MODEL%"=="" (
     set "MODEL=%LOCALM_MODEL%"
     goto :run

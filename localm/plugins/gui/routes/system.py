@@ -110,6 +110,14 @@ def register(app: FastAPI, ctx) -> None:
             "bind_fallback": getattr(app.state, "bind_fallback", None) or "",
         }
 
+    @app.get("/api/start-notes",
+             dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
+    async def gui_start_notes():
+        """What this server started without (startnotes.notes()): ``{"notes": [{"kind",
+        "params"}]}``."""
+        from localm import startnotes
+        return {"notes": startnotes.notes()}
+
     @app.get("/api/capabilities", dependencies=[Depends(_require_auth)])
     async def gui_capabilities(request: Request,
                                caller: Optional[set] = Depends(caller_scopes)):

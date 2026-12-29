@@ -30,6 +30,14 @@ if [ "$mode" = cli ]; then
   exec localm "$@"
 fi
 
+# A data folder a server has run with and that is empty now is waited for, before
+# the check below looks for the API key in it.
+python -P -c 'from localm import datawait; datawait.wait()' &
+waiter=$!
+trap 'kill "$waiter" 2>/dev/null; exit 143' TERM INT
+wait "$waiter" || echo "localm: could not check whether the data folder is there (see the error above)" >&2
+trap - TERM INT
+
 insecure=0
 for arg in "$@"; do
   if [ "$arg" = "--insecure" ]; then

@@ -240,6 +240,14 @@ def test_uninstall_removes_only_recorded_items(tmp_path):
     assert im.load(tmp_path) is None
 
 
+def test_uninstall_removes_the_list_of_data_folders_used(tmp_path):
+    _fake_install(tmp_path)
+    seen = tmp_path / ".localm-data-seen"
+    seen.write_text("[]", encoding="utf-8")
+    assert im.uninstall(tmp_path, purge_data=False)["ok"]
+    assert not seen.exists()
+
+
 def _keep_venv_copies(root: Path, venv: Path) -> list:
     """The folders an update's snapshots keep beside the venv, made by the real code."""
     from localm import updater_components as uc

@@ -28,6 +28,13 @@ from .. import _update_parent  # noqa: E402
 if _update_parent.wanted(__import__("sys").argv):
     raise SystemExit(_update_parent.run(__import__("sys").argv))
 
+# A server start waits for a data folder that is missing before the configuration,
+# which freezes the data paths, is imported.
+if (__import__("sys").argv[1:2] in (["gui"], ["serve"])
+        and "--help" not in __import__("sys").argv):
+    from .. import datawait
+    datawait.wait()
+
 # sys/click on the package surface for test monkeypatch.
 import sys  # noqa: F401,E402
 import click  # noqa: F401,E402

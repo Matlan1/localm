@@ -1081,6 +1081,144 @@ class TestRestart:
 
 
 # ------------------------------------------------------------------ #
+#  A start nobody typed                                              #
+# ------------------------------------------------------------------ #
+
+@contextlib.contextmanager
+def _held_for_a_while(listen=True, seconds=6.0):
+    """A held port that is let go after *seconds*, so a start that wrongly waits for
+    it ends. Yields the port."""
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    if listen:
+        held.listen(5)
+    release = threading.Timer(seconds, held.close)
+    release.start()
+    try:
+        yield held.getsockname()[1]
+    finally:
+        release.cancel()
+        held.close()
+
+
+class TestAStartNobodyTyped:
+    @pytest.fixture(autouse=True)
+    def _untyped(self, gui):
+        gui.mp.setattr("localm.startnotes.can_ask", lambda: False)
+        gui.mp.setattr(guicli, "_WAIT_FOR_NETWORK_S", 0.3)
+        gui.mp.setattr(guicli, "_WAIT_STEP_S", 0.05)
+
+    @staticmethod
+    def _kinds():
+        from localm import startnotes
+        return [n["kind"] for n in startnotes.notes()]
+
+    def test_a_model_that_is_gone_is_not_loaded(self, gui):
+        r = gui.invoke("no-such-model", "--no-browser")
+        assert r.exit_code == 0, r.output
+        assert gui.engines == []
+        assert self._kinds() == ["start_model_gone"]
+
+    def test_a_port_nobody_chose_moves_on_when_it_stays_taken(self, gui):
+        with _held_for_a_while() as port:
+            gui.mp.setenv("LOCALM_PORT_UNCHOSEN", str(port))
+            r = gui.invoke("--no-model", "--no-browser", "-p", str(port))
+        assert r.exit_code == 0, r.output
+        assert gui.serve["port"] != port
+        assert self._kinds() == ["port_moved"]
+
+    def test_a_port_that_is_held_and_does_not_answer_is_still_taken(self, gui):
+        with _held_for_a_while(listen=False) as port:
+            gui.mp.setenv("LOCALM_PORT_UNCHOSEN", str(port))
+            r = gui.invoke("--no-model", "--no-browser", "-p", str(port))
+        assert r.exit_code == 0, r.output
+        assert gui.serve["port"] != port
+        assert self._kinds() == ["port_moved"]
+
+    def test_a_taken_port_from_settings_moves_a_new_start_on_at_once(self, gui):
+        with _held_for_a_while() as taken:
+            gui.set_config(port=taken)
+            r = gui.invoke("--no-model", "--no-browser")
+        assert r.exit_code == 0, r.output
+        assert gui.serve["port"] != taken
+        assert "Waiting for port" not in r.flat
+        assert self._kinds() == []
+
+    @pytest.mark.parametrize("mark", ["LOCALM_RESTART_IN_PROGRESS",
+                                      "LOCALM_CRASH_WATCHDOG_HISTORY"])
+    def test_a_restart_leaves_the_port_from_settings_to_another_localm(self, gui, mark):
+        gui.mp.setattr(guicli, "_held_by_localm", lambda port, host: True)
+        with _held_for_a_while() as port:
+            gui.set_config(port=port)
+            gui.mp.setenv(mark, "1")
+            r = gui.invoke("--no-model", "--no-browser", "-p", str(port))
+        assert r.exit_code == 0, r.output
+        assert gui.serve["port"] != port
+        assert self._kinds() == ["port_moved"]
+
+    def test_a_restart_waits_for_a_port_from_settings_that_something_else_holds(self, gui):
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(5)
+        port = busy.getsockname()[1]
+        gui.set_config(port=port)
+        gui.mp.setenv("LOCALM_RESTART_IN_PROGRESS", "browser")
+        release = threading.Timer(1.0, busy.close)
+        release.start()
+        try:
+            r = gui.invoke("--no-model", "-p", str(port))
+        finally:
+            release.cancel()
+            busy.close()
+        assert r.exit_code == 0, r.output
+        assert gui.serve["port"] == port
+
+    def test_the_start_of_an_update_moves_on_from_a_chosen_port(self, gui):
+        with _held_for_a_while() as port:
+            gui.mp.setenv("LOCALM_UPDATE_STARTED", "u1")
+            r = gui.invoke("--no-model", "--no-browser", "-p", str(port))
+            assert os.environ.get("LOCALM_UPDATE_SERVED") == "u1"
+        assert r.exit_code == 0, r.output
+        assert gui.serve["port"] != port
+        assert self._kinds() == ["port_moved"]
+
+    def test_a_chosen_port_is_waited_for_longer_than_that(self, gui):
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        port = busy.getsockname()[1]
+        release = threading.Timer(1.0, busy.close)
+        release.start()
+        try:
+            r = gui.invoke("--no-model", "--no-browser", "-p", str(port))
+        finally:
+            release.cancel()
+            busy.close()
+        assert r.exit_code == 0, r.output
+        assert gui.serve["port"] == port
+        assert self._kinds() == []
+
+    def test_an_address_that_cannot_be_bound_leaves_this_computer_over_https(self, gui):
+        gui.mp.setenv("LOCALM_API_KEY", "a-long-random-secret")
+        r = gui.invoke("--no-model", "--no-browser", "-H", "192.0.2.1")
+        assert r.exit_code == 0, r.output
+        assert self._kinds() == ["address_unused"]
+        assert _banner(r.flat, "localm GUI", f"https://127.0.0.1:{gui.serve['port']}/")
+
+    def test_a_network_address_without_a_key_is_not_opened(self, gui):
+        r = gui.invoke("--no-model", "--no-browser", "-H", "0.0.0.0")
+        assert r.exit_code == 0, r.output
+        assert self._kinds() == ["address_unused"]
+        assert _banner(r.flat, "localm GUI", f"https://127.0.0.1:{gui.serve['port']}/")
+
+    def test_a_certificate_that_is_gone_does_not_stop_the_start(self, gui, tmp_path):
+        r = gui.invoke("--no-model", "--no-browser", "--tls-cert", str(tmp_path / "gone.pem"),
+                       "--tls-key", str(tmp_path / "gone.key"))
+        assert r.exit_code == 0, r.output
+        assert self._kinds() == ["tls_own_unused"]
+
+
+# ------------------------------------------------------------------ #
 #  --pull                                                             #
 # ------------------------------------------------------------------ #
 

@@ -133,49 +133,102 @@ def _bind_preflight_error(host: str) -> Optional[str]:
         return str(e)
 
 
+def _pair_problem(cert: str, key: str) -> Optional[tuple]:
+    """Why the certificate pair *cert*/*key* cannot be used, as ``(kind, what)`` with
+    kind "gone", "unreadable" or "damaged"; None when it loads as a certificate chain
+    with its key. A key with a password is not loaded here: at a terminal a person can
+    see, the server asks for it when it starts; otherwise the pair counts as
+    "damaged"."""
+    import ssl
+
+    from localm import startnotes
+    head = b""
+    for path in (cert, key):
+        try:
+            with open(path, "rb") as f:
+                head = f.read(65536)
+        except FileNotFoundError:
+            return "gone", f"{path} is not there"
+        except OSError as e:
+            return "unreadable", f"{path} cannot be read: {e.strerror or e}"
+    if b"ENCRYPTED" in head:
+        hidden = not startnotes.typed() and os.environ.get("LOCALM_OWN_CONSOLE")
+        if startnotes.can_ask() and not hidden:
+            return None
+        return "damaged", f"{key} needs a password and there is no terminal to type it at"
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+    except (OSError, ValueError) as e:
+        return "damaged", f"{cert} does not load with {key}: {e}"
+    return None
+
+
 def _config_tls_pair(cfg: dict):
     """The usable custom TLS pair from config, or ``None``.
 
-    ``(tls_cert, tls_key)`` when both keys are set, both files exist, and the
-    pair actually loads as a certificate chain (``SSLContext.load_cert_chain``,
-    which also proves the key matches the cert). Anything less returns None
-    with a WARNING naming what is wrong, and the caller falls back to the
-    built-in certificate, which keeps the bind encrypted rather than dead or
-    cleartext.
-
-    The CLI pair (--tls-cert/--tls-key) does NOT come through here: click
-    checks existence at parse time and a broken pair then fails uvicorn's own
-    startup."""
-    import ssl
-    from pathlib import Path
-
+    ``(tls_cert, tls_key)`` when both keys are set and the pair loads
+    (:func:`_pair_problem`). Anything else returns None with a WARNING naming what
+    is wrong and, when one of the keys is set, a start note; the caller serves with
+    the built-in certificate."""
     from rich.markup import escape
 
-    from localm.debuglog import logger
+    from localm import startnotes
     cert = str(cfg.get("tls_cert") or "").strip()
     key = str(cfg.get("tls_key") or "").strip()
     if not cert and not key:
         return None
-    problem = None
     if not (cert and key):
         problem = ("both tls_cert and tls_key must be set (only "
                    + ("tls_cert" if cert else "tls_key") + " is)")
-    elif not Path(cert).is_file():
-        problem = f"tls_cert file not found: {cert}"
-    elif not Path(key).is_file():
-        problem = f"tls_key file not found: {key}"
     else:
-        try:
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.load_cert_chain(cert, key)
+        found = _pair_problem(cert, key)
+        if found is None:
             return cert, key
-        except Exception as e:
-            problem = f"the pair does not load as a certificate chain: {e}"
+        problem = found[1]
     msg = (f"configured TLS certificate pair is unusable ({problem}) - "
            f"using localm's built-in certificate instead")
-    logger.warning(msg)
+    startnotes.note("tls_own_unused", msg)
     console.print(f"[yellow]{escape(msg)}[/yellow]")
     return None
+
+
+def _stand_in_tls(hostnames: list, why: Exception) -> tuple:
+    """A certificate under ``<home>/tmp`` for this run, with a start note."""
+    from localm import startnotes, tls
+    from localm.config import home_dir
+    pair = tls.ensure_cert(home_dir() / "tmp" / "tls-stand-in", hostnames=hostnames)
+    startnotes.note("tls_stand_in", f"the built-in certificate cannot be used ({why}); "
+                    "a stand-in serves until it can be read again.")
+    return pair
+
+
+def _built_in_tls(host) -> tuple:
+    """``(cert_path, key_path)`` of the built-in certificate for *host*. A damaged one
+    is moved aside (``tls.set_aside``) and a new one made. When the files cannot be
+    read, a stand-in under ``<home>/tmp`` serves this run and they stay as they are.
+    Either case leaves a start note."""
+    from localm import netname, startnotes, tls
+    from localm.config import home_dir
+    # Put the reachable NAMES (localm.local, <hostname>.local, the Tailscale
+    # MagicDNS name) in the cert alongside the bind IP. Best-effort; never
+    # blocks TLS.
+    hostnames = [host, *netname.cert_hostnames()]
+    try:
+        return tls.ensure_cert(home_dir(), hostnames=hostnames)
+    except tls.CADamaged as e:
+        damage = e
+    except (tls.CAUnusable, OSError) as e:
+        return _stand_in_tls(hostnames, e)
+    try:
+        kept = tls.set_aside(home_dir())
+        pair = tls.ensure_cert(home_dir(), hostnames=hostnames)
+    except (tls.CAUnusable, OSError) as e:
+        return _stand_in_tls(hostnames, e)
+    if kept is not None:
+        startnotes.note("tls_new", f"{damage} A new certificate was made; the old files "
+                        f"are in {kept}.")
+    return pair
 
 
 def _resolve_tls(host, *, no_tls, tls_cert, tls_key):
@@ -183,25 +236,36 @@ def _resolve_tls(host, *, no_tls, tls_cert, tls_key):
     ``(None, None)`` for plain HTTP.
 
     Built-in TLS: on any non-loopback bind localm mints its own local-CA
-    certificate, so the API key and all traffic are encrypted. ``--no-tls``
-    forces plain HTTP; ``--tls-cert``/``--tls-key`` override with a
-    user-supplied pair on any bind. Raises on a half-specified override; the
-    cert-generation path may raise on a broken crypto stack, and the caller
-    refuses to fall back to cleartext.
+    certificate (:func:`_built_in_tls`), so the API key and all traffic are
+    encrypted. ``--no-tls`` forces plain HTTP; ``--tls-cert``/``--tls-key``
+    override with a user-supplied pair on any bind. A pair from the command line
+    that cannot be used is replaced by the built-in certificate, on loopback too,
+    with a start note. Raises click.UsageError on a half-specified override and,
+    for a typed start, on a file that is not there. The cert-generation path may
+    raise on a broken crypto stack, and the caller refuses to fall back to
+    cleartext.
 
     The GUI-settable config keys are the persistent, flag-less forms and CLI
     flags win over all of them: ``tls_enabled`` False acts as --no-tls (only
     when --no-tls was not itself passed), and a usable ``tls_cert``/
-    ``tls_key`` pair acts as the override pair (an UNUSABLE config pair falls
-    back to the built-in cert with a warning - see _config_tls_pair; an
-    explicit CLI pair keeps its fail-hard behavior and never reads config at
-    all).
+    ``tls_key`` pair acts as the override pair (see _config_tls_pair).
     """
+    from localm import startnotes
     if tls_cert or tls_key:
         if not (tls_cert and tls_key):
             raise click.UsageError(
                 "--tls-cert and --tls-key must be provided together.")
-        return str(tls_cert), str(tls_key)
+        found = _pair_problem(str(tls_cert), str(tls_key))
+        if found is None:
+            return str(tls_cert), str(tls_key)
+        kind, what = found
+        if kind == "gone" and startnotes.typed():
+            raise click.UsageError(f"--tls-cert/--tls-key: {what}.")
+        msg = (f"the certificate given on the command line is not used ({what}); "
+               "localm serves with its built-in certificate")
+        startnotes.note("tls_own_unused", msg)
+        console.print(msg, markup=False)
+        return _built_in_tls(host)
     from localm.bindhost import is_loopback_host
     from localm.config import load_config
     cfg = load_config()
@@ -212,15 +276,7 @@ def _resolve_tls(host, *, no_tls, tls_cert, tls_key):
     pair = _config_tls_pair(cfg)
     if pair is not None:
         return pair
-    from localm import netname, tls
-    from localm.config import home_dir
-    # Put the reachable NAMES (localm.local, <hostname>.local, the Tailscale
-    # MagicDNS name) in the cert alongside the bind IP. Best-effort; never
-    # blocks TLS.
-    extra_names = netname.cert_hostnames()
-    return tls.ensure_cert(home_dir(), hostnames=[host, *extra_names])
-
-
+    return _built_in_tls(host)
 
 
 def _setup_tls_or_exit(host, *, no_tls, tls_cert, tls_key):

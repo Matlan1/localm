@@ -8,6 +8,10 @@ Installs the last release with its own setup, asks a small model one question, r
 installed packages and PyTorch are read. Exits 1 at the first step that did not do its
 work, with what the programs said; a download that does not work is named as that.
 
+Then the way the page takes: the last release's running server is asked over its API to install the
+build, with its port held while it restarts, so the build's server comes up on another one and the
+update program has to find it there; and the build's server is asked to go back.
+
 The update server is a stand-in on this machine with a certificate made for the run. The
 build is signed with a key made for the run, which the installed copy of the last release is
 told to trust; the way back is the published release with its own signature.
@@ -24,6 +28,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -42,6 +47,8 @@ PORT, UPDATES = 9107, 9443
 MODEL = ("bartowski/SmolLM2-135M-Instruct-GGUF", "SmolLM2-135M-Instruct-Q4_K_M.gguf")
 #: What ``localm update`` exits with once the update program has taken over.
 HANDED_OFF = 75
+#: The API key of the server that is updated the way the page does it.
+KEY = "real-update-throwaway-key-0123456789"
 
 
 class Wrong(Exception):
@@ -102,6 +109,37 @@ def sign(target: Path) -> str:
     Path(f"{target}.sig").write_text(json.dumps({"format": "localm-update-sig/2", "signatures": [
         {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
     return public
+
+
+def trust_key(root: Path, public: str) -> None:
+    """Tell the install in *root* to trust releases signed with *public*."""
+    trust = root / "localm" / "updater.py"
+    text, count = re.subn(r'("release": \{\s*"threshold": 1,\s*"keys": \[\s*")[0-9a-f]{64}', rf"\g<1>{public}",
+                          trust.read_text(encoding="utf-8"), count=1)
+    if count != 1:
+        raise Wrong("the key of the last release was not found")
+    trust.write_text(text, encoding="utf-8")
+    # An hour older than the file an update puts in its place: Python then compiles that one anew.
+    os.utime(trust, (time.time() - 3600,) * 2)
+
+
+def hold(port: int) -> socket.socket:
+    """Take *port* as soon as it is free and hold it until the returned socket is closed."""
+    end = time.monotonic() + 600
+    while True:
+        held = socket.socket()
+        if os.name != "nt":
+            # Connections the old server closed do not keep this bind from the port.
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            held.bind(("127.0.0.1", port))
+            held.listen(1)
+            return held
+        except OSError:
+            held.close()
+            if time.monotonic() > end:
+                raise Wrong(f"port {port} was not let go") from None
+            time.sleep(0.05)
 
 
 class Updates(http.server.BaseHTTPRequestHandler):
@@ -237,6 +275,98 @@ class Install:
             raise Wrong(f"the update ended as {state}")
         time.sleep(5)
 
+    def page(self, port: int, path: str, body: dict | None = None, limit: float = 300) -> dict:
+        """What the server on *port* answers to *path*, asked with :data:`KEY`."""
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", data=None if body is None else json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {KEY}"})
+        with urllib.request.urlopen(request, timeout=limit) as reply:
+            return json.load(reply)
+
+    def start_page(self, model: Path) -> None:
+        """Start the page's server with *model* and :data:`KEY`, and leave it running."""
+        self.env["LOCALM_API_KEY"] = KEY
+        with open(self.root.parent / "server.log", "w", encoding="utf-8") as out:
+            subprocess.Popen([str(self.localm), "gui", model.stem, "--no-browser", "--port", str(PORT)],
+                             cwd=self.root, env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        self.says(PORT, model)
+
+    def says(self, port: int, model: Path) -> None:
+        """Ask the model of the server on *port* something, waiting until it answers."""
+        said, why = "", "it did not answer"
+        end = time.monotonic() + 600
+        while not said and time.monotonic() < end:
+            try:
+                said = self.page(port, "/v1/chat/completions", {
+                    "model": model.stem, "max_tokens": 12,
+                    "messages": [{"role": "user", "content": "Say hello."}]})["choices"][0]["message"]["content"].strip()
+            except urllib.error.HTTPError as e:
+                why = f"HTTP {e.code} {e.read()[:500]!r}"
+            except OSError as e:
+                why = str(e)
+            if not said:
+                time.sleep(3)
+        if not said:
+            raise Wrong(f"no answer from the model on port {port}: {why}")
+        tell(f"   the model on port {port} says: {said!r}")
+
+    def by_the_page(self, port: int, version: str, body: dict, *, port_held: bool) -> int:
+        """Ask the server on *port* to install *version* as the page does, and wait for the update
+        program. With *port_held* the port is taken as soon as the server lets it go. Returns the
+        port the server of *version* wrote into its entry."""
+        result = self.home / "updates" / "update-result.json"
+        result.unlink(missing_ok=True)
+        reply = self.page(port, "/api/update/apply", body, limit=1800)
+        if not reply.get("applied"):
+            raise Wrong(f"the server did not take the update: {reply}")
+        held = hold(port) if port_held else None
+        try:
+            end = time.monotonic() + 1800
+            while not result.is_file() and time.monotonic() < end:
+                time.sleep(2)
+        finally:
+            if held is not None:
+                held.close()
+        if not result.is_file():
+            raise Wrong("the update program wrote no result")
+        state = json.loads(result.read_text(encoding="utf-8"))
+        if state.get("state") != "new":
+            raise Wrong(f"the update ended as {state}")
+        found = self.entry_port(version)
+        if port_held and found == port:
+            raise Wrong(f"the new server is on port {port}, which was held")
+        self.no_update_program()
+        return found
+
+    def entry_port(self, version: str) -> int:
+        """The port in the entry of the running server of *version*."""
+        for path in (self.home / "run").glob("*.json"):
+            try:
+                entry = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if entry.get("version") == version:
+                return entry["port"]
+        raise Wrong(f"no server of {version} wrote its entry")
+
+    def no_update_program(self) -> None:
+        """Wait until no update program of this install runs."""
+        import psutil
+        end = time.monotonic() + 120
+        while True:
+            left = [p.pid for p in psutil.process_iter(["cmdline"])
+                    if "update_mechanism" in " ".join(p.info["cmdline"] or [])
+                    and ".localm-update" in " ".join(p.info["cmdline"] or [])]
+            if not left:
+                return
+            if time.monotonic() > end:
+                raise Wrong(f"the update program still runs: {left}")
+            time.sleep(2)
+
+    def stop(self) -> None:
+        self.run(self.localm, "stop", ok=False, limit=180)
+        self._watchdog_ended()
+
     def answers(self, model: Path) -> None:
         """Start the page's server with *model*, ask it something, stop it."""
         log = self.root.parent / "server.log"
@@ -341,14 +471,8 @@ def main(argv: list[str]) -> int:
         install.answers(model)
         step = f"updated to {version}"
         tell(f"== {step}")
-        trust = root / "localm" / "updater.py"
-        text, count = re.subn(r'("release": \{\s*"threshold": 1,\s*"keys": \[\s*")[0-9a-f]{64}', rf"\g<1>{sign(new)}",
-                              trust.read_text(encoding="utf-8"), count=1)
-        if count != 1:
-            raise Wrong("the key of the last release was not found")
-        trust.write_text(text, encoding="utf-8")
-        # An hour older than the file the update puts in its place: Python then compiles that one anew.
-        os.utime(trust, (time.time() - 3600,) * 2)
+        public = sign(new)
+        trust_key(root, public)
         Updates.version, Updates.build = version, new
         install.update()
         nothing_taken_for_the_persons(install)
@@ -361,13 +485,30 @@ def main(argv: list[str]) -> int:
         nothing_taken_for_the_persons(install)
         look(install, last, torch)
         install.answers(model)
+        step = f"updated to {version} the way the page takes, its port held"
+        tell(f"== {step}")
+        began = time.monotonic()
+        trust_key(root, public)
+        Updates.version, Updates.build = version, new
+        install.start_page(model)
+        port = install.by_the_page(PORT, version, {}, port_held=True)
+        look(install, version, torch)
+        install.says(port, model)
+        step = f"back to {last} the way the page takes"
+        tell(f"== {step}")
+        Updates.version, Updates.build = last, old
+        port = install.by_the_page(port, last, {"version": last}, port_held=False)
+        look(install, last, torch)
+        install.says(port, model)
+        install.stop()
+        tell(f"   both ways by the page: {time.monotonic() - began:.0f} s")
     except (Wrong, subprocess.SubprocessError, OSError) as e:
         print(f"::error::{step}: {str(e).splitlines()[0][:300]}")
         tell(f"NOT DONE: {step}\n{e}")
         for log in sorted(install.home.glob("logs/*.log")):
             tell(f"--- the end of {log.name}\n{log.read_text(encoding='utf-8', errors='replace')[-3000:]}")
         return 1
-    tell("== up, started, answered, and back")
+    tell("== up, started, answered, and back, by the command and by the page")
     return 0
 
 

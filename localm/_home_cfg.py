@@ -14,6 +14,8 @@ from pathlib import Path
 
 #: The file's name in the clone root.
 NAME = "localm-home.cfg"
+#: The file in the clone root that lists the data folders a server has run with.
+SEEN_NAME = ".localm-data-seen"
 
 
 def read_line(path) -> str:

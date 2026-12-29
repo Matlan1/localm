@@ -153,6 +153,8 @@ docker exec localm-gui localm doctor
 ## Data
 
 Everything is in the `/data` volume: models, settings, keys, certificates and logs. [Your data](data.md) describes the files.
+When the same container starts again and finds the volume empty, it waits for the data instead of starting with none. A new
+container, for example after an update, starts with what the volume holds.
 
 The server runs as user id 10001. A named volume needs no preparation. If you mount a folder of the host, make it writable for that
 user:

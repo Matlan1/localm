@@ -52,6 +52,7 @@ config.json
 # Portable per-clone data dir + custom-location marker (created by setup.bat)
 home/
 localm-home.cfg
+.localm-data-seen
 
 # Throwaway LOCALM_HOME used for hermetic test runs from a worktree
 .localm-test-home/
