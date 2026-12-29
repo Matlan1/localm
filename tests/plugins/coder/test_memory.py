@@ -160,17 +160,18 @@ def test_a_cut_write_leaves_the_notes_as_they_were(tmp_path, change):
     assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
 
 
-def test_saved_notes_keep_the_systems_line_endings(tmp_path):
+def test_saved_notes_keep_the_systems_line_endings(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "linesep", "\r\n")
     notes = remember(tmp_path, "a note")
     data = notes.read_bytes()
-    assert data.count(os.linesep.encode()) == data.count(b"\\n") > 0
+    assert data.count(b"\r\n") == data.count(b"\n") > 0
 
 
 def test_forget_without_a_match_writes_nothing(tmp_path):
-    notes = tmp_path / "LOCALCODER.md"
-    notes.write_bytes(b"- some note\\n")
-    forget(tmp_path, "notpresent")
-    assert notes.read_bytes() == b"- some note\\n"
+    (tmp_path / "LOCALCODER.md").write_bytes(b"- some note\n")
+    with patch("localm.plugins.coder.memory._save_notes") as save:
+        assert forget(tmp_path, "notpresent")[1] == 0
+    save.assert_not_called()
 
 
 def test_default_memory_file(tmp_path):
