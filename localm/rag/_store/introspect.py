@@ -17,8 +17,8 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import (_ARCHIVES, _BY, _MADE_BY, _OPENED, _below, _CollectionLeftOut,
-                      only_for_owner, senders, tidy_left_out)
+from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
+                      only_for_owner, opened_block, senders, tidy_left_out)
 
 # What a key other than the owner's gets of a document: no hash, size or time.
 _OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
@@ -66,7 +66,7 @@ class _CollectionIntrospection:
                      hidden: frozenset | set = frozenset()) -> bool:
         """"Has vectors" = whether query() will actually blend embeddings: at least 80% of
         the chunks have one, NOT "every chunk embedded". Of a document in *docs* that a key
-        other than the owner's brought, a chunk without one does not count. *hidden*:
+        brought which may change only what it added, a chunk without one does not count. *hidden*:
         documents to leave out.
 
         Shared with _save(), which caches the same value into meta.json, and with
@@ -79,7 +79,7 @@ class _CollectionIntrospection:
                 continue
             if vectors and i < len(vectors) and vectors[i]:
                 have += 1
-            elif not (isinstance(docs.get(source), dict) and docs[source].get(_BY)):
+            elif not (isinstance(docs.get(source), dict) and docs[source].get(_LIMITED)):
                 lack += 1
         return have > 0 and have >= 0.8 * (have + lack)
 
@@ -148,7 +148,7 @@ class _CollectionIntrospection:
         docs = cls._docs_from_meta(meta)
         shown = [d for d in docs if d["path"] not in hidden]
         kept_back = [d for d in docs if d["path"] in hidden]
-        opened = meta.get(_OPENED) or {}
+        opened = opened_block(meta)
         told = {**stats, "docs": [{**{k: d[k] for k in _OPEN_DOC_FIELDS if k in d},
                                    "own": d.get(_BY) == sender} for d in shown],
                 "own": sender in opened.get("by", ()) or not opened and meta.get(_MADE_BY) == sender,
@@ -282,8 +282,9 @@ class _CollectionIntrospection:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        if sender is not None and meta.get(_OPENED):
-            return None    # how many vectors the key is shown is not in meta.json
+        if stats and sender is not None and _CollectionLeftOut._hidden_in(meta, ""):
+            others = meta[_STATS_CACHE_KEY].get("others")
+            stats = {**stats, **others} if isinstance(others, dict) else None
         return None if stats is None else cls._detail(stats, meta, coll_dir, left_out, sender)
 
     @staticmethod

@@ -221,7 +221,8 @@ def test_reindex_is_not_for_a_key_that_adds(kb):
 
 def test_the_owner_is_not_sent_the_hash_of_a_key(kb):
     kb.upload("adds", "mine.md", "bicycles")
-    assert kb.hash_of("adds") not in kb.ask("owner", "GET", "/kb").text
+    said = kb.ask("owner", "GET", "/kb").text
+    assert kb.hash_of("adds") not in said and '"limited"' not in said
 
 
 def test_a_scheduled_job_does_not_tell_of_a_collection_its_key_is_not_shown(kb):
@@ -312,7 +313,7 @@ def test_a_refused_delete_changes_nothing(kb, hidden_only):
     assert (rag_dir() / "vault" / "meta.json").read_bytes() == stored
 
 
-def test_an_opened_collection_looks_like_a_new_one(kb, hidden_only, tmp_path):
+def test_an_opened_collection_looks_like_a_new_one(kb, hidden_only):
     coll = Collection("vault")
     coll._vectors, coll._vec_dim = [[1.0, 0.0, 0.0]] * len(coll._chunks), 3
     coll._meta["created"] = 1000.0
@@ -325,9 +326,6 @@ def test_an_opened_collection_looks_like_a_new_one(kb, hidden_only, tmp_path):
         assert one.pop("created") > 1000 and two.pop("created")
         assert (one.pop("name"), two.pop("name")) == ("vault", "truly new")
         assert one == two, who
-    roots = [str(tmp_path / "of the key")]
-    assert Collection.confined_to("vault", roots, sender=kb.hash_of("adds")) is True
-    assert Collection.confined_to("vault", roots) is True, "an upload is no folder"
 
 
 def test_vectors_of_another_model_that_are_all_hidden_stop_no_upload(kb, hidden_only):
@@ -350,10 +348,12 @@ def test_documents_of_a_key_without_vectors_leave_the_search_by_meaning_on(kb):
         coll.add_uploads([{"filename": f"{n}.md", "data": b"bicycles %d" % n}], owner=False,
                          sender=kb.hash_of("adds"), limited=True)
     assert Collection("kb").stats()["has_vectors"] is True
+    assert kb.found("finds", "bicycles") == {f"{n}.md" for n in range(5)}, "found by their words"
     now = Collection("kb")
     assert now.query("marmalade", embed_fn=embed) and now.vector_degrade_reason is None
-    coll.add_uploads([{"filename": f"own {n}.md", "data": b"tulips %d" % n} for n in range(5)])
-    assert Collection("kb").stats()["has_vectors"] is False, "the owner's own still count"
+    coll.add_uploads([{"filename": f"full {n}.md", "data": b"tulips %d" % n} for n in range(5)],
+                     owner=False, sender=kb.hash_of("full"))
+    assert Collection("kb").stats()["has_vectors"] is False, "those of a key without a limit count"
 
 
 def test_what_the_owner_removed_stays_out_also_when_a_limited_key_names_it(kb, hidden_only):
@@ -361,6 +361,8 @@ def test_what_the_owner_removed_stays_out_also_when_a_limited_key_names_it(kb, h
     policy = {"mode": "blacklist", "allowed": [], "denied": [], "owner": False}
     done = Collection("vault").add_paths([file], sender=me, limited=True, policy=policy)
     assert done["added"] == 0 and Collection("vault").left_out()["removed"] != []
+    done = Collection("vault").add_paths([hidden_only, file], sender=me, limited=True, policy=policy)
+    assert done["stay_out"] == [str(file)]
     assert Collection("vault").add_paths([file])["added"] == 1, "the owner takes it in again"
 
 
@@ -369,3 +371,74 @@ def test_a_scheduled_resync_marks_what_it_brings_in(kb, hidden_only):
     (hidden_only / "new.md").write_text("tandems", encoding="utf-8")
     Collection("vault").resync(sender=me, policy={"mode": "blacklist", "allowed": [], "denied": [], "owner": False})
     assert {d.get("by") for d in Collection("vault").docs() if d["path"].endswith("new.md")} == {me}
+
+
+def test_what_one_limited_key_removed_another_may_bring_in(kb, hidden_only):
+    policy = {"mode": "blacklist", "allowed": [], "denied": [], "owner": False}
+    file = hidden_only / "new.md"
+    file.write_text("bicycles", encoding="utf-8")
+    one, two = kb.hash_of("adds"), kb.hash_of("other")
+    coll = Collection("vault")
+    assert coll.add_paths([file], sender=one, limited=True, policy=policy)["added"] == 1
+    assert coll.remove_doc(str(file), sender=one, limited=True)
+    assert coll.add_paths([hidden_only], sender=one, limited=True, policy=policy)["added"] == 0
+    assert coll.add_paths([file], sender=two, limited=True, policy=policy)["added"] == 1
+
+
+def test_a_deleted_collection_stays_deleted_when_the_owner_removes_the_hidden_file(kb, hidden_only):
+    kb.ask("adds", "POST", name="vault")
+    assert kb.remove("owner", "prod.env", "vault").status_code == 200
+    for who in ("adds", "full"):
+        assert kb.ask(who, "POST", name="vault").status_code == (409 if who == "adds" else 200)
+        assert kb.ask(who, "DELETE", "/vault").status_code == 200
+        assert kb.docs(who, "vault") == 404 and "vault" not in kb.names(who)
+    assert Collection("vault").roots() != [] and "vault" in kb.names("owner")
+    assert kb.ask("adds", "POST", name="vault").status_code == 200 and kb.docs("adds", "vault") == {}
+    assert kb.ask("owner", "DELETE", "/vault").status_code == 200 and not (rag_dir() / "vault").exists()
+
+
+def test_hidden_documents_outside_the_folders_of_a_key_do_not_shut_it_out(kb, tmp_path):
+    folder = tmp_path / "private"
+    folder.mkdir()
+    (folder / ".env").write_text("API_TOKEN=standin-panda", encoding="utf-8")
+    Collection("den").create().add_paths([folder / ".env"], key_files=True, named_keys=[str(folder / ".env")])
+    me, roots = kb.hash_of("adds"), [str(tmp_path / "of the key")]
+    Collection("den").create(me)
+    assert Collection.confined_to("den", roots, sender=me) is True and Collection.confined_to("den", roots) is False
+    coll = Collection("den")
+    assert coll.is_confined_to(roots, me) is True and coll.is_confined_to(roots) is False
+
+
+def test_the_list_and_the_details_count_no_hidden_vectors(kb):
+    coll = Collection("kb")
+    coll._vectors = [[1.0, 0.0, 0.0] if c["source"].endswith("prod.env") else None for c in coll._chunks]
+    coll._vec_dim = 3
+    coll._save()
+    me = kb.hash_of("full")
+    listed, loaded = Collection.peek_detail("kb", sender=me), Collection("kb").detail(sender=me)
+    assert listed == loaded and (listed["has_vectors"], listed["vector_dim"]) == (False, None)
+
+
+@pytest.mark.parametrize("bad", [7, "x", [], {"by": "x"}, {"by": [], "at": "x", "name": "n"}, {"by": ["k"]}])
+def test_a_damaged_mark_of_an_opened_collection_stops_nothing(kb, bad):
+    coll = Collection("kb")
+    coll._meta["opened"] = bad
+    coll._save()
+    assert kb.names("full") == ["kb"] and kb.docs("full") == {"plan.md": False}
+
+
+def test_a_job_of_a_key_finds_the_first_file_of_an_empty_folder(kb, tmp_path):
+    from localm.plugins.builtin.jobs import runner
+    from localm.plugins.builtin.jobs.store import Job
+    folder = tmp_path / "later"
+    folder.mkdir()
+    Collection("later").create(kb.hash_of("full")).add_paths([folder])
+    job = Job(name="j", task_kind="rag", collection="later", schedule_kind="interval", schedule=60, owner=kb.hash_of("full"))
+    assert "nothing to re-sync" not in _run(runner, job)
+
+
+def _run(runner, job):
+    try:
+        return runner._run_rag(job)
+    except runner.JobError as e:
+        return str(e)

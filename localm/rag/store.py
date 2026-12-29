@@ -68,7 +68,7 @@ from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
 from ._store.leftout import (_BY, _MADE_BY, _OPENED, _REMOVED, KeyRun, NotYours,
-                             _CollectionLeftOut, maybe_archive)
+                             _CollectionLeftOut, maybe_archive, opened_block)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
     collection_provenance_report, lexical_only_collection_names)
@@ -360,7 +360,9 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if self.exists():
                 self._load(use_cache=False)
                 if not self.is_shown_to(sender):
-                    was = self._meta.get(_OPENED) or {"by": [], "at": time.time(), "name": self.name}
+                    was = opened_block(self._meta)
+                    if not was.get("by"):
+                        was = {"by": [], "at": time.time(), "name": self.name}
                     self._meta[_OPENED] = {**was, "by": [*was["by"], sender]}
                     self._save_meta()
                 return self
@@ -377,18 +379,17 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         other keys that made one of its name when *limited*. Raises ``NotYours`` (see
         ``delete_collection``), changing nothing. Caller must hold the locks."""
         docs, hidden = self._meta["docs"], self.hidden_from(sender)
-        shown, opened = set(docs) - hidden, self._meta.get(_OPENED) or {}
+        shown, opened = set(docs) - hidden, opened_block(self._meta)
         if limited and (any(docs[d].get(_BY) != sender for d in shown)
                         or sender not in opened.get("by", [self._meta.get(_MADE_BY)])):
             raise NotYours
         if not hidden and not opened:
             return False
         self._drop_docs(shown)
-        others = [k for k in opened.get("by", ()) if limited and k != sender]
-        for block in (_OPENED,) if opened else ("roots", _REMOVED, _MADE_BY):
+        for block in () if opened else ("roots", _REMOVED, _MADE_BY):
             self._meta.pop(block, None)
-        if others:
-            self._meta[_OPENED] = {**opened, "by": others}
+        self._meta[_OPENED] = {"at": time.time(), "name": self.name, **opened,
+                               "by": [k for k in opened.get("by", ()) if limited and k != sender]}
         self._save()
         return True
 
@@ -665,12 +666,17 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         """``stats()`` plus the docs list and, with *left_out*, ``left_out()``. For the key
         *sender* what that key is shown (``_for_key``)."""
         stats = self.stats()
-        if sender is not None:
-            hidden = self.hidden_from(sender)
-            stats["has_vectors"] = self._has_vectors(self._chunks, self._vectors, self._meta.get("docs"), hidden)
-            if self._sources_with_vectors() <= hidden:
-                stats["vector_dim"] = None
+        if sender is not None and self.owner_only():
+            stats.update(self._vectors_for_others())
         return self._detail(stats, self._meta, self.dir, left_out, sender)
+
+    def _vectors_for_others(self) -> dict:
+        """``has_vectors`` and ``vector_dim`` of ``stats()`` without the documents only the
+        owner is shown."""
+        hidden = self.owner_only()
+        return {"has_vectors": self._has_vectors(self._chunks, self._vectors,
+                                                 self._meta.get("docs"), hidden),
+                "vector_dim": self._vec_dim if self._sources_with_vectors() - hidden else None}
 
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored

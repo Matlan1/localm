@@ -26,7 +26,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path
-from .leftout import (_BY, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
+from .leftout import (_BY, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
                       _CollectionLeftOut, is_key_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
@@ -59,7 +59,7 @@ _Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys", defaults=(Non
 
 def _brought_by(entry: dict) -> dict:
     """The marks of the docs *entry* that say who brought the document."""
-    return {k: entry[k] for k in (_BY, _SENT_AS) if entry.get(k)}
+    return {k: entry[k] for k in (_BY, _LIMITED, _SENT_AS) if entry.get(k)}
 
 
 def _sha256_file(path: Path) -> str:
@@ -454,8 +454,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         n_unread = len(not_indexed)
         before = self._left_out_state()
         if limited:
-            keys.stay_out.update(f for f in files if keys.kept_out_by_another(f))
-            files = [f for f in files if f not in keys.stay_out]
+            keys.stay_out.update(str(f) for f in files if keys.kept_out_by_another(f))
+            files = [f for f in files if str(f) not in keys.stay_out]
         keys.take_back(files)
         meta_dirty = keys.mark_documents()
         if not files:
@@ -611,7 +611,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
-                **_brought_by(known if known else {_BY: sender}),
+                **_brought_by(known if known else {_BY: sender, _LIMITED: limited}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
@@ -923,7 +923,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **keys.upload_marks(key, digest, text, key in closed, sender),
                 **_brought_by(known if known and known.get("hash") == digest else
-                              {_BY: sender, _SENT_AS: filename if renamed else None}),
+                              {_BY: sender, _LIMITED: limited,
+                               _SENT_AS: filename if renamed else None}),
             }
             _finished(n_done, f"indexed {filename} "
                               f"({count_noun(len(new_chunks), 'chunk')})")

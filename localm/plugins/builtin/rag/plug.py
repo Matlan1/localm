@@ -455,11 +455,11 @@ def _make_self_transcribe_audio(self_url: str):
     return _transcribe
 
 
-def _share_only(report):
-    """*report* (``_job_progress``) without lines, and with the progress in percent: for a
-    job whose numbers count documents its caller is not shown."""
+def _share_only(report, shown: bool):
+    """*report* (``_job_progress``) without lines, and with the progress in percent, or
+    none unless *shown*: for a job whose numbers count documents its caller is not shown."""
     def _cb(text: str, *, phase=None, done=None, total=None, unit=None) -> None:
-        percent = round(100 * done / total) if done is not None and total else None
+        percent = round(100 * done / total) if shown and done is not None and total else None
         report("", phase=phase, done=percent, total=100 if percent is not None else None)
     return _cb
 
@@ -1123,7 +1123,8 @@ async def rag_detail(name: str, request: Request):
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
     for doc in peeked["docs"] if sender is None else ():
-        doc.pop("by", None)
+        for mark in ("by", "limited"):
+            doc.pop(mark, None)
         if "sent_by" in doc:
             doc["sent_by"] = len(doc["sent_by"])
     return peeked
@@ -1550,7 +1551,9 @@ async def rag_reembed(name: str, request: Request):
     coll = await _get_collection_off_loop(name)
     _require_rag_confinement(name, request)
     jobs = _require_jobs(request)
-    owner = _caller(request)["sender"] is None
+    sender = _caller(request)["sender"]
+    owner = sender is None
+    shown = not coll.hidden_from(sender).issuperset(coll.documents())
     self_embed, _, _ = _self_services(request)
     if self_embed is None:
         raise HTTPException(
@@ -1564,7 +1567,7 @@ async def rag_reembed(name: str, request: Request):
         try:
             result = coll.reembed(
                 embed_fn=self_embed,
-                on_progress=_job_progress(job) if owner else _share_only(_job_progress(job)))
+                on_progress=_job_progress(job) if owner else _share_only(_job_progress(job), shown))
         except (ValueError, RuntimeError, CollectionLockedError) as e:
             # reembed only swaps the index in after the whole set is computed and
             # validated, so the previous one is intact.
@@ -1575,8 +1578,8 @@ async def rag_reembed(name: str, request: Request):
         # below.
         job.mark_outcome("done")
         job.push({"type": "line",
-                  "text": (f"done: {_counted(result['chunks'], 'chunk') + ' ' if owner else ''}re-embedded at "
-                           f"{result['dim']} dimensions with {result['model']}")})
+                  "text": (f"done: {_counted(result['chunks'], 'chunk')} re-embedded at "
+                           f"{result['dim']} dimensions with {result['model']}") if owner else "done: re-embedded"})
         return True
 
     from localm.inference.http_server import principal_id

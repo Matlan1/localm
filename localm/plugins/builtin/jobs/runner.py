@@ -901,8 +901,8 @@ def _run_rag(job: Job) -> str:
         raise JobRefused(
             f"The key that created this job is confined to RAG folders that do "
             f"not cover every document in '{name}', so the job was not run")
-    if (not coll.roots() and not coll.documents()
-            or sender is not None and coll.hidden_from(sender).issuperset(coll.documents())):
+    docs = coll.documents()
+    if not docs and not coll.roots() or docs and coll.hidden_from(sender).issuperset(docs):
         return (f"'{name}' has nothing to re-sync: no indexed folders and no "
                 f"documents. Index a folder first "
                 f"(localm rag add {name} <folder>).")

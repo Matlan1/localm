@@ -67,6 +67,14 @@ class _CollectionFiles:
         dir: Path
         _meta: dict
 
+        def owner_only(self) -> set:
+            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
+            ...
+
+        def _vectors_for_others(self) -> dict:
+            """Provided by ``Collection`` (store.py)."""
+            ...
+
         def _discard_rejected_vectors(self, why: str) -> None:
             """Provided by ``_CollectionSidecar`` (sidecar.py)."""
             ...
@@ -459,6 +467,7 @@ class _CollectionFiles:
             # Lets a listing-time caller compare against the currently active
             # embedding model WITHOUT loading anything.
             "vector_dim": self._vec_dim,
+            **({"others": self._vectors_for_others()} if self.owner_only() else {}),
         }
 
     def _vector_index_complete(self) -> bool:

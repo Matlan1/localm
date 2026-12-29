@@ -45,11 +45,13 @@ _KEY_FILE = "key_file"
 # that sent exactly this content too and may search it as well.
 _SENT_BY = "sent_by"
 
-# In a docs entry: the key (``principal_id``) that brought the document, and the file name
-# it was sent under when the document has another. In meta.json: the key that made the
-# collection, and, when a key made one of this name although one with only documents it is
-# not shown was there, {"by": the keys, "at": when first, "name": as typed}.
+# In a docs entry: the key (``principal_id``) that brought the document, whether that key
+# may change only what it added, and the file name it was sent under when the document has
+# another. In meta.json: the key that made the collection, and, of one that a key deleted
+# or made although it was there with only documents that key is not shown, {"by": the keys
+# it is open to, "at": when first, "name": as typed}.
 _BY = "by"
+_LIMITED = "limited"
 _SENT_AS = "sent_as"
 _MADE_BY = "made_by"
 _OPENED = "opened"
@@ -132,6 +134,15 @@ def tidy_left_out(meta: dict) -> dict:
         elif name != _CHOSEN_KEYS and any(not isinstance(r, dict) for r in meta.get(name, {}).values()):
             meta[name] = {p: rec for p, rec in meta[name].items() if isinstance(rec, dict)}
     return meta
+
+
+def opened_block(meta: dict) -> dict:
+    """The ``_OPENED`` block of *meta*; empty when there is none or it is damaged."""
+    block = meta.get(_OPENED)
+    if (isinstance(block, dict) and isinstance(block.get("by"), list)
+            and isinstance(block.get("at"), (int, float)) and isinstance(block.get("name"), str)):
+        return block
+    return {}
 
 
 def _groups(items: list) -> dict:
@@ -235,10 +246,10 @@ class KeyRun:
                 and str(path) not in self._block("docs"))
 
     def kept_out_by_another(self, path: Path) -> bool:
-        """Whether *path* was removed by somebody else than the key ``limited_to``, which
-        may not take it in again."""
+        """Whether *path* was removed by somebody who may remove everything, so that the key
+        ``limited_to`` may not take it in again."""
         rec = self._block(_REMOVED).get(str(path))
-        return (rec is not None and rec.get(_BY) != self.limited_to
+        return (rec is not None and _BY not in rec
                 and str(path) not in self._block("docs"))
 
     def take_back(self, files: list) -> None:
@@ -527,15 +538,16 @@ class _CollectionLeftOut:
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when it holds only
-        documents that key is not shown, unless the key made one of this name since."""
+        documents that key is not shown, and not when it is empty and a key deleted it,
+        unless the key made one of this name since."""
         return self._shown_in(self._meta, sender)
 
     @classmethod
     def _shown_in(cls, meta: dict, sender: Optional[str]) -> bool:
-        docs = meta.get("docs")
-        return (sender is None or not isinstance(docs, dict) or not docs
-                or sender in (meta.get(_OPENED) or {}).get("by", ())
-                or len(cls._hidden_in(meta, sender)) < len(docs))
+        docs, opened = meta.get("docs"), opened_block(meta)
+        if sender is None or not isinstance(docs, dict) or sender in opened.get("by", ()):
+            return True
+        return len(cls._hidden_in(meta, sender)) < len(docs) if docs else not opened
 
     def _upload_key(self, filename: str, digest: str, sender: Optional[str],
                     limited: bool) -> str:
