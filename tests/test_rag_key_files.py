@@ -782,7 +782,7 @@ class TestCollectionsFromBefore:
         assert f"{FAKE}id_rsa" in _text(old) and f"{FAKE}.env" in _text(old)
         assert "b.zip" not in _left(old)
 
-    @pytest.mark.parametrize("block", ["archive_keys", "left_out", "chosen_keys"])
+    @pytest.mark.parametrize("block", ["archive_keys", "left_out", "chosen_keys", "removed"])
     def test_a_block_that_is_no_object_is_dropped(self, coll, docs, block):
         coll.add_paths([docs])
         meta = coll.dir / "meta.json"
@@ -924,6 +924,184 @@ class TestUploads:
     def test_another_keys_upload_goes_in_whole(self, coll, tmp_path):
         res = coll.add_uploads(self._up(tmp_path), owner=False)
         assert f"{FAKE}server.pem" in _text(coll) and "left_out_keys" not in res
+
+
+class TestRemoved:
+    """A document that was removed stays out of its folder until the file itself is named."""
+
+    @pytest.fixture
+    def out(self, coll, docs):
+        """Everything in *docs* is added, then notes.md, .env and box.zip are removed."""
+        _zip(docs / "box.zip", "a.md", "id_rsa")
+        (docs / "plan.md").write_text("plan", encoding="utf-8")
+        coll.add_paths([docs], key_files=True)
+        for n in ("notes.md", ".env", "box.zip"):
+            assert coll.remove_doc(str((docs / n).resolve()))
+        return coll
+
+    @staticmethod
+    def _out(coll) -> set:
+        return {Path(p).name for p in coll.left_out()["removed"]}
+
+    @pytest.mark.parametrize("how", ["add", "force", "key_files", "parent", "resync", "look", "other", "repair"])
+    def test_no_run_over_the_folder_takes_it_in(self, out, docs, other, how):
+        known = [d for d in out.documents()]
+        run = {"add": lambda: out.add_paths([docs]), "force": lambda: out.add_paths([docs], force=True),
+               "key_files": lambda: out.add_paths([docs], key_files=True),
+               "parent": lambda: out.add_paths([docs.parent / "docs" / "..", docs]),
+               "resync": out.resync, "look": out.look, "other": lambda: out.add_paths([docs], policy=other),
+               "repair": lambda: out.add_paths(known, force=True, known_only=True)}[how]
+        res = run()
+        assert _names(out) == {"plan.md", "id_rsa", "passwords.txt"}
+        assert self._out(out) == {"notes.md", "box.zip"} and set(_left(out)) == {".env"}
+        if how not in ("look", "repair"):
+            assert {Path(p).name for p in res["stay_out"]} == {"notes.md", "box.zip"}
+
+    def test_naming_the_file_takes_it_in_for_good(self, out, docs):
+        out.add_paths([docs / "notes.md", docs / "box.zip", docs / ".env"])
+        assert {"notes.md", "box.zip", ".env"} <= _names(out) and self._out(out) == set()
+        assert _left(out) == {"box.zip": ["id_rsa"]} and f"{FAKE}id_rsa" not in _text(out).replace(
+            (docs / "sub" / "id_rsa").read_text("utf-8"), "")
+        out.resync()
+        assert {"notes.md", "box.zip", ".env"} <= _names(out)
+
+    def test_a_file_removed_while_a_repair_waits_stays_out(self, coll, docs):
+        coll.add_paths([docs])
+        known = coll.documents()
+        coll.remove_doc(str((docs / "notes.md").resolve()))
+        coll.add_paths(known, force=True, known_only=True)
+        assert _names(coll) == set() and self._out(coll) == {"notes.md"}
+
+    def test_while_it_is_not_on_the_disk_it_is_not_listed_but_stays_out(self, out, docs):
+        text = (docs / "notes.md").read_text("utf-8")
+        (docs / "notes.md").unlink()
+        out.look()
+        assert self._out(out) == {"box.zip"}
+        (docs / "notes.md").write_text(text + " changed", encoding="utf-8")
+        out.resync()
+        assert "notes.md" not in _names(out) and self._out(out) == {"notes.md", "box.zip"}
+
+    def test_a_folder_that_is_away_changes_nothing(self, out, docs):
+        docs.rename(docs.parent / "away")
+        out.resync()
+        assert self._out(out) == {"notes.md", "box.zip"}
+        (docs.parent / "away").rename(docs)
+        out.resync()
+        assert "notes.md" not in _names(out)
+
+    def test_a_removed_folder_that_comes_back_is_new(self, out, docs):
+        root = str(docs.resolve())
+        docs.rename(docs.parent / "away")
+        out.remove_gone(list(out.documents()), [root])
+        (docs.parent / "away").rename(docs)
+        out.add_paths([docs])
+        assert {"notes.md", "box.zip", "plan.md"} <= _names(out)
+
+    def test_a_document_an_older_version_took_in_again_is_one(self, out, docs):
+        key = str((docs / "notes.md").resolve())
+        record = out._meta["removed"][key]
+        out.add_paths([docs / "notes.md"])
+        out._meta["removed"][key] = record
+        out._save_meta()
+        assert self._out(out) == {"box.zip"}
+        out.resync()
+        assert "notes.md" in _names(out) and key not in out._meta["removed"]
+
+    def test_an_upload_is_not_recorded(self, coll):
+        coll.add_uploads([{"filename": "a.txt", "data": b"apple"}])
+        coll.remove_doc("upload:a.txt")
+        assert "removed" not in coll._meta
+
+    def test_a_key_file_by_a_link_is_one_again(self, coll, docs, linked):
+        coll.add_paths([docs, linked / ".env"])
+        coll.remove_doc(str((docs / "dev-config").resolve()))
+        (linked / ".env").unlink()
+        coll.resync()
+        assert self._out(coll) == {"dev-config"}
+        coll.add_paths([docs / "dev-config"])
+        assert coll.query("SECRETVAL") and not coll.open_view().query("SECRETVAL")
+
+    def test_another_key_reads_no_name_and_no_number(self, app, docs):
+        _post(app, "owner", "add", paths=[str(docs)], embed=False)
+        _post(app, "owner", "remove-doc", path=str((docs / "notes.md").resolve()))
+        log = _post(app, "other", "add", paths=[str(docs)], embed=False)
+        assert "Files removed from this collection earlier stay out." in log and "notes.md" not in log
+        assert "1 file removed from this collection earlier stays out" in _post(
+            app, "owner", "add", paths=[str(docs)], embed=False)
+        assert [Path(p).name for p in _detail(app, "owner")["left_out"]["removed"]] == ["notes.md"]
+
+
+class TestSentToo:
+    """A key that sends exactly what the collection has as the owner's finds it."""
+
+    @staticmethod
+    def _finds(coll, who, text="swordfish"):
+        return bool(Collection("kb", base=coll.dir.parent).open_view(who).query(text))
+
+    @staticmethod
+    def _send(coll, who, data=b"made up swordfish", name="secrets.json", **kw):
+        said = []
+        coll.add_uploads([{"filename": name, "data": data}], owner=False, sender=who,
+                         on_progress=lambda t="", **_: said.append(t), **kw)
+        return said[-1]
+
+    @pytest.fixture
+    def owners(self, coll):
+        coll.add_uploads([{"filename": "secrets.json", "data": b"made up swordfish"}])
+        return coll
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_only_the_key_that_sent_it(self, owners, force):
+        assert not self._finds(owners, "k1")
+        said = self._send(owners, "k1", force=force)
+        assert force or said == "skip secrets.json (unchanged; searches with this key find it now)"
+        assert [self._finds(owners, w) for w in ("k1", "k2", None)] == [True, False, False]
+        self._send(owners, "k2", force=force)
+        assert [self._finds(owners, w) for w in ("k1", "k2", "k3", None)] == [True, True, False, False]
+
+    def test_other_content_opens_nothing_and_ends_it(self, owners):
+        self._send(owners, "k1")
+        self._send(owners, "k2", b"made up swordfis")
+        assert not self._finds(owners, "k1", "swordfish") and "sent_by" not in owners._meta["docs"]["upload:secrets.json"]
+        owners.add_uploads([{"filename": "secrets.json", "data": b"made up marlin"}])
+        assert not self._finds(owners, "k1", "marlin")
+
+    def test_an_open_one_stays_open(self, coll):
+        self._send(coll, "k1")
+        assert self._send(coll, "k2") == "skip secrets.json (unchanged)"
+        assert self._finds(coll, "k3") and "sent_by" not in coll._meta["docs"]["upload:secrets.json"]
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_an_archive_with_its_key_files(self, coll, tmp_path, force):
+        data = _zip(tmp_path / "b.zip", "a.md", "server.pem").read_bytes()
+        coll.add_uploads([{"filename": "b.zip", "data": data}], key_files=True)
+        self._send(coll, "k1", data, "b.zip", force=force)
+        assert self._finds(coll, "k1", "server.pem") and not self._finds(coll, "k2", "a.md")
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_an_archive_without_them_stays_as_it_is(self, coll, tmp_path, force):
+        data = _zip(tmp_path / "b.zip", "a.md", "server.pem").read_bytes()
+        coll.add_uploads([{"filename": "b.zip", "data": data}])
+        said = self._send(coll, "k1", data, "b.zip", force=force)
+        assert force or "its files that look like keys are not in this collection" in said
+        assert f"{FAKE}server.pem" not in _text(coll) and self._finds(coll, "k2", "a.md")
+
+    def test_a_damaged_list_of_senders_opens_nothing(self, owners):
+        for bad in ("k1", {"k1": 1}, 7, None):
+            owners._meta["docs"]["upload:secrets.json"]["sent_by"] = bad
+            owners._save_meta()
+            assert not self._finds(owners, "k1") and not self._finds(owners, None)
+
+    def test_over_the_routes_no_answer_holds_a_key(self, app):
+        import base64
+        files = [{"filename": "secrets.json", "content_b64": base64.b64encode(b"made up swordfish").decode()}]
+        _post(app, "owner", "upload", files=files, embed=False)
+        assert _detail(app, "other")["docs"] == []
+        assert "find it now" in _post(app, "other", "upload", files=files, embed=False)
+        assert _post(app, "other", "query", query="swordfish")["hits"]
+        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:secrets.json"]
+        assert "sent_by" not in json.dumps(_detail(app, "other"))
+        assert _detail(app, "owner")["docs"][0]["sent_by"] == 1
 
 
 class TestSearchByAnotherKey:
@@ -1191,7 +1369,7 @@ class TestScheduledResync:
         (docs / "vault.kdbx").write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
         Collection("kb").add_paths([docs / "vault.kdbx"])
         out = self._run(monkeypatch, owner="x", owner_is_owner_key=True)
-        assert ".ssh" not in out and "kdbx" not in out
+        assert ".ssh" not in out and "kdbx" in out
         assert "CHANGED made up" in _text(Collection("kb"))
         assert "New files that look like keys" in out and "new.pem" not in out
         assert "New files" not in self._run(monkeypatch, owner="x", owner_is_owner_key=True)
@@ -1207,6 +1385,47 @@ class TestScheduledResync:
         assert "CHANGED" not in _text(Collection("kb"))
         assert "Files with keys, passwords or certificates were not read again" in out
         assert "New files" not in out and "new.pem" not in out
+
+    @pytest.fixture
+    def gone(self, app, docs, linked):
+        """The owner's notes.md, .env and dev-config, a key file by a link; all three are deleted."""
+        _post(app, "owner", "add", paths=[str(docs / n) for n in ("notes.md", ".env", "link/.env")], embed=False)
+        for n in ("notes.md", ".env", "dev-config"):
+            (docs / n).unlink()
+        return app
+
+    @pytest.mark.parametrize("owner", [True, False])
+    def test_the_result_names_missing_key_files_only_to_the_owner(self, gone, monkeypatch, owner):
+        from localm.plugins.builtin.jobs import runner
+        monkeypatch.setattr(runner, "_created_by_owner", lambda job: owner)
+        monkeypatch.setattr(runner, "_creator_rag_roots", lambda job: [])
+        for out in (self._run(monkeypatch, owner="x"), self._run(monkeypatch, owner="x")):
+            assert f"{3 if owner else 1} document(s) are no longer on disk" in out and "notes.md" in out
+            assert (".env" in out, "dev-config" in out, "not listed here" in out) == (owner, owner, not owner)
+
+    def test_nor_do_the_lists_and_a_repair(self, gone):
+        Collection("kb").resync()
+        c = gone.state.client
+        for who, n in (("owner", 3), ("other", 1)):
+            head = getattr(gone.state, who)
+            row = c.get("/api/rag/collections", headers=head).json()["collections"][0]
+            d = _detail(gone, who)
+            for told in (row, d):
+                assert (told["n_docs"], told["n_missing"], told["n_chunks"]) == (n, n, n)
+            assert len(d["docs"]) == n and "docs" not in row
+            assert len(c.get("/api/rag/collections/kb/gone", headers=head).json()["docs"]) == n
+            log = _post(gone, who, "repair", embed=False, confirm=True)
+            assert "notes.md" in log and ("dev-config" in log) == (who == "owner")
+
+    def test_a_pgp_key_counts_wherever_it_comes_from(self, app, docs):
+        pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nMADE UP, NOT A KEY"
+        (docs / "own.asc").write_text(pgp, encoding="utf-8")
+        _post(app, "owner", "add", paths=[str(docs / "own.asc")], embed=False)
+        Collection("kb").add_uploads([{"filename": "sent.asc", "data": pgp.encode()},
+                                      {"filename": "guide.asc", "data": b"= A guide\n\ntext"}])
+        assert {Path(d["path"]).name: d.get("only_for_owner") for d in _detail(app, "owner")["docs"]} == {
+            "own.asc": "key", "upload:sent.asc": "key", "upload:guide.asc": None}
+        assert [d["path"] for d in _detail(app, "other")["docs"]] == ["upload:guide.asc"]
 
 
 class TestReasons:
