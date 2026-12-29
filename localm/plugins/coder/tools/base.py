@@ -269,6 +269,10 @@ def _confine(cwd: Path, path: str) -> Path:
         return cwd.resolve()
     try:
         found = pathsafe.confined_absolute_or_under(cwd, path)
+    except pathsafe.OtherName as e:
+        raise PermissionError(
+            f"'{path}' leads to something in the working directory under another name than its "
+            f"own, such as a link or a short name. Write its own path, as list_dir shows it. ({e})") from e
     except ValueError as e:
         raise PermissionError(
             f"'{path}' resolves outside the working directory '{cwd.resolve()}'. "
