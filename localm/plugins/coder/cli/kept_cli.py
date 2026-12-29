@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import sys
-
 
 def say_kept_asks(agent, ask: bool = True, to_stderr: bool = False) -> None:
     """Say which tools *agent* keeps asking about (``Agent.kept_asks``), if any. With *ask*
