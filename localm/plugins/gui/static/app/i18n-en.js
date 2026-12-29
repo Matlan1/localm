@@ -1099,6 +1099,7 @@ export const I18N_EN = {
   "coder.session.busyCannotSwap":
     "The session open in this folder is busy - wait for it to finish, or end it, to continue a different saved conversation.",
   "coder.session.busyTitle": "Busy",
+  "coder.session.transcriptNotWritten": "The transcript of this session could not be written: {reason}",
   "coder.session.continueLast": "Continue last session",
   "coder.session.continueLastDetail.one": "Continue last session ({turns} turn, {when})",
   "coder.session.continueLastDetail.other": "Continue last session ({turns} turns, {when})",

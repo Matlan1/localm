@@ -340,6 +340,21 @@ test("closing a session stops its inline stream", async () => {
   assert.equal(signal.aborted, true, "closing the session left its inline stream running");
 });
 
+test("closing a session says a transcript the server could not write", async () => {
+  const { impl } = fetchLog([
+    ["/api/coder/sessions/s1", async () => ({ ok: true, status: 200,
+      json: async () => ({ status: "closed", transcript_error: "no room here" }) })],
+  ]);
+  const { window } = loadApp({ fetchImpl: impl });
+  const s = makeSession(window, "s1", { active: true });
+
+  await window.closeCoderSession(s);
+  await settle();
+
+  assert.match(window.document.body.textContent,
+    /The transcript of this session could not be written: no room here/);
+});
+
 test("the server closing the session (a 404 on its own event stream) stops the inline view too",
   async () => {
     const { impl } = fetchLog([

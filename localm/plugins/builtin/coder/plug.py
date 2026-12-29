@@ -1927,6 +1927,10 @@ async def session_delete(session_id: str, request: Request):
         raise HTTPException(504, f"Closing the session timed out: {e}") from e
     if removed is None:
         raise HTTPException(404, f"No such session: {session_id}")
+    lost = getattr(removed.agent, "transcript_error", None)
+    if lost:
+        from localm.inference.http_server import path_formatter
+        return {"status": "closed", "transcript_error": path_formatter(request)(lost)}
     return {"status": "closed"}
 
 

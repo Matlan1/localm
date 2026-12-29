@@ -1795,7 +1795,8 @@ class CoderSession:
             try:
                 self.agent.close()
             except Exception:
-                pass
+                from localm.debuglog import logger
+                logger.warning("coder: the session did not close cleanly", exc_info=True)
         except BaseException:
             # A step before the agent's close raised: the audit file is still
             # open, so a later close (the stop's sweep) must still run.

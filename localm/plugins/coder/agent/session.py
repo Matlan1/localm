@@ -649,6 +649,9 @@ class _SessionMixin:
             encoding="utf-8",
         )
 
+    #: Why ``close`` could not write the transcript, else None.
+    transcript_error: Optional[str] = None
+
     def close(self) -> Path | None:
         """
         Finalise the session.
@@ -657,7 +660,8 @@ class _SessionMixin:
         - Writes a Markdown transcript to ``.localcoder/sessions/`` in
           ``full`` mode, except for a restricted session.
 
-        Returns the path of the Markdown file, or None.
+        Returns the path of the Markdown file, or None. A transcript that cannot
+        be written raises nothing: ``transcript_error`` then holds why.
         Called automatically by the CLI's ``finally`` block. Runs once: a
         later call returns None, so a session closed twice starts no second
         reflection and writes nothing to the closed audit file.
@@ -673,7 +677,12 @@ class _SessionMixin:
             if self.parent is None:
                 unregister_coder_session_mode(self.mode)
         if self.mode == SessionMode.FULL and not getattr(self, "restricted", False):
-            return self._write_session_markdown()
+            try:
+                return self._write_session_markdown()
+            except (OSError, ValueError) as e:
+                self.transcript_error = str(e)
+                from localm.debuglog import logger
+                logger.warning("coder: the session transcript could not be written: %s", e)
         return None
 
     def _maybe_store_episode(self) -> None:
