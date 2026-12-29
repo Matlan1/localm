@@ -108,22 +108,14 @@ def _checkpoint_path_for(cwd, checkpoint_id: str) -> Path:
         raise ValueError(f"Invalid checkpoint id: {checkpoint_id!r}")
     return _project_dir_for(cwd) / (checkpoint_id + ".json")
 
-def _legacy_checkpoint_path_for(cwd) -> Path:
-    """The legacy in-project checkpoint path, still READ for back-compat so a
-    session saved by an older build can still be resumed and cleaned up.
-
-    The older single-file-per-project HOME path collapses onto this same
-    read-only role once a session using it is next loaded:
-    ``Agent.load_checkpoint()`` migrates it into the per-session layout - see
-    ``_PersistenceMixin.load_checkpoint``."""
-    return Path(cwd) / ".localcoder" / "checkpoint.json"
-
 def _legacy_home_checkpoint_path_for(cwd) -> Path:
     """The legacy single checkpoint per project:
     ``HOME/checkpoints/<project-digest>.json`` (a FILE, sibling to the new
     per-project DIRECTORY of the same base name - the two can never collide on
-    disk, a directory and a file cannot share one path). Read once for
-    migration; never written again."""
+    disk, a directory and a file cannot share one path). Never written; the
+    first ``_PersistenceMixin.load_checkpoint`` that reads it migrates it into
+    the per-session layout. A file in the project folder is never a saved
+    session."""
     from localm.config import HOME_DIR
     return HOME_DIR / "checkpoints" / (_project_digest(cwd) + ".json")
 
@@ -186,8 +178,7 @@ def _any_checkpoint_file_present(cwd) -> bool:
     d = _project_dir_for(cwd)
     if d.is_dir() and _checkpoint_files(d):
         return True
-    return (_legacy_home_checkpoint_path_for(cwd).is_file()
-            or _legacy_checkpoint_path_for(cwd).is_file())
+    return _legacy_home_checkpoint_path_for(cwd).is_file()
 
 def list_checkpoints(cwd) -> list:
     """Every saved checkpoint for *cwd*, NEWEST first, so a resume can choose
@@ -228,7 +219,7 @@ def pick_resume_entry(entries: list) -> Optional[dict]:
 
 def checkpoint_info(cwd) -> Optional[dict]:
     """Summary of the session a bare resume continues for *cwd* (see
-    ``pick_resume_entry``), then the legacy single-file locations - used by the
+    ``pick_resume_entry``), then the legacy single file - used by the
     GUI resume probe and the REPL banner without building an Agent. When that
     is an interrupted session and a finished one is saved as well, the newest
     finished one rides along under ``alternative``; see ``list_checkpoints`` for
@@ -241,16 +232,15 @@ def checkpoint_info(cwd) -> Optional[dict]:
             if finished is not None:
                 return {**picked, "alternative": finished}
         return picked
-    for p in (_legacy_home_checkpoint_path_for(cwd), _legacy_checkpoint_path_for(cwd)):
-        data = _read_checkpoint(p)
-        if data is not None:
-            return {
-                "state": checkpoint_state(data),
-                "interrupted_at": data.get("interrupted_at"),
-                "turns": data.get("turns", len(data["messages"])),
-                "total_tokens": data.get("total_tokens", 0),
-                "messages": len(data["messages"]),
-            }
+    data = _read_checkpoint(_legacy_home_checkpoint_path_for(cwd))
+    if data is not None:
+        return {
+            "state": checkpoint_state(data),
+            "interrupted_at": data.get("interrupted_at"),
+            "turns": data.get("turns", len(data["messages"])),
+            "total_tokens": data.get("total_tokens", 0),
+            "messages": len(data["messages"]),
+        }
     if _any_checkpoint_file_present(cwd):
         return {"unreadable": True}
     return None
@@ -360,10 +350,9 @@ def delete_project_checkpoints(cwd) -> int:
     were removed.
 
     Removes the per-project directory ``HOME/checkpoints/<project-digest>/``
-    (every checkpoint in it and the project map beside them) and both legacy
-    checkpoint files. Of the project directory itself, only
-    ``.localcoder/checkpoint.json`` is removed; every other file in it is left
-    alone. A per-project directory that is a symlink or junction is refused, not
+    (every checkpoint in it and the project map beside them) and the legacy
+    single file. Nothing in the project directory itself is touched. A
+    per-project directory that is a symlink or junction is refused, not
     followed.
 
     Raises OSError when any of those paths could not be removed or is still
@@ -377,13 +366,11 @@ def delete_project_checkpoints(cwd) -> int:
         if d.is_dir():
             removed += len(_checkpoint_files(d))
         shutil.rmtree(d)
-    for p in (_legacy_home_checkpoint_path_for(cwd), _legacy_checkpoint_path_for(cwd)):
-        if os.path.lexists(p):
-            p.unlink()
-            removed += 1
-    remaining = [p for p in (d, _legacy_home_checkpoint_path_for(cwd),
-                             _legacy_checkpoint_path_for(cwd))
-                 if os.path.lexists(p)]
+    single = _legacy_home_checkpoint_path_for(cwd)
+    if os.path.lexists(single):
+        single.unlink()
+        removed += 1
+    remaining = [p for p in (d, single) if os.path.lexists(p)]
     if remaining:
         raise OSError("still present after deleting: "
                       + ", ".join(str(p) for p in remaining))
@@ -401,7 +388,7 @@ def _first_user_text(messages: list) -> str:
     return ""
 
 def migrate_legacy_checkpoint(cwd, legacy_path: Path, data: dict) -> str:
-    """Adopt a checkpoint found at a legacy location into the per-session
+    """Adopt the checkpoint found in the legacy single file into the per-session
     layout: mint a fresh id, write *data* under it (backfilling "title" when the
     legacy file predates that field too), and remove the legacy file so it is
     migrated ONCE, not re-read and re-copied on every future load. Returns the

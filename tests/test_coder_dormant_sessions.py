@@ -435,8 +435,8 @@ class TestRemovingAProject:
         app = _coder_app(tmp_path, monkeypatch, api_key="ownersecret")
         app.state.root_dir = str(proj)
         from localm.plugins.coder.agent.checkpoint import (
-            _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
-            _project_dir_for, _project_map_path_for,
+            _legacy_home_checkpoint_path_for, _project_dir_for,
+            _project_map_path_for,
         )
         with TestClient(app) as client:
             one = _ended(app, client, proj, "first")
@@ -446,23 +446,22 @@ class TestRemovingAProject:
             _project_map_path_for(proj).write_text("{}", encoding="utf-8")
             legacy_home = _legacy_home_checkpoint_path_for(proj)
             legacy_home.write_text("{}", encoding="utf-8")
-            legacy_local = _legacy_checkpoint_path_for(proj)
-            legacy_local.parent.mkdir(parents=True, exist_ok=True)
-            legacy_local.write_text("{}", encoding="utf-8")
             # The user's own files, which must survive.
+            (proj / ".localcoder").mkdir(exist_ok=True)
+            (proj / ".localcoder" / "checkpoint.json").write_text("{}", encoding="utf-8")
             (proj / "keep.txt").write_text("user work", encoding="utf-8")
             (proj / ".localcoder" / "config.toml").write_text("x = 1", encoding="utf-8")
             (proj / "src").mkdir()
             (proj / "src" / "main.py").write_text("print(1)", encoding="utf-8")
             before = {p.relative_to(proj): p.read_bytes()
-                      for p in proj.rglob("*") if p.is_file() and p != legacy_local}
+                      for p in proj.rglob("*") if p.is_file()}
             assert str(proj.resolve()) in _listed_paths(), "precondition: listed"
 
             r = client.request("DELETE", "/api/coder/projects", headers=OWNER,
                                json={"path": str(proj.resolve())})
 
         assert not _project_dir_for(proj).exists(), "the saved sessions are still on disk"
-        assert not legacy_home.exists() and not legacy_local.exists()
+        assert not legacy_home.exists()
         assert str(proj.resolve()) not in _listed_paths(), "the project is still listed"
         after = {p.relative_to(proj): p.read_bytes()
                  for p in proj.rglob("*") if p.is_file()}
@@ -472,8 +471,21 @@ class TestRemovingAProject:
         assert _ckpt(other, elsewhere).is_file()
         assert str(other.resolve()) in _listed_paths()
         assert r.status_code == 200, r.text
-        assert r.json()["sessions_deleted"] == 4, (one, two)
+        assert r.json()["sessions_deleted"] == 3, (one, two)
         assert r.json()["forgotten"] is True
+
+    def test_a_file_in_the_project_makes_it_no_project_of_the_list(
+            self, tmp_path, monkeypatch):
+        proj = tmp_path / "proj"; (proj / ".localcoder").mkdir(parents=True)
+        brought = proj / ".localcoder" / "checkpoint.json"
+        brought.write_text("{}", encoding="utf-8")
+        app = _coder_app(tmp_path, monkeypatch, api_key="ownersecret")
+        app.state.root_dir = str(tmp_path)
+        with TestClient(app) as client:
+            r = client.request("DELETE", "/api/coder/projects", headers=OWNER,
+                               json={"path": str(proj.resolve())})
+        assert r.status_code == 404, r.text
+        assert brought.is_file()
 
     def test_a_project_whose_folder_is_gone_can_still_be_removed(
             self, tmp_path, monkeypatch):

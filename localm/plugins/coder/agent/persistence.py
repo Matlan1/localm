@@ -26,7 +26,7 @@ from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
 from ..tools.base import because
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
-    _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
+    _legacy_home_checkpoint_path_for,
     _project_map_path_for, _read_checkpoint, list_checkpoints,
     migrate_legacy_checkpoint, pick_resume_entry, prune_finished_checkpoints,
     STATE_FINISHED,
@@ -644,10 +644,6 @@ class _PersistenceMixin:
         return _checkpoint_path_for(self.cwd, self._checkpoint_id)
 
     @property
-    def _legacy_checkpoint_path(self) -> Path:
-        return _legacy_checkpoint_path_for(self.cwd)
-
-    @property
     def _legacy_home_checkpoint_path(self) -> Path:
         return _legacy_home_checkpoint_path_for(self.cwd)
 
@@ -781,18 +777,17 @@ class _PersistenceMixin:
 
     def clear_checkpoint(self) -> None:
         """Remove THIS agent's own saved checkpoint - its own per-session id under
-        HOME, plus the two legacy shapes (a project can only ever have ONE
-        checkpoint under either legacy layout). It does NOT reach any OTHER
-        session's per-id checkpoint - see _checkpoint_path_for. A restricted
-        session removes only its own per-id file, never a legacy one (the
-        in-project one is under ``.localcoder``).
+        HOME, plus the legacy single file (a project can only ever have ONE). It
+        does NOT reach any OTHER session's per-id checkpoint - see
+        _checkpoint_path_for. A restricted session removes only its own per-id
+        file, never the legacy one.
 
         Best-effort per path: a delete that fails is LOGGED at warning and does
         not raise, so this returning is not by itself proof the checkpoint is
         gone."""
         paths = [self._checkpoint_path]
         if not getattr(self, "restricted", False):
-            paths += [self._legacy_checkpoint_path, self._legacy_home_checkpoint_path]
+            paths.append(self._legacy_home_checkpoint_path)
         for p in paths:
             try:
                 p.unlink(missing_ok=True)
@@ -822,9 +817,9 @@ class _PersistenceMixin:
         On success this sets self._checkpoint_id, so a LATER save_checkpoint()
         writes back to the SAME file the resumed conversation came from, rather
         than minting a fresh one on every save - including when the checkpoint
-        came from a legacy location, which is migrated into the per-session layout
-        as part of this same load (see migrate_legacy_checkpoint). Explicit-id
-        lookups never fall back to a legacy path.
+        came from the legacy single file, which is migrated into the per-session
+        layout as part of this same load (see migrate_legacy_checkpoint). Explicit-id
+        lookups never fall back to it.
         """
         if checkpoint_id is not None:
             data = _read_checkpoint(_checkpoint_path_for(self.cwd, checkpoint_id))
@@ -837,16 +832,11 @@ class _PersistenceMixin:
             if data is not None:
                 self._checkpoint_id = picked["id"]
                 return data
-        for legacy_path in (self._legacy_home_checkpoint_path,
-                            self._legacy_checkpoint_path):
-            data = _read_checkpoint(legacy_path)
-            if data is not None:
-                # Without the steps that a file in the project folder names.
-                data.pop("page", None)
-                self._checkpoint_id = migrate_legacy_checkpoint(
-                    self.cwd, legacy_path, data)
-                return data
-        return None
+        data = _read_checkpoint(self._legacy_home_checkpoint_path)
+        if data is not None:
+            self._checkpoint_id = migrate_legacy_checkpoint(
+                self.cwd, self._legacy_home_checkpoint_path, data)
+        return data
 
     def resume_session(self, checkpoint_id: Optional[str] = None) -> dict | None:
         """Load a saved session (the newest, or *checkpoint_id*) and restore it

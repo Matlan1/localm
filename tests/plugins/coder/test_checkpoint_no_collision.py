@@ -307,25 +307,6 @@ def test_legacy_home_single_file_checkpoint_is_migrated_on_load(home, tmp_path):
         "in the SAME (new) file, not yet another one")
 
 
-def test_legacy_in_project_checkpoint_is_also_migrated_on_load(home, tmp_path):
-    """The oldest shape: <cwd>/.localcoder/checkpoint.json."""
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    legacy = proj / ".localcoder" / "checkpoint.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text(json.dumps({
-        "version": 1, "turns": 1, "total_tokens": 5,
-        "messages": [{"role": "user", "content": "very old in-project checkpoint"}],
-    }), encoding="utf-8")
-
-    a = _agent(proj)
-    data = a.load_checkpoint()
-    assert data is not None
-    assert not legacy.exists()
-    from localm.plugins.coder.agent.checkpoint import list_checkpoints
-    assert len(list_checkpoints(proj)) == 1
-
-
 def test_migration_never_deletes_the_legacy_file_if_the_write_fails(home, tmp_path,
                                                                      monkeypatch):
     """A write failure while migrating must leave the ORIGINAL legacy file in

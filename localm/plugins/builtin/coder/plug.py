@@ -2179,9 +2179,8 @@ async def coder_project_delete(request: Request, req: ProjectTargetRequest):
     """Remove ONE project from the coder's list and delete every saved session
     for it. Owner-only. Not reversible.
 
-    The project directory itself is left alone: of it, only the legacy saved
-    session file ``.localcoder/checkpoint.json`` is removed. 409 while a live
-    session is open in the project. 404 when the project is neither listed nor
+    The project directory itself is left alone. 409 while a live session is open
+    in the project. 404 when the project is neither listed nor
     has any saved session. Success is reported only after the list entry and
     every saved session are confirmed gone.
     """
@@ -2190,8 +2189,8 @@ async def coder_project_delete(request: Request, req: ProjectTargetRequest):
 
     def _remove():
         from localm.plugins.coder.agent.checkpoint import (
-            _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
-            _project_dir_for, delete_project_checkpoints,
+            _legacy_home_checkpoint_path_for, _project_dir_for,
+            delete_project_checkpoints,
         )
         from localm.plugins.coder.projects import forget_project
         key = os.path.normcase(str(root.resolve()))
@@ -2200,8 +2199,7 @@ async def coder_project_delete(request: Request, req: ProjectTargetRequest):
                 409, "A coder session is open in this project. End it first, "
                      "then remove the project.")
         had_data = any(os.path.lexists(p) for p in (
-            _project_dir_for(root), _legacy_home_checkpoint_path_for(root),
-            _legacy_checkpoint_path_for(root)))
+            _project_dir_for(root), _legacy_home_checkpoint_path_for(root)))
         deleted = delete_project_checkpoints(root)
         forgotten = forget_project(root)
         if not (had_data or forgotten):
