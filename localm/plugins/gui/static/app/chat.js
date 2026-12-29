@@ -932,14 +932,24 @@ export async function connectStore() {
   }
 }
 
-/** Privacy mode was confirmed: the conversations on screen leave it. One that
- *  holds something not saved yet, or whose reply is being written, stays in
- *  this tab only, and so does what is typed in the message box. */
+// The conversations a message is being sent in and no reply runs in yet.
+export const sendingIn = new Set();
+
+/** True while a message is being sent or a reply written in *conv*, or a picture,
+ *  a song or a video is being made there. */
+function isAtWork(conv) {
+  return sendingIn.has(conv) || (!!chat.abort && chat.abort.conv === conv) ||
+    (liveRows.get(conv) || []).some((e) => !("under" in e));
+}
+
+/** Privacy mode was confirmed: the conversations in the list leave it. One that
+ *  holds something not saved yet, or in which something is being made (isAtWork),
+ *  stays in this tab only, and so does what is typed in the message box. */
 function enterPrivacyMode() {
-  const live = chatBusy() ? currentConv() : null;
-  const held = chat.conversations.filter((c) => c.tabOnly || c === live ||
+  const held = chat.conversations.filter((c) => c.tabOnly || isAtWork(c) ||
     (!c._meta && ((c.unsaved && (c.messages.length || (c.branches || []).length)) ||
                   chat.queue.some((q) => q.convId === c.id))));
+  for (const c of chat.conversations) if (!held.includes(c)) _dropped.add(c);
   for (const c of held) keepInTabOnly(c);
   chat.conversations = held;
   chat.queue = chat.queue.filter((q) => held.some((c) => c.id === q.convId));
@@ -953,7 +963,7 @@ function enterPrivacyMode() {
   _saveFailed.clear();
   setWebAskSession(null);                        // R27: forget the session choice
   renderConvList();
-  if (!live || live.id !== chat.activeId) renderChat();
+  renderChat();
 }
 
 /** Privacy mode was left while this page was open: the conversations held under
@@ -1225,7 +1235,8 @@ export function convPersistable(conv) {
 // chat is not written to the server; this browser still keeps it.
 const _deleting = new Set();
 
-// The conversations of a store this page is no longer connected to.
+// The conversations that left the page: those of a store it is no longer connected
+// to, and those privacy mode took out of the list.
 const _dropped = new WeakSet();
 
 // How often each conversation was changed in this page, so a save that ends
@@ -2771,10 +2782,13 @@ export function returnComposer(conv, item) {
   saveDraftsSoon();
 }
 
-/** The message box keeps what it holds and belongs to no conversation. */
+/** The message box keeps what it holds and belongs to no conversation. What was
+ *  typed for a conversation that is no longer in the list is gone. */
 function releaseComposer() {
   _composerOwner = null;
-  _drafts.clear();
+  for (const id of [..._drafts.keys()]) {
+    if (!chat.conversations.some((c) => c.id === id)) _drafts.delete(id);
+  }
 }
 
 function rekeyDraft(old, id) {

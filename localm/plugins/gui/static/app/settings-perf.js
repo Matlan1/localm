@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, sendingIn, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -4282,7 +4282,7 @@ export function renderQueuedIndicator() {
   const conv = currentConv();
   for (let i = 0; i < chat.queue.length; i++) {
     const item = chat.queue[i];
-    if (item.convId && conv && item.convId !== conv.id) continue;
+    if (item.convId && item.convId !== (conv ? conv.id : null)) continue;
     const { row } = addMessageRow(box, "user", item.text, {
       cls: "user queued",
       label: (chat.userName || t("chat.row.you")) + " (" +
@@ -4557,7 +4557,11 @@ export async function sendChat() {
     return;
   }
 
-  if (!(await resolvePinnedModel(conv))) {
+  let known;
+  sendingIn.add(conv);
+  try { known = await resolvePinnedModel(conv); } finally { sendingIn.delete(conv); }
+  item.convId = conv.id;   // privacy mode switched on meanwhile gives the chat a new id
+  if (!known) {
     returnComposer(conv, item);
     showPinnedGone(conv);
     return;
