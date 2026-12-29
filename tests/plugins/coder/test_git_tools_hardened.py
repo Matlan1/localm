@@ -377,7 +377,7 @@ def test_the_person_is_told_and_their_yes_commits(tmp_path, auto_approve, always
     _, made = _commit_run(tmp_path, auto_approve=auto_approve, always_confirm=always_confirm,
                           confirm_handler=handler)
     assert made
-    assert told == [("git_commit", "This repository's git settings start programs here: \"cat\".")]
+    assert told == [("git_commit", 'With this, the git settings of this project start: "cat".')]
 
 
 def test_a_name_that_is_not_utf8_refuses_nothing(tmp_path):
@@ -418,7 +418,7 @@ def test_an_always_does_not_cover_programs_named_later(tmp_path, monkeypatch, as
     for message in ("two", "three"):
         (repo / "a.txt").write_text(message, encoding="utf-8")
         _run_task(agent, "commit", [_call("git_commit", message=message)])
-    assert told == [None, 'This repository\'s git settings start programs here: "cat".']
+    assert told == [None] + ['With this, the git settings of this project start: "cat".'] * (1 if asks == "terminal" else 2)
 
 
 @pytest.mark.parametrize("who, approved", [
@@ -428,7 +428,7 @@ def test_a_finished_childs_work_starts_no_unapproved_program(tmp_path, who, appr
     parent = None if who == "nobody" else _make_agent(
         repo, auto_approve=who != "person at dispatch", always_confirm={EXECUTES_PROJECT_CODE})
     if parent is not None and who == "approved before":
-        parent._approved_git_programs = frozenset(git_tools.git_programs(repo))
+        parent._dispatched_git_programs = frozenset(git_tools.git_programs(repo))
     info = {"worktree": repo, "repo": repo, "base": "HEAD", "branch": "b", "name": "n", "run_id": "r"}
     with patch.object(git_tools, "git_worktree_remove", return_value=("", True)) as remove:
         out = _finalize_isolated_child(info, parent)(None)
@@ -437,9 +437,10 @@ def test_a_finished_childs_work_starts_no_unapproved_program(tmp_path, who, appr
     assert ("stays in" in out.get("cleanup_warning", "")) is not approved
 
 
-@pytest.mark.parametrize("program, asked", [("cat", 1), ("sh tools/clean.sh", 2)])
-def test_an_approval_does_not_cover_a_script_changed_afterwards(tmp_path, program, asked):
-    repo = _repo(tmp_path, f"[filter \"own\"]\n\tclean = {program}\n")
+@pytest.mark.parametrize("always, asked", [(False, 2), (True, 1)])
+def test_a_yes_covers_one_commit_and_always_the_session(tmp_path, always, asked):
+    from localm.plugins.coder.asks import current_question
+    repo = _repo(tmp_path, '[filter "own"]\n\tclean = sh tools/clean.sh\n')
     _run(repo, "config", "user.name", "t")
     _run(repo, "config", "user.email", "t@example.invalid")
     (repo / "tools").mkdir()
@@ -448,6 +449,7 @@ def test_an_approval_does_not_cover_a_script_changed_afterwards(tmp_path, progra
 
     def handler(call):
         told.append(call.name)
+        current_question().always = always
         return True
 
     agent = _make_agent(repo, always_confirm={EXECUTES_PROJECT_CODE}, confirm_handler=handler)

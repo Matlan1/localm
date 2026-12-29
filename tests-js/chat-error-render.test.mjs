@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadApp } from "./harness.mjs";
+import { loadApp, runScript } from "./harness.mjs";
 
 /** A fetch that 400s /v1/chat/completions before any token streams. */
 function earlyFailFetch(detail) {
@@ -27,6 +27,12 @@ function textConv() {
   ] };
 }
 
+/** Puts *conv* on screen, as sending a message in it does. */
+function openConv(window, conv) {
+  window.__conv = conv;
+  runScript(window, "chat.conversations = [window.__conv]; chat.activeId = window.__conv.id; renderChat();");
+}
+
 async function setup(detail) {
   const { window } = loadApp({ fetchImpl: earlyFailFetch(detail) });
   window.maybeCompactConversation = async () => {};
@@ -40,6 +46,7 @@ async function setup(detail) {
 test("a zero-content chat failure leaves a visible error, not silently wiped", async () => {
   const { window } = await setup("Model parameter is required and cannot be empty");
   const conv = textConv();
+  openConv(window, conv);
 
   await window.runCompletion(conv);
 
@@ -61,6 +68,7 @@ test("a long detail is shown parsed, not raw JSON markup or truncated mid-word",
     "localm config ctx_auto true";
   const { window } = await setup(longDetail);
   const conv = textConv();
+  openConv(window, conv);
 
   await window.runCompletion(conv);
 

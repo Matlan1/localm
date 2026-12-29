@@ -885,7 +885,8 @@ function paintLiveBlock(s) {
 const FINAL_NOTE_RE =
   /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
 // What an info event says: the page's sentence for its code, or its own text where the page has none.
-const infoText = (ev, key = `coder.info.${ev.code}`) => hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
+const infoText = (ev, key = `coder.info.${ev.code}`) => ev.code === "child_unasked_step"
+  ? t(key, { name: seen(ev.name), step: stepLine(ev, { ok: true }) }) : hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -1243,15 +1244,28 @@ const ASKS = {
   web_search: ["coder.ask.search", "query", ["web.ask.allow", "web.ask.deny"]],
 };
 
+const seenArgs = (args) => Object.fromEntries(Object.entries(args || {}).map(([k, v]) => [k, seen(v)]));
+
+/** What the *box* of a question with reasons of its own covers (asks.py Box), in words. */
+function boxLabel(box) {
+  const what = box.code === "tool" ? "coder.ask.always" : `coder.askBox.${box.code}`;
+  return t(what, seenArgs(box.args)) + [...new Set((box.also || []).map((code) => t(`coder.askAlso.${code}`)))].join("");
+}
+
 /** What the question *ev* about a tool says: its `title`, the `band` or null, the
  *  `rest` of the arguments and the labels of its two buttons. */
 function askWords(ev) {
   const args = ev.args && typeof ev.args === "object" ? ev.args : {};
   const without = (...names) => Object.fromEntries(Object.entries(args).filter(([k]) => !names.includes(k)));
   const [title, about, labels] = ASKS[ev.tool] || [];
+  const job = (ev.reasons || []).find((r) => r.args?.job);
+  if (job) {
+    return { title: t("coder.ask.stopJob", seenArgs(job.args)), band: null, rest: args,
+      labels: ["coder.confirm.approveBtn", "coder.confirm.rejectBtn"] };
+  }
   if (title) {
     const hook = ev.tool === "run_hook";
-    return { title: t(title), band: args[about] ? askBand(args[about]) : null, labels,
+    return { title: t(ev.box?.code === "check" ? "coder.ask.check" : title), band: args[about] ? askBand(args[about]) : null, labels,
       rest: without(args[about] ? about : "", hook ? "note" : ""), note: hook ? args.note : "" };
   }
   if ((TOOLS[ev.tool] || [])[0] === "change") {
@@ -1383,12 +1397,17 @@ export function buildChecksCard(s, ev) {
       el("p", "ask-say", t("coder.checks.trust"))], buttons, { kind: "checks" });
 }
 
+/** What the call *ev* does, or did with its *end*, in a few words. */
+function stepLine(ev, end = null) {
+  const { key, what } = stepWords({ call: { tool: ev.tool, args: ev.args, diff: ev.diff }, end });
+  return key ? t(key, { what }) : `${seen(ev.tool)} ${what}`.trim();
+}
+
 /** The words of the line that the question *ev* leaves when it belongs to no
  *  step: a project hook, or a call of a sub-agent. */
 function askLine(ev) {
   if (ev.tool === "run_hook") return t("coder.ask.hookLine", { hook: seen(ev.args?.hook || "") });
-  const { key, what } = stepWords({ call: { tool: ev.tool, args: ev.args, diff: ev.diff }, end: null });
-  const line = key ? t(key, { what }) : `${ev.tool} ${what}`.trim();
+  const line = stepLine(ev);
   return ev.agent ? `${seen(ev.agent)}: ${line}` : line;
 }
 
@@ -1405,19 +1424,27 @@ export function buildConfirmCard(s, ev) {
     who.append(el("span", "name", seen(ev.agent)), t("coder.confirm.askerSuffix"));
     said.push(who);
   }
-  if (ev.exact && ev.exact_reason) {
-    const banner = el("div", "modal-warn exact-banner", seen(ev.exact_reason));
-    banner.append(el("div", "sub", t("coder.confirm.exactBanner")));
+  // `exact_reason` and `note` come only from sessions kept by an older version.
+  const why = (ev.reasons || []).map((r) => t(`coder.askWhy.${r.code}`, seenArgs(r.args)));
+  if (!why.length && (ev.exact_reason || ev.note || note)) why.push(seen(ev.exact_reason || ev.note || note));
+  if (why.length) {
+    const banner = el("div", "modal-warn exact-banner");
+    banner.append(...why.map((line) => el("div", "", line)));
     said.push(banner);
-  } else if (ev.note || note) said.push(el("div", "modal-warn exact-banner", seen(ev.note || note)));
+  }
+  if (ev.names_off?.length) {
+    said.push(el("div", "modal-warn exact-banner",
+      t("coder.confirm.namesOff", { tools: ev.names_off.map(seen).join(", ") })));
+  }
   const offer = ev.search_offer;
   const offered = el("div", "ask-offer");
   if (offer) sayCoderSearchOffer(offered, offer);
   const list = askArgs(ev.tool, rest);
-  const [allow, allowLine] = askBox(t((ASKS[ev.tool] || [])[3] || "coder.ask.always", { tool: seen(ev.tool) }), false);
+  const [allow, allowLine] = askBox(ev.box ? boxLabel(ev.box)
+    : t((ASKS[ev.tool] || [])[3] || "coder.ask.always", { tool: seen(ev.tool) }), false);
   const answer = async (approved, extra = {}) => {
     const always = approved && allow.checked;
-    if (await giveAnswer(s, ev, { approved, always_allow: always, ...extra }) && always) {
+    if (await giveAnswer(s, ev, { approved, always_allow: always, ...extra }) && always && !ev.box) {
       toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
     }
   };
@@ -1441,8 +1468,8 @@ export function buildConfirmCard(s, ev) {
       askButton("btn-secondary", t("web.services.wikipedia"), () => answer(true, { search_choice: "wikipedia" }),
         t("web.services.wikipediaSub")), yes);
   } else buttons.append(yes, no);
-  // No "always allow" box on an exact approval, which covers this call only.
-  if (!ev.exact) buttons.append(allowLine);
+  // No box for a tool the person's own list asks about each time.
+  if (!ev.exact || ev.box) buttons.append(allowLine);
   if (offer) said.push(offered);
   card = askCard(s, ev, "", title, [...said, band, list].filter(Boolean), buttons, { said, line: askLine(ev) });
   return card;
@@ -2884,7 +2911,7 @@ export function coderLogToMarkdown(log, header) {
     if (ev.type === "tool_call" && ev.call_id) calledIds.add(ev.call_id);
   }
   const resultLine = ev => `  - ${ev.ok ? t("coder.export.ok") : t("coder.export.failed")}` +
-    (ev.summary ? `: ${ev.summary}` : "");
+    (ev.summary ? `: ${ev.summary}` : "") + (ev.unasked ? ` (${t("coder.step.unasked")})` : "");
   for (const ev of log) {
     if (ev.type === "user") {
       lines.push(`**${t("coder.export.you")}${ev.queued ? t("coder.export.queuedSuffix") : ""}**: ${ev.text}`, "");

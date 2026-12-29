@@ -260,7 +260,7 @@ export function estimateTokens(text) {
 }
 
 export function estimateConvTokens(conv) {
-  let total = estimateTokens($("p-system").value || "");
+  let total = estimateTokens(paramText(conv, "system"));
   for (const m of conv.messages) {
     if (m.refused) continue;
     total += estimateTokens(msgText(m)) + msgImages(m).length * 750 +
@@ -576,12 +576,8 @@ export async function compactConversation(conv, signal = null) {
   let summary = earlier;
   // A placeholder assistant row shows "Compacting conversation..." until the
   // summary requests settle.
-  const box = $("chat-messages");
-  const pending = box ? addMessageRow(box, "assistant", "") : null;
-  if (pending) {
-    mountStatusIndicator(pending.body, t("chat.status.compacting"));
-    box.scrollTop = box.scrollHeight;
-  }
+  const pending = addLiveRow(conv);
+  mountStatusIndicator(pending.body, t("chat.status.compacting"));
   try {
     // Runs the passes oldest first; an empty reply ends them with no summary.
     for (const group of groups) {
@@ -595,10 +591,8 @@ export async function compactConversation(conv, signal = null) {
       if (!summary) break;
     }
   } finally {
-    if (pending) {
-      removeStatusIndicator(pending.body);
-      pending.row.remove();
-    }
+    removeStatusIndicator(pending.body);
+    pending.drop();
   }
   if (signal && signal.aborted) return false;
   if (older.some((m, i) => conv.messages[i] !== m)) return false;
@@ -938,28 +932,41 @@ export async function connectStore() {
   }
 }
 
-/** Privacy mode was confirmed: the conversations on screen leave it. One that
- *  holds something not saved yet, or whose reply is being written, stays in
- *  this tab only, and so does what is typed in the message box. */
+// The conversations a message is being sent in and no reply runs in yet.
+export const sendingIn = new Set();
+
+/** True while a message is being sent or a reply written in *conv*, or a picture,
+ *  a song or a video is being made there. */
+function isAtWork(conv) {
+  return sendingIn.has(conv) || (!!chat.abort && chat.abort.conv === conv) ||
+    (liveRows.get(conv) || []).some((e) => !("under" in e));
+}
+
+/** Privacy mode was confirmed: the conversations in the list leave it. One that
+ *  holds something not saved yet, or in which something is being made (isAtWork),
+ *  stays in this tab only, and so does what is typed in the message box. A message
+ *  that waits in a conversation that leaves goes back into the message box. */
 function enterPrivacyMode() {
-  const live = chatBusy() ? currentConv() : null;
-  const held = chat.conversations.filter((c) => c.tabOnly || c === live ||
+  const held = chat.conversations.filter((c) => c.tabOnly || isAtWork(c) ||
     (!c._meta && ((c.unsaved && (c.messages.length || (c.branches || []).length)) ||
                   chat.queue.some((q) => q.convId === c.id))));
+  for (const c of chat.conversations) if (!held.includes(c)) _dropped.add(c);
   for (const c of held) keepInTabOnly(c);
   chat.conversations = held;
-  chat.queue = chat.queue.filter((q) => held.some((c) => c.id === q.convId));
+  const waiting = chat.queue.filter((q) => !held.some((c) => c.id === q.convId));
+  chat.queue = chat.queue.filter((q) => !waiting.includes(q));
   if (!held.some((c) => c.id === chat.activeId)) {
     chat.activeId = null;
     releaseComposer();
   }
+  for (const q of waiting.reverse()) returnComposer({ id: _composerOwner }, q);
   convUI.collapsed = new Set();
   _localSaveOk = true;
   _localSavedIds.clear();
   _saveFailed.clear();
   setWebAskSession(null);                        // R27: forget the session choice
   renderConvList();
-  if (!live || live.id !== chat.activeId) renderChat();
+  renderChat();
 }
 
 /** Privacy mode was left while this page was open: the conversations held under
@@ -1231,7 +1238,8 @@ export function convPersistable(conv) {
 // chat is not written to the server; this browser still keeps it.
 const _deleting = new Set();
 
-// The conversations of a store this page is no longer connected to.
+// The conversations that left the page: those of a store it is no longer connected
+// to, and those privacy mode took out of the list.
 const _dropped = new WeakSet();
 
 // How often each conversation was changed in this page, so a save that ends
@@ -2523,20 +2531,16 @@ export async function resolvePinnedModel(conv) {
 
 /** Removes the pin of *conv* and says in the chat that the model it named no
  *  longer exists, so the person can pick another. The row is not saved with
- *  the chat. Returns the row, or null when there is no chat on screen. */
+ *  the chat (see showLiveRow). */
 export function showPinnedGone(conv) {
   const gone = conv.pinnedModel;
   delete conv.pinnedModel;
   saveConversations(conv);
   syncPinModelToggle(conv);
-  const box = $("chat-messages");
-  if (!box) return null;
   const row = el("div", "msg-row tool-event tool-notice-row");
   row.appendChild(el("div", "msg-role", t("chat.pinGone.label")));
   row.appendChild(el("div", "tool-notice", t("chat.pinGone.notice", { model: gone })));
-  box.appendChild(row);
-  box.scrollTop = box.scrollHeight;
-  return row;
+  showLiveRow(conv, row);
 }
 
 /** The name a model called *name* when it answered has now. */
@@ -2607,6 +2611,17 @@ export const CONV_PARAM_FIELDS = {
 // The id of the conversation whose values the drawer fields currently show;
 // null when the fields belong to no conversation.
 let _paramsOwner = null;
+
+/** True when the drawer fields show the values of *conv*; also without a *conv*. */
+const inDrawer = (conv) => !conv || conv.id === _paramsOwner;
+
+/** The text of field *key* (CONV_PARAM_FIELDS) that belongs to *conv*: from the
+ *  drawer while that shows its values, else from conv.params. */
+function paramText(conv, key) {
+  if (inDrawer(conv)) return $(CONV_PARAM_FIELDS[key]).value || "";
+  const v = conv.params ? conv.params[key] : null;
+  return v == null ? "" : String(v);
+}
 
 /** Writes the drawer's per-conversation fields into conv.params (only the
  *  non-blank ones; the key is removed when all are blank). Returns true when
@@ -2770,10 +2785,13 @@ export function returnComposer(conv, item) {
   saveDraftsSoon();
 }
 
-/** The message box keeps what it holds and belongs to no conversation. */
+/** The message box keeps what it holds and belongs to no conversation. What was
+ *  typed for a conversation that is no longer in the list is gone. */
 function releaseComposer() {
   _composerOwner = null;
-  _drafts.clear();
+  for (const id of [..._drafts.keys()]) {
+    if (!chat.conversations.some((c) => c.id === id)) _drafts.delete(id);
+  }
 }
 
 function rekeyDraft(old, id) {
@@ -4091,12 +4109,9 @@ export function addMessageRow(container, role, text, opts = {}) {
     // text)" note for a body that rendered to nothing, so a live shell that is
     // briefly empty before its first token never flashes it.
     //
-    // imageScope is the ACTIVE conversation, which is the only one the chat view
-    // ever renders - a streaming shell appends to it and renderChat() rebuilds
-    // it. It scopes the reader's "load images from this site" answers, so an
-    // answer given in one conversation is not visible in another. Read here
-    // rather than threaded from the caller so a future caller cannot forget it
-    // and silently share one conversation's answers with the next.
+    // imageScope is the conversation on screen. It scopes the reader's "load
+    // images from this site" answers: one given in a conversation is not visible
+    // in another. The row of a reply elsewhere (addLiveRow) comes without text.
     renderMarkdown(body, text,
                    { final: opts.final, imageScope: "chat:" + (chat.activeId || "") });
   }
@@ -4594,15 +4609,79 @@ export function updateUsageDisplay(usage) {
   }
 }
 
-const liveRows = new Set();
+// The unsaved rows of each conversation, as { row, under }. `under` is the
+// message a row belongs to; a row without it stays whatever message follows.
+const liveRows = new WeakMap();
+// Every row now in liveRows.
+const keptRows = new WeakSet();
+
+function keepRow(conv, entry) {
+  liveRows.set(conv, [...(liveRows.get(conv) || []), entry]);
+  keptRows.add(entry.row);
+  return () => dropRow(conv, entry.row);
+}
+
+function dropRow(conv, row) {
+  liveRows.set(conv, (liveRows.get(conv) || []).filter((e) => e.row !== row));
+  keptRows.delete(row);
+  row.remove();
+}
+
+/** The unsaved rows of *conv*. While no reply runs in it, those that no longer
+ *  belong to its last message are dropped. */
+function standingRows(conv) {
+  const last = conv.messages.at(-1);
+  const answering = !!chat.abort && chat.abort.conv === conv;
+  for (const { row, ...e } of liveRows.get(conv) || []) {
+    const same = e.under === last || (last && e.under && last.id && last.id === e.under.id);
+    if ("under" in e && !same && !answering) dropRow(conv, row);
+  }
+  return (liveRows.get(conv) || []).map((e) => e.row);
+}
 
 /** Keeps *row*, an unsaved status bubble of *conv* (a running media
  *  generation), on screen across re-renders of the chat. Returns the function
- *  that stops keeping it. */
+ *  that takes it away. */
 export function trackLiveRow(conv, row) {
-  const entry = { conv, row };
-  liveRows.add(entry);
-  return () => { liveRows.delete(entry); };
+  return keepRow(conv, { row });
+}
+
+/** Puts *row*, an unsaved row of *conv*, below its last message: at once when that
+ *  chat is on screen, and each time it is opened, until its last message is another
+ *  one or its next reply starts. While a reply runs in *conv* a new message does not
+ *  take it away. Returns the function that takes the row away. */
+export function showLiveRow(conv, row) {
+  const drop = keepRow(conv, { row, under: conv.messages.at(-1) });
+  const box = $("chat-messages");
+  if (box && conv === currentConv()) {
+    box.insertBefore(row, box.querySelector(".msg-row.queued"));
+    box.scrollTop = box.scrollHeight;
+  }
+  return drop;
+}
+
+/** An empty assistant bubble of *conv*, shown as showLiveRow does. Returns what
+ *  addMessageRow returns, and `drop`, which takes it away. */
+export function addLiveRow(conv, opts = {}) {
+  const made = addMessageRow(el("div"), "assistant", "", opts);
+  return { ...made, drop: showLiveRow(conv, made.row) };
+}
+
+/** True while *row*, given to showLiveRow, stands in *conv* and that chat is on
+ *  screen. */
+export function liveRowStands(conv, row) {
+  return conv === currentConv() && standingRows(conv).includes(row);
+}
+
+/** The reply of *conv* has ended: the rows showLiveRow put there during it belong to
+ *  the message that is the last one now. */
+export function settleLiveRows(conv) {
+  for (const e of liveRows.get(conv) || []) if ("under" in e) e.under = conv.messages.at(-1);
+}
+
+/** Takes away the rows showLiveRow put into *conv*. */
+export function dropLiveRows(conv) {
+  for (const e of liveRows.get(conv) || []) if ("under" in e) dropRow(conv, e.row);
 }
 
 export function renderChat() {
@@ -4628,6 +4707,7 @@ export function renderChat() {
   const pending = conv && !chatBusy() ? pendingBranch(conv) : null;
   if (!conv || (conv.messages.length === 0 && !pending)) {
     box.appendChild(buildEmptyHint());
+    if (conv) box.append(...standingRows(conv));
     updateUsageDisplay(null);
     if (typeof renderQueuedIndicator === "function") renderQueuedIndicator();
     return;
@@ -4711,7 +4791,7 @@ export function renderChat() {
     });
   });
   if (pending) box.appendChild(buildPendingBranchRow(pending));
-  for (const entry of liveRows) if (entry.conv === conv) box.appendChild(entry.row);
+  for (const row of standingRows(conv)) box.appendChild(row);
   // R31: only re-pin to the bottom when the user has not scrolled up. This tail
   // runs on every re-render (incl mid-stream web/finalize), so an unconditional
   // scroll here used to yank a reader back down while a reply was still streaming.
@@ -4970,31 +5050,34 @@ export function revertTo(conv, index) {
   });
 }
 
-export function chatParams() {
+/** The parameters of a request in *conv*, or those the drawer shows without a
+ *  *conv*: null for a blank one. */
+export function chatParams(conv = null) {
+  const shown = inDrawer(conv);
   // A value above the field's max is lowered to the max, and the field shows
-  // the value that is sent.
-  const num = (id) => {
-    const box = $(id);
-    const v = box.value.trim();
+  // the value that is sent when the drawer shows this conversation's values.
+  const num = (key) => {
+    const box = $(CONV_PARAM_FIELDS[key]);
+    const v = paramText(conv, key).trim();
     if (v === "") return null;
     const n = Number(v);
     const hi = box.max === "" ? NaN : Number(box.max);
     if (Number.isFinite(n) && Number.isFinite(hi) && n > hi) {
-      box.value = String(hi);
+      if (shown) box.value = String(hi);
       return hi;
     }
     return n;
   };
   return {
-    temperature: num("p-temperature"),
-    top_p: num("p-top-p"),
-    top_k: num("p-top-k"),
-    repeat_penalty: num("p-repeat-penalty"),
-    max_tokens: num("p-max-tokens"),
-    seed: num("p-seed"),
-    system: $("p-system").value.trim() || null,
-    grammar: $("p-grammar").value.trim() || null,
-    samplers: chatSamplers ? chatSamplers.body() : {},
+    temperature: num("temperature"),
+    top_p: num("top_p"),
+    top_k: num("top_k"),
+    repeat_penalty: num("repeat_penalty"),
+    max_tokens: num("max_tokens"),
+    seed: num("seed"),
+    system: paramText(conv, "system").trim() || null,
+    grammar: paramText(conv, "grammar").trim() || null,
+    samplers: chatSamplers ? chatSamplers.body(shown ? null : conv.params || {}) : {},
   };
 }
 
@@ -5392,7 +5475,8 @@ export function createStatusIndicator(text, isWarn = false) {
   return el;
 }
 
-/** Mount a status indicator into a message body and start its 1s elapsed timer. */
+/** Mount a status indicator into a message body and start its 1s elapsed timer,
+ *  which runs while the body is on the page or in a row kept for a chat. */
 export function mountStatusIndicator(bodyEl, text, isWarn = false) {
   if (!bodyEl) return null;
   removeStatusIndicator(bodyEl);
@@ -5401,7 +5485,7 @@ export function mountStatusIndicator(bodyEl, text, isWarn = false) {
   const t0 = Date.now();
   const timerEl = ind.querySelector(".status-timer");
   const intervalId = setInterval(() => {
-    if (!ind.isConnected) {
+    if (!ind.isConnected && !keptRows.has(ind.closest(".msg-row"))) {
       clearInterval(intervalId);
       return;
     }

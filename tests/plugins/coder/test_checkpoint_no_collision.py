@@ -5,8 +5,7 @@ one project coexist rather than overwriting each other.
 
 This file covers, bottom-up: the collision itself,
 ``list_checkpoints``/``checkpoint_info`` (the "pick any of them" and "resume the
-latest" halves), title capture, migration of both legacy single-checkpoint
-shapes, and checkpoint_info() as a side-effect-free probe that never claims an
+latest" halves), title capture, migration of the legacy single file, and checkpoint_info() as a side-effect-free probe that never claims an
 id merely by being asked whether something exists.
 """
 
@@ -271,10 +270,10 @@ def test_reset_gives_a_cleared_conversation_a_fresh_identity(home, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-#  Legacy migration: both shapes, not orphaned                                #
+#  The legacy single file is offered and migrated, not orphaned                #
 # --------------------------------------------------------------------------- #
 
-def test_legacy_home_single_file_checkpoint_is_migrated_on_load(home, tmp_path):
+def test_legacy_home_single_file_checkpoint_is_offered_and_migrated_on_load(home, tmp_path):
     """The older shape: ONE file per project, HOME/checkpoints/<digest>.json,
     with no session id and no title."""
     proj = tmp_path / "proj"
@@ -288,6 +287,11 @@ def test_legacy_home_single_file_checkpoint_is_migrated_on_load(home, tmp_path):
         "messages": [{"role": "user", "content": "an old pre-item-3 task"},
                      {"role": "assistant", "content": "ok"}],
     }), encoding="utf-8")
+
+    from localm.plugins.coder.agent.checkpoint import checkpoint_info
+    assert checkpoint_info(proj) == {
+        "state": "interrupted", "interrupted_at": "2026-07-01T00:00:00",
+        "turns": 3, "total_tokens": 50, "messages": 2}
 
     a = _agent(proj)
     data = a.load_checkpoint()
@@ -305,25 +309,6 @@ def test_legacy_home_single_file_checkpoint_is_migrated_on_load(home, tmp_path):
     assert a._checkpoint_id == entries[0]["id"], (
         "load_checkpoint must adopt the migrated id so a later save lands "
         "in the SAME (new) file, not yet another one")
-
-
-def test_legacy_in_project_checkpoint_is_also_migrated_on_load(home, tmp_path):
-    """The oldest shape: <cwd>/.localcoder/checkpoint.json."""
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    legacy = proj / ".localcoder" / "checkpoint.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text(json.dumps({
-        "version": 1, "turns": 1, "total_tokens": 5,
-        "messages": [{"role": "user", "content": "very old in-project checkpoint"}],
-    }), encoding="utf-8")
-
-    a = _agent(proj)
-    data = a.load_checkpoint()
-    assert data is not None
-    assert not legacy.exists()
-    from localm.plugins.coder.agent.checkpoint import list_checkpoints
-    assert len(list_checkpoints(proj)) == 1
 
 
 def test_migration_never_deletes_the_legacy_file_if_the_write_fails(home, tmp_path,

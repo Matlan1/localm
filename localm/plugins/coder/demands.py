@@ -81,6 +81,11 @@ def kept_note(names) -> str:
             "still asks each time before these tools.")
 
 
+def names_off_note(names) -> str:
+    """What a question says about a change that takes *names* off always_confirm."""
+    return f"With this the coder no longer asks each time before: {_names(names)}."
+
+
 def code_tools() -> frozenset[str]:
     """Every tool that runs code of the project."""
     from .tools.registry import TOOL_REGISTRY
@@ -103,8 +108,13 @@ def _name_list(asked) -> list[str] | None:
 def listed_tools(path: Path) -> tuple[str, ...]:
     """The tools the ``always_confirm`` of the settings file *path* names, in their order,
     none when it is no list of names. Raises ProjectConfigUnreadable."""
+    return tools_named(read_project_config_file(path))
+
+
+def tools_named(config: dict) -> tuple[str, ...]:
+    """What :func:`listed_tools` returns, of settings that are read already."""
     from .agent.constants import EXECUTES_PROJECT_CODE
-    names = _name_list(read_project_config_file(path).get("always_confirm", [])) or []
+    names = _name_list(config.get("always_confirm", [])) or []
     return tuple(dict.fromkeys(n for n in names if n == EXECUTES_PROJECT_CODE or _is_tool(n)))
 
 

@@ -48,6 +48,15 @@ function app(reply = { status: 200 }) {
   return a;
 }
 
+test("a change that takes tools off always_confirm names them", () => {
+  const a = app();
+  const args = { path: ".localcoder/config.toml", content: "x" };
+  const card = a.ask("write_file", args, { diff: diff(args.path), names_off: ["edit_file", "git\u202e_push"] });
+  assert.deepEqual([...card.querySelectorAll(".exact-banner")].map((n) => n.textContent),
+    ["With this the coder no longer asks each time before: edit_file, git\\u202e_push."]);
+  assert.equal(app().ask("write_file", args, { diff: diff(args.path), names_off: null }).querySelector(".exact-banner"), null);
+});
+
 const settle = () => new Promise((r) => setTimeout(r, 5));
 const title = (card) => card.querySelector(".title").textContent;
 const labels = (card) => [...card.querySelectorAll(".buttons button")].map((b) => b.firstChild.textContent);
@@ -103,6 +112,35 @@ test("the box for later calls says what it allows", () => {
   assert.equal(says("run_shell", { command: "ls" }), "Allow all commands in this session");
   assert.equal(says("run_shell_background", { command: "ls" }), "Allow all background commands in this session");
   assert.equal(says("edit_file", { path: "a" }), "Always allow edit_file in this session");
+});
+
+test("a question with reasons of its own says each and what its box covers", async () => {
+  const a = app();
+  const card = a.ask("git_commit", { message: "m" }, { exact: true,
+    reasons: [{ code: "git_programs", args: { programs: '"ca\u202et"' } }, { code: "outside", args: {} }],
+    box: { code: "tool", args: { tool: "git_commit" }, also: ["git_programs", "outside"] } });
+  assert.deepEqual([...card.querySelectorAll(".exact-banner > div")].map((n) => n.textContent), [
+    'With this, the git settings of this project start: "ca\\u202et".',
+    "In this task the coder has read text from outside, for example a web page."]);
+  const box = card.querySelector(".always-allow");
+  assert.equal(box.textContent.trim(),
+    "Always allow git_commit in this session, also with these programs, also after text from outside");
+  box.querySelector("input").checked = true;
+  card.querySelector(".btn-primary").click();
+  await settle();
+  assert.equal(a.posts[0].always_allow, true);
+  assert.equal(a.toast(), "", "the toast of the ordinary box names the whole tool");
+});
+
+test("the box of a command, a call, a hook and a check says exactly this one", () => {
+  const made = (tool, code) => app().ask(tool, { command: "x", hook: "h" }, { exact: true, reasons: [{ code: "code", args: {} }],
+    box: { code, args: {}, also: [] } });
+  const says = (tool, code) => made(tool, code).querySelector(".always-allow").textContent.trim();
+  assert.equal(title(made("run_hook", "check")), "Run this check of the project?");
+  assert.equal(title(made("run_hook", "hook")), "Run this project's hook?");
+  for (const [tool, code] of [["run_shell", "command"], ["write_file", "call"], ["run_hook", "hook"], ["run_hook", "check"]]) {
+    assert.equal(says(tool, code), `Always allow exactly this ${code} in this session`);
+  }
 });
 
 test("a plan approved with auto-run says so in its line, and the opened line holds the plan once", () => {

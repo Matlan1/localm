@@ -531,7 +531,7 @@ def _shown(cwd, call, attrs=None):
     (_call("edit_file", path="m.py", old="def g():\n    return 2\n", new=""), "g"),
     (_call("write_file", path="bad.py", content="def f(:\n"), "does not parse"),
     (_call("edit_file", path="m.py", old="return 2", new="return missing_name"), "missing_name"),
-], ids=["definition gone", "syntax error", "ruff"])
+], ids=["definition gone", "syntax error", "mistake"])
 def test_what_is_wrong_with_a_change_is_shown_without_the_text_for_the_model(tmp_path, call, part):
     shown, told = _shown(tmp_path, call)
     assert part in shown and "copy `old`" not in shown and shown in told
@@ -539,9 +539,9 @@ def test_what_is_wrong_with_a_change_is_shown_without_the_text_for_the_model(tmp
 
 def test_a_check_that_could_not_run_is_shown(tmp_path, monkeypatch):
     from localm.plugins.coder.tools import files
-    monkeypatch.setattr(files, "run_diagnostics", lambda *a: "[ruff] diagnostics skipped: no ruff")
+    monkeypatch.setattr(files, "run_diagnostics", lambda *a: "[mistakes] not looked for: the check gave no answer")
     shown, _ = _shown(tmp_path, _call("edit_file", path="m.py", old="return 2", new="return 3"))
-    assert shown == "[ruff] diagnostics skipped: no ruff"
+    assert shown == "[mistakes] not looked for: the check gave no answer"
 
 
 def test_a_file_written_in_place_is_shown_as_that(tmp_path, monkeypatch):

@@ -192,7 +192,7 @@ export async function runWebInChat(query, { offer = false } = {}) {
       !services.net_off && !services.own_server && !services.services.length;
     if (needsWebChoice(services) || again) {
       const answer = await askWebServices([{ name: "web_search", target: query, typed: true }], services);
-      if (signal.aborted) return { stopped: true, liveRow: null };
+      if (signal.aborted) return { stopped: true };
       if (answer === "deny") {
         conv.messages.push(webCallOutcomeEvent({ name: "web_search", args: { query } },
           "denied", WEB_DENIED_NOTE));
@@ -235,7 +235,7 @@ export async function runWebInChat(query, { offer = false } = {}) {
     ev.finished_at = Date.now();
     saveConversations(conv);
     renderChat();
-    if (signal.aborted) return { stopped: true, liveRow: null };
+    if (signal.aborted) return { stopped: true };
     return runCompletion(conv);
   }, conv);
 }

@@ -1017,10 +1017,10 @@ async function streamIndexJob(jobId, log, name, files = []) {
   return end;
 }
 
-/** Add the left-out key files *keys* to the collection *name*, 50 paths at a time, those
+/** Add the left-out files *keys* to the collection *name*, 50 paths at a time, those
  *  of an uploaded archive from *files* or the file the person picks. The buttons in *box*
- *  rest meanwhile. */
-async function kbAddLeftOut(name, keys, box, files = []) {
+ *  rest meanwhile. *keyFiles* false leaves the key files inside an archive out. */
+async function kbAddLeftOut(name, keys, box, files = [], keyFiles = true) {
   const shown = leftOutShown;
   const added = new Set();
   const buttons = [...box.querySelectorAll("button")];
@@ -1035,7 +1035,7 @@ async function kbAddLeftOut(name, keys, box, files = []) {
   toast(log.textContent);
   for (let i = 0; i < paths.length; i += 50) {
     const part = paths.slice(i, i + 50);
-    if (!(await kbRunAdd(name, part, embed, log, false, false, true, i + 50 < paths.length))) break;
+    if (!(await kbRunAdd(name, part, embed, log, false, false, keyFiles, i + 50 < paths.length))) break;
     part.forEach((path) => added.add(path));
   }
   for (const k of uploads) {
@@ -1130,7 +1130,11 @@ function paintLeftOut(body, name, data) {
       box.appendChild(line);
     }
   }
-  if (left.other.length) box.appendChild(el("b", "", t("knowledge.leftOut.otherTitle")));
+  if (left.other.length || left.removed.length) box.appendChild(el("b", "", t("knowledge.leftOut.otherTitle")));
+  if (left.removed.length) {
+    box.appendChild(foldOut(`${left.removed.length} × ${t("knowledge.leftOut.removed")}`, () => left.removed.map(
+      (path) => kbFileRow(path, null, [], t("knowledge.leftOut.add"), () => kbAddLeftOut(name, [{ path }], box, [], false)))));
+  }
   for (const g of left.other) {
     box.appendChild(foldOut(`${g.n} × ${reasonText(g.reason)}`, () => {
       const names = g.names.map((path) => el("div", "log-entry", path));
@@ -1292,8 +1296,9 @@ export async function kbInfoModal(name) {
     paintLeftOut(body, name, data);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {
+      const kind = d.only_for_owner === "key" ? "keyFile" : "keysInside";
       const notes = [!d.only_for_owner ? el("span", "t", tn("knowledge.chunksCount", d.chunks))
-        : el("span", "", t(d.only_for_owner === "key" ? "knowledge.info.keyFile" : "knowledge.info.keysInside"))];
+        : el("span", "", t(`knowledge.info.${kind}${d.sent_by ? "Sent" : ""}`))];
       if (d.missing) {
         const tag = el("span", "t", t("knowledge.info.fileMissing"));
         tag.style.color = "var(--yellow)";
@@ -1311,7 +1316,11 @@ export async function kbInfoModal(name) {
           toast(t("knowledge.removeFailedMsg", { message: e.message }), true);
           return;
         }
-        if (rr.ok) { toast(t("knowledge.removed")); kbInfoModal(name); refreshKnowledgePage(); }
+        if (rr.ok) {
+          toast(t(d.path.startsWith("upload:") ? "knowledge.removed" : "knowledge.removedStaysOut"));
+          kbInfoModal(name);
+          refreshKnowledgePage();
+        }
         else toast((await rr.json().catch(() => ({}))).detail
                    || t("knowledge.removeFailedMsg", { message: rr.statusText || rr.status }), true);
       }));

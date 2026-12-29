@@ -21,13 +21,13 @@ the jobs it had to keep in its own process.
 - :func:`interrupted`: the user interrupted the run: its jobs that are not kept
   stop.
 - :func:`kept_kill_target`: the kept job (or another run's) a
-  ``kill_shell_job`` call would stop, for its exact approval.
+  ``kill_shell_job`` call would stop, for the question about it.
 - :func:`user_action`: the user's own stop, keep or unkeep of a job (``/bg``).
 """
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 from .job_choices import choice_for, set_project_choice
 
@@ -271,7 +271,9 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
     that was running, saying what became of it, plus one line when the server
     could not be reached. Never raises."""
     from .jobctl import log_stopped
+    from .leftovers import settle
     from .tools.shell import kept_stop_hint
+    settle(getattr(agent, "job_owner", None))
     lines: list[str] = []
     try:
         if ask is not None:
@@ -420,8 +422,10 @@ def interrupted(agent) -> list[str]:
     stopped, one per kept job that runs on (with how to stop it), and one when
     the server could not be reached. Never raises."""
     from .jobctl import log_stopped
+    from .leftovers import settle
     from .tools.shell import kept_stop_hint
     owner = getattr(agent, "job_owner", None)
+    settle(owner)
     try:
         jobs, problem = run_jobs(agent)
     except Exception as e:                                  # noqa: BLE001
@@ -458,9 +462,17 @@ def interrupted(agent) -> list[str]:
     return lines
 
 
-def kept_kill_target(agent, job_id) -> Optional[str]:
+class KillTarget(NamedTuple):
+    """A job :func:`kept_kill_target` names: in words (*text*), why (*code*, a reason of
+    asks.py) and what it runs (*job*, its id when that cannot be read)."""
+    text: str
+    code: str
+    job: str
+
+
+def kept_kill_target(agent, job_id) -> Optional[KillTarget]:
     """The running job ``kill_shell_job(job_id)`` of *agent*'s run would stop,
-    named in words, when the user kept it running or another run started it
+    when the user kept it running or another run started it
     (a kept job a start of the same command handed to this run); else None.
     A job whose state cannot be read is named as such."""
     from .tools.shell import _find_job
@@ -471,8 +483,9 @@ def kept_kill_target(agent, job_id) -> Optional[str]:
             return None
         st = job.status()
     except Exception as e:                                  # noqa: BLE001
-        return (f"background job {job_id}, whose state could not be read "
-                f"({type(e).__name__}), so it may be one the user kept running")
+        return KillTarget(f"background job {job_id}, whose state could not be read "
+                          f"({type(e).__name__}), so it may be one the user kept running",
+                          "job_unknown", str(job_id))
     if not runs(st):
         return None
     kept = st.get("disposition") == "keep"
@@ -480,8 +493,9 @@ def kept_kill_target(agent, job_id) -> Optional[str]:
         return None
     urls = ", ".join(_urls(st))
     why = "which the user kept running" if kept else "which another run started"
-    return (f"background job {st.get('id')} ({_label(st)}"
-            f"{', ' + urls if urls else ''}), {why}")
+    return KillTarget(f"background job {st.get('id')} ({_label(st)}{', ' + urls if urls else ''}), {why}",
+                      "job_kept" if kept else "job_other",
+                      str(st.get("label") or "").strip() or str(st.get("id")))
 
 
 ACTIONS = ("stop", "keep", "unkeep")

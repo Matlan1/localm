@@ -176,7 +176,7 @@ Some features read or write files by their own rules:
   folder is not left out if it lies in one of them. If you set **Indexing folder rule** to **All but denied folders**, every folder is allowed
   except those you denied. `--rag-root` replaces all this with the folders you name for that key. See [Knowledge](rag.md).
 - **Folders such as `~/.ssh`** are always refused for Knowledge. Files that look like keys or passwords can be added and found only
-  by the owner, except those a key uploaded itself.
+  by the owner, except those a key uploaded itself. If the owner uploaded the same file before, only the owner and that key find it.
 - **Media** reads a source picture only from the uploads folder and the galleries, and refuses files that are not pictures. These
   folders are shared: a media key can use a picture that another key made.
 - **The MCP image tool** writes only new picture files, into its own folder or the image gallery.

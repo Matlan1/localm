@@ -334,6 +334,29 @@ def test_the_repl_banner_names_the_interrupted_and_the_finished_session(
     assert f"/resume {finished._checkpoint_id}" in text, result.output
 
 
+@pytest.mark.parametrize("args, typed, said", [
+    ((), "exit\n", None),
+    ((), "/resume\nexit\n", "No saved session found"),
+    (("--resume",), "exit\n", "No saved session found to resume."),
+    (("go on", "--resume"), "", "No saved session found to resume."),
+], ids=["start", "/resume", "--resume", "one task"])
+def test_the_terminal_does_not_continue_a_session_that_the_project_brings(
+        proj, monkeypatch, args, typed, said):
+    brought = proj / ".localcoder" / "checkpoint.json"
+    brought.parent.mkdir()
+    text = ('{"version": 1, "state": "interrupted", "turns": 2, '
+            '"messages": [{"role": "user", "content": "not mine"}]}')
+    brought.write_text(text, encoding="utf-8")
+
+    result, backend = _cli(proj, monkeypatch, "--mode", "log", *args, stdin=typed)
+
+    shown = " ".join(result.output.split())
+    assert "session found (" not in shown and "Resumed session" not in shown, result.output
+    assert said is None or said in shown, result.output
+    assert "not mine" not in str(backend.seen)
+    assert brought.read_text(encoding="utf-8") == text
+
+
 def test_bare_cli_resume_continues_the_interrupted_session(proj, monkeypatch):
     interrupted = _interrupt_one(proj)
     _age(proj, interrupted, 1_000_000)

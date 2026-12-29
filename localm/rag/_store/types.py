@@ -50,6 +50,12 @@ def left_out_sentence(n: int) -> str:
             f"passwords or certificates {'was' if n == 1 else 'were'} left out")
 
 
+def removed_sentence(n: int) -> str:
+    """The line that says *n* documents removed before stay out of their folder."""
+    return (f"{count_noun(n, 'file')} removed from this collection earlier "
+            f"{'stays' if n == 1 else 'stay'} out")
+
+
 def kept_for_owner_sentence(n: int) -> str:
     """The line that says indexed files were not read again because the run was not
     the owner's, without their number *n*; empty for none."""

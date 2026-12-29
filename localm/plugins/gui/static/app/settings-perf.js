@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, sendingIn, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -3072,24 +3072,22 @@ const LIVE_RENDER_MS = 50;
 /** After a refusal that names a model the server did not switch to on its
  *  own: a button under the chat that selects offer.suggest and sends the
  *  conversation again, with offer.why (why the server did not switch) shown
- *  beside it when present. Returns the row, or null when there is no chat to
- *  show it in. The row is not saved with the chat; a later re-render or
- *  another send removes it. With offer.grammar the button installs the grammar package first. */
+ *  beside it when present. The row is not saved with the chat (see
+ *  showLiveRow). With offer.grammar the button installs the grammar package first. */
 function showMediaOffer(conv, offer) {
-  const box = $("chat-messages");
-  if (!box) return null;
   const row = el("div", "media-offer");
   const btn = el("button", "btn-secondary routed-chip routed-suggest");
   if (!offer.grammar) btn.appendChild(iconEl("models", "btn-ic"));
   btn.appendChild(document.createTextNode(offer.grammar ? t("chat.grammar.install") : t("chat.routed.answerWith", { model: offer.suggest })));
   btn.onclick = offer.grammar ? async () => {
     if (!(await window.installModelPackages(t("chat.grammar").split(" (")[0], btn, true))) return;
-    if (!btn.isConnected || chat.busy) { toast(t("plugins.done.install", { name: "xgrammar" })); return; }
+    if (!liveRowStands(conv, row) || chat.busy) { toast(t("plugins.done.install", { name: "xgrammar" })); return; }
     renderChat();
     runCompletion(conv);
   } : () => {
-    row.remove();
-    if (currentConv() !== conv || chat.busy) return;
+    if (chat.busy) { toast(t("chat.waitForReply"), true); return; }
+    drop();
+    if (currentConv() !== conv) return;
     if ([...modelSelect.options].some((o) => o.value === offer.suggest)) {
       modelSelect.value = offer.suggest;
       modelSelect.dispatchEvent(new Event("change"));
@@ -3102,9 +3100,7 @@ function showMediaOffer(conv, offer) {
   if (offer.why) {
     row.appendChild(el("div", "media-offer-why", offer.why));
   }
-  box.appendChild(row);
-  box.scrollTop = box.scrollHeight;
-  return row;
+  const drop = showLiveRow(conv, row);
 }
 
 /** Why routing asked before using another model, in the interface language: from the
@@ -3197,9 +3193,9 @@ export function parseMemoryHeader(resp) {
   } catch { return null; }
 }
 
-/** Runs one reply round (plus any web-loop rounds) and returns `{ stopped,
- *  liveRow }`: `stopped` is true when Stop aborted the turn, `liveRow` is the
- *  assistant bubble this round streamed into. Called outside a turn (no
+/** Runs one reply round (plus any web-loop rounds) and returns `{ stopped }`,
+ *  true when Stop aborted the turn. The assistant bubble it streams into stands in
+ *  *conv* only (see showLiveRow). Called outside a turn (no
  *  chat.busy/chat.abort), it runs itself as a turn through runChatTurn; inside
  *  one it uses the turn's AbortController (chat.abort) for compaction and the
  *  request. */
@@ -3208,7 +3204,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     return runChatTurn(() => runCompletion(conv, webDepth, web), conv);
   }
   const signal = chat.abort.signal;
-  if (signal.aborted) return { stopped: true, liveRow: null };
+  if (signal.aborted) return { stopped: true };
   const held = await holdForModelLoad(conv, signal);
   if (held) return held;
   // Per-send web state: `seen` holds the keys of calls already issued, `found`
@@ -3226,11 +3222,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
             evidence: false, max: webMaxLookups() };
   }
   const contextRouting = await maybeCompactConversation(conv, signal);
-  if (signal.aborted) return { stopped: true, liveRow: null };
-  const params = chatParams();
+  if (signal.aborted) return { stopped: true };
+  const params = chatParams(conv);
   const webEnabled = webAccessOn();
   const messages = [];
-  // Per-chat System prompt (the drawer) OVERRIDES; a blank drawer inherits the
+  // The chat's own System prompt OVERRIDES; a blank one inherits the
   // Settings "Default system prompt" (chat.systemDefault, from /v1/config).
   let sysText = params.system || chat.systemDefault || "";
   // Long-term memory is now injected SERVER-SIDE by the chat plugin's inlet hook
@@ -3407,12 +3403,16 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     m.content.some((p) => p.type === "input_audio"));
 
   const box = $("chat-messages");
-  const { body: liveBody, row: liveRow } = addMessageRow(box, "assistant", "",
+  const { body: liveBody, row: liveRow, drop: dropLive } = addLiveRow(conv,
     { model: modelCache.active || modelCache.resumable || "" });
   mountStatusIndicator(liveBody, sentImage ? t("chat.status.encodingImage")
     : sentAudio ? t("chat.status.encodingAudio") : t("chat.status.processing"));
-  chat.stick = true;   // R31: a fresh send re-arms autoscroll (follow the reply)
-  box.scrollTop = box.scrollHeight;
+  // A fresh send re-arms autoscroll (follow the reply) while its chat is on screen.
+  if (liveRow.isConnected) chat.stick = true;
+  const follow = () => {
+    if (chat.stick && liveRow.isConnected) box.scrollTop = box.scrollHeight;
+  };
+  follow();
 
   document.querySelectorAll(".message-actions button").forEach(b => b.disabled = true);
 
@@ -3501,7 +3501,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       // R31: follow the stream ONLY while the user is at the bottom. chat.stick
       // is latched by the scroll listener, so scrolling up reliably pauses
       // autoscroll (recomputing nearBottom per token fought the user instead).
-      if (chat.stick) box.scrollTop = box.scrollHeight;
+      follow();
     };
     try {
       await readSSE(r, (payload) => {
@@ -3528,7 +3528,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         const d = chunk.choices?.[0]?.delta || {};
         if (d.status) {
           updateStatusIndicator(liveBody, d.status, d.status_code, d.status_args);
-          if (chat.stick) box.scrollTop = box.scrollHeight;
+          follow();
         }
         const cDelta = d.content || "";
         const rDelta = d.reasoning_content || "";   // H4: reasoning streamed apart
@@ -3721,10 +3721,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // A compacted reply that was read to its end (or cut at its first tool call)
   // marks the conversation as server-compacted unless the reply failed.
   if (serverCompacted && readOk && finishReason !== "error") conv.serverCompacted = true;
-  const outcome = { stopped: aborted, unreachable, liveRow };
+  const outcome = { stopped: aborted, unreachable };
   if (pinGone) {
+    dropLive();
     renderChat();
-    outcome.liveRow = showPinnedGone(conv);
+    showPinnedGone(conv);
     return outcome;
   }
 
@@ -3778,6 +3779,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       if (samplerReport) reply.samplers = samplerReport;
       if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
       conv.messages.push(reply);
+      dropLive();
       saveConversations(conv);
       renderChat();
     }
@@ -3788,8 +3790,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // reply saved every send is the "every turn after the image is empty" wedge.
   // Re-render from history and stop here so the chat recovers.
   if (visionRejected || audioRejected || inputRefused) {
+    dropLive();
     renderChat();
-    if (mediaOffer) outcome.liveRow = showMediaOffer(conv, mediaOffer);
+    if (mediaOffer) showMediaOffer(conv, mediaOffer);
     return outcome;
   }
   if (!full.trim() && !reasoning.trim()) {
@@ -3802,12 +3805,12 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     }
     if (requestFailed) {
       // A generic failure (e.g. a 400 before any token streamed) already
-      // rendered "*[error: ...]*" into the live bubble above. renderChat()
-      // rebuilds #chat-messages purely from conv.messages, which never
-      // received this failed turn - calling it here would silently wipe the
-      // only visible trace of the error the moment the toast auto-dismisses.
-      // Leave the rendered error bubble in place instead.
-      if (mediaOffer) outcome.liveRow = showMediaOffer(conv, mediaOffer);
+      // rendered "*[error: ...]*" into the live bubble above, which stays; an
+      // offer takes its place.
+      if (mediaOffer) {
+        dropLive();
+        showMediaOffer(conv, mediaOffer);
+      }
       return outcome;
     }
     if (!finishReason) {
@@ -3818,7 +3821,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       return outcome;
     }
     // A successful-but-empty completion: no error to show, just drop the
-    // stray empty live bubble by re-rendering from (unchanged) history.
+    // stray empty live bubble and re-render from (unchanged) history.
+    dropLive();
     renderChat();
     return outcome;
   }
@@ -3837,6 +3841,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     if (routedNote) failedReply.routed = routedNote;
     if (usage) failedReply.usage = usage;
     conv.messages.push(failedReply);
+    dropLive();
     saveConversations(conv);
     renderChat();
     if (!lostToFullCard(full)) toast(t("chat.reply.failedPartwayToast"), true);
@@ -3896,6 +3901,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     reply.webUnfinished = true;
   }
   conv.messages.push(reply);
+  dropLive();
   saveConversations(conv);
   renderChat();
   // A cut-off reply is partial: it is never spoken or parsed for tool calls.
@@ -3949,7 +3955,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         // Under net_mode=allow the page reads of this reply are not asked about.
         const listed = web.ask ? fresh : searches;
         const answer = web.searchDenied ? "deny" : await askWebServices(listed, web.services);
-        if (signal.aborted) return { stopped: true, liveRow: null };
+        if (signal.aborted) return { stopped: true };
         if (answer === "deny") {
           web.searchDenied = true;
           refused = listed;
@@ -3980,7 +3986,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           web.seen.add(key);
         }
       }
-      if (stopped || signal.aborted) return { stopped: true, liveRow: null };
+      if (stopped || signal.aborted) return { stopped: true };
       if (events.some(webEventHasEvidence)) web.evidence = true;
       let addedNew = false;
       for (const ev of events) if (webEventAddsNew(ev, web.found)) addedNew = true;
@@ -4276,7 +4282,7 @@ export function renderQueuedIndicator() {
   const conv = currentConv();
   for (let i = 0; i < chat.queue.length; i++) {
     const item = chat.queue[i];
-    if (item.convId && conv && item.convId !== conv.id) continue;
+    if (item.convId && item.convId !== (conv ? conv.id : null)) continue;
     const { row } = addMessageRow(box, "user", item.text, {
       cls: "user queued",
       label: (chat.userName || t("chat.row.you")) + " (" +
@@ -4372,6 +4378,7 @@ export async function runChatTurn(work, conv) {
   ctrl.conv = conv;
   chat.busy = true;
   chat.abort = ctrl;
+  dropLiveRows(conv);
   const sendBtn = $("chat-send");
   if (sendBtn) {
     sendBtn.classList.add("stop");
@@ -4386,16 +4393,10 @@ export async function runChatTurn(work, conv) {
     const out = await work(ctrl.signal);
     stopped = !!(out && out.stopped) || ctrl.signal.aborted;
     unreachable = !!(out && out.unreachable);
-    const liveRow = out && out.liveRow;
-    const keep = liveRow && liveRow.isConnected ? liveRow : null;
     chat.busy = false;
     chat.abort = null;
+    settleLiveRows(conv);
     renderChat();
-    if (keep) {
-      const box = $("chat-messages");
-      box.insertBefore(keep, box.querySelector(".msg-row.queued"));
-      if (chat.stick) box.scrollTop = box.scrollHeight;
-    }
   } finally {
     chat.busy = false;
     chat.abort = null;
@@ -4451,16 +4452,14 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
   return runChatTurn(async (signal) => {
     const kb = $("p-kb") ? $("p-kb").value : "";
     if (kb && text && !isContinueRequest(text)) {
-      const box = $("chat-messages");
-      const { body: liveBody, row: liveRow } = addMessageRow(box, "assistant", "");
+      const { body: liveBody, row: liveRow, drop } = addLiveRow(conv);
       mountStatusIndicator(liveBody, t("chat.status.searchingKnowledge"));
-      chat.stick = true;
-      if (box) box.scrollTop = box.scrollHeight;
+      if (liveRow.isConnected) chat.stick = true;
       try {
         await retrieveKnowledge(conv, text, { signal });
       } finally {
         removeStatusIndicator(liveBody);
-        liveRow.remove();
+        drop();
       }
       if (signal.aborted) return { stopped: true };
     }
@@ -4472,30 +4471,28 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
  *  <model>" line, so it is sent to the model that load makes active and never
  *  to the one it replaces. Returns null when the turn goes on, else the turn's
  *  result: stopped (Stop pressed, the held line removed) or a failure line kept
- *  on screen when the load failed. */
+ *  in the chat when the load failed. */
 async function holdForModelLoad(conv, signal) {
   const loading = announcedLoadingModel();
   if (!loading) return null;
   const pinned = pinnedModelName(conv);
   if (pinned && pinned !== loading) return null;
-  const box = $("chat-messages");
-  const { body, row } = addMessageRow(box, "assistant", "", { model: loading });
+  const { body, row, drop } = addLiveRow(conv, { model: loading });
   mountStatusIndicator(body, t("chat.status.waitingForModel", { model: loading }));
-  chat.stick = true;
-  if (box) box.scrollTop = box.scrollHeight;
+  if (row.isConnected) chat.stick = true;
   const res = await waitForModelLoad(signal);
   removeStatusIndicator(body);
   if (res.aborted) {
-    row.remove();
-    return { stopped: true, liveRow: null };
+    drop();
+    return { stopped: true };
   }
   if (res.failed) {
     const name = res.failedModel || loading;
     renderMarkdown(body, "*[" + t("chat.modelLoadFailed", { model: name }) + "]*");
     toast(t("chat.modelLoadFailed", { model: name }), true);
-    return { stopped: true, liveRow: row };
+    return { stopped: true };
   }
-  row.remove();
+  drop();
   return null;
 }
 
@@ -4560,7 +4557,11 @@ export async function sendChat() {
     return;
   }
 
-  if (!(await resolvePinnedModel(conv))) {
+  let known;
+  sendingIn.add(conv);
+  try { known = await resolvePinnedModel(conv); } finally { sendingIn.delete(conv); }
+  item.convId = conv.id;   // privacy mode switched on meanwhile gives the chat a new id
+  if (!known) {
     returnComposer(conv, item);
     showPinnedGone(conv);
     return;

@@ -61,8 +61,7 @@ async function runChat({ web, rounds, webResults = [{ title: "T", url: "https://
   doc.getElementById("p-speak").checked = false;
   doc.getElementById("p-memory").checked = false;       // isolate the system prompt to the floor
   doc.getElementById("p-web").checked = !!web;
-  doc.getElementById("p-grammar").value = grammar;
-  const conv = { id: "c1", title: "t",
+  const conv = { id: "c1", title: "t", ...(grammar ? { params: { grammar } } : {}),
                  messages: history ? history.slice() : [{ role: "user", content: "hi" }] };
   window.__testConv = conv;
   runScript(window, "chat.conversations = [window.__testConv]; chat.activeId = window.__testConv.id;");
@@ -1485,10 +1484,10 @@ async function systemForSend({ drawerSystem, settingsDefault }) {
   doc.getElementById("p-speak").checked = false;
   doc.getElementById("p-memory").checked = false;   // isolate the system message
   doc.getElementById("p-web").checked = false;
-  doc.getElementById("p-system").value = drawerSystem;
   // chat.systemDefault is set from /v1/config; seed it directly (shared realm global).
   runScript(window, `chat.systemDefault = ${JSON.stringify(settingsDefault)};`);
-  const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
+  const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }],
+                 ...(drawerSystem ? { params: { system: drawerSystem } } : {}) };
   await window.runCompletion(conv);
   const completion = calls.find((c) => c.url === "/v1/chat/completions");
   return (completion.body.messages.find((m) => m.role === "system") || {}).content || "";

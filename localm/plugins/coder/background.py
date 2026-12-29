@@ -935,6 +935,46 @@ class ShellJob(BackgroundJob):
         return st
 
 
+class LeftJob(ShellJob):
+    """What a command that a run waited for left running (:mod:`.leftovers`): a shell job
+    whose command is through. *root* is the :func:`localm.procs.key_of` of the command,
+    *mark* its label, *session* its session off Windows."""
+
+    def __init__(self, command: str, cwd: str, *, root: tuple, mark: str, session: int,
+                 owner: Optional[str], exit_code: int) -> None:
+        BackgroundJob.__init__(self, command, owner=owner)
+        self.cwd = cwd
+        self.pid = root[0]
+        self.stdout, self.stderr = RingBuffer(1), RingBuffer(1)
+        self._readers = []
+        self._tree = procs.Descendants(root, session=session, label=mark)
+        self._tree_snapshot = None
+        self._tree_unverified_reason = None
+        self._look_lock = threading.Lock()
+        self.result = self._result_for(exit_code)
+        self.finished_at = self.started_at
+        self.drained = True         # its result was given already
+        self.state = "done"
+
+    def find(self, keys) -> bool:
+        """Take in the programs *keys*. Whether one runs that was not opened for the
+        user."""
+        self._tree.adopt(keys)
+        found = self._find_left()
+        with self._lock:
+            self._keep_left(found)
+        if self.left == 0:
+            self._tree.close()
+        return self.left != 0
+
+    def _poll(self):
+        return self.exit_code
+
+    @property
+    def pids(self) -> list[int]:
+        return [p.pid for p in self._surviving_descendants() or []]
+
+
 # --------------------------------------------------------------------------- #
 #  Agent job                                                                   #
 # --------------------------------------------------------------------------- #
@@ -1272,6 +1312,13 @@ class JobRegistry:
             f"factory produced a '{job.kind}' job but the slot was "
             f"reserved for '{kind}'.{detail}")
 
+    def adopt(self, job: LeftJob) -> None:
+        """Track *job*, whose command has ended. It takes no place of a cap."""
+        with self._lock:
+            self._jobs[job.id] = job
+            self._prune_locked()
+        _tell_submit_listeners(job)
+
     def get(self, job_id: str) -> Optional[BackgroundJob]:
         with self._lock:
             return self._jobs.get(job_id)
@@ -1460,7 +1507,15 @@ class JobRegistry:
         would report the orphan case as a clean shutdown. Failures are counted
         out and printed instead.
         """
-        running = self.active()
+        from . import leftovers
+        known = self.active()
+        killed = self._kill_for_exit(known)
+        # What a command that ended just now left is looked for after the known ones.
+        leftovers.settle(registry=self)
+        return killed + self._kill_for_exit([j for j in self.active() if j not in known])
+
+    def _kill_for_exit(self, running: list) -> int:
+        """Kill *running*, saying so, and what could not be killed. Never raises."""
         if running:
             # Each kill can take a grace period, so announce the pause.
             self._report_at_exit(
@@ -1629,9 +1684,11 @@ def exit_budget_s() -> float:
     """The seconds ending the background jobs running now can take at exit, per job: a
     look at what it started, a graceful wait and a hard one, the end of what still runs
     and more looks."""
+    from . import leftovers
     with _registry_lock:
         reg = _registry
-    return 0.0 if reg is None else len(reg.active()) * (4 * _KILL_GRACE + 2 * procs.SCAN_LIMIT_S)
+    jobs = 0 if reg is None else len(reg.active()) + leftovers.pending()
+    return jobs * (4 * _KILL_GRACE + 2 * procs.SCAN_LIMIT_S)
 
 
 from localm import instances as _instances  # noqa: E402

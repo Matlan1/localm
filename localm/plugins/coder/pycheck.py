@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Parse Python source with another Python than localm's own.
+"""Parse Python source with another Python than localm's own, and look for mistakes in it
+(:func:`mistakes_in`).
 
 One long-lived checker process per interpreter, started on first use with
 ``-I -S`` (``-E -S`` for Python 2): no ``site``, no ``.pth`` files, nothing
@@ -16,12 +17,15 @@ its stdin closes.
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import json
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import Optional
 
 from localm.config import user_command_env
@@ -72,13 +76,21 @@ class CheckUnavailable(ValueError):
     that treats an uncompilable text as "no answer" treats this the same."""
 
 
-class _Checker:
-    """One checker process for one interpreter. Not shared across threads
-    without :attr:`lock`."""
+class PyflakesMissing(CheckUnavailable):
+    """pyflakes is not installed."""
 
-    def __init__(self, exe: str, major: int) -> None:
+
+class _Checker:
+    """One checker process for one interpreter: the syntax checker, or the
+    *program* with its arguments. It has :attr:`timeout` seconds for an answer,
+    ``REQUEST_TIMEOUT_S`` when that is None. Not shared across threads without
+    :attr:`lock`."""
+
+    def __init__(self, exe: str, major: int, program: Optional[list[str]] = None) -> None:
         self.exe = exe
         self.major = major
+        self.program = program
+        self.timeout: Optional[float] = None
         self.lock = threading.Lock()
         self.proc: Optional[subprocess.Popen] = None
         self.lines: queue.Queue[Optional[str]] = queue.Queue()
@@ -86,10 +98,11 @@ class _Checker:
 
     def _start(self) -> None:
         flags = ["-E", "-S"] if self.major < 3 else ["-I", "-S"]
+        program = ["-c", CHECKER_SOURCE] if self.program is None else ["-B", *self.program]
         from localm import procs
         try:
             self.proc = procs.start(
-                [self.exe, *flags, "-u", "-c", CHECKER_SOURCE], purpose="python syntax checker",
+                [self.exe, *flags, "-u", *program], purpose="python syntax checker",
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 cwd=os.path.dirname(self.exe) or None, creationflags=_NO_WINDOW,
                 env=user_command_env())
@@ -130,13 +143,15 @@ class _Checker:
                 logger.warning("pycheck: checker pid %s for %s did not exit after kill",
                                proc.pid, self.exe)
 
-    def ask(self, src: str, name: str) -> dict:
-        """The checker's answer for *src*. Raises :class:`CheckUnavailable`."""
+    def ask(self, src: str, name: str, **more) -> dict:
+        """The checker's answer for *src*, with *more* in the request. Raises
+        :class:`CheckUnavailable`."""
+        limit = REQUEST_TIMEOUT_S if self.timeout is None else self.timeout
         self.last_use = time.monotonic()
         if self.proc is None or self.proc.poll() is not None:
             self._start()
         assert self.proc is not None and self.proc.stdin is not None
-        line = json.dumps({"src": src, "name": name}) + "\n"
+        line = json.dumps({"src": src, "name": name, **more}) + "\n"
         try:
             self.proc.stdin.write(line.encode("ascii"))
             self.proc.stdin.flush()
@@ -144,11 +159,11 @@ class _Checker:
             self.stop()
             raise CheckUnavailable(f"the checker for {self.exe} stopped ({e})") from None
         try:
-            reply = self.lines.get(timeout=REQUEST_TIMEOUT_S)
+            reply = self.lines.get(timeout=limit)
         except queue.Empty:
             self.stop()
             raise CheckUnavailable(f"{self.exe} did not answer within "
-                                   f"{REQUEST_TIMEOUT_S:g}s") from None
+                                   f"{limit:g}s") from None
         if reply is None:
             self.stop()
             raise CheckUnavailable(f"the checker for {self.exe} exited")
@@ -196,17 +211,36 @@ def stop_all() -> None:
 atexit.register(stop_all)
 
 
-def _checker_for(exe: str, major: int) -> _Checker:
+def _checker_for(exe: str, major: int, program: Optional[list[str]] = None) -> _Checker:
     global _reaper_started
-    key = os.path.normcase(os.path.abspath(exe))
+    key = "\0".join([os.path.normcase(os.path.abspath(exe)), *(program or ())])
     with _registry_lock:
         checker = _checkers.get(key)
         if checker is None:
-            checker = _checkers[key] = _Checker(exe, major)
+            checker = _checkers[key] = _Checker(exe, major, program)
         if not _reaper_started:
             _reaper_started = True
             threading.Thread(target=_reap_idle, name="pycheck-reaper", daemon=True).start()
     return checker
+
+
+def mistakes_in(src: str, name: str, version: Optional[tuple[int, int]] = None,
+                exe: Optional[str] = None, timeout: float = REQUEST_TIMEOUT_S) -> list[tuple[int, str, str]]:
+    """``mistakes.mistakes`` of *src* in a checker of its own, run by *exe* (Python 3.11 or
+    later; localm's own by default). Empty for a text that Python cannot read. Raises
+    :class:`CheckUnavailable` when no answer was had, :class:`PyflakesMissing` where that is why."""
+    found = importlib.util.find_spec("pyflakes")
+    if found is None or not found.origin:
+        raise PyflakesMissing("pyflakes is not installed")
+    program = [str(Path(__file__).with_name("mistakes.py")), str(Path(found.origin).parent.parent)]
+    checker = _checker_for(exe or sys.executable, 3, program)
+    with checker.lock:
+        checker.timeout = timeout
+        answer = checker.ask(src, name, version=version)
+    if not answer.get("ok"):
+        logger.debug("pycheck: no mistakes looked for in %s: %s", name, answer.get("msg"))
+        return []
+    return [(int(line), str(rule), str(said)) for line, rule, said in answer.get("found") or ()]
 
 
 def compile_with(exe: str, major: int, src: str, name: str = "<syntax check>") -> None:

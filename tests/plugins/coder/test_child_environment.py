@@ -85,7 +85,7 @@ def _probe(tmp_path):
     pytest.param(lambda d: predone_checks._tool_command(d, "flake8", ["a.py"]), id="linter question"),
     pytest.param(_probe, id="pytest question"),
     pytest.param(_checker, id="python checker"),
-    pytest.param(lambda d: diagnostics.run_diagnostics(d, [d / "a.py"]), id="ruff"),
+    pytest.param(lambda d: (pycheck.stop_all(), diagnostics.run_diagnostics(d, [d / "a.py"]), pycheck.stop_all()), id="look for mistakes"),
     pytest.param(lambda d: syntaxcheck._run_formatter([PY, "-c", "pass"], ""), id="formatter"),
     pytest.param(lambda d: toolchains._run([PY, "--version"]), id="version question"),
     pytest.param(lambda d: versioncheck._run([PY, "--version"], cwd=str(d)), id="compiler"),
@@ -103,7 +103,7 @@ def test_the_python_install_sees_the_users_variables_and_not_localms(tmp_path, m
     from localm import uv_tool
     monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: tmp_path)
-    monkeypatch.setattr(uv_tool, "find_uv", lambda root: PY)
+    monkeypatch.setattr(uv_tool, "own_uv", lambda root: PY)
     with pytest.raises(toolchains.ToolchainError):
         toolchains.install_python("3.13")
     assert started and set(started) == {(False, True)}

@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -234,3 +235,36 @@ def test_a_change_of_marks_alone_counts(needs):
     tests = {**TESTS, "tests-js/line.test.mjs": "assert.match(text, /stands on its own/);"}
     changed = ENGLISH.replace("This one stands on its own line.", "This one stands on its own line!")
     assert needs({APP + "i18n-en.js": (ENGLISH, changed)}, tests) == WORDS | {"line"}
+
+
+@pytest.mark.parametrize("read, text", [
+    ("_shown", "<0" * 20_000),
+    ("_shown", '<p data-i18n="a"' * 20_000),
+    ("_catalog", "/*" + "a/*" * 20_000),
+    ("_catalog", '"' + '\\"!' * 20_000),
+    ("texts_in", '"' + '\\"!' * 20_000),
+    ("texts_in", "`" + "\\`!" * 20_000),
+    ("_keys", "a-" * 20_000),
+])
+def test_a_file_made_to_be_slow_is_read_at_once(pt, read, text):
+    """The time grows with the length of the file, not with its square."""
+    began = time.perf_counter()
+    found = getattr(pt, read)(*((text, "x.js") if read == "_catalog" else (text,)))
+    if read == "texts_in":
+        assert list(found) == []
+    assert time.perf_counter() - began < 5
+
+
+def test_texts_in_quotation_marks_are_found_in_order(pt):
+    text = """a = "one"; b = 'two \\'x\\''; // don't
+c = `three "four"` + "fi\\"ve" + "open"""
+    assert list(pt.texts_in(text)) == ["one", "two \\'x\\'", 'three "four"', 'fi\\"ve']
+
+
+def test_the_words_of_a_language_file_are_read_past_comments(pt):
+    entries, rest = pt._catalog('''/* "no": "entry" */ export const EN = { // "nor": "this"
+  "a.b": "one // two",
+  "c": /* why */ "three \\"four\\"",
+};''', "x.js")
+    assert entries == {"a.b": "one // two", "c": 'three "four"'}
+    assert rest == "exportconstEN={};"

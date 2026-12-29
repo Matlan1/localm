@@ -115,6 +115,11 @@ def git_program_can_change(cwd: Path, program: str) -> bool:
     return False
 
 
+def unread_settings(programs: tuple[str, ...]) -> bool:
+    """Whether *programs* (:func:`git_programs`) say that the settings cannot be read."""
+    return any(program.startswith(_UNREAD_SETTINGS) for program in programs)
+
+
 def git_start_note(programs: tuple[str, ...]) -> str:
     """One line naming all *programs* (:func:`git_programs`) for a question, each whole
     and quoted, with control and non-ASCII characters escaped; "" when there are none."""
@@ -699,6 +704,9 @@ def git_worktree_add(repo: Path, path: Path, branch: str,
         _ensure_locally_ignored(repo, WORKTREE_SUBDIR.as_posix() + "/")
 
     out, ok = _git(repo, "worktree", "add", "-b", branch, str(path), base, timeout=60)
+    if ok:
+        from ..toolchains import copy_made
+        copy_made(path, repo)
     return out, ok
 
 
@@ -711,7 +719,11 @@ def git_worktree_remove(repo: Path, path: Path) -> tuple[str, bool]:
     which is precisely the outcome this feature exists to prevent. The caller
     commits the child's work to its branch BEFORE removing, so a dirty tree here
     means something went wrong and the operator needs to know.
+
+    What commands of the child left running in it is ended first.
     """
+    from ..leftovers import end_in
+    end_in(path)
     out, ok = _git(repo, "worktree", "remove", str(path), timeout=60)
     if ok:
         return out, True

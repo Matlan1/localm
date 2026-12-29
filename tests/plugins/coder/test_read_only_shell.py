@@ -775,7 +775,9 @@ def test_gui_session_runs_read_only_without_a_card_and_says_so(tmp_path):
     ok = agent._execute_tool(_shell(_PRINT_A), interactive=False)
     denied = agent._execute_tool(_shell("mkdir out"), interactive=False)
     assert ok.ok and asked == ["run_shell"] and not denied.ok
-    assert any("ran without asking" in str(e.get("text", "")) for e in events)
+    ran, refused = [e for e in events if e["type"] == "tool_result"]
+    assert ran["unasked"] == "read_only" and "unasked" not in refused
+    assert not [e for e in events if e["type"] == "info"], "the reason stands at the step, not in a line"
 
 
 @pytest.mark.parametrize("value", ["false", "0", 0, "off", False])

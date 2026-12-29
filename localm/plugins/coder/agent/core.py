@@ -218,6 +218,9 @@ class Agent(
         self._lists: dict = {}                      # see _look_at_list
         self._lists_lock = threading.RLock()
         self._gone_asks: frozenset = frozenset()    # those that went in this run
+        # What names_taken_off() returned for a change somebody said yes to, by the id of its
+        # call. Read and changed under _lists_lock.
+        self._names_said_off: dict[int, tuple[dict, frozenset]] = {}
         if parent is None:
             self._take_project_demands()
         self.dry_run        = dry_run
@@ -545,6 +548,9 @@ class Agent(
         # session: a tool name, or (tool, exact command) for shell-executing
         # tools. See _ExecutionMixin._session_allow_key.
         self._session_allowed: set = set()
+        # What a question with a reason of its own was answered "always" for (asks.py), for
+        # this agent and those below it. The top agent's count.
+        self._always: set[tuple] = set()
         # Whether the caller may choose the web search services (the owner), and
         # the lock held while that question is asked. The top agent's count.
         self.may_choose_search = True
@@ -1041,7 +1047,7 @@ class Agent(
         of ``always_confirm`` grows with what is in force now; with *begin* it becomes that,
         and the lists are taken as they are. Safe to call from any thread."""
         from .. import kept_asks
-        from ..demands import project_demands
+        from ..demands import project_demands, with_code_tools
         from ..project_config import ProjectConfigUnreadable
         with self._lists_lock:
             before, now = self._lists, kept_asks.look(self.cwd, self._lists)
@@ -1049,8 +1055,12 @@ class Agent(
                 return
             private = self._writes_nothing()
             gone = {} if begin else kept_asks.lost(self.cwd, before, now)
-            for (folder, kind), names in gone.items():
-                kept_asks.keep(folder, names, private, kind)
+            off: list[str] = []
+            for key, names in gone.items():
+                said = {n for each, _ in self._names_said_off.values() for n in each.get(key, ())}
+                off += [n for n in names if n in said]
+                if left := [n for n in names if n not in said]:
+                    kept_asks.keep(key[0], left, private, key[1])
             for folder, names in kept_asks.by_folder(self.cwd).items():
                 back = [n for n in names if n in ((now[folder].names or ()) if folder in now else ())]
                 try:
@@ -1065,12 +1075,56 @@ class Agent(
                 demands = project_demands(self.cwd)
             except ProjectConfigUnreadable:
                 return
-            names = demands.always_confirm if begin else demands.always_confirm | self._project_confirm
+            names = demands.always_confirm if begin else demands.always_confirm | (
+                self._project_confirm - frozenset(with_code_tools(off)))
             self.always_confirm = (self.always_confirm - self._project_confirm) | names
             self._project_confirm = names
             self._gone_asks = frozenset() if begin else (
                 self._gone_asks | (demands.kept - self.kept_asks)) & demands.kept
             self.kept_asks = demands.kept
+
+    def list_matches(self, pattern: str) -> bool:
+        """Whether a ``search_replace`` for *pattern* finds something in a settings file that
+        is watched (:meth:`_look_at_list`)."""
+        from ..project_config import _CONFIG_NAME
+        from ..tools.files import pattern_in_files
+        with self._lists_lock:
+            files = [folder / _CONFIG_NAME for folder in self._lists]
+        return pattern_in_files(pattern, files)
+
+    def names_taken_off(self, texts: dict) -> tuple[dict, frozenset]:
+        """What a change that gives files the new *texts* (by resolved path) takes off the
+        ``always_confirm`` in force: the names by what they would be kept for
+        (``kept_asks.lost``), and the tools that no longer ask each time then. Both empty
+        when it takes none off, or when settings cannot be read then."""
+        from .. import kept_asks
+        from ..demands import with_code_tools
+        nothing: tuple[dict, frozenset] = {}, frozenset()
+        with self._lists_lock:
+            now = kept_asks.look(self.cwd, self._lists)
+            then = kept_asks.with_texts(self.cwd, now, texts)
+            if any(s.names is None for s in then.values()):
+                return nothing
+            gone = {key: names for key, names in kept_asks.lost(self.cwd, now, then).items()
+                    if then.get(key[0]) is not now.get(key[0])}
+            still = {*kept_asks.in_force(self.cwd, then), *(self.always_confirm - self._project_confirm)}
+            tools = (frozenset(with_code_tools([n for names in gone.values() for n in names]))
+                     & self.always_confirm) - frozenset(with_code_tools(still))
+        return (gone, tools) if tools else nothing
+
+    def _look_after(self, call: Any, ok: bool) -> None:
+        """:meth:`_look_at_list` of the top agent after *call*. What somebody said yes to
+        for this call no longer asks here either; without *ok* that yes does not count."""
+        root = self._root_agent()
+        with root._lists_lock:
+            if not ok:
+                root._names_said_off.pop(id(call), None)
+            root._look_at_list()
+            off = root._names_said_off.pop(id(call), ({}, frozenset()))[1] - root.always_confirm
+        agent: Any = self
+        while off and agent is not root:
+            agent.always_confirm -= off
+            agent = agent.parent
 
     def _writes_nothing(self) -> bool:
         """Whether this session writes nothing to the disk on its own."""

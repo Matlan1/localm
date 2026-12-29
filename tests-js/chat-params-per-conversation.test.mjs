@@ -103,6 +103,26 @@ test("two chats keep different values for the same field", async () => {
   assert.equal(val("p-temperature"), "1.5");
 });
 
+test("a request in a chat that is not on screen takes that chat's stored values", async () => {
+  const { win, val, type, plus } = boot();
+  await plus();
+  const a = win.chat.conversations.find((c) => c.id === win.chat.activeId);
+  for (const [id, value] of FIELDS) type(id, value);
+  type("p-temperature", "9");
+  const own = JSON.stringify(win.chatParams());
+  type("p-temperature", "9");
+  await plus();
+  type("p-temperature", "1.5");
+  type("p-system", "You are B. ".repeat(40));
+  assert.equal(JSON.stringify(win.chatParams(a)), own, "what A sent while it was on screen");
+  assert.equal(win.chatParams(a).temperature, 2, "lowered to the field's max");
+  assert.equal(val("p-temperature"), "1.5", "B's field stays as it is");
+  assert.equal(win.chatParams(win.currentConv()).temperature, 1.5);
+  assert.equal(win.estimateConvTokens(a), win.estimateTokens("You are terse."));
+  assert.equal(win.chatParams({ id: "other", messages: [] }).system, null,
+    "a chat without values of its own");
+});
+
 test("a persona applied in chat A stays with chat A", async () => {
   const { win, doc, val, plus, open } = boot();
   await plus();

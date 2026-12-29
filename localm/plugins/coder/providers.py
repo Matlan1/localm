@@ -141,12 +141,15 @@ def saved_key(name: str, payer: Payer = OWNER) -> SavedKey:
 
 def in_payers_environment(method):
     """Run *method* with the server's provider variables left out of every
-    program it starts, when the agent's payer may not use the owner's keys. The
+    program it starts, when the agent's payer may not use the owner's keys, and
+    with each command it waits for as one of the agent's run (:mod:`.leftovers`). The
     first argument is the Agent, or an object whose ``agent`` is."""
     @wraps(method)
     def run(self, *args, **kwargs):
         from localm.config import withheld_owner_keys
+        from .leftovers import of_run
         agent = getattr(self, "agent", self)
-        with withheld_owner_keys(getattr(agent, "_provider_env_withheld", False)):
+        with withheld_owner_keys(getattr(agent, "_provider_env_withheld", False)), \
+                of_run(getattr(agent, "job_owner", None)):
             return method(self, *args, **kwargs)
     return run

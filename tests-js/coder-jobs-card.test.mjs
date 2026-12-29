@@ -25,17 +25,23 @@ function recorder(answers = {}) {
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
-test("stopping a kept job is asked with a banner and no always-allow box", () => {
+test("stopping a kept job names it, says why it is asked and what always covers", () => {
   const { window } = loadApp();
   const card = window.buildConfirmCard(session(), {
     type: "confirm_request", confirm_id: "c1", tool: "kill_shell_job",
     args: { job_id: "job_ab" }, diff: null, exact: true,
-    exact_reason: "This stops the background job job_ab (npm run dev), which the user kept running.",
+    reasons: [{ code: "job_kept", args: { job: "npm run dev" } }],
+    box: { code: "job", args: { job: "npm run dev" }, also: [] },
   });
-  const banner = card.querySelector(".exact-banner");
-  assert.ok(banner, "no banner on the exact approval");
-  assert.match(banner.textContent, /job_ab \(npm run dev\), which the user kept running/);
-  assert.equal(card.querySelector(".always-allow"), null);
+  assert.equal(card.querySelector(".title").textContent, 'Stop "npm run dev"?');
+  assert.equal(card.querySelector(".exact-banner").textContent, "You keep this job running.");
+  const listed = window.buildConfirmCard(session(), {
+    type: "confirm_request", confirm_id: "c9", tool: "kill_shell_job", args: { job_id: "job_ab" }, diff: null, exact: true,
+    reasons: [{ code: "job_other", args: { job: "npm run dev" } }], box: null,
+  });
+  assert.equal(listed.querySelector(".title").textContent, 'Stop "npm run dev"?');
+  assert.equal(listed.querySelector(".always-allow"), null);
+  assert.equal(card.querySelector(".always-allow").textContent.trim(), 'Always allow stopping "npm run dev" in this session');
 });
 
 test("FIRES-CONTROL: an ordinary approval has no banner and keeps always-allow", () => {
@@ -48,7 +54,7 @@ test("FIRES-CONTROL: an ordinary approval has no banner and keeps always-allow",
   assert.ok(card.querySelector(".always-allow input[type=checkbox]"));
 });
 
-test("a note stands on an ordinary approval, which keeps always-allow", () => {
+test("a note of a session kept by an older version still stands", () => {
   const { window } = loadApp();
   const card = window.buildConfirmCard(session(), {
     type: "confirm_request", confirm_id: "c3", tool: "git_commit",

@@ -485,8 +485,10 @@ def tool_run_shell(
             idle = TEST_IDLE_TIMEOUT_S
         else:
             timeout = DEFAULT_SHELL_TIMEOUT_S
-    result = run_subprocess(shell_cmd, cwd, timeout=timeout, env=env,
-                            cancel=_cancel, idle_timeout=idle)
+    from ..leftovers import written
+    with written(command):
+        result = run_subprocess(shell_cmd, cwd, timeout=timeout, env=env,
+                                cancel=_cancel, idle_timeout=idle)
 
     if result.cancelled:
         return ToolResult.error(

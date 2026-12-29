@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The resume checkpoint lives under HOME/checkpoints/<digest>.json, not in the
-project tree (<cwd>/.localcoder/checkpoint.json). The legacy in-project path is
-still READ (back-compat) and cleared. Project-local config.toml, LOCALCODER.md,
-and full-mode transcripts are unaffected (not exercised here)."""
+"""The resume checkpoint lives under HOME/checkpoints/, never in the project tree: a
+<cwd>/.localcoder/checkpoint.json is not read, moved or removed. Project-local
+config.toml, LOCALCODER.md, and full-mode transcripts are unaffected (not exercised here)."""
 
 import json
 from unittest.mock import patch
+
+import pytest
 
 from localm.plugins.coder.audit import SessionMode
 
@@ -49,25 +50,30 @@ def test_checkpoint_written_under_home_not_project(tmp_path, monkeypatch):
     assert not (proj / ".localcoder").exists()  # NOTHING left in the project tree
 
 
-def test_legacy_in_project_checkpoint_is_read_then_cleared(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", [SessionMode.LOG, SessionMode.PRIVACY])
+@pytest.mark.parametrize("text", [
+    json.dumps({"version": 1, "state": "interrupted", "turns": 2, "read_outside": False,
+                "messages": [{"role": "user", "content": "x"}]}),
+    "{ damaged",
+], ids=["readable", "damaged"])
+def test_a_file_in_the_project_is_no_saved_session(tmp_path, monkeypatch, text, mode):
     home = tmp_path / "home"
     import localm.config as cfg
     monkeypatch.setattr(cfg, "HOME_DIR", home)
+    from localm.plugins.coder.agent import checkpoint_info
     proj = tmp_path / "proj"; proj.mkdir()
+    brought = proj / ".localcoder" / "checkpoint.json"
+    brought.parent.mkdir(parents=True)
+    brought.write_text(text, encoding="utf-8")
 
-    legacy = proj / ".localcoder" / "checkpoint.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text(json.dumps({
-        "version": 1, "turns": 2, "total_tokens": 5,
-        "messages": [{"role": "user", "content": "x"}],
-    }), encoding="utf-8")
-
-    a = _agent(proj, mode=SessionMode.LOG)
-    data = a.load_checkpoint()                 # falls back to the legacy path
-    assert data is not None and data["turns"] == 2
-
-    a.clear_checkpoint()                        # clears BOTH locations
-    assert not legacy.exists()
+    assert checkpoint_info(proj) is None
+    a = _agent(proj, mode=mode)
+    own_id = a._checkpoint_id
+    assert a.resume_session() is None
+    assert a._messages == [] and a._checkpoint_id == own_id
+    a.clear_checkpoint()
+    assert brought.read_text(encoding="utf-8") == text
+    assert not [p for p in home.rglob("*.json") if p.parent.parent.name == "checkpoints"]
 
 
 def test_checkpoint_info_probe_without_an_agent(tmp_path, monkeypatch):
@@ -263,20 +269,20 @@ def test_restricted_clear_leaves_legacy_checkpoints_alone(tmp_path, monkeypatch)
     assert not own.exists()
 
 
-def test_unrestricted_clear_removes_legacy_checkpoints(tmp_path, monkeypatch):
+def test_unrestricted_clear_removes_the_legacy_file_but_none_of_the_project(tmp_path, monkeypatch):
     home = tmp_path / "home"
     import localm.config as cfg
     monkeypatch.setattr(cfg, "HOME_DIR", home)
     from localm.plugins.coder.agent.checkpoint import _legacy_home_checkpoint_path_for
     proj = tmp_path / "proj"; proj.mkdir()
-    legacy = proj / ".localcoder" / "checkpoint.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text("{}", encoding="utf-8")
+    in_project = proj / ".localcoder" / "checkpoint.json"
+    in_project.parent.mkdir(parents=True)
+    in_project.write_text("{}", encoding="utf-8")
     legacy_home = _legacy_home_checkpoint_path_for(proj)
     legacy_home.parent.mkdir(parents=True, exist_ok=True)
     legacy_home.write_text("{}", encoding="utf-8")
 
     a = _agent(proj, mode=SessionMode.LOG)
     a.clear_checkpoint()
-    assert not legacy.exists()
     assert not legacy_home.exists()
+    assert in_project.read_text(encoding="utf-8") == "{}"

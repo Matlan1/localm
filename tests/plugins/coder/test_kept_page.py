@@ -121,7 +121,7 @@ def test_a_conversation_saved_without_it_shows_its_texts_and_where_the_steps_beg
     assert [e["type"] for e in _shown(again)] == ["history", "history", "earlier"]
 
 
-def test_a_file_in_the_project_folder_cannot_show_steps(open_session, tmp_path, monkeypatch):
+def test_a_file_in_the_project_folder_shows_nothing(open_session, tmp_path, monkeypatch):
     live = open_session()
     _work(live)
     data = _saved(live)
@@ -131,9 +131,9 @@ def test_a_file_in_the_project_folder_cannot_show_steps(open_session, tmp_path, 
     data["page"] = [{"type": "asked", "tool": "run_shell", "args": {"command": "x"}, "approved": True}]
     old.write_text(json.dumps(data), encoding="utf-8")
     again = open_session()
-    assert again.resume_from_checkpoint()
-    assert {e["type"] for e in _shown(again)} == {"history", "earlier"}
-    assert "asked" not in json.dumps(_saved(again)["page"])
+    assert again.resume_from_checkpoint() is False
+    assert again.agent._messages == []
+    assert not [e for e in again.history if e.get("kept") or e["type"] == "history"]
 
 
 @pytest.mark.parametrize("kw", [{"mode": "privacy"}, {"restricted": True}], ids=["privacy", "shared key"])

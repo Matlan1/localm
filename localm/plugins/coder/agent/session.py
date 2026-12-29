@@ -236,7 +236,7 @@ class _SessionMixin:
         """Clear conversation history. Allows answered with "a" end with it."""
         self._messages = []
         self._read_outside = self._read_outside and self._keeps_something()
-        self._session_allowed = set()
+        self._session_allowed, self._always = set(), set()
         store = getattr(self, "_spill_store", None)
         if store is not None:
             store.clear()
@@ -490,7 +490,7 @@ class _SessionMixin:
         """
         self._migrate_checkpoint(self.cwd, cwd)
         # An "a" answer was given for the old project; the new one asks again.
-        self._session_allowed = set()
+        self._session_allowed, self._always = set(), set()
         load_custom_instructions = _agent.load_custom_instructions
         moved = Path(cwd).resolve() != Path(self.cwd).resolve()
         self.cwd = cwd

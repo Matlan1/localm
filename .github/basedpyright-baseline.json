@@ -4288,24 +4288,6 @@
                 }
             }
         ],
-        "./localm/plugins/builtin/rag/plug.py": [
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 8,
-                    "endColumn": 17,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 50,
-                    "endColumn": 59,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./localm/plugins/builtin/video/backend.py": [
             {
                 "code": "reportOptionalMemberAccess",

@@ -27,18 +27,18 @@ from ..display import (
     ActivitySpinner, console, consume_confirm_always,
     PROMPT_EXIT, consume_prompt_ended, consume_reject_reason, offering_session_allow,
     print_info, print_progress_tool_call,
-    exact_approval_reason,
     requiring_exact_approval,
     print_tool_call, print_tool_error, print_tool_result, print_whole_call, reset_diff_preview, shown_whole,
     tool_call_text,
-    SEARCH_WIKIPEDIA, SearchQuestion, confirm_search, offering_search_choice,
-    search_question, visible,
+    SEARCH_WIKIPEDIA, NamesOff, SearchQuestion, confirm_search, names_off, offering_search_choice,
+    search_question, taking_names_off, visible,
 )
 from .. import textfile
 from ..diffutil import (
-    compute_multifile_diff, compute_tool_diff, leading_diffs, line_feeds, unified_diff_lines,
+    compute_multifile_diff, compute_search_replace_diff, compute_tool_diff, leading_diffs, line_feeds, planned_texts, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
+from ..asks import CALL, JOB, TOOL, Box, Question, Reason, asking, box_for, current_question, exact_key
 from ..confirm import consume_unanswered, current_asker, invoke_confirm
 from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
@@ -159,6 +159,7 @@ class _Step:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._told: set[str] = set()
+        self.unasked = ""       # why the confirm handler answered yes without a question
 
     def first(self, what: str) -> bool:
         """True the first time *what* ("called", "ended") is asked for."""
@@ -172,6 +173,12 @@ def _step_state() -> _Step:
     """The step the calling thread is executing."""
     step = getattr(_CALL_CONTEXT, "step", None)
     return step if step is not None else _Step()
+
+
+def note_unasked(why: str) -> None:
+    """The confirm handler lets the call of the calling thread run without a question,
+    because of *why* ("session": allowed for the session)."""
+    _step_state().unasked = why
 
 
 @contextlib.contextmanager
@@ -204,12 +211,13 @@ def current_call_id() -> Optional[str]:
 _GIT_START_TOOLS = frozenset({"git_commit", "git_push", "spawn_agent_background", "dispatch_parallel"})
 # Tools whose question shows the change they make.
 _SHOWN_AS_DIFF = frozenset({"write_file", "edit_file", "edit_files", "patch_file"})
-# Shown with each hook-run approval.
-_HOOK_RUN_NOTE = ("file writes run without confirmation in this session, so each "
-                  "hook run is asked about and an approval covers that run only")
+# The answer of _data_guard_verdict for a check that failed.
+_DATA_UNCHECKED = "localm's data folder (the check could not run)"
 
 if TYPE_CHECKING:
     from localm.audit import AuditLogT
+
+    from ..jobs_run import KillTarget
 
     from ..patch_overlay import PatchOverlay
 
@@ -335,6 +343,14 @@ def _call_key(call) -> str:
         return json.dumps(getattr(call, "args", None), sort_keys=True, default=str)
     except (TypeError, ValueError):
         return repr(getattr(call, "args", None))
+
+
+def _exact_args(call) -> str:
+    """:func:`_call_key` of *call*, for a command without how long it may run."""
+    args = call.args
+    if call.name in _SHELL_EXEC_TOOLS and isinstance(args, dict):
+        args = {k: v for k, v in args.items() if k != "timeout"}
+    return json.dumps(args, sort_keys=True, default=str)
 
 
 def _test_key(call) -> str:
@@ -522,6 +538,9 @@ class _ExecutionMixin:
         _test_jobs_read: set[str]
         language_context: Any
         def _look_at_list(self, begin: bool = False) -> None: ...
+        def _look_after(self, call: ToolCall, ok: bool) -> None: ...
+        def list_matches(self, pattern: str) -> bool: ...
+        def names_taken_off(self, texts: dict) -> tuple[dict, frozenset]: ...
         def _build_messages(self) -> list[dict]: ...
         @staticmethod
         def _message_text(message: dict) -> str: ...
@@ -564,6 +583,10 @@ class _ExecutionMixin:
         _writing_commands: int
         _answered_with_example: set
         _loose_answers: dict
+        _always: set[tuple]
+        _project_confirm: frozenset
+        _lists_lock: Any
+        _names_said_off: dict[int, tuple[dict, frozenset]]
         _loose_unasked: dict
         _loose_refused: set
         _refused_quotations: list
@@ -1039,16 +1062,15 @@ class _ExecutionMixin:
                         return refusal, False
         except Exception as exc:
             msg = (f"{call.name}: the shell safety check could not run "
-                   f"({type(exc).__name__}: {exc}), so this call now "
-                   "requires confirmation before it can run.")
+                   f"({type(exc).__name__}: {exc}).")
             print_warning(msg)
             self._emit("info", text=msg)
             self._audit.notice("shell_guard_error", msg)
             return None, True
         return None, False
 
-    def _kept_job_verdict(self, call: ToolCall) -> Optional[str]:
-        """For a ``kill_shell_job`` call: the job it would stop, in words, when
+    def _kept_job_verdict(self, call: ToolCall) -> Optional[KillTarget]:
+        """For a ``kill_shell_job`` call: the job it would stop, when
         the user kept that job running or another run started it
         (``jobs_run.kept_kill_target``); else None."""
         if call.name != "kill_shell_job":
@@ -1095,12 +1117,11 @@ class _ExecutionMixin:
             return None
         except Exception as exc:
             msg = (f"{call.name}: the localm data-folder check could not run "
-                   f"({type(exc).__name__}: {exc}), so this call now requires "
-                   "an explicit approval.")
+                   f"({type(exc).__name__}: {exc}).")
             _agent.print_warning(msg)
             self._emit("info", text=msg)
             self._audit.notice("data_guard_error", msg)
-            return "localm's data folder (the check could not run)"
+            return _DATA_UNCHECKED
 
     def _with_language_note(self, call: ToolCall, result: ToolResult) -> ToolResult:
         """*result* with the language note of each project part the call's
@@ -1132,14 +1153,16 @@ class _ExecutionMixin:
     @in_payers_environment
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
         with step_of(call):
+            ok = False
             try:
                 result = self._execute_audited(call, interactive)
+                ok = result.ok
             except BaseException as exc:
                 self._step_ended(call, CALL_FAILED, f"aborted: {type(exc).__name__}",
                                  because("stopped"))
                 raise
             finally:
-                self._root_agent()._look_at_list()
+                self._look_after(call, ok)
             self._step_ended(call, result.outcome or (DONE if result.ok else NOT_RUN),
                              result.summary, result.why, ok=result.ok)
             return result
@@ -1616,12 +1639,11 @@ class _ExecutionMixin:
                                  because("schedules_itself"))
                 return ToolResult.error(instead)
 
-        # A call reaching localm's own data (data_hit) needs an explicit approval
-        # of this exact call, under auto_approve too.
-        # Stopping a job the user kept running, or one another run started,
-        # needs an explicit approval of this exact call naming that job, under
-        # auto_approve too.
-        kept_hit = self._kept_job_verdict(call)
+        # A call reaching localm's own data (data_hit), and one stopping a job the
+        # user kept running or another run started, is asked about under
+        # auto_approve too, until the user answers "always".
+        kept_job = self._kept_job_verdict(call)
+        kept_hit = kept_job.text if kept_job else None
 
         # Dry-run: show destructive and code-running calls but don't execute them
         if self.dry_run and (tool_def.destructive
@@ -1684,29 +1706,31 @@ class _ExecutionMixin:
         gated = (tool_def.destructive or net_gated or tool_def.ask_by_default
                  or executes_code)
         lenient_call = isinstance(call, ToolCall) and call.lenient
-        # Confirmation always_confirm requires, which a session allow never waives.
+        # The person's own list asks each time: no "always" is offered or counts.
         configured = confirm_forced(self.always_confirm, call.name, tool_def)
         if self.run_nothing and getattr(tool_def, "untrusted_docs", False) is True:
             configured = True
         gated = gated or configured
         forced = configured or getattr(tool_def, "confirm_always", False) is True
         # Programs of the repository that this git call may start and nobody
-        # has approved yet. Under auto_approve they face the same gate as
-        # project code; an "always" given for the tool does not cover them.
+        # has allowed for the session yet. Under auto_approve they face the same
+        # gate as project code; an ordinary "always" for the tool does not cover them.
         programs: tuple[str, ...] = ()
         git_note = ""
         if call.name in _GIT_START_TOOLS:
             from ..tools.git import git_programs, git_start_note
             programs = git_programs(self.cwd, str(call.args.get("remote") or "origin")
                                     if call.name == "git_push" else None)
-            if not self.git_programs_allowed(programs, self.cwd):
+            if not self.git_programs_allowed(programs, call.name):
                 git_note = git_start_note(programs)
         # A tool that runs project code beside the shell pair faces the hook-run
         # gate: refused when run_shell is disabled while writes run unconfirmed,
         # asked about when run_shell itself would ask.
-        if (executes_code and call.name not in _SHELL_EXEC_TOOLS) or (
-                git_note and self.auto_approve):
-            code_gate = self._hook_run_gate()
+        runs_code = executes_code and call.name not in _SHELL_EXEC_TOOLS
+        code_gate = None
+        foreign = call.name.startswith(("mcp_", "plugin_"))
+        if runs_code or (git_note and self.auto_approve):
+            code_gate = self._hook_run_gate(besides=call.name if foreign else "", for_git=bool(git_note))
             if code_gate == "refuse":
                 result = ToolResult.error(
                     f"{call.name} was not run: it runs code the project controls, "
@@ -1718,8 +1742,6 @@ class _ExecutionMixin:
                 self._step_ended(call, NOT_RUN, "refused: run_shell is disabled",
                                  because("disabled"))
                 return result
-            if code_gate == "confirm":
-                forced = configured = True
         # After an untrusted tool result, destructive, network and code-running
         # tools ask again until the next user message.
         tainted = (
@@ -1729,11 +1751,29 @@ class _ExecutionMixin:
         )
         # net_mode "ask" asks under auto_approve too, unless waived above.
         net_ask = net_gated
+        # A tool of an MCP server or a plugin runs no code of the project: it keeps its
+        # ordinary question then.
+        forced = forced or runs_code and foreign and code_gate == "confirm"
+        root = self._root_agent()
+        reasons: list[Reason] = []
+        if kept_job is not None:
+            reasons.append(Reason(kept_job.code, JOB, {"job": kept_job.job}, (("job", kept_job.job),)))
+        if data_hit is not None:
+            reasons.append(Reason("data_unchecked", CALL) if data_hit == _DATA_UNCHECKED
+                           else Reason("data", CALL, {"file": data_guard.file_of(data_hit)}))
+        if shell_unchecked:
+            reasons.append(Reason("unchecked", CALL))
+        if git_note and (not self.auto_approve or code_gate == "confirm"):
+            from ..tools.git import unread_settings
+            keys = tuple(("git", call.name, program) for program in programs)
+            reasons.append(Reason("git_unread", TOOL, {}, keys) if unread_settings(programs) else Reason(
+                "git_programs", TOOL, {"programs": ", ".join(map(json.dumps, programs))}, keys))
+        if runs_code and not foreign and code_gate == "confirm":
+            reasons.append(Reason("code", TOOL, {}, (("code", call.name),)))
+        if tainted:
+            reasons.append(Reason("outside", TOOL, {}, (("outside", call.name),)))
         # A reason to confirm the call has however it is written.
-        must_confirm = (
-            shell_unchecked or data_hit is not None or kept_hit is not None
-            or tainted or net_ask
-            or (gated and (not self.auto_approve or forced)))
+        must_confirm = bool(reasons) or net_ask or (gated and (not self.auto_approve or forced))
         if lenient_call:
             meant = self._loose_call_meant(call)
             if meant is False:
@@ -1747,31 +1787,46 @@ class _ExecutionMixin:
         if hook_block is not None:
             return hook_block
 
-        needs_confirm = must_confirm or (gated and lenient_call)
+        unasked = self._loose_unasked.get(id(call), "")
+        if gated and lenient_call:
+            reasons.append(Reason("quoted", CALL) if unasked in _FOREIGN
+                           else Reason("reasoning", CALL) if unasked == _IN_REASONING
+                           else Reason("format", TOOL, {}, (("format", call.name),)))
+        # What was answered "always": this call itself or its job covers every reason, the
+        # whole tool its ordinary question.
+        exact = exact_key(call.name, self.cwd, _exact_args(call))
+        with _SESSION_ALLOWED_LOCK:
+            always = set(root._always)
+        same = exact in always or kept_job is not None and ("job", kept_job.job) in always
+        open_reasons = [] if same else [r for r in reasons if not r.keys or not always.issuperset(r.keys)]
+        ordinary = (net_ask or gated and (not self.auto_approve or forced)) and not (
+            same or ("tool", call.name) in always)
+        needs_confirm = gated and configured or bool(open_reasons) or ordinary
+        # Why a call that would be asked about runs without a question, for its step.
+        waived = "session" if not needs_confirm and (
+            reasons or net_ask or gated and (forced or not self.auto_approve)) else (
+            "auto_approve" if gated and not needs_confirm
+            else "trusted" if getattr(tool_def, "trusted", False) is True and not needs_confirm else "")
         # True when the loose call format is the ONLY reason confirmation is
         # required: the same call in the <tool_call> wrapper would run.
         lenient_only = lenient_call and gated and not must_confirm
-        # A session allow ("a" at an interactive prompt) never waives a
-        # shell-guard verdict, a lenient call or a configured always_confirm.
+        # The ordinary "always" ("a" at an interactive prompt, the box of the page)
+        # never covers a reason of its own or a configured always_confirm.
         # See test_session_allow_never_waives_always_confirm_or_lenient.
         allow_key = self._session_allow_key(call)
-        session_allowable = (
-            allow_key is not None and not shell_unchecked and not lenient_call
-            and data_hit is None and kept_hit is None and not configured
-            and not tainted
-            and not (git_note and call.name in self._session_allowed_tools())
-        )
+        session_allowable = allow_key is not None and not configured and not open_reasons
+        # The person's own list asks again also about what was answered "always".
+        question = Question(reasons if configured else open_reasons, None if configured or session_allowable else box_for(
+            call.name, open_reasons, exact, call.name in _SHELL_EXEC_TOOLS))
         # session_allowable already excludes a failed shell check, a lenient
         # call and always_confirm, which the read-only shortcut honours too.
         # Only where someone could have been asked: a run with no way to ask
         # still denies, as before.
         if (needs_confirm and can_ask and session_allowable and call.name == "run_shell"
                 and self._read_only_shell(call)):
-            needs_confirm = False
-            note = "read-only command inside the project: ran without asking"
+            needs_confirm, waived = False, "read_only"
             if interactive:
-                print_info(f"  ({note})")
-            self._emit("info", text=f"{call.name}: {note}")
+                print_info("  (read-only command inside the project: ran without asking)")
         if net_waived and not needs_confirm:
             note = (f"{call.name}: ran without asking, this unattended run may "
                     "use network tools")
@@ -1781,16 +1836,16 @@ class _ExecutionMixin:
         if session_allowed is None:
             session_allowed = self._session_allowed = set()
         if needs_confirm and session_allowable and allow_key in session_allowed:
-            needs_confirm = False
+            needs_confirm, waived = False, "session"
         # Before a search with no choice of search services made, the person is
         # asked, under net_mode "allow", auto_approve and a session allow too.
         # The answer approves this call.
         if call.name == "web_search" and can_ask:
-            settled = self._settle_search_choice(call, interactive)
+            settled = self._settle_search_choice(call, interactive, question.reasons)
             if isinstance(settled, ToolResult):
                 return settled
             if settled:
-                needs_confirm = False
+                needs_confirm, waived = False, ""
         # A call certain to fail is answered, not put to a person. Never for one
         # that reaches localm's own data: the answer quotes the file.
         if needs_confirm and data_hit is None:
@@ -1804,7 +1859,6 @@ class _ExecutionMixin:
                 self._step_ended(call, NOT_RUN, "not run: the call cannot succeed",
                                  because("cannot_succeed"))
                 return result
-        unasked = self._loose_unasked.get(id(call), "")
         if needs_confirm and lenient_call and unasked in _FOREIGN and self._refused_already(call):
             self._loose_refused.add(id(call))
             self._step_ended(call, NOT_RUN, "not run: refused already in this task",
@@ -1813,54 +1867,44 @@ class _ExecutionMixin:
                 f"{call.name} was not run: this call was refused already in this task, "
                 "and it is not asked about again. Go on without it.")
         if needs_confirm and data_hit is not None:
-            note = (f"{call.name} reaches {data_hit}, so it needs your approval "
-                    "for this exact call.")
-            if interactive:
-                print_info(f"  ({note})")
-            self._emit("info", text=note)
-            self._audit.notice("data_guard_confirm", note)
+            self._audit.notice("data_guard_confirm", f"{call.name} reaches {data_hit}")
         if needs_confirm and kept_hit is not None:
-            note = (f"{call.name} would stop the {kept_hit}, so it needs your "
-                    "approval for this exact call.")
-            if interactive:
-                print_info(f"  ({note})")
-            self._emit("info", text=note)
-            self._audit.notice("kept_job_confirm", note)
-        if needs_confirm and lenient_call and gated and can_ask:
-            note = (f"{call.name} was not written in the <tool_call> format"
-                    + unasked + ", so "
-                    "it is asked about as an exact approval"
-                    + (", even with auto-approve on" if lenient_only else "")
-                    + " and cannot be always-allowed.")
-            if interactive:
-                print_info(f"  ({note})")
-            self._emit("info", text=note)
+            self._audit.notice("kept_job_confirm", f"{call.name} would stop the {kept_hit}")
         if needs_confirm:
             if self.confirm_handler is not None or interactive:
                 # The terminal prompt (this agent's, or an interactive parent's
-                # reached through confirm_handler) offers "a" only for a call
-                # that can be session-allowed, and a call that cannot is asked
-                # as an exact approval, so a handler's own allow-list (the GUI's
-                # "always allow") neither answers nor records it. A GUI handler
-                # never sets the answer flags, so consuming them there reads
-                # False and "".
+                # reached through confirm_handler) offers "a" for the ordinary
+                # "always" and for the box of a question with a reason. The latter
+                # is asked as an exact approval, so a handler's own allow-list (the
+                # GUI's "always allow") neither answers nor records it: the handler
+                # sets Question.always. A GUI handler never sets the answer flags,
+                # so consuming them there reads False and "".
                 consume_prompt_ended()
-                with offering_session_allow(session_allowable), \
-                        requiring_exact_approval(
-                            not session_allowable,
-                            reason=(f"This stops the {kept_hit}." if kept_hit
-                                    else git_note or None)):
+                off, tools_off = self._names_a_yes_takes_off(call)
+                names = NamesOff(tools_off)
+                with taking_names_off(names), asking(question), \
+                        offering_session_allow(session_allowable or question.box is not None), \
+                        requiring_exact_approval(not session_allowable,
+                                                 reason=" ".join(question.lines()) or None):
                     if self.confirm_handler is not None:
                         approved = self._invoke_confirm_counted(call)
                     else:
                         approved = self._confirm_tool(call)
-                if approved and git_note:
-                    with _SESSION_ALLOWED_LOCK:
-                        self._root_agent()._approved_git_programs |= set(programs)
-                if consume_confirm_always() and approved and session_allowable:
-                    with _SESSION_ALLOWED_LOCK:
-                        session_allowed.add(allow_key)
-                    print_info("  " + self._session_allow_notice(call))
+                if approved and names.said:
+                    with root._lists_lock:
+                        root._names_said_off[id(call)] = off, tools_off
+                if consume_confirm_always() and approved:
+                    if session_allowable:
+                        with _SESSION_ALLOWED_LOCK:
+                            session_allowed.add(allow_key)
+                        print_info("  " + self._session_allow_notice(call))
+                    else:
+                        question.always = True
+                if approved:
+                    self._keep_always(question)
+                    if git_note and call.name in _PARENT_AGENT_TOOLS:
+                        with _SESSION_ALLOWED_LOCK:
+                            root._dispatched_git_programs |= set(programs)
             else:
                 # Fail CLOSED: this tool requires confirmation and there is no way
                 # to obtain it (non-interactive run, no approval handler), so deny
@@ -1882,7 +1926,7 @@ class _ExecutionMixin:
                         "this run is non-interactive with no approval handler - "
                         "denied. Leave that job running.")
                     reason = "kept-job"
-                elif tainted and not net_ask and not (
+                elif tainted and not net_ask and code_gate != "confirm" and not (
                         gated and (not self.auto_approve or forced)):
                     result = ToolResult.error(
                         f"{call.name} requires confirmation: this run has read "
@@ -2100,11 +2144,13 @@ class _ExecutionMixin:
               and self.progress_sink is None):
             print_progress_tool_output(result)
         outcome, changed = self._outcome_of(call, result, snapshots)
+        waived = waived or _step_state().unasked
         self._step_ended(call, outcome, result.summary, result.why, ok=result.ok,
                          output=_event_output(result.output if result.shown is None
                                               else result.shown),
                          duration_s=duration_s,
                          **changed,
+                         **({"unasked": waived} if waived else {}),
                          **({"warnings": list(result.warnings)} if result.warnings else {}),
                          **({} if result.notice is None else {"notice": result.notice}))
 
@@ -2285,9 +2331,10 @@ class _ExecutionMixin:
             agent = agent.parent
         return agent
 
-    def _settle_search_choice(self, call: ToolCall, interactive: bool):
+    def _settle_search_choice(self, call: ToolCall, interactive: bool, reasons=()):
         """Ask which search services to use when no choice was made and the
-        session's caller is the owner, one question at a time per session.
+        session's caller is the owner, one question at a time per session. The
+        question says the *reasons* this call has to be asked about too.
         Needs a confirm handler or a terminal.
 
         Returns False when nothing was asked, True when the person approved the
@@ -2306,7 +2353,7 @@ class _ExecutionMixin:
                 return False
             question = SearchQuestion()
             consume_prompt_ended()
-            with offering_search_choice(question), offering_session_allow(False), \
+            with offering_search_choice(question), asking(Question(reasons)), offering_session_allow(False), \
                     requiring_exact_approval(True):
                 if self.confirm_handler is not None:
                     approved = self._invoke_confirm_counted(call)
@@ -2560,9 +2607,6 @@ class _ExecutionMixin:
             self._audit.notice("tool_hooks_untrusted", msg)
         return hooks
 
-    #: Programs a person approved for git calls, kept on the top agent.
-    _approved_git_programs: frozenset[str] = frozenset()
-
     def _root_agent(self):
         """The agent at the top of this one's chain of parents."""
         agent = self
@@ -2570,22 +2614,40 @@ class _ExecutionMixin:
             agent = agent.parent
         return agent
 
-    def git_programs_allowed(self, programs, cwd: Path) -> bool:
-        """Whether git may start *programs* (tools.git.git_programs) in *cwd*
-        with no further question: there are none, run_shell runs without a
-        question, or a person approved each of them earlier in this session.
-        While files are written without a question, that approval does not
-        cover a program such a file can change (tools.git.git_program_can_change). Never
-        with "run nothing" on."""
-        gate = self._hook_run_gate()
-        if programs and self.run_nothing:
-            return False
-        if not programs or (self.auto_approve and gate is None):
+    #: The programs a person approved together with starting a sub-agent, on the top agent.
+    _dispatched_git_programs: frozenset[str] = frozenset()
+
+    def dispatched_programs_allowed(self, programs, worktree: Path) -> bool:
+        """Whether git may start *programs* when the work of a finished sub-agent in *worktree*
+        is committed: as in :meth:`git_programs_allowed` for committing or for starting
+        sub-agents, or when a person approved them with the start and, while files are written
+        without a question, no such file can change one (tools.git.git_program_can_change)."""
+        if any(self.git_programs_allowed(programs, tool)
+               for tool in ("git_commit", *(_GIT_START_TOOLS & _PARENT_AGENT_TOOLS))):
             return True
-        if not set(programs) <= self._root_agent()._approved_git_programs:
+        if self.run_nothing or not set(programs) <= self._root_agent()._dispatched_git_programs:
             return False
         from ..tools.git import git_program_can_change
-        return gate is None or not any(git_program_can_change(cwd, p) for p in programs)
+        return self._hook_run_gate(for_git=True) is None or not any(git_program_can_change(worktree, p) for p in programs)
+
+    def _keep_always(self, question: Question) -> None:
+        """Keep what the box of *question* covers for the rest of the session, when the
+        person chose it."""
+        if question.always and question.box is not None:
+            with _SESSION_ALLOWED_LOCK:
+                self._root_agent()._always |= question.box.keys
+
+    def git_programs_allowed(self, programs, tool: str = "git_commit") -> bool:
+        """Whether *tool* may let git start *programs* (tools.git.git_programs)
+        with no further question: there are none, run_shell runs without a
+        question, or a person always allowed *tool* with each of them in this
+        session. Never with "run nothing" on."""
+        if programs and self.run_nothing:
+            return False
+        if not programs or (self.auto_approve and self._hook_run_gate(for_git=True) is None):
+            return True
+        with _SESSION_ALLOWED_LOCK:
+            return self._root_agent()._always.issuperset(("git", tool, p) for p in programs)
 
     def _session_allowed_tools(self) -> set[str]:
         """Names of the tools allowed without asking for the rest of the
@@ -2607,12 +2669,33 @@ class _ExecutionMixin:
             owner = getattr(getattr(agent, "confirm_handler", None), "__self__", None)
             names.update(str(n) for n in tuple(getattr(owner, "allowed_tools", None) or ()))
             agent = getattr(agent, "parent", None)
+        with _SESSION_ALLOWED_LOCK:
+            names.update(key[1] for key in self._root_agent()._always if key[0] == "tool")
         return names
 
-    def _hook_run_gate(self) -> Optional[str]:
-        """Whether a hook run needs more than trust in this session.
+    def _names_a_yes_takes_off(self, call: ToolCall) -> tuple[dict, frozenset]:
+        """``Agent.names_taken_off`` for the change *call* would make. Both empty for any
+        other call, and when it could not be worked out."""
+        root = self._root_agent()
+        if (call.name not in _PATCH_MODE_ELIGIBLE_TOOLS or self.patch_mode or self.restricted
+                or not root._project_confirm or call.args.get("dry_run")):
+            return {}, frozenset()
+        try:
+            if call.name == "search_replace" and not root.list_matches(str(call.args.get("pattern", ""))):
+                return {}, frozenset()
+            return root.names_taken_off(planned_texts(
+                Path(self.cwd), call.name, call.args, self.restricted, self._scope_filter()))
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("coder: what %s takes off always_confirm could not be worked out: %r", call.name, e)
+            return {}, frozenset()
 
-        When some enabled destructive tool other than the shell tools runs
+    def _hook_run_gate(self, besides: str = "", for_git: bool = False) -> Optional[str]:
+        """Whether a hook run needs more than trust in this session, or with *for_git*
+        whether git may start programs of the repository unasked.
+
+        When some enabled destructive tool other than the shell tools, the tool *besides* and,
+        without *for_git*, the git tools, which change no file of the project, runs
         without confirmation (under auto_approve, or allowed for the session
         with "a" or GUI "always allow") but run_shell does not, a hook run is
         gated: "refuse" when run_shell is disabled, else "confirm" unless
@@ -2635,7 +2718,8 @@ class _ExecutionMixin:
                 or getattr(td, "confirm_always", False) is True)
 
         writes_unconfirmed = any(
-            td.destructive and name not in _SHELL_EXEC_TOOLS and unconfirmed(name)
+            td.destructive and name not in _SHELL_EXEC_TOOLS and name != besides
+            and (for_git or not name.startswith("git_")) and unconfirmed(name)
             for name, td in registry.items())
         if not writes_unconfirmed:
             return None
@@ -2724,8 +2808,8 @@ class _ExecutionMixin:
         """A callback deciding, per hook run, whether it may run: None to run
         it, else the reason it does not. None when no check is needed. A gated
         run is asked about as a :data:`HOOK_RUN_TOOL` call through the confirm
-        handler, else at the terminal when *interactive*, as an approval of that
-        one run: no answer allows a later run."""
+        handler, else at the terminal when *interactive*. "Always" covers this
+        hook with this command for the rest of the session."""
         if self._hook_run_gate() is None:
             return None
 
@@ -2741,18 +2825,24 @@ class _ExecutionMixin:
                 return ("file writes run unconfirmed in this session, so it needs a "
                         "confirmation, and this run is non-interactive with no "
                         "approval handler")
+            kind, command = getattr(spec, "asked_as", "hook"), spec.command_text(None)
+            key = (kind, spec.label, command)
+            with _SESSION_ALLOWED_LOCK:
+                if key in self._root_agent()._always:
+                    return None
             call = ToolCall(name=HOOK_RUN_TOOL,
-                            args={"hook": spec.label,
-                                  "command": display_safe(spec.command_text(None)),
-                                  "note": _HOOK_RUN_NOTE},
+                            args={"hook": spec.label, "command": display_safe(command)},
                             raw="", start=0, end=0)
-            with offering_session_allow(False), requiring_exact_approval(True):
+            question = Question([Reason("code", CALL)], Box(kind, {}, (), frozenset({key})))
+            with asking(question), offering_session_allow(True), \
+                    requiring_exact_approval(True, reason=" ".join(question.lines())):
                 if self.confirm_handler is not None:
                     approved = self._invoke_confirm_counted(call)
                 else:
                     approved = self._confirm_tool(call)
-            consume_confirm_always()
+            question.always = consume_confirm_always() or question.always
             if approved:
+                self._keep_always(question)
                 return None
             ended = consume_prompt_ended()
             if ended:
@@ -2801,6 +2891,8 @@ class _ExecutionMixin:
             return None
 
         class _VerifySpec:
+            asked_as = "check"
+
             def __init__(self, text: str):
                 self.label = "verify"
                 self._text = text
@@ -3361,11 +3453,11 @@ class _ExecutionMixin:
 
     @staticmethod
     def _session_allow_key(call: ToolCall):
-        """The key an "always" answer stores for *call*, or None if it cannot
-        be session-allowed. Shell-executing tools are keyed by the exact
+        """The key an ordinary "always" answer stores for *call*, or None when only this
+        very call can be allowed. Shell-executing tools are keyed by the exact
         command string, URL tools by host, every other tool by its name."""
         args = call.args if isinstance(call.args, dict) else {}
-        if call.name in _SHELL_GUARDED_TOOLS:
+        if call.name in _SHELL_EXEC_TOOLS:
             cmd = args.get("command")
             if not isinstance(cmd, str) or not cmd.strip():
                 return None
@@ -3382,7 +3474,7 @@ class _ExecutionMixin:
     @classmethod
     def _session_allow_notice(cls, call: ToolCall) -> str:
         key = cls._session_allow_key(call)
-        if call.name in _SHELL_GUARDED_TOOLS:
+        if call.name in _SHELL_EXEC_TOOLS:
             return (f"Allowing this exact {call.name} command without asking "
                     "for the rest of this session.")
         if isinstance(key, tuple) and len(key) == 3:
@@ -3412,6 +3504,12 @@ class _ExecutionMixin:
         if question is not None and call.name == "web_search":
             question.choice = confirm_search()
             return bool(question.choice)
+        def say_names_off() -> None:
+            if (names := names_off()) is not None:
+                from ..demands import names_off_note
+                print_info(f"  {names_off_note(names.tools)}")
+                names.said = True
+
         # The folder of the agent that asks: a sub-agent's own, not its parent's.
         cwd = Path(getattr(current_asker(), "cwd", None) or self.cwd)
         if call.name in ("write_file", "edit_file"):
@@ -3432,6 +3530,8 @@ class _ExecutionMixin:
                     f"content.")
             new_content = resolve_new_content(call.name, call.args, old_content)
             print_diff_preview(old_content, new_content, path_label=path_arg)
+            if readable:
+                say_names_off()
             return confirm_diff(path_arg or "file")
 
         # Show the same kind of diff for a multi-file edit, concatenated over
@@ -3445,6 +3545,7 @@ class _ExecutionMixin:
                 from rich.syntax import Syntax
                 _con.print()
                 _con.print(Syntax(visible(diff), "diff", theme="monokai", line_numbers=False))
+                say_names_off()
             else:
                 print_whole_call(call.name, call.args)
             return confirm_diff(label)
@@ -3460,16 +3561,29 @@ class _ExecutionMixin:
             from rich.syntax import Syntax
             _con.print()
             _con.print(Syntax(visible(patch), "diff", theme="monokai", line_numbers=False))
+            say_names_off()
             return confirm_diff(path_arg or "file")
 
+        if call.name == "search_replace" and names_off() is not None:
+            diff = compute_search_replace_diff(
+                cwd, str(call.args.get("pattern", "")), str(call.args.get("replacement", "")),
+                str(call.args.get("glob") or "**/*"), restricted=self.restricted,
+                allowed=(current_asker() or self)._scope_filter())
+            if diff:
+                from ..display import console as _con
+                from rich.syntax import Syntax
+                _con.print()
+                _con.print(Syntax(visible(diff), "diff", theme="monokai", line_numbers=False))
+                say_names_off()
+
         if call.name == HOOK_RUN_TOOL:
-            print_info(f"  ({call.args.get('note', _HOOK_RUN_NOTE)})")
             return confirm(f"  Run the project's {call.args.get('hook', 'hook')} "
                            f"({call.args.get('command', '')})?")
 
-        reason = exact_approval_reason()
-        if reason and call.name in _GIT_START_TOOLS:
-            print_info(f"  ({reason})")
+        asked = current_question()
+        job = next((r.args["job"] for r in asked.reasons if "job" in r.args), None) if asked else None
+        if job is not None:
+            return confirm(f"  Stop \"{job}\"?")
         return confirm(f"  Allow {call.name}{f' ({lines} lines above)' if lines else ''}?")
 
     def _refresh_map_for_tool(self, call: ToolCall,

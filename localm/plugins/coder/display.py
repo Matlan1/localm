@@ -88,6 +88,36 @@ def search_question() -> SearchQuestion | None:
     return _search_question.get()
 
 
+class NamesOff:
+    """The *tools* a change takes off the project's ``always_confirm``. The handler that told
+    the person sets ``said``."""
+
+    def __init__(self, tools=()) -> None:
+        self.tools = sorted(tools)
+        self.said = False
+
+
+_names_off: contextvars.ContextVar[NamesOff | None] = contextvars.ContextVar(
+    "coder_names_off", default=None)
+
+
+@contextlib.contextmanager
+def taking_names_off(names: NamesOff):
+    """Within the block, the confirmation being asked is about a change that takes *names*
+    off ``always_confirm``."""
+    token = _names_off.set(names)
+    try:
+        yield
+    finally:
+        _names_off.reset(token)
+
+
+def names_off() -> NamesOff | None:
+    """The names of the enclosing ``taking_names_off`` block, None without any."""
+    names = _names_off.get()
+    return names if names is not None and names.tools else None
+
+
 def consume_confirm_always() -> bool:
     """Return and clear the session auto-approve flag set by the last
     confirmation prompt asked in the calling thread."""
@@ -718,6 +748,7 @@ def confirm_search() -> str:
     _last_reject_reason.set("")
     _prompt_ended.set("")
     try:
+        _say_question()
         for text in OFFER_LINES:
             console.print(_sanitized_text(f"  {text}", style="yellow"))
         prompt = _sanitized_text(
@@ -838,6 +869,18 @@ def _command_at_prompt(line: str, answers: str = "") -> bool:
     return False
 
 
+def _say_question() -> None:
+    """The reasons of the question being asked (asks.py), and what "a" covers then."""
+    from .asks import current_question
+    question = current_question()
+    if question is None:
+        return
+    for text in question.lines():
+        console.print(_sanitized_text(f"  {text}", style="yellow"))
+    if question.box is not None:
+        console.print(_sanitized_text(f"  a = {question.box_line()}", style="yellow"))
+
+
 def _record_answer(action: str, reason: str) -> bool:
     if action == "always":
         _last_confirm_always.set(_offer_session_allow.get())
@@ -854,6 +897,7 @@ def confirm_diff(path_label: str) -> bool:
     _last_confirm_always.set(False)
     _last_reject_reason.set("")
     _prompt_ended.set("")
+    _say_question()
     try:
         while True:
             preview = _last_diff_preview
@@ -886,6 +930,7 @@ def confirm(prompt: str) -> bool:
     _last_confirm_always.set(False)
     _last_reject_reason.set("")
     _prompt_ended.set("")
+    _say_question()
     try:
         line = _sanitized_text(f"{prompt} {_answer_hint()}", style="yellow")
         while True:
