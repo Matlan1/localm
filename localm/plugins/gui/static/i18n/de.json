@@ -588,6 +588,7 @@
   "coder.askWhy.git_programs": "Die Git-Einstellungen dieses Projekts starten dabei: {programs}.",
   "coder.askWhy.git_unread": "Die Git-Einstellungen dieses Projekts sind nicht lesbar. Git startet dabei vielleicht Programme.",
   "coder.askWhy.data": "Dieser Aufruf erreicht eigene Daten von LocaLM: {file}.",
+  "coder.askWhy.unread": "Unverändert, weil nicht lesbar: {files}",
   "coder.askWhy.data_unchecked": "LocaLM konnte nicht prüfen, ob dieser Aufruf eigene Daten von LocaLM erreicht.",
   "coder.askWhy.outside": "Der Coder hat in dieser Aufgabe Text von außen gelesen, zum Beispiel eine Webseite.",
   "coder.askWhy.format": "Das Modell hat diesen Aufruf nicht im üblichen Format geschrieben.",

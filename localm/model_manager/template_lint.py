@@ -12,6 +12,7 @@ literal names that trigger.
 from __future__ import annotations
 
 import re
+import types
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
@@ -25,8 +26,12 @@ VERDICT_INCOMPLETE = "incomplete"
 VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
-# older scanner reads as stale.
-SCANNER_VERSION = 5
+# older scanner reads as outdated or stale.
+SCANNER_VERSION = 6
+# {scanner version: the oldest one whose result with nothing found it would repeat}, for a version
+# that only takes findings away.
+_CLEAN_RESULTS_HOLD = {6: 5}
+CLEAN_HOLDS_FROM = _CLEAN_RESULTS_HOLD.get(SCANNER_VERSION, SCANNER_VERSION)
 
 _EVIDENCE_CHARS = 120
 # The longest line of a scan that stays whole.
@@ -81,6 +86,7 @@ class ScanReport:
     ``skipped``    for each line of ``not_judged``, the code (``SKIP_...``) of the check.
     ``loader``     what an answer from a loader in the report depends on (the llama.cpp
                    runtime or the transformers version), or None when none was asked.
+    ``linted``     the names of the chat templates that were checked in full.
 
     ``verdict`` is ``findings`` when anything was found, else ``incomplete``
     when a check could not run, else ``partial`` when one was not made, else
@@ -92,6 +98,7 @@ class ScanReport:
     not_judged: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
     loader: Optional[str] = None
+    linted: set = field(default_factory=set)
 
     @property
     def severity(self) -> Optional[str]:
@@ -125,6 +132,7 @@ class ScanReport:
         self.checked.extend(other.checked)
         self.not_judged.extend(other.not_judged)
         self.skipped.extend(other.skipped)
+        self.linted |= other.linted
         if other.loader:
             self.loader = other.loader
 
@@ -252,6 +260,21 @@ _EMITTED_RULES = (
 
 _GADGET_RE = re.compile(
     r"__[A-Za-z]\w*__|\b(?:cycler|lipsum|joiner|namespace)\s*\.\s*_|\.__init__\b|\bself\._\w")
+# The names Python itself looks up on its objects, through which a template reaches its internals.
+_PYTHON_NAMES = frozenset(
+    name for kind in (object, type, str, bytes, int, float, list, tuple, dict, set, BaseException, property, super,
+                      types.FunctionType, types.MethodType, types.ModuleType, types.BuiltinFunctionType,
+                      types.CodeType, types.GeneratorType, types.CoroutineType, types.AsyncGeneratorType)
+    for name in dir(kind) if name.startswith("__") and name.endswith("__")
+) | {"__builtins__", "__import__", "__loader__", "__spec__", "__file__", "__path__", "__cached__", "__package__",
+     "__getattr__", "__wrapped__", "__objclass__", "__build_class__"}
+# What stands around a quoted word that is only a value. Each is matched at one position or searched
+# in a few characters, so the check stays linear.
+_BEFORE_COMPARED_RE = re.compile(r"[=!]=\s{0,8}\Z")
+_AFTER_COMPARED_RE = re.compile(r"\s*+[=!]=")
+_VALUE_END_RE = re.compile(r"\s*+(?:[}\])\],]|-?%\}|(?:and|or)\b)")
+_BEFORE_ITEM_RE = re.compile(r":\s{0,8}\Z")
+_ITEM_END_RE = re.compile(r"\s*+[}\],]")
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}")
 
 # Largest template the lint reads; a longer one is linted up to here and the
@@ -423,6 +446,28 @@ class _Cond:
     natural: Optional[str]
 
 
+def _is_quoted_value(source: str, m: re.Match[str]) -> bool:
+    """Whether the ``_GADGET_RE`` match *m* is a quoted word a template only holds as a value:
+    the whole of a string; one word between its double underscores, which is no name of
+    Python's read forwards or backwards; and compared with ``==`` or ``!=``, or standing
+    after a colon as an item of a dict or list."""
+    start, end = m.span()
+    word = m.group().lower()
+    if not (word.startswith("__") and word.endswith("__") and 0 < start and end < len(source)
+            and source[start - 1] in "'\"" and source[end] == source[start - 1]):
+        return False
+    inner = word[2:-2]
+    if (inner.startswith("_") or inner.endswith("_") or "__" in inner
+            or word in _PYTHON_NAMES or word[::-1] in _PYTHON_NAMES):
+        return False
+    before = source[max(0, start - 11):start - 1]
+    if _AFTER_COMPARED_RE.match(source, end + 1):
+        return True
+    if _BEFORE_COMPARED_RE.search(before):
+        return _VALUE_END_RE.match(source, end + 1) is not None
+    return _BEFORE_ITEM_RE.search(before) is not None and _ITEM_END_RE.match(source, end + 1) is not None
+
+
 def _content_trigger(test: str) -> Optional[str]:
     """The string literal a condition compares the message content with, or
     None when *test* is not such a comparison."""
@@ -516,6 +561,8 @@ def lint_into(report: ScanReport, source: str, where: str,
     *budget* an ``incomplete`` note. Returns the normalized characters linted."""
     findings, used, cut = _lint(source, where, min(budget, LINT_MAX_NORMALIZED))
     report.findings.extend(findings)
+    if not cut and len(source) <= LINT_MAX_CHARS:
+        report.linted.add(where)
     if cut and budget < LINT_MAX_NORMALIZED:
         report.incomplete.append(
             f"{where} was only partly checked: the chat templates of this model are larger "
@@ -621,7 +668,7 @@ def _lint(source: str, where: str, budget: int) -> tuple[list, int, bool]:
                     f"contains {evidence_excerpt(piece.natural)!r}",
                     evidence_excerpt(piece.text)))
 
-    m = _GADGET_RE.search(source)
+    m = next((m for m in _GADGET_RE.finditer(source) if not _is_quoted_value(source, m)), None)
     if m:
         _add("template-python-gadget", SEVERITY_HIGH,
              "the chat template reaches into Python objects (a template-injection pattern)",
