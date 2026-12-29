@@ -26,6 +26,7 @@ on:
       - "localm/selfcmd.py"
       - "localm/appface.py"
       - "localm/portmux.py"
+      - "localm/rag/_store/names.py"
       - "localm/plugins/gui/cli.py"
       - "tests/test_gui_ctrl_c_window.py"
       - "localm/sysprog.py"
@@ -270,6 +271,12 @@ jobs:
         run: >-
           .venv/bin/python -m pytest
           tests/plugins/coder/test_mcp_leftovers.py
+          -m "not integration" -q -rs
+
+      - name: A renamed folder keeps its documents on macOS
+        run: >-
+          .venv/bin/python -m pytest
+          tests/test_rag_same_file.py
           -m "not integration" -q -rs
 
       - name: Keep the logs

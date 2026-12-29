@@ -131,7 +131,8 @@ terminal, covers this reason too, for the rest of the session:
 | The safety check for the command did not run | exactly this command |
 | It stops a job that you keep running or that another session started | stopping this job |
 
-Tools on the project's [`always_confirm`](#project-settings) list are asked about each time and have no box.
+Tools on the project's [`always_confirm`](#project-settings) list are asked about each time and have no box. A call that can change
+nothing is answered without a question.
 
 If nobody can answer, such a call is denied. `--yes`, `--ci` and a trusted `auto_approve` do not ask after text from outside.
 

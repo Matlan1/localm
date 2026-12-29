@@ -107,7 +107,7 @@ UNFIT = {
     "patch_file": (lambda cwd: tool_patch_file(cwd, "t.c", f"@@ -2,1 +2,1 @@\n-int a = 1;\n+{ARROW}\n"),
                    lambda cwd: files.patch_call_refusal(cwd, {"path": "t.c", "diff": f"@@ -2,1 +2,1 @@\n-int a = 1;\n+{ARROW}\n"})),
     "search_replace": (lambda cwd: tool_search_replace(cwd, "int a = 1;", ARROW),
-                       lambda cwd: files.search_replace_call_refusal(cwd, {"pattern": "int a = 1;", "replacement": ARROW})),
+                       lambda cwd: files.search_replace_preview(cwd, {"pattern": "int a = 1;", "replacement": ARROW}).output),
     "write_file": (lambda cwd: tool_write_file(cwd, "t.c", _seen(cwd).replace("int a = 1;", ARROW)),
                    lambda cwd: files.write_call_refusal(cwd, {"path": "t.c", "content": _seen(cwd).replace("int a = 1;", ARROW)})),
 }

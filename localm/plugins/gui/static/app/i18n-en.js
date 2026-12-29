@@ -736,6 +736,7 @@ export const I18N_EN = {
   "coder.askWhy.git_programs": "With this, the git settings of this project start: {programs}.",
   "coder.askWhy.git_unread": "The git settings of this project cannot be read. Git may start programs here.",
   "coder.askWhy.data": "This call reaches LocaLM's own data: {file}.",
+  "coder.askWhy.unread": "Unchanged, not readable: {files}",
   "coder.askWhy.data_unchecked": "LocaLM could not check whether this call reaches LocaLM's own data.",
   "coder.askWhy.outside": "In this task the coder has read text from outside, for example a web page.",
   "coder.askWhy.format": "The model did not write this call in the usual format.",

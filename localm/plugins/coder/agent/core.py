@@ -370,6 +370,8 @@ class Agent(
         # otherwise to stderr.
         self.report_progress = False
         self.progress_sink: Optional[Callable[[str], None]] = None
+        # Gets the lines about work in progress in place of progress_sink when set.
+        self.work_sink: Optional[Callable[[str], None]] = None
         # External approval hook: Callable[[ToolCall], bool]. When set it is used
         # for destructive-tool confirmation instead of the terminal prompt, in
         # both interactive and non-interactive runs.
@@ -1617,10 +1619,12 @@ class Agent(
         with self._todos_lock:
             self._todos = [dict(t) for t in todos]
 
-    def _say_progress(self, text: str) -> None:
+    def _say_progress(self, text: str, *, work: bool = False) -> None:
         """Report one progress line to ``progress_sink``, or to stderr when
-        none is set. A raising sink is logged and ignored."""
-        sink = self.progress_sink
+        none is set; with *work*, a line about a tool call that is written or
+        run, to ``work_sink`` when that is set. A raising sink is logged and
+        ignored."""
+        sink = work and self.work_sink or self.progress_sink
         if sink is None:
             from ..display import print_progress
             print_progress(text)
@@ -1631,16 +1635,21 @@ class Agent(
             from localm.debuglog import logger
             logger.debug("progress sink raised: %s", e)
 
-    def child_progress_sink(self, child_name: str) -> Optional[Callable[[str], None]]:
+    def child_progress_sink(self, child_name: str, *,
+                            work: bool = False) -> Optional[Callable[[str], None]]:
         """Where a foreground child agent named *child_name* reports its
         progress, each line prefixed with its name: this agent's event sink as
         a ``status`` event, this agent's own progress channel when it reports
-        progress or runs interactively, else None."""
+        progress or runs interactively, else None. With *work* the sink is for
+        the child's ``work_sink``, and its events carry a ``phase``."""
+        if self.on_event is not None and work:
+            return lambda text: self._emit("status", text=f"{child_name}: {text}",
+                                           code=None, phase=f"{child_name}: {text}")
         if self.on_event is not None:
             return lambda text: self._emit("status", text=f"{child_name}: {text}",
                                            code=None)
         if self.report_progress or self._interactive:
-            return lambda text: self._say_progress(f"{child_name}: {text}")
+            return lambda text: self._say_progress(f"{child_name}: {text}", work=work)
         return None
 
     def _emit(self, event_type: str, **data) -> None:

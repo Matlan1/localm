@@ -94,6 +94,8 @@ class ToolResult:
     runs: tuple[tuple[dict, ToolResult], ...] = ()
     # The files this call made, for a tool that is not tracked for undo.
     files: tuple[str, ...] = ()
+    # search_replace only: the files its sweep could not read.
+    unread: tuple[str, ...] = ()
     # What a person sees of ``output``: without the tags and the notes written
     # for the model, and not cut. None when both see the same.
     shown: str | None = field(default=None, repr=False, compare=False)

@@ -690,6 +690,27 @@ def test_a_finding_stays_when_the_file_cannot_be_read_again(tmp_path, monkeypatc
     assert now["integrity"]["verdict"] == "findings" and model_scan.integrity_state(now, path)[0] == "fresh"
 
 
+GADGET = "chat_template.jinja: the chat template reaches into Python objects (a template-injection pattern)"
+
+
+@pytest.mark.parametrize("template, kept", [(b"{% for m in messages %}{{ m }}{% endfor %}", False),
+                                            (b"\xff\xfe not text", True)])
+def test_an_old_template_finding_stays_only_while_its_template_was_not_read(tmp_path, loader_accepts, template, kept):
+    folder = tmp_path / "m"
+    folder.mkdir()
+    (folder / "config.json").write_text("{}")
+    write_st(folder / "model.safetensors", TENSORS)
+    (folder / "chat_template.jinja").write_bytes(template)
+    (folder / "chat_template.json").write_text("{not json")
+    _register("m", folder)
+    found = ScanReport(path=str(folder), findings=[Finding("template-python-gadget", "high", GADGET)])
+    old = {**model_scan.result_record(found, model_scan.file_stamp(folder)), "scanner": model_scan.SCANNER_VERSION - 1}
+    update_registry(lambda reg: reg["m"].__setitem__("integrity", old))
+    record = model_scan.scan_registered(["m"], use_stored=False)[0][2]
+    assert any(line.startswith("chat_template.json is not valid JSON") for line in record["incomplete"])
+    assert (GADGET in [f["message"] for f in record["findings"]]) is kept
+
+
 @pytest.mark.parametrize("name, error, says", [
     ("nobody", LookupError, "nobody is not in the model list"), ("gone", ValueError, "the file of gone is not there"),
     ("other-kind", ValueError, "no scan for the kind of model other-kind is")])
