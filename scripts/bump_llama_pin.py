@@ -420,6 +420,12 @@ def checklist(tag: str) -> str:
         "       docs/models.md records the pinned tag and its architecture list",
         "  9. python scripts/check_llama_log_contract.py --model <a small .gguf>",
         "       must pass: the context-growth gate parses llama.cpp's compute buffer line",
+        " 10. python scripts/check_llama_breakdown_contract.py --model <a small .gguf>",
+        "       must pass: loads are sized from llama.cpp's own memory breakdown",
+        " 11. localm/model_manager/gguf.py LAZY_TENSOR_SOURCE_TAG and LAZY_CHECKED_BUILDS: read",
+        f"       lazy_read::add and the TENSOR_READ_LAZY architectures at {tag}, then enter it there",
+        "       and in tests/test_mmap_lazy_tensors.py",
+        " 12. docs/llamacpp-binding.md: update it when the struct layout changed",
     ])
 
 

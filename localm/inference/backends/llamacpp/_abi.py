@@ -54,6 +54,8 @@ from ._structs import (
     LlamaContextParamsV3,
     LlamaContextParamsV4,
     LlamaContextParamsV5,
+    LlamaContextParamsV6,
+    LlamaContextParamsV7,
     LlamaModelParamsV1,
     LlamaModelParamsV2,
     LlamaModelParamsV3,
@@ -83,7 +85,7 @@ _MODEL_PARAMS_CLASSES = {
     MODEL_PARAMS_V3: LlamaModelParamsV3,
 }
 
-# The four llama_context_params layouts localm binds. All four classes are
+# The seven llama_context_params layouts localm binds. All seven classes are
 # 224 bytes, so no insertion is visible in sizeof. Distinct namespace from
 # MODEL_PARAMS_*; the two axes are not interchangeable.
 CONTEXT_PARAMS_V1 = "ctx_v1"  # no n_outputs_max_per_seq
@@ -91,6 +93,8 @@ CONTEXT_PARAMS_V2 = "ctx_v2"  # n_outputs_max_per_seq@24 inserted
 CONTEXT_PARAMS_V3 = "ctx_v3"  # V2 plus moe_cache_size@112 inserted
 CONTEXT_PARAMS_V4 = "ctx_v4"  # V3 plus moe_cache_cpu_share@120 inserted
 CONTEXT_PARAMS_V5 = "ctx_v5"  # V4 plus kv_offload_dir@128 inserted
+CONTEXT_PARAMS_V6 = "ctx_v6"  # V5 plus type_act@112 inserted
+CONTEXT_PARAMS_V7 = "ctx_v7"  # V6 plus moe_cache_host_size@136 inserted
 
 _CONTEXT_PARAMS_CLASSES = {
     CONTEXT_PARAMS_V1: LlamaContextParamsV1,
@@ -98,6 +102,8 @@ _CONTEXT_PARAMS_CLASSES = {
     CONTEXT_PARAMS_V3: LlamaContextParamsV3,
     CONTEXT_PARAMS_V4: LlamaContextParamsV4,
     CONTEXT_PARAMS_V5: LlamaContextParamsV5,
+    CONTEXT_PARAMS_V6: LlamaContextParamsV6,
+    CONTEXT_PARAMS_V7: LlamaContextParamsV7,
 }
 
 # Symbols that appear in llama.h in the same change as the V2 reorder: present
@@ -153,9 +159,9 @@ _CONTEXT_FINGERPRINT = {
 # ctx_type's own default, graded by _fingerprint_context_layout.
 _CTX_TYPE_DEFAULT = 0
 
-# V2 to V5 share every byte before offset 112, so the fingerprint above
+# V2 to V7 share every byte before offset 112, so the fingerprint above
 # cannot tell them apart. This one reads the boolean flag block, which starts at
-# 128 on V2, at 136 on V3, at 144 on V4 and at 152 on V5. Each entry is (offsets of the four
+# 128 on V2 and 8 bytes later on each layout after it. Each entry is (offsets of the four
 # flags whose default is true: offload_kqv/no_perf/op_offload/swa_full, offset of
 # an 8-byte pointer that defaults to NULL and occupies another layout's flag
 # block).
@@ -163,13 +169,20 @@ _CTX_TYPE_DEFAULT = 0
 #   V3: flags@137..140, abort_callback_data@128 == NULL
 #   V4: flags@145..148, abort_callback_data@136 == NULL
 #   V5: flags@153..156, abort_callback_data@144 == NULL
-# Every offset lies inside the 160 bytes a V2 build writes. See
-# test_ctx_v2_v3_and_v4_default_bytes_fingerprint_apart.
+#   V6: flags@161..164, abort_callback_data@152 == NULL
+#   V7: flags@169..172, abort_callback_data@160 == NULL
+# The offsets of V6 and V7 lie past what an older build writes (160 bytes on V2, 184
+# on V5) and then read whatever the return buffer held. Such bytes can at most tie
+# with the right layout, and a tie is inconclusive. See
+# test_every_ctx_layout_from_v2_on_fingerprints_as_itself and
+# test_bytes_past_an_older_struct_never_bind_a_newer_layout.
 _MOE_FINGERPRINT = {
     CONTEXT_PARAMS_V2: ((129, 130, 131, 132), 136),
     CONTEXT_PARAMS_V3: ((137, 138, 139, 140), 128),
     CONTEXT_PARAMS_V4: ((145, 146, 147, 148), 136),
     CONTEXT_PARAMS_V5: ((153, 154, 155, 156), 144),
+    CONTEXT_PARAMS_V6: ((161, 162, 163, 164), 152),
+    CONTEXT_PARAMS_V7: ((169, 170, 171, 172), 160),
 }
 
 
@@ -221,13 +234,13 @@ def _fingerprint_context_layout(raw: bytes) -> Optional[str]:
 
 
 def _fingerprint_moe_layout(raw: bytes) -> Optional[str]:
-    """CONTEXT_PARAMS_V2, CONTEXT_PARAMS_V3, CONTEXT_PARAMS_V4 or
-    CONTEXT_PARAMS_V5 for bytes
-    already known to be in the V2 family, or None when inconclusive.
+    """The layout, CONTEXT_PARAMS_V2 to CONTEXT_PARAMS_V7, of bytes already
+    known to be in the V2 family, or None when inconclusive.
 
     Each layout scores one point per true-by-default flag reading exactly 1 at
     its offset, plus one for its NULL-default pointer reading 0 (at most 5). On
-    real default bytes the right layout scores 5 and every wrong one at most 1.
+    real default bytes the right layout scores 5 and every wrong one at most 1
+    from the bytes the build writes.
     A winner needs at least 2 points and a strict lead; with all four flags
     flipped to false the layouts tie and the result is None."""
     scores = {}
@@ -286,7 +299,7 @@ class AbiVerdict:
     diagnostics: list[str] = field(default_factory=list)   # value drift notes (not fatal)
     detail: str = ""                                       # human one-liner
     layout: str = ""                                       # MODEL_PARAMS_V1 / _V2 / _V3
-    context_layout: str = ""                                # CONTEXT_PARAMS_V1 .. _V5
+    context_layout: str = ""                                # CONTEXT_PARAMS_V1 .. _V7
 
     @property
     def ok(self) -> bool:
@@ -443,11 +456,10 @@ def detect_context_params_layout(
 
     Returns ``(layout, notes, assumed)``. Unlike
     :func:`detect_model_params_layout`, there is no accompanying marker SYMBOL
-    for any insertion (``n_outputs_max_per_seq``, ``moe_cache_size``,
-    ``moe_cache_cpu_share``: plain
-    struct fields, not new API), so this rests on value fingerprints alone. The
-    first (:func:`_fingerprint_context_layout`) decides V1 versus the V2 family;
-    within that family :func:`_fingerprint_moe_layout` decides V2, V3, V4 or V5.
+    for any insertion (plain struct fields, not new API), so this rests on value
+    fingerprints alone. The first (:func:`_fingerprint_context_layout`) decides V1
+    versus the V2 family; within that family :func:`_fingerprint_moe_layout`
+    decides V2 to V7.
 
     ``assumed`` is True when a fingerprint was inconclusive and a fallback was
     taken: CONTEXT_PARAMS_V1 when the first one was, CONTEXT_PARAMS_V2 when only
@@ -475,8 +487,8 @@ def detect_context_params_layout(
         if moe is None:
             assumed = True
             notes.append(
-                "context_params moe_cache_size / moe_cache_cpu_share probe was "
-                "inconclusive; assuming "
+                "context_params flag block probe (V2 to V7, moe_cache_size and "
+                "later fields) was inconclusive; assuming "
                 f"the {CONTEXT_PARAMS_V2} llama_context_params layout")
         else:
             layout = moe
@@ -514,10 +526,10 @@ def evaluate(mp, cp) -> AbiVerdict:
     non-fatal diagnostics.
 
     The layout of *mp* AND *cp* is taken from their classes (model_params
-    V1/V2/V3, context_params V1/V2/V3/V4 - independent axes), so every check below
+    V1 to V3, context_params V1 to V7 - independent axes), so every check below
     reads each field at the offset its actual bound layout uses. The checks
     name fields, never raw offsets: ``getattr(cp, name)`` resolves correctly
-    regardless of which of the four context_params layouts *cp* actually is."""
+    regardless of which context_params layout *cp* actually is."""
     failures: list[str] = []
     diags: list[str] = []
     has_load_mode = isinstance(mp, _LOAD_MODE_LAYOUTS)
@@ -537,7 +549,7 @@ def evaluate(mp, cp) -> AbiVerdict:
 
     # --- keystone: the callback and sampler pointers default to NULL ---
     # A non-NULL read here is a neighbouring field (the flag block) landing on
-    # a pointer, which is how a context_params V2/V3 misbind shows up.
+    # a pointer, which is how a misbind of the context_params layouts from V2 on shows up.
     for name in ("abort_callback", "abort_callback_data", "samplers"):
         val = getattr(cp, name)
         if val:
@@ -877,11 +889,12 @@ def verify_abi(lib: ctypes.CDLL, lib_path: str = "") -> AbiVerdict:
       refuses. Not always: bytes whose -1 run is longer than the four
       checked fields (a build whose ctx_type is itself -1) put both
       candidate windows inside one run, and every reading then satisfies
-      evaluate(). A V2/V3 or V3/V4 misbind reads the flag block at a
-      NULL-default pointer (abort_callback_data or samplers) and refuses. V4
-      bytes read through the V2 class put V2's three NULL-default pointers on
-      zero V4 fields and satisfy evaluate(); the flag-block fingerprint never
-      picks V2 for V4 bytes. Bytes in the V2 family whose flag block cannot
+      evaluate(). From V2 on, bytes read through the class of the layout next to
+      theirs put the flag block on a NULL-default pointer (abort_callback_data or
+      samplers) and refuse. Bytes read through the class two or more layouts
+      earlier can put its three NULL-default pointers on zero fields (V4 as V2, V7
+      as V5) and satisfy evaluate(); the flag-block fingerprint never picks an
+      earlier layout for them. Bytes in the V2 family whose flag block cannot
       tell the layouts apart (all four true-by-default flags read false)
       satisfy evaluate() under more than one class, so an undecided split is
       itself a refusal.
@@ -912,7 +925,7 @@ def verify_abi(lib: ctypes.CDLL, lib_path: str = "") -> AbiVerdict:
     # Detection runs BEFORE the skip check and never raises: the escape hatch
     # suppresses the refusal, not the choice of struct class. Two detection
     # outcomes are themselves refusals: a model_params `contradiction` and an
-    # undecided context_params V2/V3 split (`ctx_undecided`).
+    # undecided context_params split from V2 on (`ctx_undecided`).
     #
     # Two independent layout decisions: model_params (symbol probe plus value
     # fingerprint) and context_params (value fingerprint only). Only
@@ -933,10 +946,8 @@ def verify_abi(lib: ctypes.CDLL, lib_path: str = "") -> AbiVerdict:
     if ctx_assumed and context_layout == CONTEXT_PARAMS_V2:
         ctx_undecided = (
             "context_params layout cannot be determined: the default flag "
-            f"block fits none of {CONTEXT_PARAMS_V2}, {CONTEXT_PARAMS_V3}, "
-            f"{CONTEXT_PARAMS_V4} and {CONTEXT_PARAMS_V5} (no moe_cache_size, "
-            "moe_cache_size, moe_cache_size plus moe_cache_cpu_share, and those "
-            "plus kv_offload_dir) conclusively")
+            f"block fits none of {CONTEXT_PARAMS_V2} to {CONTEXT_PARAMS_V7} (from no "
+            "moe_cache_size to moe_cache_host_size) conclusively")
 
     # Log the contradiction BEFORE the skip check and carry it into the skipped
     # verdict, so the escape hatch suppresses the refusal but not the finding.

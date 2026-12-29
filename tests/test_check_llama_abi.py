@@ -171,6 +171,30 @@ _GOOD_HEADER_CTX_V5 = _GOOD_HEADER_CTX_V4.replace(
 )
 
 
+# type_act after type_v (V6, native size 192), then moe_cache_host_size after
+# moe_cache_cpu_share as well (V7, native size 200).
+_GOOD_HEADER_CTX_V6 = _GOOD_HEADER_CTX_V5.replace(
+    "    enum ggml_type type_v;\n",
+    "    enum ggml_type type_v;\n    enum ggml_type type_act;\n",
+)
+_GOOD_HEADER_CTX_V7 = _GOOD_HEADER_CTX_V6.replace(
+    "    float  moe_cache_cpu_share;\n",
+    "    float  moe_cache_cpu_share;\n    size_t moe_cache_host_size;\n",
+)
+
+
+@pytest.mark.parametrize("header, layout, older, size, field", [
+    (_GOOD_HEADER_CTX_V6, "v6", "v5", 192, "type_act                       offset 112 size 4"),
+    (_GOOD_HEADER_CTX_V7, "v7", "v6", 200, "moe_cache_host_size            offset 136 size 8")])
+def test_context_params_v6_and_v7_headers_match_their_own_class_only(
+        capsys, header, layout, older, size, field):
+    assert abichk._header_context_params_layout(header) == layout
+    assert abichk._check("llama_context_params", header, "v1", layout) == 0
+    out = capsys.readouterr().out
+    assert f"upstream native size: {size}" in out and field in out
+    assert abichk._check("llama_context_params", header, "v1", older) > 0
+
+
 def test_context_params_v5_header_matches_the_v5_class_and_not_the_v4_one(capsys):
     assert abichk._header_context_params_layout(_GOOD_HEADER_CTX_V5) == "v5"
     assert abichk._check("llama_context_params", _GOOD_HEADER_CTX_V5, "v1", "v5") == 0
@@ -314,6 +338,8 @@ def test_pinned_refs_cover_every_context_params_layout():
     assert "ctx_v3" in abichk.LLAMA_ABI_REFS
     assert "ctx_v4" in abichk.LLAMA_ABI_REFS
     assert "ctx_v5" in abichk.LLAMA_ABI_REFS
+    assert "ctx_v6" in abichk.LLAMA_ABI_REFS
+    assert "ctx_v7" in abichk.LLAMA_ABI_REFS
 
 
 def test_layout_natural_alignment():

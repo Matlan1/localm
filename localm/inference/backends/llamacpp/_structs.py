@@ -89,7 +89,8 @@ Verified NATIVE sizes:
                            upstream b9682+ / lemonade b1307
                            (adds a trailing ``ctx_other`` pointer); 168 bytes
                            on upstream b11480+ (``moe_cache_size`` inserted
-                           mid-struct, see the context_params layouts below).
+                           mid-struct); up to 200 bytes on b13758+, see the
+                           context_params layouts below.
     llama_batch          = 56 bytes (6 pointers + 1 int32 + padding)
 
 The ``sizeof`` asserts below guard against editing these definitions wrong; they
@@ -394,7 +395,7 @@ def get_use_mlock(mp) -> bool:
     return bool(getattr(mp, "use_mlock", False))
 
 
-# FOUR llama_context_params LAYOUTS EXIST, ALL 224 BYTES (native + pad)
+# SEVEN llama_context_params LAYOUTS EXIST, ALL 224 BYTES (native + pad)
 # -------------------------------------------------------------------------
 # V2 carries an extra uint32_t field, n_outputs_max_per_seq, directly before
 # n_threads. Every field from n_threads onward sits 4 bytes later as a result:
@@ -448,7 +449,26 @@ def get_use_mlock(mp) -> bool:
 #     [160]    ctx_other                        n_samplers
 #     [168]    (end of struct)                  ctx_other
 #
-# localm ships all FOUR layouts and picks one per loaded library at load time
+# V5 (upstream b13576+) is V4 plus a kv_offload_dir pointer directly after
+# moe_cache_cpu_share, V6 (b13733+) is V5 plus a ggml_type type_act directly
+# after type_v, padded to 8, and V7 (b13758+) is V6 plus a size_t
+# moe_cache_host_size directly after moe_cache_cpu_share. Each moves every later
+# field by 8 bytes; the native sizes are 184, 192 and 200:
+#
+#     offset   V5 (b13576..b13732)   V6 (b13733..b13757)   V7 (>= b13758)
+#     [112]    moe_cache_size        type_act              type_act
+#     [120]    moe_cache_cpu_share   moe_cache_size        moe_cache_size
+#     [128]    kv_offload_dir        moe_cache_cpu_share   moe_cache_cpu_share
+#     [136]    abort_callback        kv_offload_dir        moe_cache_host_size
+#     [144]    abort_callback_data   abort_callback        kv_offload_dir
+#     [152]    embeddings ...        abort_callback_data   abort_callback
+#     [160]    samplers              embeddings ...        abort_callback_data
+#     [168]    n_samplers            samplers              embeddings ...
+#     [176]    ctx_other             n_samplers            samplers
+#     [184]    (end of struct)       ctx_other             n_samplers
+#     [192]                          (end of struct)       ctx_other
+#
+# localm ships all SEVEN layouts and picks one per loaded library at load time
 # (`_abi.detect_context_params_layout`), same as the model_params split above.
 # There is NO bare `LlamaContextParams` name: a caller must go through
 # `_abi.context_params_class()` / `_api.llama_context_default_params()`.
@@ -688,10 +708,18 @@ class LlamaContextParamsV4(ctypes.Structure):
         ("samplers",    ctypes.c_void_p),         # [152]
         ("n_samplers",  ctypes.c_uint64),         # [160]
         ("ctx_other",   ctypes.c_void_p),         # [168] struct llama_context*
-        # Forward-compat headroom: 16 bytes shorter than V1/V2's so all four
+        # Forward-compat headroom: 16 bytes shorter than V1/V2's so all
         # classes allocate the same 224 bytes.
         ("_reserved",   ctypes.c_uint8 * 48),     # [176]
     ]
+
+
+def _inserted(base, before: str, new: list, reserved: int) -> list:
+    """The fields of *base* with *new* put directly before the field *before*, and
+    the ``_reserved`` tail at *reserved* bytes."""
+    fields = [f for f in base._fields_ if f[0] != "_reserved"]
+    at = [f[0] for f in fields].index(before)
+    return fields[:at] + new + fields[at:] + [("_reserved", ctypes.c_uint8 * reserved)]
 
 
 class LlamaContextParamsV5(ctypes.Structure):
@@ -699,27 +727,35 @@ class LlamaContextParamsV5(ctypes.Structure):
     ``moe_cache_cpu_share`` (upstream b13576). NULL, the default, maps no
     directory for the K/V of sparse attention layers."""
 
-    _fields_ = (
-        [f for f in LlamaContextParamsV4._fields_
-         if f[0] not in ("abort_callback", "abort_callback_data", "embeddings",
-                         "offload_kqv", "no_perf", "op_offload", "swa_full",
-                         "kv_unified", "_pad2", "samplers", "n_samplers",
-                         "ctx_other", "_reserved")]
-        + [("kv_offload_dir", ctypes.c_void_p)]   # [128]
-        + [f for f in LlamaContextParamsV4._fields_
-           if f[0] in ("abort_callback", "abort_callback_data", "embeddings",
-                       "offload_kqv", "no_perf", "op_offload", "swa_full",
-                       "kv_unified", "_pad2", "samplers", "n_samplers",
-                       "ctx_other")]
-        + [("_reserved", ctypes.c_uint8 * 40)])   # [184]
+    _fields_ = _inserted(LlamaContextParamsV4, "abort_callback",
+                         [("kv_offload_dir", ctypes.c_void_p)], 40)   # [128]
+
+
+class LlamaContextParamsV6(ctypes.Structure):
+    """V5 plus ``enum ggml_type type_act`` inserted after ``type_v`` (upstream
+    b13733 to b13757). F32 (0), the default, computes the activations as before."""
+
+    _fields_ = _inserted(LlamaContextParamsV5, "moe_cache_size",
+                         [("type_act", ctypes.c_int32),               # [112]
+                          ("_pad_act", ctypes.c_uint32)], 32)         # [116]
+
+
+class LlamaContextParamsV7(ctypes.Structure):
+    """V6 plus ``size_t moe_cache_host_size`` inserted after
+    ``moe_cache_cpu_share`` (upstream b13758). 0, the default, keeps no copies
+    of MoE experts in RAM between the device cache and the model file."""
+
+    _fields_ = _inserted(LlamaContextParamsV6, "kv_offload_dir",
+                         [("moe_cache_host_size", ctypes.c_size_t)], 24)  # [136]
 
 
 # Self-consistency guards ONLY (these do NOT validate against the DLL - that
-# is _abi.verify_abi). All five layouts land at 224 bytes: V2's extra 4-byte
+# is _abi.verify_abi). All seven layouts land at 224 bytes: V2's extra 4-byte
 # n_outputs_max_per_seq takes the place of V1's 4-byte alignment pad before
 # cb_eval, V3's 8-byte moe_cache_size comes out of the reserved pad, and so do
-# V4's 4-byte moe_cache_cpu_share and its 4-byte alignment pad, and V5's 8-byte
-# kv_offload_dir.
+# V4's 4-byte moe_cache_cpu_share and its 4-byte alignment pad, V5's 8-byte
+# kv_offload_dir, V6's 4-byte type_act and its pad, and V7's 8-byte
+# moe_cache_host_size.
 assert ctypes.sizeof(LlamaContextParamsV1) == 224, (
     f"LlamaContextParamsV1 size mismatch: {ctypes.sizeof(LlamaContextParamsV1)} != 224"
 )
@@ -734,6 +770,12 @@ assert ctypes.sizeof(LlamaContextParamsV4) == 224, (
 )
 assert ctypes.sizeof(LlamaContextParamsV5) == 224, (
     f"LlamaContextParamsV5 size mismatch: {ctypes.sizeof(LlamaContextParamsV5)} != 224"
+)
+assert ctypes.sizeof(LlamaContextParamsV6) == 224, (
+    f"LlamaContextParamsV6 size mismatch: {ctypes.sizeof(LlamaContextParamsV6)} != 224"
+)
+assert ctypes.sizeof(LlamaContextParamsV7) == 224, (
+    f"LlamaContextParamsV7 size mismatch: {ctypes.sizeof(LlamaContextParamsV7)} != 224"
 )
 for _cls, _off in (
     (LlamaContextParamsV1, {"n_outputs_max": 20, "n_threads": 24,
@@ -771,6 +813,18 @@ for _cls, _off in (
                             "embeddings": 152, "offload_kqv": 153,
                             "kv_unified": 157, "samplers": 160,
                             "n_samplers": 168, "ctx_other": 176}),
+    (LlamaContextParamsV6, {"type_v": 108, "type_act": 112, "moe_cache_size": 120,
+                            "moe_cache_cpu_share": 128, "kv_offload_dir": 136,
+                            "abort_callback": 144, "abort_callback_data": 152,
+                            "embeddings": 160, "offload_kqv": 161,
+                            "kv_unified": 165, "samplers": 168,
+                            "n_samplers": 176, "ctx_other": 184}),
+    (LlamaContextParamsV7, {"type_v": 108, "type_act": 112, "moe_cache_size": 120,
+                            "moe_cache_cpu_share": 128, "moe_cache_host_size": 136,
+                            "kv_offload_dir": 144, "abort_callback": 152,
+                            "abort_callback_data": 160, "embeddings": 168,
+                            "offload_kqv": 169, "kv_unified": 173,
+                            "samplers": 176, "n_samplers": 184, "ctx_other": 192}),
 ):
     for _name, _want in _off.items():
         _got = getattr(_cls, _name).offset

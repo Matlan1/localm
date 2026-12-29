@@ -40,9 +40,8 @@ def _model_params_class():
 def _context_params_class():
     """The ``llama_context_params`` ctypes class matching the LOADED runtime.
 
-    upstream inserted new fields (``n_outputs_max_per_seq``, then
-    ``moe_cache_size``, then ``moe_cache_cpu_share``) partway through that struct (see ``_structs``'
-    docstring), so - same reasoning as
+    upstream inserts new fields (``n_outputs_max_per_seq``, ``moe_cache_size``,
+    ``type_act``, ...) partway through that struct (see ``_structs``), so - same reasoning as
     ``_model_params_class`` above - the class cannot be a module constant.
     Resolved once per process by ``_abi.context_params_layout``; imported
     lazily to keep the ``_api -> _abi -> _loader`` import order acyclic."""
@@ -107,15 +106,13 @@ def llama_model_default_params():
 
 def llama_context_default_params():
     """Native default context params, as an instance of the LOADED build's
-    layout. The concrete class is ``LlamaContextParamsV1``, ``...V2``,
-    ``...V3`` or ``...V4`` - callers must not assume any of them (same contract as
+    layout. The concrete class is one of ``LlamaContextParamsV1`` to
+    ``...V7`` - callers must not assume any of them (same contract as
     ``llama_model_default_params`` above). Every field this codebase sets or
     reads (``n_ctx``, ``n_batch``, ``rope_scaling_type``, ``offload_kqv``, ...)
-    is named identically in all four, since each split is a single INSERTED
-    field (``n_outputs_max_per_seq`` for V2, ``moe_cache_size`` for V3,
-    ``moe_cache_cpu_share`` for V4), not a
-    rename or reorder of anything already in use - see ``_structs``'
-    docstring."""
+    is named identically in all of them, since each split is a single INSERTED
+    field, not a rename or reorder of anything already in use - see ``_structs``.
+    A field no caller sets keeps the build's own default."""
     fn = _bind("llama_context_default_params", _context_params_class())
     return fn()
 
@@ -165,7 +162,8 @@ def llama_model_load_from_file(
     """``llama_model_load_from_file`` for *path* with *params*, a layout of the
     loaded build (``llama_model_default_params``; TypeError for another),
     after :func:`keep_weights_out_of_amx`. On Windows a mapped file is prefetched
-    in pieces (``_prefetch_pieces``)."""
+    in pieces (``_prefetch_pieces``), unless llama.cpp prefetches nothing
+    (:func:`_prefetch_left_out`)."""
     cls = _model_params_class()
     if not isinstance(params, cls):
         # Passing another layout's class by value would marshal main_gpu and
@@ -185,7 +183,8 @@ def llama_model_load_from_file(
     result = None
     from ._prefetch_pieces import prefetch_in_pieces
     handle = load_lib()._handle if sys.platform == "win32" else 0
-    with prefetch_in_pieces(handle, lambda: bool(result) and _file_was_mapped(path, params)):
+    with prefetch_in_pieces(handle, lambda: bool(result) and _file_was_mapped(path, params),
+                            lambda: _prefetch_left_out(result, path, params)):
         result = fn(path.encode(), params)
     return result if result else None
 
@@ -207,6 +206,34 @@ def _file_was_mapped(path: str, params) -> bool:
         from localm.debuglog import logger as _dbg
         _dbg.debug("model file: the mapped views were not listed (%s)", type(exc).__name__)
         return False
+
+
+def _prefetch_left_out(model, path: str, params) -> str:
+    """Why llama.cpp prefetches nothing of the mapped *path* it loaded as *model*
+    with *params*, "" when no reason is known. There are two, both only with layers on
+    a GPU and without a lock in RAM: MoE experts kept in system RAM (from b13698 on),
+    and model files larger than the RAM. Never raises."""
+    from ._mapped_pages import model_file_names
+    from ._structs import get_use_mlock
+    try:
+        layers = params.n_gpu_layers
+        if layers == 0 or get_use_mlock(params) or not llama_supports_gpu_offload():
+            return ""
+        arch = llama_model_meta_val_str(model, "general.architecture")
+        experts = int(llama_model_meta_val_str(model, f"{arch}.expert_count") or 0)
+        if experts and (params.tensor_buft_overrides or 0 < layers <= llama_model_n_layer(model)):
+            return "MoE experts are kept in system RAM"
+        from pathlib import Path
+
+        from localm.sysstats import system_ram
+        total = system_ram()[0]
+        size = sum((Path(path).parent / name).stat().st_size for name in model_file_names(path))
+        return "the model files are larger than the RAM" if total and size > total else ""
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("model file: why nothing was prefetched is not known (%s: %s)",
+                   type(exc).__name__, exc)
+        return ""
 
 
 def llama_model_free(model: ctypes.c_void_p) -> None:

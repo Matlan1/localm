@@ -19,14 +19,14 @@ import pytest
 from localm.inference.backends.llamacpp import _abi
 from localm.inference.backends.llamacpp._abi import (
     CONTEXT_PARAMS_V1, CONTEXT_PARAMS_V2, CONTEXT_PARAMS_V3, CONTEXT_PARAMS_V4,
-    CONTEXT_PARAMS_V5,
+    CONTEXT_PARAMS_V5, CONTEXT_PARAMS_V6, CONTEXT_PARAMS_V7,
     MODEL_PARAMS_V1,
     MODEL_PARAMS_V2, MODEL_PARAMS_V3, AbiMismatch, evaluate, verify_abi,
 )
 from localm.inference.backends.llamacpp._structs import (
     LlamaContextParamsV1, LlamaContextParamsV2, LlamaContextParamsV3,
     LlamaContextParamsV4,
-    LlamaContextParamsV5, LlamaModelParamsV1, LlamaModelParamsV2, LlamaModelParamsV3,
+    LlamaContextParamsV5, LlamaContextParamsV6, LlamaContextParamsV7, LlamaModelParamsV1, LlamaModelParamsV2, LlamaModelParamsV3,
 )
 
 
@@ -974,6 +974,8 @@ def test_context_params_class_and_layout_helpers():
     assert _abi.context_params_class(CONTEXT_PARAMS_V3) is LlamaContextParamsV3
     assert _abi.context_params_class(CONTEXT_PARAMS_V4) is LlamaContextParamsV4
     assert _abi.context_params_class(CONTEXT_PARAMS_V5) is LlamaContextParamsV5
+    assert _abi.context_params_class(CONTEXT_PARAMS_V6) is LlamaContextParamsV6
+    assert _abi.context_params_class(CONTEXT_PARAMS_V7) is LlamaContextParamsV7
     assert _abi.context_params_layout(
         _FakeLib(good_model(), good_ctx_v2())) == CONTEXT_PARAMS_V2
 
@@ -1880,13 +1882,83 @@ def test_ctx_v5_and_v4_bytes_bound_as_each_other_are_refused():
         assert v.status == "mismatch", bound.__name__
 
 
-def test_a_layout_with_one_more_field_than_v5_is_refused():
+# --------------------------------------------------------------------------- #
+#  llama_context_params V6 (type_act inserted after type_v at upstream b13733)
+#  and V7 (moe_cache_host_size inserted after moe_cache_cpu_share at b13758).
+#  Flag offsets read from the b13753 and b13800 Windows builds.
+# --------------------------------------------------------------------------- #
+
+_CTX_FROM_V2 = {
+    CONTEXT_PARAMS_V2: LlamaContextParamsV2, CONTEXT_PARAMS_V3: LlamaContextParamsV3,
+    CONTEXT_PARAMS_V4: LlamaContextParamsV4, CONTEXT_PARAMS_V5: LlamaContextParamsV5,
+    CONTEXT_PARAMS_V6: LlamaContextParamsV6, CONTEXT_PARAMS_V7: LlamaContextParamsV7}
+_NATIVE_SIZE = {CONTEXT_PARAMS_V2: 160, CONTEXT_PARAMS_V3: 168, CONTEXT_PARAMS_V4: 176,
+                CONTEXT_PARAMS_V5: 184, CONTEXT_PARAMS_V6: 192, CONTEXT_PARAMS_V7: 200}
+
+
+@pytest.mark.parametrize("cls, flags", [
+    (LlamaContextParamsV6, [161, 162, 163, 164]), (LlamaContextParamsV7, [169, 170, 171, 172])])
+def test_the_default_flags_of_v6_and_v7_lie_where_the_real_builds_have_them(cls, flags):
+    raw = _raw(_real_ctx_defaults(cls))
+    assert [i for i in range(112, 224) if raw[i] == 1] == flags
+
+
+@pytest.mark.parametrize("layout", list(_CTX_FROM_V2))
+def test_every_ctx_layout_from_v2_on_fingerprints_as_itself(layout, monkeypatch):
+    monkeypatch.delenv(_abi.SKIP_ENV, raising=False)
+    v = verify_abi(_FakeLib(good_model_v3(), _real_ctx_defaults(_CTX_FROM_V2[layout])))
+    assert (v.status, v.context_layout) == ("ok", layout), v.failures
+
+
+@pytest.mark.parametrize("flag", _TRUE_FLAGS)
+@pytest.mark.parametrize("layout", [CONTEXT_PARAMS_V6, CONTEXT_PARAMS_V7])
+def test_v6_and_v7_detection_survives_one_drifted_flag(layout, flag):
+    cp = _real_ctx_defaults(_CTX_FROM_V2[layout])
+    setattr(cp, flag, False)
+    got, notes, assumed = _abi.detect_context_params_layout(_FakeLib(good_model_v3(), cp))
+    assert (got, assumed) == (layout, False), notes
+
+
+@pytest.mark.parametrize("fill", [0x00, 0x01, 0xFF])
+@pytest.mark.parametrize("layout", list(_CTX_FROM_V2))
+def test_bytes_past_an_older_struct_never_bind_a_newer_layout(layout, fill):
+    """What the return buffer held past a build's own struct can make the layout
+    unknown (a tie), never another one."""
+    raw = bytearray(_raw(_real_ctx_defaults(_CTX_FROM_V2[layout])))
+    size = _NATIVE_SIZE[layout]
+    raw[size:] = bytes([fill]) * (len(raw) - size)
+    assert _abi._fingerprint_moe_layout(bytes(raw)) in (layout, None)
+    if fill != 0x01:
+        assert _abi._fingerprint_moe_layout(bytes(raw)) == layout
+
+
+@pytest.mark.parametrize("built, bound", [
+    (LlamaContextParamsV5, LlamaContextParamsV6), (LlamaContextParamsV6, LlamaContextParamsV5),
+    (LlamaContextParamsV6, LlamaContextParamsV7), (LlamaContextParamsV7, LlamaContextParamsV6)])
+def test_neighbouring_layouts_bound_as_each_other_are_refused(built, bound):
+    v = evaluate(good_model_v3(), _recast(_real_ctx_defaults(built), bound))
+    assert v.status == "mismatch"
+
+
+def test_a_value_set_on_v7_lands_where_the_build_reads_it():
+    cp = LlamaContextParamsV7()
+    cp.type_act, cp.moe_cache_size, cp.moe_cache_cpu_share = 30, 1 << 30, 0.5
+    cp.moe_cache_host_size, cp.offload_kqv = 1 << 31, True
+    raw = _raw(cp)
+    assert struct.unpack_from("<i", raw, 112)[0] == 30
+    assert struct.unpack_from("<Q", raw, 120)[0] == 1 << 30
+    assert struct.unpack_from("<f", raw, 128)[0] == 0.5
+    assert struct.unpack_from("<Q", raw, 136)[0] == 1 << 31
+    assert raw[169] == 1
+
+
+def test_a_layout_with_one_more_field_than_v7_is_refused():
     """A further 8-byte field before abort_callback moves the flag block past
     every known position, so nothing is bound to it."""
-    fields = list(LlamaContextParamsV5._fields_)
+    fields = list(LlamaContextParamsV7._fields_)
     at = [name for name, *_ in fields].index("abort_callback")
     fields = (fields[:at] + [("next_field", ctypes.c_void_p)] + fields[at:-1]
-              + [("_reserved", ctypes.c_uint8 * 32)])
+              + [("_reserved", ctypes.c_uint8 * 16)])
     unknown = type("LlamaContextParamsUnknown", (ctypes.Structure,),
                    {"_fields_": fields})
     lib = _FakeLib(good_model_v3(), _real_ctx_defaults(unknown))

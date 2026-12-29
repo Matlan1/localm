@@ -59,6 +59,12 @@ DETECTOR = "llama_model_mtp_support"
 ALLOWLIST = "MTP_GRAPH_ARCHITECTURES"
 TAG_CONST = "MTP_ARCH_SOURCE_TAG"
 
+# Architectures of a class with a graph_mtp that refresh() leaves out.
+LEFT_OUT = frozenset({
+    "glm-loop",    # shares glm-dsa's class; its loader refuses a file with NextN layers
+    "exaone-moe",  # draft graph from b13799 on; an older build would run a second full decoder
+})
+
 # Setting this on a context params struct is what asks llama.cpp for an MTP
 # context, so every assignment of it has to sit downstream of the detector.
 MTP_CTX_CONST = "LLAMA_CONTEXT_TYPE_MTP"
@@ -233,7 +239,8 @@ def refresh(tag: str) -> set:
     Three files, joined on the C++ class name: ``models.h`` says which classes
     declare a nested ``struct graph_mtp``, ``llama-model.cpp`` maps each
     ``LLM_ARCH_*`` enum to the class it instantiates, and ``llama-arch.cpp``
-    maps the enum to the ``general.architecture`` string a GGUF carries.
+    maps the enum to the ``general.architecture`` string a GGUF carries. The
+    architectures of ``LEFT_OUT`` are not in the result.
     """
     models_h = _fetch(tag, "src/models/models.h")
     model_cpp = _fetch(tag, "src/llama-model.cpp")
@@ -274,7 +281,7 @@ def refresh(tag: str) -> set:
             name = enum_to_name.get(enum)
             if name:
                 derived.add(name)
-    return derived
+    return derived - LEFT_OUT
 
 
 def main(argv: Optional[list] = None) -> int:
