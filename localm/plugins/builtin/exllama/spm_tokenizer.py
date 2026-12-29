@@ -12,6 +12,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from localm.inference.backends.base import ModelRefusedError
 from localm.model_manager import exl_tokenizer
@@ -83,9 +84,10 @@ def build(folder: Path, target: Path) -> None:
     from transformers.convert_slow_tokenizer import SpmConverter, import_protobuf
 
     model = (folder / MODEL_FILE).read_bytes()
+    model_pb2: Any = import_protobuf()
     try:
         sp = sentencepiece.SentencePieceProcessor(model_proto=model)
-        proto = import_protobuf().ModelProto.FromString(model)
+        proto = model_pb2.ModelProto.FromString(model)
     except Exception as e:  # noqa: BLE001 - sentencepiece and protobuf raise their own kinds
         raise ModelRefusedError(f"The tokenizer.model of this folder cannot be read: {e}") from e
 
