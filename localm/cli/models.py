@@ -2981,6 +2981,29 @@ def _restarted_as(instances, entry: dict, entries: list) -> Optional[str]:
     return None
 
 
+def _end_waiting_start(who: dict, timeout: float) -> bool:
+    """End the process *who* (``{"pid", "identity"}``) of a restart that is still starting,
+    and every process below it: a start that repairs itself runs the repair as a child.
+    Returns whether the process ended."""
+    import psutil
+
+    from .. import instances
+    try:
+        below = psutil.Process(int(who["pid"])).children(recursive=True)
+    except psutil.Error:
+        below = []
+    stopped = instances.kill_pid(int(who["pid"]), timeout=timeout, start_identity=who["identity"])
+    for child in below if stopped else []:
+        try:
+            child.kill()
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.Error as e:
+            logger.warning("stop: process %s below the stopped start could not be ended: %s",
+                           child.pid, e)
+    return stopped
+
+
 @main.command("stop")
 @click.argument("instance_id", required=False)
 @click.option("--all", "stop_all", is_flag=True,
@@ -3048,9 +3071,8 @@ def stop_cmd(instance_id, stop_all, timeout):
             console.print(f"[red]{escape(short)}:[/red] its new process (pid {successor.get('pid')}) "
                           f"cannot be identified; close it from its own window or terminal.")
             any_failed = True
-        elif who is None or instances.kill_pid(
-                int(who["pid"]), timeout=instances.STOP_TIMEOUT_S if timeout is None else timeout,
-                start_identity=who["identity"]):
+        elif who is None or _end_waiting_start(
+                who, instances.STOP_TIMEOUT_S if timeout is None else timeout):
             console.print(f"[green]stopped[/green]  {escape(short)}  a restart that was still "
                           f"starting")
         else:

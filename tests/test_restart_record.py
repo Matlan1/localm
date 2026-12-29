@@ -452,3 +452,40 @@ def test_cancel_returns_what_the_record_held_when_it_was_deleted(crash_dir):
     restart_record.write(record, data)
     assert [d["successor"]["pid"] for d in restart_record.cancel(crash_dir, ["abc"])] == [77]
     assert list(crash_dir.iterdir()) == []
+
+
+def test_localm_stop_also_ends_what_a_waiting_start_runs(tmp_path, monkeypatch):
+    """A start that repairs itself waits for a child that retries while there is no
+    connection."""
+    import psutil
+
+    from localm.cli import main
+    home = tmp_path / "home"
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setattr("localm.config.home_dir", lambda: home)
+    crash_dir = bugreport._crash_dir(home=home)
+    crash_dir.mkdir(parents=True, exist_ok=True)
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    code = ("import subprocess, sys\n"
+            "subprocess.call([sys.executable, '-c', 'import time; time.sleep(60)'])\n")
+    start = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        end, below = time.monotonic() + 30, []
+        while not below and time.monotonic() < end:
+            time.sleep(0.2)
+            below = psutil.Process(start.pid).children(recursive=True)
+        time.sleep(1)
+        below = psutil.Process(start.pid).children(recursive=True)
+        data = restart_record.read(record)
+        data["successor"] = {"pid": start.pid, "identity": procid.process_start_identity(start.pid)}
+        restart_record.write(record, data)
+
+        result = CliRunner().invoke(main, ["stop", "--all"])
+
+        assert result.exit_code == 0, result.output
+        _gone, alive = psutil.wait_procs(below, timeout=20)
+        assert below and not alive
+    finally:
+        start.kill()
+        start.wait()
