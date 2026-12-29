@@ -47,8 +47,10 @@ def _run(agent: Agent, tool: str, /, **args):
 
 
 def _clean(text: str, root: Path) -> None:
-    assert "secret-folder-above" not in text, text
-    assert str(root) not in text and root.as_posix() not in text
+    """No full path: a folder under the home folder may be written "~/..."."""
+    for whole in (root, root.parent, Path.home()):
+        assert str(whole) not in text and whole.as_posix() not in text, text
+        assert str(whole).replace("\\", "\\\\") not in text, text
 
 
 def test_a_path_below_the_folder_is_told_from_it_and_opens_the_file(proj):
@@ -86,7 +88,7 @@ def test_what_the_call_itself_wrote_stays(proj):
     outside = str(proj.parent / "asked.txt")
     said = _run(agent, "read_file", path=outside)
     assert not said.ok and outside in said.output
-    assert said.output.count("secret-folder-above") == said.output.count(outside)
+    assert str(proj) not in said.output.replace(outside, "")
 
 
 def test_a_folder_beside_the_project_is_not_told_as_part_of_it(tmp_path):
@@ -95,7 +97,7 @@ def test_a_folder_beside_the_project_is_not_told_as_part_of_it(tmp_path):
     text = f"cannot open {tmp_path / 'Proj-old' / 'x.py'} and {root}"
     said = told(text, root)
     assert str(tmp_path) not in said and said.endswith(" and .")
-    assert "-old" not in said.split(" and ")[0] or "<path>" in said or "<" in said
+    assert said.startswith("cannot open ") and said.split(" and ")[0].endswith("x.py")
 
 
 def test_a_repr_with_doubled_separators_is_told_from_the_folder(tmp_path):

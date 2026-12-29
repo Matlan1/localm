@@ -61,7 +61,8 @@ def told(text: str, cwd: Path, given: object = None) -> str:
         def keep(found: re.Match) -> str:
             kept.append(found.group(0))
             return f"\x00{len(kept) - 1}\x00"
-        text = re.sub(_BEFORE + re.escape(word) + _AFTER, keep, text)
+        for spelled in (word, word.replace("\\", "\\\\")):     # also as a repr writes it
+            text = re.sub(_BEFORE + re.escape(spelled) + _AFTER, keep, text)
     flags = re.IGNORECASE if sys.platform == "win32" else 0
     for folder in _folder_patterns(cwd):
         text = re.sub(_BEFORE + folder + _SEPARATOR + r"(?=[^\\/\s'\"])", "", text, flags=flags)

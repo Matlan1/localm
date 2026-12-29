@@ -107,6 +107,7 @@ class _PersistenceMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         mode: Any
+        restricted: bool
         _audit: Any
         _session_tests: Any
         _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
