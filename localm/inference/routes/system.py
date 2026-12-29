@@ -48,10 +48,11 @@ def register(app: FastAPI, ctx) -> None:
             }
         # No engine is warm. An eviction (unload_all_models) keeps the Engine in
         # _engines for a lazy reload, so resolve the unnamed model the way
-        # get_engine does; a model being loaded is reported as loading; 503
-        # only when there is nothing to recover and nothing loading.
+        # get_engine does, a registered one that no Engine was built for yet included; a
+        # model being loaded is reported as loading; 503 only when there is nothing to
+        # recover and nothing loading.
         name = _hs._resolve_unnamed_model_name()
-        if name and name in _hs._engines:
+        if name and (name in _hs._engines or (checked and name in checked[0])):
             return {"status": "ok", "model": name, "loaded": False}
         loading = _hs.loading_model_name()
         if loading:

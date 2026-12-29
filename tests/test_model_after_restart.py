@@ -88,6 +88,19 @@ def test_the_model_that_was_loaded_comes_back_and_no_other(gui, args, model, loa
     assert _restarted(gui, model, loaded, *args) == (comes, model or None)
 
 
+@pytest.mark.parametrize("listed, status", [(True, 200), (False, 503)])
+def test_health_names_the_unloaded_model_a_request_would_load(server, monkeypatch, listed, status):
+    from fastapi.testclient import TestClient
+    app = hs.create_app(None)
+    if listed:
+        _listed("alpha")
+    with TestClient(app) as client:
+        hs.remember_unloaded_model("alpha")
+        answer = client.get("/health")
+    assert answer.status_code == status
+    assert not listed or answer.json() == {"status": "ok", "model": "alpha", "loaded": False}
+
+
 def test_a_model_that_is_gone_is_said_and_no_other_loads(gui, notes):  # noqa: F811
     gui.register_model("beta")
     update_config(lambda c: c.update(start_model="beta"))
