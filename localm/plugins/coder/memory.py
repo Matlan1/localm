@@ -290,9 +290,16 @@ def _read_injectable(p: Optional[Path]) -> tuple:
     if p is None:
         return "", False
     try:
-        return UNDECODED_BYTE.sub("\ufffd", textfile.line_feeds(_notes_file_text(p).text)).strip(), False
+        return shown_text(p).strip(), False
     except OSError:
         return "", True
+
+
+def shown_text(p: Path) -> str:
+    """The notes or instructions file *p* as it is shown and given to the model:
+    lines ended by line feeds, each byte of a UTF-8 file that is not UTF-8 as a
+    replacement sign. Raises OSError when it cannot be read or is no text."""
+    return UNDECODED_BYTE.sub("\ufffd", textfile.line_feeds(_notes_file_text(p).text))
 
 
 # One line with its ending: a line ends at CR or LF only.

@@ -1283,9 +1283,7 @@ class CoderSession:
         unreadable-file case, so a memory that could not be read never looks
         like a memory that is simply empty.
         """
-        from localm.plugins.coder.memory import find_memory_file, memory_warning
-        from localm import textfile
-        from localm.jsonl import UNDECODED_BYTE
+        from localm.plugins.coder.memory import find_memory_file, memory_warning, shown_text
         p = find_memory_file(self.cwd)
         hidden = self.agent._data_hidden()
         kept = hidden is not None and p is not None and hidden(p)
@@ -1295,13 +1293,9 @@ class CoderSession:
         unreadable = False
         if p is not None:
             try:
-                loaded = textfile.load(p.read_bytes())
+                text = shown_text(p)
             except OSError:
-                loaded = None
-            if loaded is None:
                 unreadable = True
-            else:
-                text = UNDECODED_BYTE.sub("\ufffd", textfile.line_feeds(loaded.text))
         return {
             "path": str(p) if p is not None else None,
             "exists": p is not None,

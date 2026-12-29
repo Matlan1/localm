@@ -502,3 +502,16 @@ def test_a_note_of_two_lines_ends_both_the_files_way(tmp_path):
     remember(tmp_path, "b\nc")
 
     assert notes.read_bytes() == b"- a\r\n- b\r\nc\r\n"
+
+
+def test_the_page_shows_the_words_the_model_reads(tmp_path):
+    from localm.plugins.coder.sessions import CoderSession
+
+    (tmp_path / "LOCALCODER.md").write_bytes("- Gr\u00f6\u00dfe z\u00e4hlt \u00fcberall\n".encode("utf-8") + b"- \xe9\n")
+    session = CoderSession.__new__(CoderSession)
+    session.cwd = tmp_path
+    session.agent = MagicMock(_memory=load_memory(tmp_path), _data_hidden=lambda: None)
+
+    shown = session.memory()
+
+    assert shown["text"].strip() == shown["injected"] == "- Gr\u00f6\u00dfe z\u00e4hlt \u00fcberall\n- \ufffd"
