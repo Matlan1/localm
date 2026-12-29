@@ -37,6 +37,7 @@ setup-gui.sh, which remove it after the window closes (exit code 42).
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import os
@@ -1264,6 +1265,9 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             state["shortcut"] = make_shortcut(plan, emit) or ""
             if state["shortcut"]:
                 _record_now(emit, shortcut=state["shortcut"])
+            elif not intended:
+                emit("[!] Where the shortcut is could not be read: uninstall will not "
+                     "remove it.")
         steps.append(Step("Creating the desktop shortcut", shortcut, fatal=False,
                           key="menu-entry"))
 
@@ -1340,6 +1344,22 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     return steps
 
 
+# The Desktop folder, as a PowerShell expression.
+_PS_DESKTOP = "[Environment]::GetFolderPath('Desktop')"
+# Prints $p as base64 of its UTF-8 bytes, the same under every console code page.
+_PS_PRINT_P = "Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p)))"
+
+
+def _printed_path(stdout: str) -> str:
+    """The path a PowerShell program printed with _PS_PRINT_P, or "" when its last
+    line is no such path."""
+    lines = (stdout or "").strip().splitlines()
+    try:
+        return base64.b64decode(lines[-1].strip(), validate=True).decode("utf-8") if lines else ""
+    except ValueError:
+        return ""
+
+
 def intended_shortcut_path() -> str:
     """Where make_shortcut will write the shortcut, or empty when that cannot be
     worked out. Journaled before the file exists so an interruption between
@@ -1348,12 +1368,12 @@ def intended_shortcut_path() -> str:
         try:
             out = subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
-                 "[Environment]::GetFolderPath('Desktop')"],
-                capture_output=True, text=True, timeout=30)
+                 f"$p = {_PS_DESKTOP};{_PS_PRINT_P}"],
+                capture_output=True, text=True, errors="replace", timeout=30)
         except (OSError, subprocess.SubprocessError):
             return ""
-        lines = (out.stdout or "").strip().splitlines()
-        return str(Path(lines[-1]) / "LocaLM.lnk") if lines and lines[-1].strip() else ""
+        desktop = _printed_path(out.stdout)
+        return str(Path(desktop) / "LocaLM.lnk") if desktop else ""
     return str(Path.home() / ".local/share/applications" / MENU_ENTRY)
 
 
@@ -1388,24 +1408,25 @@ def make_shortcut(plan: Plan, emit: Callable[[str], None]) -> str:
         description = ("LocaLM - open the web GUI" if plan.shortcut == "gui"
                        else "LocaLM - open the launcher")
         ico = ROOT / "assets" / "localm.ico"
-        # A single quote inside a PowerShell single-quoted string is doubled.
-        # Paths under a name like O'Brien reach here.
-        def q(value) -> str:
-            return str(value).replace("'", "''")
+        # The values reach PowerShell in environment variables, never as program
+        # text: a folder name may hold any quote character.
+        values = {"TargetPath": target, "WorkingDirectory": str(ROOT), "Description": description}
+        if args:
+            values["Arguments"] = args
+        if ico.exists():
+            values["IconLocation"] = str(ico)
         ps = (
-            "$p = [Environment]::GetFolderPath('Desktop') + '\\LocaLM.lnk';"
+            f"$p = {_PS_DESKTOP} + '\\LocaLM.lnk';"
             "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p);"
-            f"$s.TargetPath = '{q(target)}';"
-            + (f"$s.Arguments = '{q(args)}';" if args else "")
-            + f"$s.WorkingDirectory = '{q(ROOT)}';"
-            + (f"$s.IconLocation = '{q(ico)}';" if ico.exists() else "")
-            + f"$s.Description = '{q(description)}';$s.Save();Write-Output $p"
+            + "".join(f"$s.{name} = $env:LOCALM_SHORTCUT_{name.upper()};" for name in values)
+            + f"$s.Save();{_PS_PRINT_P}"
         )
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                             check=True, capture_output=True, text=True)
-        written = (out.stdout or "").strip().splitlines()
+        env = {**os.environ,
+               **{f"LOCALM_SHORTCUT_{name.upper()}": value for name, value in values.items()}}
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env,
+                             check=True, capture_output=True, text=True, errors="replace")
         emit(f"Shortcut created: Desktop\\LocaLM.lnk  ({opens})")
-        return written[-1] if written else ""
+        return _printed_path(out.stdout)
 
     text = spec.menu_entry("gui" if plan.shortcut == "gui" else "launcher", ROOT)
     d = Path.home() / ".local/share/applications"
