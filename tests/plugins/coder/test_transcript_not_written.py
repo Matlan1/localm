@@ -7,7 +7,6 @@ import logging
 from unittest.mock import patch
 
 import pytest
-from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
 from localm.plugins.coder import runner
