@@ -175,3 +175,40 @@ def test_removing_a_model_forgets_its_built_tokenizer(tmp_path, monkeypatch):
     finally:
         model_manager.update_registry(lambda reg: reg.pop(name, None))
     assert forgotten == [folder.resolve()] or forgotten == [folder]
+
+
+def test_an_added_token_inside_the_vocabulary_keeps_its_number(builder, model):
+    sp = _sp(model)
+    number = next(i for i in range(sp.get_piece_size())
+                  if not (sp.is_control(i) or sp.is_unknown(i) or sp.is_byte(i)))
+    (model / "tokenizer_config.json").write_text(json.dumps({
+        "added_tokens_decoder": {str(number): {"content": "<|turn|>", "special": True}}}), encoding="utf-8")
+    tokenizer = _load(builder.built_folder(str(model)))
+    assert tokenizer.encode("<|turn|>", add_special_tokens=False) == [number]
+
+
+def test_legacy_false_puts_no_space_before_the_text_after_a_special_token(builder, model):
+    first = _load(builder.built_folder(str(model)))
+    (model / "tokenizer_config.json").write_text(json.dumps({"legacy": False}), encoding="utf-8")
+    second = _load(builder.built_folder(str(model)))
+    after = [t.convert_ids_to_tokens(t.encode("<s>hello", add_special_tokens=False)[1]) for t in (first, second)]
+    assert after[0].startswith("\u2581") and not after[1].startswith("\u2581")
+
+
+def test_a_byte_order_mark_is_read(builder, model):
+    (model / "tokenizer_config.json").write_text(json.dumps({"add_bos_token": False}), encoding="utf-8-sig")
+    assert _load(builder.built_folder(str(model))).encode("hello") == _sp(model).encode("hello")
+
+
+@pytest.mark.parametrize("name, content", [
+    ("tokenizer.model", "not a sentencepiece model"),
+    ("tokenizer_config.json", "{broken"),
+    ("tokenizer_config.json", "[1]"),
+    ("tokenizer_config.json", json.dumps({"added_tokens_decoder": {"\u00b2": {"content": "a"}}})),
+    ("added_tokens.json", json.dumps({"a": -100000})),
+    ("special_tokens_map.json", "{broken"),
+])
+def test_a_file_that_cannot_be_read_refuses_the_folder(builder, model, name, content):
+    (model / name).write_text(content, encoding="utf-8")
+    with pytest.raises(ModelRefusedError, match=f"The file {name} of this model folder"):
+        builder.built_folder(str(model))

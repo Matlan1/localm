@@ -5545,6 +5545,7 @@
   "said.exl2Tokenizer": "Ce modèle est quantifié en EXL2 et ce dossier n'a ni tokenizer.json ni tokenizer.model.",
   "said.exlTokenizerDiffers": "Aucun tokenizer.json créé à partir du tokenizer.model de ce dossier ne lit le texte de la même façon, le modèle n'a donc pas été chargé.",
   "said.exlTokenizerPackages": "Ce dossier n'a qu'un tokenizer.model, qui demande des paquets du plugin ExLlama plus récents que ceux installés.",
+  "said.exlFileUnreadable": "Le fichier {file} de ce dossier de modèle est illisible, le modèle n'a donc pas été chargé.",
   "said.cardTooOld": "Le plugin ExLlama a besoin d'une carte NVIDIA de la série GTX 16, RTX 20 ou plus récente. Celle de cet ordinateur est plus ancienne.",
   "said.driverTooOld": "Le plugin ExLlama a besoin du pilote NVIDIA {need} ou plus récent. Cet ordinateur a la version {have}.",
   "said.customCode": "{name} doit exécuter du code fourni avec le modèle. Ce code pourrait faire sur cet ordinateur tout ce que vous pouvez faire, LocaLM ne l'exécute donc que si vous l'autorisez.",

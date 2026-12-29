@@ -466,6 +466,8 @@ test("the refusals of an EXL2 or EXL3 model are told in the language of the page
     LANGS.de["said.exl2Tokenizer"]);
   assert.equal(p.pageText("No tokenizer.json built from this folder's tokenizer.model reads text the way the file itself does, so the model was not loaded."),
     LANGS.de["said.exlTokenizerDiffers"]);
+  assert.equal(p.pageText("The file added_tokens.json of this model folder cannot be read, so the model was not loaded."),
+    LANGS.de["said.exlFileUnreadable"].replace("{file}", "added_tokens.json"));
   const older = "This folder has only a tokenizer.model, which needs newer packages of the ExLlama plugin than the ones installed. "
     + "localm plugin install-deps exllama installs them.";
   assert.equal(p.pageText(older), `${LANGS.de["said.exlTokenizerPackages"]} `

@@ -35,12 +35,22 @@ OLD_PACKAGES = ("This folder has only a tokenizer.model, which needs newer packa
                 "the ones installed. localm plugin install-deps exllama installs them.")
 
 
+def _unreadable(name: str) -> ModelRefusedError:
+    return ModelRefusedError(f"The file {name} of this model folder cannot be read, so the model was not loaded.")
+
+
 def _read_json(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    """The object in *path*, or {} when there is no such file. Raises ModelRefusedError when
+    the file is there and holds no JSON object."""
+    if not path.is_file():
         return {}
-    return value if isinstance(value, dict) else {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError) as e:
+        raise _unreadable(path.name) from e
+    if not isinstance(value, dict):
+        raise _unreadable(path.name)
+    return value
 
 
 def _text(value) -> str | None:
@@ -63,15 +73,18 @@ def digest(folder: Path) -> str:
 
 def added_tokens(folder: Path) -> dict[int, tuple[str, bool]]:
     """``{id: (text, special)}`` of the tokens ``tokenizer_config.json`` and
-    ``added_tokens.json`` name."""
+    ``added_tokens.json`` name. Raises ModelRefusedError for a number that is none."""
     found: dict[int, tuple[str, bool]] = {}
     for text, number in _read_json(folder / "added_tokens.json").items():
-        if isinstance(number, int):
-            found[number] = (text, True)
+        if type(number) is not int or number < 0:
+            raise _unreadable("added_tokens.json")
+        found[number] = (text, True)
     decoder = _read_json(folder / "tokenizer_config.json").get("added_tokens_decoder")
     for number, entry in (decoder.items() if isinstance(decoder, dict) else ()):
         text = _text(entry)
-        if text is not None and str(number).isdigit():
+        if not number.isdecimal():
+            raise _unreadable("tokenizer_config.json")
+        if text is not None:
             found[int(number)] = (text, bool(entry.get("special", True)) if isinstance(entry, dict) else True)
     return found
 
@@ -80,7 +93,7 @@ def build(folder: Path, target: Path) -> None:
     """Write ``tokenizer.json`` and ``tokenizer_config.json`` for *folder* into *target*.
     Raises ModelRefusedError when the result does not read text as sentencepiece does."""
     import sentencepiece
-    from tokenizers import AddedToken, processors
+    from tokenizers import AddedToken, Regex, normalizers, processors
     from transformers.convert_slow_tokenizer import SpmConverter, import_protobuf
 
     model = (folder / MODEL_FILE).read_bytes()
@@ -89,8 +102,9 @@ def build(folder: Path, target: Path) -> None:
         sp = sentencepiece.SentencePieceProcessor(model_proto=model)
         proto = model_pb2.ModelProto.FromString(model)
     except Exception as e:  # noqa: BLE001 - sentencepiece and protobuf raise their own kinds
-        raise ModelRefusedError(f"The tokenizer.model of this folder cannot be read: {e}") from e
+        raise _unreadable(MODEL_FILE) from e
 
+    settings = _read_json(folder / "tokenizer_config.json")
     extra = added_tokens(folder)
     pieces = [sp.id_to_piece(i) for i in range(sp.get_piece_size())]
     for number, (text, _) in extra.items():
@@ -100,13 +114,19 @@ def build(folder: Path, target: Path) -> None:
         vocab = {piece: number for number, piece in enumerate(pieces)}
     else:
         vocab = [(piece, proto.pieces[number].score) for number, piece in enumerate(pieces)]
-    tokenizer = SpmConverter.build_tokenizer_from_spm_proto(proto, vocab)
+    # "legacy": false puts the leading marker only before the first text, not after each special token.
+    legacy = settings.get("legacy") is not False
+    tokenizer = SpmConverter.build_tokenizer_from_spm_proto(proto, vocab, legacy=legacy)
     if tokenizer is None:
         raise ModelRefusedError(NOT_THE_SAME)
+    if not legacy and proto.normalizer_spec.add_dummy_prefix:
+        # A text that already starts with the marker gets one more, as sentencepiece gives it.
+        tokenizer.normalizer = normalizers.Sequence(
+            [tokenizer.normalizer, normalizers.Replace(Regex("\\A\u2581"), "\u2581\u2581")])
 
     control = [pieces[i] for i in range(len(pieces)) if sp.is_control(i) or sp.is_unknown(i)]
     tokenizer.add_special_tokens([AddedToken(text, normalized=False, special=True) for text in control])
-    for number in sorted(n for n in extra if n >= len(pieces)):
+    for number in sorted(extra):
         text, special = extra[number]
         token = AddedToken(text, normalized=False, special=special)
         (tokenizer.add_special_tokens if special else tokenizer.add_tokens)([token])
@@ -114,7 +134,6 @@ def build(folder: Path, target: Path) -> None:
         if tokenizer.token_to_id(text) != number:
             raise ModelRefusedError(NOT_THE_SAME)
 
-    settings = _read_json(folder / "tokenizer_config.json")
     names = _read_json(folder / "special_tokens_map.json")
     chosen = {}
     for role, fallback in (("bos_token", sp.bos_id()), ("eos_token", sp.eos_id()), ("unk_token", sp.unk_id()),

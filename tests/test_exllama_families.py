@@ -78,7 +78,9 @@ class _Config:
         return default
 
     def read_rope_settings_default(self, style, config_dict=None):
-        return style, (config_dict or self.config_dict).get("rope_theta")
+        config = config_dict or self.config_dict
+        return types.SimpleNamespace(style=style, theta=config.get("rope_theta"),
+                                     rope_scaling=config.get("rope_scaling"))
 
 
 class _Model:
@@ -225,5 +227,16 @@ def test_llava_is_its_text_model_under_the_language_model_names(families, known,
     assert embedding.key == "language_model.model.embed_tokens"
     assert blocks[0].key == "language_model.model.layers.0"
     assert blocks[0].kwargs["attn"].kwargs["head_dim"] == 40
-    assert blocks[0].kwargs["attn"].kwargs["rope_settings"] == ("neox", 5000.0)
+    rope = blocks[0].kwargs["attn"].kwargs["rope_settings"]
+    assert (rope.style, rope.theta) == ("neox", 5000.0)
     assert norm.key == "language_model.model.norm" and head.key == "language_model.lm_head"
+
+
+@pytest.mark.parametrize("scaling, kept", [
+    ({"type": "dynamic", "factor": 4.0}, None),
+    ({"rope_type": "dynamic", "factor": 4.0}, None),
+    ({"type": "linear", "factor": 4.0}, {"type": "linear", "factor": 4.0}),
+])
+def test_dynamic_rope_scaling_is_dropped_and_other_scaling_kept(families, known, tmp_path, scaling, kept):
+    model = _build(known, tmp_path, "MiniCPMForCausalLM", {**PLAIN, "rope_scaling": scaling})
+    assert model.config.rope_settings.rope_scaling == kept
