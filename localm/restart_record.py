@@ -72,7 +72,11 @@ def hand_over(crash_dir, instance_id: str, *, port, root_dir, watchdog_pid,
     watchdog = None
     if watchdog_pid:
         watchdog = {"pid": watchdog_pid, "identity": procid.process_start_identity(watchdog_pid)}
+    server = armed.get("pid")
+    if procid.is_pid(server):
+        server = {"pid": server, "identity": procid.process_start_identity(server)}
     write(record, {"instance_id": instance_id, "at": time.time(), "port": port,
+                   "server": server,
                    "root_dir": str(root_dir or ""), "watchdog": watchdog, "successor": None,
                    "variables": variables, "marker": armed,
                    "diagnostics": armed.get("diagnostics")})
@@ -252,13 +256,14 @@ def running(data: dict) -> dict | None:
 
 def leftovers(crash_dir) -> list:
     """``[(path, data), ...]`` of the records nothing acts on any more: older than two
-    minutes, neither their watchdog nor their new process runs, and not the one this
+    minutes, neither their server, their watchdog nor their new process runs, and not the one this
     process came from."""
     now = time.time()
     return [(record, data) for record, data in _records(crash_dir)
             if record != _own and str(record) != os.environ.get(ENV)
             and now - float(data.get("at") or 0) > _LEFTOVER_AFTER_S
-            and not _lives(data.get("watchdog")) and not _lives(data.get("successor"))]
+            and not _lives(data.get("server")) and not _lives(data.get("watchdog"))
+            and not _lives(data.get("successor"))]
 
 
 def to_marker(crash_dir, record, data: dict) -> None:

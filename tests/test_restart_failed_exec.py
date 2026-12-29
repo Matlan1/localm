@@ -164,6 +164,33 @@ def test_a_record_that_cannot_be_written_does_not_end_the_restart(quiet, monkeyp
     assert cleared == ["abc"] and len(tried) == 3
 
 
+def test_a_stop_that_was_over_between_two_looks_still_ends_the_retrying(quiet, monkeypatch):
+    tried = []
+
+    def refused(*args):
+        tried.append(1)
+        if len(tried) == 1:
+            portmux._request_stop()         # no run_server any more: no flag stays set
+        if len(tried) < 5:
+            raise OSError(2, "No such file or directory")
+    monkeypatch.setattr(os, "execv", refused)
+
+    hs._execv_restart(8642, "abc", watched=False)
+
+    assert len(tried) == 1 and not portmux.stop_asked()
+
+
+def test_a_registry_that_cannot_be_written_does_not_end_the_retrying(quiet, monkeypatch):
+    def full(removed):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(instances, "restore_own", full)
+    tried = _refused_twice(monkeypatch)
+
+    hs._execv_restart(8642, "abc")
+
+    assert len(tried) == 3
+
+
 def test_after_a_handed_over_update_a_refused_start_ends_the_process(quiet, monkeypatch):
     ended = []
 

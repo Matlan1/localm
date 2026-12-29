@@ -559,3 +559,30 @@ def test_a_routed_stop_of_a_server_still_starting_ends_the_restart(crash_dir, mo
     restart_record.take_over(GUI)
     portmux.request_stop()
     assert not record.exists()
+
+
+def test_a_record_whose_server_still_waits_is_not_left_over(crash_dir, monkeypatch):
+    monkeypatch.delenv(restart_record.ENV, raising=False)
+    monkeypatch.setattr(restart_record, "_own", None)
+    _marker(crash_dir, pid=os.getpid())
+    record = _hand_over(crash_dir)
+    data = restart_record.read(record)
+    restart_record.write(record, {**data, "at": time.time() - 600})
+
+    assert restart_record.leftovers(crash_dir) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="console stop codes are Windows'")
+def test_a_waiting_server_closed_from_its_console_counts_as_stopped():
+    code = ("import ctypes, sys; sys.stdin.readline(); "
+            "ctypes.windll.kernel32.ExitProcess(0xC000013A)")
+    server = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+    successor = _load_wd()._Successor(server.pid, None, time.time())
+    try:
+        assert not successor.stopped_by_a_person()
+        server.communicate(b"\n", timeout=60)
+        assert successor.stopped_by_a_person()
+    finally:
+        successor.close()
+        server.kill()

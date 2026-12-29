@@ -303,6 +303,8 @@ class _Successor:
         self.since = int(since * 10_000_000) + _FILETIME_EPOCH
         self.below: dict = {}    # {pid: start} found below the server since the restart
         self.handles: dict = {}  # {pid: handle}, which keeps a pid from being reused
+        if sys.platform == "win32":
+            self._hold(pid)      # a server that waits to start again is stopped too
 
     def alive(self) -> bool:
         """False only when the process is provably gone."""

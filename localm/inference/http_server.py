@@ -6939,6 +6939,8 @@ restart_waiting: Optional[str] = None
 #: Seconds before the next try after a refused start; the last one repeats.
 _RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0)
 
+#: portmux.stop_count() when the restart under way began; None outside one.
+_stops_at_restart: Optional[int] = None
 #: Held while a restart is under way: a second one returns at once.
 _restart_running = threading.Lock()
 
@@ -6951,9 +6953,13 @@ def _do_restart(*, port: Optional[int] = None,
         from localm.debuglog import logger as _dbg
         _dbg.info("already restarting")
         return False
+    global _stops_at_restart
+    from localm import portmux
     try:
+        _stops_at_restart = portmux.stop_count()
         _restart_once(port=port, instance_id=instance_id, update=update, card=card)
     finally:
+        _stops_at_restart = None
         _restart_running.release()
     return True
 
@@ -7380,12 +7386,15 @@ def _restart_for_pending_update_steps(app) -> None:
                      instance_id=getattr(app.state, "instance_id", None))
 
 
-def _stopped_meanwhile(instance_id: Optional[str], armed: bool) -> bool:
+def _stopped_meanwhile(instance_id: Optional[str], armed: bool,
+                       stops: Optional[int] = None) -> bool:
     """Whether this server was stopped while it was restarting: it is ending, a stop was
-    asked of it, or the crash guard that was armed for it has been cleared."""
+    asked of it, portmux.stop_count() is no longer *stops* (when given), or the crash
+    guard has been cleared although *armed* says it was armed."""
     from localm import bugreport, portmux
     from localm.vram import PROCESS_ENDING
     return (PROCESS_ENDING.is_set() or portmux.stop_asked()
+            or (stops is not None and portmux.stop_count() != stops)
             or (armed and bugreport.armed_instance_id() != instance_id))
 
 
@@ -7455,8 +7464,9 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     import sys
     import time
 
-    from localm import _version, bugreport, instances, procs, restart_record
+    from localm import _version, bugreport, instances, portmux, procs, restart_record
     global restart_waiting
+    stops = _stops_at_restart if _stops_at_restart is not None else portmux.stop_count()
     removed = None
     blocked = None
     try:
@@ -7485,7 +7495,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         while True:
             # A stop sets its flag before it deletes a record, and the record is written
             # before the flags are read: a stop is seen here, or takes the record with it.
-            if (watched or restart_waiting) and _stopped_meanwhile(instance_id, armed):
+            if (watched or restart_waiting) and _stopped_meanwhile(instance_id, armed, stops):
                 from localm.debuglog import logger as _dbg
                 _dbg.info("LocaLM was stopped while it was restarting; not starting it again")
                 restart_waiting = None
@@ -7507,15 +7517,26 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                     _dbg.error("the restart could not start: %s. The update goes on once "
                                "this server has ended.", e)
                     end_process(1)
-                restart_waiting = getattr(e, "strerror", None) or type(e).__name__
+                reason = getattr(e, "strerror", None) or type(e).__name__
                 wait = next(delays)
-                _dbg.warning("the restart could not start: %s; trying again in %.0f s", e, wait)
+                say = _dbg.warning if reason != restart_waiting else _dbg.debug
+                say("the restart could not start: %s; trying again in %.0f s", e, wait)
+                restart_waiting = reason
                 # `localm ps` and `localm stop` find the waiting server.
-                instances.restore_own(removed)
+                try:
+                    instances.restore_own(removed)
+                except Exception:
+                    _dbg_swallow("listing the waiting server failed; `localm ps` may not "
+                                 "show it", level="warning")
                 until = time.monotonic() + wait
-                while time.monotonic() < until and not _stopped_meanwhile(instance_id, armed):
+                while (time.monotonic() < until
+                       and not _stopped_meanwhile(instance_id, armed, stops)):
                     time.sleep(0.2)
-                removed = instances.unregister_own(instance_id)
+                try:
+                    removed = instances.unregister_own(instance_id)
+                except Exception:
+                    _dbg_swallow("removing this instance's registry entry before the next "
+                                 "try failed", level="warning")
     except BaseException:
         restart_waiting = None
         restart_record.unblock_stops(blocked)

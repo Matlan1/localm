@@ -540,6 +540,9 @@ window.fetchWhoami = fetchWhoami;
 // How many consecutive REACHABLE polls to accept as "the server came back" when
 // there is no per-process id to compare against (the sawDown path, or a /whoami
 // answer with no instance_id).
+const _UP_POLLS_WITHOUT_DOWN = 3;   // ~9s at the 3s poll interval
+const _RESTART_OVERDUE_MS = 120000; // without any answer: the overlay says so
+
 async function _seeRestartWaiting(res) {
   try {
     if (!(await res.json()).restart_waiting) return;
@@ -550,9 +553,6 @@ async function _seeRestartWaiting(res) {
   onServerUnreachable(who && who.instance_id ? { priorInstanceId: who.instance_id }
     : { sawDown: true });
 }
-
-const _UP_POLLS_WITHOUT_DOWN = 3;   // ~9s at the 3s poll interval
-const _RESTART_OVERDUE_MS = 120000; // without any answer: the overlay says so
 
 // *sawDown* records whether the caller has already OBSERVED the server
 // unreachable. bootAuthProbe has (a thrown fetch is why it calls this), so it
@@ -598,6 +598,8 @@ export function onServerUnreachable(opts) {
       const note = document.querySelector("#reconnect-overlay .reconnect-note");
       if (!who) {                                          // still down - keep waiting
         silentSince = silentSince || Date.now();
+        if (saysWaiting && note) note.textContent = "";
+        saysWaiting = false;
         if (note && Date.now() - silentSince >= _RESTART_OVERDUE_MS) {
           note.textContent = t("reconnect.notBack");
         }

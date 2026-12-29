@@ -97,6 +97,8 @@ _stop_requested = False
 _stopping = False
 # A shutdown was asked of the server of the current run_server() call.
 _stop_noted = False
+# How many stops this process was asked for and ends of serving it had.
+_stops = 0
 # One callable per server currently serving, each ending that server's serve.
 _stop_hooks: list[Callable[[], None]] = []
 
@@ -136,10 +138,17 @@ def stopping() -> bool:
     return any(getattr(s, "should_exit", False) for s in list(_servers))
 
 
+def stop_count() -> int:
+    """How many stops were asked of this process, each end of serving counted too. It
+    never goes down, so a later count tells that a stop came in between."""
+    return _stops
+
+
 def note_stop() -> None:
     """Remember that a shutdown was asked of the server being served, before it happens,
     so that a restart under way does not go on. Nothing when none is served."""
-    global _stop_noted
+    global _stop_noted, _stops
+    _stops += 1
     if _active_runs > 0:
         _stop_noted = True
 
@@ -174,7 +183,8 @@ def _request_stop() -> None:
     """Record a stop request and end every registered server's serve through
     its stop hook; once the active run_server() call is disarming, only record
     it. Does nothing when no run_server() call is active."""
-    global _stop_requested
+    global _stop_requested, _stops
+    _stops += 1
     _a_stop_ends_a_restart()
     if _active_runs <= 0:
         return
@@ -605,7 +615,7 @@ def run_server(
     import uvicorn
 
     from localm import bugreport, restart_record
-    global _active_runs, _stop_requested, _stopping, _stop_noted, _guard
+    global _active_runs, _stop_requested, _stopping, _stop_noted, _guard, _stops
     # Report a prior hard crash, then arm the crash guard for this run. Disarmed
     # in the finally on a clean exit. instance_id scopes the marker to this
     # instance. *app* is a generic ASGI callable, so .state is read via getattr.
@@ -628,6 +638,7 @@ def run_server(
                            log_level)
             finally:
                 _stopping = True
+                _stops += 1
                 _guard = None
                 bugreport.clear_crash_marker(instance_id=instance_id)
     except KeyboardInterrupt:

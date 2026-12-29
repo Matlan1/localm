@@ -488,9 +488,10 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
 
 test("RESTART: while the server says why the new one has not started, the overlay says it",
      async () => {
-  const state = { waiting: "No such file or directory", instanceId: "old-proc" };
+  const state = { waiting: "No such file or directory", instanceId: "old-proc", down: false };
   const fetchImpl = async (url) => {
     if (String(url) === "/whoami") {
+      if (state.down) throw new TypeError("fetch failed");
       return { ok: true, status: 200, text: async () => "",
         json: async () => ({ instance_id: state.instanceId, restart_waiting: state.waiting }) };
     }
@@ -505,6 +506,13 @@ test("RESTART: while the server says why the new one has not started, the overla
   await p.poll();
   assert.match(said(), /No such file or directory/);
   assert.equal(p.reloadDecisions, 0);
+
+  state.down = true;
+  await p.poll();
+  assert.equal(said(), "");                       // it no longer says that it is trying
+  state.down = false;
+  await p.poll();
+  assert.match(said(), /No such file or directory/);
 
   state.waiting = undefined;
   await p.poll();
