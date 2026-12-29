@@ -622,6 +622,9 @@ class Agent(
         # was not there), and the project as the last look saw it (see _look_at_files).
         self._by_commands: dict[str, object] = {}
         self._files_seen: Optional[dict[str, object]] = None
+        self._looked_at = 0.0
+        # The names of the calls whose command may have written files that no look showed.
+        self._unrecorded: list[str] = []
         # For the session record: shell commands run since the baseline above
         # that may have written files, and the paths read_file read this run.
         self._writing_commands: int = 0

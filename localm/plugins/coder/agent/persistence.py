@@ -11,6 +11,7 @@ import datetime
 import difflib
 import json
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -125,7 +126,9 @@ class _PersistenceMixin:
         _by_commands: dict[str, object]
         _files_seen: dict[str, object] | None
         def _cancel_check(self) -> bool: ...
-        def _has_shell_jobs(self) -> bool: ...
+        def _has_shell_jobs(self, since: float = 0.0) -> bool: ...
+        _looked_at: float
+        _unrecorded: list[str]
 
     _activated_tools: frozenset
     _activated_lock: threading.Lock
@@ -340,6 +343,8 @@ class _PersistenceMixin:
                 pentry["writes"] = pentry.get("writes", 0) + centry.get("writes", 0)
                 if centry.get("last_tool"):
                     pentry["last_tool"] = centry["last_tool"]
+        self._by_commands = {**getattr(child, "_by_commands", {}), **self._by_commands}
+        self._unrecorded += getattr(child, "_unrecorded", [])
         child_errors = getattr(child, "_error_trace", None)
         if child_errors:
             self._error_trace.extend(child_errors)
@@ -496,23 +501,28 @@ class _PersistenceMixin:
                 continue
         return notes
 
-    def _look_at_files(self, before: bool = False) -> None:
-        """Look at the files of the project, and keep those that changed since the last look as
-        changed by a command. With *before*, right before a command starts, what changed since
-        then is the work of nobody's command, except while a background job of this session
-        may have written it. Nothing is known when the folder has too many files."""
+    def _look_at_files(self, ran: bool = False) -> bool:
+        """Look at the files of the project, and keep in ``_by_commands`` those that changed since
+        the last look: with *ran*, right after a command ended, or when a background job of this
+        session ran since then. Otherwise what changed is no command's work. A file that is
+        again as it was before the commands is dropped. Whether any changed; False too when it
+        cannot be told: after a stop, or in a folder with too many files."""
         from ..predone_checks import Watch, _Stopped
         watch = self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch())
-        last = self._files_seen
+        last, jobs, self._looked_at = self._files_seen, self._has_shell_jobs(self._looked_at), time.time()
         try:
-            now = self._files_seen = watch.look(self.cwd, self._cancel_check)
+            now = self._files_seen = watch.look(self.cwd, None if ran else self._cancel_check)
         except _Stopped:
             now = self._files_seen = None
-        if last is None or now is None or before and not self._has_shell_jobs():
-            return
-        for file in last.keys() | now.keys():
-            if last.get(file) != now.get(file):
-                self._by_commands.setdefault(file, last.get(file))
+        if last is None or now is None or not (ran or jobs):
+            return False
+        changed = [file for file in last.keys() | now.keys() if last.get(file) != now.get(file)]
+        for file in changed:
+            if self._by_commands.setdefault(file, last.get(file)) == now.get(file):
+                del self._by_commands[file]
+        if changed and jobs:
+            self._unrecorded = [name for name in self._unrecorded if name != "run_shell_background"]
+        return bool(changed)
 
     def _git_status_map(self) -> dict[str, str] | None:
         """Map of dirty path -> 2-char ``git status --porcelain`` code in cwd, or

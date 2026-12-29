@@ -614,7 +614,8 @@ class _ExecutionMixin:
                                  tool: str) -> None: ...
         _lenient_denials: int
         _writing_commands: int
-        def _look_at_files(self, before: bool = False) -> None: ...
+        _unrecorded: list[str]
+        def _look_at_files(self, ran: bool = False) -> bool: ...
         _answered_with_example: set
         _loose_answers: dict
         _always: set[tuple]
@@ -2128,8 +2129,10 @@ class _ExecutionMixin:
             self._shell_baseline_captured = True
             self._writing_commands = 0
             self._git_baseline = self._git_status_paths()
-        if call.name in _SHELL_EXEC_TOOLS:
-            self._look_at_files(before=True)
+        watched = call.name in _SHELL_EXEC_TOOLS or self._shell_baseline_captured and (
+            call.name == "run_tests" or call.name.startswith(("mcp_", "plugin_")))
+        if watched:
+            self._look_at_files()
 
         # Inject hidden runtime args into specific tools, AFTER the copy so a
         # model-supplied "_parent_agent" cannot win.
@@ -2223,11 +2226,12 @@ class _ExecutionMixin:
 
         if snapshots and not result.ok:
             self._drop_unchanged_undo_entries(undo_call_id)
+        shown = watched and self._look_at_files(ran=True)
         if call.name in _SHELL_EXEC_TOOLS:
             from .loop import _may_write_files
             if _may_write_files(call, self.cwd):
                 self._writing_commands += 1
-            self._look_at_files()
+                self._unrecorded += [] if shown else [call.name]
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)

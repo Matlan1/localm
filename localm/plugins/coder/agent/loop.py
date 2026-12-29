@@ -1036,7 +1036,8 @@ class _LoopMixin:
         _git_baseline: frozenset | None
 
         def _git_status_map(self) -> dict[str, str] | None: ...
-        def _look_at_files(self, before: bool = False) -> None: ...
+        def _look_at_files(self, ran: bool = False) -> bool: ...
+        _unrecorded: list[str]
         _by_commands: dict[str, object]
         _files_seen: dict[str, object] | None
 
@@ -3904,14 +3905,14 @@ class _LoopMixin:
             parts = [f"{len(changed)} file(s) changed: {names}"]
         else:
             parts = []
-        by_commands = self._changed_by_commands({f["path"] for f in changed})
+        by_commands = self._changed_by_commands({f["path"] for f in self._written_files(keep_gone=True)})
         if by_commands:
             shown = ", ".join(by_commands[:_MAX_RECORD_PATHS])
             more = len(by_commands) - _MAX_RECORD_PATHS
             parts.append(f"{len(by_commands)} file(s) changed while commands ran: {shown}"
                          + (f" and {more} more" if more > 0 else ""))
-        elif self._shell_baseline_captured and self._writing_commands and not self._by_commands:
-            parts.append(f"{self._writing_commands} command(s) ran whose file "
+        if self._unrecorded:
+            parts.append(f"{len(self._unrecorded)} command(s) ran whose file "
                          "changes are not recorded")
         if not parts:
             parts = ["no files changed"]
@@ -3993,21 +3994,16 @@ class _LoopMixin:
 
     def _changed_by_commands(self, known: set) -> list[str]:
         """Paths that changed while a shell command of this session ran (``_look_at_files``) and
-        are not as they were before, or are gone: without the *known* paths the write tools recorded, those
-        a check of the project wrote and caches a test run leaves. In a folder with too many
-        files, those that are new in ``git status`` since the first command. Empty when no
-        command ran."""
+        are not as they were before, or are gone: without the *known* paths the write tools
+        recorded and without caches a test run leaves. Where the last look told nothing, with
+        those that are new in ``git status`` since the first command."""
         if self._shell_baseline_captured and self._has_shell_jobs():
-            self._look_at_files(before=True)
-        if (seen := self._files_seen) is not None:
-            known = known | {file for *_, files in self._changed_by_checks for file in files}
-            return sorted(f for f, was in self._by_commands.items() if seen.get(f) != was
-                          and f not in known and not _CACHE_DIRS.intersection(f.split("/")))
-        if not self._shell_baseline_captured or self._git_baseline is None:
-            return []
-        current = self._git_status_map()
+            self._look_at_files()
+        names = {*self._by_commands}
+        if self._files_seen is None and self._shell_baseline_captured and self._git_baseline is not None:
+            names |= set(self._git_status_map() or ()) - self._git_baseline
         found = []
-        for path in sorted(set(current or ()) - self._git_baseline):
+        for path in sorted(names):
             if any(part in _CACHE_DIRS for part in path.split("/")):
                 continue
             if path in known or (path.endswith("/")
@@ -4016,12 +4012,13 @@ class _LoopMixin:
             found.append(path)
         return found
 
-    def _has_shell_jobs(self) -> bool:
+    def _has_shell_jobs(self, since: float = 0.0) -> bool:
         """Whether this run started a background shell job, here or on the
-        localm server that holds its jobs."""
+        localm server that holds its jobs. With *since*, a job here that ended before that
+        time and left nothing running does not count."""
         try:
             from ..background import get_registry
-            if any(st.get("kind") == "shell"
+            if any(st.get("kind") == "shell" and (st.get("left") or (st.get("finished_at") or since) >= since)
                    for st in get_registry().list_status(owner=self.job_owner)):
                 return True
         except Exception:
