@@ -1256,6 +1256,7 @@ class TestPull:
 
     def test_pull_does_not_stop_the_startup_model_from_loading(self, gui):
         gui.register_model("usable")
+        gui.set_config(start_model="usable")
         r = gui.invoke("--pull", self.SPEC)
         assert r.exit_code == 0, r.output
         assert gui.engine.kwargs["display_name"] == "usable"
