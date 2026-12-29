@@ -302,18 +302,21 @@ def record_to_marker(crash_dir: Path, instance_id: str, record: Path,
 
 
 class _Told:
-    """The last whole line the server wrote to *stream*, read on a thread of its own."""
+    """The last whole line the server wrote to the file descriptor *fd*, read on a thread
+    of its own. It reads the descriptor and no file object: a buffered one, still reading
+    when this program ends, makes Python end with a crash."""
 
-    def __init__(self, stream=None) -> None:
+    def __init__(self, fd: int) -> None:
         self._line = ""
-        if stream is not None:
-            threading.Thread(target=self._read, args=(stream,), daemon=True).start()
+        threading.Thread(target=self._read, args=(fd,), daemon=True).start()
 
-    def _read(self, stream) -> None:
+    def _read(self, fd: int) -> None:
+        rest = b""
         try:
-            for line in stream:
-                if line.endswith(b"\n") and line.strip():
-                    self._line = line.decode("ascii").strip()
+            while data := os.read(fd, 65536):
+                *lines, rest = (rest + data).split(b"\n")
+                for line in filter(None, map(bytes.strip, lines)):
+                    self._line = line.decode("ascii")
         except (OSError, ValueError):
             pass
 
@@ -1373,7 +1376,7 @@ def main(argv=None) -> int:
               request_timeout=args.request_timeout, log_path=args.log_file,
               procs_dir=args.procs_dir, server_start=args.server_start,
               procs_here=args.procs_here, up_for=args.up_for, restarted=args.restarted,
-              told=_Told(sys.stdin.buffer) if args.listen else None)
+              told=_Told(0) if args.listen else None)
 
 
 if __name__ == "__main__":

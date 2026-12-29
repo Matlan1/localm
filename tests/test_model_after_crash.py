@@ -64,6 +64,31 @@ def test_the_server_started_after_a_crash_is_told_what_was_loaded(tmp_path, line
                 process.stdin.close()
 
 
+def test_a_watchdog_that_ends_while_the_server_still_tells_it_ends_well(tmp_path):
+    """A clean stop: the marker goes while the server and its end of the pipe are there."""
+    server = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    marker = tmp_path / "server-crash.one.marker"
+    marker.write_text(json.dumps({"pid": server.pid}), encoding="utf-8")
+    watchdog = subprocess.Popen(
+        [sys.executable, str(WATCHDOG), "--pid", str(server.pid), "--host", "127.0.0.1", "--port", "9",
+         "--instance-id", "one", "--crash-dir", str(tmp_path), "--listen", "--poll-interval", "0.1",
+         "--relaunch-argv", json.dumps([sys.executable, "-c", "pass"])],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        watchdog.stdin.write(ALPHA.encode("ascii") + b"\n")
+        watchdog.stdin.flush()
+        time.sleep(1)
+        marker.unlink()
+        said = watchdog.stdout.read()
+        assert watchdog.wait(30) == 0, said
+    finally:
+        for process in (server, watchdog):
+            process.kill()
+            process.wait()
+            process.stdin.close()
+        watchdog.stdout.close()
+
+
 class _Pipe:
     def __init__(self, fails=None):
         self.lines, self.fails, self.go = [], fails, threading.Event()
@@ -122,11 +147,12 @@ def test_a_watchdog_that_is_gone_ends_the_telling_only(telling):
 def test_the_server_tells_each_change_once(monkeypatch):
     told = []
     monkeypatch.setattr(portmux, "tell_watchdog", told.append)
-    for name in ("_active_model_name", "_switch_loading", "_last_active_model_name", "_default_model_name"):
+    for name in ("_active_model_name", "_last_active_model_name", "_default_model_name"):
         monkeypatch.setattr(hs, name, None)
+    monkeypatch.setattr(hs, "_loads_in_flight", {})
     monkeypatch.setattr(hs, "_engines", {})
     real = asyncio.sleep
-    changes = [{}, {"_switch_loading": "alpha"}, {"_switch_loading": None, "_active_model_name": "alpha"}, {},
+    changes = [{}, {"_loads_in_flight": {"alpha": 1}}, {"_loads_in_flight": {}, "_active_model_name": "alpha"}, {},
                {"_active_model_name": None, "_last_active_model_name": "alpha"}, None]
 
     async def tick(seconds):
@@ -139,6 +165,6 @@ def test_the_server_tells_each_change_once(monkeypatch):
     monkeypatch.setattr(hs.asyncio, "sleep", tick)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(hs._follow_loaded_model())
-    assert [tuple(json.loads(line).values()) for line in told] == [
+    assert [tuple(json.loads(line).values())[:2] for line in told] == [
         ("", False), ("alpha", True), ("alpha", True), ("alpha", False)]
     assert all("\n" not in line and line.isascii() for line in told)

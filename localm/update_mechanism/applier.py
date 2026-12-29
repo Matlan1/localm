@@ -191,8 +191,20 @@ def _protect(root: Path) -> list:
 
 # --------------------------------------------------------------------- apply
 
+#: What the server that restarts for the update had loaded, for the one started after it.
+RESTART_MODEL = "LOCALM_RESTART_MODEL"
+
+
 class Applier:
     """One update being carried out; see the module."""
+
+    def _other_told(self, told: str) -> bool:
+        """Whether another version than the one being replaced wrote *told*: an older
+        version does not know the variable and passes on what it was started with."""
+        try:
+            return bool(told) and json.loads(told).get("by") != self.h.get("old")
+        except (ValueError, AttributeError):
+            return True
 
     def __init__(self, root, update_id: str, handoff: dict, relaunch=()) -> None:
         self.root, self.id, self.h = Path(root), update_id, handoff
@@ -204,6 +216,8 @@ class Applier:
         #: read from the server while it runs), "" when it is not known.
         self.cwd = os.environ.get(SERVER_CWD, "")
         self.env["LOCALM_HOME"] = str(self.home)
+        if self._other_told(self.env.get(RESTART_MODEL, "")):
+            del self.env[RESTART_MODEL]
         self.lines: list = []
         self.proot = disk.short_path(disk.real_folder(self.root))
         self.primary: Optional[str] = None
