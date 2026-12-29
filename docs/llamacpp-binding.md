@@ -146,25 +146,31 @@ To turn memory-mapping on or off, use `_structs.set_use_mmap()`. It works with e
 | `LlamaContextParamsV2` | b10355 to b11479 | 160 | `n_outputs_max_per_seq` |
 | `LlamaContextParamsV3` | b11480 to b12190 | 168 | `moe_cache_size` |
 | `LlamaContextParamsV4` | b12191 to b13574 | 176 | `moe_cache_cpu_share` |
-| `LlamaContextParamsV5` | from b13576 | 184 | `kv_offload_dir` |
+| `LlamaContextParamsV5` | b13576 to b13732 | 184 | `kv_offload_dir` |
+| `LlamaContextParamsV6` | b13733 to b13757 | 192 | `type_act` |
+| `LlamaContextParamsV7` | from b13758 | 200 | `moe_cache_host_size` |
 
-| Field | V1 | V2 | V3 | V4 | V5 |
-|---|---|---|---|---|---|
-| `n_ctx` | 0 | 0 | 0 | 0 | 0 |
-| `n_batch` | 4 | 4 | 4 | 4 | 4 |
-| `n_outputs_max_per_seq` | | 24 | 24 | 24 | 24 |
-| `n_threads` | 24 | 28 | 28 | 28 | 28 |
-| `ctx_type` | 32 | 36 | 36 | 36 | 36 |
-| `rope_scaling_type` | 36 | 40 | 40 | 40 | 40 |
-| `flash_attn_type` | 48 | 52 | 52 | 52 | 52 |
-| `type_k` | 104 | 104 | 104 | 104 | 104 |
-| `moe_cache_size` | | | 112 | 112 | 112 |
-| `moe_cache_cpu_share` | | | | 120 | 120 |
-| `kv_offload_dir` | | | | | 128 |
-| `abort_callback` | 112 | 112 | 120 | 128 | 136 |
-| `embeddings` and the other flags | 128 | 128 | 136 | 144 | 152 |
-| `samplers` | 136 | 136 | 144 | 152 | 160 |
-| `ctx_other` | 152 | 152 | 160 | 168 | 176 |
+| Field | V1 | V2 | V3 | V4 | V5 | V6 | V7 |
+|---|---|---|---|---|---|---|---|
+| `n_ctx` | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `n_batch` | 4 | 4 | 4 | 4 | 4 | 4 | 4 |
+| `n_outputs_max_per_seq` | | 24 | 24 | 24 | 24 | 24 | 24 |
+| `n_threads` | 24 | 28 | 28 | 28 | 28 | 28 | 28 |
+| `ctx_type` | 32 | 36 | 36 | 36 | 36 | 36 | 36 |
+| `rope_scaling_type` | 36 | 40 | 40 | 40 | 40 | 40 | 40 |
+| `flash_attn_type` | 48 | 52 | 52 | 52 | 52 | 52 | 52 |
+| `type_k` | 104 | 104 | 104 | 104 | 104 | 104 | 104 |
+| `type_act` | | | | | | 112 | 112 |
+| `moe_cache_size` | | | 112 | 112 | 112 | 120 | 120 |
+| `moe_cache_cpu_share` | | | | 120 | 120 | 128 | 128 |
+| `moe_cache_host_size` | | | | | | | 136 |
+| `kv_offload_dir` | | | | | 128 | 136 | 144 |
+| `abort_callback` | 112 | 112 | 120 | 128 | 136 | 144 | 152 |
+| `embeddings` and the other flags | 128 | 128 | 136 | 144 | 152 | 160 | 168 |
+| `samplers` | 136 | 136 | 144 | 152 | 160 | 168 | 176 |
+| `ctx_other` | 152 | 152 | 160 | 168 | 176 | 184 | 192 |
+
+LocaLM leaves `type_act` and `moe_cache_host_size` at the library's own default, which is off.
 
 Two smaller structs have one layout each: `llama_batch` (56 bytes) and `llama_chat_message` (16 bytes).
 

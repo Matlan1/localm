@@ -150,11 +150,15 @@ struct llama_model_qwen35 : public llama_model_base {
         "src/llama-model.cpp": pad + '''
         case LLM_ARCH_GLM4_MOE:
             return new llama_model_glm4_moe(params);
+        case LLM_ARCH_GLM_LOOP:
+        case LLM_ARCH_EXAONE_MOE:
         case LLM_ARCH_QWEN35:
             return new llama_model_qwen35(params);
 ''',
         "src/llama-arch.cpp": pad + '''
     { LLM_ARCH_GLM4_MOE, "glm4moe" },
+    { LLM_ARCH_GLM_LOOP, "glm-loop" },
+    { LLM_ARCH_EXAONE_MOE, "exaone-moe" },
     { LLM_ARCH_QWEN35,   "qwen35"  },
 ''',
     }
@@ -163,7 +167,7 @@ struct llama_model_qwen35 : public llama_model_base {
     derived = mod.refresh("bTEST")
 
     # The whole point: the class that declares graph_mtp is derived, and the one
-    # that only carries the metadata key is not.
+    # that only carries the metadata key is not, nor are the ones of LEFT_OUT.
     assert derived == {"qwen35"}
 
 

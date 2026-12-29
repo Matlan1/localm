@@ -227,13 +227,15 @@ def _leave(base: int) -> None:
 
 
 @contextlib.contextmanager
-def prefetch_in_pieces(handle: int, was_mapped: Callable[[], bool]) -> Iterator[PrefetchPieces]:
+def prefetch_in_pieces(handle: int, was_mapped: Callable[[], bool],
+                       left_out: Callable[[], str] = str) -> Iterator[PrefetchPieces]:
     """While the block runs, prefetches of the llama library with the module *handle*
     are made in pieces. Yields the record of what happened on this thread.
 
     When the block ends without an exception and none was made in pieces although
-    *was_mapped* says the model file was mapped, a WARNING says so. Does nothing off
-    Windows."""
+    *was_mapped* says the model file was mapped, a WARNING says so; a debug line
+    instead when *left_out* names the reason for which llama.cpp prefetches nothing in
+    this load ("" for none). Neither callable may raise. Does nothing off Windows."""
     record = PrefetchPieces()
     if sys.platform != "win32":
         record.why = "not Windows"
@@ -254,6 +256,10 @@ def prefetch_in_pieces(handle: int, was_mapped: Callable[[], bool]) -> Iterator[
         logger.debug("model file: %d MiB prefetched in %d piece(s)", record.bytes >> 20,
                      record.pieces)
     elif was_mapped():
+        reason = left_out() if record.hooked else ""
+        if reason:
+            logger.debug("model file: mapped; llama.cpp prefetches nothing: %s", reason)
+            return
         logger.warning("model file: the file was mapped but not prefetched in pieces (%s); other "
                        "programs that need the same disk may wait while it is read",
                        record.why or "llama.cpp did not ask for the prefetch function")

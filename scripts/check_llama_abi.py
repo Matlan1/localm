@@ -81,8 +81,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 # One upstream ref per llama_model_params layout localm binds, plus one for each
-# of the three newest llama_context_params layouts. The default run checks all
-# six.
+# llama_context_params layout from V3 on. The default run checks all eight.
 LLAMA_ABI_REFS = {
     "v1": "b9870",    # pre-reorder: use_mmap/use_direct_io/use_mlock, main_gpu@24
     "v2": "b10360",   # post-reorder: load_mode@24, main_gpu@28, load_mtp
@@ -90,6 +89,8 @@ LLAMA_ABI_REFS = {
     "ctx_v3": "b11505",  # context_params moe_cache_size@112 inserted (b11480)
     "ctx_v4": "b12191",  # context_params moe_cache_cpu_share@120 inserted (b12191)
     "ctx_v5": "b13576",  # context_params kv_offload_dir@128 inserted (b13576)
+    "ctx_v6": "b13733",  # context_params type_act@112 inserted (b13733)
+    "ctx_v7": "b13758",  # context_params moe_cache_host_size@136 inserted (b13758)
 }
 LLAMA_ABI_REF = LLAMA_ABI_REFS["v3"]
 _REPO = "ggml-org/llama.cpp"
@@ -332,15 +333,21 @@ def _header_model_params_layout(header: str) -> str:
 
 
 def _header_context_params_layout(header: str) -> str:
-    """Which llama_context_params layout a header carries: 'v1' to 'v5'.
+    """Which llama_context_params layout a header carries: 'v1' to 'v7'.
 
     Independent axis from the model_params split above (see _structs' module
-    docstring). 'v5' is keyed on kv_offload_dir (inserted after
+    docstring). 'v7' is keyed on moe_cache_host_size (inserted after
+    moe_cache_cpu_share at upstream b13758), 'v6' on type_act (inserted after
+    type_v at upstream b13733), 'v5' on kv_offload_dir (inserted after
     moe_cache_cpu_share at upstream b13576), 'v4' on moe_cache_cpu_share (inserted after
     moe_cache_size at upstream b12191), 'v3' on moe_cache_size (inserted after
     type_v at upstream b11480), 'v2' on n_outputs_max_per_seq (inserted directly
     before n_threads sometime between lemonade b1307 and b10360)."""
     body = _strip_comments(_extract_struct_body(header, "llama_context_params"))
+    if re.search(r"\bmoe_cache_host_size\b", body):
+        return "v7"
+    if re.search(r"\btype_act\b", body):
+        return "v6"
     if re.search(r"\bkv_offload_dir\b", body):
         return "v5"
     if re.search(r"\bmoe_cache_cpu_share\b", body):
@@ -373,7 +380,9 @@ def _localm_layout(struct_name: str, layout: str):
                                      "v2": S.LlamaContextParamsV2,
                                      "v3": S.LlamaContextParamsV3,
                                      "v4": S.LlamaContextParamsV4,
-                                     "v5": S.LlamaContextParamsV5},
+                                     "v5": S.LlamaContextParamsV5,
+                                     "v6": S.LlamaContextParamsV6,
+                                     "v7": S.LlamaContextParamsV7},
         }[struct_name][layout]
     out = {}
     for fname, ftype in cls._fields_:
@@ -1290,7 +1299,11 @@ def main() -> int:
                          f"{LLAMA_ABI_REFS['ctx_v4']} (context_params "
                          "moe_cache_cpu_share inserted) and "
                          f"{LLAMA_ABI_REFS['ctx_v5']} (context_params "
-                         "kv_offload_dir inserted), since localm binds "
+                         "kv_offload_dir inserted) and "
+                         f"{LLAMA_ABI_REFS['ctx_v6']} (context_params "
+                         "type_act inserted) and "
+                         f"{LLAMA_ABI_REFS['ctx_v7']} (context_params "
+                         "moe_cache_host_size inserted), since localm binds "
                          "every layout of each params struct.")
     ap.add_argument("--header", default=None,
                     help="path to a local llama.h instead of fetching")
@@ -1362,11 +1375,12 @@ def main() -> int:
               "longer cover the model_params reorder and the lazy_mode insertion.")
         total += 1
     if (not args.header and not args.ref
-            and seen_context_layouts != {"v1", "v2", "v3", "v4", "v5"}):
-        print(f"\nFAIL: expected to check all five context_params layouts, only "
+            and seen_context_layouts != {"v1", "v2", "v3", "v4", "v5", "v6", "v7"}):
+        print(f"\nFAIL: expected to check all seven context_params layouts, only "
               f"saw {sorted(seen_context_layouts)} - the pinned refs in "
               "LLAMA_ABI_REFS no longer cover the n_outputs_max_per_seq, "
-              "moe_cache_size, moe_cache_cpu_share and kv_offload_dir insertions.")
+              "moe_cache_size, moe_cache_cpu_share, kv_offload_dir, type_act and "
+              "moe_cache_host_size insertions.")
         total += 1
 
     if additive:

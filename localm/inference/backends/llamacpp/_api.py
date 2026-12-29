@@ -11,6 +11,7 @@ Naming convention mirrors the C API exactly (llama_xyz → llama_xyz).
 from __future__ import annotations
 
 import ctypes
+import re
 import sys
 from typing import Any, Optional
 
@@ -40,9 +41,8 @@ def _model_params_class():
 def _context_params_class():
     """The ``llama_context_params`` ctypes class matching the LOADED runtime.
 
-    upstream inserted new fields (``n_outputs_max_per_seq``, then
-    ``moe_cache_size``, then ``moe_cache_cpu_share``) partway through that struct (see ``_structs``'
-    docstring), so - same reasoning as
+    upstream inserts new fields (``n_outputs_max_per_seq``, ``moe_cache_size``,
+    ``type_act``, ...) partway through that struct (see ``_structs``), so - same reasoning as
     ``_model_params_class`` above - the class cannot be a module constant.
     Resolved once per process by ``_abi.context_params_layout``; imported
     lazily to keep the ``_api -> _abi -> _loader`` import order acyclic."""
@@ -107,15 +107,13 @@ def llama_model_default_params():
 
 def llama_context_default_params():
     """Native default context params, as an instance of the LOADED build's
-    layout. The concrete class is ``LlamaContextParamsV1``, ``...V2``,
-    ``...V3`` or ``...V4`` - callers must not assume any of them (same contract as
+    layout. The concrete class is one of ``LlamaContextParamsV1`` to
+    ``...V7`` - callers must not assume any of them (same contract as
     ``llama_model_default_params`` above). Every field this codebase sets or
     reads (``n_ctx``, ``n_batch``, ``rope_scaling_type``, ``offload_kqv``, ...)
-    is named identically in all four, since each split is a single INSERTED
-    field (``n_outputs_max_per_seq`` for V2, ``moe_cache_size`` for V3,
-    ``moe_cache_cpu_share`` for V4), not a
-    rename or reorder of anything already in use - see ``_structs``'
-    docstring."""
+    is named identically in all of them, since each split is a single INSERTED
+    field, not a rename or reorder of anything already in use - see ``_structs``.
+    A field no caller sets keeps the build's own default."""
     fn = _bind("llama_context_default_params", _context_params_class())
     return fn()
 
@@ -130,23 +128,43 @@ def llama_sampler_chain_default_params() -> LlamaSamplerChainParams:
 # ---------------------------------------------------------------------------
 
 _amx_said = False
+# The first upstream build that frees AMX weights with the matching function.
+_AMX_FREE_REPAIRED = 13800
+# The first upstream build that prefetches nothing with MoE experts in system RAM.
+_EXPERTS_NOT_PREFETCHED = 13698
+# The upstream build number in a recorded build: the whole of "b13800", the CPU part
+# of an amd-rocm "b1415-cpu-b13614".
+_UPSTREAM_BUILD_RE = re.compile(r"(?:^|-cpu-)b(\d{5,})$")
+
+
+def _upstream_build() -> int:
+    """The number of the upstream build recorded for the runtime in use, 0 when none
+    is recorded or it cannot be read. Never raises."""
+    from ._loader import build_in_use
+    try:
+        found = _UPSTREAM_BUILD_RE.search(build_in_use() or "")
+    except Exception:  # noqa: BLE001 - an unreadable build is an unknown one
+        return 0
+    return int(found.group(1)) if found else 0
 
 
 def keep_weights_out_of_amx(params) -> bool:
     """On Windows, set *params*' ``use_extra_bufts`` to False when the loaded
     runtime's CPU device offers the ``AMX`` buffer type
-    (``_loader.cpu_extra_buffer_type_names``): that buffer type releases its
-    ``_aligned_malloc`` block with ``free()``, which corrupts the heap when the
-    model is freed (llama.cpp issue 33655). Logged at DEBUG once per process.
+    (``_loader.cpu_extra_buffer_type_names``) and its build is older than b13800:
+    that buffer type then releases its ``_aligned_malloc`` block with ``free()``,
+    which corrupts the heap when the model is freed (llama.cpp issue 33655). Logged
+    at DEBUG once per process.
     Returns True when it turned the extra buffer types off; False off Windows,
-    without the field, when it is already off, or when the runtime offers no
+    without the field, when it is already off, on a build recorded as b13800 or newer
+    (:func:`_upstream_build`), or when the runtime offers no
     AMX buffer type or the list cannot be read. Never raises."""
     global _amx_said
     if sys.platform != "win32" or not getattr(params, "use_extra_bufts", False):
         return False
     from ._loader import cpu_extra_buffer_type_names
     names = cpu_extra_buffer_type_names()
-    if not names or "AMX" not in names:
+    if not names or "AMX" not in names or _upstream_build() >= _AMX_FREE_REPAIRED:
         return False
     params.use_extra_bufts = False
     if not _amx_said:
@@ -165,7 +183,8 @@ def llama_model_load_from_file(
     """``llama_model_load_from_file`` for *path* with *params*, a layout of the
     loaded build (``llama_model_default_params``; TypeError for another),
     after :func:`keep_weights_out_of_amx`. On Windows a mapped file is prefetched
-    in pieces (``_prefetch_pieces``)."""
+    in pieces (``_prefetch_pieces``), unless llama.cpp prefetches nothing
+    (:func:`_prefetch_left_out`)."""
     cls = _model_params_class()
     if not isinstance(params, cls):
         # Passing another layout's class by value would marshal main_gpu and
@@ -185,7 +204,8 @@ def llama_model_load_from_file(
     result = None
     from ._prefetch_pieces import prefetch_in_pieces
     handle = load_lib()._handle if sys.platform == "win32" else 0
-    with prefetch_in_pieces(handle, lambda: bool(result) and _file_was_mapped(path, params)):
+    with prefetch_in_pieces(handle, lambda: bool(result) and _file_was_mapped(path, params),
+                            lambda: _prefetch_left_out(result, path, params)):
         result = fn(path.encode(), params)
     return result if result else None
 
@@ -207,6 +227,35 @@ def _file_was_mapped(path: str, params) -> bool:
         from localm.debuglog import logger as _dbg
         _dbg.debug("model file: the mapped views were not listed (%s)", type(exc).__name__)
         return False
+
+
+def _prefetch_left_out(model, path: str, params) -> str:
+    """Why llama.cpp prefetches nothing of the mapped *path* it loaded as *model*
+    with *params*, "" when no reason is known. There are two, both only with layers on
+    a GPU and without a lock in RAM: MoE experts kept in system RAM, not given for a build
+    recorded as older than b13698, and model files larger than the RAM. Never raises."""
+    from ._mapped_pages import model_file_names
+    from ._sizing import ram_reading
+    from ._structs import get_use_mlock
+    try:
+        layers = params.n_gpu_layers
+        if layers == 0 or get_use_mlock(params) or not llama_supports_gpu_offload():
+            return ""
+        arch = llama_model_meta_val_str(model, "general.architecture")
+        experts = int(llama_model_meta_val_str(model, f"{arch}.expert_count") or 0)
+        if (experts and not 0 < _upstream_build() < _EXPERTS_NOT_PREFETCHED
+                and (params.tensor_buft_overrides
+                     or 0 < layers <= int(llama_model_meta_val_str(model, f"{arch}.block_count") or 0))):
+            return "MoE experts are kept in system RAM"
+        from pathlib import Path
+        total = ram_reading()[0]
+        size = sum((Path(path).parent / name).stat().st_size for name in model_file_names(path))
+        return "the model files are larger than the RAM" if total and size > total else ""
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("model file: why nothing was prefetched is not known (%s: %s)",
+                   type(exc).__name__, exc)
+        return ""
 
 
 def llama_model_free(model: ctypes.c_void_p) -> None:
@@ -1637,7 +1686,7 @@ def llama_kv_cache_seq_rm(
 # Derived mechanically from upstream at MTP_ARCH_SOURCE_TAG, which must track
 # localm.setup_llama._PINNED_TAG. scripts/check_mtp_arch_allowlist.py is the gate
 # that fails when the two drift apart, and can re-derive this set from upstream.
-MTP_ARCH_SOURCE_TAG = "b13683"
+MTP_ARCH_SOURCE_TAG = "b13800"
 
 MTP_GRAPH_ARCHITECTURES = frozenset({
     "bailingmoe3",

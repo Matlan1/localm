@@ -227,11 +227,28 @@ def test_a_mapped_load_without_pieces_is_reported(library, caplog, mapped):
 
 
 @windows
+def test_a_mapped_load_llama_cpp_does_not_prefetch_is_a_debug_line_with_the_reason(library, caplog):
+    with caplog.at_level(logging.DEBUG, logger="localm"), \
+            pp.prefetch_in_pieces(library, lambda: True, lambda: "the reason"):
+        pass
+    assert [r.levelno for r in caplog.records] == [logging.DEBUG]
+    assert caplog.records[0].getMessage().endswith("prefetches nothing: the reason")
+
+
+@windows
+def test_a_load_that_was_not_mapped_is_not_asked_why(library, caplog):
+    with caplog.at_level(logging.DEBUG, logger="localm"), \
+            pp.prefetch_in_pieces(library, _never, lambda: pytest.fail("asked")):
+        pass
+    assert not caplog.records
+
+
+@windows
 def test_a_library_without_the_import_loads_as_before_and_is_reported(library, caplog, monkeypatch):
     assert pp.import_slots(library, b"NoSuchImport") == []
     monkeypatch.setattr(pp, "import_slots", lambda base: [])
     with caplog.at_level(logging.WARNING, logger="localm"), \
-            pp.prefetch_in_pieces(library, lambda: True) as record:
+            pp.prefetch_in_pieces(library, lambda: True, lambda: "the reason") as record:
         assert not record.hooked
     assert "does not import GetProcAddress" in caplog.text
 
@@ -268,26 +285,86 @@ def test_whether_a_load_mapped_the_file(monkeypatch, fields, viewed, expected):
     assert _api._file_was_mapped("D:/x/M.gguf", _params(**fields)) is expected
 
 
+EXPERTS, LARGER = "MoE experts are kept in system RAM", "the model files are larger than the RAM"
+
+
+@pytest.mark.parametrize("fields, experts, gpu, ram, expected", [
+    ({"n_gpu_layers": 99, "tensor_buft_overrides": 1}, 8, True, 1000, EXPERTS),
+    ({"n_gpu_layers": 10}, 8, True, 1000, EXPERTS),       # 10 of 24 layers on the card
+    ({"n_gpu_layers": 24}, 8, True, 1000, EXPERTS),       # the first layer in RAM
+    ({"n_gpu_layers": 25}, 8, True, 1000, ""),            # every expert on the card
+    ({"n_gpu_layers": -1}, 8, True, 1000, ""),
+    ({"n_gpu_layers": 10}, None, True, 1000, ""),         # no experts in the model
+    ({"n_gpu_layers": 99}, None, True, 59, LARGER),       # both parts together: 60 bytes
+    ({"n_gpu_layers": 99}, None, True, 60, ""),
+    ({"n_gpu_layers": 0}, 8, True, 59, ""),
+    ({"n_gpu_layers": 99, "tensor_buft_overrides": 1}, 8, False, 59, ""),
+    ({"n_gpu_layers": 99, "tensor_buft_overrides": 1, "load_mode": 3}, 8, True, 59, ""),
+    ({"n_gpu_layers": 99}, None, True, None, ""),
+])
+def test_why_llama_cpp_prefetches_nothing(monkeypatch, tmp_path, fields, experts, gpu, ram, expected):
+    from localm import sysstats
+    from localm.inference.backends.llamacpp import _api, _loader
+    monkeypatch.setattr(_loader, "build_in_use", lambda: "b13800")
+    for part, size in ((1, 20), (2, 40)):
+        (tmp_path / f"m-0000{part}-of-00002.gguf").write_bytes(b"x" * size)
+    meta = {"general.architecture": "qwen3moe", "qwen3moe.block_count": "24",
+            "qwen3moe.expert_count": None if experts is None else str(experts)}
+    monkeypatch.setattr(_api, "llama_supports_gpu_offload", lambda: gpu)
+    monkeypatch.setattr(_api, "llama_model_meta_val_str", lambda model, key: meta[key])
+    monkeypatch.setattr(_api, "llama_model_n_layer", lambda model: 23)      # without its draft layer
+    monkeypatch.setattr(sysstats, "system_ram", lambda: (ram, None))
+    path = str(tmp_path / "m-00001-of-00002.gguf")
+    assert _api._prefetch_left_out(5, path, _params(**{"load_mode": 1, **fields})) == expected
+
+
+@pytest.mark.parametrize("build, expected", [
+    ("b13697", ""), ("b13698", EXPERTS), ("b1415-cpu-b13614", ""), ("b1422-cpu-b13800", EXPERTS),
+    ("my-own-build", EXPERTS), (None, EXPERTS)])
+def test_a_build_that_prefetches_with_experts_in_ram_is_not_given_that_reason(monkeypatch, build, expected):
+    from localm.inference.backends.llamacpp import _api, _loader
+    meta = {"general.architecture": "qwen3moe", "qwen3moe.expert_count": "8"}
+    monkeypatch.setattr(_loader, "build_in_use", lambda: build)
+    monkeypatch.setattr(_api, "llama_supports_gpu_offload", lambda: True)
+    monkeypatch.setattr(_api, "llama_model_meta_val_str", lambda model, key: meta[key])
+    monkeypatch.setattr("localm.inference.backends.llamacpp._sizing.ram_reading", lambda: (None, None))
+    monkeypatch.setattr("localm.inference.backends.llamacpp._mapped_pages.model_file_names", lambda path: [])
+    params = _params(load_mode=1, n_gpu_layers=99, tensor_buft_overrides=1)
+    assert _api._prefetch_left_out(5, "m.gguf", params) == expected
+
+
+def test_a_reason_that_cannot_be_read_is_none(monkeypatch):
+    """The warning stays, and the loaded model is not lost."""
+    from localm.inference.backends.llamacpp import _api
+
+    def fail(*a):
+        raise OSError("gone")
+    monkeypatch.setattr(_api, "llama_supports_gpu_offload", lambda: True)
+    monkeypatch.setattr(_api, "llama_model_meta_val_str", fail)
+    assert _api._prefetch_left_out(5, "m.gguf", _params(n_gpu_layers=99)) == ""
+
+
 @pytest.mark.parametrize("model", [5, None])
 def test_the_native_load_runs_inside_the_block(monkeypatch, model):
     from localm.inference.backends.llamacpp import _api
     order, asked = [], []
 
     @contextlib.contextmanager
-    def block(handle, was_mapped):
+    def block(handle, was_mapped, left_out):
         order.append(("open", handle))
         yield
         order.append("close")
-        asked.append(was_mapped())
+        asked.append((was_mapped(), left_out()))
 
     monkeypatch.setattr(pp, "prefetch_in_pieces", block)
     monkeypatch.setattr(_api, "load_lib", lambda: SimpleNamespace(_handle=7))
     monkeypatch.setattr(_api, "_model_params_class", lambda: type(_params()))
     monkeypatch.setattr(_api, "keep_weights_out_of_amx", lambda params: False)
+    monkeypatch.setattr(_api, "_prefetch_left_out", lambda model, path, params: (model, path))
     monkeypatch.setattr(_api, "_bind", lambda *a, **k: lambda path, params: order.append("load") or model)
     assert _api.llama_model_load_from_file("m.gguf", _params(load_mode=1)) == model
     assert order == [("open", 7 if sys.platform == "win32" else 0), "load", "close"]
-    assert asked == [model is not None]
+    assert asked == [(model is not None, (model, "m.gguf"))]
 
 
 _REAL_LOAD = """
