@@ -14,7 +14,7 @@ Some kinds need more than the model:
 
 - **GGUF**, also inside an Ollama store (`sha256-*` blobs), a llamafile, a Jan store, the Hugging Face cache or a split `-00001-of-0000N` set.
 - **Hugging Face folders** (`config.json` with `.safetensors`, `.bin`, `.pt` or `.pth` weights).
-- **EXL2 and EXL3 folders**, on Linux with an NVIDIA card.
+- **EXL2 and EXL3 folders**, on Linux with an NVIDIA card. An EXL2 folder with only a `tokenizer.model` works too: LocaLM builds the `tokenizer.json` in its own folder and leaves the model folder as it is.
 - **Single checkpoint files** for image, video and music: `.gguf`, `.safetensors`, `.sft`, and `.pth` / `.pt` for upscalers.
 - **CTranslate2** Whisper models for speech to text, and **ONNX** for the browser voice.
 
