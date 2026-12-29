@@ -44,8 +44,7 @@ _D_FILL = r"(?: (?:bitte|jetzt|nun|diesmal|hier|dabei|danach|einfach|uberhaupt|u
 _D_TESTS = rf"(?:die |meine |unsere |alle )?{_UNIT}(?:tests?|testsuite|test-suite|testlaufe)"
 _D_NO_TESTS = rf"kein(?:e|en|erlei) {_UNIT}(?:tests?|testlaufe?)"
 _D_NOTHING = r"(?:nichts|gar nichts|kein(?:e|en|erlei) (?:befehle?|kommandos?|programme?|skripte?|code))"
-_D_WHAT = _any(rf"(?P<t@>{_D_NO_TESTS}|{_D_TESTS}{_D_FILL} nicht)", rf"(?P<n@>{_D_NOTHING})", r"(?P<them@>sie|es)" + _D_FILL + " nicht",
-               _TOOL + _D_FILL + " nicht")
+_D_WHAT = _any(rf"(?P<t@>{_D_NO_TESTS}|{_D_TESTS}{_D_FILL} nicht)", rf"(?P<n@>{_D_NOTHING})", r"(?P<them@>sie|es)" + _D_FILL + " nicht", _TOOL + _D_FILL + " nicht")
 _D_DO = r"(?:auszufuhren|auszufuehren|ausfuhren|ausfuehren|zu starten|starten|laufen zu lassen|laufen lassen)"
 _GERMAN = _any(
     rf"fue?hr(?:en sie|e)?{_D_FILL} {_nth(_D_WHAT, 1)}{_D_FILL} aus",
