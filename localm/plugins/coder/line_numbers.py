@@ -11,7 +11,7 @@ from typing import Callable, Iterable, NamedTuple, Optional
 # The tools whose answers put a line number in front of each line of a file.
 NUMBERING = frozenset({"grep", "read_output", "edit_file", "edit_files", "patch_file", "search_replace"})
 _FORM = re.compile(r"( *)(\d{1,7})(\t|: )(.*)")
-_COUNTED = re.compile(r"\s*\d+\b")
+_COUNTED = re.compile(r"\d+\b")
 _LIKE = 0.5             # from this likeness on (1 is the same) a line is a changed form of another
 _COMPARED = 80          # characters of a line that are compared
 _MOST = 20              # texts shown with one number that a line is compared with, the newest
@@ -94,8 +94,8 @@ def left_in(before: str, after: str, shown: Callable[[], Shown]) -> str:
         texts, there = seen.get(read.head, {}), old[read.number - 1] if 0 < read.number <= len(old) else ""
         lately = list(texts)[-_MOST:]
         known += (_stems_from(line, read, there)
-                  or read.exact and (read.text in texts or any(text in gone and not _COUNTED.match(text) for text in lately)
-                                     or at == read.number and there in gone and not _COUNTED.match(there))
+                  or read.exact and (read.text in texts or any(text in gone and not _COUNTED.match(text.lstrip()) for text in lately)
+                                     or at == read.number and there in gone and not _COUNTED.match(there.lstrip()))
                   or any(_stems_from(line, read, text) for text in lately))
         if known * 2 >= len(fresh):
             return fresh[0][1]

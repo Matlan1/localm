@@ -178,6 +178,7 @@ def test_what_was_searched_is_said_and_what_may_hold_more(tmp_path, monkeypatch,
     ("isActive", ("a.kt", "class A { var isActive = false }"), ("B.java", "void f(A a) { a.setActive(true); }"), "setActive in B.java"),
     ("getTotal", ("A.java", "class A { int sum; int getTotal() { return sum; } }"), ("b.html", '<p th:text="${cart.total}">'), "total in b.html"),
     ("getTotal", ("A.php", "<?php class A { function getTotal() { return 1; } }"), ("b.twig", "{{ cart.total }}"), "total in b.twig"),
+    ("getTotal", ("A.java", "class A { int getTotal() { return 1; } }"), ("b.ftl", "<#if cart.total??>x</#if>"), "total in b.ftl"),
     ("setTotal", ("A.java", "class A { void setTotal(int t) { } }"), ("b.kt", "val x = A().apply { total = 3 }"), "total in b.kt"),
     ("__total", ("a.py", "class A:\n    def __total(self): pass"), ("b.py", "a._A__total()"), "_ClassName__total in b.py")])
 def test_another_spelling_counts_only_where_it_occurs(tmp_path, name, declared, other, spelled):
