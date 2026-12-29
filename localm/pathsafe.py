@@ -244,6 +244,10 @@ def _hub_blob_link(base: Path, parts: list[str]) -> Path | None:
     return link
 
 
+class OtherName(ValueError):
+    """A path in the folder that leads to its file under another name: a link or a short name."""
+
+
 def confined_absolute_or_under(base: Path, raw: str) -> Path:
     """Resolve *raw* and guarantee it stays inside *base*, raising
     ``ValueError`` when it would not.
@@ -294,11 +298,48 @@ def confined_absolute_or_under(base: Path, raw: str) -> Path:
     node = resolved
     for part in reversed(parts[-depth:]):
         if node.name != part:
-            raise ValueError(
+            raise OtherName(
                 f"path component resolved to a different name than requested, "
                 f"possibly a short-name alias: {raw!r}")
         node = node.parent
     return resolved
+
+
+def with_disk_names(base: Path, raw: str, listed: dict[Path, list[str]] | None = None) -> str:
+    """*raw*, a path in the folder *base* (relative, or absolute below it), with the names
+    that differ from those on the disk only in capitals written as on the disk.
+
+    Lists only folders from *base* down, never one behind a link, and never raises. A path
+    that is not in *base*, or names something else than what is listed there, comes back as it
+    is from that name on: this grants nothing, :func:`confined_absolute_or_under` still judges
+    the result. *listed* keeps the names in each folder for the next path."""
+    listed = {} if listed is None else listed
+    text = str(raw).strip()
+    path = Path(text)
+    if is_unc_or_device_path(text):
+        return raw
+    try:
+        names = list((path.relative_to(base) if path.is_absolute() else path).parts)
+    except ValueError:
+        return raw
+    folder, written = base, list(names)
+    for i, name in enumerate(names):
+        try:
+            if set(name) & WINDOWS_RESERVED_NAME_CHARS or not os.path.lexists(folder / name):
+                break
+            if folder not in listed:
+                listed[folder] = os.listdir(folder)
+            if name not in listed[folder]:
+                [names[i]] = [n for n in listed[folder] if n.casefold() == name.casefold()
+                              and os.path.samestat(os.lstat(folder / n), os.lstat(folder / name))]
+            folder = folder / names[i]
+            if folder.is_symlink() or os.path.isjunction(folder):
+                break
+        except (OSError, ValueError):
+            break
+    if names == written:
+        return raw
+    return str(base.joinpath(*names)) if path.is_absolute() else "/".join(names)
 
 
 def is_unc_or_device_path(raw: str) -> bool:
