@@ -4059,7 +4059,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     saveConversations(conv);
     renderChat();
   }
-  noteThinking(reply, askedThinking, web.thought, true);
+  noteThinking(reply, askedThinking, web.thought, !reply.truncated);
   if (reply.thinkingNote) {
     saveConversations(conv);
     renderChat();

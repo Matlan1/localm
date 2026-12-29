@@ -154,6 +154,16 @@ def test_the_server_says_what_was_in_force(home, setting, chosen, told):  # noqa
     assert "X-Localm-Thinking" not in served.chat(**chosen).headers, "only for localm's own chat"
 
 
+def test_a_server_says_why_a_reply_ended():
+    from localm.inference.http_engine import HttpEngine
+    engine = HttpEngine("http://127.0.0.1:1", model="m", display_name="m")
+    lines = ['data: {"choices": [{"delta": {"content": "a"}}]}', 'data: {"choices": [{"delta": {}, "finish_reason": "length"}]}']
+    reply = MagicMock(status_code=200, headers={}, iter_lines=lambda **k: iter(lines))
+    with patch("requests.post", lambda *a, **k: reply):
+        assert list(engine.chat_stream(HI)) == ["a"]
+    assert engine.last_finish_reason == "length"
+
+
 def test_the_terminal_believes_the_server_that_answered(home):  # noqa: F811
     from localm.cli.thinking import in_force
     from localm.inference.http_engine import HttpEngine
@@ -165,6 +175,7 @@ def test_the_terminal_believes_the_server_that_answered(home):  # noqa: F811
         reply = MagicMock(status_code=200, headers=headers, iter_lines=lambda lines=lines, **k: iter(lines))
         with patch("requests.post", lambda *a, reply=reply, **k: reply):
             list(engine.chat_stream(HI))
+            assert engine.last_finish_reason == "stop"
         assert (in_force(engine, None), in_force(engine, "on")) == (told, "on")
 
 
@@ -185,6 +196,9 @@ def test_localm_run_takes_the_option(home, monkeypatch, typed, sent, line):  # n
     monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours", lambda host, port: True)
     monkeypatch.setattr("localm.inference.http_engine.HttpEngine", lambda *a, **k: engine)
     monkeypatch.setattr("localm.inference.http_engine.remote_model_status", lambda *a, **k: ("loaded", "m"))
+    engine.last_finish_reason = "length"
+    assert "Thinking was" not in CliRunner().invoke(run, ["m", "-p", "hi", *typed]).output
+    engine.last_finish_reason = "stop"
     done = CliRunner().invoke(run, ["m", "-p", "hi", *typed])
     assert done.exit_code == 0, done.output
     asked = engine.chat_stream.call_args.kwargs

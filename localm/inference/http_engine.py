@@ -200,7 +200,8 @@ class HttpEngine:
         server made of them (``{"used": [...], "skipped": {...}}``) is then in
         ``sampler_report``, None when it reported nothing. *sampler_options* is sent
         as it is (``protocol.SamplerOptions``). ``thinking_in_force`` is then "on", "off"
-        or "auto", what the server says held for the reply, or None when it says nothing.
+        or "auto", what the server says held for the reply, or None when it says nothing;
+        ``last_finish_reason`` is why the reply ended, "stop" when the server did not say.
 
         Raises :class:`UnsupportedInputError` when the server refuses image input on
         a text-only model (so the REPL shows the same vision guidance as in-process),
@@ -241,6 +242,7 @@ class HttpEngine:
         self.refusal_routing = None
         self.sampler_report = None
         self.thinking_in_force: Optional[str] = None
+        self.last_finish_reason = "stop"
 
         try:
             resp = requests.post(f"{self._base}/chat/completions",
@@ -308,6 +310,7 @@ class HttpEngine:
                 if code == 413:
                     raise PeerContextCapacityError(f"server error (HTTP 413): {detail}")
                 raise RuntimeError(f"server error (HTTP {code}): {detail}")
+            self.last_finish_reason = (choices[0] or {}).get("finish_reason") or self.last_finish_reason
             if (choices[0] or {}).get("finish_reason") == "error":
                 raise RuntimeError(
                     f"server error: {last_piece.strip() or 'generation failed'}")

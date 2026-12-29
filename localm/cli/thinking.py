@@ -29,6 +29,11 @@ def in_force(engine, chosen: Optional[str]) -> Optional[str]:
     return getattr(engine, "thinking_in_force", None)
 
 
+def ended(engine) -> bool:
+    """False when the last reply of *engine* was cut at its length limit."""
+    return getattr(engine, "last_finish_reason", "stop") != "length"
+
+
 def listing(chosen: Optional[str]) -> str:
     """The answer of ``/thinking`` alone: what holds in this chat. *chosen* is the
     chat's own choice, or None."""
@@ -50,7 +55,8 @@ def note(told: dict, asked: Optional[str], reply: str, model: str, *,
     """The line for a *reply* of *model* that did not go as *asked* (in_force(); None:
     nothing is known), or None. *told* keeps the last pair of model and choice it was said for, which is not
     said again until another one or a reply that went as chosen. *finished* is False for
-    an interrupted reply, whose thinking may not have begun."""
+    a reply that was interrupted or reached its length limit (ended()), whose thinking may
+    be missing or without its marks."""
     thought = has_thinking(reply)
     if asked == "on" and not thought and (not finished or thought is None):
         return None

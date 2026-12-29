@@ -237,7 +237,7 @@ test("the server's word counts, not what the page knew of Settings", async () =>
 });
 
 test("a reply that was cut off or failed, and thought although off, says so", async () => {
-  for (const [finish, mark] of [[null, "cut"], ["error", "failed"]]) {
+  for (const [finish, mark] of [[null, "cut"], ["error", "failed"], ["length", "truncated"]]) {
     const c = await boot();
     await c.fresh();
     c.choose("on");
