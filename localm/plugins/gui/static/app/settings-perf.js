@@ -3730,7 +3730,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // marks the conversation as server-compacted unless the reply failed.
   if (serverCompacted && readOk && finishReason !== "error") conv.serverCompacted = true;
   const outcome = { stopped: aborted, unreachable };
-  if (hasThinking(reasoning, full)) web.thought = true;
+  web.thought = web.thought || hasThinking(reasoning, full);
   if (pinGone) {
     dropLive();
     renderChat();
@@ -4059,7 +4059,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     saveConversations(conv);
     renderChat();
   }
-  noteThinking(reply, askedThinking, web.thought, !reply.truncated);
+  noteThinking(reply, askedThinking, web.thought, true);
   if (reply.thinkingNote) {
     saveConversations(conv);
     renderChat();

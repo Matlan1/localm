@@ -12,6 +12,7 @@ _WORDS = {"on": "on", "off": "off", "auto": "as the model does by itself"}
 # A reasoning block at the start of a reply in marks that scrub_text leaves as they are.
 _OTHER_THINKING = re.compile(r"\s*(?:\[THINK\].*\[/THINK\]|<\|START_THINKING\|>.*<\|END_THINKING\|>"
                              r"|\u25c1think\u25b7.*\u25c1/think\u25b7)", re.IGNORECASE | re.DOTALL)
+_OTHER_OPENING = re.compile(r"\s*(?:\[THINK\]|<\|START_THINKING\|>|\u25c1think\u25b7)", re.IGNORECASE)
 
 
 def saved() -> str:
@@ -34,11 +35,14 @@ def listing(chosen: Optional[str]) -> str:
     return f"thinking: {_WORDS[chosen]}" if chosen else f"thinking: as in Settings ({_WORDS[saved()]})"
 
 
-def has_thinking(text: str) -> bool:
-    """True when the raw reply *text* has a reasoning block in it."""
+def has_thinking(text: str) -> Optional[bool]:
+    """Whether the raw reply *text* has a reasoning block in it. None when it starts with
+    an opening mark that never ends."""
     from localm.textnorm import lone_think_end, scrub_text, split_think
     answer, reasoning = split_think(scrub_text(text))
-    return bool(reasoning.strip() or lone_think_end(answer) or _OTHER_THINKING.match(text))
+    if reasoning.strip() or lone_think_end(answer) or _OTHER_THINKING.match(text):
+        return True
+    return None if _OTHER_OPENING.match(text) else False
 
 
 def note(told: dict, asked: Optional[str], reply: str, model: str, *,
@@ -48,7 +52,7 @@ def note(told: dict, asked: Optional[str], reply: str, model: str, *,
     said again until another one or a reply that went as chosen. *finished* is False for
     an interrupted reply, whose thinking may not have begun."""
     thought = has_thinking(reply)
-    if asked == "on" and not thought and not finished:
+    if asked == "on" and not thought and (not finished or thought is None):
         return None
     line = None
     if asked == "on" and not thought:

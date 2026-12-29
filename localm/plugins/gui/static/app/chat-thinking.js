@@ -18,6 +18,7 @@ const TOLD_KEY = "localm.thinkingTold";
 // A reasoning block at the start of a reply in marks the page does not draw as one.
 const OTHER_THINKING = new RegExp("^\\s*(?:\\[THINK\\].*\\[/THINK\\]|<thought>.*</thought>" +
   "|<\\|START_THINKING\\|>.*<\\|END_THINKING\\|>|\u25c1think\u25b7.*\u25c1/think\u25b7)", "is");
+const OTHER_OPENING = /^\s*(?:\[THINK\]|<thought>|<\|START_THINKING\|>|\u25c1think\u25b7)/i;
 
 /** *text* when it is a choice ("on", "off", "auto"), else null. */
 export function thinkingChoice(text) {
@@ -48,21 +49,22 @@ export function showSavedThinking(conv) {
     : t("chat.thinking.savedUnknown");
 }
 
-/** True when a reply came with thinking: its *reasoning* stream, or *text* with a
- *  reasoning block in it. */
+/** Whether a reply came with thinking: its *reasoning* stream, or *text* with a
+ *  reasoning block in it. Null when *text* starts with an opening mark that never ends. */
 export function hasThinking(reasoning, text) {
-  return !!(reasoning.trim() || splitThink(text).think || OTHER_THINKING.test(text));
+  if (reasoning.trim() || splitThink(text).think || OTHER_THINKING.test(text)) return true;
+  return OTHER_OPENING.test(text) ? null : false;
 }
 
 let _told = null;   // JSON of [model, choice] of the last note, "" for none, null before it is read
 
 /** Set `reply.thinkingNote` when *reply* did not go as *asked* (a choice, or null when
- *  it is not known what was in force):
+ *  it is not known what was in force), going by *thought* (hasThinking):
  *  "without" for on and no thinking, "anyway" for off and thinking. Not for the pair of
  *  model and choice noted last; a reply that went as asked ends that. *finished* is false
  *  for a reply that did not come to its end, whose thinking may be missing. */
 export function noteThinking(reply, asked, thought, finished) {
-  if (asked === "on" && !thought && !finished) return;
+  if (asked === "on" && !thought && (!finished || thought === null)) return;
   const note = asked === "on" && !thought ? "without" : asked === "off" && thought ? "anyway" : "";
   if (_told === null) _told = chat.privacy ? "" : safeStorageGet(TOLD_KEY) || "";
   const now = note ? JSON.stringify([reply.model || "", asked]) : "";

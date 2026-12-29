@@ -253,14 +253,6 @@
    "text": "Mistral writes [THINK] and [/THINK].",
    "finished": true,
    "line": null
-  },
-  {
-   "asked": "on",
-   "model": "m",
-   "think": "",
-   "text": "[THINK] is how Mistral opens its thinking.",
-   "finished": true,
-   "line": "without"
   }
  ],
  "a stopped reply": [
@@ -344,6 +336,48 @@
    "think": "",
    "text": "hi",
    "finished": true,
+   "line": "without"
+  }
+ ],
+ "an opening mark without its end says nothing": [
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "hi",
+   "line": "without"
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "[THINK]Let me see",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "hi",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "off",
+   "text": "[THINK]Let me see",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "hi",
    "line": "without"
   }
  ]

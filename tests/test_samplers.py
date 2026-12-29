@@ -796,7 +796,7 @@ def test_a_reply_from_another_localm_keeps_the_report(monkeypatch):
     answer = _FakePeerResponse()
     answer.headers["X-Localm-Samplers"] = '{"used":["dry"],"skipped":{}}'
     monkeypatch.setattr("requests.post", lambda *a, **k: answer)
-    assert S.HEADER in peer_routing._PEER_REPLY_HEADERS
+    assert {S.HEADER, "X-Localm-Thinking"} <= set(peer_routing._PEER_REPLY_HEADERS)
     route = peer_routing.PeerRoute(model="m", instance_id="p", host="127.0.0.1",
                                    port=8123, scheme="http", api_key="stand-in-key")
 
