@@ -58,7 +58,7 @@ PYTHON_WORD_CHECKS = {
 
 #: A piece of a language file: a text in quotation marks, a comment, or what stands between them. One that does not end
 #: reaches to the end of the file, so no place is read twice.
-_PIECE = re.compile(r'(?P<text>"(?:[^"\\]|\\[\s\S]|\\\Z)*(?:"|\Z))|(?P<note>//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))|[^"/]+|/')
+_PIECE = re.compile(r'(?P<text>"(?:[^"\\]|\\[\s\S])*\\?"?)|(?P<note>//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?)|[^"/]+|/')
 _OPENED = re.compile(r"(<\w+\b[^<>]*>)([^<]*)")
 _KEPT = re.compile(r'\bdata-i18n(?:-rich)?="([^"]+)"')
 _TOLD = re.compile(r'\b(title|placeholder|aria-label)="([^"]*)"')
