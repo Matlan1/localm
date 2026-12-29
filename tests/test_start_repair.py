@@ -307,7 +307,7 @@ def test_a_missing_package_is_installed_alone_and_the_set_only_if_that_is_not_en
     monkeypatch.setattr(updater_parts, "_reinstall_deps",
                         lambda root, **kw: calls.append(kw.get("found")) or "done")
     states = iter([False, comes_back_alone])
-    monkeypatch.setattr(start_repair, "_importable", lambda root, module: next(states))
+    monkeypatch.setattr(start_repair_run, "_importable", lambda root, module: next(states))
     error = {"type": "ModuleNotFoundError", "module": "rich.table", "name": None, "file": None}
     start_repair_run._Repair(_task(install, tmp_path, error=error)).missing_package()
     assert calls[0]["names"] == ["rich"]
