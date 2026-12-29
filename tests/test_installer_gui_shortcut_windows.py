@@ -70,7 +70,7 @@ def test_a_step_that_fails_keeps_the_old_shortcut_and_says_so(tmp_path, monkeypa
     real = gui.subprocess.run
 
     def failing_save(cmd, **kw):
-        return real([*cmd[:-1], cmd[-1].replace("$l.Save();", "throw 'disk full';")], **kw)
+        return real([*cmd[:-1], cmd[-1].replace("$l.Save();", "Write-Error 'disk full';")], **kw)
 
     monkeypatch.setattr(gui.subprocess, "run", failing_save)
     said = []
