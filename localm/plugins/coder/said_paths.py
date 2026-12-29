@@ -24,6 +24,9 @@ _WHOLE_MAX = 4096
 # without shell rights runs.
 _teller: contextvars.ContextVar[Optional[Callable[[str], str]]] = contextvars.ContextVar(
     "coder_path_teller", default=None)
+# What the messages of such a call quote of a file or of the call's own text.
+_quotes: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar(
+    "coder_path_quotes", default=None)
 
 
 def _words_of(given: object) -> Iterator[str]:
@@ -64,13 +67,35 @@ def _rewritten(text: str, cwd: Path, scrub: Callable[[str], str]) -> str:
     return scrub(text)
 
 
+def quoted(fragment: str) -> str:
+    """*fragment*, which a message of localm's own quotes from a file or from the
+    call's text, unchanged; during a call of a session without shell rights
+    (``telling``) ``told`` leaves it as it is. It must hold what delimits it
+    (backticks, quotes, a line number), so that no path of the message can hold
+    it in part."""
+    quotes = _quotes.get()
+    if quotes is not None and fragment:
+        quotes.add(fragment)
+    return fragment
+
+
 def told(text: str, cwd: Path, given: object = None) -> str:
     """*text* as a session without shell rights is told it: a path below the project
     folder *cwd* written from that folder, the folder itself ".", and every other
     absolute path of this computer replaced (``pathscrub.scoped_path_scrubber``).
-    A path that stands word for word both in *text* and in *given*, the call's own
-    arguments, is put back where the result holds its rewritten form. Only words
-    of *given* are ever put back."""
+    What the running call quoted (``quoted``) stays as it is. A path that stands
+    word for word both in *text* and in *given*, the call's own arguments, is put
+    back where the result holds its rewritten form. Only words of *given* are ever
+    put back."""
+    quotes = _quotes.get()
+    if not text or not quotes:
+        return _told_plain(text, cwd, given)
+    parts = re.split("(" + "|".join(re.escape(q) for q in sorted(quotes, key=len, reverse=True)) + ")", text)
+    return "".join(part if i % 2 else _told_plain(part, cwd, given) for i, part in enumerate(parts))
+
+
+def _told_plain(text: str, cwd: Path, given: object) -> str:
+    """``told`` for a *text* that quotes nothing."""
     if not text:
         return text
     from localm.pathscrub import scoped_path_scrubber
@@ -104,15 +129,17 @@ def told_result(result, cwd: Path, given: object = None):
 @contextlib.contextmanager
 def telling(restricted: bool, cwd: Path, given: object = None) -> Iterator[None]:
     """While this runs, for a *restricted* session, ``as_told`` rewrites (``told``)
-    the lines a tool adds to its own output. *cwd* and *given* are those of the
-    call."""
+    the lines a tool adds to its own output, and ``told`` leaves what ``quoted``
+    was given as it is. *cwd* and *given* are those of the call."""
     if not restricted:
         yield
         return
     token = _teller.set(lambda line: told(line, cwd, given))
+    quotes = _quotes.set(set())
     try:
         yield
     finally:
+        _quotes.reset(quotes)
         _teller.reset(token)
 
 

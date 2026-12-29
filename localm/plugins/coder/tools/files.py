@@ -27,7 +27,7 @@ from localm.pathsafe import is_unc_or_device_path
 from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
-from ..said_paths import as_told
+from ..said_paths import as_told, quoted
 from .base import (
     DONE, NOTHING, RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
     because,
@@ -381,7 +381,7 @@ def _failing_lines_body(path: Path, text: str, rel: Optional[Path]) -> str:
         complete = False
     head = ("These lines do not parse; fix every one of them in one change:"
             if total > 1 else "This line does not parse:")
-    rows = [f"  line {n}: `{_shorten_tail(line.strip())}`"
+    rows = [f"  line {n}: {_quote_line(line.strip())}"
             for n, line in found[:_FAILING_LINES_LIMIT]]
     more = ""
     if total > _FAILING_LINES_LIMIT or not complete:
@@ -423,7 +423,7 @@ def _syntax_warning(path: Path, before: Optional[str], after: str,
     lines = after.split("\n")
     if m and 1 <= int(m.group(1)) <= len(lines):
         number = int(m.group(1))
-        where = f", at line {number}: `{lines[number - 1].strip()}`"
+        where = f", at line {number}: {quoted(f'`{lines[number - 1].strip()}`')}"
     if change == "write":
         return (f"{warn}\n(This error was already in the file before your write, "
                 f"and the content you wrote still has it{where}; fix it in the "
@@ -757,7 +757,7 @@ def overwrite_loss_refusal(rel, before: str, content: str, context: list,
     if unseen:
         count = (f"at least {len(unseen)}" if len(unseen) >= _UNSEEN_COUNT_LIMIT
                  else str(len(unseen)))
-        examples = "; ".join(f"line {n}: `{_shorten_tail(line)}`"
+        examples = "; ".join(f"line {n}: {_quote_line(line)}"
                              for n, line in unseen[:_UNSEEN_EXAMPLES])
         return (f"write_file was NOT run and {rel} is unchanged. Your content leaves "
                 f"out {count} line(s) of the file that are not in your context "
@@ -1105,7 +1105,7 @@ def _numbered_region(text: str, first_line: int, last_line: int) -> str:
     """Lines *first_line*..*last_line* (1-based, clamped) of *text*, numbered."""
     lines = text.split("\n")
     lo, hi = max(1, first_line), min(len(lines), last_line)
-    return "\n".join(f"{n:4d}: {lines[n - 1]}" for n in range(lo, hi + 1))
+    return quoted("\n".join(f"{n:4d}: {lines[n - 1]}" for n in range(lo, hi + 1)))
 
 
 def _cut_off(p: Path, text: str) -> Optional[str]:
@@ -1153,7 +1153,7 @@ def _wrapper_tag_leak(before: str, after: str) -> Optional[str]:
             and not after[ending[0].end():].strip()):
         match = ending[0]
         line = after.count("\n", 0, match.start()) + 1
-        return f"stray read_file wrapper tag `{match.group(0).strip()}` on line {line}"
+        return f"stray read_file wrapper tag {quoted(f'`{match.group(0).strip()}`')} on line {line}"
     head = _WRAPPER_HEAD_RE.search(after)
     if head and len(_WRAPPER_HEAD_RE.findall(after)) > len(_WRAPPER_HEAD_RE.findall(before)):
         line = after.count("\n", 0, head.start()) + 1
@@ -1256,6 +1256,12 @@ def _shorten_tail(line: str, width: int = 160) -> str:
     return line if len(line) <= width else "..." + line[-width:]
 
 
+def _quote_line(line: str) -> str:
+    """*line* of a file or of the call's text as a message quotes it: cut to its
+    end (``_shorten_tail``), in backticks (``said_paths.quoted``)."""
+    return quoted(f"{_quote_line(line)}")
+
+
 def _call_markup_tail(text: str) -> str:
     """The last line of *text* when it shows the model's tool call ending in
     the text (a call tag within its last three lines, or a closing quote and
@@ -1315,7 +1321,7 @@ def _unpaired_advice(low: str, number: int, lines: list[str]) -> str:
         near = _nearest_opener(lines, number, openers)
         if near and _indent_of(lines[near - 1]) != _indent_of(line):
             return (f"`{word}` has no {opener} block open at its indentation "
-                    f"({_indent_of(line)}): the nearest one above is `{lines[near - 1].strip()}` "
+                    f"({_indent_of(line)}): the nearest one above is {quoted(f'`{lines[near - 1].strip()}`')} "
                     f"on line {near}, at indentation {_indent_of(lines[near - 1])}. "
                     f"A `{word}` must start at the same indentation as that opener.")
         return (f"`{word}` closes a block that is not open here: no {opener} line "
@@ -1323,7 +1329,7 @@ def _unpaired_advice(low: str, number: int, lines: list[str]) -> str:
                 "outside the text you replaced or your change removed it.")
     if "expected 'except' or 'finally' block" in low:
         near = _nearest_opener(lines, number, ("try",))
-        where = (f"The `try:` on line {near} (`{lines[near - 1].strip()}`)" if near
+        where = (f"The `try:` on line {near} ({quoted(f'`{lines[near - 1].strip()}`')})" if near
                  else "The `try:` above")
         return (f"{where} has no `except` or `finally` after its body: the closing "
                 "clause is missing, probably because it lies outside the text you replaced.")
@@ -1365,14 +1371,14 @@ def _refusal_advice(reason: str, text: str, site: str) -> str:
             leaked = _call_markup_tail(text)
             if leaked:
                 return (
-                    f"The end of your content contains `{leaked}`, which is not "
+                    f"The end of your content contains {quoted(f'`{leaked}`')}, which is not "
                     "part of the file: it is the end of your tool call (a closing "
                     "tag, quote or braces) written into the content, so the "
                     "`content` string did not end where you meant it to. Send the "
                     "whole file again, ending at its real last line without it, and "
                     'close the `content` string with a plain `"` after that line.')
             last = next((ln.strip() for ln in reversed(text.split("\n")) if ln.strip()), "")
-            where = f" Your content ends with `{_shorten_tail(last)}`." if last else ""
+            where = f" Your content ends with {_quote_line(last)}." if last else ""
             return (
                 "The content stopped early: inside the JSON `content` string a "
                 'double quote must be written as \\" and a backslash as \\\\, '
@@ -1390,7 +1396,7 @@ def _refusal_advice(reason: str, text: str, site: str) -> str:
         number = int(m.group(1))
         lines = text.split("\n")
         if 1 <= number <= len(lines):
-            parts.append(f"The error is on line {number}: `{lines[number - 1].strip()}`.")
+            parts.append(f"The error is on line {number}: {quoted(f'`{lines[number - 1].strip()}`')}.")
             unpaired = _unpaired_advice(low, number, lines)
             if unpaired:
                 parts.append(unpaired)
@@ -1420,7 +1426,7 @@ def syntax_problem(path: Path, text: str) -> str:
     lines = text.split("\n")
     if m and 1 <= int(m.group(1)) <= len(lines):
         number = int(m.group(1))
-        parts.append(f"Line {number} reads: `{_shorten_tail(lines[number - 1].strip())}`.")
+        parts.append(f"Line {number} reads: {_quote_line(lines[number - 1].strip())}.")
     low = warn.lower()
     if any(marker in low for marker in _INDENT_ERROR_MARKERS):
         parts.append("Check that line's indentation against the lines around it.")
@@ -1471,7 +1477,7 @@ def _quote_causes(new: str) -> list[str]:
             continue
         if text.replace('\\"', "").count('"') % 2:
             notes.append("this line has an odd number of double quotes: "
-                         f"`{_shorten_tail(text.strip())}`.")
+                         f"{_quote_line(text.strip())}.")
             break
     return notes
 
@@ -1488,8 +1494,8 @@ def _header_body_cause(old: str, after: str, start: int, new: str) -> str:
     following = after[start + len(new):].lstrip("\n").split("\n", 1)[0]
     if not following.strip() or len(following) - len(following.lstrip()) <= len(header.group(1)):
         return ""
-    return (f"`old` was only the header line `{old_lines[0].strip()}`; the lines under "
-            f"it (the old body, reading `{_shorten_tail(following.strip())}` right "
+    return (f"`old` was only the header line {quoted(f'`{old_lines[0].strip()}`')}; the lines under "
+            f"it (the old body, reading {_quote_line(following.strip())} right "
             "after your text) were not part of `old`, so they stay below your `new`. "
             "Put the whole old function or block, header and body, in `old`.")
 
@@ -1590,7 +1596,7 @@ def _joined_lines_note(rel, text: str, new_text: str,
                 "too long to run a second time); read the changed lines below.")
     if not joined:
         return ""
-    rows = "\n".join(f"  line {n}: `{_shorten_tail(line.strip())}`" for n, line in joined)
+    rows = "\n".join(f"  line {n}: {_quote_line(line.strip())}" for n, line in joined)
     return (f"[line breaks] {rel}: this replacement joined lines "
             f"({_line_count(text)} -> {_line_count(new_text)} lines). "
             "These lines now hold text that was on two lines:\n" + rows + "\n"
@@ -1829,11 +1835,11 @@ def _missing_line_note(old: str, text: str) -> str:
             return ""
         return (f"Each line of `old` is in the file, but not one after the other: they are at lines {', '.join(map(str, at))}. "
                 "Put the lines between them into `old` and `new` as well, or make one edit for each place.\n")
-    note = f"This line of `old` is not in the file: `{_shorten_tail(missing.strip())}`\n"
+    note = f"This line of `old` is not in the file: {_quote_line(missing.strip())}\n"
     near = difflib.get_close_matches(missing, lines, n=1, cutoff=0.6)
     if near:
         number = lines.index(near[0]) + 1
-        note += f"The file has, at line {number}: `{_shorten_tail(near[0].strip())}`\n"
+        note += f"The file has, at line {number}: {_quote_line(near[0].strip())}\n"
     return note
 
 
@@ -1841,7 +1847,7 @@ def _edit_miss_message(path: str, old: str, text: str) -> str:
     """The 'string not found' error for an exact-string edit, including the
     closest-region hint. Shared by edit_file and edit_files so a miss reads
     the same (and stays as helpful) whichever tool the model reached for."""
-    wanted = textwrap.shorten(repr(old[:120]), width=120)
+    wanted = quoted(textwrap.shorten(repr(old[:120]), width=120))
     nearest = _closest_snippet(text, old)
     hint = f"Closest match in the file:\n{nearest}\n" if nearest else ""
     hint = _missing_line_note(old, text) + hint
@@ -1849,7 +1855,7 @@ def _edit_miss_message(path: str, old: str, text: str) -> str:
     add = ("To ADD text rather than change it, set `old` to an existing line "
            "next to where it goes and repeat that line in `new` before or after "
            "the added text")
-    add += (f" (the file's first line is {textwrap.shorten(repr(first), width=100)})."
+    add += (f" (the file's first line is {quoted(textwrap.shorten(repr(first), width=100))})."
             if first else ".")
     return (
         f"String not found in {path}.\n"

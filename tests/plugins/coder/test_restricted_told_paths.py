@@ -3,6 +3,7 @@ LocaLM's own texts; the content of files is as it is."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -97,8 +98,7 @@ def test_what_the_call_itself_wrote_stays(proj):
     agent = _agent(proj)
     said = _run(agent, "edit_file", path="src/a.py", old_string="#!/usr/bin/env python", new_string="y")
     assert not said.ok
-    if "#!" in said.output:
-        assert "#!/usr/bin/env python" in said.output
+    assert "Looking for: '#!/usr/bin/env python'" in said.output
     outside = str(proj.parent / "asked.txt")
     said = _run(agent, "read_file", path=outside)
     assert not said.ok and outside in said.output
@@ -253,3 +253,68 @@ def test_the_routes_show_the_folder_whole_to_the_owner_only(proj, monkeypatch, t
         _clean(failed.json()["detail"], proj)
         whole = client.get("/api/coder/sessions", headers={"Authorization": f"Bearer {owner}"}).json()["sessions"][0]["cwd"]
         assert Path(whole) == proj.resolve()
+
+
+# Lines of a file that read like paths of this computer.
+PATH_LINES = ["#!/usr/bin/env python3", "LOG = '/var/log/app/server.log'", "port = 8080",
+              'CONF = "/etc/nginx/nginx.conf"', "TOOL = r'C:\\Program Files\\Tool\\tool.exe'"]
+MISSED = "LOG = '/var/log/app/serve.log'\nport = 8081\nCONF = 1\nTOOL = 2"
+
+
+def _run_sh(proj) -> None:
+    (proj / "src" / "run.sh").write_text("\n".join(PATH_LINES) + "\n", encoding="utf-8")
+
+
+def _numbered(said: str, lines: list) -> None:
+    """Every numbered line *said* shows is the line of that number of *lines*."""
+    found = re.findall(r"^ *(\d+): (.*)$", said, re.M)
+    assert found, said
+    for number, text in found:
+        assert text == lines[int(number) - 1], said
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("edit_file", {"path": "src/run.sh", "old_string": MISSED, "new_string": "x"}),
+    ("edit_files", {"edits": [{"path": "src/run.sh", "old": MISSED, "new": "x"}]}),
+])
+def test_a_missed_edit_quotes_the_file_as_it_is(proj, tool, args):
+    _run_sh(proj)
+    said = _run(_agent(proj), tool, **args)
+    assert not said.ok
+    _numbered(said.output, PATH_LINES)
+    assert f"The file has, at line 2: `{PATH_LINES[1]}`" in said.output, said.output
+    assert repr(PATH_LINES[0]) in said.output, said.output
+
+
+def test_a_patch_that_does_not_apply_quotes_the_file_as_it_is(proj):
+    _run_sh(proj)
+    diff = "@@ -1,3 +1,3 @@\n #!/usr/bin/env python3\n-LOG = '/var/log/app/serve.log'\n+LOG = 1\n port = 8080\n"
+    said = _run(_agent(proj), "patch_file", path="src/run.sh", diff=diff)
+    assert not said.ok
+    _numbered(said.output, PATH_LINES)
+    assert f"reads {PATH_LINES[1]!r} where the diff has" in said.output, said.output
+
+
+def test_an_edit_the_syntax_check_refuses_quotes_the_file_as_it_is(proj):
+    lines = [PATH_LINES[1], "def f():", "    return " + PATH_LINES[4].split(" = ")[1]]
+    (proj / "src" / "app.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    said = _run(_agent(proj), "edit_file", path="src/app.py", old_string="def f():", new_string="def f(:")
+    assert not said.ok and "Edit NOT applied" in said.output, said.output
+    _numbered(said.output, [lines[0], "def f(:", lines[2], ""])
+
+
+def test_a_refused_overwrite_quotes_the_file_as_it_is(proj):
+    _run_sh(proj)
+    said = _run(_agent(proj), "write_file", path="src/run.sh", content="x = 1\n")
+    assert not said.ok
+    assert f"line 2: `{PATH_LINES[1]}`" in said.output, said.output
+
+
+def test_what_is_quoted_is_kept_and_the_rest_is_still_told(proj):
+    from localm.plugins.coder.said_paths import quoted, telling
+
+    line = f"`{proj.parent / 'other'}`"
+    with telling(True, proj):
+        said = told(f"{quoted(line)} failed in {proj / 'src' / 'a.py'}", proj)
+    assert said == f"{line} failed in {Path('src/a.py')}"
+    assert str(proj.parent) not in told(f"cannot read {proj.parent / 'other'}", proj)

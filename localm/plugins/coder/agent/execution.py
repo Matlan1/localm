@@ -1232,13 +1232,13 @@ class _ExecutionMixin:
         try:
             with using_context(self.language_context), telling(self.restricted, self.cwd, call.args):
                 result = self._execute_tool_body(call, interactive)
+                if self.restricted:     # inside: what the call quoted stays
+                    result = told_result(result, self.cwd, call.args)
         except BaseException as exc:
             self._audit_unanswered_call(call, audit_state, False,
                                         f"aborted: {type(exc).__name__}")
             raise
         else:
-            if self.restricted:
-                result = told_result(result, self.cwd, call.args)
             self._audit_unanswered_call(call, audit_state, result.ok,
                                         result.summary)
             return result
