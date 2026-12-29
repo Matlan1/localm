@@ -684,8 +684,12 @@ def _run_uvicorn_on_socket(uvicorn, app, host, port, *, log_level,
                      "IPv6 only for a :: host", host, port, e)
         _run_uvicorn_own_bind(uvicorn, host, port, config_kwargs)
         return
-    server = _register_server(
-        uvicorn.Server(uvicorn.Config(host=host, port=port, **config_kwargs)))
+    try:
+        server = _register_server(
+            uvicorn.Server(uvicorn.Config(host=host, port=port, **config_kwargs)))
+    except BaseException:
+        sock.close()
+        raise
 
     def hook():
         server.should_exit = True

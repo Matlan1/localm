@@ -552,6 +552,8 @@ class _GracefulGroup(click.Group):
             from localm.inference.backends.base import ModelRefusedError
             if isinstance(e, ModelRefusedError):
                 raise click.ClickException(str(e)) from e
+            if getattr(ctx, "invoked_subcommand", None) in _SERVER_COMMANDS:
+                _repair_start(e)
             self._report_failure(ctx, e)
             raise SystemExit(1) from e
 
@@ -992,12 +994,24 @@ def _finish_pending_component_update(command) -> None:
         _roll_back_update_at_start("the components of this update could not be installed")
 
 
+def _repair_start(error: Exception) -> None:
+    """``start_repair.handle`` for a server start that failed with *error*."""
+    try:
+        from localm import start_repair
+        start_repair.handle(error)
+    except Exception as e:
+        console.print(f"localm: the repair could not run: {type(e).__name__}: {e}", markup=False)
+
+
 def _roll_back_update_at_start(why: str) -> None:
     """Roll the last update back (``updater.rollback_last``: components and venv,
-    runtime, code) because *why*, print each step and the outcome, and exit with
-    status 1: this process runs the code the rollback replaced. Never returns."""
+    runtime, code) because *why*, print each step and the outcome, and run the command
+    again in a new process, which runs the code put back; its exit status ends this one.
+    Exits with status 1 when the rollback fails, or when this process already is that
+    second run. Never returns."""
     from rich.markup import escape
-    from localm import _version, updater
+    # Loaded before the rollback replaces the files.
+    from localm import _version, start_repair, updater
     from localm.bugreport import LocalmError
     console.print(f"[yellow]localm {escape(_version.AT_START)}: {escape(why)}; rolling the "
                   "update back ...[/yellow]")
@@ -1008,9 +1022,13 @@ def _roll_back_update_at_start(why: str) -> None:
                       f"{escape(str(e.reason))}). localm {escape(_version.read_version())} is "
                       "installed; `localm doctor` shows which parts disagree.[/red]")
         raise SystemExit(1) from None
+    if start_repair.after_rollback():
+        console.print(f"[yellow]localm {escape(_version.read_version())} and its parts were put "
+                      "back.[/yellow]")
+        raise SystemExit(1)
     console.print(f"[yellow]localm {escape(_version.read_version())} and its parts were put "
-                  "back. Run the command again.[/yellow]")
-    raise SystemExit(1)
+                  "back. Starting it again...[/yellow]")
+    start_repair.run_again(start_repair.ROLLED_BACK_ENV)
 
 
 def console_main() -> None:

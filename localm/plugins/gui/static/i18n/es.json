@@ -5828,5 +5828,7 @@
   "startNote.model_list_unread": "La lista de modelos no se ha actualizado en este arranque. Tus archivos de modelos no han cambiado.",
   "startNote.model_list_new": "La lista de modelos estaba dañada. LocaLM ha vuelto a leer la carpeta de modelos; los modelos añadidos desde otros lugares y los nombres que les pusiste ya no están en la lista.",
   "startNote.plugin_off": "El plugin {name} interrumpió el arranque y está desactivado.",
+  "startNote.files_repaired": "LocaLM ha sustituido archivos dañados ({names}). Los anteriores están en {folder}.",
+  "startNote.packages_repaired": "LocaLM ha instalado paquetes dañados o ausentes: {names}.",
   "startNote.turnOn": "Activar"
 }

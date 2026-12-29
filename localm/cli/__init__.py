@@ -23,6 +23,12 @@ from .._venvguard import require_venv
 # test_the_console_script_without_its_dependencies_shows_the_venv_message.
 require_venv()
 
+# From here on a start that fails over a damaged file or package repairs it.
+from .. import start_repair  # noqa: E402
+
+start_repair.hook()
+start_repair.take_marker()
+
 from .. import _update_parent  # noqa: E402
 
 if _update_parent.wanted(__import__("sys").argv):

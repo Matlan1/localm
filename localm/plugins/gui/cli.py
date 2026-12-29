@@ -1889,6 +1889,9 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     from localm.console import console, show_url
 
     startnotes.read_typed()
+    from localm import start_repair
+    start_repair.take_marker()
+    start_repair.tell_page()
 
     # Registered as the command ends, when a window has loaded pythonnet.
     click.get_current_context().call_on_close(

@@ -15,6 +15,7 @@ QuickEdit in the console properties for that window).
 
 from __future__ import annotations
 
+import os
 import sys
 
 from localm.debuglog import logger
@@ -176,6 +177,8 @@ def hide_console() -> bool:
             return False
         SW_HIDE = 0
         ctypes.windll.user32.ShowWindow(hwnd, SW_HIDE)
+        # Kept by a server that restarts itself: nobody sees what it asks.
+        os.environ["LOCALM_CONSOLE_HIDDEN"] = "1"
         return True
     except Exception:
         return False

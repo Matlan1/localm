@@ -57,6 +57,11 @@ def require_venv() -> None:
     missing = _missing_runtime_deps()
     if not missing:
         return
+    try:
+        from localm import start_repair
+        start_repair.handle(ModuleNotFoundError(f"No module named {missing[0]!r}", name=missing[0]))
+    except Exception as e:
+        print(f"localm: the repair could not run: {type(e).__name__}: {e}", file=sys.stderr)
     sys.exit(
         "Error: localm must be run from its virtual environment. This Python "
         f"({sys.executable}) is missing: {', '.join(missing)}. Use "

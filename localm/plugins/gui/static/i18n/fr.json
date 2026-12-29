@@ -5828,5 +5828,7 @@
   "startNote.model_list_unread": "La liste des modèles n'a pas été mise à jour à ce démarrage. Vos fichiers de modèles sont inchangés.",
   "startNote.model_list_new": "La liste des modèles était endommagée. LocaLM a relu le dossier des modèles ; les modèles ajoutés depuis d'autres emplacements et les noms personnalisés n'y figurent plus.",
   "startNote.plugin_off": "Le plugin {name} a interrompu le démarrage et est désactivé.",
+  "startNote.files_repaired": "LocaLM a remplacé des fichiers endommagés ({names}). Les anciens sont dans {folder}.",
+  "startNote.packages_repaired": "LocaLM a installé des paquets endommagés ou absents : {names}.",
   "startNote.turnOn": "Activer"
 }

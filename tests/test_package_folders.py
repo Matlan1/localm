@@ -18,6 +18,7 @@ _FOLDERS_OF_THIS_INTERPRETER = {
     "cli/plugins.py": "a command of the person",
     "updater.py": "whether localm itself was installed by pip",
     "install_manifest.py": "what an uninstall may not delete",
+    "start_repair.py": "whether this Python is the install's own; looks for no package",
     "_mp_spawn.py": "worker processes; takes sys.path of the one that starts them",
     "plugins/builtin/exllama/envsetup.py": "the folder of Python's headers, which holds no packages"}
 

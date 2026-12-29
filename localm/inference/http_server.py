@@ -7490,6 +7490,10 @@ def _remove_leftovers(app: FastAPI) -> None:
     comgr_temp.sweep()
 
 
+#: Seconds a server is up before it writes the spare copy.
+_SPARE_AFTER_S = 30.0
+
+
 def _make_lifespan():
     """The app's lifespan. Startup publishes the running loop (_server_loop),
     sweeps expired browser sessions, installs the asyncio exception handler,
@@ -7779,9 +7783,21 @@ def _make_lifespan():
 
         model_list_task = asyncio.create_task(_read_model_list_until_read())
 
+        # A server that came up writes the spare copy a later failed start is repaired
+        # from (localm.start_repair). Skipped under pytest.
+        spare_timer = None
+        if "pytest" not in sys.modules:
+            from localm import start_repair
+            start_repair.listening()
+            spare_timer = threading.Timer(_SPARE_AFTER_S, start_repair.write_spare)
+            spare_timer.daemon = True
+            spare_timer.start()
+
         try:
             yield
         finally:
+            if spare_timer is not None:
+                spare_timer.cancel()
             model_list_task.cancel()
             try:
                 await model_list_task

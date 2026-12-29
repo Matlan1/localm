@@ -27,8 +27,8 @@
 
 [[tier]]
 name = "entry"
-role = "Process entry points. python -m localm resolves to the cli; and the repair, at the start of any process, of a process record that cannot be imported, which the package root calls and which imports only from below, inside its functions. Nothing sits above this."
-units = ["__main__", "procs_repair"]
+role = "Process entry points. python -m localm resolves to the cli; and the repair, at the start of any process, of a process record that cannot be imported, which the package root calls and which imports only from below, inside its functions; and the repair itself that a failed start runs from a spare copy of LocaLM, which nothing imports. Nothing sits above this."
+units = ["__main__", "procs_repair", "start_repair_run"]
 
 [[tier]]
 name = "cli"
@@ -169,6 +169,11 @@ units = ["filetimes", "procid", "procs", "selfcmd", "sysprog"]
 name = "events"
 role = "The management-event log: an append-only record of key, login, update, config and plugin events. Imports nothing from localm and is handed the data directory by its caller, so configuration itself can record a save."
 units = ["mgmt_events"]
+
+[[tier]]
+name = "start-repair"
+role = "What a process whose start failed does about it: describe the error, run the repair from the spare copy of LocaLM and start the command again; and writing that spare copy after a server came up. Below every unit that can fail to start, the venv guard included."
+units = ["start_repair"]
 
 [[tier]]
 name = "start-conditions"
