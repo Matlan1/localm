@@ -345,7 +345,11 @@ class _Repair:
         module = (self.task["error"].get("module") or "").split(".")[0]
         if self.task["error"].get("type") != "ModuleNotFoundError" or module in ("", "localm"):
             return
-        known = json.loads((self.spare / _STATE).read_text(encoding="utf-8"))["modules"].get(module)
+        try:
+            known = json.loads((self.spare / _STATE).read_text(encoding="utf-8"))["modules"].get(module)
+        except (OSError, ValueError, LookupError, AttributeError, RecursionError) as e:
+            self.say("failed", why=f"{type(e).__name__}: {e}")
+            return
         if not known or _importable(self.root, module):
             return
         before = _installed_versions(self.root)
@@ -408,7 +412,11 @@ class _Repair:
 def run() -> int:
     """Repair the install named in the task of the environment; :data:`RESTART` when
     something changed."""
-    task = json.loads(os.environ.pop(_TASK_ENV))
+    try:
+        task = json.loads(os.environ.pop(_TASK_ENV))
+    except (ValueError, LookupError, RecursionError) as e:
+        _say(_text("en", "failed", why=f"{type(e).__name__}: {e}"))
+        return 1
     from localm.update_mechanism import restoring
     os.environ["LOCALM_HOME"] = str(restoring.data_folder(task["root"]))
     repair = _Repair(task)

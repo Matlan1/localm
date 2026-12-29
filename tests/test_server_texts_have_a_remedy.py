@@ -37,7 +37,8 @@ REMEDIES = json.loads(re.search(r"export const REMEDIES = (\{.*?\n\});", SOURCE,
 TERMINAL = ("localm/cli/", "localm/plugins/mcpserver/", "localm/plugins/coder/cli/",
             "localm/plugins/builtin/jobs/cli.py", "localm/plugins/builtin/memory/cli.py",
             "localm/plugins/gui/cli.py", "localm/media/koboldcpp/cli.py", "localm/media/sdcpp/cli.py",
-            "localm/globalcmd.py", "localm/portmux.py", "localm/inference/routes/ollama.py")
+            "localm/globalcmd.py", "localm/portmux.py", "localm/inference/routes/ollama.py",
+            "localm/start_repair.py")
 SHOWN_AS_JOB = ("localm/cli/models.py", "localm/cli/comfy.py")
 
 #: file: how many of its texts still name a command, "page" those a person can meet on

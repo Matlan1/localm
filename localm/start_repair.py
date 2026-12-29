@@ -143,7 +143,7 @@ def _language(home: Path) -> str:
     try:
         found = json.loads((home / "config.json").read_text(encoding="utf-8"))["language"]
         return found if found in _TEXT else "en"
-    except (OSError, ValueError, LookupError, TypeError):
+    except (OSError, ValueError, LookupError, TypeError, RecursionError):
         return "en"
 
 
@@ -214,7 +214,7 @@ def tell_page() -> None:
         if said.get("packages"):
             startnotes.note("packages_repaired", f"installed packages: {said['packages']}",
                             names=said["packages"])
-    except (ValueError, LookupError, AttributeError) as e:
+    except (ValueError, LookupError, AttributeError, RecursionError) as e:
         _say(f"what the repair did cannot be shown on the page: {e}")
 
 
@@ -225,7 +225,7 @@ def _listed(root: Path) -> dict:
     try:
         data = json.loads((root / _LIST).read_text(encoding="utf-8"))
         return data["files"] if isinstance(data["files"], dict) else {}
-    except (OSError, ValueError, LookupError, TypeError):
+    except (OSError, ValueError, LookupError, TypeError, RecursionError):
         return {}
 
 
