@@ -398,6 +398,16 @@ def main(
                              forget_episode_id, show_archive, restore_episode_id):
         return
 
+    # --api-key (also LOCALM_API_KEY) is the key of a server given by address or
+    # of a localm server; a run on a provider sends neither.
+    if not provider:
+        from localm.model_source_credentials import header_key
+        try:
+            api_key = header_key(api_key or "")
+        except ValueError as e:
+            print_error(f"{e} It comes from --api-key or LOCALM_API_KEY.")
+            sys.exit(2 if ci else 1)
+
     if task == "doctor":
         _run_doctor(work_dir, model, url, api_key, native_tools, port, provider,
                     verify_cmd, output_format)

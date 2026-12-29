@@ -148,7 +148,8 @@ class HttpEngine:
         credential's server runs with no stall limits."""
         h = {"Content-Type": "application/json"}
         if self._token:
-            h["Authorization"] = f"Bearer {self._token}"
+            from localm.model_source_credentials import header_key
+            h["Authorization"] = f"Bearer {header_key(self._token)}"
         client_id = self._client_id if stall_limits_apply() else "coder"
         if client_id or self._session_mode:
             from localm.audit import CLIENT_ID_HEADER, SESSION_MODE_HEADER
@@ -245,8 +246,12 @@ class HttpEngine:
         self.last_finish_reason = "stop"
 
         try:
+            headers = self._headers()
+        except ValueError as e:
+            raise RuntimeError(str(e)) from None
+        try:
             resp = requests.post(f"{self._base}/chat/completions",
-                                 json=body, headers=self._headers(),
+                                 json=body, headers=headers,
                                  stream=True, timeout=self._chat_timeout(),
                                  allow_redirects=False)
         except requests.RequestException as e:
