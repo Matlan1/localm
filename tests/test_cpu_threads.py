@@ -405,6 +405,7 @@ def test_the_server_sends_the_users_number_to_the_search_model(monkeypatch, own,
 def test_the_speech_worker_uses_it(monkeypatch):
     from localm.inference import _speech_runner
     from localm.inference.backends.llamacpp import mtmd, mtmd_gen
+    _pc(monkeypatch, Cores(6, 6), 12)
     seen = []
 
     def synth(**params):
