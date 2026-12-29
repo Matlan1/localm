@@ -117,12 +117,12 @@ def test_the_untested_backends_are_the_ones_needing_absent_hardware():
     being measured.
 
     cpu, vulkan and hip are measurable here (any machine; this project's own AMD
-    box). cuda, sycl and metal need hardware nobody here has. amd-rocm is NOT in
+    box), cuda on a rented machine. sycl and metal need hardware nobody here has. amd-rocm is NOT in
     the measured set even though this box could run it: it ships from a different
     tag series (_ROCM_TAG), so this pin's confirmation never touched it."""
     measured = {b for b, note in sl._PIN_CONFIRMATION.items()
                 if "load + generate, measured" in note}
-    assert measured == {"cpu", "vulkan", "hip"}, measured
+    assert measured == {"cpu", "vulkan", "hip", "cuda"}, measured
 
 
 # --------------------------------------------------------------------------- #

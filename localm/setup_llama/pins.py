@@ -112,7 +112,8 @@ _HIP_LINUX_TAG = "b13361"
 #
 # The asymmetry is hardware: a GitHub runner has no
 # GPU, so CI can honestly generate on cpu only. vulkan and hip are confirmed on
-# the maintainer's box. cuda, sycl and metal need hardware nobody here has.
+# the maintainer's box, cuda on a rented machine. sycl and metal need hardware nobody
+# here has.
 #
 # What every entry DOES rest on, including the untested ones, is the byte-
 # identity above: the ABI/struct compatibility that broke in the incident this
@@ -129,8 +130,9 @@ _PIN_CONFIRMATION = {
     #     python scripts/confirm_llama_runtime.py --tag <_PINNED_TAG> --backend cuda --receipt <file>.json
     # and on a PASS, change this entry to the same "load + generate, measured
     # (<platform>, <card>)" shape as "cpu"/"vulkan" above, citing the receipt.
-    # Maintainer-run, occasional cadence.
-    "cuda": "ABI only (shared llama library); generation NOT measured - no NVIDIA hardware",
+    # Without a PASS: "ABI only (shared llama library); generation NOT measured".
+    "cuda": "load + generate, measured (Linux x64, NVIDIA RTX PRO 4000 Blackwell; the "
+            "runtime registered a CUDA0 GPU device, with each of the three CUDA packages)",
     "sycl": "ABI only (shared llama library); generation NOT measured - no Intel GPU",
     "hip": "load + generate, measured (Windows x64, AMD RX 9070 XT / gfx1201; the "
            "runtime registered a ROCm0 GPU device, with AMD's ROCm libraries added by "
