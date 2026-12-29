@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from itertools import accumulate, islice
 from typing import Any, Callable, Iterator, Optional
 
-from . import grammars, languages
+from . import grammars, languages, textfile
 from .languages.queries import QUERIES
 
 # The kinds of a place, in the order an answer shows them.
@@ -313,7 +313,7 @@ def read_code(data: bytes, ending: str, late: Callable[[], bool], seconds: float
 
 def line_starts(text: str) -> list[int]:
     """Where each line of *text* begins in its UTF-8 bytes, and the end; lines as read_file counts them."""
-    return [0, *accumulate(len(line.encode("utf-8", "replace")) for line in text.splitlines(keepends=True))]
+    return [0, *accumulate(len(line.encode("utf-8", "replace")) for line in textfile.lines(text, keepends=True))]
 
 
 def _word(node: Any) -> str:

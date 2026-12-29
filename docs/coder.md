@@ -210,6 +210,11 @@ In the terminal, end a line with `\` to continue on the next one. Pasted text wi
 **files** on the page, or `/changes` and `/diff` in the terminal, show what changed in this session. **undo** or `/undo` reverts the
 last change the agent made to files, and you can repeat it. It does not revert commands or commits.
 
+### Line numbers
+
+The agent sees the number of each line it reads, so it can name the right one. The numbers never get into your file by themselves. If you
+want them there, say so. In rare cases a line of your own that looks like a numbered copy is refused once, and the agent sends it again.
+
 ### Text encodings
 
 A change keeps the file's encoding, byte order mark and line endings. Every line you did not ask to change keeps its bytes.

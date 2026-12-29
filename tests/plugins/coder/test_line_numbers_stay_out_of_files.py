@@ -130,7 +130,7 @@ def test_a_read_shows_the_number_of_each_line_and_a_person_sees_none(tmp_path, r
 @pytest.mark.parametrize("part", [{}, {"offset": 500, "limit": 3000}])
 def test_a_read_that_is_cut_has_the_right_numbers_on_both_sides(tmp_path, length, part):
     lines = [f"{n} ".ljust(length, "x") for n in range(1, 6001)]
-    (tmp_path / "f.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (tmp_path / "f.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     result = tool_read_file(tmp_path, "f.txt", **part)
     body = result.output.split("<content>\n", 1)[1].split("\n</content>")[0]
     shown = [(int(number), text) for number, tab, text in (line.partition("\t") for line in body.split("\n")) if tab]
@@ -141,12 +141,39 @@ def test_a_read_that_is_cut_has_the_right_numbers_on_both_sides(tmp_path, length
     assert first - 1 in whole and last + 1 in whole and not any(first < number < last for number in whole)
 
 
-def test_a_read_that_is_cut_stays_within_its_room(tmp_path):
-    """Short lines, whose numbers take as much room as the text: with the notices, no more than a read of one long line."""
-    (tmp_path / "short.txt").write_text("abcd\n" * 6000, encoding="utf-8")
-    (tmp_path / "long.txt").write_text("x" * 30_000, encoding="utf-8")
-    short, long = (len(tool_read_file(tmp_path, name).output) for name in ("short.txt", "long.txt"))
-    assert short <= long + 60
+@pytest.mark.parametrize("text", ["abcd\n" * 6000, "x" * 30_000, "a\n" * 3000 + "y" * 60_000 + "\n" + "b\n" * 3000, "a\n" * 9 + "z" * 20_000],
+                         ids=["short lines", "one line", "a long one between short ones", "a long one at the end"])
+def test_a_read_that_is_cut_stays_within_its_room(tmp_path, text):
+    """8,000 characters with the numbers, and the notices about the cut."""
+    (tmp_path / "f.txt").write_text(text, encoding="utf-8", newline="\n")
+    output = tool_read_file(tmp_path, "f.txt").output
+    assert 7_800 < len(output) < 8_500
+    for line in output.split("<content>\n", 1)[1].split("\n"):
+        number, tab, shown = line.partition("\t")
+        assert not tab or text.split("\n")[int(number) - 1].startswith(shown)
+
+
+def test_a_cut_read_sends_nobody_to_a_kept_copy_with_other_numbers(tmp_path):
+    (tmp_path / "f.txt").write_text("line of text\n" * 6000, encoding="utf-8")
+    _agent_, said = _session(tmp_path, [_xml("read_file", path="f.txt", offset=1001, limit=4000)], {})
+    assert "re-read specific parts with read_file(path, offset=" in said and "read_output(id=" not in said
+
+
+def test_every_answer_gives_a_line_the_same_number(tmp_path):
+    """A form feed and the separators of Unicode end no line, in no tool."""
+    source = "a = 1\n\x0c\ndef f():\n    return 'x\u2028y\x85z'\n\n\ndef g():\n    return f()\n"
+    (tmp_path / "s.py").write_text(source, encoding="utf-8", newline="\n")
+    said = {name: _session(tmp_path, [_xml(name, **args)], {})[1] for name, args in (
+        ("read_file", {"path": "s.py"}), ("grep", {"pattern": "def g", "path": "s.py"}), ("outline_file", {"path": "s.py"}), ("find_references", {"name": "f"}))}
+    assert "\n3\tdef f():\n4\t    return 'x\u2028y\x85z'\n5\t\n" in said["read_file"] and "7: def g():" in said["grep"]
+    assert "L3-4  def f()" in said["outline_file"] and "L7-8  def g()" in said["outline_file"]
+    assert "s.py:8 in g: return f()" in said["find_references"] and "s.py:3: def f():" in said["find_references"]
+
+
+def test_a_file_with_a_separator_of_unicode_can_be_written_whole(tmp_path):
+    before = '{"t": "one\u2028two", "n": 1}\n'
+    _agent_, said = _session(tmp_path, [_xml("read_file", path="d.json"), _xml("write_file", path="d.json", content=before.replace("1", "7"))], {"d.json": before})
+    assert _text(tmp_path / "d.json") == before.replace("1", "7") and "not in your context" not in said
 
 
 @pytest.mark.parametrize("text, bare", [
@@ -212,11 +239,13 @@ def test_a_row_more_in_a_table_is_written(tmp_path):
 
 
 def test_a_table_with_ids_loses_only_the_numbers_of_the_search(tmp_path):
-    """Most lines were shown so, one was not: the whole call is refused, and without the numbers it is written."""
-    grep = _xml("grep", pattern="n", path="a.tsv")
-    mixed = _xml("write_file", path="b.tsv", content="   1: 1\tAnna\n   2: 2\tBen\n   3: total\n")
-    _agent_, said = _session(tmp_path, [grep, mixed, _xml("write_file", path="b.tsv", content="1\tAnna\n2\tBen\ntotal\n")], {"a.tsv": _TABLE})
-    assert said.count(_REFUSED) == 1 and _text(tmp_path / "b.tsv") == "1\tAnna\n2\tBen\ntotal\n"
+    """Two lines were shown so, the third was not: with a number on each line they are taken off, and where the third has none
+    the whole call is refused."""
+    grep, wanted = _xml("grep", pattern="n", path="a.tsv"), "1\tAnna\n2\tBen\ntotal\n"
+    calls = [_xml("write_file", path=name, content="   1: 1\tAnna\n   2: 2\tBen\n" + last) for name, last in (("b.tsv", "   3: total\n"), ("c.tsv", "total\n"))]
+    _agent_, said = _session(tmp_path, [grep, *calls], {"a.tsv": _TABLE})
+    assert said.count(_OFF) == 1 and _text(tmp_path / "b.tsv") == wanted
+    assert said.count(_REFUSED) == 1 and not (tmp_path / "c.tsv").exists()
 
 
 @pytest.mark.parametrize("glob", ["/*.py", ".", "//nohost/share/x"])

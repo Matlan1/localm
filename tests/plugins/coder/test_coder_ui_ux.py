@@ -363,7 +363,7 @@ class TestReplAtMentionsAndPaste:
             "Check @sample.py:2-3 and ignore @property decorator", tmp_path
         )
         assert '<attached_file path="sample.py:2-3">' in expanded
-        assert "b = 2\nc = 3" in expanded
+        assert "2\tb = 2\n3\tc = 3" in expanded
         assert "a = 1" not in expanded
 
     def test_expand_at_mentions_blocks_outside_cwd(self, tmp_path):

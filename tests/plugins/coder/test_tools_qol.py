@@ -70,8 +70,8 @@ class TestReadFileTruncationNamesTheMissingLines:
 
     @pytest.fixture
     def forty(self, tmp_path):
-        # 1000 lines of exactly 40 characters. With the numbers they are 43893, so
-        # 7290 of the 40000 fit into the 8000 a read shows: 3645 at each end.
+        # 1000 lines of exactly 40 characters. With their numbers they are 42 to 45
+        # characters, and a read shows 4000 at each end: 93 lines and 90 lines.
         text = "".join(f"line {i:04d}".ljust(39, ".") + "\n" for i in range(1, 1001))
         (tmp_path / "f.txt").write_text(text, encoding="utf-8")
         return tmp_path
@@ -79,20 +79,20 @@ class TestReadFileTruncationNamesTheMissingLines:
     def test_full_read_names_the_missing_range(self, forty):
         r = tool_read_file(forty, "f.txt")
         assert r.truncated
-        assert "91\tline 0091" in r.output and "\n910\tline 0910" in r.output
-        assert "line 0093" not in r.output.split("[file truncated")[0]
-        assert "lines 92-909 of 1000 are missing" in r.output
-        assert "offset=92" in r.output
+        assert "93\tline 0093" in r.output and "\n911\tline 0911" in r.output
+        assert "line 0095" not in r.output.split("[file truncated")[0]
+        assert "lines 94-910 of 1000 are missing" in r.output
+        assert "offset=94" in r.output
         assert "re-read specific parts" in r.output
 
     def test_a_cut_inside_a_line_counts_that_line_as_missing(self, tmp_path):
         text = "".join(f"line {i:04d}".ljust(47, ".") + "\n" for i in range(1, 1001))
         (tmp_path / "g.txt").write_text(text, encoding="utf-8")
         r = tool_read_file(tmp_path, "g.txt")
-        # 48-character lines: the 3699-character head stops 3 characters into
-        # line 78, and the tail (from character 44301) starts 45 characters
-        # into line 923, so both of those lines are cut short.
-        assert "lines 78-923 of 1000 are missing" in r.output
+        # Lines of 50 to 53 characters with their numbers: the 4000-character head
+        # stops inside line 79, and the 4000 at the end begin inside line 924, so
+        # both of those lines are missing.
+        assert "lines 79-924 of 1000 are missing" in r.output
 
     def test_a_truncated_slice_names_file_line_numbers(self, forty):
         r = tool_read_file(forty, "f.txt", offset=200, limit=400)

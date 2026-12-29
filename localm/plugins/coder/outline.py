@@ -8,7 +8,7 @@ parser could not read, and a file without a grammar or one that takes too
 long, goes through a regex scan that finds declaration lines by shape and
 estimates each end line from indentation; the result says so.
 
-Line numbers are 1-based and follow ``str.splitlines`` - the same line
+Line numbers are 1-based and follow ``textfile.lines`` - the same line
 breaking ``read_file`` uses for its offset/limit - so a span can be passed to
 ``read_file`` as is.
 
@@ -27,7 +27,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
-from . import grammars, languages, uses
+from . import grammars, languages, textfile, uses
 
 
 @dataclass(frozen=True)
@@ -135,33 +135,6 @@ def _py_collect(body: list[ast.stmt], depth: int, in_class: bool,
             _py_collect_match(node, depth, in_class, out)
 
 
-_AST_LINE_BREAK = re.compile(r"\r\n|\r|\n")
-
-
-def _line_translator(text: str):
-    """A function mapping an ``ast`` line number to the line number
-    ``str.splitlines`` (and so ``read_file``) gives the same position, or None
-    when the two agree for this text.
-
-    ``ast`` breaks lines only at \\n, \\r and \\r\\n; ``splitlines`` also breaks
-    at form feed, vertical tab, the file/group/record separators, NEL and the
-    Unicode line and paragraph separators."""
-    ast_starts = [0] + [m.end() for m in _AST_LINE_BREAK.finditer(text)]
-    split_starts = [0]
-    for piece in text.splitlines(keepends=True):
-        split_starts.append(split_starts[-1] + len(piece))
-    split_starts.pop()
-    if ast_starts[:len(split_starts)] == split_starts and \
-            len(ast_starts) - len(split_starts) <= 1:
-        return None
-
-    def translate(lineno: int) -> int:
-        offset = ast_starts[min(lineno, len(ast_starts)) - 1]
-        return bisect_right(split_starts, offset)
-
-    return translate
-
-
 def _outline_python_ast(text: str) -> list[OutlineEntry] | None:
     """Exact outline, or None when *text* does not parse as Python."""
     try:
@@ -175,11 +148,7 @@ def _outline_python_ast(text: str) -> list[OutlineEntry] | None:
         _py_collect(tree.body, 0, False, out)
     except RecursionError:
         return None
-    translate = _line_translator(text)
-    if translate is None:
-        return out
-    return [OutlineEntry(e.kind, e.text, translate(e.start), translate(e.end), e.depth)
-            for e in out]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +200,7 @@ def _regex_declarations(lines: list[str], lang: str) -> list[tuple[int, int, str
 
 
 def _outline_regex(text: str, lang: str) -> list[OutlineEntry]:
-    lines = text.splitlines()
+    lines = textfile.lines(text)
     decls = _regex_declarations(lines, lang)
     out: list[OutlineEntry] = []
     stack: list[int] = []        # indentation of each enclosing declaration
@@ -339,7 +308,7 @@ def _by_pattern(text: str, lang: str, root: Any, rows: set[int], starts: list[in
                 late: Callable[[], bool]) -> dict[int, _Found]:
     """What the regex scan finds outside of the lines of *read*, where the parser does not know what
     stands there: a line it could not read (*rows*), a macro, or in a file with errors text or a mere name."""
-    lines, known, found = text.splitlines(), {bisect_right(starts, at) for at in read}, {}
+    lines, known, found = textfile.lines(text), {bisect_right(starts, at) for at in read}, {}
     for e in _outline_regex(text, lang):
         if late():
             raise TimeoutError

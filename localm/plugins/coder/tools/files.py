@@ -80,10 +80,10 @@ def _render_notebook(nb: dict) -> str:
 
 
 def _line_count(text: str) -> int:
-    """Lines in *text* as read_file slices them (``str.splitlines``): a final
+    """Lines in *text* as read_file slices them (``textfile.lines``): a final
     newline ends the last line instead of starting another. An empty text is
     one empty line."""
-    return max(1, len(text.splitlines()))
+    return max(1, len(textfile.lines(text)))
 
 
 def _brackets_balanced(text: str) -> bool:
@@ -527,15 +527,9 @@ def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
     return notes
 
 
-def _truncation_note(text: str, first_line: int, total_lines: int,
-                     max_chars: int) -> str:
-    """The notice after *text*, read from line *first_line* on, was cut to its
-    head and tail by _truncate: the lines that did not arrive in full, so the
+def _truncation_note(first: int, last: int, total_lines: int) -> str:
+    """The notice behind a read that was cut: its lines *first* to *last* did not arrive in full, so the
     next read can go straight to them."""
-    half = max_chars // 2
-    tail = len(text) - half
-    first = first_line + text.count("\n", 0, half)
-    last = first_line - 1 + text.count("\n", 0, tail) + (text[tail - 1] != "\n")
     return (f"\n[file truncated - lines {first}-{last} of {total_lines} are missing "
             "or cut short above; re-read specific parts with read_file(path, "
             f"offset={first}, limit=<lines>), or grep for what you need]")
@@ -544,26 +538,20 @@ def _truncation_note(text: str, first_line: int, total_lines: int,
 _NUMBERED = "\n[LocaLM put a number and a tab before each line; the file itself has neither.]"
 
 
-def _with_numbers(text: str, first_line: int) -> str:
-    """*text* with the number of each line and a tab before it, counted from *first_line* on."""
-    return "".join(f"{n}\t{line}" for n, line in enumerate(text.splitlines(keepends=True), first_line))
-
-
 def _shown_text(text: str, first_line: int, total_lines: int, budget: int) -> tuple[str, bool]:
-    """*text*, read from line *first_line* on, as read_file shows it, and whether it was cut: each line behind its number,
-    within *budget* characters with the numbers, and the notice of the lines a cut leaves out."""
-    if not text:
-        return "", False
-    numbers = len(_with_numbers(text, first_line)) - len(text)
-    room = budget if len(text) + numbers <= budget else budget * len(text) // (len(text) + numbers)
-    output, trunc = _truncate(text, room)
-    if not trunc:
-        return _with_numbers(text, first_line), False
-    half = room // 2
-    cut, *rest = text[-half:].splitlines(keepends=True)         # the end begins inside of a line
-    return (_with_numbers(text[:half], first_line) + output[half:-half] + cut
-            + _with_numbers("".join(rest), first_line + len(text.splitlines()) - len(rest))
-            + _truncation_note(text, first_line, total_lines, room)), True
+    """*text*, read from line *first_line* on, as read_file shows it, and whether it was cut: each line behind its number
+    and a tab. Longer than *budget* characters it is its beginning and its end, from the start of a line on where there is
+    one, with a notice of the lines between them."""
+    shown = "".join(f"{n}\t{line}" for n, line in enumerate(textfile.lines(text, keepends=True), first_line))
+    if len(shown) <= budget:
+        return shown, False
+    half = budget // 2
+    start = shown.find("\n", len(shown) - half - 1) + 1
+    whole = 0 < start < len(shown)
+    if not whole:                                   # the end lies in the last line, behind its number
+        start = max(len(shown) - half, shown.index("\t", shown.rfind("\n", 0, len(shown) - half) + 1) + 1)
+    return (f"{shown[:half]}\n\n... [{start - half} chars truncated] ...\n\n{shown[start:]}"
+            + _truncation_note(first_line + shown.count("\n", 0, half), first_line + shown.count("\n", 0, start) - whole, total_lines)), True
 
 
 def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
@@ -616,9 +604,9 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
             return ToolResult.error(
                 f"offset {start} is past the end of {rel} ({total_lines} lines)")
         count = int(limit) if limit else total_lines
-        # splitlines() returns [] for an empty file; the fallback supplies the single
-        # empty line _line_count reports.
-        all_lines = raw.splitlines(keepends=True) or [""]
+        # An empty file has no line; the fallback supplies the single empty line
+        # _line_count reports.
+        all_lines = textfile.lines(raw, keepends=True) or [""]
         sliced = all_lines[start - 1:start - 1 + count]
         end = start + len(sliced) - 1
         text = "".join(sliced)

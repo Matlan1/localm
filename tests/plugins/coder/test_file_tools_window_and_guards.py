@@ -53,7 +53,7 @@ def test_read_file_returns_a_whole_file_when_the_window_is_large(tmp_path):
     text = _big_source(tmp_path)
     res = _read(_make_agent(tmp_path, 32_768))
     assert res.ok and not res.truncated
-    assert text in res.output
+    assert "".join(f"{n}\t{line}" for n, line in enumerate(text.splitlines(keepends=True), 1)) in res.output
     assert "truncated" not in res.summary
 
 

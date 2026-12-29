@@ -12,7 +12,7 @@ from typing import Callable, Iterable, NamedTuple, Optional
 NUMBERING = frozenset({"grep", "read_output", "edit_file", "edit_files", "patch_file", "search_replace"})
 _FORM = re.compile(r"( *)(\d{1,7})(\t|: )(.*)")
 # A file as read_file shows it, also to a sub-agent and where a person attached it.
-_READ = re.compile(r"(?s)</lines>\n<content>\n(.*?)\n</content>")
+_READ = "</lines>\n<content>\n"
 _COUNTED = re.compile(r"\d+\b")
 _LIKE = 0.5             # from this likeness on (1 is the same) a line is a changed form of another
 _COMPARED = 80          # characters of a line that are compared
@@ -54,8 +54,8 @@ def shown_lines(messages: Iterable[str]) -> Shown:
             texts[one.text] = None
 
     for message in messages:
-        for text in _READ.findall(message):
-            for line in text.split("\n"):
+        for text in message.split(_READ)[1:]:
+            for line in text.partition("\n</content>")[0].split("\n"):
                 keep(line)
         for block in message.split('<tool_result name="')[1:]:
             tool, lines = block.partition('"')[0], block.partition("\n</tool_result>")[0].split("\n")
