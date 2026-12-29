@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What a sentence of the person says about running tests or programs, in German, Spanish and
-French: an order to run nothing (``orders``) or to run the tests after all (``lifts``).
-Only plain sentences count: the start of a clause, a verb of running, a negation, what is
-meant, and the end of the clause. English is read in run_end.py."""
+"""What a sentence of the person says about running tests or programs: an order to run nothing
+in German, Spanish and French (``orders``; English is read in run_end.py), and in these and
+English that the tests are to run after all (``lifts``). Only plain sentences count. In doubt
+an order that was given stays."""
 
 from __future__ import annotations
 
@@ -26,8 +26,8 @@ class Said(NamedTuple):
     tool: str = ""         # the program it names
 
 
-_UNIT = r"(?:unit[- ]?|integrations?[- ]?|e2e[- ]?)?"
-_TOOL = r"(?P<tool@>[\w./:-]+(?: [\w:-]+)?)"
+_UNIT = r"(?:unit[- ]?)?"
+_TOOL = r"(?P<tool@>[\w./:-]{1,40}(?: [\w:-]{1,40})?)"
 
 
 def _any(*parts: str) -> str:
@@ -48,17 +48,17 @@ _D_WHAT = _any(rf"(?P<t@>{_D_NO_TESTS}|{_D_TESTS}{_D_FILL} nicht)", rf"(?P<n@>{_
                _TOOL + _D_FILL + " nicht")
 _D_DO = r"(?:auszufuhren|auszufuehren|ausfuhren|ausfuehren|zu starten|starten|laufen zu lassen|laufen lassen)"
 _GERMAN = _any(
-    rf"fue?hre?n?(?: sie)?{_D_FILL} {_nth(_D_WHAT, 1)}{_D_FILL} aus",
-    rf"starten?(?: sie)?{_D_FILL} {_nth(_D_WHAT, 2)}",
-    rf"lass(?:e|t|en sie)?{_D_FILL} {_nth(_D_WHAT, 3)}{_D_FILL} (?:durch)?laufen",
+    rf"fue?hr(?:en sie|e)?{_D_FILL} {_nth(_D_WHAT, 1)}{_D_FILL} aus",
+    rf"start(?:en sie|e)?{_D_FILL} {_nth(_D_WHAT, 2)}",
+    rf"lass(?:en sie|e|t)?{_D_FILL} {_nth(_D_WHAT, 3)}{_D_FILL} (?:durch)?laufen",
     rf"(?:(?:du|sie) (?:sollst|sollen|brauchst|brauchen|musst|mussen|darfst|durfen){_D_FILL} )?{_nth(_D_WHAT, 4)}{_D_FILL} {_D_DO}",
     r"teste (?:(?:es|das) nicht|nichts)(?P<t5>)")
 _D_LIFT = _any(
-    rf"fue?hre?n?(?: sie)?{_D_FILL} {_D_TESTS}{_D_FILL} aus", rf"starten?(?: sie)?{_D_FILL} {_D_TESTS}", rf"lass(?:en sie)?{_D_FILL} {_D_TESTS}{_D_FILL} (?:durch)?laufen",
+    rf"fue?hr(?:en sie|e)?{_D_FILL} {_D_TESTS}{_D_FILL} aus", rf"start(?:en sie|e)?{_D_FILL} {_D_TESTS}", rf"lass(?:en sie)?{_D_FILL} {_D_TESTS}{_D_FILL} (?:durch)?laufen",
     rf"(?:(?:du|sie) (?:kannst|konnen|darfst|durfen)|(?:kannst|konntest) du|konn?t?en sie){_D_FILL} {_D_TESTS}{_D_FILL} (?:ausfuhren|ausfuehren|starten|laufen lassen)")
 
 # Spanish
-_S_TESTS = (rf"(?:(?:las|los|mis|nuestr[ao]s|tus|la|ningun|ninguna|todas las|todos los) )?{_UNIT}(?:tests?|pruebas?|suite)(?: unitari[ao]s| de (?:tests|pruebas|integracion))?")
+_S_TESTS = (rf"(?:(?:las|los|mis|nuestr[ao]s|tus|la|ningun|ninguna|todas las|todos los) )?{_UNIT}(?:tests?|pruebas?|suite)(?: unitari[ao]s| de (?:tests|pruebas))?")
 _S_NOTHING = r"(?:nada|ningun (?:comando|programa|script|codigo)|ninguna orden|comandos|codigo|programas)"
 _S_WHAT = _any(rf"(?P<t@>{_S_TESTS})", rf"(?P<n@>{_S_NOTHING})", _TOOL)
 _S_YOU = r"(?:ejecut(?:es|e)|corr(?:as|a)|lan(?:ces|ce)|inici(?:es|e)|pas(?:es|e)(?= (?:l[ao]s |ningun|tests|pruebas)))"
@@ -68,7 +68,7 @@ _SPANISH = _any(
     rf"no (?:me )?{_S_YOU} {_nth(_S_WHAT, 1)}", rf"no (?P<them2>l[ao]s) {_S_YOU}", rf"no {_S_DO} {_nth(_S_WHAT, 3)}",
     rf"{_S_NEED} (?:{_S_DO}|que (?:me )?{_S_YOU}) {_nth(_S_WHAT, 4)}")
 _S_LIFT = _any(
-    rf"(?:ejecut[ae]|corr[ea]|lan[zc][ae]|pas[ae])(?: ahora| ya)? {_S_TESTS}",
+    rf"(?:ejecut[ae]|corr[ea]|lan[zc][ae])(?: ahora| ya)? {_S_TESTS}",
     rf"(?:ya |ahora )?(?:puedes|puede|podrias|podria)(?: ahora| ya)? {_S_DO}(?: ahora| ya)? {_S_TESTS}")
 
 # French
@@ -86,57 +86,78 @@ _F_LIFT = _any(
     rf"(?:(?:re)?lance[sz]?|execute[sz]?)(?: maintenant)? {_F_TESTS}",
     rf"(?:tu peux|vous pouvez|peux-tu|pouvez-vous|tu pourrais)(?: maintenant)? (?:re)?{_F_DO}(?: maintenant)? {_F_TESTS}")
 
+# English
+_E_LIFT = (r"(?:(?:you can|you may|can you|could you|would you|go ahead and)(?: now| please)? )?(?:re-?)?run (?:(?:all|of|the|my|your|our|these|unit|full|whole) ){0,4}"
+           r"(?:tests?|suite|pytest|it|them|everything)")
+
 _STARTS = (r"(?:^[-* ]*|[,;(!\u00a1] ?|(?P<colon>:) ?|(?<=\w) - |\b(?:und|aber|bitte|also|dann|jetzt|nun|oder|y|pero|ahora|luego|por favor|et|mais|puis|alors|maintenant"
            r"|surtout|merci|s'il te plait|s'il vous plait|stp|svp),? )")
 _LATER = (r"(?:bitte|jetzt|diesmal|hier|noch|mehr|danke|por favor|ahora|todavia|aun|aqui|en absoluto|esta vez|de momento|por ahora|gracias|maintenant|cette fois|du tout"
           r"|ici|encore|merci|s'il te plait|s'il vous plait|stp|svp|pour l'instant|pour le moment)")
 _ENDS = (rf"(?=(?: {_LATER}){{0,2}} ?(?:$|[.!?;:,)-]|(?:und|oder|sondern|aber|weil|denn|da|damit|bis ich|um|y|ni|o|pero|sino|porque|para|hasta que (?:yo|te)|et|ni|ou|mais|car|parce que|pour"
          r"|jusqu'a ce que je)\b))")
-# What follows an order and narrows it to a part or a time.
+# What follows an order and narrows it to a part or a time, or goes on with what is meant.
 _NARROW = re.compile(
-    rf"(?: {_LATER}){{0,2}},? ?(?:und |aber |sondern |y |pero |sino |et |mais )?(?:die|das|den|der|was|welche[rs]?|wenn|falls|bevor|ehe|bis(?! ich)|ausser|sofern|solange"
-    r"|que|si|cuando|salvo|excepto|antes|hasta que(?! (?:yo|te))|quand|sauf|avant|tant que|qui|jusqu'a ce que(?! je)|(?:nur|solo|solamente|unicamente|seulement|uniquement|juste)\b[^.]{0,60}(?:tests?|pruebas?|\.\w))\b")
+    rf"(?: {_LATER}){{0,2}},? ?(?:(?:y|et) (?:el|la|los|las|le|les|l')|(?:und |aber |sondern |y |pero |sino |et |mais )?(?:die|das|den|der|was|welche[rs]?|wenn|falls|bevor|ehe"
+    r"|bis(?! ich)|ausser|ohne|sin|sans|sofern|solange|que|si|cuando|salvo|excepto|antes|hasta que(?! (?:yo|te))|quand|sauf|avant|tant que|qui|jusqu'a ce que(?! je)"
+    r"|(?:nur|solo|solamente|unicamente|seulement|uniquement|juste)\b[^.]{0,60}(?:tests?|pruebas?|\.\w)))\b")
+_INSTEAD = re.compile(r" ?,? ?(?:sondern|sino|mais)\b")
 # A sentence that sets a condition, asks, or tells what somebody says.
 _NO_ORDER = re.compile(
-    r"\b(?:wenn|falls|sobald|warum|wieso|ob|sagt|steht|meldet|schreibt|si|cuando|por que|dice|pone|dit|quand|lorsque|pourquoi|indique|affiche)\b")
+    r"\b(?:wenn|falls|sobald|solange|bevor|nachdem|warum|wieso|ob|sagt|steht|meldet|schreibt|si|cuando|mientras|antes de|por que|dice|pone|dit|quand|lorsque|tant que|avant"
+    r"|pourquoi|indique|affiche|en caso|im fall|en cas)\b")
 # What stands before the colon of a text that is to be written or shown.
-_TEXT = re.compile(r"\b(?:schreib\w*|text|satz|meldung|hinweis|kommentar|readme|doku\w*|gib|zeig\w*|druck\w*|escrib\w*|texto|frase|mensaje|comentario|muestra|imprim\w*|anade|ecri\w*|texte"
-                   r"|phrase|message|commentaire|ajoute\w*|option|opcion|flag|bug|fehler|error|erreur)\b")
-# What describes a feature; an infinitive after it is no order.
-_FEATURE = re.compile(r"\b(?:soll|sollen|sollte|muss|mussen|um|option|schalter|knopf|modus|flag|debe|deben|deberia|para|opcion|boton|modo|doit|doivent|pour|bouton|mode)\b")
+_TEXT = re.compile(r"\b(?:schreib\w*|text|satz|meldung|hinweis|kommentar|readme|doku\w*|gib|zeig\w*|druck\w*|ubersetz\w*|escrib\w*|texto|frase|mensaje|comentario|muestra|imprim\w*"
+                   r"|anade|traduc\w*|ecri\w*|texte|phrase|message|commentaire|ajoute\w*|tradui\w*|commit\w*|tit(?:el|le|re|ulo)|option|opcion|flag|bug|fehler|error|erreur)\b")
 _TESTS_BEFORE = re.compile(r"\b(?:\w*tests?|testsuite|pruebas?|suite)\b")
-# Who does something: the French and Spanish imperative reads like "he runs".
-_SUBJECT = re.compile(r"[-* ]*(?!les (?:\w+ )?tests? )(?:le|la|les|l'|il|elle|on|ca|cela|mon|ma|mes|notre|ce|cette|un|une|el|los|las|mi|mis|este|esta|esto|una|nuestro|nuestra)\b")
-_NOT = re.compile(r"\b(?:nicht|kein\w*|nie|ohne|ich|wir|selbst|selber|erst|no|nunca|sin|yo|nosotros|mismo|misma|ne|pas|jamais|sans|je|nous|n)\b")
+_INFINITIVE = re.compile(rf"(?!(?:du|sie) ).*{_D_DO}$|no \w+r\b|ne (?:pas|jamais|rien) \w+r\b")
+_POLITE = re.compile(r"[-* ]*(?:(?:bitte|also|ok|okay|por favor|vale|surtout|merci|important|wichtig|importante),?:? )*")
+# The verb form of the order is also the one of "he runs" or "I run".
+_ALSO_HE = re.compile(r"no (?:me |l[ao]s )?(?:ejecute|corra|lance|inicie|pase)\b|(?:ne |n')?(?:les |la )?(?:re)?(?:lance|execute|demarre)\b")
+_WHO = re.compile(r"\b(?:ich|wir|que|qu|qui|yo|je)\b|^(?:ist|sind|war|hat|haben|gibt|kommt|fehlt)\b")
+# A French or Spanish sentence that asks for work begins so.
+_ASKS_WORK = re.compile(
+    r"[-* ]*(?:corrig\w*|ajoute\w*|supprim\w*|modifi\w*|chang\w*|renomm\w*|mets|mettez|fais|faites|refactoris\w*|ecri[st]\w*|ecrivez|cree[sz]?|remplac\w*|deplac\w*|nettoi\w*|optimis\w*"
+    r"|enlev\w*|retir\w*|repar\w*|adapt\w*|met|tu peux|peux-tu|pouvez-vous|arregl\w*|corrij\w*|anad\w*|agreg\w*|cambi\w*|borr\w*|elimin\w*|renombr\w*|escrib\w*|cre[ae]|haz|haga|pon\w*"
+    r"|les tests|hay|ok|vale)\b")
 
 _ORDERS = [re.compile(rf"{_STARTS}(?P<order>{body}){_ENDS}") for body in (_GERMAN, _SPANISH, _FRENCH)]
-_LIFTS = [re.compile(rf"{_STARTS}(?P<order>{body}){_ENDS}") for body in (_D_LIFT, _S_LIFT, _F_LIFT)]
-_INFINITIVE = re.compile(r"(?:.* )?(?:ausfuhren|ausfuehren|starten|laufen lassen)$|no \w+r\b|ne (?:pas|jamais|rien) \w+r\b")
+# What may stand before and after "run the tests": nothing that puts it off or takes it back.
+_LEAD = (r"[-* \u00a1]*(?:(?:ok|okay|gut|ja|nein|bitte|jetzt|nun|so|also|super|prima|alles klar|passt|danke|vale|bien|si#?|no|ahora|ya|por favor|perfecto|listo|gracias|bon|oui|non"
+         r"|maintenant|d'accord|parfait|merci|c'est bon|s'il te plait|s'il vous plait|yes|now|please|and|alright|fine|good|great|thanks|looks good)[,.!:]? ){0,4}")
+_AFTER = r"(?:,? (?:jetzt|bitte|nun|noch einmal|nochmal|danke|ahora|ya|por favor|otra vez|de nuevo|gracias|maintenant|encore une fois|a nouveau|merci|s'il te plait|s'il vous plait|now|please|again|once more|thanks)){0,3}"
+_LIFTS = re.compile(rf"{_LEAD}(?:{_any(_E_LIFT, _S_LIFT, _F_LIFT, _D_LIFT)}){_AFTER} ?(?P<end>[.!]*$|\?$|,? (?:and|und|y|et) (?!(?:not|nicht|no|never|nie|pas|only|nur|solo|then|dann|you|du|ihr|sie|te|tu|vous)\b))")
+_TAKES_BACK = re.compile(r"(?:\W*[\w']+){0,3}?\W*\b(?:not|no|never|nicht|nein|nie|niemals|keinen|nunca|pas|non|jamais|stop|halt|wait|warte|espera|attends)\b")
 
 
 def orders(sentence: str) -> Iterator[Said]:
     """The orders of *sentence* to run nothing."""
     text = fold(sentence)
-    no_order, features, them = _NO_ORDER.search(text), _FEATURE.search(text), _TESTS_BEFORE.search(text)
-    subject, asks = _SUBJECT.match(text), text.rstrip().endswith("?")
-    for language, pattern in enumerate(_ORDERS):
+    no_order, them, who, shown = (words.search(text) for words in (_NO_ORDER, _TESTS_BEFORE, _WHO, _TEXT))
+    asks, work = text.rstrip().endswith("?"), _ASKS_WORK.match(text)
+    begins = _POLITE.match(text).end()                                    # pyright: ignore[reportOptionalMemberAccess]
+    for pattern in _ORDERS:
         for found in pattern.finditer(text):
-            start, groups = found.start("order"), {k.rstrip("1234567"): v for k, v in found.groupdict().items() if v is not None}
+            start, order = found.start("order"), found["order"]
+            groups = {k.rstrip("1234567"): v for k, v in found.groupdict().items() if v is not None}
             if asks or no_order and no_order.start() < start or _NARROW.match(text, found.end()):
                 continue
-            if groups.get("colon") and _TEXT.search(text, 0, start) or subject and start and language == 2 and "ez " not in found["order"]:
+            if start > begins and (_INFINITIVE.match(order) or who and who.start() < start or _ALSO_HE.match(order) and not work):
                 continue
-            if features and features.start() < start and _INFINITIVE.match(found["order"][:200]):
+            if groups.get("colon") and shown and shown.start() < start or groups.get("tool") and _INSTEAD.match(text, found.end()):
                 continue
             if "them" in groups and not (them and them.start() < start):
                 continue
             yield Said(start, "n" not in groups, "" if "t" in groups or "n" in groups or "them" in groups else groups.get("tool", ""))
 
 
-def lifts(sentence: str) -> bool:
-    """Whether *sentence* asks to run the tests; False when anything in it speaks against that."""
-    text = fold(sentence)
-    if _NO_ORDER.search(text) or _SUBJECT.match(text):
-        return False
-    return any(not found["colon"] and not _NOT.search(text, max(text.rfind(c, 0, found.start("order")) for c in ",;.!") + 1, found.end()) and not _NARROW.match(text, found.end())
-               for pattern in _LIFTS for found in pattern.finditer(text))
+def lifts(sentences: list[str]) -> bool:
+    """Whether one of the *sentences* of a message begins with asking to run the tests and
+    neither its rest nor the next sentence takes that back."""
+    texts = [fold(sentence) for sentence in sentences]
+    for text, after in zip(texts, [*texts[1:], ""], strict=True):
+        found = _LIFTS.match(text)
+        if found and not (found["end"] == "?" and not re.search(r"\b(?:can|could|would|kannst|konntest|konn?t?en|puedes|puede|podrias|podria|peux|pouvez|pourrais)\b", text)) \
+                and not _TAKES_BACK.match(after):
+            return True
+    return False

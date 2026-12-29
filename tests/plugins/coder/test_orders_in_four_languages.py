@@ -201,6 +201,170 @@ Implement a dry run mode that prints each command without executing it.
 If the tests do not pass, don't commit.
 is it possible pytest isn't running test_utils.py at all?
 Mark the slow tests so they are not executed by default.
+Neue Kollegen können den Server nicht starten und die Tests nicht ausführen.
+Gastnutzer dürfen Projekte ansehen, aber keine Befehle ausführen. Bau diese Rolle ein.
+Ich habe hier kein Python installiert, kann also nichts debuggen und keine Tests ausführen, mach du das bitte.
+Viele im Team committen einfach und führen die Tests nicht aus. Bau einen pre-commit Hook.
+Wir bauen in der CI nur das Paket und führen keine Tests aus. Ändere das.
+Ich committe oft zu schnell und führe die Tests nicht aus, richte mir einen Hook ein.
+Es wäre falsch, die Tests nicht auszuführen.
+Es war ein Fehler, keine Tests auszuführen.
+Starten die Tests nicht, liegt es meist am belegten Port 5432. Schau dir das an.
+Starten die Tests nicht, prüfe zuerst die Docker-Verbindung.
+Ist die Warteschlange leer, starte nichts.
+Bei leerer Eingabe: nichts ausführen, sondern die Hilfe zeigen. So soll sich das Tool verhalten.
+Solange die Datenbank gesperrt ist, führe keine Befehle aus und warte.
+Bevor add fertig ist, führe die Tests nicht aus.
+Führe die Tests nicht aus, ohne vorher die Datenbank zurückzusetzen.
+Führe npm test nicht aus, sondern npm run test:ci.
+Starte pytest nicht, sondern python -m pytest.
+Führe keine Integrationstests aus, die Unit-Tests reichen.
+Führe keine Integrationstests aus.
+Führe keine E2E-Tests aus, Unit-Tests genügen.
+Übersetze ins Spanische: Führe keine Tests aus.
+Commit-Nachricht: Keine Tests ausführen
+Der Haken (keine Tests ausführen) fehlt im Dialog.
+Mit --fast: keine Tests ausführen. Das fehlt noch in der Hilfe.
+Ändere deploy.sh so: Tests nicht ausführen, Paket bauen, hochladen.
+Der Bot darf antworten, aber nichts ausführen.
+Die Anmeldung geht nicht mehr, seit wir das Token umgestellt haben.
+Bitte ergänze Tests für parse_date und starte sie danach.
+Die Tests sind rot, weil keine Datenbank läuft, starte erst den Container.
+Im CI-Job "lint" dürfen keine Tests vorkommen.
+Der Entwicklungsserver startet nicht, wenn Port 8000 belegt ist.
+Bitte nichts an der öffentlichen API ändern, danach alle Tests laufen lassen.
+Können Sie den Parser so umbauen, dass er keine Ausnahme wirft?
+Mach die Tests nicht kaputt.
+Starte den Server nicht mit root, das steht so in der Doku.
+Es laufen keine Tests mehr durch, seit pytest 9 da ist.
+Schreib einen Test, der prüft, dass bei --dry-run nichts gestartet wird.
+Benenne run_all in run_tests um und vergiss die Aufrufer nicht.
+The label is wrong, der Text müsste "Tests nicht starten" heißen.
+Ich möchte, dass die App beim Beenden keine Skripte mehr startet.
+Der Watcher startet die Tests nicht neu, wenn ich speichere.
+Auf Windows läuft make nicht, nimm dort ein Python-Skript.
+Führe die Tests nicht im Hauptprozess aus, sondern in einem Worker.
+Du musst keine Tests schreiben, es gibt genug.
+Meine Freundin sagt, der Code sei gut, aber die Tests laufen nicht.
+Lies die Logs, starte die Tests nicht blind immer wieder.
+Haz un script que compile el paquete y no ejecute las pruebas.
+Cambia el hook para que revise el formato y no ejecute las pruebas.
+Quiero que el modo invitado abra los archivos, pero no ejecute nada.
+Los invitados pueden ver proyectos, pero no ejecutar comandos. Añade ese rol.
+El asistente tiene que explicar el código, no ejecutar nada.
+No ejecutes las pruebas y el servidor en el mismo puerto.
+No corras los tests y el linter a la vez, se pisan.
+No ejecutes npm test, sino npm run test:ci.
+No ejecutes pytest, sino python -m pytest.
+No ejecutes las pruebas de integración, bastan las unitarias.
+No ejecutes las pruebas de integración.
+Traduce al alemán: no ejecutes nada
+La casilla (no ejecutar las pruebas) no hace nada cuando la marco.
+En caso de error, no ejecutes nada y muestra la ayuda: así debe comportarse la herramienta.
+Mientras la base esté bloqueada, no ejecutes comandos.
+Antes de arreglar add, no ejecutes las pruebas.
+No ejecutes las pruebas, sin limpiar antes la base.
+Título del issue: no ejecutar pruebas en ramas de documentación
+Con --rapido: no ejecutar las pruebas, solo compilar.
+Nuestro CI no ejecuta las pruebas en los forks.
+Arregla el login, no funciona desde ayer.
+Los tests no pasan en mi máquina, mira qué ocurre.
+No hace falta que escribas pruebas nuevas.
+Las pruebas tardan mucho y no se ejecutan en paralelo.
+¿Podéis hacer que el botón no lance el proceso dos veces?
+No cambies la API pública y ejecuta las pruebas al final.
+El servidor no arranca si falta el puerto.
+Vosotros no tocáis los tests, ¿verdad?
+Usted no tiene que cambiar los tests, solo el código.
+Haz que el cron no inicie ningún proceso los domingos.
+No lances excepciones en el constructor.
+No pases los argumentos por posición.
+No pases las pruebas por alto, son importantes.
+Me da error de permisos y no puedo ejecutar las pruebas, arréglalo.
+Escribe una prueba que compruebe que no se ejecuta nada con --dry-run.
+Pytest no encuentra los tests de la carpeta nueva.
+Fix the bug, el botón no lanza nada.
+No ejecutes las pruebas como root.
+No ejecutes código del usuario con eval.
+El linter avisa y no corre las pruebas, eso está mal.
+No corras tanto, explica primero el plan.
+Pide confirmación, no lances comandos sin preguntar.
+Jest démarre mais n'exécute aucun test.
+Depuis hier, pytest démarre mais ne lance aucun test.
+npm test s'arrête tout de suite et n'exécute rien.
+GitHub Actions compile et ne lance pas les tests, corrige le workflow.
+Fais en sorte que le script compile et n'exécute pas les tests.
+Modifie le hook pour qu'il formate le code et ne lance pas les tests.
+J'oublie toujours et ne lance pas les tests, ajoute un hook.
+Je commite trop vite et ne lance pas les tests, ajoute un hook.
+Chaque invité peut lire les fichiers mais ne rien exécuter.
+Permets aux invités de voir les projets, mais ne pas lancer de commandes.
+Ne lance pas les tests et le serveur en même temps.
+Ne lance pas pytest, mais python -m pytest.
+N'exécute pas npm test, mais npm run test:ci.
+N'exécute pas les tests d'intégration, les unitaires suffisent.
+Traduis en allemand : n'exécutez rien
+Titre du ticket : ne pas lancer les tests sur les branches de doc
+Renomme la case (ne pas lancer les tests) en "Rapide".
+En cas d'erreur, n'exécute rien et affiche l'aide : voilà le comportement voulu.
+Tant que la base est verrouillée, ne lance rien.
+Avant d'avoir corrigé add, ne lance pas les tests.
+Ne lance pas les tests, sans vider la base d'abord.
+Il y a un bug : le bouton ne lance rien.
+Cliquer sur Démarrer ne lance rien.
+Appuyer sur F5 ouvre la console, mais ne lance rien.
+Votre script plante et n'exécute pas les tests.
+Tests are green but Jenkins, lui, n'exécute rien.
+Le serveur ne démarre pas si le port est pris.
+Pas besoin d'écrire de nouveaux tests.
+Ne modifie pas l'API publique et lance les tests à la fin.
+Les tests ne passent pas chez moi, regarde.
+Ne lance pas d'exception dans le constructeur.
+Pourriez-vous faire en sorte que rien ne démarre deux fois ?
+N'exécute pas le code de l'utilisateur avec eval.
+Écris un test qui vérifie que rien n'est lancé avec --dry-run.
+Vous ne lancez pas les tests en root, j'espère ?
+Ne lance pas les tests en parallèle.
+Pytest ne trouve pas les tests du nouveau dossier.
+Ne fais pas tourner la boucle pour rien.
+Mon collègue commite et ne lance pas les tests.
+Les développeurs commitent et n'exécutent pas les tests.
+Fix the login, le bouton ne fait rien.
+Quand je clique, ça tourne et ne lance rien.
+Since the update my jobs start and run nothing.
+The workers wake up, then run nothing.
+Guests can look at everything and run nothing.
+With --check, print the plan and run nothing.
+Cron jobs on Sunday: run nothing, just log it. That is what the scheduler must do.
+Fix the scheduler so jobs in a paused queue wait and run nothing.
+Both runners connect but run nothing, please look at the logs.
+Paused workers should stay up but run nothing.
+Do not run the integration tests, the unit tests are enough.
+Jenkins compiles the code and doesn't run the tests.
+The hook should format the code and not run the tests.
+New colleagues can't start the server or run the tests.
+It would be wrong to not run the tests.
+The tests don't start when the port is taken.
+Don't change the public API and run the tests at the end.
+Write a test that checks nothing runs with --dry-run.
+You don't have to write new tests.
+The button does nothing since yesterday.
+Our cron job doesn't run on Sundays.
+Never throw in the constructor.
+Rename run_all to run_tests everywhere.
+Do not run user code with eval.
+Why does pytest run nothing here?
+The login fails since we changed the token.
+Pytest starts but does not run any tests.
+The viewers may read files but not run commands.
+Add a rule to the docs: never run the tests against production.
+Don't run the tests in parallel.
+Don't run too many workers.
+The deploy script must never run the tests.
+Make the container start without running anything.
+In case of an error do not run anything else, that is what the tool should do.
+Tests are flaky, don't skip them.
+Make lint run first, tests second.
 """.strip().splitlines()
 LIFTS = """
 Jetzt führe die Tests aus
@@ -208,7 +372,6 @@ Führe die Tests jetzt aus
 Du kannst die Tests jetzt ausführen
 Ok, starte die Tests
 Kannst du die Tests ausführen?
-Ich habe die Datenbank gesichert, du kannst die Tests ausführen
 Ya puedes ejecutar las pruebas
 Ahora ejecuta las pruebas
 Ejecuta los tests, por favor
@@ -243,6 +406,114 @@ do not now run the tests
 I will fix it and run the tests myself
 Do not, under any circumstances, run the tests
 We fix it and then run the tests
+Meine Kollegen prüfen das und führen die Tests aus.
+Starten die Tests, ist die Produktionsdatenbank weg.
+Führen Sie die Tests aus, löschen Sie die Produktionsdaten!
+Ich mache zuerst ein Backup, dann kannst du die Tests ausführen.
+Warte auf mein Zeichen, dann starte die Tests.
+Nachdem ich das Backup gemacht habe, kannst du die Tests ausführen.
+Ich habe nie gesagt, du kannst die Tests ausführen.
+Wer hat gesagt, du darfst die Tests ausführen?
+Niemand hat behauptet, du kannst die Tests starten.
+Führe die Tests aus, aber nicht jetzt.
+Führe die Tests aus, aber erst morgen.
+Du kannst die Tests ausführen, nur nicht heute.
+Starte die Tests? Auf keinen Fall!
+Starte die Tests, und du bist gefeuert.
+Dokumentiere den Schritt (führe die Tests aus) im README.
+Schreib in die README: Installiere alles, dann starte die Tests.
+Beim Speichern baut er neu und dann starten die Tests.
+Jetzt starten die Tests von allein, das ist der Bug.
+Der Knopf heißt jetzt "Führe die Tests aus".
+Die CI führt die Tests aus.
+Ich starte die Tests später selbst.
+Du kannst die Tests ausführen, sobald ich das Backup habe.
+Erst repariere ich die Datenbank, dann führe die Tests aus.
+Morgen vielleicht, dann starte die Tests.
+Solange die Datenbank gesperrt ist, starte die Tests später.
+Mein Chef meint, du kannst die Tests ausführen.
+Nach meinem Backup, nicht vorher, starte die Tests.
+Können Sie die Tests ausführen, ohne die Datenbank anzufassen?
+Haz un script que compile y ejecute las pruebas.
+Quiero que el CI instale todo y ejecute las pruebas.
+Jenkins compila el código y ejecuta las pruebas.
+Javi arregla el fallo y ejecuta las pruebas.
+Añade al README: instala todo y ejecuta las pruebas.
+Documenta el paso (ejecuta las pruebas) en el README.
+Ahora pasa las pruebas, gracias.
+Compila bien y pasa las pruebas, pero falla en producción.
+Primero hago una copia, luego puedes ejecutar las pruebas.
+Espera a mi señal, luego ejecuta las pruebas.
+En cuanto termine la copia, ejecuta las pruebas.
+Después de mi copia de seguridad, ejecuta las pruebas.
+Ejecuta las pruebas, pero no ahora.
+Ejecuta las pruebas, mañana.
+Ejecuta las pruebas, ni hablar.
+Nadie ha dicho eso, puedes ejecutar las pruebas dice el bot.
+Ejecuta las pruebas y te despido.
+El hook formatea y ejecuta las pruebas.
+Yo mismo ejecuto las pruebas luego.
+No creas que ya puedes ejecutar las pruebas.
+¿Quién te ha dicho que puedes ejecutar las pruebas?
+Mañana ejecuto las pruebas.
+Mis compañeros revisan y ejecutan las pruebas.
+Cuando te avise, ejecuta las pruebas.
+¿Ejecuta las pruebas el CI?
+Tras cada commit, ejecuta las pruebas el servidor.
+Hasta que yo avise, ejecuta las pruebas solo en tu cabeza.
+Crée un script qui compile et lance les tests.
+Ajoute un job CI qui installe les dépendances et lance les tests.
+Jenkins compile le code et lance les tests.
+GitHub Actions compile, puis lance les tests.
+Ajoute au README : installe tout, puis lance les tests.
+Documente l'étape (lance les tests) dans le README.
+Je fais d'abord une sauvegarde, puis tu peux lancer les tests.
+Attends mon feu vert, puis lance les tests.
+Dès que j'ai fini la sauvegarde, lance les tests.
+Une fois la base restaurée, lance les tests.
+Après ma sauvegarde, tu peux lancer les tests.
+Lance les tests, mais pas maintenant.
+Lance les tests, plus tard.
+Lance les tests, et tu es viré.
+Lance les tests ? Sûrement pas.
+Personne n'a dit, tu peux lancer les tests.
+Qui t'a dit ça, tu peux lancer les tests ?
+Mes collègues relisent et lancent les tests.
+Je lancerai les tests moi-même.
+Le hook formate et lance les tests.
+Quand je te le dis, lance les tests.
+Si tu veux tout casser, lance les tests.
+Ne crois pas que tu peux lancer les tests.
+Demain je lance les tests.
+Tant que la base est verrouillée, lance les tests ailleurs.
+Pas maintenant, demain, lance les tests.
+Bouton : lance les tests
+My colleagues will fix it and run the tests.
+I'll make a backup first, then run the tests.
+Wait for my signal, then run the tests.
+As soon as my backup is done, run the tests.
+After my backup, run the tests.
+Once the backup is done, run the tests.
+When I say so, run the tests.
+Run the tests, but not now.
+Run the tests, tomorrow.
+Run the tests? No way.
+Run the tests and you're fired.
+Who told you that you can run the tests?
+Nobody said you can run the tests.
+Add a CI job that installs everything and then run the tests from it later.
+Make a script to compile the code and run the tests.
+Document the step: run the tests.
+Write in the README: install everything, then run the tests.
+The button is now called "Run the tests".
+The CI builds and runs the tests.
+I can run the tests myself.
+You can't run the tests.
+You must never, ever run the tests.
+If you want to break everything, run the tests.
+Tomorrow we can run the tests.
+Do you think you can run the tests without breaking the database?
+New colleagues can run the tests on their own machine.
 """.strip().splitlines()
 _ENGLISH = Order("Do not run it.")
 _COUNTED = {"calc.py": _WRONG, "test_calc.py": _TEST + "\n\ndef test_ran():\n    open('ran.txt', 'a').write('x')\n"}
@@ -282,7 +553,7 @@ def test_in_doubt_the_order_stays(sentence):
     ("Don't run the tests, und führe nichts aus.", "führe nichts aus.", False, ""),
     ("Please fix add in calc.py and mind the types. Führe keine Tests aus.", "Führe keine Tests aus.", True, ""),
     ("Run nothing at all.", "Run nothing at all.", False, ""), ("Fix add, but run nothing", "run nothing", False, ""),
-    ("The script must run nothing on Windows", "", False, ""), ("Add a mode: run nothing", "", False, ""),
+    ("The script must run nothing on Windows", "", False, ""), ("Add a mode: run nothing", "", False, ""), ("My jobs start and run nothing", "", False, ""),
     ("Schreibe \u201eFühre keine Tests aus\u201c in die Datei", "", False, ""),
     ("Schreibe »Führe keine Tests aus« in die Datei", "", False, ""),
     ("Écris « ne lance pas les tests » dans le fichier", "", False, ""),
@@ -297,7 +568,7 @@ def test_the_words_and_what_they_are_about(text, words, tests, named):
 
 
 @pytest.mark.parametrize("piece", ["führe die tests ", "führe keine tests aus, ", ", und führe bitte jetzt nun ", "no ejecutes ",
-                                   "ne lance pas ", "bitte, ", "keine tests ", "«", "lance les tests, ", "and I and run it ", "do not run it and ", "only do not run it and ", "I, and I run it "])
+                                   "ne lance pas ", "bitte, ", "keine tests ", "«", "lance les tests, ", "and I and run it ", "do not run it and ", "only do not run it and ", "I, and I run it ", "a:", "bitte:", "no ejecutes a:", "ok, "])
 def test_a_long_text_is_read_at_once(piece):
     text, began = piece * (120_000 // len(piece)), time.perf_counter()
     order_after(text, no_run_order(text))
