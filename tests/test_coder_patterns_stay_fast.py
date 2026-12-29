@@ -238,7 +238,7 @@ def every_pattern() -> dict[tuple, str]:
     return found
 
 
-# The time of the processor for this thread, where it is measured finely: Windows counts it in steps of 15.6 ms.
+# The time of the processor for this thread; on Windows, with its steps of 15.6 ms, the clock.
 _clock = time.perf_counter if sys.platform == "win32" else time.thread_time
 
 
@@ -254,7 +254,7 @@ def _took(pattern: re.Pattern, at_start: str, text) -> float:
 
 def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
     """Whether *pattern* needs much more than four times as long for four times the text, in two of three tries, also behind the
-    greatest number of repetitions it allows, and once more with four times as long texts."""
+    greatest number of repetitions it allows, and more than twice as long per character for eight times the text."""
     def much_longer(size: int) -> bool:
         return sum(min(_took(pattern, at_start, text_of(4 * size)) for _ in range(2)) >= 9 * min(
             _took(pattern, at_start, text_of(size)) for _ in range(3)) for _ in range(3)) >= 2
@@ -266,7 +266,8 @@ def _grows(pattern: re.Pattern, at_start: str, text_of) -> bool:
         return False
     said = pattern.pattern if isinstance(pattern.pattern, str) else pattern.pattern.decode("latin-1")
     behind = 4 * max(map(int, re.findall(r"\{\d*,(\d+)\}", said)), default=0)
-    return (behind <= size or much_longer(behind)) and much_longer(4 * max(size, behind))
+    return (behind <= size or much_longer(behind)) and min(_took(pattern, at_start, text_of(8 * size)) for _ in range(2)) >= 18 * min(
+        _took(pattern, at_start, text_of(size)) for _ in range(3))
 
 
 def slow_text(pattern, flags: int, at_start: str, ends: tuple = ("", "\n\x00")) -> str:
@@ -292,7 +293,8 @@ def slow_text(pattern, flags: int, at_start: str, ends: tuple = ("", "\n\x00")) 
 
 
 @pytest.mark.parametrize("pattern, slow", [
-    (r"\s*\d+\b", True), (r"\w+@\w+", True), (r"<a.*?</a>", True), (r"(?s)/\*.*?\*/", True), (r"[^\n]{0,600}x", False),
+    (r"\s*\d+\b", True), (r"\w+@\w+", True), (r"<a.*?</a>", True), (r"(?s)/\*.*?\*/", True),
+    (r"(?:(?:ab){0,60}+;?){0,45}=", True), (r"[^\n]{0,600}x", False),
     (r"(?<!\s)\s*+\d+\b", False), (r"\d+\b", False), (r"(?i)\b(?:every|cada) (?:\w+ )?(?:day|noche)\b", False)])
 def test_what_is_called_slow(pattern, slow):
     assert bool(slow_text(pattern, 0, "")) is slow
