@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """After an edit the coder is told the errors the edit brought in, not those the
-file had before: by the grammar, by gofmt and rustfmt, by the project's compiler
+file had before: by the grammar, by gofmt and rustfmt, and by the project's compiler,
 through every tool that writes a file."""
 
 from __future__ import annotations
