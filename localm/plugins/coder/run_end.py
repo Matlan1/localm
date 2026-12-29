@@ -293,12 +293,12 @@ _TESTS = (r"(?:(?:any|all|some)\s+(?:of\s+)?)?(?:(?:the|your|my|our|these|those)
           r"(?:tests?|test\s+suite|suite)")
 _EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands"
                r"|" + _TESTS)
-_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as|since"
-         r"|for\s+(?:now|me)|before\s+I)\b))")
+_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as\s+(?:it|they|this|that|the|we|I)|since"
+         r"|for\s+(?:now|me)|before\s+I|while\s+(?:you|doing|working))\b))")
 _ORDER = re.compile(
     r"^(?:(?:please|ok|so),?\s)?(?P<nothing>run\snothing)(?=(?:\sat\sall)?(?:[.!]*$|,\s(?:just|only)\s(?:edit|change|fix|write|read|look)\b))|(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
-    r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
-    r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
+    r"(?P<order>(?:do\s?not|don'?t|never|no\sneed\sto|you\s(?:must|may|should)\snot|you\smustn'?t|I\s(?:do\snot|don'?t)\swant\syou\sto)\s"
+    r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test|(?:start|launch)(?=\s(?:any|the\s(?:unit\s)?test)))\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?(?!\s+--test)))?" + _ENDS + ")", re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
