@@ -101,6 +101,13 @@ def replace_file(path: Path, data: bytes) -> Optional[str]:
         return why + ", so it was written in place and a failure part way could leave it incomplete"
 
 
+def timed_name(prefix: str, suffix: str) -> str:
+    """*prefix*, the local date and time, six random characters and *suffix*: a
+    new file name, different for two calls in the same second."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    return f"{prefix}{stamp}_{os.urandom(3).hex()}{suffix}"
+
+
 def _replace_by_rename(target: Path, data: bytes, st: Optional[os.stat_result]) -> None:
     """Write *data* to a new file beside *target* and rename it over *target*
     (*st*: its ``os.stat``, None when it does not exist). Raises ``OSError``;

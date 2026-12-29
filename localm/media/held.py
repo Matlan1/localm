@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import IO, Callable, Iterator, Optional
 
 from localm.debuglog import logger
+from localm.storekit import replace_file
 from localm.vram import MEDIA_CLOSING as CLOSING
 
 KINDS = ("image", "music", "video")
@@ -190,7 +191,7 @@ def _write_note(name: str, data: list, failed: str) -> Optional[Path]:
         with _LOCK:
             note = _open_session().dir / _COMFY_NOTES / name
             note.parent.mkdir(mode=0o700, exist_ok=True)
-            note.write_text(json.dumps(data), encoding="utf-8")
+            replace_file(note, json.dumps(data).encode("utf-8"))
             return note
     except OSError as e:
         logger.warning("held media: " + failed, e)
