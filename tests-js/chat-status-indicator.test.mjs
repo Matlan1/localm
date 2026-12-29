@@ -110,6 +110,12 @@ test("updateStatusIndicator updates text and adds st-warn on retry messages", ()
   body.remove();
 });
 
+/** Puts *conv* on screen, as sending a message in it does. */
+function openConv(window, conv) {
+  window.__conv = conv;
+  runScript(window, "chat.conversations = [window.__conv]; chat.activeId = window.__conv.id; renderChat();");
+}
+
 test("runCompletion mounts status indicator and removes it when tokens stream", async () => {
   const fetchImpl = async (url, _opts) => {
     if (String(url) === "/v1/chat/completions") {
@@ -146,6 +152,7 @@ test("runCompletion mounts status indicator and removes it when tokens stream", 
   `);
 
   const conv = { id: "c_test", title: "t", messages: [{ role: "user", content: "hello" }] };
+  openConv(window, conv);
   const runPromise = window.runCompletion(conv);
 
   // Allow setup to run up to readSSE waiting
@@ -288,7 +295,9 @@ test("a status delta's args reach the localized label during a reply", async () 
     readSSE = async (r, onData) => { window.__onSSE(onData); };
   `);
 
-  await window.runCompletion({ id: "c_test", title: "t", messages: [{ role: "user", content: "hello" }] });
+  const conv = { id: "c_test", title: "t", messages: [{ role: "user", content: "hello" }] };
+  openConv(window, conv);
+  await window.runCompletion(conv);
 
   assert.match(label, /^„b“ wird zusätzlich geladen\. Gerade nicht entladen ließ sich: 'a'/);
 });

@@ -56,6 +56,8 @@ test("R31: scrolling up mid-stream stops the reply from yanking the view down", 
   doc.getElementById("p-web").checked = false;
 
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
+  window.__conv = conv;
+  runScript(window, "chat.conversations = [window.__conv]; chat.activeId = 'c1';");
   await window.runCompletion(conv);
 
   assert.equal(writes.length, 0,
@@ -105,6 +107,8 @@ test("R31: a fresh send re-arms autoscroll so the new reply is followed", async 
   doc.getElementById("p-memory").checked = false;
   doc.getElementById("p-web").checked = false;
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
+  window.__conv = conv;
+  runScript(window, "chat.conversations = [window.__conv]; chat.activeId = 'c1';");
   await window.runCompletion(conv);
   assert.equal(window.chatState.stick, true, "starting a new reply follows it again");
 });

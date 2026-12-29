@@ -196,7 +196,8 @@ test("a fixed format: cancelled or failed, nothing is sent again and the button 
 });
 
 test("a fixed format: who went on meanwhile gets no second answer, but reads that it is installed", async () => {
-  for (const meanwhile of ["renderChat();", "chat.busy = true;"]) {
+  for (const meanwhile of ['chat.conversations[0].messages.push({ role: "user", content: "and now?" }); renderChat();',
+    "chat.busy = true;", 'chat.conversations.push({ id: "c2", title: "u", messages: [] }); chat.activeId = "c2"; renderChat();']) {
     const { window, doc, offer, sent } = await refusedFormat();
     const clicked = offer.onclick();
     await settle(10);
@@ -206,6 +207,22 @@ test("a fixed format: who went on meanwhile gets no second answer, but reads tha
     assert.equal(sent().length, 1, meanwhile);
     assert.match(doc.getElementById("toast").textContent, /^xgrammar is installed\.$/, meanwhile);
   }
+});
+
+test("a fixed format: the button is there again after another chat was open, and the answer comes", async () => {
+  const { window, doc, offer, conv, sent } = await refusedFormat();
+  runScript(window, 'chat.conversations.push({ id: "c2", title: "u", messages: [] }); chat.activeId = "c2"; renderChat();');
+  assert.equal(doc.querySelector(".media-offer"), null);
+  runScript(window, 'chat.activeId = "c1"; renderChat();');
+  assert.equal(doc.querySelector(".media-offer button"), offer);
+  const clicked = offer.onclick();
+  await settle(10);
+  modalButton(window, "Install").onclick();
+  await clicked;
+  for (let i = 0; i < 50 && conv.messages.length < 2; i++) await settle(10);
+  assert.equal(sent().length, 2);
+  assert.equal(conv.messages.at(-1).content, "yes");
+  assert.equal(doc.querySelector(".media-offer"), null);
 });
 
 test("a fixed format: no button without the right, while other devices can connect, for another refusal, or for a model of another LocaLM", async () => {
