@@ -6,6 +6,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -174,7 +175,32 @@ def test_a_look_that_fails_forgets_nothing(project):
         _command(agent, "print('nothing')\n")
         said = _said(agent)
     assert "2 file(s) changed while commands ran: a.txt, notes.txt; 2 command(s) ran" in said
-    assert look.call_count == 1
+    assert look.call_count == 2
+
+
+@pytest.mark.parametrize("entries", [[], ["run_shell_background"]])
+def test_a_job_is_counted_once_when_a_look_fails(project, entries):
+    agent = _agent(project, _Backend([]))
+    agent._look_at_files()
+    agent._unrecorded = list(entries)
+    jobs, has = _jobs(agent, {"id": "j", "state": "running"})
+    with jobs, has, patch("localm.plugins.coder.predone_checks.Watch.look", return_value=None):
+        agent._look_at_files()
+        agent._look_at_files()
+    assert agent._unrecorded == ["run_shell_background"]
+
+
+def test_a_command_of_another_run_is_not_waited_for(project):
+    agent = _agent(project, _Backend([]))
+    other = SimpleNamespace(owner="another run")
+    with patch.object(leftovers, "_ended", [other]):
+        assert leftovers.pending() and not leftovers.pending(agent.job_owner)
+        other.owner = agent.job_owner
+        assert leftovers.pending(agent.job_owner)
+        agent._look_at_files()
+        (project / "a.txt").write_text("by the person\n", encoding="utf-8")
+        other.owner = "another run"
+        assert not agent._look_at_files() and not agent._by_commands
 
 
 def test_a_stop_ends_only_the_first_look(project):

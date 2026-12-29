@@ -127,7 +127,8 @@ class _PersistenceMixin:
         def _cancel_check(self) -> bool: ...
         def _has_shell_jobs(self) -> bool: ...
         _jobs_over: set
-        _looks: bool
+        _looks: int
+        job_owner: Any
         _unrecorded: list[str]
 
     _activated_tools: frozenset
@@ -514,16 +515,18 @@ class _PersistenceMixin:
         from ..predone_checks import Watch, _Stopped
         from .loop import _CACHE_DIRS
         watch = self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch())
-        last, (found, problem) = self._files_seen, run_jobs(self) if self._has_shell_jobs() else ([], "")
-        jobs = leftovers.pending() or bool(problem) or any(rec.get("id") not in self._jobs_over for rec in found)
+        last, unsettled = self._files_seen, leftovers.pending(self.job_owner)
+        found, problem = run_jobs(self) if self._has_shell_jobs() else ([], "")
+        jobs = unsettled or bool(problem) or any(rec.get("id") not in self._jobs_over for rec in found)
         self._jobs_over = {rec.get("id") for rec in found if not runs(rec)}
         try:
             now = self._files_seen = watch.look(self.cwd, self._cancel_check if last is None and not ran else None)
-            self._looks = now is not None
+            self._looks -= now is None
         except _Stopped:
             now = self._files_seen = None
         if last is None or now is None or not (ran or jobs):
-            self._unrecorded += ["run_shell_background"] if last is not None and now is None and jobs else []
+            if last is not None and now is None and found and "run_shell_background" not in self._unrecorded:
+                self._unrecorded.append("run_shell_background")
             return False
         changed = [file for file in last.keys() | now.keys() if last.get(file) != now.get(file)]
         for file in changed:
