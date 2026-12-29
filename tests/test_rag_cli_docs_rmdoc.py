@@ -201,3 +201,21 @@ class TestRagRmDoc:
             f"sys.exit, not left to escape as {type(r.exception).__name__}: "
             f"{r.output!r}")
         assert "is being written by" in r.output, r.output
+
+    def test_a_removed_file_stays_out_and_each_command_says_so(self, runner, ragcli, docs_dir):
+        run = lambda *a: runner.invoke(ragcli.rag_group, list(a)).output  # noqa: E731
+        run("add", "kb", str(docs_dir))
+        target = next(iter(_real_docs("kb")))
+        assert "It is left out when its folder is read again" in run("rm-doc", "kb", target)
+        for out in (run("add", "kb", str(docs_dir)), run("resync", "kb"), run("docs", "kb", "--left-out")):
+            assert "1 file removed from this collection earlier stays out:" in out
+            assert "localm rag add kb <file>" in out and "Nothing was left out" not in out
+        assert target not in _real_docs("kb")
+        (docs_dir / "prod.env").write_text("made up", encoding="utf-8")
+        assert "Add them all" in run("add", "kb", str(docs_dir))
+        run("add", "kb", str(docs_dir / "prod.env"))
+        run("rm-doc", "kb", str(docs_dir / "prod.env"))
+        out = run("add", "kb", str(docs_dir), "--key-files")
+        assert "prod.env" in out and "Add them all" not in out and "One file: name it." in out
+        run("add", "kb", target)
+        assert target in _real_docs("kb") and "stays out" not in run("resync", "kb")

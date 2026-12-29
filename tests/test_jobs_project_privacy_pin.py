@@ -211,7 +211,7 @@ def test_rag_job_output_reports_documents_removed_from_the_index():
               "blocked_roots": [{"root": "/home/u/.ssh", "reason": "refused"}],
               "failed": []}
 
-    text = _format_rag_result("kb", result, [], embedded=False, had_vectors=False)
+    text = _format_rag_result("kb", result, [], embedded=False, had_vectors=False, owner=True)
 
     assert "pruned: /home/u/.ssh/config" in text
     assert "removed from the index" in text

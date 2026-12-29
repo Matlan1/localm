@@ -17,7 +17,7 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import _ARCHIVES, _CollectionLeftOut, only_for_owner, tidy_left_out
+from .leftout import _ARCHIVES, _CollectionLeftOut, only_for_owner, senders, tidy_left_out
 
 if TYPE_CHECKING:
     from localm.rag.store import Collection
@@ -100,19 +100,21 @@ class _CollectionIntrospection:
         return self._docs_from_meta(self._meta)
 
     @classmethod
-    def _detail(cls, stats: dict, meta: dict, coll_dir: Path) -> dict:
+    def _detail(cls, stats: dict, meta: dict, coll_dir: Path, left_out: bool = True) -> dict:
         docs, archives = cls._docs_from_meta(meta), tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
         for doc in docs:
             if why := only_for_owner(doc["path"], doc, archives.get(doc["path"])):
                 doc["only_for_owner"] = why
-        return {**stats, "docs": docs,
-                "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)}
+            if "sent_by" in doc:
+                doc["sent_by"] = senders(doc)
+        return {**stats, "docs": docs, **({
+            "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)} if left_out else {})}
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
         return [
             {"path": path, **info}
-            for path, info in sorted(meta.get("docs", {}).items())
+            for path, info in sorted(meta.get("docs", {}).items()) if isinstance(info, dict)
         ]
 
     @staticmethod
@@ -209,15 +211,16 @@ class _CollectionIntrospection:
         return cls._stats_from_meta(checked_name, coll_dir, meta)
 
     @classmethod
-    def peek_detail(cls, name: str, base: Optional[Path] = None) -> Optional[dict]:
-        """``detail()`` without a load, for the collection-detail route; meta.json
-        is read once. Same None contract as peek_stats()."""
+    def peek_detail(cls, name: str, base: Optional[Path] = None, *,
+                    left_out: bool = True) -> Optional[dict]:
+        """``detail(left_out=left_out)`` without a load, for the collection routes;
+        meta.json is read once. Same None contract as peek_stats()."""
         found = cls._peek_meta(name, base)
         if found is None:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        return None if stats is None else cls._detail(stats, meta, coll_dir)
+        return None if stats is None else cls._detail(stats, meta, coll_dir, left_out)
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:

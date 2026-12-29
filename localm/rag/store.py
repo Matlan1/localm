@@ -80,7 +80,7 @@ from ._store.sidecar import (  # noqa: F401
 from ._store.types import (  # noqa: F401
     ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
     EmbedTextRefused, ProgressFn, TranscribeAudioFn, kept_for_owner_sentence,
-    left_out_sentence, not_indexed_summary)
+    left_out_sentence, not_indexed_summary, removed_sentence)
 from ._store.vectors import (  # noqa: F401
     _NUMPY_DEGRADE_LOGGED, _NUMPY_IS_STUB, _cosine, _first_dim, _maxnorm, _numpy,
     _vectors_finite, _warn_numpy_degrade, _well_formed_vectors)
@@ -358,7 +358,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                   force: bool = False,
                   allow_vector_loss: bool = False,
                   model_name: Optional[str] = None,
-                  key_files: bool = False, named_keys: Iterable[str] = ()) -> dict:
+                  key_files: bool = False, named_keys: Iterable[str] = (),
+                  known_only: bool = False) -> dict:
         """
         Index files/folders. Unchanged files (same size and content hash,
         whatever the mtime) are skipped; changed ones are re-indexed in place.
@@ -392,6 +393,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         result carries ``key_files_kept_for_owner``, the number of indexed files
         left as they are.
 
+        A document that was removed (``remove_doc``) is left out of a folder and named in
+        ``stay_out``, unless it is a key file (``left_out_keys`` names it); a file named in
+        *paths* goes in again. *known_only* takes only what is in the collection when the
+        locks are held.
+
         *model_name*, like ``reembed()``'s, is the EMBEDDING model's name, only
         recorded (as ``embedding_model()``) the first time this collection is
         actually embedded - passing it when *embed_fn* is None is harmless, it is
@@ -414,7 +420,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress=on_progress, policy=policy, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
                     prepared=prepared, key_files=key_files,
-                    named_keys=named_keys)
+                    named_keys=named_keys, known_only=known_only)
 
     def look(self, *, policy: Optional[dict] = None,
              on_progress: Optional[ProgressFn] = None) -> dict:
@@ -504,9 +510,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         Returns the ``add_paths`` counters plus ``missing`` (newly flagged),
         ``still_missing`` (flagged by an earlier run and still gone),
         ``missing_total``, ``restored``, ``pruned``, ``roots``,
-        ``unavailable_roots`` and ``blocked_roots`` (each ``{root, reason}``), and
+        ``unavailable_roots`` and ``blocked_roots`` (each ``{root, reason}``),
         ``vector_degrade_reason`` (why semantic search is degraded after this run,
-        None when it is fine).
+        None when it is fine), and ``owner_only`` (``owner_only()`` before anything was
+        pruned; empty for the owner's own run).
         """
         prepared, scan = self._prepare_resync_reads(
             describe_image_fn=describe_image_fn,
@@ -531,7 +538,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     force: bool = False,
                     allow_vector_loss: bool = False,
                     model_name: Optional[str] = None,
-                    owner: bool = True, key_files: bool = False) -> dict:
+                    owner: bool = True, key_files: bool = False,
+                    sender: Optional[str] = None) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -553,6 +561,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         or the collection has them already, and the result carries
         ``left_out_keys``; for any other caller they go in.
 
+        *sender*: the key (``principal_id``) of a caller that is not the owner. When it
+        sends exactly the content of a document only the owner may search, that key may
+        search it too from then on (``open_view``); re-indexing such a document changes
+        nothing else about who may search it.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -570,7 +583,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared, owner=owner, key_files=key_files)
+                    prepared=prepared, owner=owner, key_files=key_files, sender=sender)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,
@@ -594,9 +607,9 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 embed_fn=embed_fn, model_name=model_name,
                 on_progress=on_progress, batch=batch)
 
-    def detail(self) -> dict:
-        """``stats()`` plus the docs list and ``left_out()``."""
-        return self._detail(self.stats(), self._meta, self.dir)
+    def detail(self, *, left_out: bool = True) -> dict:
+        """``stats()`` plus the docs list and, with *left_out*, ``left_out()``."""
+        return self._detail(self.stats(), self._meta, self.dir, left_out)
 
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored
@@ -620,6 +633,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         return None
 
     def remove_doc(self, source: str) -> bool:
+        """Take the document *source* out; whether it was in. Its file stays out of every
+        later walk of a folder until it is named itself (``add_paths``)."""
         # Same per-collection lock and re-load as add_paths, and the same
         # cross-process lock.
         with _collection_lock(self.name), self._write_lock("a document removal"):
@@ -627,6 +642,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             key = self._stored_doc_key(source)
             if key is None:
                 return False
+            self._note_removed(key)
             self._drop_docs({key})
             self._save()
             return True
@@ -695,6 +711,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                           and not any(_under(k, r) for k in kept)]
                 for root in inside:
                     del self._meta["roots"][root]
+                    self._forget_removed(root)
                 if gone:
                     self._save()
                 return {"removed": len(gone.intersection(here)), "kept": kept}
