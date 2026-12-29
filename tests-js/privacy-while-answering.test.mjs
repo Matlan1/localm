@@ -45,11 +45,15 @@ function streamed() {
 }
 
 /** The page with a saved chat "Bee", and chat "alpha q" with a reply on its way. */
-async function boot({ saved = true } = {}) {
+async function boot({ saved = true, notLoaded = null } = {}) {
   const server = makeServer();
   server.active = "tiny";
   server.put("b1", { title: "Bee", updated_at: 1,
     messages: [{ role: "user", content: "bee q" }, { role: "assistant", content: "bee a" }] });
+  if (notLoaded) {
+    server.put("n1", { title: notLoaded, updated_at: 0,
+      messages: [{ role: "user", content: "old q" }, { role: "assistant", content: "old a" }] });
+  }
   const stream = streamed();
   server.chatReply = stream.reply;
   const idb = makeIndexedDB();
@@ -272,6 +276,29 @@ test("a chat that privacy mode took out of the list is not written again", async
   c.win.saveConversations(bee);
   await sleep(1500);
   assert.doesNotMatch(JSON.stringify([...c.server.files.values()]) + c.inBrowser(), /came later/);
+});
+
+test("a message that waits for its chat to be loaded is in the message box after the switch", async () => {
+  const c = await boot({ notLoaded: "Sea" });
+  c.stream.finish("done");
+  await waitFor(() => !c.win.chat.busy && !c.a.unsaved, "the reply is saved");
+  let release;
+  const slow = new Promise((r) => (release = r));
+  c.server.hold = (_m, u) => (u.endsWith("/api/conversations/n1") ? slow : null);
+  await c.open(c.named("Sea")[0]);
+  c.type("a long question");
+  c.enter();
+  await sleep(50);
+  assert.equal(c.win.chat.queue.length, 1, "it waits");
+  assert.equal(c.$("chat-input").value, "");
+  await c.setMode("privacy");
+  c.server.hold = null;
+  release();
+  await sleep(200);
+  assert.deepEqual(list(c), []);
+  assert.equal(c.win.chat.queue.length, 0);
+  assert.equal(c.$("chat-input").value, "a long question");
+  assert.doesNotMatch(c.inBrowser(), /a long question/);
 });
 
 test("a save on its way at the switch is the last one", async () => {
