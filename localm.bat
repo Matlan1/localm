@@ -1,6 +1,6 @@
 @echo off
-rem localm launcher. No arguments: opens an interactive chat with the first
-rem registered chat model (or LOCALM_MODEL if set). With arguments: forwards them
+rem localm launcher. No arguments: opens an interactive chat with the model
+rem named in the Settings (or LOCALM_MODEL if set). With arguments: forwards them
 rem to the CLI, so a bare "localm ..." typed in this folder (where cmd.exe finds
 rem this file before the global shim on PATH) still reaches the CLI.
 rem The current directory is left as it is, so a relative path argument means
@@ -78,13 +78,22 @@ if not "%LOCALM_MODEL%"=="" (
     goto :run
 )
 rem Default: the model set in Settings to load at the start, else the first chat
-rem model in the registry, by the rule the launcher and
-rem the Models page use (is_llm). usebackq strips the leading quote of the
-rem command, so the interpreter path is relative, unquoted and space-free.
+rem model in the registry (start_model.py); ":no-chat" when the set one cannot
+rem load or none is to load, which the command then has said. usebackq strips
+rem the leading quote of the command, so the interpreter path is relative,
+rem unquoted and space-free.
 set "MODEL="
 pushd "%~dp0"
-for /f "usebackq delims=" %%m in (`.venv\Scripts\python.exe -c "from localm.config import load_config, load_registry; from localm.model_manager import is_llm; r=load_registry(); n=sorted(k for k, v in r.items() if is_llm(v)); s=load_config().get('start_model'); print(s if s in n else n[0] if n else '')"`) do set "MODEL=%%m"
+for /f "usebackq delims=" %%m in (`.venv\Scripts\python.exe -c "from localm.model_manager.start_model import print_double_click_model; print_double_click_model()"`) do set "MODEL=%%m"
 popd
+if "%MODEL%"==":no-chat" (
+    echo From this window you can run:
+    echo   "%~dp0localm.bat" run ^<name^>    to chat with a model
+    echo   "%~dp0localm.bat" list          to see your models
+    echo   "%~dp0localm.bat" gui           to open the web GUI, where Settings has "Model at start"
+    set "RC=1"
+    goto :held
+)
 if "%MODEL%"=="" (
     echo No chat model registered yet. From this window you can run:
     echo   "%~dp0localm.bat" pull ^<name^>   to download one

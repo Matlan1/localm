@@ -164,6 +164,7 @@ class _CollectionSearch:
     embedding_model: Callable[[], Optional[str]]
     embedding_model_mixed: Callable[[], bool]
     _closed_sources: Callable[..., set]
+    _has_vectors: Callable[..., bool]
     _snapshot_ref: Optional[weakref.ref]
 
     def open_view(self, sender: Optional[str] = None):
@@ -505,7 +506,7 @@ class _CollectionSearch:
                 "using BM25 lexical retrieval only", warn=True)
             return None
         present = [v for v in self._vectors if v]
-        if not self._chunks or len(present) / len(self._chunks) < 0.8:
+        if not self._has_vectors(self._chunks, self._vectors, self._meta.get("docs")):
             # Partial coverage while a collection is still embedding: recorded
             # (visible in stats) but not warned about.
             self._note_vector_degrade(

@@ -300,24 +300,24 @@ _MUSIC_PLUGIN_ROUTES = {
 }
 
 _RAG_PLUGIN_ROUTES = {
-    ('api', 'GET', '/api/rag/collections'): ('scope:rag',),
-    ('api', 'POST', '/api/rag/collections'): ('scope:rag',),
-    ('api', 'DELETE', '/api/rag/collections/{name}'): ('scope:rag',),
-    ('api', 'GET', '/api/rag/collections/{name}'): ('scope:rag',),
-    ('api', 'POST', '/api/rag/collections/{name}/add'): ('scope:rag',),
+    ('api', 'GET', '/api/rag/collections'): ('scope:rag:search',),
+    ('api', 'POST', '/api/rag/collections'): ('scope:rag:add',),
+    ('api', 'DELETE', '/api/rag/collections/{name}'): ('scope:rag:add',),
+    ('api', 'GET', '/api/rag/collections/{name}'): ('scope:rag:search',),
+    ('api', 'POST', '/api/rag/collections/{name}/add'): ('scope:rag:add',),
     ('api', 'POST', '/api/rag/collections/{name}/look'): ('scope:rag',),
-    ('api', 'POST', '/api/rag/collections/{name}/query'): ('scope:rag',),
+    ('api', 'POST', '/api/rag/collections/{name}/query'): ('scope:rag:search',),
     ('api', 'POST', '/api/rag/collections/{name}/reembed'): ('scope:rag',),
-    ('api', 'POST', '/api/rag/collections/{name}/remove-doc'): ('scope:rag',),
-    ('api', 'GET', '/api/rag/collections/{name}/gone'): ('scope:rag',),
-    ('api', 'POST', '/api/rag/collections/{name}/remove-gone'): ('scope:rag',),
+    ('api', 'POST', '/api/rag/collections/{name}/remove-doc'): ('scope:rag:add',),
+    ('api', 'GET', '/api/rag/collections/{name}/gone'): ('scope:rag:search',),
+    ('api', 'POST', '/api/rag/collections/{name}/remove-gone'): ('scope:rag:add',),
     ('api', 'POST', '/api/rag/collections/{name}/repair'): ('scope:rag',),
-    ('api', 'POST', '/api/rag/collections/{name}/upload'): ('scope:rag',),
-    ('api', 'GET', '/api/rag/embedding'): ('scope:rag',),
+    ('api', 'POST', '/api/rag/collections/{name}/upload'): ('scope:rag:add',),
+    ('api', 'GET', '/api/rag/embedding'): ('scope:rag:search',),
     ('api', 'POST', '/api/rag/embedding'): ('scope:rag',),
     ('api', 'POST', '/api/rag/embedding/download'): ('scope:rag',),
-    ('api', 'POST', '/api/rag/extract'): ('scope:rag',),
-    ('api', 'GET', '/api/rag/rerank'): ('scope:rag',),
+    ('api', 'POST', '/api/rag/extract'): ('scope:rag:search',),
+    ('api', 'GET', '/api/rag/rerank'): ('scope:rag:search',),
 }
 
 _TTS_PLUGIN_ROUTES = {

@@ -2175,11 +2175,12 @@ export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
 }
 
 /** streamJob(*jobId*) into the element *pre* through createJobLog, flushed
- *  when the job ends. Resolves with streamJob's end event. */
+ *  when the job ends. *onEvent* gets each other event and the log's `line`. Resolves
+ *  with streamJob's end event. */
 export async function streamJobToLog(jobId, pre, onEvent) {
   const log = createJobLog(pre);
   try {
-    return await streamJob(jobId, log.line, log.progress, null, onEvent);
+    return await streamJob(jobId, log.line, log.progress, null, onEvent && ((ev) => onEvent(ev, log.line)));
   } finally {
     log.flush();
   }
