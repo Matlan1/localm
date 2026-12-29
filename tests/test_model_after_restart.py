@@ -120,7 +120,7 @@ def test_an_unloaded_model_file_outside_the_list_stays_the_one_a_request_loads(g
 def test_an_update_drops_what_the_replaced_version_did_not_say(monkeypatch, tmp_path, told, kept):
     from localm.update_mechanism import applier
     monkeypatch.setenv(hs.RESTART_MODEL_ENV, told if isinstance(told, str) else json.dumps(told))
-    update = applier.Applier(tmp_path, "id", {"old": "1", "new": "2"})
+    update = applier.Applier(tmp_path, "0" * 32, {"old": "1", "new": "2"})
     assert (hs.RESTART_MODEL_ENV in update.env) is kept
 
 
@@ -173,6 +173,6 @@ def test_an_update_hands_it_on_to_the_version_it_starts(monkeypatch, tmp_path):
     program = updater_handoff._env(tmp_path)
     monkeypatch.setattr(os, "environ", program)
     server = [sys.executable, "-c", f"import os, sys; open(sys.argv[1], 'w').write(os.environ['{hs.RESTART_MODEL_ENV}'])"]
-    process, why = applier.Applier(tmp_path, "id", {"old": "1", "new": "2"}, [*server, out])._launch({"MORE": "1"})
+    process, why = applier.Applier(tmp_path, "0" * 32, {"old": "1", "new": "2"}, [*server, out])._launch({"MORE": "1"})
     assert process is not None and process.wait(60) == 0, why
     assert out.read_text() == told
