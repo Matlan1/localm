@@ -2172,11 +2172,13 @@ def _tensor_sizes_by_name(path: Path, _parsed: object = _UNSET) -> Optional[dict
 # LAZY_CHECKED_BUILDS are the provisioned runtime builds that rule and list hold
 # for, each read at its own source: b13800, b13683, b13361, the Intel Mac build b13170 and the
 # AMD ROCm build b1404 made from b13170's commit, b13029 with the ROCm build
-# b1400 made from it, and the AMD ROCm build b1415 made from b13614's commit.
+# b1400 made from it, the AMD ROCm build b1415 made from b13614's commit, and
+# the AMD ROCm build b1422 made from b13800's.
 LAZY_TENSOR_SOURCE_TAG = "b13800"
 LAZY_CHECKED_BUILDS = frozenset({"b13800", "b13683", "b13361", "b13170", "b1404", "b1404-cpu-b13170",
                                  "b13029", "b1400", "b1400-cpu-b13029",
-                                 "b1415", "b1415-cpu-b13614"})
+                                 "b1415", "b1415-cpu-b13614",
+                                 "b1422", "b1422-cpu-b13800"})
 LAZY_TENSOR_MIN_BYTES = 4 * 1024 ** 3
 LAZY_PER_LAYER_EMBD_ARCHES = frozenset({"qwen4exp", "gemma4", "deepseek41", "hy_v4_flash"})
 
