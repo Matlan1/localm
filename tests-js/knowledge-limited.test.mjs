@@ -47,8 +47,8 @@ for (const may of ["all", "add", "search"]) {
     const plain = (l) => l.toLowerCase().replace(/[^a-z]/g, "");
     const kinds = (list) => list.map(plain).map((l) => ["repair", "compute", "add", "search", "info", "delete"].find((k) => l.startsWith(k)) ?? l);
     assert.deepEqual(p.rows().map(kinds), COLLECTION[may].map(kinds));
-    assert.deepEqual([p.$("kb-embed-row").hidden, p.$("kb-new").hidden, p.$("kb-embed-choice").hidden],
-      [may !== "all", may === "search", may === "search"]);
+    assert.deepEqual(["kb-embed-card", "kb-rerank-card", "kb-embed-choice", "kb-new"].map((id) => p.$(id).hidden),
+      [may !== "all", may !== "all", may !== "all", may === "search"]);
     runScript(p.win, 'kbInfoModal("kb");');
     await settle();
     const removable = [...p.$("modal-body").querySelectorAll(".kb-file button")].map((b) => b.getAttribute("aria-label").split(": ")[1].split(",")[0]);

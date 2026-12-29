@@ -37,9 +37,8 @@ const mayChange = (what) => caps.knowledge === "all" || (caps.knowledge === "add
 
 export async function refreshKnowledgePage() {
   const all = caps.knowledge === "all", adds = all || caps.knowledge === "add";
-  $("kb-embed-row").hidden = !all;
+  for (const id of ["kb-embed-card", "kb-rerank-card", "kb-embed-choice"]) $(id).hidden = !all;
   $("kb-new").hidden = !adds;
-  $("kb-embed-choice").hidden = !adds;
   refreshKbSelect();   // keep the chat drawer selector in sync
   refreshRerankPanel();
   // Fetch the embedding status once and pass it into each row.
