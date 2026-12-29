@@ -1179,7 +1179,7 @@ def test_the_python_scan_never_runs_a_python_inside_the_project(tmp_path, monkey
     ran = []
     monkeypatch.setattr(toolchains, "probe_version", lambda name, path: ran.append(path) or "3.12.1")
     monkeypatch.setattr(toolchains, "_run", lambda argv, **k: ran.append(argv[0]) or (0, ""))
-    monkeypatch.setattr(toolchains, "_uv_pythons", lambda: [])
+    monkeypatch.setattr(toolchains, "_uv_pythons", lambda exclude=None: [])
     monkeypatch.setattr(toolchains, "_home_pythons", lambda: [])
     monkeypatch.setenv("PATH", str(scripts))
     assert toolchains.installed_pythons(refresh=True, exclude=project) == ()
@@ -1364,7 +1364,7 @@ def test_an_installed_python_is_seen_by_every_project_at_once(tmp_path, monkeypa
     real_probe = toolchains.probe_version
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: home)
     monkeypatch.setattr(toolchains, "_py_launcher", lambda exclude=None: [])
-    monkeypatch.setattr(toolchains, "_uv_pythons", lambda: [])
+    monkeypatch.setattr(toolchains, "_uv_pythons", lambda exclude=None: [])
     monkeypatch.setattr(toolchains, "_path_pythons",
                         lambda exclude=None: [(_OWN + ".0", sys.executable)])
     monkeypatch.setattr(toolchains, "probe_version", lambda name, path: (

@@ -71,14 +71,15 @@ def _version_tuple(version: str) -> tuple[int, int]:
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
 
-def _run(argv: list[str], timeout: float = PROBE_TIMEOUT_S) -> tuple[int, str]:
+def _run(argv: list[str], timeout: float = PROBE_TIMEOUT_S,
+         path: Optional[str] = None) -> tuple[int, str]:
     """``(exit code, stdout + stderr)`` of *argv*, run without a console window
-    from the executable's own folder. Raises OSError or
-    ``subprocess.TimeoutExpired``."""
+    from the executable's own folder, with *path* as its PATH when given. Raises
+    OSError or ``subprocess.TimeoutExpired``."""
     cwd = os.path.dirname(argv[0]) or None
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                           timeout=timeout, creationflags=_NO_WINDOW, cwd=cwd,
-                          check=False, env=user_command_env())
+                          check=False, env={**user_command_env(), **({} if path is None else {"PATH": path})})
     out = (done.stdout or b"") + b"\n" + (done.stderr or b"")
     return done.returncode, out.decode("utf-8", "replace")
 
@@ -135,11 +136,38 @@ def _under_any(path: str, spellings: set[str]) -> bool:
                for top in spellings)
 
 
-def _under_text(path: str, folder: Optional[Path]) -> bool:
-    """True when *path* is *folder* or below it, *path* compared as text
-    against every spelling of *folder* (:func:`_spellings`); False when
-    *folder* is None."""
-    return folder is not None and _under_any(path, _spellings(folder))
+def _environment_of(folder: str) -> Optional[str]:
+    """The Python environment whose programs lie in *folder*: *folder* itself or one of
+    the two folders above it, when it holds ``pyvenv.cfg`` or ``conda-meta``."""
+    for _ in range(3):
+        if any(os.path.lexists(os.path.join(folder, mark)) for mark in ("pyvenv.cfg", "conda-meta")):
+            return folder
+        folder = os.path.dirname(folder)
+    return None
+
+
+def of_project(path: str, cwd: Path) -> bool:
+    """True when the program *path* belongs to the project that is open in *cwd*: it lies in
+    *cwd*, or in a Python environment that lies directly in *cwd* or in a folder above it. An
+    environment directly in the home folder or in the root of a drive is no project's.
+
+    *path* counts as given, with the links of its folder resolved, and with its own link
+    resolved; one that cannot be resolved belongs to the project."""
+    given = os.path.abspath(path)
+    try:
+        folders = {os.path.dirname(given), os.path.realpath(os.path.dirname(given)),
+                   os.path.dirname(os.path.realpath(given))}
+        open_in = _spellings(cwd)
+        if any(_under_any(folder, open_in) for folder in folders):
+            return True
+        holders = {os.path.dirname(env) for env in map(_environment_of, folders) if env}
+        home = _spellings(os.path.expanduser("~"))
+        return any(_text(holder) not in home and os.path.dirname(holder) != holder
+                   and any(_under_any(here, _spellings(holder)) for here in open_in)
+                   for holder in holders)
+    except (OSError, ValueError) as e:
+        _log().debug("toolchains: %s counts as the project's: it could not be resolved (%s)", given, e)
+        return True
 
 
 def _store_alias(path: str) -> bool:
@@ -228,7 +256,7 @@ def _system_folder(path: str) -> bool:
     return bool(root) and _under_any(path, {_text(root)})
 
 
-def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
+def _which(name: str, exclude: Optional[Path] = None, unasked: bool = False) -> Optional[str]:
     """The full path of the program *name* in an absolute PATH folder
     (``sysprog.find_on_path``, which never looks in the current folder), or
     None; never a program in the current folder itself, even when that folder
@@ -242,8 +270,9 @@ def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
     of such a file is resolved, never a PATH entry without one, and never a
     folder in the Windows system folder (:func:`_system_folder`). A program
     whose folder cannot be resolved counts as inside the project (logged at
-    DEBUG). A skipped program is passed over and the next PATH folder is
-    searched."""
+    DEBUG). With *unasked* every program of the project open in *exclude* is left
+    out (:func:`of_project`). A skipped program is passed over and the next PATH
+    folder is searched."""
     from localm import sysprog
     here = _spellings(os.getcwd())
     project = _spellings(exclude) if exclude is not None else set()
@@ -264,17 +293,18 @@ def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
             _log().debug("toolchains: %s passed over: its folder could not be resolved "
                          "to check it is outside the project (%s)", path, e)
             return True
-        return _text(real) != _text(path) and inside(real)
+        return _text(real) != _text(path) and inside(real) or (
+            unasked and exclude is not None and of_project(path, exclude))
 
     return sysprog.find_on_path(name, skip=skip)
 
 
 def _py_launcher(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
     """``(version, path)`` pairs the Windows ``py`` launcher lists; a launcher
-    inside *exclude* is not run."""
+    of the project open in *exclude* is not run."""
     if sys.platform != "win32":
         return []
-    exe = _which("py", exclude)
+    exe = _which("py", exclude, unasked=True)
     if not exe:
         return []
     try:
@@ -293,11 +323,18 @@ def _py_launcher(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
     return found
 
 
-def _uv_pythons() -> list[tuple[str, str]]:
+def _path_without(project: Path) -> str:
+    """PATH without the folders whose programs belong to *project* (:func:`of_project`)."""
+    return os.pathsep.join(entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+                           if not entry or not of_project(os.path.join(entry, "python"), project))
+
+
+def _uv_pythons(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
     """``(version, path)`` pairs uv lists as installed, via localm's own uv
-    lookup. uv runs without its configuration files and with its cache in
-    localm's home folder (:func:`uv_list_argv`); with no home folder it is not
-    run."""
+    lookup. uv starts each Python it finds on PATH, so it gets a PATH without the
+    programs of the project open in *exclude*. It runs without its configuration
+    files and with its cache in localm's home folder (:func:`uv_list_argv`); with no
+    home folder it is not run."""
     try:
         from localm import uv_tool
         uv = uv_tool.find_uv(uv_tool.install_root())
@@ -312,7 +349,8 @@ def _uv_pythons() -> list[tuple[str, str]]:
                      "not listed")
         return []
     try:
-        _code, out = _run(argv, timeout=PROBE_TIMEOUT_S)
+        _code, out = _run(argv, timeout=PROBE_TIMEOUT_S,
+                          path=None if exclude is None else _path_without(exclude))
     except (OSError, subprocess.TimeoutExpired) as e:
         _log().debug("toolchains: uv python list failed (%s); its Pythons are not listed", e)
         return []
@@ -364,13 +402,13 @@ def _home_pythons() -> list[tuple[str, str]]:
 
 def _path_pythons(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
     """``(version, path)`` pairs of the Pythons on PATH, each version read from
-    the binary; one inside *exclude* is never run."""
+    the binary; one of the project open in *exclude* is never run."""
     names = ["python3", "python"] + [f"python3.{n}" for n in range(6, 21)]
     if sys.platform != "win32":
         names.append("python2")
     found, seen = [], set()
     for name in names:
-        exe = _which(name, exclude)
+        exe = _which(name, exclude, unasked=True)
         if not exe or _store_alias(exe) or os.path.normcase(exe) in seen:
             continue
         seen.add(os.path.normcase(exe))
@@ -385,8 +423,8 @@ def _path_pythons(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
 def installed_pythons(refresh: bool = False,
                       exclude: Optional[Path] = None) -> tuple[Toolchain, ...]:
     """Every CPython found on the machine, newest first: the py launcher, uv,
-    localm's toolchains folder and PATH. A program inside the folder *exclude*
-    (the project) is never run and never listed. Cached for ``LIST_TTL_S``
+    localm's toolchains folder and PATH. A program of the project open in the folder
+    *exclude* (:func:`of_project`) is never run and never listed. Cached for ``LIST_TTL_S``
     seconds per *exclude*; *refresh* forces a new scan. Never raises."""
     key_ex = os.path.normcase(os.path.realpath(exclude)) if exclude is not None else ""
     with _list_lock:
@@ -396,11 +434,11 @@ def installed_pythons(refresh: bool = False,
         found: dict[str, Toolchain] = {}
         for origin, pairs in (("localm home", _home_pythons()),
                               ("py launcher", _py_launcher(exclude)),
-                              ("uv-managed", _uv_pythons()),
+                              ("uv-managed", _uv_pythons(exclude)),
                               ("PATH", _path_pythons(exclude))):
             for version, path in pairs:
                 if (not os.path.isfile(path) or _store_alias(path)
-                        or _under_text(path, exclude)):
+                        or exclude is not None and of_project(path, exclude)):
                     continue
                 key = os.path.normcase(os.path.dirname(os.path.realpath(path)))
                 found.setdefault(key, Toolchain("python", path, version, origin))
@@ -409,11 +447,12 @@ def installed_pythons(refresh: bool = False,
         return result
 
 
-def find_tool(name: str, cwd: Optional[Path] = None) -> Optional[str]:
+def find_tool(name: str, cwd: Optional[Path] = None, unasked: bool = False) -> Optional[str]:
     """The absolute path of *name* in an absolute PATH folder, or None. An
     executable inside *cwd* or the current folder is never returned; the next
-    PATH folder is searched instead."""
-    exe = _which(name, cwd)
+    PATH folder is searched instead. With *unasked*, for a program that starts
+    without a question, no program of the project is returned (:func:`of_project`)."""
+    exe = _which(name, cwd, unasked)
     if not exe or _store_alias(exe):
         return None
     return os.path.abspath(exe)
@@ -883,8 +922,8 @@ class LanguageContext:
     def tool(self, language: str, name: str, path=None) -> Optional[str]:
         """The executable *name* for *language* at *path*: next to the user's
         toolchain path when there is one (``gofmt`` beside ``go``), else on
-        PATH outside the project. None in a restricted session or when nothing
-        is found."""
+        PATH outside the project (:func:`of_project`). None in a restricted session
+        or when nothing is found."""
         if self.restricted:
             return None
         user = self.toolchain_for(self.cwd if path is None else path, language)
@@ -896,7 +935,7 @@ class LanguageContext:
                     return candidate_path
             if os.path.splitext(os.path.basename(user.path))[0].lower() == name:
                 return user.path
-        return find_tool(name, self.cwd)
+        return find_tool(name, self.cwd, unasked=True)
 
 
 def langdetect_root(folder: Path, top: Path) -> Optional[Path]:

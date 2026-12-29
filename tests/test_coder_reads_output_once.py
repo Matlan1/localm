@@ -191,7 +191,7 @@ def test_prepared_output_is_read_in_a_moment(read, text):
 def test_other_prepared_lines_are_read_in_a_moment(monkeypatch, tmp_path):
     (tmp_path / "test_a.c").write_text("TEST(a)", encoding="utf-8")
     monkeypatch.setattr(toolchains.sys, "platform", "win32")
-    monkeypatch.setattr(toolchains, "_which", lambda *_: "py")
+    monkeypatch.setattr(toolchains, "_which", lambda *_, **__: "py")
     for length, most in ((20_000, 0.5), (LONG, 1)):
         quick(lambda length=length: own_run.named_for(tmp_path, "test_a.c", [many("a")[:length] + "!"]), most)
         monkeypatch.setattr(toolchains, "_run", lambda argv, length=length: (0, "-V:3.1" + many(".0")[:length] + "x a\n -V:a a" + many(" ")[:length] + "\x00\n"))
