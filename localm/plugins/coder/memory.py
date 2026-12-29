@@ -31,6 +31,7 @@ REPL commands:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -432,6 +433,14 @@ def is_remembered(cwd: Path, text: str) -> bool:
     return f"- {text.strip()}" in lines
 
 
+def _save_notes(p: Path, text: str) -> None:
+    """Make the notes file *p* hold *text*, in UTF-8 with the system's line
+    endings: all of it, or what it held before (:func:`~localm.storekit.replace_file`).
+    Raises OSError."""
+    from localm.storekit import replace_file
+    replace_file(p, text.replace("\n", os.linesep).encode("utf-8"))
+
+
 def remember(cwd: Path, text: str) -> Path:
     """
     Append a new bullet point to the memory file.
@@ -465,7 +474,7 @@ def remember(cwd: Path, text: str) -> Path:
 
     from .hook_trust import keep_trust
     with keep_trust(cwd):
-        p.write_text(new_content, encoding="utf-8")
+        _save_notes(p, new_content)
     return p
 
 
@@ -498,5 +507,5 @@ def forget(cwd: Path, pattern: str) -> tuple:
 
     from .hook_trust import keep_trust
     with keep_trust(cwd):
-        p.write_text("".join(kept), encoding="utf-8")
+        _save_notes(p, "".join(kept))
     return p, removed

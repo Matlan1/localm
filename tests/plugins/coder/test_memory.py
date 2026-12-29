@@ -136,6 +136,29 @@ def test_forget_no_file(tmp_path):
     assert n == 0
 
 
+@pytest.mark.parametrize("change", [
+    lambda cwd: remember(cwd, "one more note"),
+    lambda cwd: forget(cwd, "remove me"),
+], ids=["remember", "forget"])
+def test_a_cut_write_leaves_the_notes_as_they_were(tmp_path, change):
+    notes = tmp_path / "LOCALCODER.md"
+    notes.write_text("# Memory\n\n- keep this\n- remove me\n" * 40, encoding="utf-8")
+    before = notes.read_bytes()
+
+    def full_disk(path, data, encoding=None, errors=None, newline=None):
+        with open(path, "w", encoding=encoding) as fh:
+            fh.write(data[:12])
+        raise OSError("disk full")
+
+    with patch.object(Path, "write_text", full_disk), \
+            patch("localm.storekit.os.fsync", side_effect=OSError("disk full")):
+        with pytest.raises(OSError, match="disk full"):
+            change(tmp_path)
+
+    assert notes.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
 def test_default_memory_file(tmp_path):
     assert default_memory_file(tmp_path) == tmp_path / "LOCALCODER.md"
 
