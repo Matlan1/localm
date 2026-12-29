@@ -134,7 +134,8 @@ def _require_family(model_path: str, known, added: dict, format_name: str) -> No
 class _V3Runtime:
     """ExLlamaV3, with what the plugin adds to it for EXL2 folders."""
 
-    def load(self, model_path: str, cache_tokens: int, device: Optional[str], fmt: str = "exl3") -> None:
+    def load(self, model_path: str, cache_tokens: int, device: Optional[str], fmt: str = "exl3",
+             tokenizer_folder: Optional[str] = None) -> None:
         from exllamav3 import Cache, Config, Generator, Model, Tokenizer
         from exllamav3.architecture.architectures import get_architectures
         added = {}
@@ -151,7 +152,14 @@ class _V3Runtime:
             self.model.load(device=device)
         else:
             self.model.load()
-        self.tokenizer = Tokenizer.from_config(self.config)
+        model_folder = getattr(self.config, "directory", None)
+        if tokenizer_folder and tokenizer_folder != model_path:
+            # ExLlamaV3 reads its tokenizer files from config.directory.
+            self.config.directory = tokenizer_folder
+        try:
+            self.tokenizer = Tokenizer.from_config(self.config)
+        finally:
+            self.config.directory = model_folder
         self.generator = Generator(model=self.model, cache=self.cache, tokenizer=self.tokenizer)
 
     def job(self, input_ids, max_new_tokens: int, sampling: dict, seed, stop: list):
@@ -224,10 +232,14 @@ class ExllamaWorker:
         if not torch.cuda.is_available():
             raise ModelRefusedError(NO_CUDA_MESSAGE.format(why="sees no CUDA device"))
         from transformers import AutoTokenizer
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_path, trust_remote_code=False)
+        folder = Path(self.model_path)
+        tokenizer_folder = self.model_path
+        if not (folder / "tokenizer.json").is_file() and (folder / "tokenizer.model").is_file():
+            tokenizer_folder = _beside("spm_tokenizer").built_folder(self.model_path)
+        self._tokenizer = AutoTokenizer.from_pretrained(tokenizer_folder, trust_remote_code=False)
         self._stop_ids = _stop_token_ids(self.model_path, self._tokenizer)
         runtime = _V3Runtime()
-        runtime.load(self.model_path, self.cache_tokens, self.device, self.fmt)
+        runtime.load(self.model_path, self.cache_tokens, self.device, self.fmt, tokenizer_folder)
         self._runtime = runtime
         self.context_capacity = self.cache_tokens
         count = torch.cuda.device_count()

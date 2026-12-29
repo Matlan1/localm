@@ -113,15 +113,16 @@ def _runtime_refusal(fmt: str) -> Optional[str]:
 
 def load_refusal(model_path: str, fmt: str) -> Optional[str]:
     """The sentence a load of the *fmt* model folder *model_path* is refused with on this
-    machine (no NVIDIA GPU, not Linux, too old, runtime not installed, an EXL2 folder without
-    ``tokenizer.json``), or None. Starts no process."""
+    machine (no NVIDIA GPU, not Linux, too old, runtime not installed, an EXL2 folder with
+    neither ``tokenizer.json`` nor ``tokenizer.model``), or None. Starts no process."""
     for refusal in (_gpu_refusal, _platform_refusal, _runtime_refusal):
         sentence = refusal(fmt)
         if sentence is not None:
             return sentence
-    if fmt == "exl2" and not (Path(model_path) / "tokenizer.json").is_file():
-        return ("This model is quantized with EXL2, and ExLlamaV3 reads only a tokenizer.json, "
-                "which this folder does not have.")
+    if fmt == "exl2" and not any((Path(model_path) / name).is_file()
+                                 for name in ("tokenizer.json", "tokenizer.model")):
+        return ("This model is quantized with EXL2, and this folder has neither a tokenizer.json "
+                "nor a tokenizer.model.")
     return None
 
 

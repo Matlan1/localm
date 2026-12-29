@@ -194,11 +194,13 @@ class TestParentRefusals:
         monkeypatch.setattr(exl_backend, "packages_folder", lambda: folder)
         return folder
 
-    def test_an_exl2_folder_without_tokenizer_json_is_refused(self, tmp_path, installed, no_spawn):
+    def test_an_exl2_folder_without_any_tokenizer_is_refused(self, tmp_path, installed, no_spawn):
         d = _model_dir(tmp_path / "m", EXL2_QUANT)
         (d / "tokenizer.json").unlink()
-        with pytest.raises(ModelRefusedError, match="reads only a tokenizer.json"):
+        with pytest.raises(ModelRefusedError, match="neither a tokenizer.json nor a tokenizer.model"):
             exl_backend.ExllamaBackend(str(d), fmt="exl2").load()
+        (d / "tokenizer.model").write_bytes(b"pieces")
+        assert exl_plug.DESCRIPTOR.refusal(str(d)) is None
         exl3 = _model_dir(tmp_path / "three", EXL3_QUANT)
         (exl3 / "tokenizer.json").unlink()
         assert exl_plug.DESCRIPTOR.refusal(str(exl3)) is None
@@ -447,7 +449,9 @@ FAKES = {
             @staticmethod
             def from_directory(d):
                 log("v3_config", path=d)
-                return Config()
+                config = Config()
+                config.directory = d
+                return config
 
         class Model:
             @staticmethod
@@ -467,6 +471,7 @@ FAKES = {
         class Tokenizer:
             @staticmethod
             def from_config(c):
+                log("v3_tokenizer", path=c.directory)
                 return Tokenizer()
 
         class Generator(_Gen):
@@ -585,6 +590,31 @@ class TestWorkerInProcess:
         events = fakes.events()
         assert {"event": "v3_load", "device": "cuda:1"} in events
         assert {"event": "v3_cache", "tokens": 4096} in events
+
+    def test_a_folder_with_only_tokenizer_model_loads_through_the_built_tokenizer(
+            self, tmp_path, fakes, added, monkeypatch):
+        d = _model_dir(tmp_path / "m", EXL2_QUANT)
+        (d / "tokenizer.json").unlink()
+        (d / "tokenizer.model").write_bytes(b"pieces")
+        built = tmp_path / "built"
+        built.mkdir()
+        parts = {
+            "exl2_file": "reader", "exl2_kernel": "kernel",
+            "exl2_layer": types.SimpleNamespace(add_exl2=lambda reader, kernel: None),
+            "families": types.SimpleNamespace(add_families=lambda: None, FAMILIES={}),
+            "spm_tokenizer": types.SimpleNamespace(built_folder=lambda folder: str(built)),
+        }
+        monkeypatch.setattr(exl_worker, "_beside", parts.__getitem__)
+        _worker(d, "exl2")
+        assert {"event": "v3_tokenizer", "path": str(built)} in fakes.events()
+        config = next(e for e in fakes.events() if e["event"] == "v3_config")
+        assert config["path"] == str(d)
+
+    def test_a_folders_own_tokenizer_json_wins(self, tmp_path, fakes, added):
+        d = _model_dir(tmp_path / "m", EXL2_QUANT)
+        (d / "tokenizer.model").write_bytes(b"pieces")
+        _worker(d, "exl2")
+        assert {"event": "v3_tokenizer", "path": str(d)} in fakes.events()
 
     def test_exl3_adds_nothing(self, tmp_path, fakes, added):
         _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")

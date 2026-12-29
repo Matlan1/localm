@@ -462,8 +462,14 @@ test("the refusals of an EXL2 or EXL3 model are told in the language of the page
   assert.equal(p.pageText(`${family} A GGUF of the same family runs.`), `${german} ${LANGS.de["said.familyAsGguf"]}`);
   assert.equal(p.pageText("EXL2 models run here with ExLlamaV3 1.7.6, and this installation has 1.8.0, so the model was not loaded. EXL3 models are not affected."),
     LANGS.de["said.exl2Version"].replace("{wanted}", "1.7.6").replace("{found}", "1.8.0"));
-  assert.equal(p.pageText("This model is quantized with EXL2, and ExLlamaV3 reads only a tokenizer.json, which this folder does not have."),
+  assert.equal(p.pageText("This model is quantized with EXL2, and this folder has neither a tokenizer.json nor a tokenizer.model."),
     LANGS.de["said.exl2Tokenizer"]);
+  assert.equal(p.pageText("No tokenizer.json built from this folder's tokenizer.model reads text the way the file itself does, so the model was not loaded."),
+    LANGS.de["said.exlTokenizerDiffers"]);
+  const older = "This folder has only a tokenizer.model, which needs newer packages of the ExLlama plugin than the ones installed. "
+    + "localm plugin install-deps exllama installs them.";
+  assert.equal(p.pageText(older), `${LANGS.de["said.exlTokenizerPackages"]} `
+    + LANGS.de["remedy.packages"].replace("{plugin}", "exllama"));
   assert.equal(p.pageText("This model file does not fit the model, so it was not loaded. Layer lm_head: q_scale holds torch.int16."),
     `${LANGS.de["said.exlBadFile"]} Layer lm_head: q_scale holds torch.int16.`);
 });

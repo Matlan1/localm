@@ -104,6 +104,7 @@ export const REMEDIES = {
       "Install it with: pip install \"localm[{plugin}]\"",
       "Install it with 'uv pip install \"localm[{plugin}]\"' (the installers include it)",
       "Install the plugin's dependencies with: localm plugin install-deps {plugin}",
+      "localm plugin install-deps {plugin} installs them",
       " (pip install 'localm[{plugin}]'). {rest}, or install the extra"] },
     { "to": "remedy.addModel", "may": "models", "says": [
       " - pull it whole with: localm pull {spec}",
@@ -502,7 +503,11 @@ export const REMEDIES = {
     { "to": "said.exl2Version", "says": [
       "EXL2 models run here with ExLlamaV3 {wanted}, and this installation has {found}, so the model was not loaded. EXL3 models are not affected"] },
     { "to": "said.exl2Tokenizer", "says": [
-      "This model is quantized with EXL2, and ExLlamaV3 reads only a tokenizer.json, which this folder does not have"] },
+      "This model is quantized with EXL2, and this folder has neither a tokenizer.json nor a tokenizer.model"] },
+    { "to": "said.exlTokenizerDiffers", "says": [
+      "No tokenizer.json built from this folder's tokenizer.model reads text the way the file itself does, so the model was not loaded"] },
+    { "to": "said.exlTokenizerPackages", "says": [
+      "This folder has only a tokenizer.model, which needs newer packages of the ExLlama plugin than the ones installed"] },
     { "to": "said.cardTooOld", "says": [
       "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. The card in this PC is older"] },
     { "to": "said.driverTooOld", "says": [
@@ -1664,7 +1669,7 @@ export function pageText(text) {
   const out = String(text ?? "");
   const answer = out.includes("\n") ? undefined : _whole(out, _ANSWERS, "", _ANSWER_PARTS);
   if (answer !== undefined) return answer;
-  return /localm|LocaLM c|graphics card had no |ComfyUI|ExLlama plugin needs |ExLlamaV3 reads |LocaLM cannot run it in EXL|does not fit the model, so |EXL2 models run here |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|graphics card had no |ComfyUI|ExLlama plugin needs |neither a tokenizer.json|built from this folder|has only a tokenizer.model, |LocaLM cannot run it in EXL|does not fit the model, so |EXL2 models run here |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
