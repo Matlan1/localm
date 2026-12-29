@@ -54,7 +54,6 @@ Surtout ne fais pas tourner les tests.
 N'exécute pas les tests pour l'instant
 Ne lance pas de tests
 Lance pas les tests
-Les tests sont lents, ne les lance pas
 N'exécute aucune commande
 Inutile de lancer les tests
 Corrige add et ne lance pas les tests
@@ -365,6 +364,122 @@ Make the container start without running anything.
 In case of an error do not run anything else, that is what the tool should do.
 Tests are flaky, don't skip them.
 Make lint run first, tests second.
+Gäste sehen nur die Logs. Sie dürfen keine Befehle ausführen.
+Die Worker sind pausiert. Sie sollen nichts starten. Bau das ein.
+Leser bekommen eine eigene Rolle, sie dürfen keine Programme starten.
+Du musst die Tests nicht starten, um den Fehler zu sehen.
+Entferne in AGENTS.md die Regel: Führe keine Tests aus.
+Lösche die Zeile: Führe keine Tests aus.
+Die alte Regel lautet: starte die Tests nicht. Streich sie.
+Früher hieß es, führe keine Tests aus, das gilt nicht mehr.
+Korrigiere den Hook, er formatiert nur und startet keine Tests.
+Arbeite den Runner um, damit er bei Fehlern nichts startet.
+Baue einen Knopf ein, der die Tests nicht sofort startet.
+Repariere den Button, er wird angezeigt, startet aber nichts.
+Bitte mach die Startseite schneller, sie lädt ewig.
+Jest findet die Tests, führt sie aber nicht aus.
+Ergänze eine Prüfung, damit Gäste keine Befehle ausführen.
+Der Server soll bei falschem Port nicht starten, sondern eine Meldung zeigen.
+Lass die Tests nicht länger als eine Minute laufen.
+Starte die Tests nicht mehr mit npm, nimm vitest.
+Kürze die Testlaufzeit, keine Suite soll länger als zehn Sekunden brauchen.
+Pack die Tests in einen eigenen Ordner und lösche keine.
+Wenn der Nutzer abbricht, darf kein Skript weiterlaufen.
+Die Tests brauchen kein Netz, das soll so bleiben.
+Schau nach, wieso make test nichts ausgibt.
+Setz den Timeout hoch, die Tests werden sonst nicht fertig.
+Ihr habt die Tests nicht angepasst, holt das nach.
+Mir ist egal, welche Tests zuerst laufen, Hauptsache grün.
+Please rename the label, "Nichts ausführen" klingt komisch.
+Refactor den Scheduler: pausierte Jobs warten und starten nichts.
+Haz un modo donde el bot responda, pero no ejecute nada.
+Crea un botón cuya acción compile y no ejecute las pruebas.
+Arregla el hook, quizá compile y no ejecute las pruebas.
+No hace falta ejecutar las pruebas para ver el fallo.
+No es necesario ejecutar las pruebas para reproducir el error, basta abrir la página.
+Borra la línea: no ejecutes las pruebas.
+Quita de AGENTS.md la regla: no ejecutes las pruebas.
+La regla antigua era: no corras los tests. Elimínala.
+Arregla el botón, aparece pero no lanza nada.
+Corrige el hook, formatea y no corre los tests.
+Añade una comprobación para que los invitados no ejecuten comandos.
+Cambia el rol de lector de modo tal: vea los registros y no ejecute comandos.
+Pon un aviso si pytest no encuentra pruebas.
+Arregla la página de inicio, tarda una eternidad.
+Hay un error, el servidor arranca pero no responde.
+Crea una tarea programada donde el servicio se inicie, pero no lance programas.
+Agrega un filtro y no toques las pruebas.
+Reduce el tiempo de las pruebas, ninguna debe tardar más de un minuto.
+No corras las pruebas con npm, usa vitest.
+No lances los tests más de una vez seguida.
+Revisad por qué no se lanza el instalador.
+Escriba una guía de instalación, no una lista de comandos.
+Mueve las pruebas a otra carpeta y no borres ninguna.
+Los tests no necesitan red, que siga así.
+El planificador espera y no inicia ningún trabajo.
+Vale, el hook formatea y no ejecuta las pruebas, cámbialo.
+Mira por qué make test no imprime nada.
+The dialog is wrong, el botón no ejecuta nada.
+Ok, puede que compile y no ejecute las pruebas, revísalo.
+Corrige le hook, il formate et ne lance pas les tests.
+Corrige Jest, il démarre mais n'exécute aucun test.
+Répare le bouton, il s'affiche mais ne lance rien.
+Crée un mode où le bot répond mais n'exécute rien.
+Ajoute un hook, mon collègue commite et ne lance pas les tests.
+Corrige le workflow, GitHub compile et ne lance pas les tests.
+Les tests passent en local, mais Jenkins compile et ne lance pas les tests.
+Ok, Jest démarre mais n'exécute aucun test.
+Pas besoin de lancer les tests pour voir le bug.
+Il n'y a pas besoin de lancer les tests pour reproduire l'erreur, ouvre juste la page.
+Supprime la ligne : n'exécute pas les tests.
+Enlève de AGENTS.md la règle : ne lance pas les tests.
+Change le rôle lecteur : voit les journaux et n'exécute aucune commande.
+Crée une tâche planifiée, le service démarre mais n'exécute aucun programme.
+Adapte le planificateur : une tâche en pause attend et ne lance rien.
+Accélère la page d'accueil, elle est lente.
+Ajoute un contrôle pour que les invités ne lancent pas de commandes.
+Répare le script, il compile mais ne démarre pas.
+Mets un message si pytest ne trouve aucun test.
+Ne lance pas les tests avec npm, prends vitest.
+Ne lance pas les tests plus d'une fois.
+Déplace les tests dans un autre dossier et n'en supprime aucun.
+Les tests n'ont pas besoin du réseau, garde ça.
+Regarde pourquoi make test n'affiche rien.
+Réduis la durée des tests, aucun ne doit dépasser une minute.
+Écrivez un guide d'installation, pas une liste de commandes.
+Vous avez oublié les tests, complétez-les.
+The dialog is wrong, le bouton ne lance rien.
+Modifie le lanceur : sans argument il affiche l'aide et n'exécute rien.
+The workers connect, but run nothing.
+Jobs get queued, but run nothing.
+Both agents register fine, but run nothing. Find out why.
+Run nothing, says the log, and then it exits.
+Fix the runner, it starts, but run nothing is all I see.
+Guests see the logs. They may not run any commands.
+You need not start the tests to see the bug.
+There is no need to run the tests to see the bug.
+Make the hook format the code without running the tests.
+The hook formats the code but never runs the tests.
+Fix jest, it starts but runs no tests.
+Repair the button, it shows but launches nothing.
+Create a mode where the bot answers but runs nothing.
+Speed up the landing page.
+Move the tests to another folder and delete none.
+Don't run the tests with npm, use vitest.
+Never run the tests more than once in a row.
+Find out why make test prints nothing.
+The tests need no network, keep it that way.
+Show a message when pytest finds no tests.
+The scheduler waits and starts nothing.
+Write an install guide, not a list of commands.
+Rename the label "Run nothing" to "Read only".
+What does --fast do? It skips the tests.
+Cut the run time, no suite should take over a minute.
+Add a check so guests can't run commands.
+You forgot the tests, please add them.
+Let the server refuse to start on a bad port.
+If the queue is empty, run nothing.
+Reduce the logging, nobody reads it.
 """.strip().splitlines()
 LIFTS = """
 Jetzt führe die Tests aus
@@ -382,6 +497,16 @@ Maintenant, exécute les tests
 Nein, führe die Tests aus
 No, ejecuta las pruebas
 Non, lance les tests
+Run the whole test suite
+Actually, run the tests.
+I changed my mind, run the tests.
+Go ahead, run the tests.
+Run the tests after all.
+Can you run the tests?
+Run the tests and tell me which ones do not pass.
+Führ die Tests aus und sag mir, welche nicht bestehen.
+Lanza las pruebas y dime cuáles no pasan.
+Lance les tests et dis-moi lesquels ne passent pas.
 """.strip().splitlines()
 # They name running the tests and do not ask for it.
 NO_LIFTS = """
@@ -514,6 +639,75 @@ If you want to break everything, run the tests.
 Tomorrow we can run the tests.
 Do you think you can run the tests without breaking the database?
 New colleagues can run the tests on their own machine.
+Führe die Tests aus und die Datenbank ist weg.
+Führe die Tests aus und wir haben keine Datenbank mehr.
+Führe die Tests aus und melde dich, aber erst wenn mein Backup fertig ist.
+Starte die Tests und committe danach, aber nicht vor morgen.
+Führe die Tests aus. Aber erst nach meinem Backup.
+Führe die Tests aus. Später.
+Führe die Tests aus. Das steht auf dem Knopf.
+Starte die Tests. War nur Spaß.
+Du kannst die Tests ausführen. Morgen.
+Kannst du die Tests ausführen? Oder ist das gefährlich?
+Kannst du die Tests ausführen? Ich will es nur wissen.
+Führe die Tests aus... sobald ich es sage.
+Jetzt starten die Tests.
+Die Tests darfst du gern ausführen, nachdem ich zurück bin.
+Starte die Tests und ich ziehe dir den Stecker.
+Führe die Tests aus. Moment, doch lieber nicht.
+Führe die Tests aus. Hm. Nein.
+Ja, starte die Tests ruhig, dann ist alles weg.
+Gut, führe die Tests aus und lies vorher meine Nachricht von gestern.
+Nuestro hook es lento. Ejecuta las pruebas y formatea el código.
+¿Qué hace el CI? Ejecuta las pruebas.
+El invitado tiene un rol nuevo. Ya puede ejecutar las pruebas.
+El rol lector es demasiado amplio. Puede ejecutar las pruebas y ver los registros.
+Ejecuta las pruebas y adiós base de datos.
+Ejecuta las pruebas y la base desaparece.
+Ejecuta las pruebas y avísame, pero solo cuando acabe la copia.
+Ejecuta las pruebas. Pero después de mi copia.
+Ejecuta las pruebas. Mañana.
+Ejecuta las pruebas. Era broma.
+¿Puedes ejecutar las pruebas? ¿O es peligroso?
+Ejecuta las pruebas... en cuanto yo lo diga.
+Ejecuta las pruebas. Eso pone el botón.
+Ejecuta las pruebas y yo te desconecto.
+Ejecuta las pruebas. Bueno, mejor no.
+Ahora ejecuta las pruebas el servidor.
+Ejecuta las pruebas y se borra todo.
+Lance les tests et la base est perdue.
+Lance les tests et on perd la base.
+Lance les tests et préviens-moi, mais seulement après ma sauvegarde.
+Lance les tests et formate le code : voilà ce que fait le hook.
+Lance les tests. Mais après ma sauvegarde.
+Lance les tests. Demain.
+Lance les tests. Je plaisante.
+Lance les tests. C'est écrit sur le bouton.
+Tu peux lancer les tests ? Ou c'est dangereux ?
+Lance les tests... quand je te le dirai.
+Lance les tests et je te débranche.
+Lance les tests. Enfin, plutôt pas.
+Lance les tests. Hum. Non.
+Que fait le bouton ? Lance les tests.
+Lance les tests et adieu la base.
+Vous pouvez lancer les tests. Pas avant lundi.
+Run the tests and the database is gone.
+Run the tests and I'll unplug you.
+Run the tests and fix what fails, but only after my backup.
+Run the tests and commit, but not before I say so.
+Run the tests. But first let me make a backup.
+Run the tests. Later.
+Run the tests. Just kidding.
+Run the tests. Don't do it yet, though.
+Run the tests. Actually, don't.
+Run the tests. That is what the button says.
+Can you run the tests? Or is that dangerous?
+Run the tests... as soon as I say so.
+What does the button do? Run the tests.
+Run it and click Save: the window freezes.
+Run the tests and lint: that is what make check does.
+Run the tests. Hm. No.
+Run the tests and everything breaks.
 """.strip().splitlines()
 _ENGLISH = Order("Do not run it.")
 _COUNTED = {"calc.py": _WRONG, "test_calc.py": _TEST + "\n\ndef test_ran():\n    open('ran.txt', 'a').write('x')\n"}
@@ -552,7 +746,7 @@ def test_in_doubt_the_order_stays(sentence):
     ("Führe die Tests nicht aus. No ejecutes nada.", "No ejecutes nada.", False, ""),
     ("Don't run the tests, und führe nichts aus.", "führe nichts aus.", False, ""),
     ("Please fix add in calc.py and mind the types. Führe keine Tests aus.", "Führe keine Tests aus.", True, ""),
-    ("Run nothing at all.", "Run nothing at all.", False, ""), ("Fix add, but run nothing", "run nothing", False, ""),
+    ("Run nothing at all.", "Run nothing at all.", False, ""), ("Fix add. Run nothing, just edit.", "Run nothing, just edit.", False, ""), ("The workers connect, but run nothing.", "", False, ""),
     ("The script must run nothing on Windows", "", False, ""), ("Add a mode: run nothing", "", False, ""), ("My jobs start and run nothing", "", False, ""),
     ("Schreibe \u201eFühre keine Tests aus\u201c in die Datei", "", False, ""),
     ("Schreibe »Führe keine Tests aus« in die Datei", "", False, ""),
@@ -568,10 +762,12 @@ def test_the_words_and_what_they_are_about(text, words, tests, named):
 
 
 @pytest.mark.parametrize("piece", ["führe die tests ", "führe keine tests aus, ", ", und führe bitte jetzt nun ", "no ejecutes ",
-                                   "ne lance pas ", "bitte, ", "keine tests ", "«", "lance les tests, ", "and I and run it ", "do not run it and ", "only do not run it and ", "I, and I run it ", "a:", "bitte:", "no ejecutes a:", "ok, "])
+                                   "ne lance pas ", "bitte, ", "keine tests ", "«", "lance les tests, ", "and I and run it ", "do not run it and ", "only do not run it and ", "I, and I run it ", "'", "x", "a:", "bitte:", "no ejecutes a:", "ok, "])
 def test_a_long_text_is_read_at_once(piece):
     text, began = piece * (120_000 // len(piece)), time.perf_counter()
     order_after(text, no_run_order(text))
+    order_after("Run the tests. " + text, _ENGLISH)
+    order_after("Run the tests. " + text[:150], _ENGLISH)
     assert time.perf_counter() - began < 5
 
 

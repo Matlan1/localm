@@ -296,7 +296,7 @@ _EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?
 _ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as|since"
          r"|for\s+(?:now|me)|before\s+I)\b))")
 _ORDER = re.compile(
-    r"(?:^(?:(?:please|ok|so),?\s)?|,\sbut\s)(?P<nothing>run\snothing)\b" + _ENDS + r"|(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
+    r"^(?:(?:please|ok|so),?\s)?(?P<nothing>run\snothing)(?=(?:\sat\sall)?(?:[.!]*$|,\s(?:just|only)\b))|(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?(?!\s+--test)))?" + _ENDS + ")", re.IGNORECASE)
