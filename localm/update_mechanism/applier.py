@@ -920,6 +920,7 @@ class Applier:
         while True:
             if proc is not None and proc.poll() is None:
                 proc.kill()
+                procs.ended(proc.pid)
             new = self._new(procs)
             if not new and (proc is None or proc.poll() is not None):
                 return

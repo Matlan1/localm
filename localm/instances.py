@@ -674,6 +674,9 @@ def kill_pid(pid: int, *, timeout: float = STOP_TIMEOUT_S,
                 proc.wait(timeout=5)
             except psutil.TimeoutExpired:
                 pass
+        procs = sys.modules.get("localm.procs")
+        if procs is not None:
+            procs.ended(pid)
     except psutil.NoSuchProcess:
         pass
     except Exception as e:

@@ -19,6 +19,8 @@ _UNATTENDED_ENVS = ("LOCALM_CRASH_WATCHDOG_HISTORY", "LOCALM_UPDATE_STARTED")
 _UPDATE_SERVED_ENV = "LOCALM_UPDATE_SERVED"
 #: Programs that alone on a console mean a shortcut or a double click opened it.
 _OWN_PROGRAMS = ("localm.exe", "python.exe", "pythonw.exe")
+#: The command files of localm a shortcut can name.
+_OWN_FILES = ("localm.bat", "localm.cmd")
 
 #: The name of the input pipe of an msys or cygwin terminal window (Git Bash).
 _TERMINAL_PIPE = re.compile(r"\\(msys|cygwin)-[0-9a-f]+-pty\d+-from-master")
@@ -128,9 +130,21 @@ def _at_a_terminal_window() -> bool:
     return bool(_TERMINAL_PIPE.search(name))
 
 
+def _runs_a_localm_file(pid: int) -> bool:
+    """Whether process *pid*, a cmd.exe, was started to run one of _OWN_FILES (``/c``)
+    and not to take commands. False when unknown."""
+    try:
+        import psutil
+        line = " ".join(psutil.Process(pid).cmdline()).lower()
+    except Exception:  # a broken install or a process that cannot be read: not known
+        return False
+    return "/c" in line.split() and any(name in line for name in _OWN_FILES)
+
+
 def _console_of_its_own() -> bool:
-    """On Windows, whether every program on this console is one of localm's own, so no
-    shell that a person types into shares it. False elsewhere and when unknown."""
+    """On Windows, whether every program on this console is one of localm's own, or a
+    cmd.exe started to run one of localm's command files, so no shell that a person
+    types into shares it. False elsewhere and when unknown."""
     if sys.platform != "win32":
         return False
     try:
@@ -156,7 +170,8 @@ def _console_of_its_own() -> bool:
                     return False
             finally:
                 kernel32.CloseHandle(handle)
-            if os.path.basename(name.value).lower() not in _OWN_PROGRAMS:
+            program = os.path.basename(name.value).lower()
+            if program not in _OWN_PROGRAMS and not (program == "cmd.exe" and _runs_a_localm_file(pid)):
                 return False
         return True
     except (OSError, AttributeError):

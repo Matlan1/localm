@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A server start with a broken setting or file: what it goes without, and what it says."""
 
+import asyncio
 import errno
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -275,60 +277,158 @@ def test_a_model_list_with_a_good_backup_is_not_set_aside():
 
 @pytest.fixture
 def install(tmp_path, monkeypatch):
-    root, data = tmp_path / "clone", tmp_path / "data"
+    """An install and a data folder that lies on a drive of its own, the folder
+    ``disk``, which is mounted while ``mounted["usb"]``."""
+    root, disk = tmp_path / "clone", tmp_path / "usb"
+    data = disk / "data"
     root.mkdir()
-    data.mkdir()
+    data.mkdir(parents=True)
     monkeypatch.setenv("LOCALM_HOME", str(data))
     monkeypatch.setattr(datawait, "_STEP_S", 0.01)
-    return root, data
+    mounted = {"usb": True}
+    here = os.path.realpath(tmp_path)
+    usb = os.path.join(here, "usb")
+    monkeypatch.setattr(datawait, "_mount_of",
+                        lambda path: usb if datawait._under(os.path.realpath(path), usb) else here)
+    monkeypatch.setattr(datawait, "_mounted", lambda mount: mounted["usb"] if mount == usb else True)
+    return SimpleNamespace(root=root, data=data, disk=disk, mounted=mounted)
+
+
+def _used(install):
+    (install.data / "registry.json").write_text("{}", encoding="utf-8")
+    _record(install.data, install.root)
+    (install.data / "registry.json").unlink()
 
 
 def test_a_data_folder_never_used_is_not_waited_for(install):
-    root, data = install
-    assert datawait.configured_folder(root) == data
-    assert not datawait.is_missing(data, root)
+    install.mounted["usb"] = False
+    assert datawait.configured_folder(install.root) == install.data
+    assert not datawait.is_missing(install.data, install.root)
 
 
-def test_an_empty_folder_that_was_in_use_is_waited_for(install, capsys):
-    root, data = install
-    (data / "registry.json").write_text("{}", encoding="utf-8")
-    _record(data, root)
-    (data / "registry.json").unlink()
-    assert datawait.is_missing(data, root)
-    back = threading.Timer(0.2, (data / "config.json").write_text, args=("{}",))
+def test_a_folder_whose_drive_is_not_mounted_is_waited_for(install, capsys):
+    _used(install)
+    install.mounted["usb"] = False
+    assert datawait.is_missing(install.data, install.root)
+    back = threading.Timer(0.2, install.mounted.update, kwargs={"usb": True})
     back.start()
     try:
-        datawait.wait(root)
+        datawait.wait(install.root)
     finally:
         back.cancel()
-    assert (data / "config.json").is_file()
+    assert install.mounted["usb"]
     assert "Waiting for the data folder" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("gone", ["emptied", "deleted"])
+def test_a_folder_emptied_or_deleted_on_a_mounted_drive_starts_afresh(install, gone):
+    _used(install)
+    if gone == "deleted":
+        install.data.rmdir()
+    assert not datawait.is_missing(install.data, install.root)
+
+
+def test_a_folder_on_the_drive_of_the_install_is_never_listed(tmp_path):
+    root, data = tmp_path / "clone", tmp_path / "data"
+    root.mkdir()
+    data.mkdir()
+    (data / "config.json").write_text("{}", encoding="utf-8")
+    _record(data, root)
+    assert not (root / datawait.SEEN).exists()
+
+
+def test_a_folder_moved_back_to_the_drive_of_the_install_leaves_the_list(install, monkeypatch):
+    (install.data / "config.json").write_text("{}", encoding="utf-8")
+    _record(install.data, install.root)
+    assert (install.root / datawait.SEEN).is_file()
+    monkeypatch.setattr(datawait, "_mount_of", lambda path: "system")
+    _record(install.data, install.root)
+    assert not (install.root / datawait.SEEN).exists()
+
+
+def test_the_container_image_lists_no_data_folder(install, monkeypatch):
+    monkeypatch.setenv("LOCALM_CONTAINER_IMAGE", "1")
+    (install.data / "config.json").write_text("{}", encoding="utf-8")
+    _record(install.data, install.root)
+    assert not (install.root / datawait.SEEN).exists()
+
+
+def _link(link, target):
+    """A junction on Windows, a symbolic link elsewhere."""
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link)
+
+
+def test_a_linked_folder_is_waited_for_until_its_link_leads_elsewhere(install):
+    link = install.root.parent / "link"
+    _link(link, install.data)
+    (install.data / "config.json").write_text("{}", encoding="utf-8")
+    _record(link, install.root)
+    install.mounted["usb"] = False
+    shutil.rmtree(install.disk)
+    assert datawait.is_missing(link, install.root)
+    link.rmdir() if sys.platform == "win32" else link.unlink()
+    link.mkdir()
+    assert not datawait.is_missing(link, install.root)
+
+
+def test_a_folder_that_cannot_be_looked_into_holds_no_data(install, monkeypatch):
+    def broken(self):
+        raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
+
+    monkeypatch.setattr(Path, "is_file", broken)
+    assert datawait._holds_data(install.data) is False
+
+
+def test_the_mount_point_of_a_path_is_found_and_seen(tmp_path):
+    if sys.platform == "win32":
+        drive = os.path.normcase(os.path.splitdrive(os.path.realpath(tmp_path))[0] + os.sep)
+        assert datawait._mount_of(tmp_path) == drive
+        assert datawait._mounted(drive)
+    elif sys.platform == "linux":
+        assert datawait._mount_of("/proc/self") == "/proc"
+        assert datawait._mounted("/proc")
+        assert not datawait._mounted(str(tmp_path))
+    else:
+        assert datawait._mounted(datawait._mount_of(tmp_path))
+        assert not datawait._mounted(str(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="drive letters")
+def test_a_drive_letter_that_is_not_there_is_not_taken_for_mounted():
+    free = next(f"{c}:\\" for c in "QRSTUVWXYZ" if not os.path.exists(f"{c}:\\"))
+    assert not datawait._mounted(free)
+    assert datawait.is_missing(Path(free) / "data")
 
 
 @pytest.mark.parametrize("holds", [".localm-data", "config.json", "registry.json"])
 def test_a_used_folder_that_holds_data_is_not_waited_for(install, holds):
-    root, data = install
-    (data / holds).write_text("{}", encoding="utf-8")
-    _record(data, root)
-    assert str(data) in (root / datawait.SEEN).read_text(encoding="utf-8").replace("\\\\", "\\")
-    assert not datawait.is_missing(data, root)
+    (install.data / holds).write_text("{}", encoding="utf-8")
+    _record(install.data, install.root)
+    assert list(json.loads((install.root / datawait.SEEN).read_text(encoding="utf-8"))) == [str(install.data)]
+    assert not datawait.is_missing(install.data, install.root)
+    # Another program may write at the path while the drive is not mounted.
+    install.mounted["usb"] = False
+    assert datawait.is_missing(install.data, install.root)
 
 
 def test_an_empty_folder_is_not_listed_and_gets_no_file(install):
-    root, data = install
-    _record(data, root)
-    assert list(data.iterdir()) == []
-    assert not (root / datawait.SEEN).exists()
+    _record(install.data, install.root)
+    assert list(install.data.iterdir()) == []
+    assert not (install.root / datawait.SEEN).exists()
 
 
-def test_an_empty_folder_is_waited_for_however_its_path_is_written(install, monkeypatch):
-    root, data = install
-    spelled = data.parent / "other" / ".." / data.name
-    (data.parent / "other").mkdir()
-    (data / "config.json").write_text("{}", encoding="utf-8")
-    _record(spelled, root)
-    (data / "config.json").unlink()
-    assert datawait.is_missing(data, root)
+def test_a_listed_folder_is_known_however_its_path_is_written(install):
+    spelled = install.data.parent / "other" / ".." / install.data.name
+    (install.data.parent / "other").mkdir()
+    (install.data / "config.json").write_text("{}", encoding="utf-8")
+    _record(spelled, install.root)
+    (install.data / "config.json").unlink()
+    install.mounted["usb"] = False
+    assert datawait.is_missing(install.data, install.root)
 
 
 def test_a_server_start_waits_before_the_configuration_is_read(tmp_path):
@@ -430,12 +530,180 @@ def test_a_stop_signal_during_a_load_blames_only_a_long_one(slow_after, blamed):
     assert loadmark.take_blamed() == blamed
 
 
+def test_a_file_too_deeply_nested_to_read_does_not_end_a_start(tmp_path):
+    from localm.plugins import loadmark
+    deep = "[" * 200_000
+    folder = loadmark._folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in (tmp_path / datawait.SEEN, folder / loadmark._OFF, folder / "plugin-loading-1.json"):
+        path.write_text(deep, encoding="utf-8")
+    assert not datawait.is_missing(tmp_path / "data", tmp_path)
+    assert loadmark.kept_off() == []
+    assert loadmark.take_blamed() == []
+
+
 def test_a_load_that_is_interrupted_blames_nothing():
     from localm.plugins import loadmark
     with pytest.raises(KeyboardInterrupt):
         with loadmark.loading("alpha"):
             raise KeyboardInterrupt
     assert loadmark.take_blamed() == []
+
+
+@pytest.mark.parametrize("slow_after, blamed", [(60.0, []), (0.05, ["alpha"])])
+def test_localm_ending_a_process_blames_only_a_long_load(monkeypatch, slow_after, blamed):
+    from localm.plugins import loadmark
+    code = "\n".join([
+        "import threading, time",
+        "from localm import debuglog",
+        "from localm.plugins import loadmark",
+        f"loadmark._SLOW_S = {slow_after}",
+        "def load():",
+        "    with loadmark.loading('alpha'):",
+        "        time.sleep(60)",
+        "threading.Thread(target=load, daemon=True).start()",
+        "time.sleep(1.0)",
+        "debuglog.end_process(0)"])
+    proc = subprocess.run([sys.executable, "-P", "-c", code], timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(_REPO)})
+    assert proc.returncode == 0
+    assert loadmark.take_blamed() == blamed
+
+
+@pytest.mark.parametrize("how", ["procs", "stop"])
+def test_a_load_in_a_process_localm_ends_is_not_blamed(how):
+    from localm import instances, procs
+    from localm.plugins import loadmark
+    # The load runs beside the main thread, where no signal handler removes the mark.
+    code = "\n".join([
+        "import threading, time",
+        "from localm.plugins import loadmark",
+        "def load():",
+        "    with loadmark.loading('alpha'):",
+        "        print('loading', flush=True)",
+        "        time.sleep(60)",
+        "threading.Thread(target=load, daemon=True).start()",
+        "time.sleep(60)"])
+    child = subprocess.Popen([sys.executable, "-P", "-c", code], stdout=subprocess.PIPE, text=True,
+                             env={**os.environ, "PYTHONPATH": str(_REPO)})
+    try:
+        assert child.stdout.readline().strip() == "loading"
+        mark = json.loads(next(loadmark._folder().glob("plugin-loading-*")).read_text(encoding="utf-8"))
+        if how == "procs":
+            procs._end(procs.Entry(mark["pid"], mark["start"], "server"), True)
+        else:
+            assert instances.kill_pid(mark["pid"])
+        child.wait(30)
+    finally:
+        child.kill()
+    assert loadmark.take_blamed() == []
+
+
+def test_a_long_load_left_from_before_a_re_exec_is_blamed():
+    from localm import procs
+    from localm.plugins import loadmark
+    me = procs.current()
+    folder = loadmark._folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    mark = {"name": "alpha", "pid": me.pid, "start": me.start, "slow": True}
+    (folder / f"plugin-loading-{me.pid}-alpha.json").write_text(json.dumps(mark), encoding="utf-8")
+    assert loadmark.take_blamed() == ["alpha"]
+
+
+def test_plugin_loads_work_when_the_process_record_cannot_be_loaded(monkeypatch):
+    import localm
+    from localm.plugins import loadmark
+    # Both ways an import could still find it.
+    monkeypatch.setitem(sys.modules, "localm.procs", None)
+    monkeypatch.delattr(localm, "procs", raising=False)
+    with loadmark.loading("alpha"):
+        pass
+    assert loadmark.take_blamed() == []
+    assert loadmark.kept_off() == []
+
+
+def test_procs_removes_the_marks_the_plugin_loads_write():
+    from localm import procs
+    from localm.plugins import loadmark
+    assert (procs.LOAD_MARK_FOLDER, procs.LOAD_MARK_PREFIX) == (loadmark._DIR, loadmark._PREFIX)
+
+
+def test_the_mark_of_another_machine_or_container_is_left_alone():
+    from localm.plugins import loadmark
+    folder = loadmark._folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    other = folder / "plugin-loading-1-alpha.json"
+    other.write_text(json.dumps({"name": "alpha", "pid": 1, "start": "elsewhere", "host": "another"}),
+                     encoding="utf-8")
+    (folder / "plugin-loading-2-beta.json").write_text(
+        json.dumps({"name": "beta", "pid": 2 ** 30, "start": "gone", "host": loadmark._host()}), encoding="utf-8")
+    assert loadmark.take_blamed() == ["beta"]
+    assert other.exists()
+
+
+def test_a_load_in_progress_in_this_process_is_not_blamed(monkeypatch):
+    from localm.plugins import loadmark
+    monkeypatch.setattr(loadmark, "_SLOW_S", 0.05)
+    with loadmark.loading("alpha"):
+        assert loadmark.take_blamed() == []
+        time.sleep(0.4)
+        assert loadmark.take_blamed() == []
+
+
+def test_load_enabled_leaves_out_a_plugin_that_ended_a_start(tmp_path, monkeypatch):
+    from localm.plugins import loadmark
+    manager = _manager(tmp_path, "def register(host):\n    raise AssertionError('loaded')\n")
+    manager.discover()
+    manager._set_enabled("alpha", True)
+    monkeypatch.setattr(loadmark, "take_blamed", lambda: ["alpha"])
+    manager.load_enabled()
+    assert "alpha" not in manager._enabled_set() and "alpha" not in manager._errors
+    assert {"kind": "plugin_off", "params": {"name": "alpha"}} in startnotes.notes()
+
+
+@pytest.mark.parametrize("usable, chosen", [({"wanted"}, "wanted"), (set(), "")])
+def test_a_gone_start_model_gives_way_to_the_one_from_settings(monkeypatch, usable, chosen):
+    from localm import config
+    from localm.model_manager import registry as models
+    from localm.plugins.gui import cli as guicli
+    monkeypatch.setattr(models, "get_operator_model_info", lambda name: {} if name in usable else None)
+    monkeypatch.setattr(models, "chat_load_refusal", lambda name, registry: None)
+    monkeypatch.setattr(config, "load_config", lambda: {"start_model": "wanted"})
+    assert guicli._start_model_if_usable("gone", {"wanted": {}}) == chosen
+    assert startnotes.notes()[0]["params"] == {"model": "gone", "instead": chosen}
+
+
+def test_a_bare_start_of_the_app_is_not_typed():
+    from localm import applaunch
+    assert applaunch.bare_start_command()[1][startnotes.NOT_TYPED_ENV] == "1"
+
+
+def test_a_model_list_left_unread_is_read_again_until_it_works(monkeypatch):
+    from localm import model_manager
+    from localm.inference import http_server
+    tries = []
+
+    def read(**kwargs):
+        tries.append(1)
+        if len(tries) < 3:
+            raise OSError("held")
+
+    monkeypatch.setattr(model_manager, "sync_models_dir", read)
+    monkeypatch.setattr(http_server, "_MODEL_LIST_RETRY_S", 0.01)
+    startnotes.note("model_list_unread", "held")
+    asyncio.run(asyncio.wait_for(http_server._read_model_list_until_read(), 30))
+    assert len(tries) == 3 and startnotes.notes() == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows consoles")
+@pytest.mark.parametrize("file, own", [("localm.bat", True), ("localm.cmd", True), ("other.bat", False)])
+def test_a_command_file_of_localm_run_on_a_console_of_its_own_is_a_shortcut(tmp_path, file, own):
+    code = "from localm import startnotes; print(startnotes._console_of_its_own())"
+    (tmp_path / file).write_text(f'@"{sys.executable}" -P -c "{code}"\n', encoding="utf-8")
+    proc = subprocess.run(["cmd.exe", "/c", str(tmp_path / file)], capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(_REPO)}, stdin=subprocess.DEVNULL,
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    assert proc.stdout.strip() == str(own), proc.stderr
 
 
 def test_a_plugin_that_ended_a_start_stays_off_until_it_is_turned_on(tmp_path, monkeypatch):
@@ -609,6 +877,46 @@ def test_a_localm_on_a_port_is_known_whatever_its_certificate(tmp_path, app, sec
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_port_check_follows_no_redirect():
+    import http.server
+
+    from localm.plugins.gui import cli as guicli
+
+    asked = []
+
+    class Elsewhere(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            asked.append(self.path)
+            body = json.dumps({"app": "localm"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    elsewhere = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+
+    class Redirects(Elsewhere):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_address[1]}/whoami")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    redirects = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirects)
+    for server in (elsewhere, redirects):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert not guicli._held_by_localm(redirects.server_address[1], "127.0.0.1")
+        assert asked == []
+    finally:
+        for server in (elsewhere, redirects):
+            server.shutdown()
+            server.server_close()
 
 
 # ------------------------------------------------------------------ #

@@ -110,6 +110,7 @@ _GUI_ROUTES = {
     ('api', 'POST', '/api/runtime/keep'): ('scope:config:write',),
     ('api', 'POST', '/api/runtime/update'): ('scope:config:write',),
     ('api', 'GET', '/api/setup-card'): ('scope:models:read',),
+    ('api', 'GET', '/api/start-notes'): ('scope:config:read',),
     ('api', 'POST', '/api/setup-card'): ('scope:config:write',),
     ('api', 'POST', '/api/share/clear'): ('auth',),
     ('api', 'GET', '/api/share/pending'): ('auth',),

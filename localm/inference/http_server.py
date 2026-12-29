@@ -4841,6 +4841,40 @@ def _loads_or_answers() -> bool:
         getattr(e, "loading", False) or getattr(e, "active_requests", 0) > 0 for e in engines)
 
 
+_MODEL_LIST_RETRY_S = 5.0
+
+
+async def _read_model_list_until_read() -> None:
+    """While the start left the model list unread (start note "model_list_unread"),
+    read the models folder again every _MODEL_LIST_RETRY_S, setting a damaged list
+    aside; once a read succeeds the note goes. Returns at once without that note."""
+    from localm import startnotes
+    from localm.debuglog import logger as _dbg
+    if not any(n["kind"] == "model_list_unread" for n in startnotes.notes()):
+        return
+    from localm.config import ConfigUnreadable, set_aside_damaged_registry
+    from localm.model_manager import sync_models_dir
+
+    def read() -> None:
+        try:
+            sync_models_dir(backfill_mmproj=False)
+        except ConfigUnreadable:
+            if not set_aside_damaged_registry():
+                raise
+            sync_models_dir(backfill_mmproj=False)
+
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(_MODEL_LIST_RETRY_S)
+        try:
+            await loop.run_in_executor(None, read)
+        except Exception as e:  # tried again; the page keeps its note
+            _dbg.debug("the model list still cannot be read: %s", e)
+            continue
+        startnotes.drop("model_list_unread")
+        return
+
+
 async def _mmproj_backfill_once(app) -> None:
     """Run ``model_manager.sync_models_dir()`` (its default
     ``backfill_mmproj=True``) exactly once, off the event loop - a bounded
@@ -7330,6 +7364,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         me = procs.current()
         if me is not None:
             _set_restart_var("LOCALM_RESTARTED_FROM", f"{me.pid}-{me.start}")
+        procs.ended(os.getpid())
         # os.execv, not os.execve: on Windows the C runtime's execve crashes this
         # process when its environment has no "=X:" drive entry.
         # See test_a_restart_without_drive_entries_starts_the_server_again.
@@ -7739,9 +7774,16 @@ def _make_lifespan():
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("mmproj backfill task startup failed (continuing): %s", e)
 
+        model_list_task = asyncio.create_task(_read_model_list_until_read())
+
         try:
             yield
         finally:
+            model_list_task.cancel()
+            try:
+                await model_list_task
+            except asyncio.CancelledError:
+                pass
             idle_task.cancel()
             try:
                 await idle_task

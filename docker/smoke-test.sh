@@ -7,8 +7,6 @@
 #   - accepts a key created in the data volume with `key generate`,
 #   - answers /v1/models with that key and refuses it without (or with a wrong) key,
 #   - runs as a non-root user and reports healthy,
-#   - waits, when it is started again and its data volume is empty, writes nothing
-#     into it, and serves once the data is back,
 #   - accepts a key passed in LOCALM_API_KEY.
 #   - carries the license texts: localm's LICENSE and THIRD-PARTY-NOTICES.md and uv's
 #     licenses under /usr/share/doc, the Python packages' dist-info licenses, the
@@ -137,28 +135,6 @@ until [ "$(docker inspect --format '{{.State.Health.Status}}' "$NAME")" = "healt
   [ "$SECONDS" -lt "$deadline" ] || fail "container did not become healthy"
   sleep 3
 done
-
-echo "== the data volume is empty when the container starts again: it waits"
-in_volume() {
-  docker run --rm -v "${VOLUME}:/data" --entrypoint sh "$IMAGE" -c "$1"
-}
-docker stop "$NAME" >/dev/null
-in_volume 'mkdir /data/.aside && find /data -mindepth 1 -maxdepth 1 ! -name .aside -exec mv {} /data/.aside/ \;'
-docker start "$NAME" >/dev/null
-deadline=$((SECONDS + 60))
-until docker logs "$NAME" 2>&1 | grep -q "Waiting for the data folder /data"; do
-  [ "$SECONDS" -lt "$deadline" ] || fail "an empty data volume was not waited for"
-  sleep 2
-done
-sleep 5
-[ "$(docker inspect --format '{{.State.Running}}' "$NAME")" = "true" ] || fail "the container ended while waiting"
-left="$(in_volume 'find /data -mindepth 1 -maxdepth 1 ! -name .aside')"
-[ -z "$left" ] || fail "the empty data volume was written into: $left"
-in_volume 'find /data/.aside -mindepth 1 -maxdepth 1 -exec mv {} /data/ \; && rmdir /data/.aside'
-PORT="$(published_port "$NAME")"
-wait_for_server "$NAME" "$PORT"
-code="$(http_code -H "Authorization: Bearer ${KEY}" "https://127.0.0.1:${PORT}/v1/models")"
-[ "$code" = "200" ] || fail "after the data came back: expected 200, got $code"
 
 echo "== LOCALM_API_KEY"
 ENV_KEY="smoke-env-key-${RANDOM}${RANDOM}"

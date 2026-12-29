@@ -5788,7 +5788,7 @@
   "startNote.address_unused": "No se puede usar la dirección {address}. Solo se puede acceder a LocaLM desde este equipo.",
   "startNote.port_moved": "El puerto {port} estaba ocupado. LocaLM está en el puerto {instead}.",
   "startNote.model_list_unread": "La lista de modelos no se ha actualizado en este arranque. Tus archivos de modelos no han cambiado.",
-  "startNote.model_list_new": "La lista de modelos estaba dañada. LocaLM ha vuelto a leer la carpeta de modelos; los modelos añadidos desde otros lugares y los nombres propios ya no están en la lista.",
+  "startNote.model_list_new": "La lista de modelos estaba dañada. LocaLM ha vuelto a leer la carpeta de modelos; los modelos añadidos desde otros lugares y los nombres que les pusiste ya no están en la lista.",
   "startNote.plugin_off": "El plugin {name} interrumpió el arranque y está desactivado.",
   "startNote.turnOn": "Activar"
 }

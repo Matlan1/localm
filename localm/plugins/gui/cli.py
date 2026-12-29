@@ -1195,25 +1195,20 @@ def _held_by_anything(port: int, host: str) -> bool:
 
 def _held_by_localm(port: int, host: str) -> bool:
     """Whether a LocaLM server answers ``/whoami`` on *port* of this machine, over
-    https with any certificate or over http. No credential is sent and no proxy used."""
-    import http.client
-    import json
-    import ssl
-    import urllib.request
+    https with any certificate or over http. No credential is sent, no proxy used and
+    no redirect followed."""
+    import requests
     from localm.bindhost import self_connect_host, url_host
     from localm.instances import APP_NAME
-    context = ssl.create_default_context()
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                         urllib.request.HTTPSHandler(context=context))
+    from localm.loopback_http import local_request
     for scheme in ("https", "http"):
         url = f"{scheme}://{url_host(self_connect_host(host))}:{port}/whoami"
         try:
-            with opener.open(url, timeout=0.7) as reply:
-                if json.loads(reply.read(65536)).get("app") == APP_NAME:
-                    return True
-        except (OSError, ValueError, AttributeError, RecursionError, http.client.HTTPException):
+            reply = local_request("GET", url, timeout=0.7, verify=False,
+                                  proxies={"http": None, "https": None, "all": None})
+            if reply.status_code == 200 and reply.json().get("app") == APP_NAME:
+                return True
+        except (requests.RequestException, ValueError, AttributeError, RecursionError):
             continue
     return False
 
