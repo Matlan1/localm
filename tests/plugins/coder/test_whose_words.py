@@ -105,7 +105,8 @@ def _session(tmp_path, replies):
 _FILE = "[Attached file: notes.txt]\nMy name is Bob.\n\n"
 
 
-@pytest.mark.parametrize("typed, words", [("What is in it?", ["What is in it?"]), ("", []), (None, [_FILE + "What is in it?"])])
+@pytest.mark.parametrize("typed, words", [("What is in it?", ["What is in it?"]), ("", []), (None, [_FILE + "What is in it?"]),
+                                          ("I never wrote this.", [_FILE + "What is in it?"])])
 def test_a_file_attached_on_the_page_is_no_word_of_the_person(tmp_path, monkeypatch, typed, words):
     from fastapi.testclient import TestClient
     from tests.test_coder_cli_gui_parity import _owner
