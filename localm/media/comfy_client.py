@@ -43,6 +43,7 @@ from localm.media.comfy_inputs import (
     sampler_text_nodes,
 )
 from localm.pathsafe import confined_under, is_unc_or_device_path
+from localm.pathscrub import OwnerFields, OwnerText
 
 
 # ---------------------------------------------------------------------------
@@ -1706,7 +1707,7 @@ def comfy_port_holder(api_url: str, timeout: float = 1.0) -> Optional[dict]:
 
 
 def comfy_port_held_message(api_url: str, holder: dict, *,
-                            ownership_unknown: bool = False) -> str:
+                            ownership_unknown: bool = False) -> OwnerText:
     """The user-facing sentence for a ``comfy_port_holder`` result, worded by
     whether the holder is the ComfyUI localm launched (``localm_launched``).
     With *ownership_unknown*, a holder that is not localm's is described as one
@@ -1715,16 +1716,20 @@ def comfy_port_held_message(api_url: str, holder: dict, *,
     if holder.get("pid"):
         name = f" ({holder['name']})" if holder.get("name") else ""
         who = f"process {holder['pid']}{name}"
+    public = ("Another program is using the address of ComfyUI and does not answer "
+              "as ComfyUI. Only the person who runs this LocaLM can fix this.")
     if holder.get("localm_launched"):
-        return (f"Port {holder['port']} at {api_url} is still held by the ComfyUI "
-                f"localm launched ({who}), which does not answer as ComfyUI. Stop it "
-                "with: localm comfy stop, then try again.")
+        return OwnerText(
+            f"Port {holder['port']} at {api_url} is still held by the ComfyUI "
+            f"localm launched ({who}), which does not answer as ComfyUI. Stop it "
+            "with: localm comfy stop, then try again.", public)
     started = ("localm has no record of starting it, so it will not stop it"
                if ownership_unknown else "localm did not start it and will not stop it")
-    return (f"Port {holder['port']} at {api_url} is held by {who}, which accepts "
-            "connections but does not answer as ComfyUI (a ComfyUI that hung after "
-            f"a GPU crash looks like this). {started}: end that process yourself, or "
-            "point localm at another port with FLUX_API_URL.")
+    return OwnerText(
+        f"Port {holder['port']} at {api_url} is held by {who}, which accepts "
+        "connections but does not answer as ComfyUI (a ComfyUI that hung after "
+        f"a GPU crash looks like this). {started}: end that process yourself, or "
+        "point localm at another port with FLUX_API_URL.", public)
 
 
 # ---------------------------------------------------------------------------
@@ -2144,7 +2149,8 @@ def stop_comfy(api_url: Optional[str] = None, *,
             return True, "The ComfyUI localm launched had already exited."
         _kill_process_tree(proc)
     except Exception as e:
-        return False, f"Could not stop the ComfyUI localm launched: {e}"
+        return False, OwnerText(f"Could not stop the ComfyUI localm launched: {e}",
+                                "The ComfyUI that LocaLM launched could not be stopped.")
     comfy_launch_record.drop_pid(api_url, getattr(proc, "pid", None))
     return True, "Stopped the ComfyUI that localm launched."
 
@@ -2400,7 +2406,30 @@ def comfy_launch_wait_seconds(cfg: Optional[dict] = None) -> int:
     return max(30, wait_seconds)
 
 
-class ComfyNotRunning(str):
+#: What a caller who is not the owner is told, by ``ComfyNotRunning`` reason.
+_NOT_RUNNING_PUBLIC = {
+    "held": "ComfyUI could not be started: another program is using its address. "
+            "Only the person who runs this LocaLM can fix this.",
+    "unsettled": "ComfyUI cannot be started now: a setup or an update of it is still "
+                 "running or was interrupted.",
+    "redirect": "ComfyUI could not be reached: the address set for it does not answer as "
+                "ComfyUI. Only the person who runs this LocaLM can fix this.",
+    "noStart": "ComfyUI is not running and LocaLM cannot start it. "
+               "Only the person who runs this LocaLM can fix this.",
+    "ended": "ComfyUI stopped with an error while it was starting. "
+             "The person who runs this LocaLM can see why.",
+    "stopped": "ComfyUI was stopped before it had finished starting.",
+    "cannotStart": "The command that starts ComfyUI could not be run. "
+                   "Only the person who runs this LocaLM can fix this.",
+    "tooSlow": "ComfyUI did not answer in time. The first start can take longer, "
+               "or ComfyUI has stopped with an error.",
+}
+
+#: The keys of a ``COMFY_MISSING_EVENT`` that only the owner gets.
+_OWNER_FACTS = ("command", "detail", "folder", "holder", "pid")
+
+
+class ComfyNotRunning(OwnerText):
     """The text of a refused ``ensure_comfy``, and why ComfyUI is not running for a page that
     says it in its own words. ``facts`` holds ``reason``: ``held`` (the port is taken),
     ``unsettled`` (localm's own ComfyUI is not whole), ``redirect``, ``noStart`` (nothing to
@@ -2408,12 +2437,14 @@ class ComfyNotRunning(str):
     for), ``ended`` (the start file stopped with the error ``code``), ``stopped`` (localm stopped it
     before it answered), ``cannotStart`` (``command``) or ``tooSlow`` (no answer after ``seconds``); ``own`` says that it was localm's own ComfyUI.
     It also has ``api_url``, and ``detail`` with the error or the end of ComfyUI's output where
-    there is one."""
+    there is one. ``no_file`` says that a folder was searched and held nothing to start.
+    *public* replaces the reason's words for a caller who is not the owner."""
 
     facts: dict
 
-    def __new__(cls, text: str, reason: str = "", api_url: str = "", **facts):
-        said = super().__new__(cls, text)
+    def __new__(cls, text: str, reason: str = "", api_url: str = "", public: str = "", **facts):
+        said = super().__new__(cls, text, public or _NOT_RUNNING_PUBLIC.get(
+            reason, "ComfyUI could not be started."))
         said.facts = {"reason": reason, "api_url": api_url, **{k: v for k, v in facts.items() if v}}
         return said
 
@@ -2425,7 +2456,8 @@ def push_not_running(job, said: str) -> None:
     """Push the ``COMFY_MISSING_EVENT`` of a ``ComfyNotRunning`` *said* onto *job* ahead of
     its text line. Does nothing for any other text."""
     if isinstance(said, ComfyNotRunning):
-        job.push({"type": COMFY_MISSING_EVENT, **said.facts, "text": str(said)})
+        job.push(OwnerFields({"type": COMFY_MISSING_EVENT, **said.facts, "text": said},
+                             owner_only=_OWNER_FACTS))
 
 
 def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
@@ -2491,8 +2523,8 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
                 if reason is None:
                     mark_comfy_alive(api_url)
                     return True, "ComfyUI is running."
-            _say(f"The ComfyUI localm launched stopped working ({reason}); "
-                 "restarting it.")
+            _say(OwnerText(f"The ComfyUI localm launched stopped working ({reason}); "
+                           "restarting it.", "ComfyUI stopped working; restarting it."))
             stopped, message = _stop_own_comfy_for_relaunch(api_url)
             if not stopped:
                 return False, message
@@ -2520,7 +2552,9 @@ def _stop_own_comfy_for_relaunch(api_url: str) -> tuple[bool, str]:
             if proc.poll() is None:
                 _kill_process_tree(proc)
         except Exception as e:
-            return False, ComfyNotRunning(f"Could not stop the ComfyUI localm launched: {e}", "held", api_url, detail=str(e))
+            return False, ComfyNotRunning(f"Could not stop the ComfyUI localm launched: {e}", "held", api_url,
+                                          public="The ComfyUI that LocaLM launched could not be stopped.",
+                                          detail=str(e))
         from localm.media import comfy_launch_record
         comfy_launch_record.drop_pid(api_url, getattr(proc, "pid", None))
     if not _wait_for_port_release(api_url):
@@ -2626,7 +2660,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             '  localm config comfy_launch_cmd "<path>\\launch-comfyui.bat"\n'
             "Or start ComfyUI yourself first (default http://127.0.0.1:8188), or "
             "set the FLUX_API_URL environment variable if it runs elsewhere.",
-            "noStart", api_url, folder=str(workdir or ""),
+            "noStart", api_url, folder=str(workdir or ""), no_file=bool(workdir),
             starters=list(_LAUNCHER_NAMES_WIN if os.name == "nt" else _LAUNCHER_NAMES_POSIX))
 
     own = launch_cmd == managed_launch_cmd
@@ -2660,14 +2694,16 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
                                                 registered_folders_in_file)
         _changed, problems = refresh_extra_model_paths(cfg)
         for problem in problems:
-            _say(f"Warning: {problem}; ComfyUI may not list every registered model.")
+            _say(OwnerText(f"Warning: {problem}; ComfyUI may not list every registered model.",
+                           "Warning: ComfyUI may not list every registered model."))
         _launched_model_folders[api_url] = registered_folders_in_file()
         _write_launch_record(managed_comfy_paths().extra_model_paths,
                              _launched_model_folders[api_url])
 
-    _say(f"ComfyUI not running - launching: {launch_cmd}")
+    _say(OwnerText(f"ComfyUI not running - launching: {launch_cmd}",
+                   "ComfyUI is not running - starting it."))
     if discovered:
-        _say(f"Found a ComfyUI launcher in {workdir}")
+        _say(OwnerText(f"Found a ComfyUI launcher in {workdir}", "Found the ComfyUI launcher."))
     # The command is the user's own config value (their launcher script).
     # On Windows pass `cmd /S /c "<line>"` as a single string: /S strips the
     # outer quotes and runs the line verbatim, so quoted executable paths
@@ -2679,7 +2715,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         # ZLUDA) still works when the user gave an absolute launcher path.
         workdir = _derive_workdir_from_cmd(launch_cmd)
         if workdir:
-            _say(f"Running the launcher from {workdir}")
+            _say(OwnerText(f"Running the launcher from {workdir}",
+                           "Running the ComfyUI launcher."))
     workdir = workdir or None
     argv = shlex.split(launch_cmd, posix=(_sys.platform != "win32"))
     if _sys.platform == "win32":

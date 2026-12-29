@@ -594,6 +594,7 @@ class _ExecutionMixin:
         _project_map: Any
         patch_mode: bool
         _user_declines: int
+        def note_answer(self, text: str) -> None: ...
         _denied_lock: Any
         _global_error_streak: int
         _abort_no_progress: bool
@@ -2356,6 +2357,8 @@ class _ExecutionMixin:
         reject_reason = consume_reject_reason()
         unanswered = consume_unanswered()
         ended = consume_prompt_ended()
+        if reject_reason:
+            self.note_answer(reject_reason)
         tested = _is_test_run(call)
         stopped = tested and self.stop_pending and not (reject_reason or unanswered or ended)
         if self.schedules and reject_reason:

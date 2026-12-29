@@ -194,12 +194,14 @@ class HttpEngine:
         tokens; it only has an effect when ``pin_model`` is False. *model*
         names the model to answer this request instead of the engine's own,
         pinned.
-        ``thinking=False`` is sent as ``chat_template_kwargs.enable_thinking``.
+        *thinking* True or False is sent as ``chat_template_kwargs.enable_thinking``.
         ``cache_prompt`` is sent when set. *samplers* maps fields of
         ``localm.inference.samplers.VALUES`` to values, sent as they are; what the
         server made of them (``{"used": [...], "skipped": {...}}``) is then in
         ``sampler_report``, None when it reported nothing. *sampler_options* is sent
-        as it is (``protocol.SamplerOptions``).
+        as it is (``protocol.SamplerOptions``). ``thinking_in_force`` is then "on", "off"
+        or "auto", what the server says held for the reply, or None when it says nothing;
+        ``last_finish_reason`` is why the reply ended, "stop" when the server did not say.
 
         Raises :class:`UnsupportedInputError` when the server refuses image input on
         a text-only model (so the REPL shows the same vision guidance as in-process),
@@ -239,6 +241,8 @@ class HttpEngine:
         self.answered_model = None
         self.refusal_routing = None
         self.sampler_report = None
+        self.thinking_in_force: Optional[str] = None
+        self.last_finish_reason = "stop"
 
         try:
             resp = requests.post(f"{self._base}/chat/completions",
@@ -268,8 +272,10 @@ class HttpEngine:
             raise RuntimeError(f"server error (HTTP {resp.status_code}): {detail}")
 
         from localm.inference.samplers import HEADER, report_from_header, report_in
+        from localm.inference.saved_samplers import THINKING_HEADER
         self.sampler_report = report_from_header(
             (getattr(resp, "headers", None) or {}).get(HEADER))
+        self.thinking_in_force = (getattr(resp, "headers", None) or {}).get(THINKING_HEADER)
         last_piece = ""
         for raw in resp.iter_lines(decode_unicode=True):
             if not raw:
@@ -288,6 +294,9 @@ class HttpEngine:
             if isinstance(chunk.get("model"), str) and chunk["model"]:
                 self.answered_model = chunk["model"]
             self.sampler_report = report_in(chunk) or self.sampler_report
+            late = chunk.get("localm_headers")
+            if isinstance(late, dict) and isinstance(late.get(THINKING_HEADER), str):
+                self.thinking_in_force = late[THINKING_HEADER]
             choices = chunk.get("choices") or [{}]
             delta = (choices[0] or {}).get("delta") or {}
             refusal = chunk.get("localm_error")
@@ -301,6 +310,7 @@ class HttpEngine:
                 if code == 413:
                     raise PeerContextCapacityError(f"server error (HTTP 413): {detail}")
                 raise RuntimeError(f"server error (HTTP {code}): {detail}")
+            self.last_finish_reason = (choices[0] or {}).get("finish_reason") or self.last_finish_reason
             if (choices[0] or {}).get("finish_reason") == "error":
                 raise RuntimeError(
                     f"server error: {last_piece.strip() or 'generation failed'}")

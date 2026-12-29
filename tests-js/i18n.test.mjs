@@ -759,7 +759,7 @@ const T_CALL_FILES = ["app/chat.js", "app/models-sidebar.js", "app/logo.js",
                       "pages/workflow.js", "app/native-workflows.js", "app/image-inputs.js",
                       "app/bugreport-attachments.js", "app/init.js",
                       "app/settings-views.js", "app/samplers.js", "app/setup-card.js", "app/comfy-card.js",
-                      "app/start-notes.js"];
+                      "app/start-notes.js", "app/chat-thinking.js"];
 
 /** Key-shaped string literals inside a balanced t(...) / tn(...) call. */
 function tCallKeys(src) {

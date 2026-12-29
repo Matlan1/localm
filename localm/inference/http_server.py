@@ -6142,7 +6142,7 @@ def path_formatter(request: Request) -> Callable[[object], str]:
     def show(value: object) -> str:
         if not bound:
             bound.append(scoped_path_scrubber())
-        return bound[0](str(value))
+        return bound[0](value if isinstance(value, str) else str(value))
 
     return show
 

@@ -1,0 +1,392 @@
+{
+ "on and no thinking is said once for a model": [
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "model": "n",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "off and thinking is said once for a model": [
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "model": "n",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  }
+ ],
+ "another choice makes it news again": [
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "a reply that went as chosen makes it news again": [
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": "anyway"
+  }
+ ],
+ "what the model does by itself is always right": [
+  {
+   "asked": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "auto",
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  }
+ ],
+ "leaving it to the model makes it news again": [
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "auto",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "every mark of thinking counts": [
+  {
+   "asked": "off",
+   "model": "0",
+   "think": "",
+   "text": "<think>a</think>b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "model": "1",
+   "think": "",
+   "text": "a\n</think>\n\nb",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "model": "2",
+   "think": "",
+   "text": "[THINK]a[/THINK]b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "model": "3",
+   "think": "",
+   "text": "  \n[THINK]a\nb[/THINK]c",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "model": "4",
+   "think": "",
+   "text": "<thought>a</thought>b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "model": "5",
+   "think": "",
+   "text": "<|START_THINKING|>a<|END_THINKING|>b",
+   "finished": true,
+   "line": "anyway"
+  },
+  {
+   "asked": "off",
+   "model": "6",
+   "think": "",
+   "text": "\u25c1think\u25b7a\u25c1/think\u25b7b",
+   "finished": true,
+   "line": "anyway"
+  }
+ ],
+ "an empty block and a mention are no thinking": [
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "",
+   "text": "<think>\n\n</think>b",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "",
+   "text": "[THINK] is how Mistral opens its thinking.",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "",
+   "text": "Mistral writes [THINK] and [/THINK].",
+   "finished": true,
+   "line": null
+  }
+ ],
+ "a stopped reply": [
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": false,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": false,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "part",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "off",
+   "model": "m",
+   "think": "hm",
+   "text": "part",
+   "finished": false,
+   "line": "anyway"
+  }
+ ],
+ "nothing is said where nothing is known": [
+  {
+   "asked": null,
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": null,
+   "model": "m",
+   "think": "hm",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  },
+  {
+   "asked": null,
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": null
+  },
+  {
+   "asked": "on",
+   "model": "m",
+   "think": "",
+   "text": "hi",
+   "finished": true,
+   "line": "without"
+  }
+ ],
+ "an opening mark without its end says nothing": [
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "[THINK]Let me see",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "hi",
+   "line": "without"
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "[THINK]Let me see",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "hi",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "off",
+   "text": "[THINK]Let me see",
+   "line": null
+  },
+  {
+   "model": "m",
+   "think": "",
+   "finished": true,
+   "asked": "on",
+   "text": "hi",
+   "line": "without"
+  }
+ ]
+}

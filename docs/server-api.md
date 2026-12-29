@@ -177,6 +177,7 @@ A stream may open before the request is checked, because the model has to load f
 | `X-Localm-Model-In-Use` | On a `503`: the model that would have to be unloaded is in use |
 | `X-Localm-Context-Compacted` | `1`: older messages were summarised to fit |
 | `X-Localm-Samplers` | Which [optional samplers](#optional-samplers) were used |
+| `X-Localm-Thinking` | With `use_saved`: whether thinking was `on`, `off`, or left to the model (`auto`) |
 | `X-Localm-Memory` | Which memories were used, see [Memory](#memory-memory-plugin) |
 | `X-Localm-Refusal` | What was refused: `image`, `audio`, `body-size`, or `input` for text the model cannot read (`input-latest`: in the newest message) |
 
@@ -540,11 +541,13 @@ These are off unless a request sets them. They have the names and values of llam
 - Mirostat replaces `top_k`, `top_p` and `min_p`. Together with XTC, `typical_p`, `top_n_sigma`, `dynatemp_range` or
   `adaptive_target` it is a `400`.
 
-`sampler_options`, only on `/v1/chat/completions`, has two switches:
+`sampler_options`, only on `/v1/chat/completions`, has three switches:
 
 - `{"use_saved": true}` adds the samplers saved in Settings, which otherwise apply only to LocaLM's own chat. They are left out
   for coding requests and for a fixed answer format.
 - `{"skip_unsupported": true}` leaves out what the model cannot use, instead of a `400`.
+- `use_saved` also brings the setting **Thinking**, if the request does not say itself whether the model thinks.
+  `{"saved_thinking": false}` leaves that setting out: the model then does what it does by itself.
 
 If another LocaLM answers, its saved values count. The header `X-Localm-Samplers` says what happened, for `min_p` too:
 

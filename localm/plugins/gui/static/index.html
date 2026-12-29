@@ -215,6 +215,13 @@
             &nbsp;&nbsp;
             <button id="compact-conv" class="composer-action" title="Summarises older messages so that the model has room again"
                     data-i18n-title="chat.compactTitle" data-i18n="chat.compact"><span class="btn-ic" data-icon="compact"></span>summarise</button>
+            &nbsp;&nbsp;
+            <select id="p-thinking" class="composer-action" autocomplete="off" aria-label="Thinking" data-i18n-aria-label="settings.field.thinking.label">
+              <option value="">Thinking: as in Settings</option>
+              <option value="on" data-i18n="chat.thinking.on">Thinking: on</option>
+              <option value="off" data-i18n="chat.thinking.off">Thinking: off</option>
+              <option value="auto" data-i18n="chat.thinking.auto">Thinking: as the model does by itself</option>
+            </select>
           </span>
           <span id="chat-usage"></span>
         </div>

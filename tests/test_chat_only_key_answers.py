@@ -116,7 +116,7 @@ def test_every_short_answer_field_by_field(server):
 
     config = _json(server.get("/v1/config", headers=h))
     assert set(config) == {
-        "limited", "instance_id", "effective_mode", "effective_chat_mode", "memory_enabled",
+        "limited", "instance_id", "effective_mode", "effective_chat_mode", "memory_enabled", "thinking",
         "chat_tool_grammar", "effective_ctx_max", "effective_ctx_model",
         "effective_ctx_model_key", "sampler_start", "tool_format", "chat_template_reasoning",
         "tool_call_markers"}

@@ -89,6 +89,146 @@ def test_what_the_request_says_comes_first(home):  # noqa: F811
     assert served.kwargs["thinking"] is False
 
 
+@pytest.mark.parametrize("setting", ["on", "off", "auto"])
+def test_a_chat_can_leave_it_to_the_model(home, setting):  # noqa: F811
+    _set(setting)
+    served = _served()
+    options = {"sampler_options": {**ASK["sampler_options"], "saved_thinking": False}}
+    assert served.chat(**options).status_code == 200
+    assert served.kwargs.get("thinking") is None
+    served.chat(**options, chat_template_kwargs={"enable_thinking": True})
+    assert served.kwargs["thinking"] is True
+
+
+@pytest.mark.parametrize("setting", ["on", "off", "auto"])
+@pytest.mark.parametrize("chosen, means", [("on", True), ("off", False), ("auto", None)])
+def test_a_choice_in_the_terminal_comes_before_the_setting(home, setting, chosen, means):  # noqa: F811
+    from localm.cli import samplers as C
+    _set(setting)
+    given = {"samplers": {}, "thinking": chosen}
+    assert C.turn_options(given, _engine())[0].get("thinking") is means
+    body = _posted(lambda attached: list(attached.chat_stream(HI, **C.turn_options(given, attached)[0])))
+    assert body.get("chat_template_kwargs") == (None if means is None else {"enable_thinking": means})
+    assert body["sampler_options"].get("saved_thinking", True) is (chosen != "auto")
+
+
+def test_the_terminal_says_what_is_in_force(home, capsys):  # noqa: F811
+    from localm.cli.chat import _handle_command
+    _set("on")
+    opts: dict = {"samplers": {}, "thinking": None}
+    for typed, chosen, words in (
+            ("/thinking", None, "thinking: as in Settings (on)"), ("/thinking OFF", "off", "thinking: off"),
+            ("/thinking maybe", "off", "Usage: /thinking on, off or auto"),
+            ("/thinking auto", "auto", "thinking: as the model does by itself")):
+        assert _handle_command(typed, [], opts) is False
+        assert opts["thinking"] == chosen
+        assert words in capsys.readouterr().out
+
+
+# The page follows the same table (tests-js/chat-thinking.test.mjs).
+LINES = json.loads((Path(__file__).parents[1] / "tests-js/fixtures/thinking-lines.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", LINES)
+def test_the_line_under_a_reply_in_the_terminal(case):
+    from localm.cli.thinking import note
+    told: dict = {}
+    for n, step in enumerate(LINES[case]):
+        reply = (f"<think>{step['think']}</think>" if step["think"] else "") + step["text"]
+        line = {"without": f"Thinking was on; {step['model']} answered without it.",
+                "anyway": f"Thinking was off; {step['model']} thought anyway.", None: None}[step["line"]]
+        assert note(told, step["asked"], reply, step["model"], finished=step["finished"]) == line, n
+
+
+@pytest.mark.parametrize("setting, chosen, told", [
+    ("on", {}, "on"), ("off", {}, "off"), ("auto", {}, "auto"),
+    ("on", {"chat_template_kwargs": {"enable_thinking": False}}, "off"),
+    ("off", {"chat_template_kwargs": {"enable_thinking": True}}, "on"),
+    ("on", {"sampler_options": {"use_saved": True, "saved_thinking": False}}, "auto")])
+def test_the_server_says_what_was_in_force(home, setting, chosen, told):  # noqa: F811
+    _set(setting)
+    served = _served()
+    for stream in (False, True):
+        assert served.chat(**{**ASK, **chosen, "stream": stream}).headers["X-Localm-Thinking"] == told
+    chosen.pop("sampler_options", None)
+    assert "X-Localm-Thinking" not in served.chat(**chosen).headers, "only for localm's own chat"
+
+
+def test_a_server_says_why_a_reply_ended():
+    from localm.inference.http_engine import HttpEngine
+    engine = HttpEngine("http://127.0.0.1:1", model="m", display_name="m")
+    lines = ['data: {"choices": [{"delta": {"content": "a"}}]}', 'data: {"choices": [{"delta": {}, "finish_reason": "length"}]}']
+    reply = MagicMock(status_code=200, headers={}, iter_lines=lambda **k: iter(lines))
+    with patch("requests.post", lambda *a, **k: reply):
+        assert list(engine.chat_stream(HI)) == ["a"]
+    assert engine.last_finish_reason == "length"
+
+
+def test_the_terminal_believes_the_server_that_answered(home):  # noqa: F811
+    from localm.cli.thinking import in_force
+    from localm.inference.http_engine import HttpEngine
+    _set("on")
+    assert (in_force(_engine(), None), in_force(_engine(), "off")) == ("on", "off")
+    early = b'data: {"localm_headers": {"X-Localm-Thinking": "auto"}, "choices": [{"delta": {}}]}'
+    for headers, lines, told in (({"X-Localm-Thinking": "off"}, (), "off"), ({}, (early.decode(),), "auto"), ({}, (), None)):
+        engine = HttpEngine("http://127.0.0.1:1", model="m", display_name="m")
+        reply = MagicMock(status_code=200, headers=headers, iter_lines=lambda lines=lines, **k: iter(lines))
+        with patch("requests.post", lambda *a, reply=reply, **k: reply):
+            list(engine.chat_stream(HI))
+            assert engine.last_finish_reason == "stop"
+        assert (in_force(engine, None), in_force(engine, "on")) == (told, "on")
+
+
+@pytest.mark.parametrize("typed, sent, line", [
+    (["--thinking", "on"], (True, None), "Thinking was on; m answered without it."),
+    (["--thinking", "off"], (False, None), None), (["--thinking", "auto"], (None, False), None),
+    ([], (None, None), None)])
+def test_localm_run_takes_the_option(home, monkeypatch, typed, sent, line):  # noqa: F811
+    from click.testing import CliRunner
+
+    from localm.cli.chat import run
+    _set("on")
+    engine = MagicMock(answered_model="m", sampler_report={"used": [], "skipped": {}}, thinking_in_force="off")
+    engine.chat_stream.side_effect = lambda *a, **k: iter(["hi there"])
+    monkeypatch.setattr("localm.instances.attach_target",
+                        lambda *a, **k: {"base_url": "http://127.0.0.1:8642/v1", "token": "tok"})
+    monkeypatch.setattr("localm.instances.resolve_root_dir", lambda *a, **k: ".")
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours", lambda host, port: True)
+    monkeypatch.setattr("localm.inference.http_engine.HttpEngine", lambda *a, **k: engine)
+    monkeypatch.setattr("localm.inference.http_engine.remote_model_status", lambda *a, **k: ("loaded", "m"))
+    engine.last_finish_reason = "length"
+    assert "Thinking was" not in CliRunner().invoke(run, ["m", "-p", "hi", *typed]).output
+    engine.last_finish_reason = "stop"
+    done = CliRunner().invoke(run, ["m", "-p", "hi", *typed])
+    assert done.exit_code == 0, done.output
+    asked = engine.chat_stream.call_args.kwargs
+    assert (asked.get("thinking"), asked["sampler_options"].get("saved_thinking")) == sent
+    assert ("Thinking was" in done.output) is bool(line) and (line or "") in done.output
+
+
+def test_a_conversation_in_the_terminal_says_it_once(home, monkeypatch, capsys):  # noqa: F811
+    from localm.cli import chat
+    engine = MagicMock(answered_model="m", display_name="m", thinking_in_force="on",
+                       sampler_report={"used": [], "skipped": {}})
+    engine.count_tokens.return_value = engine.count_messages_tokens.return_value = 3
+    engine.context_capacity.return_value = 4096
+    without, anyway = "Thinking was on; m answered without it.", "Thinking was off; m thought anyway."
+    turns = [("cut", "hi", "length", None), ("first", "hi", "stop", without), ("second", "hi", "stop", None),
+             ("/thinking off", None, None, None), ("third", "<think>a</think>b", "stop", anyway),
+             ("fourth", "<think>a</think>b", "stop", None)]
+    left = iter(turns)
+
+    def typed(*a, **k):
+        text, reply, engine.last_finish_reason, _ = next(left, ("/exit", None, None, None))
+        engine.chat_stream.side_effect = lambda *a, **k: iter([reply])
+        print("@@")
+        return text
+    monkeypatch.setattr(chat.console, "input", typed)
+    chat._interactive(engine, None, {"samplers": {}, "thinking": None})
+    said = capsys.readouterr().out.split("@@")[1:]
+    assert [next((x for x in (without, anyway) if x in out), None) for out in said[:len(turns)]] == [t[3] for t in turns]
+
+
 def test_on_gives_way_to_a_fixed_answer_format(home):  # noqa: F811
     _set("on")
     served = _served(tokens=('{"a": 1}',))
