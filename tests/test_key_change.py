@@ -292,6 +292,7 @@ def running(home, monkeypatch):
             return {name: (all_jobs[name].cancel_requested, coder.get(name) is None,
                            not shells[name].active, runs[name].revoked is not None) for name in runs}
     yield Running
+    coder.close_all()
     for job in all_jobs.values():
         job.cancel()
 
