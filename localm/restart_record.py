@@ -20,6 +20,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -80,21 +81,25 @@ def hand_over(crash_dir, instance_id: str, *, port, root_dir, watchdog_pid,
     return record
 
 
-def take_over(me) -> None:
-    """Called at the start of the command line (``localm/cli/__init__.py``). *me* is this process's
-    :class:`localm.procs.Entry`. In the server a restart started (``LOCALM_RESTART_RECORD``
-    set, a ``gui`` or ``serve`` command): write this process into the record and, until
-    :func:`restore_signals`, have Ctrl+C, SIGTERM, SIGHUP and SIGBREAK delete it before
-    they do what they did before. A record that is gone was deleted by a stop: the
-    process then ends with status 0. Raises nothing but that SystemExit."""
+def take_over(argv) -> None:
+    """Called at the start of the command line (``localm/cli/__init__.py``) with
+    ``sys.orig_argv``. In a process a restart started (``LOCALM_RESTART_RECORD`` set):
+    in the server (a ``gui`` or ``serve`` command) write this process into the record
+    and, until :func:`restore_signals`, have Ctrl+C, SIGTERM, SIGHUP and SIGBREAK delete
+    it before they do what they did before; in every such process the stop signals the
+    old server held back are let through. A record that is gone was deleted by a stop:
+    the server then ends with status 0. Raises nothing but that SystemExit."""
     global _own
     named = os.environ.get(ENV, "")
-    if not named or me is None or me.purpose not in ("gui", "serve"):
+    if not named:
         return
-    record = Path(named)
-    if not os.path.lexists(record):
-        _stopped_before_the_start()
     try:
+        from localm import procs
+        if procs._purpose(argv) not in ("gui", "serve"):
+            return
+        record = Path(named)
+        if not os.path.lexists(record):
+            _stopped_before_the_start()
         data = read(record)
         if data is None:
             return
@@ -111,6 +116,8 @@ def take_over(me) -> None:
         _stopped_before_the_start()
     except Exception as e:
         print(f"[localm] the record of this restart cannot be updated: {e}", file=sys.stderr)
+    finally:
+        _unblock()
 
 
 def _stopped_before_the_start() -> None:
@@ -128,7 +135,6 @@ def _handle_stops() -> None:
             _previous[number] = signal.signal(number, _stopped)
         except (ValueError, OSError):
             continue
-    _unblock()
 
 
 def _stopped(number, frame) -> None:
@@ -144,7 +150,11 @@ def _stopped(number, frame) -> None:
 
 
 def restore_signals() -> None:
-    """Give the signals :func:`take_over` handles their earlier handlers. Never raises."""
+    """Give the signals :func:`take_over` handles their earlier handlers. On the main
+    thread only, where a handler can be set; elsewhere nothing happens and they stay
+    handled. Never raises."""
+    if threading.current_thread() is not threading.main_thread():
+        return
     while _previous:
         number, before = _previous.popitem()
         try:
@@ -191,26 +201,45 @@ def done() -> None:
     os.environ.pop(ENV, None)
 
 
-def cancel(crash_dir, instance_ids=(), pids=()) -> None:
+def cancel(crash_dir, instance_ids=(), pids=()) -> list:
     """A person stops the instances *instance_ids* or the processes *pids*: delete their
     records, and those whose new process is one of *pids*, so that nothing starts them
-    again. Never raises."""
+    again. Returns what the deleted records held. Never raises."""
     ids, processes = set(instance_ids), set(pids)
-    for record, data in _records(crash_dir):
-        who = data.get("successor")
-        if data.get("instance_id") in ids or (isinstance(who, dict) and who.get("pid") in processes):
-            _delete(record)
-    for instance_id in ids:
-        _delete(path(crash_dir, instance_id))
+    wanted = [record for record, data in _records(crash_dir)
+              if data.get("instance_id") in ids
+              or (isinstance(data.get("successor"), dict) and data["successor"].get("pid") in processes)]
+    wanted += [r for r in (path(crash_dir, i) for i in ids if i) if r not in wanted]
+    return [data for data in map(_delete, wanted) if data is not None]
 
 
-def _delete(record) -> None:
+def _delete(record) -> dict | None:
+    """Delete the record at *record* and return what it held, or None when there was
+    none. It is renamed away first, so that nothing is written into it after it was
+    read. Another program that holds the file is waited for up to a second."""
     if record is None:
-        return
+        return None
+    record = Path(record)
+    taken = record.with_name(f"{record.name}.stopped")
+    error = None
+    for _ in range(10):
+        try:
+            os.replace(record, taken)
+            break
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            error = e
+            time.sleep(0.1)
+    else:
+        print(f"[localm] {record} cannot be deleted: {error}", file=sys.stderr)
+        return None
+    data = read(taken) or {}
     try:
-        Path(record).unlink(missing_ok=True)
+        taken.unlink(missing_ok=True)
     except OSError as e:
-        print(f"[localm] {record} cannot be deleted: {e}", file=sys.stderr)
+        print(f"[localm] {taken} cannot be deleted: {e}", file=sys.stderr)
+    return data
 
 
 def _records(crash_dir) -> list:

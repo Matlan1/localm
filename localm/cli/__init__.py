@@ -30,9 +30,11 @@ start_repair.hook()
 start_repair.take_marker()
 
 # The server a restart started writes itself into the restart's record.
-from .. import procs, restart_record  # noqa: E402
+import sys  # noqa: E402
 
-restart_record.take_over(procs.current())
+from .. import restart_record  # noqa: E402
+
+restart_record.take_over(sys.orig_argv)
 
 from .. import _update_parent  # noqa: E402
 

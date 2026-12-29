@@ -9,7 +9,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -17,6 +16,7 @@ from click.testing import CliRunner
 from localm import bugreport, instances, procid, restart_record
 
 ROOT = Path(__file__).resolve().parents[1]
+GUI = ["python", "-m", "localm", "gui"]
 
 
 def _load_wd():
@@ -88,7 +88,7 @@ def test_the_new_server_writes_itself_in_and_deletes_the_record_once_armed(crash
     _marker(crash_dir)
     record = _hand_over(crash_dir)
     monkeypatch.setenv(restart_record.ENV, str(record))
-    restart_record.take_over(SimpleNamespace(purpose="gui"))
+    restart_record.take_over(GUI)
     assert restart_record.read(record)["successor"]["pid"] == os.getpid()
     assert restart_record.pending()
     restart_record.done()
@@ -99,7 +99,7 @@ def test_a_worker_of_the_new_server_takes_nothing_over(crash_dir, monkeypatch):
     _marker(crash_dir)
     record = _hand_over(crash_dir)
     monkeypatch.setenv(restart_record.ENV, str(record))
-    restart_record.take_over(SimpleNamespace(purpose="worker"))
+    restart_record.take_over(["python", "-c", "x", "--multiprocessing-fork"])
     assert restart_record.read(record)["successor"] is None and not restart_record.pending()
 
 
@@ -108,7 +108,7 @@ def test_ctrl_c_before_the_server_is_armed_deletes_the_record_and_still_interrup
     record = _hand_over(crash_dir)
     monkeypatch.setenv(restart_record.ENV, str(record))
     before = signal.getsignal(signal.SIGINT)
-    restart_record.take_over(SimpleNamespace(purpose="serve"))
+    restart_record.take_over(["python", "-m", "localm", "serve"])
     with pytest.raises(KeyboardInterrupt):
         signal.raise_signal(signal.SIGINT)
         time.sleep(1)
@@ -120,8 +120,8 @@ def test_ctrl_c_before_the_server_is_armed_deletes_the_record_and_still_interrup
 def test_kill_before_the_server_is_armed_deletes_the_record_and_still_ends(crash_dir):
     _marker(crash_dir)
     record = _hand_over(crash_dir)
-    code = ("import os, signal, types; from localm import restart_record as r\n"
-            "r.take_over(types.SimpleNamespace(purpose='gui'))\n"
+    code = ("import os, signal; from localm import restart_record as r\n"
+            "r.take_over(['python', '-m', 'localm', 'gui'])\n"
             "os.kill(os.getpid(), signal.SIGTERM)\n"
             "import time; time.sleep(10)\n")
     done = subprocess.run([sys.executable, "-c", code], env={**os.environ, restart_record.ENV: str(record)},
@@ -336,7 +336,7 @@ def test_only_a_plain_restart_of_the_same_version_is_watched(server, monkeypatch
 def test_a_new_process_whose_record_a_stop_deleted_does_not_start(crash_dir, monkeypatch):
     monkeypatch.setenv(restart_record.ENV, str(restart_record.path(crash_dir, "abc")))
     with pytest.raises(SystemExit) as ended:
-        restart_record.take_over(SimpleNamespace(purpose="gui"))
+        restart_record.take_over(GUI)
     assert ended.value.code == 0 and restart_record.ENV not in os.environ
     assert list(crash_dir.iterdir()) == []
 
@@ -361,3 +361,87 @@ def test_localm_stop_removes_a_record_without_ending_a_pid_it_cannot_confirm(
 
     assert result.exit_code == 0, result.output
     assert not record.exists() and other.poll() is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal mask")
+@pytest.mark.parametrize("command", ["gui", "doctor"])
+def test_every_process_of_a_restart_lets_the_held_back_signals_through(crash_dir, command):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    code = ("import signal; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])\n"
+            "from localm import restart_record as r\n"
+            f"r.take_over(['python', '-m', 'localm', {command!r}])\n"
+            "print(signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, []))\n")
+    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, restart_record.ENV: str(record)},
+                          cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "False", done.stderr
+
+
+def test_the_signals_are_handed_back_on_the_main_thread_only(crash_dir, monkeypatch):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    before = signal.getsignal(signal.SIGTERM)
+    restart_record.take_over(GUI)
+    worker = threading.Thread(target=restart_record.restore_signals)
+    worker.start()
+    worker.join()
+    assert signal.getsignal(signal.SIGTERM) is restart_record._stopped
+    restart_record.restore_signals()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_routing_the_stop_signals_takes_them_back_from_the_record(crash_dir, monkeypatch):
+    from localm import portmux
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    monkeypatch.setenv(restart_record.ENV, str(record))
+    restart_record.take_over(GUI)
+    with portmux.route_stop_signals() as routed:
+        assert signal.SIGTERM in routed
+    assert record.exists()
+
+
+@pytest.mark.parametrize("stop", ["ending", "guard cleared"])
+def test_a_stop_during_the_teardown_ends_the_restart(server, monkeypatch, stop):
+    from localm.vram import PROCESS_ENDING
+    armed = ["abc"]
+    monkeypatch.setattr(bugreport, "armed_instance_id", lambda: armed[0])
+
+    def stopped(*a, **kw):
+        if stop == "ending":
+            PROCESS_ENDING.set()
+        else:
+            armed[0] = None
+    monkeypatch.setattr(server, "_cancel_generations_for_exit", stopped)
+    monkeypatch.setattr(server, "_set_restart_env", lambda: None)
+    monkeypatch.setattr(server, "_finish_pending_runtime_update", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "_execv_restart", lambda *a, **kw: pytest.fail("restarted after a stop"))
+    try:
+        server._do_restart(port=8642, instance_id="abc")
+    finally:
+        PROCESS_ENDING.clear()
+
+
+def test_a_server_started_by_hand_meanwhile_is_left_alone(tmp_path, crash_dir, monkeypatch):
+    wd = _load_wd()
+    _marker(crash_dir)
+    _hand_over(crash_dir)
+    monkeypatch.setattr(wd, "probe_whoami", lambda *a: {"instance_id": "someone-else"})
+    monkeypatch.setattr(wd, "relaunch", lambda *a, **kw: pytest.fail("started a second server"))
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    status = wd.run(pid=p.pid, host="127.0.0.1", port=1, scheme="http", instance_id="abc",
+                    crash_dir=crash_dir, relaunch_argv=["x"], restart_history=[], poll_interval=0.2,
+                    grace_s=0.2, request_timeout=0.2, log_path=None)
+    assert status == 0 and not restart_record.path(crash_dir, "abc").exists()
+
+
+def test_cancel_returns_what_the_record_held_when_it_was_deleted(crash_dir):
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+    data = restart_record.read(record)
+    data["successor"] = {"pid": 77, "identity": None}
+    restart_record.write(record, data)
+    assert [d["successor"]["pid"] for d in restart_record.cancel(crash_dir, ["abc"])] == [77]
+    assert list(crash_dir.iterdir()) == []

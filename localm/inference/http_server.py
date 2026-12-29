@@ -6953,6 +6953,8 @@ def _do_restart(*, port: Optional[int] = None,
         from localm.debuglog import logger as _dbg
         _dbg.info("already restarting, with the setup for another graphics card")
         return
+    from localm import bugreport as _guard_state
+    armed = instance_id is not None and _guard_state.armed_instance_id() == instance_id
     _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
@@ -7182,6 +7184,10 @@ def _do_restart(*, port: Optional[int] = None,
 
     if update is not None:
         _hand_off_update(update, port)
+    if watched and _stopped_meanwhile(instance_id, armed):
+        from localm.debuglog import logger as _dbg
+        _dbg.info("LocaLM was stopped while it was restarting; not starting it again")
+        return
     _execv_restart(port, instance_id, update_steps_done=not deferred, watched=watched)
 
 
@@ -7358,17 +7364,25 @@ def _resume_after_failed_restart() -> None:
                      level="warning")
 
 
+def _stopped_meanwhile(instance_id: Optional[str], armed: bool) -> bool:
+    """Whether a person stopped this server while it was tearing down for a restart: it
+    is ending, or the crash guard that was armed for it has been cleared."""
+    from localm import bugreport
+    from localm.vram import PROCESS_ENDING
+    return PROCESS_ENDING.is_set() or (armed and bugreport.armed_instance_id() != instance_id)
+
+
 def _same_version() -> bool:
     """Whether the installed localm is the version this process runs."""
     from localm import _version
     return _version.read_version() == _version.AT_START
 
 
-def _hand_restart_to_the_watchdog(port: Optional[int], instance_id: str) -> None:
+def _hand_restart_to_the_watchdog(port: Optional[int], instance_id: str) -> bool:
     """Replace this instance's crash marker by the record of the restart, so that the
     crash watchdog starts the server again when the next process does not come up
     (:mod:`localm.restart_record`). When the record cannot be written, the crash guard is
-    disarmed instead."""
+    disarmed instead. Returns whether a record was written."""
     from localm import bugreport, instances, portmux, restart_record
     variables = {name: os.environ[name]
                  for name in [*_restart_env_before, "LOCALM_HANG_RESTART_HISTORY"]
@@ -7382,10 +7396,12 @@ def _hand_restart_to_the_watchdog(port: Optional[int], instance_id: str) -> None
         _dbg_swallow("the record of this restart could not be written; a next process that "
                      "does not come up is not started again", level="warning")
         bugreport.disarm_crash_guard(instance_id=instance_id)
-        return
-    if record is not None:
-        _set_restart_var(restart_record.ENV, str(record))
-        bugreport.release_crash_trace(instance_id=instance_id)
+        return False
+    if record is None:
+        return False
+    _set_restart_var(restart_record.ENV, str(record))
+    bugreport.release_crash_trace(instance_id=instance_id)
+    return True
 
 
 def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
@@ -7429,8 +7445,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         me = procs.current()
         if me is not None:
             _set_restart_var("LOCALM_RESTARTED_FROM", f"{me.pid}-{me.start}")
-        if watched and instance_id:
-            _hand_restart_to_the_watchdog(port, instance_id)
+        if watched and instance_id and _hand_restart_to_the_watchdog(port, instance_id):
             blocked = restart_record.block_stops()
         procs.ended(os.getpid())
         # os.execv, not os.execve: on Windows the C runtime's execve crashes this

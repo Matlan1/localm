@@ -264,6 +264,9 @@ def route_stop_signals(names=STOP_SIGNALS, *, serving_elsewhere: bool = False,
     calls *on_interrupt* once for each, so it must return at once. An ignored or
     otherwise handled SIGINT is left alone, and SIGINT is not taken when the
     wakeup fd cannot be set."""
+    from localm import restart_record
+    # A signal a restart's record still handles is at its default again for this block.
+    restart_record.restore_signals()
     routed = []
     if threading.current_thread() is threading.main_thread():
         for name in names:
@@ -602,8 +605,6 @@ def run_server(
     _stop_requested = False
     _stopping = False
     _active_runs += 1
-    # route_stop_signals takes a signal only when it is at its default.
-    restart_record.restore_signals()
     try:
         with route_stop_signals():
             crash_dir = bugreport._crash_dir(home=None)
@@ -620,6 +621,10 @@ def run_server(
                 _stopping = True
                 _guard = None
                 bugreport.clear_crash_marker(instance_id=instance_id)
+    except KeyboardInterrupt:
+        # Ctrl+C before the server is armed: nothing starts it again.
+        restart_record.done()
+        raise
     finally:
         _active_runs -= 1
 

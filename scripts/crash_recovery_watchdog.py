@@ -111,6 +111,9 @@ _RECORD_ENV = "LOCALM_RESTART_RECORD"
 _RECORD_POLL_S = 0.2
 #: Exit codes of a Windows process ended by Ctrl+C, Ctrl+Break or its console closing.
 _CONSOLE_STOPS = (0xC000013A, 0x40010004, 0x40010008)
+#: A child of this watchdog that a stop signal ended (POSIX): SIGHUP, SIGINT, SIGTERM.
+_SIGNAL_STOPS = (-1, -2, -15)
+_ASK_EVERY_S = 3.0
 #: 100 ns units between 1601 and 1970.
 _FILETIME_EPOCH = 116_444_736_000_000_000
 
@@ -352,17 +355,33 @@ class _Successor:
 
 def watch_restart(*, pid: int, server_start: Optional[str], crash_dir: Path, instance_id: str,
                   relaunch_argv: list, restart_history: list, log_path: Optional[Path],
-                  procs_dir: Optional[Path], procs_here: Optional[str]) -> int:
+                  procs_dir: Optional[Path], procs_here: Optional[str], host: str, port: int,
+                  scheme: str, request_timeout: float) -> int:
     """Watch a restart of the server *pid* until its record is gone. The new process is
     started again, under the relaunch cap, each time it is provably gone while the record
     is still there; at the cap the record becomes a crash marker again. Nothing is started
     after a time limit: a process that waits (for its port, an update, the network) is
-    alive."""
+    alive. When a LocaLM with another instance id answers on the server's address, the
+    watch ends: the restart is through, or a person started one."""
     record = record_path(crash_dir, instance_id)
     data = read_record(record) or {}
     successor = _Successor(pid, server_start, float(data.get("at") or time.time()))
     relaunched: list = []
     jobs_stopped = False
+    asked = time.monotonic()
+
+    def another_answers() -> bool:
+        body = probe_whoami(host, port, scheme, request_timeout)
+        return bool(body and body.get("instance_id") not in (None, instance_id))
+
+    def done_elsewhere() -> int:
+        try:
+            record.unlink(missing_ok=True)
+        except OSError as e:
+            _log(log_path, f"{record.name} cannot be deleted: {e}")
+        _log(log_path, "another LocaLM answers on this address; nothing to start")
+        return EXIT_OK
+
     _log(log_path, f"pid {pid} is restarting; watching until the new server is armed")
     try:
         while record.exists():
@@ -378,11 +397,17 @@ def watch_restart(*, pid: int, server_start: Optional[str], crash_dir: Path, ins
                     _log(log_path, f"stopping the coder jobs of pid {pid} failed: "
                                    f"{type(e).__name__}: {e}")
             if alive:
+                if time.monotonic() - asked >= _ASK_EVERY_S:
+                    asked = time.monotonic()
+                    if another_answers():
+                        return done_elsewhere()
                 time.sleep(_RECORD_POLL_S)
                 continue
             if not record.exists():
                 break
-            stopped = (relaunched[-1].returncode in _CONSOLE_STOPS if relaunched
+            if another_answers():
+                return done_elsewhere()
+            stopped = (relaunched[-1].returncode in (*_CONSOLE_STOPS, *_SIGNAL_STOPS) if relaunched
                        else successor.stopped_by_a_person())
             if stopped:
                 record.unlink(missing_ok=True)
@@ -1149,7 +1174,8 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
             return watch_restart(
                 pid=pid, server_start=start, crash_dir=crash_dir, instance_id=instance_id,
                 relaunch_argv=relaunch_argv, restart_history=restart_history,
-                log_path=log_path, procs_dir=procs_dir, procs_here=procs_here)
+                log_path=log_path, procs_dir=procs_dir, procs_here=procs_here, host=host,
+                port=port, scheme=scheme, request_timeout=request_timeout)
 
         exit_code = None
         if proc_handle:

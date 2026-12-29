@@ -3036,19 +3036,26 @@ def stop_cmd(instance_id, stop_all, timeout):
                 or (instance_id and str(data.get("instance_id", "")).startswith(instance_id))
                 or (here is not None and instances._canon(data.get("root_dir", "")) == here)]
     any_failed = False
-    for data in starting:
-        who, short = restart_record.running(data), str(data.get("instance_id", ""))[:8]
+    for found in starting:
+        short = str(found.get("instance_id", ""))[:8]
         # The record first: nothing starts it again once it is gone, and a new process
-        # that has not read it yet ends when it finds it gone.
-        restart_record.cancel(crash_dir, [data.get("instance_id")])
-        if who is None or instances.kill_pid(
+        # that has not read it yet ends when it finds it gone. What it held when it was
+        # deleted names the new process.
+        taken = restart_record.cancel(crash_dir, [found.get("instance_id")])
+        data = taken[0] if taken else found
+        successor, who = data.get("successor"), restart_record.running(data)
+        if who is None and successor and instances.pid_alive(int(successor.get("pid") or -1)):
+            console.print(f"[red]{escape(short)}:[/red] its new process (pid {successor.get('pid')}) "
+                          f"cannot be identified; close it from its own window or terminal.")
+            any_failed = True
+        elif who is None or instances.kill_pid(
                 int(who["pid"]), timeout=instances.STOP_TIMEOUT_S if timeout is None else timeout,
                 start_identity=who["identity"]):
             console.print(f"[green]stopped[/green]  {escape(short)}  a restart that was still "
                           f"starting")
         else:
             console.print(f"[red]{escape(short)}:[/red] could not confirm it stopped "
-                          f"(pid {who['pid']})")
+                          f"(pid {who['pid'] if who else '?'})")
             any_failed = True
     # Removes only entries whose process is gone; the loop below reports
     # and removes stale ones.
