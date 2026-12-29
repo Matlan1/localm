@@ -517,6 +517,16 @@ class TestModelSelection:
         url = gui.opened_url()
         assert (url.netloc, url.path, url.query) == (f"127.0.0.1:{port}", "/", "")
 
+    def test_a_model_named_at_the_start_is_the_last_one_loaded_once_it_has_loaded(self, gui):
+        gui.register_model("usable")
+        gui.register_model("broken")
+        gui.set_config(start_model=":last")
+        assert gui.invoke("usable", "--no-browser").exit_code == 0
+        assert load_config()["last_model"] == "usable"
+        gui.load_error = RuntimeError("out of memory")
+        assert gui.invoke("broken", "--no-browser").exit_code == 0
+        assert load_config()["last_model"] == "usable"
+
     def test_model_options_reach_the_engine(self, gui, tmp_path):
         gui.register_model("usable")
         proj = tmp_path / "vision-proj.gguf"

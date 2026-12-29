@@ -45,6 +45,20 @@ def _roles(messages):
     return [m["role"] for m in messages]
 
 
+def test_a_model_the_run_loads_itself_is_the_last_one_loaded(cli_runner, tmp_path, monkeypatch):
+    from localm.config import load_config, save_registry, update_config
+    model_f = tmp_path / "m.gguf"
+    model_f.write_bytes(b"GGUF")
+    save_registry({"mine": {"path": str(model_f), "model_type": "llm"}})
+    update_config(lambda c: c.update(start_model=":last"))
+    captured = []
+    _stub_engine(monkeypatch, captured)
+    from localm.cli.chat import run
+    for name, kept in ((str(model_f), (None, "mine")), ("mine", ("mine",))):
+        cli_runner.invoke(run, [name, "--no-server", "-p", "hi"])
+        assert captured.pop() and load_config()["last_model"] in kept, name
+
+
 def test_a_terminal_run_inherits_the_configured_system_prompt(
         cli_runner, tmp_path, monkeypatch):
     model_f = tmp_path / "m.gguf"

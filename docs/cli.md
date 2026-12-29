@@ -210,7 +210,8 @@ localm gui -H 0.0.0.0                  # for other devices in your network
 
 - Without a model name, it loads **Model at start** from Settings > Model. If you have set none, it starts without a model, and you
   load one on the page. If the one you set was removed, its file is missing or it cannot chat, LocaLM says so and starts without a
-  model, too. In a terminal: `localm config start_model MODEL`, or `:none` to start without one again.
+  model, too. In a terminal: `localm config start_model MODEL`, `:last` for the chat model that was loaded last, or `:none` to start
+  without one again.
 - If this folder has a server already, `gui` opens that one, and switches the model if you name another. It refuses `--pull`, `--qr`,
   `--insecure`, the HTTPS options, and a different address or `--mode`.
 - `--ctx`, `--gpu-layers`, `--mmproj`, `--device`, `--debug` and `--keep-diagnostics` do not change a server that is already running.

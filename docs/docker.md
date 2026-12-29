@@ -177,7 +177,7 @@ Any other first word runs as a `localm` command, for example `key`, `pull`, `lis
 Without a model name, the server loads the **Model at start** from the settings. If none is set there, or the one that is set
 cannot be loaded, it starts without a model. A program that names a model gets it loaded with its first request.
 
-To have a model loaded at every start, set it once:
+To have a model loaded at every start, set it once, or give `:last` for the one that was loaded last:
 
 ```bash
 docker run --rm -v localm-data:/data ghcr.io/matlan1/localm config start_model MODEL

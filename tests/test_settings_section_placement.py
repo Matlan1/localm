@@ -145,7 +145,7 @@ VISIBLE_FIELD_GROUP = {
 # the GUI does not edit them (CLI, launcher or a dedicated page owns the value).
 HIDDEN_RENDERED_BY = {
     **dict.fromkeys(SAVED_DEFAULTS, "app/samplers.js"),
-    "llama_runtime_pin": None, "llama_runtime_history": None,
+    "llama_runtime_pin": None, "llama_runtime_history": None, "last_model": "pages/settings.js",
     "main_gpu_index": "app/settings-perf.js", "gpu_split_indices": "app/settings-perf.js",
     "gpu_split_ratios": "app/settings-perf.js", "max_resident_models": "app/settings-perf.js",
     "pinned_models": "app/settings-perf.js",

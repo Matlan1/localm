@@ -891,7 +891,6 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
         if (preempt and _runtime_hold is not None
                 and result.get("status") in ("loaded", "already_active")):
             _reload_after = name
-        return result
     except SwitchRefused as exc:
         if not routed:
             from localm.inference.backends.base import ModelRefusedError
@@ -909,6 +908,10 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             _load_started.pop(name, None)
             _load_stage.pop(name, None)
         await lease.drop(asyncio.get_running_loop())
+    if activate and not routed and result.get("status") in ("loaded", "already_active"):
+        from localm.model_manager.start_model import note_loaded
+        await asyncio.get_running_loop().run_in_executor(None, note_loaded, name)
+    return result
 
 
 def stall_server_activity(jobs=None) -> dict:

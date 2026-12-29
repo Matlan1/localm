@@ -65,13 +65,13 @@ def _scrub_media_admin_only(cfg: dict) -> None:
                 node.pop(leaf, None)
 
 
-def _start_model_problem(name: Optional[str]) -> str:
-    """start_model.start_problem for the stored ``start_model`` value *name*; "" for none,
-    for a start without a model and when the model list cannot be read. Blocking."""
+def _start_model_problem(config: dict) -> str:
+    """start_model.start_problem for the model *config* has a start load; "" for none and
+    when the model list cannot be read. Blocking."""
     from localm.config import ConfigUnreadable, load_registry
-    from localm.model_ids import START_WITHOUT_MODEL
-    from localm.model_manager.start_model import start_problem
-    if not name or name == START_WITHOUT_MODEL:
+    from localm.model_manager.start_model import chosen, start_problem
+    name = chosen(config)
+    if not name:
         return ""
     try:
         return start_problem(name, load_registry())
@@ -243,15 +243,15 @@ def register(app: FastAPI, ctx) -> None:
         min, max) with each non-secret field's current value as its `default`.
         Secret fields never carry a value. Owner-only fields are omitted for a
         non-owner caller; writing them through ``PATCH /v1/config`` is refused
-        with 403 regardless. ``start_model`` also has ``problem``: why the set model
-        cannot load at the start ("removed", "file" or "kind"), "" when it can, when none
+        with 403 regardless. ``start_model`` also has ``problem``: why the model it
+        stands for cannot load at the start ("removed", "file" or "kind"), "" when it can, when none
         is set, or when the model list cannot be read."""
         from localm.config import load_config
         from localm.settings_schema import schema_json
         is_owner = _hs.caller_is_operator(request)
         config = load_config()
         fields = schema_json(values=config, is_owner=is_owner)
-        problem = await run_in_threadpool(_start_model_problem, config.get("start_model"))
+        problem = await run_in_threadpool(_start_model_problem, config)
         next(f for f in fields if f["key"] == "start_model")["problem"] = problem
         return {"fields": fields}
 
@@ -441,6 +441,10 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(504, f"Saving the config timed out: {e}") from e
         except ConfigUnreadable as e:
             raise HTTPException(409, str(e)) from e
+        in_use = _hs._resolve_unnamed_model_name()
+        if "start_model" in validated and in_use:
+            from localm.model_manager.start_model import note_loaded
+            await run_in_threadpool(note_loaded, in_use)
         from localm.bugreport import activity
         activity.recheck()
         if cred_updates:

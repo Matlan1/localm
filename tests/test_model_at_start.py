@@ -14,9 +14,9 @@ from rich.console import Console
 import localm.config as cfg
 from localm.config import load_config, save_registry
 from localm.inference import load_notices
-from localm.model_ids import START_WITHOUT_MODEL
+from localm.model_ids import START_WITH_LAST, START_WITHOUT_MODEL
 from localm.model_manager.registry import rename_model
-from localm.model_manager.start_model import print_double_click_model
+from localm.model_manager.start_model import note_loaded, print_double_click_model
 from localm.plugins.gui.cli import _select_startup_model
 from localm.plugins.gui.web import attach_gui
 from localm.settings_schema import validate_update
@@ -98,6 +98,57 @@ def test_the_set_model_follows_a_rename(models):
     assert _start()[:2] == ("zeta", False)
 
 
+def _kept():
+    return load_config()["last_model"]
+
+
+def test_the_model_loaded_last_is_kept_only_while_it_is_chosen(models):
+    models("alpha", "beta", "whisper-small", odd="unknown", emb="embedding", vae="vae")
+    note_loaded("alpha")
+    _set("beta")
+    note_loaded("alpha")
+    assert _kept() is None and "last_model" not in cfg.CONFIG_FILE.read_text(encoding="utf-8")
+    _set(START_WITH_LAST)
+    assert _start() == ("", True, "No model is set to load at start.\n"), "nothing loaded since"
+    for name, kept in (("beta", "beta"), ("emb", "beta"), ("vae", "beta"), ("whisper-small", "beta"),
+                       ("not-registered", "beta"), ("odd", "odd"), ("alpha", "alpha")):
+        note_loaded(name)
+        assert _kept() == kept, name
+    assert _start()[:2] == ("alpha", False)
+    rename_model("alpha", "zeta")
+    assert _start()[:2] == ("zeta", False), "a rename is followed"
+    for other in ("beta", START_WITHOUT_MODEL, ""):
+        _set(START_WITH_LAST)
+        note_loaded("beta")
+        _set(other)
+        assert "last_model" not in cfg.CONFIG_FILE.read_text(encoding="utf-8")
+
+
+def test_a_name_that_cannot_be_kept_does_not_stop_the_load(models, monkeypatch, caplog):
+    models("alpha")
+    _set(START_WITH_LAST)
+    monkeypatch.setattr(cfg, "update_config", lambda change: (_ for _ in ()).throw(cfg.ConfigUnreadable("held")))
+    note_loaded("alpha")
+    assert "could not be kept for the next start: held" in caplog.text
+
+
+@pytest.mark.parametrize("result, options, kept", [
+    ("loaded", {}, True), ("already_active", {}, True), ("cancelled", {}, False),
+    ("loaded", {"activate": False}, False), ("loaded", {"routed": True}, False)])
+def test_a_switch_to_a_model_keeps_it(models, monkeypatch, result, options, kept):
+    import asyncio
+
+    import localm.inference.http_server as hs
+    models("alpha")
+    _set(START_WITH_LAST)
+
+    async def leased(*args, **kwargs):
+        return {"status": result}
+    monkeypatch.setattr(hs, "_switch_engine_leased", leased)
+    assert asyncio.run(hs.switch_engine("alpha", None, **options)) == {"status": result}
+    assert _kept() == ("alpha" if kept else None)
+
+
 PROBLEMS = {"removed": "no longer in LocaLM", "file": "file not found", "kind": "cannot chat"}
 
 
@@ -111,10 +162,12 @@ def _break(registry, problem, name="beta"):
     save_registry(registry)
 
 
+@pytest.mark.parametrize("last", [False, True])
 @pytest.mark.parametrize("problem", PROBLEMS)
-def test_nothing_loads_in_place_of_a_set_model_that_cannot_and_it_says_so(models, problem):
+def test_nothing_loads_in_place_of_a_set_model_that_cannot_and_it_says_so(models, problem, last):
     registry = models("alpha", "beta")
-    _set("beta")
+    _set(START_WITH_LAST if last else "beta")
+    note_loaded("beta")
     _break(registry, problem)
 
     picked, model_less, said = _start()
@@ -126,6 +179,9 @@ def test_nothing_loads_in_place_of_a_set_model_that_cannot_and_it_says_so(models
     load_notices.loaded("alpha")
     assert _held(), "a load of another model does not take the notice away"
     assert _start("alpha")[:2] == ("alpha", False), "a named one still loads"
+    if last:
+        note_loaded("alpha")
+        assert _start()[:2] == ("alpha", False), "the next one loaded takes its place"
 
 
 def test_a_set_model_is_named_when_no_model_is_left(models):
@@ -173,16 +229,38 @@ def test_the_settings_say_why_the_set_model_cannot_load(models, monkeypatch):
             _break(registry, problem, name)
             assert field() == (name, problem)
 
+        _set(START_WITH_LAST)
+        assert field() == (START_WITH_LAST, "")
+        cfg.update_config(lambda c: c.update(last_model="gamma"))
+        assert field() == (START_WITH_LAST, "kind")
+
         def unreadable():
             raise cfg.ConfigUnreadable("registry.json")
         monkeypatch.setattr(cfg, "load_registry", unreadable)
         assert client.get("/v1/config/schema").status_code == 200
-        assert field() == ("gamma", ""), "no claim about a list that cannot be read"
+        assert field() == (START_WITH_LAST, ""), "no claim about a list that cannot be read"
 
 
-def test_the_page_gets_the_notice_until_another_model_is_set(models):
+def test_choosing_the_last_one_on_the_page_takes_the_one_in_use(models, monkeypatch):
+    import localm.inference.http_server as hs
+    models("alpha", "beta")
+    app = hs.create_app(None)
+    with TestClient(app, headers={"Authorization": f"Bearer {app.state.shell_token}"}) as client:
+        for in_use, kept in ((None, None), ("beta", "beta")):
+            _set("alpha")
+            monkeypatch.setattr(hs, "_active_model_name", in_use)
+            assert client.patch("/v1/config", json={"start_model": START_WITH_LAST}).status_code == 200
+            assert _kept() == kept
+            hidden = [f for f in client.get("/v1/config/schema").json()["fields"] if f["key"] == "last_model"]
+            assert [(f["widget"], f["default"]) for f in hidden] == [("hidden", kept)]
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_the_page_gets_the_notice_until_another_model_is_set(models, last):
     models("alpha")
-    _set("beta")
+    _set(START_WITH_LAST if last else "beta")
+    if last:
+        cfg.update_config(lambda c: c.update(last_model="beta"))
     _start()
     app = FastAPI()
     attach_gui(app, self_url="http://127.0.0.1:9/v1", switch_model=None, active_model=lambda: "alpha")
@@ -190,7 +268,7 @@ def test_the_page_gets_the_notice_until_another_model_is_set(models):
         (shown,) = client.get("/api/load-notices").json()["notices"]
         assert (shown["model"], shown["problem"], shown["code"], shown["previous"]) == (
             "beta", "removed", "start_gone", None)
-        _set("alpha")
+        note_loaded("alpha") if last else _set("alpha")
         assert client.get("/api/load-notices").json()["notices"] == []
 
 
@@ -226,18 +304,20 @@ def _args(app):
 
 
 @pytest.mark.parametrize("setting, shown", [("beta", "beta"), ("odd", "odd"), (START_WITHOUT_MODEL, None),
-                                            ("", None), ("gone", None)])
+                                            ("", None), ("gone", None), (START_WITH_LAST, "beta")])
 def test_the_menu_shows_the_setting_and_starts_what_it_shows(
         launcher, models, monkeypatch, tmp_path, setting, shown):
     models("alpha", "beta", odd="unknown")
     _set(setting)
+    note_loaded("beta")
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "alpha"})
     try:
         assert app.model.get() == (shown or launcher.NO_MODEL_LABEL)
-        assert _args(app) == ["gui", *([shown] if shown else [])], "without one the server reads the setting"
-        if not shown and setting != "gone":
-            _set("alpha")
-            assert _args(app) == ["gui", "--no-model"], "what the window shows"
+        assert _args(app) == ["gui"], "the server reads the setting"
+        _set("alpha")
+        assert _args(app) == ["gui", shown or "--no-model"], "what the window shows"
+        _set(setting)
+        note_loaded("beta")
         assert (app.model_warn.cget("text") == "gone (no longer in LocaLM) is set to load at start. "
                 "You can choose another one here or in Settings."
                 and bool(app.model_warn.grid_info())) is (setting == "gone")
@@ -245,7 +325,7 @@ def test_the_menu_shows_the_setting_and_starts_what_it_shows(
             app.model_display.set(shown)
             app._model_picked()
             app._refresh_models()
-            assert _args(app) == ["gui", shown], "picked again and read again it stays"
+            assert _args(app) == ["gui"], "picked again and read again it stays"
         app.model_display.set("alpha")
         app._model_picked()
         app._refresh_models()
@@ -353,10 +433,12 @@ def test_the_menu_remembers_a_model_for_the_chat_only(launcher, models, monkeypa
 
 
 @pytest.mark.parametrize("setting, picked", [("", ":no-chat"), ("beta", "beta"), ("odd", "odd"),
-                                             ("gone", ":no-chat"), (START_WITHOUT_MODEL, ":no-chat")])
+                                             ("gone", ":no-chat"), (START_WITHOUT_MODEL, ":no-chat"),
+                                             (START_WITH_LAST, "beta")])
 def test_the_double_click_chat_takes_it_too(models, capsys, setting, picked):
     models("alpha", "beta", odd="unknown", aaa="embedding")
     _set(setting)
+    note_loaded("beta")
     print_double_click_model()
     out, err = capsys.readouterr()
     assert out.strip() == picked

@@ -124,7 +124,7 @@ when, and with which models.
 
 | File or folder | Contents |
 |---|---|
-| `config.json`, `registry.json`, `auth.*`, `sessions.json`, `model_source_credentials.json`, `tls/` | Settings, model list, keys, browser sign-ins, certificates |
+| `config.json`, `registry.json`, `auth.*`, `sessions.json`, `model_source_credentials.json`, `tls/` | Settings, model list, keys, browser sign-ins, certificates. While **Model at start** is "The last one loaded", the settings hold the name of that model; choosing something else removes it. |
 | `model_meta.json`, `runtime_breakdowns.json`, `vram_margins.json` | Size and memory needs of models you loaded. Deleting `vram_margins.json` resets the learned video memory margins. |
 | `activity/` | Work that is running, such as a download, and the id of the key that started it. In privacy mode the entry goes when the work ends, unless **Keep diagnostics** is on. |
 | `run/` | The running server, locks, and the address and job id of a running [private ComfyUI job](#when-comfyui-makes-the-media) |

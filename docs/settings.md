@@ -79,7 +79,7 @@ How models use memory and the graphics card. [Model tuning](model-tuning.md) exp
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
 | **llama.cpp binary folder**<br>`binary_dir`<br>*admin* | Folder of your own llama.cpp build, with llama.dll and the ggml libraries. Blank uses the installed one, and its path is shown. | the built-in one | next load |
-| **Model at start**<br>`start_model` | The model that loads when you start LocaLM without naming one. "None, I pick one myself" starts without a model. | none | next start |
+| **Model at start**<br>`start_model` | The model that loads when you start LocaLM without naming one. "The last one loaded" is the chat model loaded last, by you or by a program. "None, I pick one myself" starts without a model. | none | next start |
 | **Context window (initial)**<br>`n_ctx` | Tokens of history a model starts with. The window grows when a chat needs more, up to "Context window (max)", or as memory allows while "Auto-size context from VRAM" is on. | `4096` (512 to 1048576) | next load |
 | **Context window (max)**<br>`n_ctx_max` | The most the window may grow to. 0 is no limit. Used only while "Auto-size context from VRAM" is off; with it on, free graphics memory and RAM set the limit. | `16384` (0 to 1048576) | next load |
 | **Context growth step**<br>`n_ctx_grow` | When the window fills, it expands by this many tokens at a time. | `4096` (256 to 1048576) | next load |

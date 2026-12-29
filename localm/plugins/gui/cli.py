@@ -848,10 +848,9 @@ def _model_from_settings(console, registry) -> str | None:
     it was is said on the console, and a set model that cannot load is kept as a load
     notice for the page."""
     from localm.config import load_config
-    from localm.model_ids import START_WITHOUT_MODEL
-    from localm.model_manager.start_model import NONE_SET, start_problem
-    wanted = load_config().get("start_model") or START_WITHOUT_MODEL
-    if wanted == START_WITHOUT_MODEL:
+    from localm.model_manager.start_model import NONE_SET, chosen, start_problem
+    wanted = chosen(load_config())
+    if not wanted:
         if not registry:
             return None
         console.print(f"[dim]{NONE_SET}[/dim]")
@@ -918,12 +917,12 @@ def _start_model_if_usable(model: str, registry) -> str:
     from localm import startnotes
     from localm.config import load_config
     from localm.model_manager.registry import chat_load_refusal, get_operator_model_info
-    from localm.model_manager.start_model import start_problem
+    from localm.model_manager.start_model import chosen, start_problem
 
     if (get_operator_model_info(model) is not None
             and chat_load_refusal(model, registry) is None):
         return model
-    wanted = str(load_config().get("start_model") or "")
+    wanted = chosen(load_config())
     stand_in = "" if start_problem(wanted, registry) else wanted
     from pathlib import Path
     model = model if model in registry else Path(model).name
@@ -1459,6 +1458,9 @@ def _start_preload(console, engine) -> None:
             engine.load()
         except Exception as e:
             _report_preload_failure(console, e)
+            return
+        from localm.model_manager.start_model import note_loaded
+        note_loaded(engine.display_name)
 
     threading.Thread(target=_preload, daemon=True, name="preload").start()
 

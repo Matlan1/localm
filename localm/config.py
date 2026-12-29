@@ -806,9 +806,11 @@ DEFAULT_CONFIG: dict = {
     # than preference, but kept here because LOCALM_HOME outlives the venv the
     # runtime itself is installed into.
     "llama_runtime_history": [],
-    # The chat model a server started without a MODEL loads: a registered name, or
-    # START_WITHOUT_MODEL or None for none.
+    # The chat model a server started without a MODEL loads: a registered name,
+    # START_WITH_LAST for last_model, or START_WITHOUT_MODEL or None for none.
     "start_model": None,
+    # The chat model loaded last. State, kept only while start_model is START_WITH_LAST.
+    "last_model": None,
     "n_ctx": 4096,         # initial context window (grows on demand)
     "n_ctx_max": 16384,    # ceiling the window may grow to (0 = unlimited)
     "n_ctx_grow": 4096,    # growth step - window expands in multiples of this
@@ -2657,6 +2659,8 @@ def update_config(mutator: Callable[[dict], None]) -> dict:
         noted = _NotedWrites(cfg)
         mutator(noted)
         cfg = dict(noted)
+        if cfg.get("start_model") != model_ids.START_WITH_LAST:
+            cfg["last_model"] = None
         written = noted.written | set_before
         # The mutator and the return value see the full merged dict; only the
         # user-set delta hits the disk (see _user_delta / save_config).

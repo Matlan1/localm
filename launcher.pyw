@@ -379,12 +379,13 @@ def load_model_scan() -> dict:
 
 
 def start_model_setting() -> str:
-    """The "Model at start" of Settings: a model name, or ":none"
-    (model_ids.START_WITHOUT_MODEL), also when none is set or the settings cannot be read."""
+    """The model "Model at start" of Settings stands for (start_model.chosen), or ":none",
+    also when the settings cannot be read."""
     try:
         sys.path.insert(0, str(REPO_DIR))
         from localm.config import load_config
-        return load_config().get("start_model") or ":none"
+        from localm.model_manager.start_model import chosen
+        return chosen(load_config()) or ":none"
     except Exception:
         return ":none"
 
@@ -1387,10 +1388,10 @@ class Launcher(tk.Tk):
             self.status_msg(bad, error=True)
             return None
 
-        # While no model is shown because of the setting, and that is still the same, the
-        # server is told nothing: it reads the setting itself, at every restart too, and says
-        # on its page what is wrong with a set model.
-        silent = no_model and start_model_setting() == self._start_model
+        # While the window shows what the setting says, and that is still the same, the server
+        # is told nothing: it reads the setting itself, at every restart too, and says on its
+        # page what is wrong with a set model.
+        silent = start_model_setting() == self._start_model
         named = [] if silent else ["--no-model"] if no_model else [model]
         if mode == "gui":
             cmd += ["gui", *named]
