@@ -39,6 +39,15 @@ def saved_values(cfg: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     return out
 
 
+# On a reply to localm's own chat: "on", "off" or "auto", what was in force for it.
+THINKING_HEADER = "X-Localm-Thinking"
+
+
+def thinking_word(asked: Optional[bool]) -> str:
+    """``chat_stream``'s ``thinking`` value *asked* as the choice it stands for."""
+    return "auto" if asked is None else "on" if asked else "off"
+
+
 def saved_thinking(cfg: Optional[Mapping[str, Any]] = None) -> Optional[bool]:
     """The ``thinking`` setting of *cfg* (default: config.json) as ``chat_stream``
     takes it: True for "on", False for "off", None for "auto". Any other stored value is
@@ -111,18 +120,24 @@ def own_chat(engine, given: Optional[Mapping[str, Any]] = None, *,
 
 
 def reply_options(engine, given: Optional[Mapping[str, Any]] = None, *,
-                  temperature: Optional[float] = None) -> tuple[dict, Optional[Resolution]]:
+                  temperature: Optional[float] = None,
+                  thinking: Optional[str] = None) -> tuple[dict, Optional[Resolution]]:
     """``(options, found)`` for one reply of *engine* in localm's own chat: the
     arguments of ``chat_stream`` and what they come to (``own_chat``). For a server
     (an ``HttpEngine``, which has a ``sampler_report``) the *given* values are passed
-    on, the server adds those of its own Settings, and *found* is None."""
+    on, the server adds those of its own Settings, and *found* is None. *thinking* is
+    the chat's own choice ("on", "off", or "auto" for what the model does by itself);
+    None takes the setting."""
+    chosen = {"on": True, "off": False}.get(thinking or "")
     if not hasattr(engine, "sampler_report"):
         found = own_chat(engine, given, temperature=temperature)
-        thinking = saved_thinking()
-        return {**found.options(), **({} if thinking is None else {"thinking": thinking})}, found
+        wanted = chosen if thinking else saved_thinking()
+        return {**found.options(), **({} if wanted is None else {"thinking": wanted})}, found
     given = dict(given or {})
     min_p = given.pop(MIN_P, None)
-    return {"sampler_options": {"use_saved": True, "skip_unsupported": True},
+    return {"sampler_options": {"use_saved": True, "skip_unsupported": True,
+                                **({"saved_thinking": False} if thinking == "auto" else {})},
+            **({} if chosen is None else {"thinking": chosen}),
             **({"samplers": given} if given else {}),
             **({} if min_p is None else {MIN_P: min_p})}, None
 

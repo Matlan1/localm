@@ -285,9 +285,12 @@ def _zero_cap_as_omitted(v):
 class SamplerOptions(BaseModel):
     """How a chat request wants its samplers handled. ``use_saved`` adds the sampler
     values saved in Settings where the request names none of that sampler;
-    ``skip_unsupported`` leaves out what the model cannot run instead of a 400."""
+    ``skip_unsupported`` leaves out what the model cannot run instead of a 400.
+    ``saved_thinking`` false keeps the ``thinking`` setting out of what ``use_saved``
+    adds, so the model does what it does by itself."""
     use_saved: bool = False
     skip_unsupported: bool = False
+    saved_thinking: bool = True
 
 
 class ChatRequest(SamplingFields):
