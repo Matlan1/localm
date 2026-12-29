@@ -50,7 +50,8 @@ def _heed_restart_stops(argv=None) -> None:
             except OSError as e:
                 _say(f"{named}: {e}")
             before = _restart_stops.get(number, signal.SIG_DFL)
-            signal.signal(number, before)
+            # None: a handler set outside Python, which signal.signal cannot take back.
+            signal.signal(number, signal.SIG_DFL if before is None else before)
             if callable(before):
                 before(number, frame)
             elif before != signal.SIG_IGN:
