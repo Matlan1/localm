@@ -3730,8 +3730,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // marks the conversation as server-compacted unless the reply failed.
   if (serverCompacted && readOk && finishReason !== "error") conv.serverCompacted = true;
   const outcome = { stopped: aborted, unreachable };
-  const thought = hasThinking(reasoning, full);
-  if (thought || (thought === null && !web.thought)) web.thought = thought;
+  const inRound = hasThinking(reasoning, full);
+  if (inRound || (inRound === null && !web.thought)) web.thought = inRound;
   if (pinGone) {
     dropLive();
     renderChat();
