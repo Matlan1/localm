@@ -26,6 +26,7 @@ from ..providers import in_payers_environment
 from ..said import sent, words_of
 from ..audit import SessionMode, unregister_coder_session_mode
 from ..tools.git import ensure_private_state_ignored
+from ..tools.interact import question_of
 
 # Upper bound on how long the CLI's SYNCHRONOUS close-time reflection (see
 # _maybe_store_episode) may hold the process open. An expired deadline is turned
@@ -235,7 +236,7 @@ class _SessionMixin:
 
     def reset(self) -> None:
         """Clear conversation history. Allows answered with "a" end with it."""
-        self._messages = []
+        self._messages, self._answers = [], []
         self._read_outside = self._read_outside and self._keeps_something()
         self._session_allowed, self._always = set(), set()
         store = getattr(self, "_spill_store", None)
@@ -956,6 +957,8 @@ class _SessionMixin:
                         or (next(iter(args.values()), None) if args else None)
                     )
                     hint_str = f" `{str(hint)[:60]}`" if hint else ""
+                    if question := question_of(call):
+                        hint_str = " " + question.replace("\n", "\n    ")
                     lines.append(f"  - `{call.name}`{hint_str}")
                 # A block that LOOKED like a tool call but whose JSON body never
                 # parsed (loop.py's tool-call repair path persists the raw attempt

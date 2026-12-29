@@ -1929,6 +1929,8 @@ class _LoopMixin:
                 final_response = self._end_at_turn_limit(interactive, st, ended)
 
         except KeyboardInterrupt:
+            if self._answers:
+                self._add_user("\n\n".join(self._answers))
             if interactive and self._messages:
                 if self._private():
                     if os.path.isfile(self._checkpoint_path):

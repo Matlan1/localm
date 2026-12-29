@@ -150,6 +150,9 @@ def test_sending_the_plan_back_keeps_plan_mode_and_hands_the_agent_the_note(tmp_
         assert "also cover the error path" in _tool_texts(s)
         resolved = [e for e in s.history if e.get("type") == "confirm_resolved"]
         assert resolved[-1]["approved"] is False and resolved[-1]["verdict"] == "revise"
+        [note] = [e for e in s.history if e["type"] == "user"][1:]
+        assert note["text"] == "also cover the error path" and note["answer"] is True
+        assert s.history.index(note) > s.history.index(resolved[-1])
 
 
 def test_a_plain_rejection_still_tells_the_agent_to_revise(tmp_path, monkeypatch):

@@ -128,6 +128,20 @@ test("Approve plan answers approved with the approve verdict and leaves a line t
   assert.match(s.feedEl.querySelector(".answer .plan-body").textContent, /run the tests/);
 });
 
+test("the note on a plan that was sent back is a line of the person, and the step gets its result", () => {
+  const { window: win } = loadApp({ fetchImpl: makeFetch([]) });
+  const s = seed(win);
+  win.handleCoderEvent(s, { type: "tool_call", tool: "exit_plan_mode", args: { plan: PLAN }, call_id: "k1" });
+  win.handleCoderEvent(s, planRequest({ call_id: "k1" }));
+  win.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "p1", tool: "exit_plan_mode", approved: false, timed_out: false, verdict: "revise" });
+  win.handleCoderEvent(s, { type: "user", text: "keep <b>the</b> name", answer: true });
+  win.handleCoderEvent(s, { type: "tool_result", tool: "exit_plan_mode", call_id: "k1", ok: true, outcome: "declined", summary: "plan not approved", output: "sent back" });
+  const rows = [...s.feedEl.querySelectorAll(".msg.user, .message.user, .user")];
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].textContent.includes("keep <b>the</b> name") && !rows[0].textContent.includes("Queued"));
+  assert.match(s.feedEl.querySelector(".step .tool-output").textContent, /sent back/);
+});
+
 test("Approve and auto-run answers with the autorun verdict", async () => {
   const calls = [];
   const { window: win } = loadApp({ fetchImpl: makeFetch(calls) });

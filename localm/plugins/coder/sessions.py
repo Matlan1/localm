@@ -38,6 +38,7 @@ from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
 from .said import words_of
+from .tools.interact import question_of
 from .session_tests import KEEP_FIXING
 from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
@@ -303,11 +304,10 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
         # did not run and stays in the text as written.
         calls, text, malformed = strip_calls_made(
             content, results_follow(messages, index), tool_names=tool_names, schemas=schemas)
-        text = text.strip()
+        text = ("\n\n".join(part for part in (text.strip(), *map(question_of, calls)) if part)
+                or _tool_only_recap(calls, malformed))
         if not text:
-            text = _tool_only_recap(calls, malformed)
-            if not text:
-                continue
+            continue
         rows.append({"role": role, "text": text[:4000]})
     return rows
 
@@ -838,6 +838,8 @@ class CoderSession:
             from .confirm import mark_unanswered
             mark_unanswered()
             return False
+        if pending.feedback:
+            self._push({"type": "user", "text": pending.feedback, "answer": True})
         if names is not None:
             names.said = True
         asked.always = pending.always and pending.approved
