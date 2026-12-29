@@ -932,12 +932,18 @@ export async function connectStore() {
   }
 }
 
-/** Privacy mode was confirmed: the conversations on screen leave it. One that
- *  holds something not saved yet, or whose reply is being written, stays in
- *  this tab only, and so does what is typed in the message box. */
+/** True while a reply is being written in *conv*, or a picture, a song or a video
+ *  is being made there. */
+function isAtWork(conv) {
+  return (!!chat.abort && chat.abort.conv === conv) ||
+    (liveRows.get(conv) || []).some((e) => !("under" in e));
+}
+
+/** Privacy mode was confirmed: the conversations in the list leave it. One that
+ *  holds something not saved yet, or in which something is being made (isAtWork),
+ *  stays in this tab only, and so does what is typed in the message box. */
 function enterPrivacyMode() {
-  const live = chatBusy() ? currentConv() : null;
-  const held = chat.conversations.filter((c) => c.tabOnly || c === live ||
+  const held = chat.conversations.filter((c) => c.tabOnly || isAtWork(c) ||
     (!c._meta && ((c.unsaved && (c.messages.length || (c.branches || []).length)) ||
                   chat.queue.some((q) => q.convId === c.id))));
   for (const c of held) keepInTabOnly(c);
@@ -953,7 +959,7 @@ function enterPrivacyMode() {
   _saveFailed.clear();
   setWebAskSession(null);                        // R27: forget the session choice
   renderConvList();
-  if (!live || live.id !== chat.activeId) renderChat();
+  renderChat();
 }
 
 /** Privacy mode was left while this page was open: the conversations held under
