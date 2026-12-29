@@ -151,6 +151,19 @@ def test_a_name_that_stays_in_the_backup_is_said(models, monkeypatch):
     assert answer.status_code == 500 and "config.json.bak still holds the name" in answer.text
 
 
+def test_the_settings_are_written_only_when_the_name_changes(models, monkeypatch):
+    models("alpha", "beta", emb="embedding")
+    real, writes = cfg.update_config, []
+    monkeypatch.setattr(cfg, "update_config", lambda change: (writes.append(1), real(change))[1])
+    for setting, loaded, written in (("", "alpha", 0), ("beta", "alpha", 0), (START_WITH_LAST, "alpha", 1),
+                                     (None, "alpha", 0), (None, "emb", 0), (None, "beta", 1), (None, "beta", 0)):
+        if setting is not None:
+            _set(setting)
+        writes.clear()
+        note_loaded(loaded)
+        assert len(writes) == written, (setting, loaded)
+
+
 def test_a_name_that_cannot_be_kept_does_not_stop_the_load(models, monkeypatch, caplog):
     models("alpha")
     _set(START_WITH_LAST)
