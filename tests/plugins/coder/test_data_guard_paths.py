@@ -298,7 +298,9 @@ def test_a_long_way_to_a_key_file_is_no_way_in(proj, tool, kind, restricted):
     result = _run(_session(proj, restricted, asked), tool, **FILE_TOOLS[tool](path))
     assert (proj / "home" / "auth.json").read_bytes() == before
     assert MARKER not in result.output and not result.ok
-    assert len(asked) == (0 if restricted else 1)
+    # edit_file refuses a file link that ends elsewhere before anyone is asked.
+    refused_outright = restricted or (tool == "edit_file" and kind == "files")
+    assert len(asked) == (0 if refused_outright else 1)
 
 
 @pytest.mark.parametrize("restricted", [True, False], ids=["shared", "owner"])

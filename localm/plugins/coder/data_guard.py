@@ -325,11 +325,13 @@ def _which_file(path: str, root: str) -> Optional[str]:
     """The file the absolute *path* names once every link on the way is followed, for a
     project at *root*. On Windows, None when a link leads in a circle or to a network place
     other than the project's own drive or share (:func:`real_local`), which is never
-    opened; POSIX has no such places, and a path with two leading slashes is a local one."""
+    opened. On POSIX a link to a target with two leading slashes is followed, a *path* that
+    itself starts that way is not."""
     real = _local_realpath(path)
     if real is not None:
         return real
-    if os.name == "posix":
+    from localm.pathsafe import is_unc_or_device_path
+    if os.name == "posix" and not is_unc_or_device_path(path):
         return os.path.realpath(path)
     local = real_local(path, root)
     return None if local is None else os.path.realpath(local)
