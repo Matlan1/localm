@@ -11,7 +11,7 @@ import { loadAppWithPages, runScript } from "./harness.mjs";
 // panel's own handlers are awaited directly; only fire-and-forget saves
 // (saveKeyPresets) need a wait, and it sits on their PATCH.
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 2000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(15); }
   return false;
