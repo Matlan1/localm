@@ -5252,6 +5252,7 @@
   "why.imatrix": "diese GGUF-Datei ist eine Importance-Matrix, die beim Quantisieren hilft, und kein Modell.",
   "said.relocateFailed": "Der neue Ort von „{name}“ wurde nicht übernommen.",
   "said.noFsAccess": "Dieser Schlüssel darf nicht auf die Dateien dieses Computers zugreifen.",
+  "said.dataFolderProject": "Das Projekt liegt im Datenordner von LocaLM. Eine Sitzung ohne Shell-Rechte wird dort nicht geöffnet.",
   "said.noteSettings": "Die Einstellungen, die es genannt haben, haben jetzt den neuen Namen: {keys}",
   "said.noteSettingsUnread": "config.json ließ sich nicht lesen, deshalb werden die Einstellungen, die es nennen, nicht aufgeführt: {why}",
   "said.noteWorkflows": "Medien-Workflows mit dem neuen Namen: {count}",

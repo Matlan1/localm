@@ -518,11 +518,40 @@ def _written_text(args) -> str:
     return args if isinstance(args, str) else ""
 
 
+class _SessionFilter:
+    """``_allowed`` for a restricted session whose folder holds localm's data folder.
+    Calling it answers whether the session may see a file or folder. A tool that
+    counts what it leaves out asks ``hides`` first, so that nothing about the data
+    folder's contents is counted, and says ``data_note`` instead."""
+
+    def __init__(self, scope: Optional[Callable[..., bool]],
+                 hidden: Callable[[Path], bool], met: Callable[[], None]) -> None:
+        self.scoped = scope is not None
+        self._scope, self._hidden, self._met = scope, hidden, met
+
+    def hides(self, value: str) -> bool:
+        return self._hidden(Path(value))
+
+    def __call__(self, value: str, folder: bool = False) -> bool:
+        if self.hides(value):
+            return False
+        return self._scope is None or self._scope(value, folder)
+
+    def data_note(self, base: Path) -> str:
+        """The line about the data folder for a look at *base*, "" when *base* does
+        not hold it. The same whatever the data folder holds."""
+        if not data_guard.data_folder_within(base):
+            return ""
+        self._met()
+        return "\n[LocaLM's data folder is not part of this session, left out]"
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         restricted: bool
+        left_data_out: bool
         _session_tests: Any
         _last_test_run: Optional[dict]
         _tests_not_begun: str
@@ -863,9 +892,31 @@ class _ExecutionMixin:
         return (_scope_pattern(self.scope).match(rel) is not None
                 or folder and _leads_to_scope(self.scope, rel))
 
+    def _data_hidden(self) -> Optional[Callable[[Path], bool]]:
+        """For a restricted session whose working folder holds localm's data folder,
+        whether a path is in it, and so is not the session's to see. None for any
+        other session."""
+        if not self.restricted:
+            return None
+        targets = data_guard.protected_targets()
+        if not data_guard.data_folder_within(self.cwd, targets=targets):
+            return None
+
+        return data_guard.HiddenFilter(self.cwd, targets)
+
     def _scope_filter(self) -> Optional[Callable[..., bool]]:
-        """The check a tool that gathers files gets as ``_allowed``, None without a scope."""
-        return self._scope_allows if self.scope else None
+        """The check a tool that gathers files gets as ``_allowed``: the session's
+        scope, and localm's data folder left out for a restricted session. None when
+        neither applies."""
+        scoped = self._scope_allows if self.scope else None
+        hidden = self._data_hidden()
+        if hidden is None:
+            return scoped
+
+        def met() -> None:
+            self.left_data_out = True
+
+        return _SessionFilter(scoped, hidden, met)
 
     def _scope_rel_lexical(self, value: str) -> Optional[str]:
         """Filesystem-free twin of :meth:`_scope_rel`, for the shell WARNING only.
@@ -1103,8 +1154,11 @@ class _ExecutionMixin:
         try:
             label = data_guard.check(
                 call.name, args, self.cwd, shell_args=shell_args,
-                path_args=path_args, paths=_call_target_paths(call.name, args))
+                path_args=path_args, paths=_call_target_paths(call.name, args),
+                whole_folder=self.restricted)
             if label:
+                if self.restricted:
+                    self.left_data_out = True
                 return label
             for arg_name in shell_args:
                 command = args.get(arg_name)
@@ -1252,7 +1306,8 @@ class _ExecutionMixin:
         if not texts:
             return result
         try:
-            said = kept.after(self.cwd, texts, self._scope_filter(), self._cancel_check)
+            said = kept.after(self.cwd, texts, self._scope_filter(), self._cancel_check,
+                              hidden=self._data_hidden())
         except Exception as e:
             from localm.debuglog import logger
             logger.warning("coder: the look for names left behind by %s failed: %r", call.name, e)

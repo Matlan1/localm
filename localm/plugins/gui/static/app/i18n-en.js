@@ -5679,6 +5679,7 @@ export const I18N_EN = {
   "why.imatrix": "this GGUF is an importance matrix that helps to quantise a model, not a model.",
   "said.relocateFailed": "The new place of \"{name}\" was not saved.",
   "said.noFsAccess": "This key may not reach the files of this computer.",
+  "said.dataFolderProject": "The project lies in LocaLM's data folder. A session without shell rights does not open there.",
   "said.noteSettings": "The settings that named it now have the new name: {keys}",
   "said.noteSettingsUnread": "config.json could not be read, so the settings that name it are not listed: {why}",
   "said.noteWorkflows": "Media workflows given the new name: {count}",

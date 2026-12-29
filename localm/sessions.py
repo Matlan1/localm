@@ -357,6 +357,14 @@ def _touch_last_used(id_hash: str) -> None:
 REVOKE_FAILURE_LABEL = "browser sessions (some devices may still be signed in)"
 
 
+def any_stored() -> bool:
+    """Whether the store holds any session, expired or not. True when it cannot be read."""
+    try:
+        return bool(_load_for_update())
+    except (OSError, ValueError):
+        return True
+
+
 def revoke(sid: Optional[str]) -> Optional[bool]:
     """Delete the session behind *sid* (real, server-side logout).
 

@@ -411,9 +411,11 @@ class LeftBehind:
         self.readable: dict[str, str] = {}                  # what a file held before an edit it cannot be read after
 
     def after(self, root: Path, changes: list[tuple[str, str, str]], allowed: Optional[Callable[[str], bool]],
-              stopped: Callable[[], bool]) -> str:
+              stopped: Callable[[], bool], *,
+              hidden: Optional[Callable[[Path], bool]] = None) -> str:
         """What to say after an edit that made *changes* (file, text before, text now) below *root*; "" for nothing.
-        Places *allowed* says no to are only counted. Takes at most ``_LOOK_S`` seconds."""
+        Places *allowed* says no to are only counted; a file *hidden* says yes to is
+        not read or named. Takes at most ``_LOOK_S`` seconds."""
         from .tools.references import _files, _text_of
         end, targets = time.monotonic() + _LOOK_S, data_guard.protected_targets()
 
@@ -423,7 +425,8 @@ class LeftBehind:
         def of(names: Iterable[str]) -> Files:
             for name in names:
                 file = root / name
-                if file.is_file() and not data_guard.protected_file(file, targets=targets):
+                if (file.is_file() and not (hidden is not None and hidden(file))
+                        and not data_guard.protected_file(file, targets=targets)):
                     yield name, lambda holds, file=file: _text_of(file, holds, None, late)
 
         went: dict[tuple[str, str], Gone] = {}

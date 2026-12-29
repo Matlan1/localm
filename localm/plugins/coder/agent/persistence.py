@@ -12,7 +12,7 @@ import difflib
 import json
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
@@ -110,6 +110,7 @@ class _PersistenceMixin:
         _session_tests: Any
         _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
         def _bytes_now(self, path: str) -> bytes | None: ...
+        def _data_hidden(self) -> Optional[Callable[[Path], bool]]: ...
 
         def _writes_were_tested(self) -> None: ...
         def _emit(self, event_type: str, **data) -> None: ...
@@ -617,13 +618,22 @@ class _PersistenceMixin:
         No-op cache in privacy mode - the cache records this project's file paths
         and extracted symbol names, the same promise save_checkpoint() below makes
         about the conversation. cache_path=None makes build() do a fresh in-memory
-        walk with no cache read or write."""
+        walk with no cache read or write.
+
+        A restricted session whose folder holds localm's data folder builds the
+        map without it, with no cache read or write."""
         # Live attribute lookup, so a patched agent.ProjectMap is honoured.
         ProjectMap = _agent.ProjectMap
         import time
-        cache_path = None if self.mode == SessionMode.PRIVACY else _project_map_path_for(cwd)
+        hidden = self._data_hidden()
+        cache_path = (None if self.mode == SessionMode.PRIVACY or hidden is not None
+                      else _project_map_path_for(cwd))
         t0 = time.monotonic()
-        pm = ProjectMap.build(cwd, deadline_s=_index_deadline(), cache_path=cache_path)
+        if hidden is None:
+            pm = ProjectMap.build(cwd, deadline_s=_index_deadline(), cache_path=cache_path)
+        else:
+            pm = ProjectMap.build(cwd, deadline_s=_index_deadline(), cache_path=cache_path,
+                                  hidden=hidden)
         took = time.monotonic() - t0
         if pm.truncated or took > 2.0:
             unindexed = getattr(pm, "unindexed_paths", None)

@@ -2211,6 +2211,20 @@ def _outside_note(count: int) -> str:
     return f"\n[{count} outside this session's scope, left out]" if count else ""
 
 
+def _in_data(allowed: _Allowed, cwd: Path, path: Path) -> bool:
+    """Whether *path* is in a folder the session is not told anything about
+    (``hides`` of *allowed*)."""
+    hides = getattr(allowed, "hides", None)
+    return hides is not None and hides(
+        str(path.relative_to(cwd) if path.is_relative_to(cwd) else path))
+
+
+def _data_note(allowed: _Allowed, base: Path) -> str:
+    """The line for a look at *base* that left localm's data folder out, or ""."""
+    note = getattr(allowed, "data_note", None)
+    return note(base) if note is not None else ""
+
+
 def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> ToolResult:
     try:
         p = _confine(cwd, path)
@@ -2222,6 +2236,7 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
         return ToolResult.error(f"Not a directory: {p}")
 
     there = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+    there = [e for e in there if not _in_data(_allowed, cwd, e)]
     entries = [e for e in there if not _outside(_allowed, cwd, e, e.is_dir())]
     lines = []
     for e in entries[:200]:
@@ -2236,7 +2251,7 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
     output = f"{rel}/\n" + "\n".join(lines)
     if len(entries) > 200:
         output += f"\n  ... ({len(entries) - 200} more entries)"
-    output += _outside_note(len(there) - len(entries))
+    output += _outside_note(len(there) - len(entries)) + _data_note(_allowed, p)
     return ToolResult.success(output, summary=f"{rel}/ - {len(entries)} entries")
 
 
@@ -2299,6 +2314,8 @@ def tool_tree(
         entries = [e for e in entries if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
         kept = []
         for e in entries:
+            if _in_data(_allowed, cwd, e):
+                continue
             if not _inside(e):
                 escaped.append(e.name)
             elif _outside(_allowed, cwd, e, e.is_dir()):
@@ -2338,7 +2355,7 @@ def tool_tree(
             f"link outside the project root and were not followed: {shown})"
         )
     return ToolResult.success(
-        "\n".join(lines) + _outside_note(left_out),
+        "\n".join(lines) + _outside_note(left_out) + _data_note(_allowed, root),
         summary=f"tree {rel}/ ({total} files)",
     )
 
@@ -2501,9 +2518,10 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
         return ToolResult.error(str(e))
 
     # Filter results that lie outside cwd, reached through a link
-    there = [m for m in matches if Path(m).resolve().is_relative_to(cwd_resolved)]
+    there = [m for m in matches if not _in_data(_allowed, cwd, Path(m))
+             and Path(m).resolve().is_relative_to(cwd_resolved)]
     matches = [m for m in there if not _outside(_allowed, cwd, Path(m), _os_path.isdir(m))]
-    note = _outside_note(len(there) - len(matches))
+    note = _outside_note(len(there) - len(matches)) + _data_note(_allowed, base)
 
     if not matches:
         return ToolResult.success("No files matched." + note, summary="0 matches", outcome=NOTHING)
@@ -2723,12 +2741,15 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     for fp in candidates:
         # Noise directories are pruned by name and only below the search root, so
         # pointing path= at one still searches it.
-        noise_dir = next((part for part in fp.parts[base_depth:-1]
-                          if part in prune_dirs), None)
-        if noise_dir is not None:
+        noise_at = next((i for i in range(base_depth, len(fp.parts) - 1)
+                         if fp.parts[i] in prune_dirs), None)
+        if noise_at is not None:
             # Count the directory itself, not each entry under it: glob yields
-            # directories as well as files.
-            skipped_noise.add(noise_dir)
+            # directories as well as files. One the session does not see is not named.
+            if not _in_data(_allowed, cwd, Path(*fp.parts[:noise_at + 1])):
+                skipped_noise.add(fp.parts[noise_at])
+            continue
+        if _in_data(_allowed, cwd, fp):
             continue
         try:
             st = fp.stat()
@@ -2754,7 +2775,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
         files.append(fp)
     if _overlay is not None:
         files.extend(f for f in _overlay.new_files(base, file_glob)
-                     if not any(part in prune_dirs for part in f.parts[base_depth:-1])
+                     if not _in_data(_allowed, cwd, f) and not any(part in prune_dirs for part in f.parts[base_depth:-1])
                      and not _outside(_allowed, cwd, f))
 
     results = []
@@ -2834,7 +2855,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
                        "(raise with max_file_bytes=)")
     if reasons:
         skipped_note = ("\n[not searched: " + "; ".join(reasons) + "]")
-    skipped_note += _outside_note(left_out)
+    skipped_note += _outside_note(left_out) + _data_note(_allowed, base)
 
     if not results:
         msg = f"No matches for '{pattern}'"
@@ -2918,7 +2939,8 @@ def tool_search_replace(
         redirects to, or with another hard link is left unchanged and listed
         in the output; when every match is such a file, the call is an error.
     _allowed:
-        The check of the session's scope. Files it does not cover are left out and counted.
+        The check of what the session may see. Files it says no to are left out and counted,
+        except those it ``hides``, which the answer says nothing about.
 
     A file over the ``coder_grep_max_file_bytes`` cap is not searched and is
     named in the output, whatever else the call returns.
@@ -2944,6 +2966,7 @@ def tool_search_replace(
     )
     if _overlay is not None:
         candidates = sorted({*candidates, *_overlay.new_files(cwd, glob)})
+    candidates = [p for p in candidates if not _in_data(_allowed, cwd, p)]
     there = len(candidates)
     candidates = [p for p in candidates if not _outside(_allowed, cwd, p)]
     changes: list[tuple[Path, Path, str, int, bytes]] = []  # (abs, rel, new_text, count, old_bytes)
@@ -3046,7 +3069,7 @@ def tool_search_replace(
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
-    unreadable_note = _outside_note(there - len(candidates))
+    unreadable_note = _outside_note(there - len(candidates)) + _data_note(_allowed, cwd)
     if unreadable:
         shown = ", ".join(unreadable[:20])
         if len(unreadable) > 20:

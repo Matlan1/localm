@@ -24,6 +24,7 @@ from typing import Any, Callable, Optional
 import localm.plugins.coder.agent as _agent
 from localm.config import withheld_owner_keys
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span, written_out
+from .. import data_guard
 from ..backends.base import BaseLLMBackend
 from ..display import print_info
 from ..hooks import Objections
@@ -192,6 +193,8 @@ class Agent(
         load_custom_instructions = _agent.load_custom_instructions
         cap_user_instructions = _agent.cap_user_instructions
         make_audit_log = _agent.make_audit_log
+        if restricted and data_guard.in_data_folder(cwd):
+            raise data_guard.ProjectInDataFolder(data_guard.PROJECT_IN_DATA)
         self.backend        = backend
         self.cwd            = cwd
         self.name           = name
@@ -274,6 +277,8 @@ class Agent(
         # network, env, or sub-agents) and given no external (MCP/plugin/skill)
         # tools. The effective disabled set is finalised after tool registration.
         self.restricted = restricted
+        # Whether a call of this session met localm's data folder and was kept from it.
+        self.left_data_out = False
         # What the run calls itself when it says what it may not do (rights.py).
         self.run_name = run_name or ("this sub-agent" if parent is not None else "this session")
         self.hide_refused = hide_refused
