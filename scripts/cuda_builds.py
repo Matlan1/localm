@@ -56,9 +56,10 @@ ADAPTED = (
     (UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-arm64.tar.gz", "13.5", False),
 )
 #: The versions a Linux library may ask for, besides those older_glibc.py judges: they are in
-#: the libraries of every system localm supports, or in those localm puts beside the engine.
+#: the libraries of every system localm supports, in those localm puts beside the engine, or, for
+#: ``hip_``, in ROCm 7.0, the oldest the Linux ROCm build is installed for.
 KNOWN = re.compile(r"GLIBC_.*|GLIBCXX_.*|CXXABI_.*|GCC_3\.[04]|GOMP_(?:1\.0|4\.[05])|OMP_1\.0|OPENSSL_3\.0\.0"
-                   r"|libcu(?:dart|blas|blasLt)\.so\.\d+")
+                   r"|libcu(?:dart|blas|blasLt)\.so\.\d+|hip_(?:4\.[235]|5\.3|6\.0)")
 #: NVIDIA's libraries for a build, in an archive of their own in upstream's release.
 BUNDLES = {
     ("win32", "x64", "cuda-12"): "cudart-llama-bin-win-cuda-{toolkit}-x64.zip",

@@ -150,7 +150,7 @@ def test_a_linux_archive_that_cannot_be_adapted_to_an_older_glibc_is_named(made,
 
 
 @pytest.mark.parametrize("version, known", [("OMP_1.0", True), ("GOMP_1.0", True), ("GOMP_5.0", False),
-                                            ("libcudart.so.13", True),
+                                            ("libcudart.so.13", True), ("hip_6.0", True), ("hip_7.0", False),
                                             ("LIBNEW_1", False)])
 def test_a_need_nobody_knows_stops_the_tool(made, version, known):
     made.other = test_older_glibc.library(("f", "libnew.so.1", version))
