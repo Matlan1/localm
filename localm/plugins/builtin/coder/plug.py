@@ -1259,7 +1259,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # The background jobs this session's agent may name to its model: every
     # job for the owner, else the ones this key's sessions started.
     session.agent.job_viewer = _jobctl.ANY if is_owner else principal
-    session.agent.knowledge_key = None if is_owner else creating_key
+    session.agent.knowledge_key = None if is_owner else creating_key or ""
     # Only the owner is asked which web search services to switch on.
     session.agent.may_choose_search = is_owner
     # Whether THIS session is itself a resume, for the join-guard above: it
