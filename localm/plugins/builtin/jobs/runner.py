@@ -957,21 +957,19 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     collection to BM25.
 
     Without *owner* the text is for another key: the documents only the owner is told of
-    (``only_owner_is_told``) are neither named nor counted, nor are all chunks."""
+    (``only_owner_is_told``) are neither named nor counted, nor are all chunks, and it does
+    not say that there are some."""
     from localm.rag._store.leftout import only_owner_is_told
-    from localm.rag._store.types import count_noun, kept_for_owner_sentence
+    from localm.rag._store.types import count_noun
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
            + (f"{count_noun(result['chunks'], 'chunk')} over " if owner else "")
            + f"{len(result['roots'])} folder(s)"]
     owner_only = result.get("owner_only") or set()
-    kept_back = []
 
     def told(items: list, path=lambda item: item) -> list:
-        """The *items* this text may name; the others go to *kept_back*."""
-        hidden = [] if owner else [i for i in items if only_owner_is_told(path(i), owner_only)]
-        kept_back.extend(hidden)
-        return [i for i in items if i not in hidden]
+        """The *items* this text may name."""
+        return [i for i in items if owner or not only_owner_is_told(path(i), owner_only)]
 
     missing, restored, pruned = (told(result[k]) for k in ("missing", "restored", "pruned"))
     still_gone = sorted({*missing, *told(result.get("still_missing") or [])})
@@ -999,8 +997,6 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
                    f"(nothing under it was indexed or flagged)")
     not_indexed = told(result.get("not_indexed") or [], lambda i: i["path"])
     failed = told(result["failed"], lambda f: f["path"])
-    if kept_back:
-        out.append("Files that look like keys, passwords or certificates are not listed here.")
     if not_indexed:
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")
@@ -1009,9 +1005,6 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
         # No names and no number.
         out.append("New files that look like keys, passwords or certificates were "
                    "left out. The Knowledge page lists them under Info.")
-    kept = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
-    if kept:
-        out.append(kept)
     if failed:
         out.append(f"{len(failed)} file(s) failed:")
         out.extend(f"  {f['path']}: {f['error']}" for f in failed[:10])

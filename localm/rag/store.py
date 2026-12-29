@@ -80,7 +80,7 @@ from ._store.sidecar import (  # noqa: F401
     _MAX_REJECTED_KEPT, _REJECTED_VECTORS, _CollectionSidecar)
 from ._store.types import (  # noqa: F401
     ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
-    EmbedTextRefused, ProgressFn, TranscribeAudioFn, kept_for_owner_sentence,
+    EmbedTextRefused, ProgressFn, TranscribeAudioFn,
     left_out_sentence, not_indexed_summary, removed_sentence)
 from ._store.vectors import (  # noqa: F401
     _NUMPY_DEGRADE_LOGGED, _NUMPY_IS_STUB, _cosine, _first_dim, _maxnorm, _numpy,

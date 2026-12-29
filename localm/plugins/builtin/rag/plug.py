@@ -961,13 +961,6 @@ def _push_index_summary(job, result: dict, owner: bool = True) -> None:
                       "text": f"    ... and {len(truncated) - 10} more cut short"})
 
 
-def _push_kept_for_owner(job, result: dict) -> None:
-    from localm.rag.store import kept_for_owner_sentence
-    line = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
-    if line:
-        job.push({"type": "line", "text": f"  {line}"})
-
-
 def _push_left_out_keys(job, result: dict) -> None:
     """Say how many files looking like key files were left out, and give the page
     their names, when *result* is the owner's and has some."""
@@ -1632,7 +1625,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                    "rebuild from." if coll.corrupt else
                    f"'{name}' has no indexed documents.")
         raise HTTPException(400, detail)
-    repairable = [d for d in docs if not d.startswith("upload:")]
+    repairable = [d for d in docs if not d.startswith("upload:") and d not in owner_only]
     upload_only = sum(1 for d in docs if d.startswith("upload:") and told(d))
     if not repairable:
         raise HTTPException(
@@ -1671,7 +1664,6 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                                       confine_index_path, floor_refusal)
         allow_net = _network_drives_allowed_fresh()
         sources = []
-        kept_for_owner = 0
         for src in repairable:
             reason = floor_refusal(src, allow_net)
             if not reason and policy is not None:
@@ -1679,7 +1671,6 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                     confine_index_path(src, policy)
                 except ConfinementError as e:
                     if e.reason == "secret_file":
-                        kept_for_owner += 1
                         continue
                     reason = str(e)
             if reason:
@@ -1688,7 +1679,6 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
             else:
                 sources.append(src)
         if not sources:
-            _push_kept_for_owner(job, {"key_files_kept_for_owner": kept_for_owner})
             job.push({"type": "line", "text": (
                 f"error: '{name}' has no document source that may be "
                 "re-indexed.")})
@@ -1724,8 +1714,6 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         _push_not_indexed(job, (result.get("not_indexed") or [])
                           + (result.get("refused") or []))
         _push_left_out_keys(job, result)
-        result["key_files_kept_for_owner"] += kept_for_owner
-        _push_kept_for_owner(job, result)
         for f in [f for f in result["failed"] if told(f["path"])][:10]:
             job.push({"type": "line",
                       "text": f"  failed: {f['path']}: {f['error']}"})

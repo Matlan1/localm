@@ -3874,6 +3874,7 @@
   "settings.keys.changeSave": "Speichern",
   "settings.keys.changeCancel": "Abbrechen",
   "settings.keys.knowledgeNote": "„Wissen“ darf auch ändern und löschen, was andere hinzugefügt haben. „Wissen: suchen und hinzufügen“ ändert nur, was mit diesem Schlüssel hinzugefügt wurde.",
+  "settings.keys.knowledgeNote.short": "Nur „Wissen“ darf auch ändern, was andere hinzugefügt haben.",
   "settings.keys.ownerKeysLabel": "Darf meine Schlüssel für Claude und OpenAI benutzen",
   "settings.keys.ownerKeysHelp": "Für Schlüssel, die den Coder benutzen. Aus: Die Person gibt einen eigenen Schlüssel für Claude oder OpenAI ein. An: Hat sie keinen gespeichert, benutzt sie Ihren, auf Ihre Kosten. Mit „coder (full)“ oder „admin“ kann sie Ihre gespeicherten Schlüssel in jedem Fall lesen.",
   "settings.keys.ownerKeysHelp.short": "An: Der Coder dieser Person kann auf Ihre Kosten laufen.",

@@ -4088,6 +4088,7 @@
   "settings.keys.changeSave": "Guardar",
   "settings.keys.changeCancel": "Cancelar",
   "settings.keys.knowledgeNote": "«Conocimiento» también puede cambiar y borrar lo que añadieron otros. «Conocimiento: buscar y añadir» solo cambia lo que se añadió con esta clave.",
+  "settings.keys.knowledgeNote.short": "Solo «Conocimiento» puede cambiar también lo que añadieron otros.",
   "settings.keys.ownerKeysLabel": "Puede usar mis claves de Claude y OpenAI",
   "settings.keys.ownerKeysHelp": "Para claves que usan el Coder. No: la persona pone su propia clave de Claude u OpenAI. Sí: si no tiene ninguna guardada, usa la tuya y lo pagas tú. Con «Coder completo» o «admin» puede leer tus claves guardadas en cualquier caso.",
   "settings.keys.ownerKeysHelp.short": "Sí: Coder, usado por esa persona, puede generar gastos a tu cargo.",
