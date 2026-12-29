@@ -9,9 +9,10 @@ taken from the person's request: an order to run nothing.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
-from . import run_words
+from .orders import lifts, orders as orders_in
 
 FINISHED = "finished"
 NOT_FINISHED = "not finished"
@@ -317,7 +318,7 @@ _QUOTED = re.compile('"[^"]*"|\u201e[^\u201c\u201d"]*[\u201c\u201d"]|\u201c[^\u2
 def _own_sentences(request: str) -> list[str]:
     """The sentences of *request* without code blocks, quoted text and log lines,
     each with single spaces."""
-    text = re.sub(r"```.*?(?:```|\Z)", "\n", str(request or ""), flags=re.DOTALL)
+    text = re.sub(r"```.*?(?:```|\Z)", "\n", unicodedata.normalize("NFC", str(request or "")), flags=re.DOTALL)
     found = []
     for line in text.replace("\u2019", "'").splitlines():
         line = " ".join(line.split())
@@ -356,7 +357,7 @@ def no_run_order(request: str) -> Order:
     named thing ("do not run the migrations"), a condition, "without ..." and a
     statement ("the tests don't run on Windows") are none. One about everything goes
     before one about tests only. English is read here, German, Spanish and French in
-    run_words.py."""
+    orders.py."""
     orders, named = [], ""
 
     def add(sentence: str, start: int, tests: bool, tool: str) -> None:
@@ -381,7 +382,7 @@ def no_run_order(request: str) -> Order:
             continue
         add(sentence, found.start("order"), tests, found["tool"])
     for sentence in _own_sentences(request):
-        for said in run_words.orders(sentence):
+        for said in orders_in(sentence):
             if not said.tool or _is_test_tool(said.tool):
                 add(sentence, *said)
     tests, words = min(orders, key=lambda order: order[0], default=(False, ""))
@@ -402,7 +403,7 @@ def _lifts(sentence: str) -> bool:
         if not re.search(r"n't\b|\b(?:not|never)\b", before, re.IGNORECASE) and not re.search(
                 r"\b(?:I|we)\b", re.split(r"[,.;:!]\s", before[:-1])[-1], re.IGNORECASE):
             return True
-    return run_words.lifts(sentence)
+    return lifts(sentence)
 
 
 def order_after(message: str, order: Order) -> Order:
