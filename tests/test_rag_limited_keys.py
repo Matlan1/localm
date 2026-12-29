@@ -306,8 +306,10 @@ def test_a_refused_delete_changes_nothing(kb, hidden_only):
     for who in ("adds", "full"):
         kb.ask(who, "POST", name="vault")
     assert "1 added" in kb.upload("full", "b.md", "tandems", "vault")
+    stored = (rag_dir() / "vault" / "meta.json").read_bytes()
     assert kb.ask("adds", "DELETE", "/vault").status_code == 403
     assert kb.docs("adds", "vault") == {"b.md": False}
+    assert (rag_dir() / "vault" / "meta.json").read_bytes() == stored
 
 
 def test_an_opened_collection_looks_like_a_new_one(kb, hidden_only, tmp_path):
