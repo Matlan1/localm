@@ -97,15 +97,19 @@ class TestLocalmBat:
     def test_a_start_model_that_cannot_load_starts_no_chat(self, tmp_path):
         clone = make_windows_clone(tmp_path)
         reg = {"alpha": {}, "beta": {"gone": True}, "zeta": {}}
-        for wanted, argv in (("zeta", ["run", "zeta"]), ("beta", None)):
+        for wanted, argv, said in (("zeta", ["run", "zeta"], ""),
+                                   (":none", None, "No model is set to load at start."),
+                                   ("beta", None, "beta (file not found) is set to load at start.")):
             done, probe = run_bat(clone, [], cwd=tmp_path, registry=reg,
                                   extra_env={"LOCALM_PROBE_CONFIG": '{"start_model": "%s"}' % wanted})
             assert (probe and probe["argv"]) == argv, done.stdout + done.stderr
-        assert "beta (file not found) is set to load at start. No chat was started." in done.stderr
-        assert f'"{clone}\\localm.bat" run' in done.stdout
-        assert "No chat model registered yet" not in done.stdout
-        assert "press any key" in done.stdout.lower()
-        assert done.returncode == 1
+            if argv:
+                continue
+            assert f"{said} No chat was started." in done.stderr
+            assert f'"{clone}\\localm.bat" run' in done.stdout
+            assert "No chat model registered yet" not in done.stdout
+            assert "press any key" in done.stdout.lower()
+            assert done.returncode == 1
 
     def test_localm_model_with_a_space_is_one_argument(self, tmp_path):
         clone = make_windows_clone(tmp_path)

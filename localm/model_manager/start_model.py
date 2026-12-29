@@ -34,18 +34,23 @@ def set_at_start(name: str, problem: str) -> str:
 
 def print_double_click_model() -> None:
     """Print the model the double-click chat starts: the one set to load at the start, else
-    the first chat model by name; nothing when there is none. For a set model that cannot
-    load, print ":gone" and say so on stderr."""
+    the first chat model by name when none was ever chosen; nothing when there is none. For
+    a set model that cannot load and for a start without a model, print ":no-chat" and say
+    why on stderr."""
     from localm.config import load_config, load_registry
     from localm.model_ids import START_WITHOUT_MODEL
 
     from .registry import is_llm
     registry = load_registry()
     wanted = load_config().get("start_model") or ""
-    if wanted and wanted != START_WITHOUT_MODEL:
-        problem = start_problem(wanted, registry)
-        if problem:
-            print(set_at_start(wanted, problem), "No chat was started.", file=sys.stderr)
-        print(":gone" if problem else wanted)
+    if wanted:
+        if wanted == START_WITHOUT_MODEL:
+            why = "No model is set to load at start."
+        else:
+            problem = start_problem(wanted, registry)
+            why = set_at_start(wanted, problem) if problem else ""
+        if why:
+            print(why, "No chat was started.", file=sys.stderr)
+        print(":no-chat" if why else wanted)
         return
     print(next((n for n in sorted(registry) if is_llm(registry[n])), ""))

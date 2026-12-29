@@ -310,13 +310,14 @@ def test_the_menu_without_the_setting_and_a_chat_with_no_model_set(launcher, mod
         app.destroy()
 
 
-@pytest.mark.parametrize("setting, picked", [("", "alpha"), ("beta", "beta"), ("odd", "odd"), ("gone", ":gone"),
-                                             (START_WITHOUT_MODEL, "alpha")])
+@pytest.mark.parametrize("setting, picked", [("", "alpha"), ("beta", "beta"), ("odd", "odd"),
+                                             ("gone", ":no-chat"), (START_WITHOUT_MODEL, ":no-chat")])
 def test_the_double_click_chat_takes_it_too(models, capsys, setting, picked):
     models("alpha", "beta", odd="unknown", aaa="embedding")
     _set(setting)
     print_double_click_model()
     out, err = capsys.readouterr()
     assert out.strip() == picked
-    assert err.strip() == ("gone (no longer in LocaLM) is set to load at start. No chat was started."
-                           if setting == "gone" else "")
+    assert err.strip() == {
+        "gone": "gone (no longer in LocaLM) is set to load at start. No chat was started.",
+        START_WITHOUT_MODEL: "No model is set to load at start. No chat was started."}.get(setting, "")
