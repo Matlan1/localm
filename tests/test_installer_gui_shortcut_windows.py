@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The setup window's desktop shortcut, made by the real PowerShell and WScript.Shell in a stand-in
+"""The setup window's desktop shortcut, made by the real PowerShell in a stand-in
 Desktop folder whose name is outside the console's code page, then recorded and uninstalled."""
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ def test_the_shortcut_is_made_read_back_and_uninstalled(tmp_path, monkeypatch, n
     desktop = tmp_path / name / "Desktop"
     root.mkdir(parents=True)
     desktop.mkdir()
+    (root / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
     monkeypatch.setattr(gui, "ROOT", root)
     monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
     monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
@@ -47,10 +48,39 @@ def test_the_shortcut_is_made_read_back_and_uninstalled(tmp_path, monkeypatch, n
     assert (desktop / "LocaLM.lnk").is_file()
     assert install_manifest._mentions_folder(desktop / "LocaLM.lnk", root) is True
 
+    assert not (desktop / "LocaLM.new.lnk").exists()
+    gui.make_shortcut(gui.Plan(shortcut="launcher"), said.append)
+
     install_manifest.record(root, shortcut=written)
     report = install_manifest.uninstall(root)
 
     assert not (desktop / "LocaLM.lnk").exists(), report
+
+
+def test_a_step_that_fails_keeps_the_old_shortcut_and_says_so(tmp_path, monkeypatch):
+    gui = _load()
+    root = tmp_path / "localm"
+    desktop = tmp_path / "Desktop"
+    root.mkdir()
+    desktop.mkdir()
+    (desktop / "LocaLM.lnk").write_bytes(b"old")
+    monkeypatch.setattr(gui, "ROOT", root)
+    monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
+    real = gui.subprocess.run
+
+    def failing_save(cmd, **kw):
+        return real([*cmd[:-1], cmd[-1].replace("$l.Save();", "throw 'disk full';")], **kw)
+
+    monkeypatch.setattr(gui.subprocess, "run", failing_save)
+    said = []
+
+    with pytest.raises(gui.subprocess.CalledProcessError):
+        gui.make_shortcut(gui.Plan(shortcut="launcher"), said.append)
+
+    assert (desktop / "LocaLM.lnk").read_bytes() == b"old"
+    assert not (desktop / "LocaLM.new.lnk").exists()
+    assert said == []
 
 
 def test_an_answer_that_is_no_path_is_empty():

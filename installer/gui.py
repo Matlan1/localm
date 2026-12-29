@@ -1391,7 +1391,7 @@ def intended_command_path() -> Path:
 
 def make_shortcut(plan: Plan, emit: Callable[[str], None]) -> str:
     """A desktop shortcut, by the same means setup.bat uses on each platform:
-    a WScript.Shell .lnk on Windows, a freedesktop .desktop file elsewhere.
+    a .lnk on Windows, a freedesktop .desktop file elsewhere.
 
     Returns the path written, which the install manifest records so uninstall
     removes this shortcut and no other."""
@@ -1410,16 +1410,28 @@ def make_shortcut(plan: Plan, emit: Callable[[str], None]) -> str:
         ico = ROOT / "assets" / "localm.ico"
         # The values reach PowerShell in environment variables, never as program
         # text: a folder name may hold any quote character.
-        values = {"TargetPath": target, "WorkingDirectory": str(ROOT), "Description": description}
+        values = {"Path": target, "WorkingDirectory": str(ROOT), "Description": description}
         if args:
             values["Arguments"] = args
+        fields = "".join(f"$l.{name} = $env:LOCALM_SHORTCUT_{name.upper()};" for name in values)
         if ico.exists():
-            values["IconLocation"] = str(ico)
+            values["Icon"] = str(ico)
+            fields += "$l.SetIconLocation($env:LOCALM_SHORTCUT_ICON, 0);"
+        # Shell.Application writes a link under any folder name; WScript.Shell
+        # cannot under one outside the code page. The link is filled beside the
+        # old one, which stays when a step fails.
         ps = (
-            f"$p = {_PS_DESKTOP} + '\\LocaLM.lnk';"
-            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p);"
-            + "".join(f"$s.{name} = $env:LOCALM_SHORTCUT_{name.upper()};" for name in values)
-            + f"$s.Save();{_PS_PRINT_P}"
+            "$ErrorActionPreference = 'Stop';"
+            f"$d = {_PS_DESKTOP};"
+            "$p = $d + '\\LocaLM.lnk'; $t = $d + '\\LocaLM.new.lnk';"
+            "[IO.File]::WriteAllBytes($t, [byte[]]@());"
+            "try {"
+            "$l = (New-Object -ComObject Shell.Application).NameSpace($d)"
+            ".ParseName('LocaLM.new.lnk').GetLink;"
+            f"{fields}$l.Save();"
+            "Move-Item -LiteralPath $t -Destination $p -Force"
+            "} finally { if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Force } };"
+            f"{_PS_PRINT_P}"
         )
         env = {**os.environ,
                **{f"LOCALM_SHORTCUT_{name.upper()}": value for name, value in values.items()}}
