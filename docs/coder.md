@@ -175,7 +175,7 @@ conversation, whatever was approved before. The last line of a task then says `n
 - A hook of your project still runs before a change, but not after one.
 - A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts. The MCP servers themselves still start.
 - A task with a goal does not start, because the goal needs its command.
-- LocaLM still checks each changed file for syntax errors and mistakes. No program of your project starts for that.
+- LocaLM still checks the syntax of each changed file and looks for mistakes in Python files. No program of your project starts for that.
 
 A program you started yourself, such as a test watcher, still reacts to the changed files. Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.
 
@@ -383,7 +383,8 @@ changed:
 - Checkstyle, Spotless, ktlint and detekt
 - `dotnet format`, Fantomas, clang-format and clang-tidy
 
-They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
+They only check. Nothing is installed or downloaded. Ruff does not get your environment variables, apart from those it needs to start. If
+its settings take a place from one (`extend = "$NAME/ruff.toml"`), it cannot read them, and LocaLM says so. LocaLM leaves out a program that is missing, or that with the settings of your
 project would download something or write a file outside of the build folders, and says so.
 
 A problem in a line the task did not change is told to the agent once. The answer names it if the file stayed as it was checked.

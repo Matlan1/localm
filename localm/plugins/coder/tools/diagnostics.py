@@ -120,7 +120,8 @@ def _python_for(path: Path) -> tuple[Optional[tuple[int, int]], Optional[str]]:
 
 def _mistakes(path: Path, text: str, before: Optional[str]) -> list[tuple[int, str, str]]:
     """The mistakes in *text*, the content of *path*, that *before* did not have. A name that *before* used
-    without defining it is not told again, wherever it stands now."""
+    without defining it is not told again, wherever it stands now. All are told when the look at *before*
+    gives no answer. Raises ``pycheck.CheckUnavailable`` when the one at *text* gives none."""
     version, exe = _python_for(path)
 
     def look(one: str) -> list[tuple[int, str, str]]:
@@ -134,7 +135,11 @@ def _mistakes(path: Path, text: str, before: Optional[str]) -> list[tuple[int, s
     now = look(text)
     if not now or not before:
         return now
-    had = known(before, look(before))
+    try:
+        had = known(before, look(before))
+    except pycheck.CheckUnavailable as e:
+        log.debug("post-edit diagnostics: the text before was not looked at: %s", e)
+        return now
     names, others = {one for one in had if one[0] == "F821"}, Counter(one for one in had if one[0] != "F821")
     new = []
     for found, one in zip(now, known(text, now), strict=True):

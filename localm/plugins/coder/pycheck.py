@@ -82,15 +82,15 @@ class PyflakesMissing(CheckUnavailable):
 
 class _Checker:
     """One checker process for one interpreter: the syntax checker, or the
-    *program* with its arguments. It has *timeout* seconds for an answer, by
-    default ``REQUEST_TIMEOUT_S``. Not shared across threads without :attr:`lock`."""
+    *program* with its arguments. It has :attr:`timeout` seconds for an answer,
+    ``REQUEST_TIMEOUT_S`` when that is None. Not shared across threads without
+    :attr:`lock`."""
 
-    def __init__(self, exe: str, major: int, program: Optional[list[str]] = None,
-                 timeout: Optional[float] = None) -> None:
+    def __init__(self, exe: str, major: int, program: Optional[list[str]] = None) -> None:
         self.exe = exe
         self.major = major
         self.program = program
-        self.timeout = timeout
+        self.timeout: Optional[float] = None
         self.lock = threading.Lock()
         self.proc: Optional[subprocess.Popen] = None
         self.lines: queue.Queue[Optional[str]] = queue.Queue()
@@ -211,14 +211,13 @@ def stop_all() -> None:
 atexit.register(stop_all)
 
 
-def _checker_for(exe: str, major: int, program: Optional[list[str]] = None,
-                 timeout: Optional[float] = None) -> _Checker:
+def _checker_for(exe: str, major: int, program: Optional[list[str]] = None) -> _Checker:
     global _reaper_started
     key = "\0".join([os.path.normcase(os.path.abspath(exe)), *(program or ())])
     with _registry_lock:
         checker = _checkers.get(key)
         if checker is None:
-            checker = _checkers[key] = _Checker(exe, major, program, timeout)
+            checker = _checkers[key] = _Checker(exe, major, program)
         if not _reaper_started:
             _reaper_started = True
             threading.Thread(target=_reap_idle, name="pycheck-reaper", daemon=True).start()
@@ -234,8 +233,9 @@ def mistakes_in(src: str, name: str, version: Optional[tuple[int, int]] = None,
     if found is None or not found.origin:
         raise PyflakesMissing("pyflakes is not installed")
     program = [str(Path(__file__).with_name("mistakes.py")), str(Path(found.origin).parent.parent)]
-    checker = _checker_for(exe or sys.executable, 3, program, timeout)
+    checker = _checker_for(exe or sys.executable, 3, program)
     with checker.lock:
+        checker.timeout = timeout
         answer = checker.ask(src, name, version=version)
     if not answer.get("ok"):
         logger.debug("pycheck: no mistakes looked for in %s: %s", name, answer.get("msg"))

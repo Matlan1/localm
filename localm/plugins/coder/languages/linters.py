@@ -16,7 +16,7 @@ _BIOME = ("biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc")
 _PYTHON_ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
 # What ruff needs to start and to find the person's own settings. It fills in any variable that settings name.
 _RUFF_GETS = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-              "XDG_CONFIG_HOME", "LANG", "LC_ALL")
+              "XDG_CONFIG_HOME", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE")
 # The formatter of ESLint that names every file it looked at.
 _NAMES_FILES = str(Path(__file__).with_name("names_files.cjs"))
 # A problem that a program names with the line alone; the usual pattern wants a column too.

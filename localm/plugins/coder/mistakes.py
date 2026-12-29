@@ -24,27 +24,77 @@ RULES = {
     "PercentFormatUnsupportedFormatCharacter": "F509", "StringDotFormatInvalidFormat": "F521", "StringDotFormatMissingArgument": "F524",
     "StringDotFormatMixingAutomatic": "F525", "AssertTuple": "F631", "IsLiteral": "F632", "InvalidPrintSyntax": "F633", "IfTuple": "F634",
     "RaiseNotImplemented": "F901"}
+# The names the module site adds to the built-in ones. The checker process runs without it.
+_SITE_NAMES = ("copyright", "credits", "exit", "help", "license", "quit")
 # The built-in names a Python version has besides those of the version before.
 _NAMES_SINCE = {(3, 13): ("PythonFinalizationError",),
                 (3, 15): ("ImportCycleError", "__lazy_import__", "frozendict", "sentinel")}
 _DEFERRED = (3, 14)          # the first version that reads annotations only when they are asked for
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+_BLOCKS = (*_LOOPS, ast.Match, ast.With, ast.AsyncWith)
+_RUFF = re.compile(r"#\s*ruff\s*:\s*(?P<what>ignore|file-ignore|disable)\s*\[(?P<codes>[^\]]*)\]", re.I)
 _NOQA = re.compile(r"#\s*(?P<file>(?:ruff|flake8)\s*:\s*)?noqa(?:\s*:\s*(?P<codes>[A-Z]+[0-9]+(?:[,\s]+[A-Z]+[0-9]+)*))?", re.I)
 
 
 def _switched_off(src: str) -> list[tuple[int, int, str]]:
-    """``(first line, last line, rules)`` of each ``noqa`` comment, "" for every rule. One behind a
-    text of several lines covers all of them."""
-    marks, texts, starts = [], {}, []
+    """``(first line, last line, rules)`` of each ``noqa`` comment and each ``ruff:`` comment that ignores
+    or disables rules, "" for every rule. One behind a text or a statement of several lines covers all of
+    them; a disabled rule stays so to the end."""
+    marks, texts, starts, lines = [], {}, [], src.split("\n")
+
+    def begin(line: int) -> int:
+        line = texts.get(line, line)
+        while line > 1 and lines[line - 2].endswith("\\"):
+            line = texts.get(line - 1, line - 1)
+        return line
     for token in tokenize.generate_tokens(io.StringIO(src).readline):
         kind, line = tokenize.tok_name[token.type], token.end[0]
         if kind.endswith("STRING_START"):
             starts.append(token.start[0])
         elif kind == "STRING" or kind.endswith("STRING_END"):
             texts[line] = min(texts.get(line, line), token.start[0] if kind == "STRING" else starts.pop())
+        elif kind == "COMMENT" and (m := _RUFF.search(token.string)):
+            below = line + (not token.line[:token.start[1]].strip())
+            marks.append({"ignore": (begin(below), below), "disable": (line, sys.maxsize)}.get(
+                m["what"].lower(), (0, sys.maxsize)) + (m["codes"].upper(),))
         elif kind == "COMMENT" and (m := _NOQA.search(token.string)):
-            first, last = (0, sys.maxsize) if m["file"] else (texts.get(line, line), line)
+            first, last = (0, sys.maxsize) if m["file"] else (begin(line), line)
             marks.append((first, last, (m["codes"] or "").upper()))
     return marks
+
+
+def _may_be_there(tree: ast.Module):
+    """Whether the name *name* used at *line* can have a value although pyflakes sees none: ``(name, line) -> bool``.
+    So it is inside a ``try`` that catches a NameError, for a name that is set later in the same loop or deleted
+    in a loop, a ``match`` or a ``with``, for one that stands only in a text such as a quoted type, and in a text that makes names with
+    ``exec`` or ``globals``."""
+    caught, loops, used, deleted, made = [], [], set(), set(), False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Try, ast.TryStar)):
+            kinds = [ast.dump(h.type) if h.type is not None else "NameError" for h in node.handlers]
+            if any("NameError" in kind for kind in kinds):
+                caught.append((node.lineno, node.body[-1].end_lineno))
+        elif isinstance(node, _BLOCKS):
+            inside = [n for n in ast.walk(node) if isinstance(n, ast.Name)]
+            deleted |= {n.id for n in inside if isinstance(n.ctx, ast.Del)}
+            if isinstance(node, _LOOPS):
+                loops.append((node.lineno, node.end_lineno, {n.id for n in inside if isinstance(n.ctx, ast.Store)}))
+        elif isinstance(node, ast.Name):
+            used.add((node.id, node.lineno))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("exec", "globals"):
+            made = True
+
+    def there(name: str, line: int) -> bool:
+        return (made or name in deleted or (name, line) not in used
+                or any(first <= line <= last for first, last in caught)
+                or any(first <= line <= last and name in names for first, last, names in loops))
+    return there
+
+
+def _counted(tree: ast.Module) -> set[tuple[int, int]]:
+    """The places of each ``%`` whose right side is a tuple with something in it or a dictionary."""
+    return {(node.lineno, node.col_offset) for node in ast.walk(tree) if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)
+            and (isinstance(node.right, ast.Dict) or isinstance(node.right, ast.Tuple) and node.right.elts)}
 
 
 def mistakes(src: str, name: str = "x.py", version=None) -> list[tuple[int, str, str]]:
@@ -53,15 +103,21 @@ def mistakes(src: str, name: str = "x.py", version=None) -> list[tuple[int, str,
     are read the way it does. Raises what ``ast.parse`` raises for a text it cannot read."""
     from pyflakes import checker
     tree = ast.parse(src, name)
-    here, known = sys.version_info[:2], set()
+    here, known = sys.version_info[:2], set(_SITE_NAMES)
     if version and tuple(version) > here:
-        known = {word for since, words in _NAMES_SINCE.items() if here < since <= tuple(version) for word in words}
+        known |= {word for since, words in _NAMES_SINCE.items() if here < since <= tuple(version) for word in words}
         if here < _DEFERRED <= tuple(version):
             tree.body.insert(0, ast.ImportFrom("__future__", [ast.alias("annotations", None, lineno=1, col_offset=0)], 0,
                                                lineno=1, col_offset=0))
-    off = _switched_off(src)
-    found = {(m.lineno, RULES[type(m).__name__], m.message % m.message_args)
-             for m in checker.Checker(tree, filename=name, builtins=known or None).messages if type(m).__name__ in RULES}
+    off, there, counted = _switched_off(src), _may_be_there(tree), _counted(tree)
+    found = set()
+    for m in checker.Checker(tree, filename=name, builtins=known).messages:
+        rule = RULES.get(type(m).__name__)
+        said = m.message_args if isinstance(m.message_args, tuple) else (m.message_args,)
+        if (rule is None or rule in ("F821", "F823") and there(str(said[0]), m.lineno)
+                or rule in ("F502", "F503", "F507") and (m.lineno, m.col) not in counted):
+            continue
+        found.add((m.lineno, rule, m.message % said))
     return sorted(one for one in found if not any(
         first <= one[0] <= last and (not codes or one[1] in codes) for first, last, codes in off))
 

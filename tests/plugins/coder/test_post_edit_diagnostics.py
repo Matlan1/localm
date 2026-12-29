@@ -76,7 +76,7 @@ def test_each_mistake_is_found(rule):
     assert [r for _, r in _rules(ONE_OF_EACH[rule])] == [rule]
 
 
-@pytest.mark.parametrize("src", [
+RIGHT = [
     "import os\n", "def f():\n    x = 1\n", "print(f'x')\n", "from x import *\nprint(y)\n",
     "def f(): pass\ndef f(): pass\n", "import json\ntry:\n    import orjson as json\nexcept ImportError:\n    pass\n",
     "from . import a\nfrom .a import b\n__all__ = ['c'] + a.__all__\n", "__all__ = ['nope']\n",
@@ -86,9 +86,26 @@ def test_each_mistake_is_found(rule):
     "'%s' % x if (x := 1) else 0\n", "'%s %s' % tuple('ab')\n", "'{} {}'.format(*'ab')\n", "'{a}'.format(**{'a': 1})\n",
     "assert ()\n", "x = None\nx is None\n", "raise NotImplementedError\n", "if ():\n    pass\n",
     "print('100%' + ' %s' % 1)\n", "import sys\nprint(sys, file=sys.stderr)\n",
-])
-def test_right_code_and_style_are_no_mistake(src):
-    assert mistakes(src) == []
+    "import sys\nif not sys.argv:\n    exit(1)\nquit()\nhelp(sys)\nprint(copyright, credits, license)\n",
+    "print('v: %s' % [1, 2])\n'%s' % []\n", "'abc' % ()\n'100%%' % ()\n", "x = 1\nmatch x:\n    case 1:\n        del x\nprint(x)\n",
+    "try:\n    try:\n        raw_input\n    except KeyError:\n        pass\nexcept NameError:\n    pass\n",
+    "for i in (1, 2):\n    if i > 1:\n        print(x)\n    x = 2\n", "exec('a = 1')\nprint(a)\n", "globals()['a'] = 1\nprint(a)\n",
+    "from t import Float, A\ndef f(x: Float[A, 'batch dim']): ...\n", "print(a)  # ruff: ignore[F821]\n",
+    "# ruff: ignore[F821]\nprint(a)\n", "print(a)\n# ruff: file-ignore[F821]\n", "# ruff: disable[F821]\nprint(a)\n", "x = a \\\n  + 1  # noqa\n",
+]
+STILL_WRONG = [
+    "def f():\n    y = 1\ndef g():\n    return y\n", "'%s %s' % (1,)\n", "'%(a)s' % (1,)\n", "'%s %s' % {'a': 1}\n", "print(x)\nx = 1\n",
+    "for i in (1,):\n    print(typo)\n", "try:\n    a\nexcept ValueError:\n    pass\n", "try:\n    pass\nexcept NameError:\n    a\n",
+    "print(a)  # ruff: ignore[F401]\n", "print(b)\n# ruff: disable[F821]\n", "exti(1)\n", "def f():\n    print(max)\n    max = 2\n", "x = 1\ndel x\nprint(x)\n", "x = a\ny = 1  # noqa\n",
+]
+
+
+def test_right_code_and_style_are_no_mistake():
+    assert [(src, found) for src in RIGHT if (found := pycheck.mistakes_in(src, "m.py"))] == []
+
+
+def test_what_looks_like_right_code_is_still_found():
+    assert [src for src in STILL_WRONG if len(pycheck.mistakes_in(src, "m.py")) != 1] == []
 
 
 def test_the_name_of_the_file_counts():
@@ -313,6 +330,18 @@ class TestALookThatFails:
             (tmp_path / name).write_text(WRONG, encoding="utf-8")
         said = diagnostics.run_diagnostics(tmp_path, [tmp_path / "a.py", tmp_path / "b.py"])
         assert "a.py:1: F821" in said and said.endswith("not looked for: the check gave no answer")
+
+    def test_what_was_found_is_told_when_the_text_before_gets_no_answer(self, tmp_path, monkeypatch):
+        real = pycheck.mistakes_in
+
+        def ask(src, *a):
+            if "old" in src:
+                raise pycheck.CheckUnavailable("no")
+            return real(src, *a)
+        monkeypatch.setattr(pycheck, "mistakes_in", ask)
+        (tmp_path / "m.py").write_text("x = 'old'\n", encoding="utf-8")
+        said = tool_edit_file(tmp_path, "m.py", "'old'", "undefined", _restricted=False).output
+        assert "m.py:1: F821" in said and "not looked for" not in said
 
     def test_without_pyflakes_the_edit_goes_through_and_nothing_is_said(self, tmp_path, monkeypatch):
         monkeypatch.setattr(pycheck.importlib.util, "find_spec", lambda name: None)
