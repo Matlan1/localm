@@ -97,9 +97,10 @@ localm config require_auth true
   Other keys keep working. If the key is in `LOCALM_API_KEY`, change it there too.
 - **Another key:** revoke it under **Settings > Security > Keys & devices**, or with `localm key rm`.
 
-### When a key is revoked or expires
+### When a key is revoked, expires or loses a right
 
-Its browsers are signed out, and its coding sessions, open answers and running jobs end. Its scheduled jobs are skipped.
+Its coding sessions, open answers and running jobs end. After a revoke or an expiry its browsers are signed out too, and its
+scheduled jobs are skipped. A key that lost a right can start new work with the rights it still has. **Block chat** alone ends nothing.
 
 These run to their end: an update of llama.cpp or ComfyUI, the setup for a new graphics card, the removal of a model, and the
 download of the embedding or speech model.
@@ -140,8 +141,8 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `admin` (owner) | Everything, like the owner key |
 
 You can let an existing key chat, or stop it: press **Allow chat** or **Block chat** beside it under **Settings > Security > Keys &
-devices**, or run `localm key chat ID on` or `off`. The phone or browser that uses it stays signed in. For any other change, make a
-new key.
+devices**, or run `localm key chat ID on` or `off`. **Change** beside it, or `localm key change ID`, changes its name, rights and
+expiry. The phone or browser that uses it stays signed in. Only the owner and `admin` keys can do this.
 
 A third-party plugin adds a scope with its own name. Embeddings and reranking work with any valid key.
 

@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import Depends
-from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from localm import auth, jobmanager, sessions
@@ -20,6 +19,7 @@ from localm.cli import main
 from localm.inference.http_server import _require_auth, create_app
 from localm.plugins.coder import jobctl
 from localm.plugins.coder.sessions import SessionManager
+from localm.streaming_response import StreamingResponse
 
 OWNER_KEY = "owner-key-change-0123456789"
 
@@ -53,7 +53,7 @@ def _h(key):
 
 
 def _change(c, key, key_id, body):
-    return c.patch(f"/v1/keys/{key_id}", headers=_h(key), json=body)
+    return c.patch(f"/v1/keys/{key_id}", headers=_h(key), content=json.dumps(body))
 
 
 def _stored(key_id):
@@ -97,7 +97,7 @@ def test_the_key_and_its_browser_have_the_new_rights_at_once(client):
 
 @pytest.mark.parametrize("body", [
     {}, {"nme": "x"}, {"name": 3}, {"name": "  "}, {"scopes": "chat"}, {"scopes": [1]},
-    {"expires_in": "soon"}, {"expires_in": True}, {"expires_in": -5}, {"expires_in": 0},
+    {"name": "\ud800"}, {"expires_in": 10 ** 400}, {"scopes_before": ["image"]}, {"expires_in": "soon"}, {"expires_in": True}, {"expires_in": -5}, {"expires_in": 0},
     {"expires": 99999999999}, {"expires": None, "expires_in": 60}, {"name": "x", "chat": True},
     {"scopes": ["chat"], "fs_access": "host"}, {"name": "x", "scopes": ["no:such"]}])
 def test_anything_else_is_refused_and_changes_nothing(client, body):
@@ -134,6 +134,38 @@ def test_unknown_key_and_unreadable_file(client):
     assert auth.keystore_file().read_text(encoding="utf-8") == "not json"
 
 
+def test_a_change_made_for_other_rights_than_the_key_has_is_refused(client):
+    made = auth.create_key("phone", ["image"])
+    body = {"name": "x", "scopes": ["image", "chat"], "scopes_before": ["chat", "image"]}
+    assert _change(client, OWNER_KEY, made["id"], body).status_code == 409
+    assert (_stored(made["id"])["name"], _stored(made["id"])["scopes"]) == ("phone", ["image"])
+    assert _change(client, OWNER_KEY, made["id"], {**body, "scopes_before": ["image"]}).status_code == 200
+
+
+@pytest.mark.parametrize("gone", ["demoted", "revoked", "expired"])
+def test_an_admin_key_that_is_none_any_more_when_it_is_written_changes_nothing(client, monkeypatch, gone):
+    """Its request was admitted, then the owner's change is written first."""
+    admin = auth.create_key("laptop", ["admin"], allow_privileged=True)
+    guest = auth.create_key("guest", ["chat"])
+    real = auth._edit_key
+
+    def late(*args):
+        monkeypatch.setattr(auth, "_edit_key", real)
+        if gone == "demoted":
+            auth.change_key(admin["id"], scopes=["chat"])
+        elif gone == "revoked":
+            auth.revoke_key(admin["id"])
+        else:
+            auth.change_key(admin["id"], expires=time.time() + 0.05)
+            time.sleep(0.1)
+        return real(*args)
+
+    for target, body in ((admin, {"scopes": ["admin"]}), (guest, {"scopes": ["admin"]}), (guest, {"chat": False})):
+        monkeypatch.setattr(auth, "_edit_key", late)
+        assert _change(client, admin["key"], target["id"], body).status_code in (401, 403)
+    assert _stored(guest["id"])["scopes"] == ["chat"]
+
+
 # ---- the last admin key ----
 
 @pytest.mark.parametrize("body", [{"scopes": ["chat"]}, {"expires_in": 60}])
@@ -146,6 +178,13 @@ def test_the_last_admin_key_without_an_owner_key_stays_one(no_owner_key, body):
         assert _change(c, admin["key"], admin["id"], {"name": "desk"}).status_code == 200
         second = auth.create_key("second", ["admin"], allow_privileged=True)
         assert _change(c, second["key"], admin["id"], body).status_code == 200
+
+
+def test_the_only_admin_key_that_expires_stays_an_admin_key(no_owner_key):
+    admin = auth.create_key("laptop", ["admin"], allow_privileged=True, expires=time.time() + 600)
+    with TestClient(create_app(None)) as c:
+        assert _change(c, admin["key"], admin["id"], {"scopes": ["chat"]}).status_code == 409
+        assert _change(c, admin["key"], admin["id"], {"expires": None}).status_code == 200
 
 
 # ---- what runs under the key ----
@@ -276,9 +315,14 @@ def test_a_job_whose_request_was_admitted_before_the_change_ends(client):
         started["job"].cancel()
 
 
-@pytest.mark.parametrize("change, ends", [
-    (dict(scopes=["chat"]), True), (dict(scopes=["rag"]), False), (dict(name="tablet"), False)])
-def test_an_open_answer_ends_when_a_right_is_taken_away(client, change, ends):
+@pytest.mark.parametrize("change, elsewhere, ends", [
+    (dict(scopes=["chat"]), False, True), (dict(scopes=["chat"]), True, True),
+    (dict(scopes=["rag"]), False, False), (dict(name="tablet"), False, False)])
+def test_an_open_answer_ends_when_a_right_is_taken_away(client, monkeypatch, change, elsewhere, ends):
+    """*elsewhere*: changed by another process, which this one only notices by looking."""
+    if elsewhere:
+        monkeypatch.setattr(auth, "_credentials_changed", lambda *a, **kw: None)
+        monkeypatch.setattr("localm.inference.app_assembly.transport.CREDENTIAL_RECHECK_S", 0)
     made = auth.create_key("phone", ["chat", "rag"])
     closed = threading.Event()
 
@@ -306,12 +350,12 @@ def test_a_scheduled_shell_job_needs_the_right_at_each_run(home):
     from localm.plugins.builtin.jobs.store import Job
     made = auth.create_key("laptop", ["coder:full", "jobs"], allow_privileged=True)
     job = Job(name="j", task_kind="coder", prompt="p", schedule_kind="interval", schedule=60,
-              owner=_hash(made), allow_shell=True)
+              owner=_hash(made), allow_shell=True, cwd=str(home))
     assert runner._shell_still_authorized(job)
     auth.change_key(made["id"], scopes=["coder", "jobs"])
     assert runner._creator_refusal(job) is None and not runner._shell_still_authorized(job)
-    auth.change_key(made["id"], scopes=["coder:full", "jobs"], allow_privileged=True)
-    assert runner._shell_still_authorized(job)
+    auth.change_key(made["id"], scopes=["coder:full"], allow_privileged=True)
+    assert runner._shell_still_authorized(job) and "'jobs'" in runner._creator_refusal(job)
 
 
 # ---- the terminal ----

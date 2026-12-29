@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadAppWithPages } from "./harness.mjs";
+import { loadAppWithPages, runScript } from "./harness.mjs";
 
 const SOON = Date.now() / 1000 + 3 * 86400 + 60;
 const KEYS = [
@@ -12,13 +12,13 @@ const KEYS = [
 ];
 
 async function open({ isOwner = true, status = 200, answer = {} } = {}) {
-  const sent = [];
+  const sent = [], keys = KEYS.map((k) => ({ ...k }));
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url), method = (opts.method || "GET").toUpperCase();
     if (method !== "GET") sent.push([method, u, JSON.parse(opts.body || "null")]);
     const patched = method === "PATCH" && u.startsWith("/v1/keys/");
     const data = u === "/v1/keys" && method === "GET"
-      ? { keys: KEYS, is_owner: isOwner, presets: [] } : patched ? answer : { models: [], active: "" };
+      ? { keys, is_owner: isOwner, presets: [] } : patched ? answer : { models: [], active: "" };
     return { ok: !patched || status < 400, status: patched ? status : 200, statusText: "",
       headers: { get: () => null }, text: async () => "", json: async () => data };
   } });
@@ -28,7 +28,7 @@ async function open({ isOwner = true, status = 200, answer = {} } = {}) {
   const el = (id) => window.document.getElementById(id);
   const boxes = () => [...window.document.querySelectorAll(".key-scope-cb")];
   const row = (i) => window.document.querySelectorAll("#keys-list .key-row")[i];
-  return { window, el, boxes, sent: () => sent.filter(([m]) => m === "PATCH"),
+  return { window, el, boxes, keys, sent: () => sent.filter(([m]) => m === "PATCH"),
     box: (s) => boxes().find((c) => c.value === s),
     ticked: () => boxes().filter((c) => c.checked).map((c) => c.value),
     change: (i) => [...row(i).querySelectorAll("button")].find((b) => b.textContent === "Change") };
@@ -41,11 +41,37 @@ test("the form shows the key, a right without a box too, and Save keeps what was
   assert.equal(p.el("key-name").value, "phone");
   assert.deepEqual(p.ticked(), ["chat", "image", "gone:plugin"]);
   assert.equal(p.el("key-expiry").value, "keep");
-  assert.deepEqual([p.el("key-create").hidden, p.el("key-owner-keys").closest("label").hidden], [true, true]);
+  assert.deepEqual([p.el("key-create").hidden, p.el("key-owner-block").hidden], [true, true]);
   await p.el("key-change-save").onclick();
-  assert.deepEqual(p.sent(), [["PATCH", "/v1/keys/a", { name: "phone", scopes: ["chat", "image", "gone:plugin"] }]]);
+  assert.deepEqual(p.sent(), [["PATCH", "/v1/keys/a", { name: "phone" }]]);
   assert.deepEqual([p.el("key-change-title").hidden, p.el("key-create").hidden, p.el("key-name").value], [true, false, ""]);
   assert.deepEqual([p.ticked(), p.box("gone:plugin"), p.el("key-expiry").value], [["chat"], undefined, ""]);
+});
+
+test("changed rights go with those the form started from", async () => {
+  const p = await open();
+  p.change(0).click();
+  p.box("image").click();
+  await p.el("key-change-save").onclick();
+  assert.deepEqual(p.sent()[0][2], { name: "phone", scopes: ["chat", "gone:plugin"],
+    scopes_before: ["chat", "image", "gone:plugin"] });
+});
+
+test("rights that changed meanwhile are shown, and a new language keeps what was typed", async () => {
+  const p = await open();
+  p.change(0).click();
+  p.box("image").click();
+  p.el("key-name").value = "tablet";
+  runScript(p.window, "setLanguageReloadOpen(true); document.dispatchEvent(new CustomEvent('localm:language', { detail: {} }));");
+  await p.window.refreshKeysPanel();
+  assert.deepEqual([p.el("key-name").value, p.ticked(), p.el("key-expiry").value, p.el("key-change-ends").hidden],
+    ["tablet", ["chat", "gone:plugin"], "keep", false]);
+  p.keys[0] = { ...p.keys[0], scopes: ["image"] };
+  await p.window.refreshKeysPanel();
+  assert.deepEqual(p.ticked(), ["image"]);
+  p.keys.shift();
+  await p.window.refreshKeysPanel();
+  assert.equal(p.el("key-change-title").hidden, true);
 });
 
 test("the expiry can be lifted or set anew", async () => {

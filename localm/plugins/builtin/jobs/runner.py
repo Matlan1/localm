@@ -1156,8 +1156,8 @@ def _creator_refusal(job: Job) -> Optional[str]:
     """None when *job* may run, else why it must not.
 
     A job with no owner (open mode) or created by the owner key runs. Any other
-    job needs its creating key to still exist and to hold the scope for the job's
-    task kind; a revoked or expired key, an unreadable keystore, or a key whose
+    job needs its creating key to still exist and to hold ``jobs`` and the scope for
+    the job's task kind; a revoked or expired key, an unreadable keystore, or a key whose
     scopes were narrowed all refuse the run."""
     if _created_by_owner(job):
         return None
@@ -1169,10 +1169,10 @@ def _creator_refusal(job: Job) -> Optional[str]:
                 "run time (it may have been revoked or expired, or - if it was "
                 "the owner key - simply rolled since; run or edit the job as the "
                 "owner to repair it), so the job was not run")
-    required = TASK_KIND_SCOPES.get(job.task_kind)
-    if required is not None and not S.grants(held, required):
-        return (f"The key that created this job no longer holds the "
-                f"{required!r} scope, so the job was not run")
+    for required in ("jobs", TASK_KIND_SCOPES.get(job.task_kind)):
+        if required is not None and not S.grants(held, required):
+            return (f"The key that created this job no longer holds the "
+                    f"{required!r} scope, so the job was not run")
     return None
 
 

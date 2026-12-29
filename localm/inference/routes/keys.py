@@ -44,10 +44,18 @@ def _change_of(body: dict) -> dict:
         if not isinstance(held, list) or not all(isinstance(s, str) for s in held):
             raise HTTPException(400, "'scopes' must be a list of scope strings")
         wanted["scopes"] = held
+        before = body.get("scopes_before")
+        if "scopes_before" in body:
+            if not isinstance(before, list) or not all(isinstance(s, str) for s in before):
+                raise HTTPException(400, "'scopes_before' must be a list of scope strings")
+            wanted["scopes_before"] = before
     if "expires" in body and body["expires"] is None:
         wanted["expires"] = None
     elif "expires_in" in body and type(body["expires_in"]) in (int, float):
-        wanted["expires"] = time.time() + body["expires_in"]
+        try:
+            wanted["expires"] = time.time() + body["expires_in"]
+        except OverflowError as e:
+            raise HTTPException(400, "'expires_in' is too large") from e
     if not body or len(wanted) != len(body):
         raise HTTPException(400, 'The body must be {"chat": true} or {"chat": false}, or hold '
                                  "'name', 'scopes', and 'expires_in' or \"expires\": null")
@@ -263,7 +271,8 @@ def register(app: FastAPI, ctx) -> None:
     @app.patch("/v1/keys/{key_id}", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
     async def change_key_ep(key_id: str, request: Request, body: dict):
         """Let a named key chat, or stop it (``{"chat": true}`` or ``{"chat": false}``),
-        or change its ``name``, its ``scopes`` (the whole list) and its expiry
+        or change its ``name``, its ``scopes`` (the whole list; with ``scopes_before``
+        only when it still holds just those) and its expiry
         (``expires_in`` seconds from now, or ``"expires": null`` for never), each alone
         or together. Owner or admin only. Counts from the key's next request on, in
         browsers that are signed in with it too. When it loses a scope other than
@@ -272,29 +281,32 @@ def register(app: FastAPI, ctx) -> None:
         not be saved. 400 for any other body, for an unknown new scope and for stopping
         the chat of a key that holds ``admin``, 403 for a privileged new scope from
         anyone but the owner or an admin key, 404 for an unknown key, 409 when the key
-        file cannot be read and when nobody could manage this server afterwards."""
+        file cannot be read, when nobody could manage this server afterwards and when
+        ``scopes_before`` does not hold any more."""
         from fastapi.concurrency import run_in_threadpool
 
         from localm import auth
         from localm.config import ConfigUnreadable
+        from localm.jobmanager import JobManager
         if not _hs.caller_is_operator(request):
             raise HTTPException(403, "Only the owner or an admin key can change "
                                      "what another key may do.")
         problems: list = []
         if set(body) == {"chat"} and isinstance(body["chat"], bool):
-            def change():
-                return auth.set_key_chat(key_id, body["chat"], problems)
+            def change(by):
+                return auth.set_key_chat(key_id, body["chat"], problems, by)
         else:
             wanted = _change_of(body)
             mgr = getattr(app.state, "plugin_manager", None)
 
-            def change():
+            def change(by):
                 return auth.change_key(
-                    key_id, **wanted, plugin_scopes=_plugin_scopes(mgr), problems=problems,
+                    key_id, **wanted, plugin_scopes=_plugin_scopes(mgr), problems=problems, by=by,
                     allow_privileged=_hs.caller_is_admin_key(request))
         try:
-            changed = await run_in_threadpool(change)
-        except (ConfigUnreadable, auth.LastAdminKey) as e:
+            changed = await run_in_threadpool(
+                lambda: change(JobManager._revocable_key(_hs.principal_id(request))))
+        except (ConfigUnreadable, auth.KeyChangeConflict) as e:
             raise HTTPException(409, str(e)) from e
         except PermissionError as e:
             raise HTTPException(403, str(e)) from e

@@ -371,13 +371,12 @@ def _set_session_cookies(request, response, key: str) -> None:
     grant = key_grant(key)
     if grant is None:
         return
-    held, fs, rag_roots = grant
     try:
         # owner_key_minted is asked here, of the key actually presented, rather than
         # assumed from the call sites, so a session seeded from a scoped key answers
         # False.
-        start_session(request, response, scopes=held, key_hash=_hash_key(key),
-                      fs_access=fs, rag_roots=rag_roots,
+        start_session(request, response, scopes=grant.scopes, key_hash=_hash_key(key),
+                      fs_access=grant.fs_access, rag_roots=grant.rag_roots,
                       owner_key_minted=_is_owner_key(key))
     except Exception as e:
         # The session store could not be written (e.g. a corrupt or unreadable

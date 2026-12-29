@@ -593,8 +593,10 @@ def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged
         wanted["name"] = name
     if scopes:
         wanted["scopes"] = list(scopes)
-    if expires_in is not None or never_expires:
-        wanted["expires"] = None if never_expires else time.time() + expires_in
+    if never_expires:
+        wanted["expires"] = None
+    elif expires_in is not None:
+        wanted["expires"] = time.time() + expires_in
     if not wanted:
         raise click.UsageError("Give --name, --scope, --expires-in or --never-expires.")
     try:

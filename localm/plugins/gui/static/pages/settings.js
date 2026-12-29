@@ -1099,6 +1099,8 @@ export function syncKeyChatLine() {
 
 /** The key whose rights the form shows, or null while the form makes a new one. */
 let changingKey = null;
+/** What the form showed when its boxes were taken away for a new language. */
+let keptKeyForm;
 
 function tickedKeyScopes() {
   return [...document.querySelectorAll("#key-scopes .key-scope-cb")]
@@ -1116,40 +1118,40 @@ function keyScopeBox(scope, label, extra) {
   return lab;
 }
 
+/** What the form shows now. */
+function keyFormNow() {
+  return { name: $("key-name").value, scopes: tickedKeyScopes(), expiry: $("key-expiry").value };
+}
+
 /** Shows the key *k* in the form, to be changed there; null makes it the form for a
- *  new key again. */
-export function showKeyChange(k) {
+ *  new key again. *shown* (keyFormNow) is put in place of what the key has. */
+export function showKeyChange(k, shown) {
   changingKey = k;
   const box = $("key-scopes"), expiry = $("key-expiry");
   for (const old of [...box.querySelectorAll(".key-scope-extra")]) old.remove();
   for (const old of [...expiry.querySelectorAll('[value="keep"]')]) old.remove();
-  const held = new Set(k ? k.scopes || [] : ["chat"]);
+  const has = k ? k.scopes || [] : ["chat"];
+  const held = new Set(shown ? shown.scopes : has);
   const boxes = () => [...box.querySelectorAll(".key-scope-cb")];
   const known = new Set(boxes().map((c) => c.value));
-  for (const scope of held) if (!known.has(scope)) box.appendChild(keyScopeBox(scope, scope, true));
+  for (const scope of has) if (!known.has(scope)) box.appendChild(keyScopeBox(scope, scope, true));
   for (const c of boxes()) c.checked = held.has(c.value);
   if (k && k.expires) {
     const keep = el("option", "", keyExpiryLabel(k.expires));
     keep.value = "keep";
     expiry.prepend(keep);
   }
-  expiry.value = k && k.expires ? "keep" : "";
-  $("key-name").value = k ? k.name || "" : "";
+  expiry.value = shown ? shown.expiry : k && k.expires ? "keep" : "";
+  $("key-name").value = shown ? shown.name : k ? k.name || "" : "";
   const title = $("key-change-title");
   title.hidden = !k;
   title.textContent = k ? t("settings.keys.changeTitle", { name: k.name || k.id }) : "";
   for (const id of ["key-change-save", "key-change-cancel"]) $(id).hidden = !k;
   $("key-create").hidden = !!k;
-  const owners = $("key-owner-keys").closest("label");
-  owners.hidden = !!k;
-  let help = owners.nextElementSibling;
-  while (help && help.id !== "key-chat-line") {
-    help.hidden = !!k;
-    help = help.nextElementSibling;
-  }
+  $("key-owner-block").hidden = !!k;
   showPresetSkipped([]);
   syncKeyChatLine();
-  if (k) { title.scrollIntoView({ block: "nearest" }); $("key-name").focus(); }
+  if (k && !shown) { title.scrollIntoView({ block: "nearest" }); $("key-name").focus(); }
 }
 
 /** Saves what the form shows as the new name, rights and expiry of the key in it. */
@@ -1157,7 +1159,12 @@ async function saveKeyChange() {
   const k = changingKey, save = $("key-change-save");
   const name = $("key-name").value.trim(), expiry = $("key-expiry").value;
   if (!name) { toast(t("settings.keys.enterNameToast"), true); return; }
-  const body = { name, scopes: tickedKeyScopes() };
+  const scopes = tickedKeyScopes(), had = k.scopes || [];
+  const body = { name };
+  if (scopes.length !== had.length || scopes.some((s) => !had.includes(s))) {
+    body.scopes = scopes;
+    body.scopes_before = had;
+  }
   if (Number(expiry) > 0) body.expires_in = Number(expiry);
   else if (expiry === "" && k.expires) body.expires = null;
   save.disabled = true;
@@ -1165,7 +1172,11 @@ async function saveKeyChange() {
     const r = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`, {
       method: "PATCH", headers: authHeaders(), body: JSON.stringify(body) });
     const done = await r.json().catch(() => ({}));
-    if (!r.ok) { toast((typeof done.detail === "string" && done.detail) || r.statusText, true); return; }
+    if (!r.ok) {
+      toast((typeof done.detail === "string" && done.detail) || r.statusText, true);
+      if (r.status === 409) refreshKeysPanel();
+      return;
+    }
     for (const warning of done.warnings || []) toast(warning, true);
     showKeyChange(null);
     refreshKeysPanel();
@@ -1248,8 +1259,7 @@ export async function saveKeyPresets(presets) {
 }
 
 export async function saveCurrentAsPreset(presets) {
-  const scopes = [...document.querySelectorAll("#key-scopes .key-scope-cb")]
-    .filter((c) => c.checked).map((c) => c.value);
+  const scopes = tickedKeyScopes();
   if (!scopes.length) { toast(t("settings.keys.noScopesToast")); return; }
   const name = (await promptText(t("settings.keys.presetNamePrompt")) || "").trim();
   if (!name) return;
@@ -1325,8 +1335,8 @@ export async function refreshKeysPanel() {
     for (const [scope, labelKey] of KEY_SCOPES) {
       scopesBox.appendChild(keyScopeBox(scope, t(labelKey), false));
     }
-    if (changingKey) showKeyChange(changingKey);
-    else scopesBox.querySelector('[value="chat"]').checked = true;
+    showKeyChange(changingKey, keptKeyForm);
+    keptKeyForm = undefined;
     if (!$("key-scope-note")) {
       const note = el("div", "sub", t("settings.keys.scopeNote"));
       note.id = "key-scope-note";
@@ -1357,6 +1367,10 @@ export async function refreshKeysPanel() {
   } catch { setHidden(true); return; }
   // Open mode as GET /api/session last reported it (refreshCsrf).
   applyOwnerGate(isOwner, window.__LOCALM_AUTH_REQUIRED__ === false);
+  const fresh = changingKey && keys.find((k) => k.id === changingKey.id);
+  if (changingKey && (!fresh || String(fresh.scopes) !== String(changingKey.scopes))) {
+    showKeyChange(fresh || null);
+  }
   const ownerKeys = $("key-owner-keys");
   ownerKeys.disabled = !mayGrantOwnerKeys;
   if (ownerKeys.disabled) ownerKeys.checked = false;
@@ -1433,7 +1447,6 @@ export async function refreshKeysPanel() {
             for (const warning of done.warnings || []) toast(warning, true);
             const shown = $("key-secret");
             if (shown && shown.dataset.keyId === k.id) clearKeySecretBox(shown);
-            if (changingKey && changingKey.id === k.id) showKeyChange(null);
             refreshKeysPanel();
             return;
           }
@@ -1453,8 +1466,7 @@ export async function refreshKeysPanel() {
   $("key-create").onclick = async () => {
     const name = ($("key-name").value || "").trim();
     if (!name) { toast(t("settings.keys.enterNameToast"), true); return; }
-    const scopes = [...scopesBox.querySelectorAll(".key-scope-cb")]
-      .filter((c) => c.checked).map((c) => c.value);
+    const scopes = tickedKeyScopes();
     // A zero-scope key is valid for embeddings and reranking. Confirm so an empty
     // pick is intentional rather than a forgotten checkbox. The in-page
     // modal, not window.confirm(): a native dialog blocks the page (and any
@@ -2056,6 +2068,7 @@ onLanguageReload(() => {
   // language switch gets a fresh build with the new catalog, same as every
   // other language-sensitive element on this page.
   const scopesBox = $("key-scopes");
+  if (scopesBox && scopesBox.childElementCount) keptKeyForm = keyFormNow();
   if (scopesBox) scopesBox.replaceChildren();
   for (const id of ["key-scope-note", "key-scope-note-short"]) {
     const note = $(id);

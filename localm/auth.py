@@ -37,7 +37,7 @@ from collections import OrderedDict
 from pathlib import Path
 from contextvars import ContextVar
 from typing import Callable
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from localm.debuglog import logger
 from localm.storeformat import StoreFormatTooNew, check_stamp
@@ -242,7 +242,7 @@ _revoke_listeners: list = []
 #: None outside a request.
 REQUEST_RECORD: ContextVar[Optional[dict]] = ContextVar("localm_request_record", default=None)
 #: For :func:`change_key`: leave the expiry as it is.
-UNCHANGED: object = object()
+UNCHANGED: Any = object()
 
 
 def revocation_epoch() -> int:
@@ -1336,17 +1336,29 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
             "owner_provider_keys": record["owner_provider_keys"], "key": key}
 
 
+def _is_live_admin(record: dict) -> bool:
+    from localm import scopes as S
+    expires = record.get("expires")
+    return S.ADMIN in record.get("scopes", []) and (
+        expires is None or time.time() <= float(expires))
+
+
 def _edit_key(key_id: str, edit: Callable[[dict, list], None],
-              problems: Optional[list]) -> Optional[dict]:
+              problems: Optional[list], by: Optional[str] = None) -> Optional[dict]:
     """Change the record of the named key *key_id* with *edit*, which gets it and all
     records and may raise to change nothing. Returns the record, or None when there is
-    no such key. The copy of the scopes in the session store is corrected as well; when
-    that fails, a sentence for the caller is appended to *problems*."""
+    no such key. PermissionError when *by*, the hash of the keystore key that asks (None:
+    the owner), is not a live admin key any more. The copy of the scopes in the session
+    store is corrected as well; when that fails, a sentence for the caller is appended to
+    *problems*."""
     from localm.config import ensure_dirs
     from localm.storekit import store_lock
     ensure_dirs()
     with _KEYSTORE_LOCK, store_lock(keystore_file()):
         records = _load_keystore_for_write()
+        if by is not None and not any(r.get("hash") == by and _is_live_admin(r) for r in records):
+            raise PermissionError("Only the owner or an admin key can change what another "
+                                  "key may do.")
         target = next((r for r in records if r.get("id") == key_id), None)
         if target is None:
             return None
@@ -1370,14 +1382,14 @@ def _edit_key(key_id: str, edit: Callable[[dict, list], None],
     return target
 
 
-def set_key_chat(key_id: str, allowed: bool,
-                 problems: Optional[list] = None) -> Optional[dict]:
+def set_key_chat(key_id: str, allowed: bool, problems: Optional[list] = None,
+                 by: Optional[str] = None) -> Optional[dict]:
     """Give the named key *key_id* the scope ``chat``, or take it away; nothing else
     in its record changes. Returns ``{"id", "scopes", "can_chat"}``, or None when
     there is no such key.
 
     Counts for the key and for the browsers signed in with it from their next
-    request on; a reply that is being written is finished. *problems*: ``_edit_key``.
+    request on; a reply that is being written is finished. *problems*, *by*: ``_edit_key``.
 
     The caller checks that the owner or an admin key asks. Raises ValueError when
     *allowed* is False for a key that may chat through its scope ``admin``, and
@@ -1393,18 +1405,24 @@ def set_key_chat(key_id: str, allowed: bool,
         if wanted != held:
             record["scopes"] = S.normalize(wanted)
 
-    record = _edit_key(key_id, edit, problems)
+    record = _edit_key(key_id, edit, problems, by)
     return record and {"id": key_id, "scopes": S.normalize(record.get("scopes", [])),
                        "can_chat": allowed}
 
 
-class LastAdminKey(ValueError):
-    """The change would leave an install without an owner key no lasting admin key."""
+class KeyChangeConflict(ValueError):
+    """The change was made for a state the key is not in, or must not get into."""
+
+
+class LastAdminKey(KeyChangeConflict):
+    """The change would leave an install without an owner key no admin key, or only ones
+    that expire."""
 
 
 def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list] = None,
-               expires=UNCHANGED, allow_privileged: bool = False, plugin_scopes=(),
-               last_admin_ok: bool = False, problems: Optional[list] = None) -> Optional[dict]:
+               scopes_before: Optional[list] = None, expires: Any = UNCHANGED,
+               allow_privileged: bool = False, plugin_scopes=(), last_admin_ok: bool = False,
+               problems: Optional[list] = None, by: Optional[str] = None) -> Optional[dict]:
     """Change the name, the scopes or the expiry (epoch seconds, None for never) of the
     named key *key_id*; what is not given stays. Returns ``{"id", "name", "scopes",
     "can_chat", "expires"}``, or None when there is no such key.
@@ -1416,18 +1434,28 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
     The caller checks that the owner or an admin key asks. Nothing is written on a
     ValueError (an empty name, a scope the key does not have yet and nobody knows, an
     expiry that is over), on a PermissionError (a privileged scope the key does not have
-    yet, without *allow_privileged*), on :class:`LastAdminKey` (unless *last_admin_ok*)
-    and on ConfigUnreadable. *problems*: ``_edit_key``."""
+    yet, without *allow_privileged*), on :class:`LastAdminKey` (unless *last_admin_ok*),
+    on :class:`KeyChangeConflict` when the key does not hold just *scopes_before* (when
+    given), and on ConfigUnreadable. *problems*, *by*: ``_edit_key``."""
     from localm import scopes as S
 
-    def lasting(records: list) -> bool:
-        return any(S.ADMIN in r.get("scopes", []) and r.get("expires") is None for r in records)
+    def admins(records: list) -> int:
+        """2 when an admin key lasts, 1 when all live ones expire, 0 without one."""
+        live = [r for r in records if _is_live_admin(r)]
+        return 2 if any(r.get("expires") is None for r in live) else min(1, len(live))
 
     def edit(record: dict, records: list) -> None:
-        had_admin = lasting(records)
+        had = admins(records)
+        if scopes_before is not None and set(scopes_before) != set(record.get("scopes", [])):
+            raise KeyChangeConflict("What this key may do was changed meanwhile. Nothing was "
+                                    "saved.")
         if name is not None:
             if not name.strip():
                 raise ValueError("A key needs a name.")
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError as e:
+                raise ValueError("The name holds a character that cannot be saved.") from e
             record["name"] = name.strip()
         if scopes is not None:
             held = set(record.get("scopes", []))
@@ -1447,11 +1475,11 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
             if expires is not None and not time.time() < expires < float("inf"):
                 raise ValueError("The expiry must be in the future.")
             record["expires"] = expires
-        if had_admin and not last_admin_ok and not lasting(records) and not _owner_key_present():
-            raise LastAdminKey("This is the only admin key that does not expire, and there is no "
-                               "owner key. Without it nobody could manage this LocaLM over the page.")
+        if admins(records) < had and not last_admin_ok and not _owner_key_present():
+            raise LastAdminKey("There is no owner key, and no other admin key lasts as long as "
+                               "this one. Without it nobody could manage this LocaLM over the page.")
 
-    record = _edit_key(key_id, edit, problems)
+    record = _edit_key(key_id, edit, problems, by)
     return record and {"id": key_id, "name": record.get("name", ""),
                        "scopes": S.normalize(record.get("scopes", [])),
                        "can_chat": can_chat(record.get("scopes", [])), "expires": record.get("expires")}
