@@ -58,7 +58,7 @@ _D_LIFT = _any(
     rf"(?:(?:du|sie) (?:kannst|konnen|darfst|durfen)|(?:kannst|konntest) du|konn?t?en sie){_D_FILL} {_D_TESTS}{_D_FILL} (?:ausfuhren|ausfuehren|starten|laufen lassen)")
 
 # Spanish
-_S_TESTS = (rf"(?:(?:las|los|mis|nuestr[ao]s|tus|la|ningun|ninguna|todas las|todos los) )?{_UNIT}(?:tests?|pruebas?|suite)(?: unitari[ao]s| de (?:tests|pruebas))?")
+_S_TESTS = (rf"(?:(?:las|los|mis|nuestr[ao]s|tus|la|ningun|ninguna|todas las|todos los) )?{_UNIT}(?:tests?|pruebas?|suite de (?:tests|pruebas))(?: unitari[ao]s)?")
 _S_NOTHING = r"(?:nada|ningun (?:comando|programa|script|codigo)|ninguna orden|comandos|codigo|programas)"
 _S_WHAT = _any(rf"(?P<t@>{_S_TESTS})", rf"(?P<n@>{_S_NOTHING})", _TOOL)
 _S_YOU = r"(?:ejecut(?:es|e)|corr(?:as|a)|lan(?:ces|ce)|inici(?:es|e)|pas(?:es|e)(?= (?:l[ao]s |ningun|tests|pruebas)))"
@@ -109,13 +109,15 @@ _NO_ORDER = re.compile(
 # What stands before the colon of a text that is to be written or shown.
 _TEXT = re.compile(r"\b(?:schreib\w*|text|satz|meldung|hinweis|kommentar|readme|doku\w*|gib|zeig\w*|druck\w*|ubersetz\w*|escrib\w*|texto|frase|mensaje|comentario|muestra|imprim\w*"
                    r"|anade|traduc\w*|ecri\w*|texte|phrase|message|commentaire|ajoute\w*|tradui\w*|commit\w*|tit(?:el|le|re|ulo)|regel|regla|regle|zeile|linea|ligne|modus|modo|mode|soll|debe|doit|option|opcion|flag|bug|fehler|error|erreur)\b")
+# One or two words before a colon, and the order itself after it.
+_LABEL = re.compile(r"[-* ]*[\w']+(?: [\w']+)? ?: ?")
 _TESTS_BEFORE = re.compile(r"\b(?:\w*tests?|testsuite|pruebas?|suite)\b")
 _INFINITIVE = re.compile(rf"(?!du ).*{_D_DO}$|no \w+r\b|ne (?:pas|jamais|rien) \w+r\b")
 _POLITE = re.compile(r"[-* ]*(?:(?:bitte|also|ok|okay|por favor|vale|surtout|merci|important|wichtig|importante),?:? )*")
 # The verb form of the order is also the one of "he runs" or "I run".
 _ALSO_HE = re.compile(r"no (?:me |l[ao]s )?(?:ejecute|corra|lance|inicie|pase)\b|(?:ne |n')?(?:les |la )?(?:re)?(?:lance|execute|demarre)\b")
 _WHO = re.compile(r"\b(?:ich|wir|que|qu|qui|yo|je|ou|donde|cuy[ao])\b|^(?:ist|sind|war|hat|haben|gibt|kommt|fehlt)\b")
-_BREAK = re.compile(r"(?:[,;:(] ?|\b(?:et|mais|y|pero|puis|luego|alors|surtout|por favor),? )+")
+_BREAK = re.compile(r"(?:[,;:] ?|\b(?:et|mais|y|pero|puis|luego|alors|surtout|por favor),? )+")
 _NO_NEED = re.compile(r"(?:no (?:hace|es|nec|tien|hay)|(?:tu n'as |vous n'avez |il n'y a |ce n'est )?pas (?:besoin|la peine)|inutile|du (?:brauchst|musst))")
 _PURPOSE = re.compile(r",? ?(?:um|para|pour)\b(?! l'instant| le moment)")
 # A French or Spanish sentence that asks for work begins so.
@@ -125,13 +127,15 @@ _ASKS_WORK = re.compile(
 
 _ORDERS = [re.compile(rf"{_STARTS}(?P<order>{body}){_ENDS}") for body in (_GERMAN, _SPANISH, _FRENCH)]
 # A message that only asks to run the tests, and to repair or tell what comes of it.
-_LEAD = (r"[ \u00a1]*(?:(?:ok|okay|gut|ja|nein|bitte|jetzt|nun|so|also|super|prima|alles klar|passt|danke|vale|bien|si#?|no|ahora|ya|por favor|perfecto|listo|gracias|bon|oui|non"
+_LEAD = (r"[ \u00a1]*(?:(?:ok|okay|gut|ja|(?:nein|no|non)(?=[,.!])|bitte|jetzt|nun|so|also|super|prima|alles klar|passt|danke|vale|bien|si#?|ahora|ya|por favor|perfecto|listo|gracias|bon|oui"
          r"|maintenant|d'accord|parfait|merci|c'est bon|s'il te plait|s'il vous plait|yes|now|please|and|alright|fine|good|great|thanks|looks good|actually|go ahead|i changed my mind)[,.!:]? ){0,4}")
 _AFTER = r"(?:,? (?:jetzt|bitte|nun|doch|noch einmal|nochmal|danke|ahora|ya|por favor|otra vez|de nuevo|gracias|maintenant|encore une fois|a nouveau|merci|s'il te plait|s'il vous plait|now|please|again|once more|after all|thanks)){0,3}"
-_THEN = (r"(?:,? (?:and|und|y|et) (?:fix|repair|correct|tell me|show me|korrigiere?|behebe?|repariere?|sag mir|zeig mir|arregla|corrige|dime|muestrame|repare|dis-moi|montre-moi)\b"
-         r"(?:,? (?!(?:but|only|after|before|when|once|until|if|later|aber|erst|nur|nach\w*|wenn|sobald|bis|spater|pero|solo|despues|antes|cuando|si|hasta|mais|apres|avant|quand|des)\b)[\w'-]{1,20}){0,8})?")
+_THEN = (r"(?:,? (?:(?:and|und|y|et) )(?:(?:fix|repair) (?:what fails|whatever fails|what is broken|it|them|the failures|the errors)|(?:tell|show) me (?:the results?|what fails|which ones (?:do not pass|fail))"
+         r"|(?:korrigiere?|behebe?|repariere?|fixe?) (?:die fehler|sie|,? ?was (?:fehlschlagt|nicht geht))|(?:sag|zeig)e? mir(?: das ergebnis| die ergebnisse|,? was fehlschlagt|,? welche (?:nicht bestehen|fehlschlagen))"
+         r"|(?:arregla|corrige) (?:lo que fall[ae]|los fallos|los errores)|(?:dime|muestrame) (?:el resultado|los resultados|lo que falla|cuales (?:no pasan|fallan))"
+         r"|(?:corrige|repare) (?:ce qui echoue|les erreurs)|(?:dis|montre)-moi (?:le resultat|les resultats|ce qui echoue|lesquels (?:ne passent pas|echouent))))?")
 _LIFT = re.compile(rf"{_LEAD}{_any(_E_LIFT, _S_LIFT, _F_LIFT, _D_LIFT)}{_AFTER}{_THEN} ?(?:[.!]*|(?P<asks>\?))$")
-_MAY = re.compile(r"\b(?:can|could|would|kannst|konntest|konn?t?en|puedes?|podrias?|peux|pouvez|pourrais)\b")
+_MAY = re.compile(r"\b(?:(?:can|could|would) you|(?:kannst|konntest) du|konn?t?en sie|puedes|podrias|peux-tu|pouvez-vous)\b")
 
 
 def orders(sentence: str) -> Iterator[Said]:
@@ -139,7 +143,7 @@ def orders(sentence: str) -> Iterator[Said]:
     text = fold(sentence)
     no_order, them, who, shown = (words.search(text) for words in (_NO_ORDER, _TESTS_BEFORE, _WHO, _TEXT))
     asks, work = text.rstrip().endswith("?"), _ASKS_WORK.match(text)
-    first, begins = _BREAK.search(text), _POLITE.match(text).end()        # pyright: ignore[reportOptionalMemberAccess]
+    label, first, begins = _LABEL.match(text), _BREAK.search(text), _POLITE.match(text).end()        # pyright: ignore[reportOptionalMemberAccess]
     for pattern in _ORDERS:
         for found in pattern.finditer(text):
             start, order = found.start("order"), found["order"]
@@ -151,15 +155,14 @@ def orders(sentence: str) -> Iterator[Said]:
                 continue
             if _NO_NEED.match(order) and _PURPOSE.match(text, found.end()) or text[:1] in "-*" and _INFINITIVE.match(order):
                 continue
-            if groups.get("colon") and shown and shown.start() < start or groups.get("tool") and _INSTEAD.match(text, found.end()):
+            if groups.get("colon") and (shown and shown.start() < start or not label or label.end() < start) or groups.get("tool") and _INSTEAD.match(text, found.end()):
                 continue
             if "them" in groups and not (them and them.start() < start):
                 continue
             yield Said(start, "n" not in groups, "" if "t" in groups or "n" in groups or "them" in groups else groups.get("tool", ""))
 
 
-def lifts(sentences: list[str]) -> bool:
-    """Whether the *sentences* are a message that asks to run the tests and says nothing else."""
-    text = " ".join(sentences)
-    found = _LIFT.match(fold(text)) if len(text) <= 200 else None
+def lifts(message: str) -> bool:
+    """Whether *message* asks to run the tests and says nothing else."""
+    found = _LIFT.match(fold(" ".join(message.replace("`", "").split()))) if len(message) <= 200 else None
     return bool(found) and (not found["asks"] or bool(_MAY.search(found[0])))

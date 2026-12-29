@@ -296,7 +296,7 @@ _EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?
 _ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as|since"
          r"|for\s+(?:now|me)|before\s+I)\b))")
 _ORDER = re.compile(
-    r"^(?:(?:please|ok|so),?\s)?(?P<nothing>run\snothing)(?=(?:\sat\sall)?(?:[.!]*$|,\s(?:just|only)\b))|(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
+    r"^(?:(?:please|ok|so),?\s)?(?P<nothing>run\snothing)(?=(?:\sat\sall)?(?:[.!]*$|,\s(?:just|only)\s(?:edit|change|fix|write|read|look)\b))|(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?(?!\s+--test)))?" + _ENDS + ")", re.IGNORECASE)
@@ -395,7 +395,7 @@ def order_after(message: str, order: Order) -> Order:
     """The order to run nothing that holds after the person's further *message*:
     its own, and *order* with it unless the message asks to run the tests."""
     own = no_run_order(message)
-    if lifts(_own_sentences(message)):
+    if lifts(unicodedata.normalize("NFC", message)):
         return own
     first = order if order and (not own or own.tests and not order.tests) else own
     return Order(first.words, first.tests, own.named or order.named)

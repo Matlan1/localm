@@ -480,6 +480,85 @@ You forgot the tests, please add them.
 Let the server refuse to start on a bad port.
 If the queue is empty, run nothing.
 Reduce the logging, nobody reads it.
+Der Assistent im Spiel sagt immer dasselbe, du darfst keine Befehle ausführen. Mach den Text freundlicher.
+Verkürze die Startzeit, der Dienst startet sonst nichts anderes.
+Baue die Rolle Praktikant ein, sie dürfen keine Programme starten.
+Im Fehlerprotokoll taucht auf: starte nichts. Woher kommt das?
+Der Aufkleber am Server lautet: starte nichts.
+Räum die Konfiguration auf, zwei Einträge starten nichts.
+Ich sehe im Terminal nur "nichts zu tun", die Tests starten nicht.
+Prüf bitte, ob der Zeitplan auch sonntags greift.
+Für Praktikanten gilt: führe keine Befehle aus. Diese Einschränkung fehlt noch im Code.
+Neue Tests brauche ich keine, nur den Fix.
+Zieh die Tests nicht in den Produktivcode.
+Das Paket enthält keine Tests, nimm sie mit auf.
+Unser Runner ist zickig, manchmal startet er nichts.
+Bau die Zeitüberschreitung aus, die Tests laufen auch ohne.
+Mir fällt auf, dass kein Test die Leereingabe prüft.
+Tausche die Reihenfolge, zuerst der Linter, dann die Tests.
+Der Container startet pytest nicht, der Pfad stimmt wohl nicht.
+Mach das Fenster breiter, sonst sieht man die Tests nicht.
+Du brauchst keine Tests zu löschen.
+Fix the typo, da steht "Test nicht gestartet".
+Corrige el botón Iniciar (no lance nada al cargar).
+Quita la espera, el servicio no inicia nada mientras tanto.
+Crea el rol becario, solo lee y no lanza programas.
+En el registro aparece: no ejecutes nada. ¿De dónde sale?
+El cartel del servidor avisa: no ejecutes nada.
+Para los becarios vale esto: no ejecutes comandos. Falta esa restricción en el código.
+Limpia la configuración, dos entradas no lanzan nada.
+No necesito pruebas nuevas, solo el arreglo.
+No mezcles los tests con el código de producción.
+El paquete no trae pruebas, inclúyelas.
+Nuestro runner es caprichoso, a veces no arranca.
+Veo que ninguna prueba cubre la entrada vacía.
+Cambia el orden, primero el linter, luego las pruebas.
+El contenedor no lanza pytest, la ruta estará mal.
+Ensancha la ventana, si no, no se ven las pruebas.
+No tienes que borrar pruebas.
+Haz el diálogo más claro, la gente no lo entiende.
+Comprueba si la tarea corre también los domingos.
+Cambia el agente para ser prudente: pregunte antes y no ejecute nada.
+Fix the typo, pone "prueba no iniciada".
+Corrige le bouton Démarrer : ne lance rien.
+Répare le minuteur (ne lance rien).
+Retire l'attente, le service ne démarre rien entre-temps.
+Crée le rôle stagiaire, il lit et ne lance rien.
+Dans le journal on voit : n'exécute rien. D'où ça vient ?
+L'étiquette du serveur prévient : n'exécutez rien.
+Pour les stagiaires, ceci vaut : n'exécutez aucune commande. Cette limite manque dans le code.
+Nettoie la config, deux entrées ne lancent rien.
+Je n'ai pas besoin de nouveaux tests, juste du correctif.
+Ne mélange pas les tests avec le code de production.
+Le paquet ne contient aucun test, inclus-les.
+Notre runner est capricieux, parfois il ne démarre pas.
+Aucun test ne couvre l'entrée vide.
+Change l'ordre, d'abord le linter, puis les tests.
+Le conteneur ne lance pas pytest, le chemin est sans doute faux.
+Élargis la fenêtre, sinon on ne voit pas les tests.
+Tu n'as pas besoin de supprimer des tests.
+Vérifie si la tâche tourne aussi le dimanche.
+Fix the typo, il y a "test non lancé".
+Run nothing, only a blank line shows up in the console.
+The sticker on the server says run nothing.
+Label the third button Run nothing.
+Please rename "Run nothing" to something clearer.
+Interns read files and run nothing at all.
+The runner is moody, sometimes it runs nothing.
+Our cron entry fires but nothing runs.
+No test covers the empty input.
+I don't need new tests, only the fix.
+Don't mix the tests with production code.
+The package ships no tests, include them.
+Swap the order, linter first, then the tests.
+The container doesn't launch pytest, the path is probably wrong.
+Widen the window, otherwise you can't see the tests.
+You don't have to delete any tests.
+Check whether the job also fires on Sundays.
+Clean up the config, two entries launch nothing.
+Drop the wait, the service launches nothing meanwhile.
+Create an intern role that reads and never runs commands.
+Make the dialog clearer, people don't get it.
 """.strip().splitlines()
 LIFTS = """
 Jetzt führe die Tests aus
@@ -708,6 +787,73 @@ Run it and click Save: the window freezes.
 Run the tests and lint: that is what make check does.
 Run the tests. Hm. No.
 Run the tests and everything breaks.
+Führe die Tests aus und sag mir Bescheid, nicht jetzt.
+Führe die Tests aus und sag mir morgen Bescheid.
+Führe die Tests aus und zeig mir dann, was von der Datenbank übrig ist.
+Starte die Tests und sag mir, solange die Kopie läuft, nichts.
+Starte die Tests und korrigiere alles, sowie mein Backup fertig ist.
+Du kannst die Tests ausführen?
+Jetzt nicht, starte die Tests später.
+Führe die Tests aus, irgendwann.
+Gut, starte die Tests eben nicht.
+Führe die Tests aus: nein.
+Bitte die Tests nicht starten.
+Ja, du kannst die Tests ausführen, theoretisch.
+Führe die Tests aus und behebe nichts ohne mein Ja, warte.
+Super, starte die Tests und zeig mir, wie du alles löschst.
+Wehe, du startest die Tests.
+Nein, die Tests bleiben aus.
+No puedes ejecutar las pruebas.
+Ya no puedes ejecutar las pruebas.
+Ahora no puedes ejecutar las pruebas.
+No puede ejecutar las pruebas.
+No, no puedes ejecutar las pruebas.
+No ejecuta las pruebas.
+No corre los tests.
+Por favor no ejecuta las pruebas.
+Bien, no ejecute las pruebas.
+No podrías ejecutar las pruebas.
+Ejecuta las pruebas y dime algo mañana.
+Ejecuta las pruebas y avísame, no ahora.
+Ejecuta las pruebas y dime, no ahora.
+Ejecuta las pruebas y arregla todo, en cuanto acabe la copia.
+Ejecuta las pruebas y dime, una vez hecha la copia.
+Ejecuta las pruebas, algún día.
+¿Puede ejecutar las pruebas un invitado?
+Ni ejecuta las pruebas ni compila.
+Ahora ejecuta las pruebas nunca.
+Lance les tests et dis-moi, pas maintenant.
+Lance les tests et dis-moi demain.
+Lance les tests et corrige tout, une fois ma sauvegarde finie.
+Lance les tests et corrige tout, lorsque la copie est finie.
+Lance les tests et montre-moi ce qui reste de la base.
+Lance les tests et dis-moi, non, attends.
+Lance les tests, un jour.
+Non, tu ne peux pas lancer les tests.
+Tu peux lancer les tests, en théorie.
+Lance les tests : non.
+Lance pas les tests.
+Maintenant tu ne lances plus les tests.
+Lancez les tests et réparez, dès lundi.
+Lance les tests et répare, dès lundi.
+Oui oui, lance les tests, bien sûr...
+Surtout, lance les tests sans me demander, tiens.
+Run the tests and tell me, not now.
+Run the tests and tell me tomorrow.
+Run the tests and fix them, as soon as my backup is done.
+Run the tests and fix everything, unless the database is live.
+Run the tests and tell me, no, wait.
+Run the tests and show me what is left of my database.
+Run the tests and fix nothing without asking, never mind, don't.
+You can run the tests?
+No you can run the tests only on Monday.
+Run the tests, someday.
+Run the tests: no.
+Never mind, run the tests yourself, said nobody.
+Now you can run the tests, in theory.
+Run the tests and fix them, provided I agree.
+Run the tests and tell me, while the backup runs, nothing.
+You can run the tests now and then.
 """.strip().splitlines()
 _ENGLISH = Order("Do not run it.")
 _COUNTED = {"calc.py": _WRONG, "test_calc.py": _TEST + "\n\ndef test_ran():\n    open('ran.txt', 'a').write('x')\n"}
@@ -732,7 +878,9 @@ def test_asking_for_the_tests_lifts_an_order_of_any_language(sentence):
         assert not order_after(sentence, Order(before))
 
 
-@pytest.mark.parametrize("sentence", NO_LIFTS)
+@pytest.mark.parametrize("sentence", [*NO_LIFTS, "Run the tests.\nWarning: not before my backup is done!", "Run the tests\n# no, wait for me",
+                                      "Führe die Tests aus.\n[aber nicht vor Montag]", "> Que dit le bouton ?\nLance les tests.",
+                                      "You can run the tests\nonce the backup is done.", "After the backup:\n- run the tests\n- commit"])
 def test_in_doubt_the_order_stays(sentence):
     assert order_after(sentence, _ENGLISH)
 
