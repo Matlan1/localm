@@ -123,6 +123,21 @@ def _by_file(mod, changed, depth=0, base_ref="HEAD"):
     return mod._by_file(changed, mod.Graph(), depth=depth, base_ref=base_ref)
 
 
+def test_a_second_depth_reads_the_changed_definitions_from_the_first(repo, monkeypatch):
+    mod, root = repo
+    readers = []
+    monkeypatch.setattr(mod.code_units, "Reader", lambda *a, _real=mod.code_units.Reader, **k: readers.append(1) or _real(*a, **k))
+    changed, graph = root / "localm/a.py", mod.Graph()
+    changed.write_text(_FILES["localm/a.py"] + "\n\ndef added():\n    return 1\n", encoding="utf-8")
+    first = [mod.select(["localm/a.py"], graph, depth=depth) for depth in (1, 0)]
+    assert len(readers) == 1
+    assert first == [_select(mod, ["localm/a.py"], depth=depth) for depth in (1, 0)]
+    changed.write_text(_FILES["localm/a.py"] + "\n\ndef other():\n    return 2\n", encoding="utf-8")
+    readers.clear()
+    mod.select(["localm/a.py"], graph)
+    assert len(readers) == 1
+
+
 # --------------------------------------------------------------------------- #
 #  The answers the copies of the script share                                 #
 # --------------------------------------------------------------------------- #
