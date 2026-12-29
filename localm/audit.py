@@ -48,7 +48,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
-import json
 import os
 import threading
 import time
@@ -59,6 +58,7 @@ from typing import Any, Optional, Union
 
 from localm import mgmt_events as _mgmt_events
 from localm.debuglog import logger
+from localm.jsonl import dumps_line
 
 
 # ---------------------------------------------------------------------------
@@ -713,7 +713,7 @@ class AuditLog:
                 "session": self._session_id,
                 "data":    data,
             }
-            self._fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            self._fh.write(dumps_line(record) + "\n")
             self._fh.flush()
         except Exception as e:
             # Never crash the host over logging; warn once so a disk-full or

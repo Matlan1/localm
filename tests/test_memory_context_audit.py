@@ -128,6 +128,18 @@ def test_recent_sessions_text_chronological_truncation(tmp_path):
         assert text_truncated == "Assistant: Second message\nUser: Third message"
 
 
+def test_recent_sessions_text_reads_a_turn_holding_line_separators(tmp_path):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    said = "a\u2028b\u2029c\x85d"
+    (session_dir / "s.jsonl").write_text(
+        json.dumps({"type": "user", "data": {"content": said}}, ensure_ascii=False) + "\n",
+        encoding="utf-8")
+
+    with patch("localm.plugins.builtin.memory.plug._home", return_value=tmp_path):
+        assert _recent_sessions_text(max_chars=1000) == "User: a\nb\nc\nd"
+
+
 def test_memory_inlet_skips_coder_client():
     ctx = ChatHookContext(model_id="test", stream=False, request_id="req1")
     ctx.state["client_id"] = "coder"
