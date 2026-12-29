@@ -175,7 +175,7 @@ def test_deleting_a_collection_leaves_what_the_key_is_not_shown(kb):
         assert kb.ask("full", "GET", path).status_code == 404
     made = kb.ask("adds", "POST", name="kb")
     assert made.status_code == 200 and (made.json()["n_docs"], made.json()["n_chunks"], made.json()["own"]) == (0, 0, True)
-    assert kb.names("adds") == ["kb"] and kb.names("other") == [] and kb.docs("adds") == {}
+    assert kb.names("adds") == kb.names("other") == ["kb"] and kb.docs("adds") == {}
     kb.upload("adds", "tulips.md", "tulips")
     assert set(kb.docs("owner")) == {"prod.env", "tulips.md"} and set(kb.docs("other")) == {"tulips.md"}
     assert kb.ask("adds", "DELETE", "/kb").status_code == 200
@@ -292,11 +292,11 @@ def hidden_only(kb, tmp_path):
 
 def test_opening_and_deleting_leaves_the_owners_folders_and_removals(kb, hidden_only):
     before = Collection("vault")
-    for who in ("adds", "other"):
-        assert kb.ask(who, "POST", name="vault").status_code == 200
+    for who, status in (("adds", 200), ("other", 409)):
+        assert kb.ask(who, "POST", name="vault").status_code == status, "as with a new one"
+    assert kb.docs("other", "vault") == {} and kb.ask("other", "DELETE", "/vault").status_code == 403
     assert kb.ask("adds", "DELETE", "/vault").status_code == 200
-    assert kb.docs("adds", "vault") == 404 and kb.docs("other", "vault") == {}
-    assert kb.ask("other", "DELETE", "/vault").status_code == 200
+    assert kb.docs("adds", "vault") == kb.docs("other", "vault") == 404
     after = Collection("vault")
     assert after.roots() == before.roots() != []
     assert after.left_out()["removed"] == before.left_out()["removed"] != []
@@ -325,6 +325,7 @@ def test_an_opened_collection_looks_like_a_new_one(kb, hidden_only):
         one, two = (kb.ask(who, "GET", f"/{n}").json() for n in ("vault", "truly new"))
         assert one.pop("created") > 1000 and two.pop("created")
         assert (one.pop("name"), two.pop("name")) == ("vault", "truly new")
+        assert kb.names(who) == ["kb", "truly new", "vault"]
         assert one == two, who
 
 
@@ -442,3 +443,39 @@ def _run(runner, job):
         return runner._run_rag(job)
     except runner.JobError as e:
         return str(e)
+
+
+def test_the_owners_folder_stays_in_a_collection_a_key_made(kb, tmp_path):
+    theirs, mine = tmp_path / "of the key", tmp_path / "of the owner"
+    for folder, names in ((theirs, ["a.md"]), (mine, [".env", "old.md"])):
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_text(f"text of {name}", encoding="utf-8")
+    me = kb.hash_of("full")
+    policy = {"mode": "blacklist", "allowed": [], "denied": [], "owner": False}
+    coll = Collection("mixed").create(me)
+    coll.add_paths([theirs], sender=me, policy=policy)
+    coll.add_paths([mine], key_files=True)
+    coll.remove_doc(str(mine / "old.md"))
+    assert kb.ask("full", "DELETE", "/mixed").status_code == 200
+    left = Collection("mixed")
+    assert left.roots() == [str(mine)] and left.documents() == [str(mine / ".env")]
+    assert left.left_out()["removed"] == [str(mine / "old.md")]
+
+
+def test_a_job_of_another_key_names_no_folder_of_hidden_files(kb, tmp_path):
+    import shutil
+
+    from localm.plugins.builtin.jobs import runner
+    from localm.plugins.builtin.jobs.store import Job
+    folder = tmp_path / "secret place"
+    folder.mkdir()
+    (folder / ".env").write_text("API_TOKEN=standin-otter", encoding="utf-8")
+    Collection("den").create().add_paths([folder], key_files=True)
+    shutil.rmtree(folder)
+    assert kb.ask("full", "POST", name="den").status_code == 200
+    kb.upload("full", "a.md", "tandems", "den")
+    said = _run(runner, Job(name="j", task_kind="rag", collection="den", schedule_kind="interval",
+                            schedule=60, owner=kb.hash_of("full")))
+    assert "secret place" not in said and "every indexed folder" not in said
+    assert Collection("den").folders_for(None) == [str(folder)] and Collection("den").folders_for(kb.hash_of("full")) == []

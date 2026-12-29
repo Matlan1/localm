@@ -455,15 +455,6 @@ def _make_self_transcribe_audio(self_url: str):
     return _transcribe
 
 
-def _share_only(report, shown: bool):
-    """*report* (``_job_progress``) without lines, and with the progress in percent, or
-    none unless *shown*: for a job whose numbers count documents its caller is not shown."""
-    def _cb(text: str, *, phase=None, done=None, total=None, unit=None) -> None:
-        percent = round(100 * done / total) if shown and done is not None and total else None
-        report("", phase=phase, done=percent, total=100 if percent is not None else None)
-    return _cb
-
-
 def _describer_with_notes(describe, say):
     """*describe* (a ``_make_self_describe_image`` function) as a plain
     ``DescribeImageFn`` that calls ``say(line)`` the first time each other model
@@ -1063,6 +1054,7 @@ async def rag_collections(request: Request):
         peeked.update(fresh)
     if not owner:
         names = [n for n in names if peeked[n]]
+        names.sort(key=lambda n: peeked[n]["name"])
         for n in names:
             del peeked[n]["docs"]
     # loaded_dim() answers from whatever embedder is already resident and never
@@ -1119,6 +1111,8 @@ async def rag_detail(name: str, request: Request):
     _require_rag_confinement(name, request)
     if not peeked:
         raise HTTPException(404, f"No such collection: {name}")
+    if sender is not None:
+        peeked["name"] = name
     # Best-effort, never a load.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
@@ -1553,7 +1547,6 @@ async def rag_reembed(name: str, request: Request):
     jobs = _require_jobs(request)
     sender = _caller(request)["sender"]
     owner = sender is None
-    shown = not coll.hidden_from(sender).issuperset(coll.documents())
     self_embed, _, _ = _self_services(request)
     if self_embed is None:
         raise HTTPException(
@@ -1567,7 +1560,8 @@ async def rag_reembed(name: str, request: Request):
         try:
             result = coll.reembed(
                 embed_fn=self_embed,
-                on_progress=_job_progress(job) if owner else _share_only(_job_progress(job), shown))
+                # Another key gets no progress.
+                on_progress=_job_progress(job) if owner else lambda *_a, **_k: job.raise_if_cancelled())
         except (ValueError, RuntimeError, CollectionLockedError) as e:
             # reembed only swaps the index in after the whole set is computed and
             # validated, so the previous one is intact.

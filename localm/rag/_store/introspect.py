@@ -155,15 +155,24 @@ class _CollectionIntrospection:
                 "n_docs": len(shown),
                 "n_missing": stats["n_missing"] - sum(1 for d in kept_back if d.get("missing")),
                 "n_chunks": stats["n_chunks"] - sum(d.get("chunks") or 0 for d in kept_back),
-                "n_roots": sum(1 for r in cls._roots_from_meta(meta)
-                               if any(_below(d["path"], r) for d in shown)
-                               or not any(_below(d["path"], r) for d in kept_back))}
+                "n_roots": len(cls._folders_for(meta, sender))}
         if opened:
             told.update(created=opened["at"], name=opened["name"], corrupt=False,
-                        chunks_bad_lines=0, vector_degrade_reason=None,
-                        n_roots=sum(1 for r in cls._roots_from_meta(meta)
-                                    if any(_below(d["path"], r) for d in shown)))
+                        chunks_bad_lines=0, vector_degrade_reason=None)
         return told
+
+    @classmethod
+    def _folders_for(cls, meta: dict, sender: Optional[str]) -> list:
+        """The folders of the collection the key *sender* is told of (None: the owner, all):
+        those with a document it is shown, and those without any document, but not of a
+        collection that was opened."""
+        docs = meta.get("docs")
+        if sender is None or not isinstance(docs, dict):
+            return cls._roots_from_meta(meta)
+        hidden, opened = _CollectionLeftOut._hidden_in(meta, sender), opened_block(meta)
+        return [r for r in cls._roots_from_meta(meta)
+                if any(_below(d, r) for d in docs if d not in hidden)
+                or not opened and not any(_below(d, r) for d in hidden)]
 
     @classmethod
     def is_there_for(cls, name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:

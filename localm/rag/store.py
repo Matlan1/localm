@@ -67,7 +67,7 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
-from ._store.leftout import (_BY, _MADE_BY, _OPENED, _REMOVED, KeyRun, NotYours,
+from ._store.leftout import (_BY, _MADE_BY, _OPENED, KeyRun, NotYours, _below,
                              _CollectionLeftOut, maybe_archive, opened_block)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
@@ -360,10 +360,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if self.exists():
                 self._load(use_cache=False)
                 if not self.is_shown_to(sender):
-                    was = opened_block(self._meta)
-                    if not was.get("by"):
-                        was = {"by": [], "at": time.time(), "name": self.name}
-                    self._meta[_OPENED] = {**was, "by": [*was["by"], sender]}
+                    self._meta[_OPENED] = {"at": time.time(), "name": self.name, "by": [sender]}
                     self._save_meta()
                 return self
             self.dir.mkdir(parents=True, exist_ok=True)
@@ -374,10 +371,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
     def keep_hidden(self, sender: str, limited: bool) -> bool:
         """Take out what the key *sender* is shown, for a delete by that key; whether
-        something is left. A collection that was opened (``_OPENED``) stays with its folders
-        and its records of removed documents, which are from before, and stays open to the
-        other keys that made one of its name when *limited*. Raises ``NotYours`` (see
-        ``delete_collection``), changing nothing. Caller must hold the locks."""
+        something is left. Then the collection stays, for the owner alone (``_OPENED``), with
+        its records of removed documents and its folders, except those with nothing but
+        documents that go. Raises ``NotYours`` (see ``delete_collection``), changing nothing.
+        Caller must hold the locks."""
         docs, hidden = self._meta["docs"], self.hidden_from(sender)
         shown, opened = set(docs) - hidden, opened_block(self._meta)
         if limited and (any(docs[d].get(_BY) != sender for d in shown)
@@ -385,11 +382,12 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             raise NotYours
         if not hidden and not opened:
             return False
+        for root in () if opened else self.roots():
+            if any(_below(d, root) for d in shown) and not any(_below(d, root) for d in hidden):
+                del self._meta["roots"][root]
         self._drop_docs(shown)
-        for block in () if opened else ("roots", _REMOVED, _MADE_BY):
-            self._meta.pop(block, None)
-        self._meta[_OPENED] = {"at": time.time(), "name": self.name, **opened,
-                               "by": [k for k in opened.get("by", ()) if limited and k != sender]}
+        self._meta.pop(_MADE_BY, None)
+        self._meta[_OPENED] = {"at": time.time(), "name": self.name, "by": []}
         self._save()
         return True
 
@@ -669,6 +667,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         if sender is not None and self.owner_only():
             stats.update(self._vectors_for_others())
         return self._detail(stats, self._meta, self.dir, left_out, sender)
+
+    def folders_for(self, sender: Optional[str]) -> list:
+        """``roots()`` as far as the key *sender* is told of them (``_folders_for``)."""
+        return self._folders_for(self._meta, sender)
 
     def _vectors_for_others(self) -> dict:
         """``has_vectors`` and ``vector_dim`` of ``stats()`` without the documents only the

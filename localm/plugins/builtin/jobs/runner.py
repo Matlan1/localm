@@ -929,6 +929,10 @@ def _run_rag(job: Job) -> str:
         # recorded as an error rather than a quiet success. The next tick re-walks the
         # same folders.
         raise JobError(f"{e} The next scheduled run will pick this up.") from e
+    told = coll.folders_for(sender)
+    result["roots"] = told
+    for kind in ("unavailable_roots", "blocked_roots"):
+        result[kind] = [r for r in result[kind] if r["root"] in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
     if result["roots"] and len(skipped) >= len(result["roots"]):
         why = "; ".join(f"{r['root']}: {r['reason']}" for r in skipped[:5])

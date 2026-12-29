@@ -48,8 +48,8 @@ _SENT_BY = "sent_by"
 # In a docs entry: the key (``principal_id``) that brought the document, whether that key
 # may change only what it added, and the file name it was sent under when the document has
 # another. In meta.json: the key that made the collection, and, of one that a key deleted
-# or made although it was there with only documents that key is not shown, {"by": the keys
-# it is open to, "at": when first, "name": as typed}.
+# or made although it was there with only documents that key is not shown, {"by": [the key
+# that made it], empty when it was deleted, "at": when, "name": as typed}.
 _BY = "by"
 _LIMITED = "limited"
 _SENT_AS = "sent_as"
@@ -539,13 +539,13 @@ class _CollectionLeftOut:
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when it holds only
         documents that key is not shown, and not when it is empty and a key deleted it,
-        unless the key made one of this name since."""
+        unless a key made one of this name since."""
         return self._shown_in(self._meta, sender)
 
     @classmethod
     def _shown_in(cls, meta: dict, sender: Optional[str]) -> bool:
         docs, opened = meta.get("docs"), opened_block(meta)
-        if sender is None or not isinstance(docs, dict) or sender in opened.get("by", ()):
+        if sender is None or not isinstance(docs, dict) or opened.get("by"):
             return True
         return len(cls._hidden_in(meta, sender)) < len(docs) if docs else not opened
 
