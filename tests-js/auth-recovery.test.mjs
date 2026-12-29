@@ -485,3 +485,31 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
   await p.poll();
   assert.equal(said(), "", "the old server answers again: the sentence goes");
 });
+
+test("RESTART: while the server says why the new one has not started, the overlay says it",
+     async () => {
+  const state = { waiting: "No such file or directory", instanceId: "old-proc" };
+  const fetchImpl = async (url) => {
+    if (String(url) === "/whoami") {
+      return { ok: true, status: 200, text: async () => "",
+        json: async () => ({ instance_id: state.instanceId, restart_waiting: state.waiting }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ models: [] }), text: async () => "" };
+  };
+  const { window } = loadApp({ fetchImpl, shellToken: SHELL });
+  await bootSettled(window);
+  const p = armPoll(window);
+  window.onServerUnreachable({ priorInstanceId: "old-proc" });
+  const said = () => window.document.querySelector("#reconnect-overlay .reconnect-note").textContent;
+
+  await p.poll();
+  assert.match(said(), /No such file or directory/);
+  assert.equal(p.reloadDecisions, 0);
+
+  state.waiting = undefined;
+  await p.poll();
+  assert.equal(said(), "");
+  state.instanceId = "new-proc";
+  await p.poll();
+  assert.equal(p.reloadDecisions, 1);
+});
