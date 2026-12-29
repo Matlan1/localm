@@ -340,11 +340,12 @@ def test_exactly_this_call_of_another_tool_counts_its_timeout(tmp_path, monkeypa
         assert len(person.seen) == asked
 
 
-def test_another_folder_asks_again(tmp_path, monkeypatch):
+@pytest.mark.parametrize("setup", [_data, _outside])
+def test_another_folder_asks_again(tmp_path, monkeypatch, setup):
     person = _Person(always=True)
     agent = _made(tmp_path, person)
-    _data(monkeypatch, agent)
-    assert _does(agent, *SHELL).ok
+    setup(monkeypatch, agent)
+    assert _does(agent, *SHELL).ok and _does(agent, *SHELL).ok and len(person.seen) == 1
     (tmp_path / "other").mkdir()
     agent.set_cwd(tmp_path / "other")
     assert _does(agent, *SHELL).ok and len(person.seen) == 2
