@@ -60,6 +60,12 @@ async function boot() {
     fire("chat-input", "input");
     $("chat-send").click();
   };
+  // While a reply runs the button is Stop; Enter puts the message in the queue.
+  const enter = (text) => {
+    $("chat-input").value = text;
+    fire("chat-input", "input");
+    $("chat-input").dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  };
   const make = async (name) => {
     await sleep(5);
     $("new-conv").click();
@@ -96,7 +102,7 @@ async function boot() {
     return release;
   };
   const words = async (w, stop) => { push(data(w, stop)); if (stop) push(null); await sleep(200); };
-  return { win, $, s, a, b, open, send, startLoad, rows, words, button };
+  return { win, $, s, a, b, open, send, enter, startLoad, rows, words, button };
 }
 
 const A = ["You: inA", "old: ok"];
@@ -144,7 +150,7 @@ test("another chat opened after the request left: the running reply is there aga
   assert.deepEqual(c.rows(), B);
   await c.open(c.a);
   assert.deepEqual(c.rows(), [...A, "You: hi", "old: W1"]);
-  c.send("later");
+  c.enter("later");
   await sleep(50);
   assert.deepEqual(c.rows(), [...A, "You: hi", "old: W1", "You: later"], "above the message that waits");
   assert.equal(box.querySelectorAll(".msg-row.queued").length, 1);
@@ -162,7 +168,7 @@ test("a reply that starts late stands above a message that waits", async () => {
   await sleep(50);
   c.send("hi");
   await sleep(50);
-  c.send("later");
+  c.enter("later");
   await sleep(50);
   release();
   await sleep(300);
@@ -235,7 +241,7 @@ test("Stop while another chat is on screen leaves nothing there", async () => {
   assert.equal(c.win.chat.busy, false);
   await c.open(c.a);
   assert.equal(c.rows().length, 4);
-  assert.match(c.rows()[3], /^old: W1\s+\[/);
+  assert.match(c.rows()[3], /^old: W1\s+\*?\[stopped\]/);
 });
 
 test("searching knowledge and a failed load show in their own chat only", async () => {
@@ -351,7 +357,7 @@ test("a picture that is ready first leaves the running reply on screen", async (
   assert.deepEqual(c.rows().slice(-2), ["old: a picture", "old: W1"]);
   c.$("chat-send").click();
   await sleep(150);
-  assert.match(c.rows().at(-1), /^old: W1\s+\[/);
+  assert.match(c.rows().at(-1), /^old: W1\s+\*?\[stopped\]/);
   assert.equal(c.rows().filter((r) => r.includes("W1")).length, 1);
 });
 
