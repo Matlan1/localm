@@ -315,7 +315,7 @@ def test_one_that_has_ended_and_is_still_listed_has_the_labels_read_again(monkey
                 rows[ended.pid] = (os.getpid(), procs._number(own[1]), "")
             return rows
         monkeypatch.setattr(procs, "_table", table)
-        as_another_job(procs._table)
+        as_another_job(lambda: (procs._table(), procs._table()))
         procs.find_labelled({procs.new_label(): own[1]}, ())
         assert len(asked) == 2
     finally:
