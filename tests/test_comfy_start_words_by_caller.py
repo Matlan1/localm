@@ -94,7 +94,7 @@ def _outcome(monkeypatch, outcome, folder):
         running.append(argv)
         out = kw.get("stdout")
         if hasattr(out, "write"):
-            out.write(f"{folder}/main.py token=CONSOLE-SECRET\n".encode())
+            out.write(f"{folder}/main.py token=CONSOLE-SECRET\n")
             out.flush()
         return _Program(None if outcome == "up" else 1)
 
