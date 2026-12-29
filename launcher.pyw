@@ -649,11 +649,11 @@ class Launcher(tk.Tk):
         self._start_model = start_model_setting()
         self._remembered_model = saved.get("model", "")
         self._start_note = ""   # says that the model set in Settings is gone
+        self._display_to_name: dict = {}
         self.model = tk.StringVar(value=self._model_to_show())
         # The dropdown shows model_display_name() entries; self.model always
         # holds the registered name.
         self.model_display = tk.StringVar(value=self.model.get())
-        self._display_to_name: dict = {}
         self._model_scan: dict = {}
         self.debug = tk.BooleanVar(value=saved.get("debug", False))
         self.keep_diagnostics = tk.BooleanVar(
@@ -1074,11 +1074,16 @@ class Launcher(tk.Tk):
         self._model_changed()
 
     def _model_to_show(self) -> str:
-        """The model a fresh window shows: the one set in Settings, or none. Chat and the
-        coder need a model and show the remembered one when none is set."""
-        if self._start_model.startswith(":"):
-            return NO_MODEL_LABEL if self.mode.get() in ("gui", "serve") else self._remembered_model
-        return self._start_model or self._remembered_model
+        """The model the window shows until the user picks one: the one set in Settings, or
+        none. Chat and the coder need a model and show the remembered one when none is set
+        and it is still in the list."""
+        if not self._start_model.startswith(":"):
+            return self._start_model
+        kept = self._remembered_model
+        gone = self._display_to_name and kept not in self._display_to_name.values()
+        if not kept or gone or self.mode.get() in ("gui", "serve"):
+            return NO_MODEL_LABEL
+        return kept
 
     def _model_picked(self, _event=None) -> None:
         """The user chose a dropdown entry: store the registered name. Any but the model
@@ -1650,9 +1655,11 @@ class Launcher(tk.Tk):
         if auto_keyed is None:
             return
 
+        if self.model.get() != NO_MODEL_LABEL:
+            self._remembered_model = self.model.get()
         settings_problem = save_settings({
             "mode": self.mode.get(),
-            "model": self.model.get(),
+            "model": self._remembered_model,
             "debug": self.debug.get(),
             "keep_diagnostics": self.keep_diagnostics.get(),
             "port": self.port.get(),

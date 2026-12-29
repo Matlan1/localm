@@ -309,6 +309,33 @@ def test_the_menu_picks_none_by_itself(launcher, models, monkeypatch, tmp_path, 
         app.destroy()
 
 
+def test_the_menu_keeps_the_model_of_the_chat_over_a_launch_without_one(launcher, models, monkeypatch, tmp_path):
+    import json
+    models("alpha", "beta")
+    started = []
+    monkeypatch.setattr(launcher, "_spawn_detached", lambda cmd, **kwargs: started.append(cmd))
+    monkeypatch.setattr(launcher.Launcher, "_save_access", lambda self: False)
+    monkeypatch.setattr(launcher.Launcher, "_save_privacy_config", lambda self: None)
+    app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "beta", "keep_open": True})
+    try:
+        app._launch()
+        assert len(started) == 1 and "beta" not in started[0]
+        assert json.loads((tmp_path / "launcher.json").read_text(encoding="utf-8"))["model"] == "beta"
+        app.mode.set("chat")
+        app._on_mode_change()
+        assert _args(app)[:2] == ["run", "beta"]
+        for gone in (["alpha"], []):
+            models(*gone)
+            app.mode.set("gui")
+            app._on_mode_change()
+            app._refresh_models()
+            app.mode.set("chat")
+            app._on_mode_change()
+            assert app.model.get() == launcher.NO_MODEL_LABEL and app._build_command() is None, "a removed one"
+    finally:
+        app.destroy()
+
+
 def test_the_menu_remembers_a_model_for_the_chat_only(launcher, models, monkeypatch, tmp_path):
     models("alpha", "beta")
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "chat", "model": "beta"})

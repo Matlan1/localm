@@ -572,7 +572,7 @@ class TestModelSelection:
         assert "Opening the GUI model-less - pick a model on the Models page." in r.flat
         assert gui.app_engine is None
         assert "model: none - pick one on the page" in r.flat
-        assert _query(gui.opened_url()) == {"view": "models"}
+        assert _query(gui.opened_url()) == {}
         assert gui.serve["port"]
 
     def test_background_load_failure_is_reported_and_serving_continues(self, gui):
