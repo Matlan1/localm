@@ -63,7 +63,7 @@ def test_every_uv_localm_starts_accepts_either_store_unless_the_person_chose(
 
     monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: tmp_path)
-    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root: "uv")
+    monkeypatch.setattr("localm.uv_tool.own_uv", lambda root: "uv")
     monkeypatch.setattr(toolchains.subprocess, "run", run)
     with pytest.raises(toolchains.ToolchainError, match="stopped here"):
         toolchains.install_python("3.12")

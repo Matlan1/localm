@@ -867,10 +867,9 @@ def test_installing_python_runs_uv_with_its_files_in_localms_home(tmp_path, monk
     monkeypatch.setattr(toolchains.subprocess, "run", run)
     monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: home)
-    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root: "/bin/uv")
-    monkeypatch.setattr(toolchains, "installed_pythons", lambda refresh=False, exclude=None: (
-        Toolchain("python", "/x/python", "3.11.9", "localm home"),))
-    toolchains.install_python("3.11")
+    monkeypatch.setattr("localm.uv_tool.own_uv", lambda root: "/bin/uv")
+    monkeypatch.setattr(toolchains, "_home_pythons", lambda: [("3.12.1", "/x/other"), ("3.11.9", "/x/python")])
+    assert toolchains.install_python("3.11") == Toolchain("python", "/x/python", "3.11.9", "localm home")
     (argv, kwargs), = calls
     assert {"--no-config", "--no-bin", "--no-registry"} <= set(argv)
     assert argv[argv.index("--install-dir") + 1] == str(home / "python")
@@ -1179,7 +1178,7 @@ def test_the_python_scan_never_runs_a_python_inside_the_project(tmp_path, monkey
     ran = []
     monkeypatch.setattr(toolchains, "probe_version", lambda name, path: ran.append(path) or "3.12.1")
     monkeypatch.setattr(toolchains, "_run", lambda argv, **k: ran.append(argv[0]) or (0, ""))
-    monkeypatch.setattr(toolchains, "_uv_pythons", lambda: [])
+    monkeypatch.setattr(toolchains, "_uv_pythons", lambda exclude=None: [])
     monkeypatch.setattr(toolchains, "_home_pythons", lambda: [])
     monkeypatch.setenv("PATH", str(scripts))
     assert toolchains.installed_pythons(refresh=True, exclude=project) == ()
@@ -1239,7 +1238,7 @@ def test_uv_lists_pythons_without_its_config_and_with_its_cache_in_the_home(tmp_
     home = tmp_path / "home" / "toolchains"
     seen = []
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: home)
-    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root: "/bin/uv")
+    monkeypatch.setattr("localm.uv_tool.own_uv", lambda root: "/bin/uv")
     monkeypatch.setattr(toolchains, "_run", lambda argv, **k: seen.append(argv) or (0, "[]"))
     assert toolchains._uv_pythons() == []
     argv, = seen
@@ -1364,13 +1363,13 @@ def test_an_installed_python_is_seen_by_every_project_at_once(tmp_path, monkeypa
     real_probe = toolchains.probe_version
     monkeypatch.setattr(toolchains, "toolchains_home", lambda: home)
     monkeypatch.setattr(toolchains, "_py_launcher", lambda exclude=None: [])
-    monkeypatch.setattr(toolchains, "_uv_pythons", lambda: [])
+    monkeypatch.setattr(toolchains, "_uv_pythons", lambda exclude=None: [])
     monkeypatch.setattr(toolchains, "_path_pythons",
                         lambda exclude=None: [(_OWN + ".0", sys.executable)])
     monkeypatch.setattr(toolchains, "probe_version", lambda name, path: (
         "3.11.9" if Path(path) == exe else real_probe(name, path)))
     monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
-    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root: "/bin/uv")
+    monkeypatch.setattr("localm.uv_tool.own_uv", lambda root: "/bin/uv")
 
     def uv_install(argv, **kwargs):
         exe.parent.mkdir(parents=True, exist_ok=True)

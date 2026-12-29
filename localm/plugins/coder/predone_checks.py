@@ -273,16 +273,16 @@ def _start_of(cwd: Path, linter: languages.Linter) -> Optional[list[str]]:
 
 def project_linters(cwd: Path, files: Iterable[str] = ()) -> list[str]:
     """The configured linters of the project in *cwd*, of its parts and of those the *files* lie in that run code of the
-    project (``Linter.code``) and can be started."""
+    project (``Linter.code``) or are a program of it (``of_project``) and can be started."""
     from .langdetect import find_subprojects
+    from .toolchains import of_project
     cwd = Path(cwd).resolve()
     found = []
     for root in dict.fromkeys((cwd, *(cwd / part for part in find_subprojects(cwd)), *_by_part(cwd, list(files)))):
         for name in configured_linters(root):
             with contextlib.suppress(NotRunnable):
-                start, code = _start_of(root, _BY_NAME[name]), _BY_NAME[name].code
-                if start and (code == "always" or "-m" in start or code == "inside" and any(
-                        path.is_relative_to(cwd) for path in (Path(os.path.abspath(start[0])), Path(start[0]).resolve()))):
+                start = _start_of(root, _BY_NAME[name])
+                if start and (_BY_NAME[name].code == "always" or "-m" in start or of_project(start[0], cwd)):
                     found.append(name)
     return list(dict.fromkeys(found))
 
