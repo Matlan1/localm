@@ -127,6 +127,9 @@ _MODAL = re.compile(r"\b(?:soll\w*|muss|mussen|darf|durfen|kann|konnen|debe|debe
 _OTHER = re.compile(r"\b(?:den|einen|el|un|le|l')(?!\w)")
 # The verb form of the order is also the one of "he runs" or "I run".
 _ALSO_HE = re.compile(r"no (?:me |l[ao]s )?(?:ejecute|corra|lance|inicie|pase)\b|(?:ne |n')?(?:les |la )?(?:re)?(?:lance|execute|demarre)\b")
+# A Spanish form that only "you" has.
+_ONLY_YOU = re.compile(r"no (?:me |l[ao]s? )?(?:ejecutes|corras|lances|inicies|arranques|pases)\b")
+_THAT = re.compile(r"\bque,? (?:por favor,? )?$")
 _WHO = re.compile(r"\b(?:ich|wir|que|qu|qui|yo|je|ou|donde|cuy[ao])\b|^(?:ist|sind|war|hat|haben|gibt|kommt|fehlt)\b")
 _BREAK = re.compile(r"(?:[,;:] ?|\b(?:et|mais|y|pero|puis|luego|alors|surtout|por favor),? )+")
 _NO_NEED = re.compile(r"(?:no (?:hace|es|nec|tien|hay)|(?:tu n'as |vous n'avez |il n'y a |ce n'est )?pas (?:besoin|la peine)|inutile|du (?:brauchst|musst))")
@@ -173,7 +176,7 @@ def orders(sentence: str) -> Iterator[Said]:
             next_part = bool(work and first and first.end() == start)
             asked = _ASKING.search(text, max(0, start - 15), start) or next_part and text.startswith(("veuillez", "merci de"), begins)
             if start > begins and (_INFINITIVE.match(order) and (not asked or modal and modal.start() < start)
-                                   or who and who.start() < start or _ALSO_HE.match(order) and not next_part):
+                                   or who and who.start() < start and not (_ONLY_YOU.match(order) and not _THAT.search(text, max(0, start - 20), start)) or _ALSO_HE.match(order) and not next_part):
                 continue
             if _NO_NEED.match(order) and _PURPOSE.match(text, found.end()) or text[:1] in "-*" and _INFINITIVE.match(order):
                 continue

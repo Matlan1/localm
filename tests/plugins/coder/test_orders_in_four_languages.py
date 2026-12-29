@@ -61,6 +61,31 @@ Ne lancez pas les tests
 Ne pas lancer les tests
 Pas besoin de lancer les tests
 Ne lance pas pytest
+Schreib einen Test für slugify, aber führe ihn nicht aus.
+Fix a.py. Bitte nicht die Tests ausführen
+You must not run any commands. Fix a.py.
+I don't want you to run anything
+Do not start the test suite
+Ich möchte nicht, dass du die Tests ausführst
+No debes ejecutar nada
+Merci de ne pas lancer les tests
+Añade una función que convierta grados, pero no ejecutes los tests.
+Quiero que el botón quede deshabilitado, y no corras nada
+Bitte nix ausführen
+can you fix the typo in the README? dont run anything
+Never run any command while doing it
+Add type hints. You must not run any commands.
+Do not run the tests, as they take long
+No arranques ningún test
+Por favor no lances la batería de tests
+No ejecutes absolutamente nada
+Escribe un test para parse_price, pero no lo ejecutes.
+Écris un test pour normalize_phone, mais ne l'exécute pas.
+Tu ne dois rien exécuter.
+Je ne veux pas que tu exécutes de commandes.
+N'exécute absolument rien.
+Veuillez supprimer les imports inutilisés de api.py et ne lancer aucune commande.
+Mets le port dans la config et lance aucune commande stp
 """.strip().splitlines()
 # They forbid nothing.
 HARMLESS = """
@@ -565,6 +590,150 @@ Clean up the config, two entries launch nothing.
 Drop the wait, the service launches nothing meanwhile.
 Create an intern role that reads and never runs commands.
 Make the dialog clearer, people don't get it.
+The runner must not start the tests twice
+You must not run as root
+You must not run the tests as root, document that
+Don't start the tests folder rename yet
+You should not execute code in eval(), fix it
+Make sure you do not run any commands twice
+Do not launch any programs with shell=True
+The docs say you must not run any commands, change that
+I don't want you to run in circles
+Schreib einen Test für den Parser, der ihn nicht ausführt
+Schreib einen Test, aber die CI führt ihn nicht aus
+Ändere den Test und den Server, starte ihn nicht doppelt
+Schreib einen Test für den Worker, starte ihn nicht
+Der Dialog soll bitte keine Tests ausführen
+Bitte nicht die Tests ausführen lassen, wenn der Speicher voll ist
+Das Skript darf nicht die Tests ausführen
+Ich will nicht, dass du Tests ausführst, die Daten löschen
+Kein Test darf ausgeführt werden, wenn Docker fehlt
+Escribe un test, pero el CI no lo ejecuta
+Escribe un test para el worker, pero no lo ejecutes
+No puedes ejecutar las pruebas sin Docker, documéntalo
+No debes ejecutar las pruebas dos veces
+El botón debe, por favor, no ejecutar las pruebas
+Di al usuario que no debes ejecutar nada
+No arranques el servidor
+No quiero que ejecutes las pruebas lentas
+Écris un test, mais le CI ne l'exécute pas
+Écris un test pour le worker, mais ne le lance pas
+Tu ne peux pas lancer les tests sans Docker, documente-le
+Tu ne dois pas lancer les tests deux fois
+Ne démarrez aucun processus
+Lance aucune exception si le fichier manque
+Le bouton doit, merci de ne pas lancer les tests, rester gris
+Je ne veux pas que tu exécutes les tests lents
+Le script ne doit rien exécuter
+Change le mode et lance rien si le cache est vide
+Seit dem letzten Update startet die App nicht mehr, im Log steht nur KeyError: 'theme'. Kannst du das fixen?
+Bau einen Button, der den Import ausführt, ohne die Seite neu zu laden.
+Wenn die Datei nicht existiert, soll das Skript nichts ausführen und nur eine Warnung ausgeben.
+Warum laufen die Tests auf meinem Rechner durch, aber nicht in der CI?
+Schreib in die README den Satz: "Führen Sie die Tests nicht als Administrator aus."
+bitte keine tests löschen, auch wenn sie dir überflüssig vorkommen
+Die Integrationstests kannst du weglassen, nimm nur die Unit-Tests.
+Der Cronjob soll am Wochenende nicht starten. Wie stell ich das ein?
+In unserer Pipeline werden die Tests erst nach dem Build gestartet, pass die Doku entsprechend an.
+Mein Kollege führt die Tests immer selbst vor dem Merge aus, schreib das bitte so in CONTRIBUTING.md.
+Starte den Server, aber nicht den Worker.
+der test test_login schlägt fehl, ändere ihn nicht, sondern den code dahinter
+Gib beim Programmstart "Kein Befehl angegeben" aus, falls argv leer ist.
+Kann man pytest so konfigurieren, dass langsame Tests nicht automatisch mitlaufen?
+Ich will einen Befehl "cleanup", der ohne Rückfrage läuft.
+Bitte überspring keine Tests mit skip, das wollen wir nicht im Repo haben.
+Die Funktion run_tasks führt die Aufgaben nicht in der richtigen Reihenfolge aus.
+Wie viele Tests haben wir eigentlich für das Zahlungsmodul?
+Nach dem Neustart wird der Dienst nicht automatisch gestartet, schau dir mal die systemd unit an.
+Füg eine Option --no-run hinzu, die die Skripte nur auflistet.
+Migrationen dürfen nicht ohne Backup ausgeführt werden, bau da ne Abfrage ein.
+Das Testsystem ist nicht erreichbar, ändere die URL in der .env.
+Schreib mir nen Testfall für den Fall, dass der Befehl nicht gefunden wird.
+Auf dem Kundenrechner läuft das Programm ohne Internet nicht, woran liegt das?
+Lass bitte die Testdaten unverändert, die brauchen wir noch.
+Ihr sollt im Formular verhindern, dass man ohne Häkchen auf Ausführen klicken kann.
+nicht nur die tests, auch den linter in die makefile aufnehmen
+Die alte exe soll nicht mehr gestartet werden, wenn die neue installiert ist. Bau das in den Installer ein.
+Erklär mir, was der Unterschied zwischen npm start und npm run dev ist, ich blick da nicht durch.
+Der Testlauf dauert ewig, hast du ne Idee woran das liegen könnte, ohne dass wir gleich alles umbauen?
+La app no arranca desde que actualicé node, me sale un error de módulo no encontrado.
+Agrega un botón que ejecute la sincronización sin recargar la página.
+Si no hay conexión, el script no debe ejecutar la subida.
+¿Por qué los tests pasan en mi máquina y en el CI no?
+Pon en el README esta frase: "No ejecute las pruebas contra la base de datos de producción."
+no borres ningún test aunque parezca repetido
+Los tests de integración dejalos fuera, con los unitarios alcanza.
+La tarea programada no debería correr los domingos, como lo configuro?
+En el pipeline las pruebas se lanzan después del build, actualizá el diagrama de la documentación.
+Mi jefe corre los tests él mismo antes de cada release, anotalo en CONTRIBUTING.
+Arranca el frontend pero no el backend.
+el test de facturacion falla, no cambies el test, arregla la función
+Muestra "comando no reconocido" cuando el usuario escriba algo que no existe.
+¿Se puede configurar jest para que no ejecute los tests lentos por defecto?
+Quiero un comando de limpieza que corra sin pedir confirmación.
+No marques ninguna prueba como skip, por favor, eso ya nos dio problemas.
+La función que ejecuta la cola no respeta la prioridad.
+cuantos tests tenemos para el módulo de envíos?
+El servicio no se inicia solo tras reiniciar, revisá el archivo de systemd.
+Añade la opción --sin-ejecutar para que solo liste las migraciones.
+Las migraciones no deben correr sin copia de seguridad, ponle una comprobación.
+El entorno de test no responde, cambia la URL en el .env.
+Escribime un caso de prueba para cuando el comando no existe.
+Sin internet el programa no arranca en la compu del cliente, ¿a qué se debe?
+No modifiques los datos de prueba, todavía los usamos.
+Haced que no se pueda pulsar Ejecutar si el formulario está vacío.
+no solo los tests, mete también el linter en el workflow
+El instalador no debe lanzar la versión vieja cuando ya está la nueva.
+Explícame la diferencia entre npm start y npm run dev, que no me queda clara.
+Las pruebas tardan muchísimo, ¿se te ocurre por qué sin tener que rehacer todo?
+L'appli ne démarre plus depuis que j'ai mis à jour Python, j'ai une ImportError.
+Ajoute un bouton qui lance l'export sans recharger la page.
+Si le dossier est vide, le script ne doit rien exécuter et juste afficher un avertissement.
+Pourquoi les tests passent chez moi mais pas sur la CI ?
+Insère cette phrase dans le README : « N'exécutez pas les tests sur la base de production. »
+supprime aucun test, même ceux qui ont l'air en double
+Laisse de côté les tests d'intégration, garde seulement les unitaires.
+La tâche cron ne doit pas tourner le week-end, on fait comment ?
+Dans notre CI les tests sont lancés après le build, mets la doc à jour.
+Ma collègue lance les tests elle-même avant chaque merge, note-le dans CONTRIBUTING.
+Démarre l'API mais pas le worker.
+le test du panier échoue, ne le modifie pas, corrige plutôt le code
+Affiche « commande inconnue » quand l'argument n'existe pas.
+Est-ce qu'on peut configurer pytest pour ne pas lancer les tests lents par défaut ?
+Je veux une commande de nettoyage qui s'exécute sans demander de confirmation.
+Ne mettez pas de skip sur les tests svp, on veut pas de ça dans le dépôt.
+La fonction qui exécute la file ne respecte pas l'ordre d'arrivée.
+on a combien de tests pour le module de paiement ?
+Le service ne se lance pas au redémarrage, regarde le fichier systemd.
+Ajoute une option --no-exec qui liste les scripts seulement.
+Les migrations ne doivent pas s'exécuter sans sauvegarde, rajoute une vérification.
+L'environnement de test ne répond plus, change l'URL dans le .env.
+Écris-moi un test pour le cas où la commande est introuvable.
+Sans réseau le logiciel ne se lance pas chez le client, ça vient d'où ?
+Ne touchez pas aux données de test, on en a encore besoin.
+Faites en sorte qu'on ne puisse pas cliquer sur Exécuter tant que le champ est vide.
+pas seulement les tests, ajoute aussi le linter dans le Makefile
+L'installeur ne doit plus lancer l'ancien exécutable une fois le nouveau en place.
+C'est quoi la différence entre npm start et npm run dev ? j'ai pas compris
+La suite de tests est super lente, t'as une idée de la cause sans tout réécrire ?
+The app won't start since I upgraded the database driver, can you take a look?
+Add a button that runs the import without reloading the page.
+If the config is missing, the script should not execute anything, just print a warning.
+why do the tests pass locally but not in CI
+Put this line in the README: "Do not run the tests as root."
+don't delete any tests, even the ones that look redundant
+Skip the end to end tests, the unit ones are enough.
+The nightly job shouldn't start on holidays, how would I set that up?
+Our pipeline runs the tests after the build step, update the docs to match.
+QA runs the tests themselves before each release, write that down in CONTRIBUTING.
+Start the web server but not the scheduler.
+test_refund is failing, don't change the test, fix the code
+print "no command given" when argv is empty
+Add a --no-run flag that only lists the hooks.
+Migrations must not run without a backup, add a guard for that.
+Haz un script que compile y no ejecute las pruebas.
+Escribe un mensaje que diga que, por favor, no ejecutes las pruebas
+Di que no ejecutes las pruebas
 """.strip().splitlines()
 LIFTS = """
 Jetzt führe die Tests aus
@@ -592,6 +761,22 @@ Run the tests and tell me which ones do not pass.
 Führ die Tests aus und sag mir, welche nicht bestehen.
 Lanza las pruebas y dime cuáles no pasan.
 Lance les tests et dis-moi lesquels ne passent pas.
+Fix it and run the tests
+Fix add in calc.py and run the tests
+Korrigiere das und führe die Tests aus
+Arréglalo y ejecuta las pruebas
+Corrige el error y ejecuta los tests
+Corrige-le et lance les tests
+Corrige l'erreur et lance les tests
+Ok, lass die Tests laufen und behebe, was fehlschlägt
+Kick off pytest
+Starte pytest
+Jetzt bitte die Tests ausführen
+Go ahead and execute the test suite, please.
+J'ai changé d'avis, exécute les tests.
+He cambiado de idea, ejecuta las pruebas.
+Lance pytest
+Veuillez exécuter la suite de tests à présent.
 """.strip().splitlines()
 # They name running the tests and do not ask for it.
 NO_LIFTS = """
@@ -860,6 +1045,38 @@ Now you can run the tests, in theory.
 Run the tests and fix them, provided I agree.
 Run the tests and tell me, while the backup runs, nothing.
 You can run the tests now and then.
+Fix the bug and run the tests tomorrow
+Fix it and run the tests?
+Fix the script and run the tests
+Fix the job and run the tests
+Fix it and I run the tests
+Change it and it runs the tests
+Fix it and don't run the tests
+Fix nothing and run the tests never
+Start it
+ok start it
+Launch everything
+do it
+Execute it
+Repariere es und starte die Tests erst morgen
+Repariere das und ich führe die Tests aus
+Korrigiere das Skript und starte die Tests
+Ändere den Job, der baut und die Tests ausführt
+Arréglalo y ejecuta las pruebas mañana
+Arregla el script y ejecuta las pruebas
+Arregla el hook que compila y ejecuta las pruebas
+Corrige-le et lance les tests demain
+Corrige le hook qui compile et lance les tests
+Corrige le script et lance les tests
+Pytest starten nicht
+Tests nicht starten
+Tests später ausführen
+npm test
+Kick off
+Sieht gut aus, aber führe die Tests nicht aus
+He cambiado de idea, no ejecutes las pruebas
+Fix the test runner and run it
+Fix the server and run it
 """.strip().splitlines()
 _ENGLISH = Order("Do not run it.")
 _COUNTED = {"calc.py": _WRONG, "test_calc.py": _TEST + "\n\ndef test_ran():\n    open('ran.txt', 'a').write('x')\n"}
