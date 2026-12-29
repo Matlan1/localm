@@ -143,7 +143,9 @@ export function createComfyCard(media, log, again = null) {
     const offers = OFFERS[found.reason];
     const own = offers.includes("own") && mayDo("settings") ? await _own() : null;
     const noStart = found.reason === "noStart";
-    const why = !noStart ? found.reason : found.folder ? "noFile" : mayDo("settings") ? "noStart" : "noStartHere";
+    // Without the owner's facts the event has no command to show.
+    const why = !noStart ? (found.reason === "cannotStart" && !found.command ? "cannotStartHidden" : found.reason)
+      : found.folder ? "noFile" : mayDo("settings") ? "noStart" : "noStartHere";
     begin(`comfyCard.title.${media}`);
     say(`comfyCard.why.${why}`, { ...found, url: found.api_url, count: found.seconds });
     const warning = el("p", "load-notice-reason");

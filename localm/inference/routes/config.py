@@ -754,7 +754,7 @@ def register(app: FastAPI, ctx) -> None:
         return {"ok": ok, "message": message}
 
     @app.post("/v1/comfy/restart", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def post_comfy_restart():
+    async def post_comfy_restart(request: Request):
         """Restart the ComfyUI localm launched: stop it, then launch it again
         with the configured launch command and working folder. Returns
         ``{ok, message}``; 504 if the restart times out."""
@@ -768,4 +768,5 @@ def register(app: FastAPI, ctx) -> None:
             ok, message = await run_in_threadpool_bounded(restart_comfy, timeout=budget)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Restarting ComfyUI timed out: {e}") from e
-        return {"ok": ok, "message": message}
+        from localm.inference.http_server import path_formatter
+        return {"ok": ok, "message": path_formatter(request)(message)}

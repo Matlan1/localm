@@ -6174,6 +6174,7 @@ export const I18N_EN = {
   "comfyCard.why.ended": "The start file of ComfyUI stopped with an error (code {code}).",
   "comfyCard.why.stopped": "ComfyUI was stopped before it had finished starting.",
   "comfyCard.why.cannotStart": "The command that starts ComfyUI could not be run: {command}. Correct \"ComfyUI launch command\".",
+  "comfyCard.why.cannotStartHidden": "The command that starts ComfyUI could not be run.",
   "comfyCard.why.tooSlow": "ComfyUI did not answer within {count} seconds. The first start can take longer, or ComfyUI has stopped with an error.",
   "comfyCard.folder": "Choose the ComfyUI folder",
   "comfyCard.use": "Use LocaLM's own ComfyUI",
