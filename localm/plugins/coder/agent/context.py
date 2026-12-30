@@ -2121,12 +2121,14 @@ ws     ::= [ \t\n\r]*
     def _compact_after_overflow(self) -> bool:
         """Compact after the server refused the prompt as too long for the
         window: down to the low bound of the reported window, else of the
-        current expected prompt halved. Returns True when the history
-        changed."""
+        current expected prompt halved. The line numbers of reads go whatever
+        room they make. Returns True when the history changed."""
         self._usage_base = None
+        before = list(self._messages)
         window = self._known_ctx_window() or max(1, self._prompt_tokens_estimate() // 2)
         _high, low = self._compaction_bounds(window)
-        return self._compact_to(low, window)
+        self._take_numbers_out(0, window)
+        return self._compact_to(low, window) or any(a is not b for a, b in zip(before, self._messages, strict=False))
 
     # Tool-call wrapper markers, canonical and mangled finetune variants
     _TC_OPENERS = ("<tool_call", "<|tool_call")

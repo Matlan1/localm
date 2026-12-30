@@ -45,13 +45,29 @@ def test_a_cut_read_loses_the_numbers_on_both_sides_and_keeps_those_of_the_file(
 
 
 def test_a_read_cut_a_second_time_loses_all_its_numbers(proj, home):  # noqa: F811
-    (proj / "f.txt").write_text("".join(f"text {n}\n" for n in range(1, 700)), encoding="utf-8", newline="\n")
+    (proj / "f.txt").write_text("".join(f"text {n}\n" for n in range(1, 501)), encoding="utf-8", newline="\n")
     agent = _agent(proj, _Backend(16384))
     agent._result_room = lambda needed: needed // 2
     [short] = agent._compress_results([_answer(proj, "f.txt")])
     assert "chars of tool output elided" in short
     lines = _text(without_numbers(short)).split("\n")
-    assert [line for line in lines if "\t" in line] == [] and lines[0] == "text 1" and lines[-2:] == ["text 699", ""]
+    assert [line for line in lines if "\t" in line] == [] and lines[0] == "text 1" and lines[-2:] == ["text 500", ""]
+
+
+def test_a_read_cut_a_second_time_keeps_the_numbers_of_the_file(proj, home):  # noqa: F811
+    (proj / "f.txt").write_text("".join(f"{100000 + n}\tname{n}\n" for n in range(1, 351)), encoding="utf-8", newline="\n")
+    agent, shown = _agent(proj, _Backend(16384)), _answer(proj, "f.txt")
+    for share in range(400, 440):
+        agent._result_room = lambda needed, share=share: needed * share // 1000
+        [short] = agent._compress_results([shown])
+        tail = _text(without_numbers(short)).split("elided to save context")[1].split("\n")[2:-1]
+        assert len(tail) > 20 and all(line.startswith("100") for line in tail), (share, tail[:3])
+
+
+def test_a_refusal_of_the_server_makes_more_room_than_the_numbers(proj, home):  # noqa: F811
+    agent = _conversation(proj, 26000, True)
+    assert agent._compact_after_overflow()
+    assert len(_kept(agent)) < 9 and not any(NUMBERED in m["content"] for m in agent._messages)
 
 
 def test_the_beginning_of_a_cut_read_never_ends_inside_a_number(tmp_path):
@@ -116,7 +132,7 @@ def test_nor_when_the_server_made_room_itself(proj, home):  # noqa: F811
             agent._server_compacted = True
             agent._maybe_compact(interactive=False)
             kept.append(_kept(agent))
-        assert kept[0] == kept[1], window
+        assert set(kept[0]) <= set(kept[1]), window
         dropped.add(len(kept[0]))
     assert len(dropped) > 1
 

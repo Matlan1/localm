@@ -112,7 +112,8 @@ def without_numbers(message: str, say: bool = True) -> str:
         for n, line in enumerate(lines):
             one = _read(line)
             elided = elided or not one and _ELIDED in line
-            if one and line.startswith(f"{one.number}\t") and (one.number in (due, behind) or elided and one.number > due):
+            goes_on = elided and one and one.number > due and "".join(lines[n + 1:n + 2]).startswith(f"{one.number + 1}\t")
+            if one and line.startswith(f"{one.number}\t") and (one.number in (due, behind) or goes_on):
                 lines[n], due = one.text, one.number + 1
         reads[at] = before + frame + "\n".join(lines) + end + _WITHOUT
     bare = "".join(reads) + rest
