@@ -942,5 +942,9 @@ def attach_gui(
     # (mount_gui_surface) is idempotent whether the GUI was attached at startup or
     # live on a running api instance.
     app.state.gui_mounted = True
+    # Names the sessions in the model-in-use answers and counts the busy ones
+    # for the restart of a graphics card setup.
+    from localm.inference import http_server as hs
+    hs._coder_session_manager = manager
 
     return manager

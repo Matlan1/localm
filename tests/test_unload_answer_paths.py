@@ -13,6 +13,8 @@ import localm.config as cfg
 from localm import auth
 from localm.inference import http_server as hs
 from localm.plugins.engine import PluginManager
+from localm.plugins.gui import cli as guicli
+from localm.plugins.gui.routes.setup_card import _ends
 from localm.plugins.gui.web import attach_gui
 
 OWNER = "owner-key-answer-paths-0123456789"
@@ -43,6 +45,7 @@ def busy(tmp_path, monkeypatch, close_coder_sessions):
     cfg.save_registry({"m": {"path": str(home / "m.gguf"), "model_type": "llm"}})
     auth.set_api_key(OWNER)
     shared = auth.create_key("shared", ["coder", "models:write"])["key"]
+    monkeypatch.setattr(hs, "_coder_session_manager", None)     # restored after the test
     app = hs.create_app(None)
     PluginManager(app, external_root=tmp_path / "none").install("coder")
 
@@ -58,7 +61,6 @@ def busy(tmp_path, monkeypatch, close_coder_sessions):
         made = client.post("/api/coder/sessions", headers={"Authorization": f"Bearer {OWNER}"}, json={"cwd": str(root)})
         live = app.state.coder_sessions.get(made.json()["id"])
         live.busy, live.model = True, "m"
-        monkeypatch.setattr(hs, "_coder_session_manager", app.state.coder_sessions)   # as mount_gui_surface sets it
         for name, value in (("_engines", {"m": Engine()}), ("_engines_lru", ["m"]),
                             ("_inference_sems", {"m": asyncio.Semaphore(1)}), ("_active_model_name", "m")):
             monkeypatch.setattr(hs, name, value)
@@ -79,3 +81,20 @@ def test_only_the_owner_is_told_the_whole_folder(busy, url, body):
         assert said.status_code == 200, said.text
         assert "a coder session in" in said.text, said.text
         assert (root in said.text) is whole, said.text
+
+
+def test_the_restart_for_a_graphics_card_counts_a_busy_coder_session(busy):
+    client, _, _ = busy
+    assert _ends(client.app.state.jobs, None)["coder"] == 1
+
+
+def test_a_plain_gui_start_knows_the_coder_sessions_of_its_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path))
+    monkeypatch.setattr(cfg, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(hs, "_engine_factory", hs._engine_factory)
+    monkeypatch.setattr(hs, "_coder_session_manager", None)
+    plan = guicli._BindPlan(host="127.0.0.1", from_config=False)
+    plan.port, plan.self_host = 8642, "127.0.0.1"
+    app = guicli._build_app(None, lambda name: None, plan, api_mode=False)
+    assert hs._coder_session_manager is app.state.coder_sessions

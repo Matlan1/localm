@@ -233,11 +233,9 @@ _gpu_coord: Optional[dict] = None
 # The coder plugin's SessionManager, published as a module global (mirroring
 # _gpu_coord above) so a free function like unload_one_model can ask "is any
 # live coder session bound to this model" without needing app/request
-# threaded through it. None until mount_gui_surface() attaches the GUI (a
-# bare create_app() test app, or an --isolated/API-only instance, never
-# mounts it, so this stays None on those). Set alongside the identical
-# app.state.coder_sessions assignment in mount_gui_surface - same object,
-# reachable two ways for two different kinds of caller.
+# threaded through it. None until attach_gui() has added the GUI (a bare
+# create_app() test app or an API-only instance never does, so this stays None
+# on those). The same object as app.state.coder_sessions.
 _coder_session_manager = None
 
 # The running server's HangAlarm instance (see localm.inference._hang_alarm),
@@ -3801,7 +3799,7 @@ async def _wait_for_pin_clear(engine, *, timeout: float = 2.0,
 def _coder_sessions_using(name: str) -> list[str]:
     """Labels for live coder sessions currently BUSY and bound to model
     *name* - informational only, for a confirm_required message. Empty when
-    no coder GUI is mounted (an --isolated/API-only instance never sets
+    no GUI is mounted (an API-only instance never sets
     _coder_session_manager) or none match. Never raises: a best-effort
     attribution probe must not turn an unload into a 500."""
     mgr = _coder_session_manager
@@ -6408,7 +6406,7 @@ def mount_gui_surface(app) -> bool:
 
     If ``attach_gui`` does not return, ``app.router.routes`` and ``app.state`` are
     restored to what they were before the call, and the exception propagates."""
-    global _engine, _coder_session_manager, _gui_mounted_live
+    global _engine, _gui_mounted_live
     if getattr(app.state, "gui_mounted", False):
         return False
 
@@ -6466,7 +6464,6 @@ def mount_gui_surface(app) -> bool:
     # attach_gui re-affirms app.state.gui_mounted; reflect the surface change in
     # discovery so /whoami and the registry report this is now a full instance.
     app.state.coder_sessions = manager
-    _coder_session_manager = manager
     _gui_mounted_live = True
     app.state.instance_mode = "full"
     app.openapi_schema = None   # force the schema to include the new routes
