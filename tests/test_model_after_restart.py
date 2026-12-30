@@ -23,6 +23,7 @@ def server(monkeypatch):
         monkeypatch.setattr(hs, "_loads_in_flight", dict.fromkeys(loading, 1))
         monkeypatch.setattr(hs, "_engines", engines or {})
     monkeypatch.setattr(hs, "_restart_env_before", {})
+    monkeypatch.setattr(hs, "_model_at_restart", None)
     names()
     return names
 
@@ -52,6 +53,7 @@ def test_the_next_server_is_told_what_was_loaded(server, names, told):
     _listed("alpha", "beta", emb="embedding")
     server(**names)
     before = {name: os.environ.get(name) for name in ("LOCALM_RESTART_IN_PROGRESS", hs.RESTART_MODEL_ENV)}
+    hs._note_loaded_model()
     hs._set_restart_env()
     assert json.loads(os.environ[hs.RESTART_MODEL_ENV]) == {
         "model": told[0], "loaded": told[1], "by": _version.AT_START}
@@ -66,9 +68,22 @@ def test_a_model_outside_the_list_goes_by_the_full_path_of_its_file(server):
     assert json.loads(hs.model_for_restart())["model"] == "gone"
 
 
+def test_a_load_that_the_restart_ends_is_told(server, monkeypatch):
+    _listed("alpha")
+    server(loading=["alpha"], last="beta")
+    monkeypatch.setattr(hs, "_end_private_media_runs", server)
+    monkeypatch.setattr(hs, "_mark_fds_noninheritable", lambda: None)
+    told = []
+    monkeypatch.setattr(hs, "_execv_restart", lambda *a, **k: told.append(os.environ[hs.RESTART_MODEL_ENV]))
+    assert hs._do_restart() is True
+    hs._put_restart_env_back()
+    assert [(t["model"], t["loaded"]) for t in map(json.loads, told)] == [("alpha", True)]
+
+
 def test_a_restart_goes_on_when_the_model_cannot_be_told(server, monkeypatch, caplog):
     monkeypatch.setattr(hs, "model_for_restart", lambda: (_ for _ in ()).throw(OSError("held")))
     monkeypatch.setenv(hs.RESTART_MODEL_ENV, "old")
+    hs._note_loaded_model()
     hs._set_restart_env()
     assert hs.RESTART_MODEL_ENV not in os.environ and "could not be told" in caplog.text
     hs._put_restart_env_back()
@@ -81,17 +96,17 @@ def _restarted(gui, model, loaded, *args):  # noqa: F811
 
     def look(app):
         from fastapi.testclient import TestClient
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1") as client:
             health = client.get("/health")
         seen.update(answers=hs._resolve_unnamed_model_name(), active=hs._active_model_name,
-                    health=health.json().get("model"))
+                    health=health.json().get("model"), said=health.text)
     gui.during_serve = look
     done = gui.invoke(*args, "--no-browser")
     assert done.exit_code == 0, done.output
     assert hs.RESTART_MODEL_ENV not in os.environ, "nothing started later inherits it"
     came = [e.display_name for e in gui.engines if e.load_calls]
     assert seen["active"] == (came[0] if came else None)
-    assert seen["health"] == seen["answers"], "/health says what a request would get"
+    assert seen["health"] == seen["answers"], seen["said"]
     return came, seen["answers"]
 
 
