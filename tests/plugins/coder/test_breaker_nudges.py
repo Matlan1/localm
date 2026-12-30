@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -235,6 +236,51 @@ def test_a_model_that_goes_round_in_circles_is_stopped_all_the_same(tmp_path, ri
     result = _run(agent, "Read them again.", [_tc("read_file", path=name) for name in ring * 12])
     assert "circuit breaker: the model repeated essentially the same response" in result
     assert [text for text in _users(agent) if "[loop] Your last 5 replies" in text] and agent.turns < 20
+
+
+def test_a_circle_in_view_is_noticed_at_the_fifth_reply(tmp_path):
+    agent = _read_once(tmp_path, ["a.py", "b.py", "c.py"])
+    _run(agent, "Read them again.", [*[_tc("read_file", path=name) for name in ["a.py", "b.py", "c.py", "a.py"]], "Enough."])
+    assert len([text for text in _users(agent) if "[loop] Your last 5 replies" in text]) == 1
+
+
+def test_a_circle_whose_answers_are_lost_each_time_is_stopped_on_its_third_round(tmp_path):
+    agent = _read_once(tmp_path, ["a.py", "b.py", "c.py"])
+    add = agent._add_user
+
+    def _add_and_lose(content, *said):
+        for m in agent._messages:
+            if "TEXT_OF_" in str(m.get("content", "")):
+                m["content"] = "[older tool output dropped]"
+        add(content, *said)
+
+    agent._add_user = _add_and_lose
+    result = _run(agent, "Read them again.", [_tc("read_file", path=name) for name in ["a.py", "b.py", "c.py"] * 10])
+    assert "circuit breaker: the model repeated essentially the same response" in result and agent.turns < 20
+
+
+def test_a_note_behind_an_answer_is_not_taken_for_the_answer(tmp_path):
+    names = [f"{letter}.py" for letter in "abcdefgh"]
+    agent = _read_once(tmp_path, names)
+    calls = iter(names)
+
+    def _call(*_args, **_kwargs):
+        agent.queue_message("Go on, please.")
+        return _tc("read_file", path=name) if (name := next(calls, "")) else "Read again."
+
+    with patch.object(agent, "_call_llm", side_effect=_call):
+        agent.run_task("Read them once more.")
+        assert agent._drop_old_tool_output(0)
+        calls = iter(names)
+        assert "circuit breaker" not in agent.run_task("Read them again.")
+
+
+def test_each_task_may_read_again_what_was_lost(tmp_path):
+    names = [f"{letter}.py" for letter in "abcdefgh"]
+    agent = _read_once(tmp_path, names)
+    for _ in range(3):
+        _forget(agent, "dropped")
+        assert "circuit breaker" not in _run(agent, "Read them again.", [*[_tc("read_file", path=name) for name in names], "Read again."])
 
 
 def test_the_same_answer_without_a_call_counts_whatever_is_in_view(tmp_path):

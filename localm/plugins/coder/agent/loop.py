@@ -1511,6 +1511,7 @@ class _LoopMixin:
         self._abort_write_loop = None
         self._breakers_nudged = set()      # per-run: see _breaker_trip
         self._reads_seen = {}              # per-run: see _unchanged_read
+        self._asked_again = set()          # per-run: calls made again after their answer was gone
         self._refused_quotations = []
         self._denied_unconfirmed = []      # per-run: see Agent.denied_unconfirmed
         self._reply_limit = None           # per-run: see _raise_reply_limit
@@ -1683,8 +1684,8 @@ class _LoopMixin:
                 # turn in a bounded history AND whose tool-call signature matches
                 # that turn's. Both conditions must hold. Matching against the
                 # whole history, not just the previous turn, also catches an
-                # A-B-A-B alternation. A turn with calls is compared only while
-                # the conversation still holds the message that answered it.
+                # A-B-A-B alternation. Calls whose answer has left the
+                # conversation may be made again once in a run without counting.
                 fp = (response or "").strip()
                 sig = " | ".join(
                     f"{c.name}({sorted((c.args or {}).items())!r})" for c in calls)
@@ -1693,11 +1694,13 @@ class _LoopMixin:
                     if history is None:
                         history = self._recent_finals = []
                     in_view = [m.get("content") for m in self._messages if m.get("role") == "user"]
-                    if history and history[-1][2] is None:
-                        history[-1] = (*history[-1][:2], in_view[-1] if in_view else "")
                     match = max((response_similarity(fp, prev_fp)
-                                 for prev_fp, prev_sig, answer in history
-                                 if prev_sig == sig and (not sig or answer in in_view)), default=0.0)
+                                 for prev_fp, prev_sig, _ in history if prev_sig == sig), default=0.0)
+                    if (match >= _REPEAT_SIMILARITY and sig and sig not in self._asked_again
+                            and not any(prev_sig == sig and (answer is None or answer in in_view)
+                                        for _, prev_sig, answer in history)):
+                        self._asked_again.add(sig)
+                        match = 0.0
                     if match >= _REPEAT_SIMILARITY:
                         self._repeat_response_count += 1
                     else:
@@ -1940,6 +1943,8 @@ class _LoopMixin:
                 combined = compose_join("\n\n", result_blocks)
                 self._answer_provider_batch(asked, combined, result_blocks)
                 self._add_user(combined)
+                if fp:
+                    self._recent_finals[-1] = (fp, sig, combined)
 
                 if breaker_msg is not None:
                     final_response = (self._checks_at_refusals(breaker_msg, interactive, st)
