@@ -141,9 +141,9 @@ class _V3Runtime:
 
     def load(self, model_path: str, cache_tokens: int, device: Optional[str], fmt: str = "exl3",
              tokenizer_folder: Optional[str] = None, room: Optional[list] = None,
-             shares: Optional[list] = None) -> None:
-        """Load the model on *device*, else over the cards: *room* the bytes each has to give and *shares*
-        the typed proportion, both from :meth:`ExllamaWorker._cards_now`."""
+             shares: Optional[list] = None, numbers: Optional[list] = None) -> None:
+        """Load the model on *device*, else over the cards: *room* the bytes each has to give, *shares*
+        the typed proportion and *numbers* what each is called, all from :meth:`ExllamaWorker._cards_now`."""
         from exllamav3 import Cache, Config, Generator, Model, Tokenizer
         from exllamav3.architecture.architectures import get_architectures
         added = {}
@@ -159,7 +159,7 @@ class _V3Runtime:
         if device:
             self.model.load(device=device)
         elif room:
-            self._load_in_parts(self.model, room, shares)
+            self._load_in_parts(self.model, room, shares, numbers or [])
         else:
             self.model.load()
         model_folder = getattr(self.config, "directory", None)
@@ -172,15 +172,18 @@ class _V3Runtime:
             self.config.directory = model_folder
         self.generator = Generator(model=self.model, cache=self.cache, tokenizer=self.tokenizer)
 
-    def _load_in_parts(self, model, room: list, shares: Optional[list]) -> None:
+    def _load_in_parts(self, model, room: list, shares: Optional[list], numbers: list) -> None:
         """Load *model* over the cards, each with its share (:mod:`card_parts`); as ExLlamaV3 divides it
         itself where that does not go or its last card has too little room to compute then. What is not as
         the typed shares say is logged."""
         import torch
         parts = _beside("card_parts")
-        cards, why = parts.plan(model, self.config.stc, room, shares)
-        if why and shares:
-            logger.warning("exllama worker: gpu_split_ratios are not applied%s: %s", " exactly" if cards else "", why)
+        cards, short, why = parts.plan(model, self.config.stc, room, shares)
+        if shares and why:
+            logger.warning("exllama worker: gpu_split_ratios are not applied: %s", why)
+        elif shares and short:
+            logger.warning("exllama worker: gpu_split_ratios are not applied exactly: %s without room for its part "
+                           "gets what fits", " and ".join(f"GPU {numbers[i] if i < len(numbers) else i}" for i in short))
         if cards is None:
             model.load()
             return
@@ -281,21 +284,22 @@ class ExllamaWorker:
         self.resolved_device = self.device or (
             f"cuda ({', '.join(names)})" if names else "cuda")
 
-    def _cards_now(self, torch) -> tuple[Optional[list], Optional[list]]:
-        """``(the bytes each visible card has to give, the typed shares or None)``. ``(None, None)``, for a
-        load on one card or as ExLlamaV3 fills them itself, with a device given, with one card and when the
-        free memory of a card cannot be read."""
+    def _cards_now(self, torch) -> tuple[Optional[list], Optional[list], list]:
+        """``(the bytes each visible card has to give, the typed shares or None, the number of each card)``.
+        ``(None, None, [])``, for a load on one card or as ExLlamaV3 fills them itself, with a device given,
+        with one card and when the free memory of a card cannot be read."""
         count = torch.cuda.device_count()
         if self.device or count < 2:
-            return None, None
-        shares = [c.get("share") for c in self.cards] if len(self.cards) == count else []
+            return None, None, []
+        cards = self.cards if len(self.cards) == count else []
+        shares = [c.get("share") for c in cards]
         try:
             room = [max(0, int(torch.cuda.mem_get_info(i)[0]) - _CARD_RESERVE) for i in range(count)]
         except Exception as e:  # noqa: BLE001
             logger.warning("exllama worker: the free memory of a GPU could not be read (%s: %s); the GPUs "
                            "are filled one after another", type(e).__name__, e)
-            return None, None
-        return room, [s for s in shares if s] if shares and all(shares) else None
+            return None, None, []
+        return room, ([s for s in shares if s] if shares and all(shares) else None), [c.get("index") for c in cards]
 
     def unload(self) -> None:
         """Free the model and the cache."""

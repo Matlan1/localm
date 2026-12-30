@@ -59,9 +59,9 @@ def cards_of(sizes: list, parts: list) -> list:
     return out
 
 
-def _within(whole: int, parts: list, room: list) -> tuple[list, list]:
-    """``(the bytes of *whole* on each card, the cards that get less than their part)``: by *parts*, a card
-    at most its *room*, and what does not fit there goes on the others by theirs."""
+def _within(whole: int, parts: list, room: list) -> list:
+    """The bytes of *whole* on each card: by *parts*, a card at most its *room*, and what does not fit
+    there goes on the others by theirs."""
     full: list = []
     while True:
         left = whole - sum(room[i] for i in full)
@@ -69,32 +69,44 @@ def _within(whole: int, parts: list, room: list) -> tuple[list, list]:
         want = [room[i] if i in full else left * part / others if others else 0 for i, part in enumerate(parts)]
         over = [i for i, part in enumerate(want) if i not in full and part > room[i]]
         if not over:
-            return want, full
+            return want
         full += over
 
 
-def plan(model, stc, free: list, shares: Optional[list]) -> tuple[Optional[list], str]:
-    """``(the card of each piece of *model*, note)`` by the typed *shares*, without them by *free*, the bytes each
-    card has to give; *note* names the cards that have no room for their part and get what fits. ``(None,
-    why)`` where ExLlamaV3 has to divide the model itself: the cards do not hold it with room to compute,
-    or the model keeps its attention on one card."""
+def plan(model, stc, free: list, shares: Optional[list]) -> tuple[Optional[list], list, str]:
+    """``(the card of each piece of *model*, the cards that get less than their part, "")`` by the typed
+    *shares*, without them by *free*, the bytes each card has to give. A card without room for its part gets what
+    fits. ``(None, [], why)`` where ExLlamaV3 has to divide the model itself: the cards do not hold it with room
+    to compute, or the model keeps its attention on one card."""
     pieces = list(model.modules)
     if any(part.caps.get("attn_device") for piece in pieces for part in piece):
-        return None, "this model keeps its attention on one card"
+        return None, [], "this model keeps its attention on one card"
     sizes = [piece_bytes(piece, stc, pieces) for piece in pieces]
     whole = sum(sizes)
     if not whole:
-        return None, "the sizes of its layers are not in the file"
+        return None, [], "the sizes of its layers are not in the file"
     unpacked = [unpacked_bytes(piece, stc) for piece in pieces]
-    spare = SPARE_BYTES + whole // SPARE_PART + max(unpacked)
-    parts, full = _within(whole, [int(part * 2 ** 20) for part in shares or free], [max(0, have - spare) for have in free])
-    cards = cards_of(sizes, parts)
-    for card, have in enumerate(free):
-        held = sum(size for size, on in zip(sizes, cards, strict=True) if on == card)
-        needs = max((size for size, on in zip(unpacked, cards, strict=True) if on == card), default=0)
-        if held and held + SPARE_BYTES + needs > have:
-            return None, "the cards have too little room for the model"
-    return cards, "".join(f"card {card} has no room for its part and gets what fits. " for card in sorted(full)).strip()
+
+    def held(cards: list) -> list:
+        return [sum(size for size, on in zip(sizes, cards, strict=True) if on == card) for card in range(len(free))]
+
+    def needs(cards: list) -> list:
+        return [max((size for size, on in zip(unpacked, cards, strict=True) if on == card), default=0)
+                for card in range(len(free))]
+
+    def goes(cards: list) -> bool:
+        return all(not has or has + SPARE_BYTES + need <= have
+                   for has, need, have in zip(held(cards), needs(cards), free, strict=True))
+    parts = [int(part * 2 ** 20) for part in shares or free]
+    wanted = cards_of(sizes, parts)
+    if goes(wanted):
+        return wanted, [], ""
+    for unpacks in (needs(wanted), [max(unpacked)] * len(free)):
+        room = [max(0, have - SPARE_BYTES - whole // SPARE_PART - need) for have, need in zip(free, unpacks, strict=True)]
+        cards = cards_of(sizes, _within(whole, parts, room))
+        if goes(cards):
+            return cards, [i for i, (has, part) in enumerate(zip(held(cards), held(wanted), strict=True)) if has < part], ""
+    return None, [], "the GPUs have too little room for the model"
 
 
 class Borders:

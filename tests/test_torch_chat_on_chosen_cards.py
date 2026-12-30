@@ -305,7 +305,7 @@ def test_the_cards_of_an_exllama_model_and_their_shares(cards, tmp_path, shares,
     cards(*free)
     w = exl_worker.ExllamaWorker(str(tmp_path), 256, device=device,
                                  cards=[{"index": i, "share": s} for i, s in enumerate(shares)])
-    room, given = w._cards_now(_torch(*free))
+    room, given, _numbers = w._cards_now(_torch(*free))
     assert (None if room is None else [r / GB for r in room], given) == found
 
 
@@ -313,7 +313,7 @@ def test_a_card_that_does_not_answer_stops_no_exllama_model(cards, tmp_path, cap
     cards(9, 9)
     torch = _torch(9, 9)
     torch.cuda.mem_get_info.side_effect = RuntimeError("driver gone")
-    assert exl_worker.ExllamaWorker(str(tmp_path), 256)._cards_now(torch) == (None, None)
+    assert exl_worker.ExllamaWorker(str(tmp_path), 256)._cards_now(torch) == (None, None, [])
     assert "driver gone" in caplog.text
 
 
