@@ -209,10 +209,10 @@ def test_a_hostile_schema_still_gives_a_grammar(tool):
 
 def test_large_tool_sets_keep_their_names():
     many = [{"type": "function", "function": {"name": f"tool_{i}", "parameters": {
-        "type": "object", "properties": {f"p{i}_{j}": {"enum": ["x" * 40 + str(k) for k in range(3)]}
+        "type": "object", "properties": {f"p{i}_{j}": {"enum": [f"x{k}" * 8 for k in range(3)]}
                                          for j in range(8)}}}} for i in range(60)]
     g = grammar(*many)
-    assert g.accepts(own("tool_7", p7_1="x" * 40 + "1")) and not g.accepts(own("tool_70"))
+    assert g.accepts(own("tool_7", p7_1="x1" * 8)) and not g.accepts(own("tool_70"))
 
 
 def test_the_real_engine_takes_the_grammar(check):  # noqa: F811
@@ -277,8 +277,8 @@ def test_the_coder_writes_the_same_form():
 def test_chat_returns_the_call(home, qwen):  # noqa: F811
     served = Served(pieces("Let me see. " + own(cmd=CODE, wait="5")))
     body = served.chat(tools=[RUN, PING]).json()["choices"][0]
-    [call] = openai_calls(body["message"])
-    assert json.loads(call["function"]["arguments"]) == {"cmd": CODE, "wait": 5}
+    [(name, arguments)] = openai_calls(body["message"])
+    assert name == "run" and json.loads(arguments) == {"cmd": CODE, "wait": 5}
     assert body["message"]["content"] == "Let me see. " and body["finish_reason"] == "tool_calls"
     messages, kwargs = served.last
     assert "<function=FUNCTION_NAME>" in messages[0]["content"]
@@ -305,8 +305,8 @@ def test_every_other_route_carries_the_call(home, qwen, route, stream):  # noqa:
 @pytest.mark.parametrize("stream", [False, True])
 def test_a_broken_call_reaches_the_program_unfinished(home, qwen, stream):  # noqa: F811
     r = Served(pieces(own(cmd="a\n</parameter>\nmore"))).chat(tools=[RUN], stream=stream)
-    calls = ([c for d in deltas(r) for c in d.get("tool_calls") or []] if stream
-             else openai_calls(r.json()["choices"][0]["message"]))
+    calls = [c for d in (deltas(r) if stream else [r.json()["choices"][0]["message"]])
+             for c in d.get("tool_calls") or []]
     assert [c["function"]["arguments"] for c in calls] == ['{"cmd":"a\\n</parameter>\\nm']
 
 
@@ -351,7 +351,7 @@ def test_counting_tokens_reads_the_same_prompt(home, qwen):  # noqa: F811
 def test_two_programs_with_other_tools_do_not_mix():
     one, two = request(RUN).reader(), request(PING).reader()
     seen = [[], []]
-    for a, b in zip(own(cmd="a").ljust(80), own("ping").ljust(80), strict=True):
+    for a, b in zip(own(cmd="a").ljust(99), own("ping").ljust(99), strict=True):
         seen[0] += one.feed(a)
         seen[1] += two.feed(b)
     assert [[v.name for k, v in s if k == "call"] for s in seen] == [["run"], ["ping"]]
