@@ -200,10 +200,15 @@ def cpu_reason(s: dict) -> Optional[str]:
 
 
 def held(s: dict) -> Optional[tuple]:
-    """``(card, bytes)`` of what the job's engine holds on the chosen card now, or None."""
+    """``(card, bytes)`` of what the job's engine holds on the card the job runs on, or None. An
+    ACE-Step v1 job of another checkpoint chooses its card anew."""
     if _engine(s) == "acestep_v1":
         from localm.media.acestep_v1.shared import runner
-        return runner.held()
+        try:
+            found = _v1_source(s)
+        except ValueError:
+            return None
+        return runner.held() if found is not None and found.source == runner.source else None
     from localm.media.koboldcpp import server
     return server.held()
 

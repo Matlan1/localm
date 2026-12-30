@@ -6193,8 +6193,9 @@ class MediaCard:
     """The card of a media engine: its number *index* in the settings, None for the engine's own
     choice, and its PCI *bus*. ``env`` shows the engine that card alone (:func:`cards_env`), ``number``
     is its number in torch's order, ``listed`` what the choice was made among, ``vulkan_order``: that is
-    in the order Vulkan gives the separate cards. ``kept``: the engine's
-    process lies on the card already and nothing was read."""
+    in the order Vulkan gives the separate cards. ``shares_bus``: another of them has the same PCI bus
+    number, in another PCI domain. ``kept``: the engine's process lies on the card already and nothing was
+    read."""
     index: Optional[int] = None
     env: Optional[dict] = None
     listed: tuple = ()
@@ -6202,6 +6203,7 @@ class MediaCard:
     bus: Optional[int] = None
     number: Optional[int] = None
     vulkan_order: bool = False
+    shares_bus: bool = False
 
     def of(self, gpus: list) -> list:
         """The entries of the ``list_gpus`` reading *gpus* that are this card: by its bus, by its
@@ -6235,6 +6237,9 @@ def in_torch_numbers(cfg: dict, gpus: list) -> dict:
 
     def number(i) -> Optional[int]:
         found = _same_card(natives[i], gpus) if i in natives else None
+        if found is None and i is not None:
+            logger.warning("GPU %s of the settings could not be told apart among the cards PyTorch lists; "
+                           "it is left out", i)
         return None if found is None else found["index"]
     split, ratios = cfg.get("gpu_split_indices") or [], cfg.get("gpu_split_ratios") or []
     shares = ratios if len(ratios) == len(split) else [None] * len(split)
@@ -6259,7 +6264,9 @@ def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaC
         return MediaCard(keep, kept=True)
     own_numbers = _native_gpu_index_space_is_opaque()
     listed = list(native_gpu_devices() or []) if own_numbers else listed_gpus()
-    if _driver_numbered(listed):
+    if maker != "vulkan" and _driver_numbered(listed):
+        logger.warning("%s media engine: the chosen cards %r cannot be told apart, because PyTorch did not "
+                       "answer; it takes a card of its own", maker, chosen)
         return MediaCard()
     found = [g for i in dict.fromkeys(chosen) for g in listed if g.get("index") == i]
     if engine is not None and found:
@@ -6276,7 +6283,8 @@ def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaC
     seen = _same_card(card, gpus) if own_numbers else card
     result = MediaCard(card["index"], listed=tuple(listed), bus=_bus_of(card),
                        number=None if seen is None else seen["index"],
-                       vulkan_order=own_numbers and _native_backend_has_vulkan())
+                       vulkan_order=own_numbers and _native_backend_has_vulkan(),
+                       shares_bus=[_bus_of(g) for g in listed].count(_bus_of(card)) > 1)
     if maker == "vulkan":
         return result
     if seen is None:

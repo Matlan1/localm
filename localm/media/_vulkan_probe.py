@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """List the Vulkan devices of this computer, in a process of its own.
 
-Run as a script. Prints one line of JSON: ``[{"number", "name", "kind", "driver", "bus", "luid"},
+Run as a script. Prints one line of JSON: ``[{"number", "name", "kind", "driver", "bus", "domain", "luid"},
 ...]`` in the order ``vkEnumeratePhysicalDevices`` gives, the one ``GGML_VK_VISIBLE_DEVICES``
 counts in. ``kind`` is the VkPhysicalDeviceType, ``driver`` the VkDriverId, ``bus`` the PCI bus
 number and ``luid`` the Windows adapter LUID (16 hexadecimal digits, high part first); each of the last
@@ -95,6 +95,7 @@ def devices() -> list:
             read(device, ctypes.byref(props))
             out.append({"number": number, "name": props.name.decode("utf-8", "replace"), "kind": props.kind,
                         "driver": driver.id, "bus": None if pci is None else pci.bus,
+                        "domain": None if pci is None else pci.domain,
                         "luid": bytes(ids.luid)[::-1].hex() if ids.luid_valid else None})
         return out
     finally:

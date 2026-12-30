@@ -270,6 +270,19 @@ def worker_pid() -> Optional[int]:
     return shared.worker_pid()
 
 
+def held(s: dict) -> Optional[tuple]:
+    """``(card, bytes)`` of the job's own model where the engine holds it already (``SdRunner.held``),
+    else None."""
+    key = shared.runner.loaded_key
+    now = shared.runner.held() if isinstance(key, tuple) else None
+    if now is None:
+        return None
+    try:
+        return now if resolve_models(s)["key"] == key[0] else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def vram_estimate_bytes(s: dict) -> Optional[int]:
     """Peak VRAM estimate for the configured model files (their size plus a
     fixed compute allowance), or None when they cannot be resolved."""

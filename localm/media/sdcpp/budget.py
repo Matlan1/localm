@@ -284,7 +284,7 @@ def call_within_budget(runner, call: Callable[[], T], reload: Callable[[dict], o
         on_retry()
     say(UNBUDGETED_RETRY)
     loaded.pop("max_vram", None)
-    runner.shutdown()
+    runner.stop_for_reload()
     check_cancel()
     reload(loaded)
     return call()

@@ -21,7 +21,7 @@ _LIMIT_S = 20.0
 _DISCRETE = 2
 # VkDriverId: the drivers taken first where two of them show the same card (AMD's and Intel's in
 # Mesa, NVIDIA's own), and the translation layer that is taken last.
-_FIRST, _LAST = (3, 4, 6), 24
+_FIRST, _LAST = (3, 4, 6), 23
 
 
 def listed() -> list:
@@ -51,25 +51,26 @@ def listed() -> list:
 
 
 def _once(devices: list) -> list:
-    """*devices* with one entry for each PCI bus: the one of the driver that is taken first."""
+    """*devices* with one entry for each PCI domain and bus: the one of the driver that is taken first."""
     best: dict = {}
     for d in sorted(devices, key=lambda d: (d["driver"] == _LAST, d["driver"] not in _FIRST, d["number"])):
-        best.setdefault(d["bus"] if d["bus"] is not None else ("no bus", d["number"]), d)
+        best.setdefault((d.get("domain"), d["bus"]) if d["bus"] is not None else ("no bus", d["number"]), d)
     return sorted(best.values(), key=lambda d: d["number"])
 
 
 def environment(card) -> Optional[dict]:
     """The variable that shows a Vulkan engine only *card* (``discover.MediaCard``), or None with a
-    warning when the card cannot be told apart. Where a bus is not known the card is taken by its
+    warning when the card cannot be told apart. Where a bus is not known, or not one card's alone, the card is taken by its
     name when no other has it, or by its place when the cards it was chosen among are in Vulkan's own
     order (``MediaCard.vulkan_order``) and are Vulkan's separate cards, name for name."""
     def named(d) -> str:
         return " ".join(str(d.get("name") or "").split()).casefold()
     found = _once(listed())
     own = next((g for g in card.listed if g.get("index") == card.index), {})
-    match = [d for d in found if card.bus is not None and d["bus"] == card.bus]
+    by_bus = card.bus is not None and not card.shares_bus
+    match = [d for d in found if by_bus and d["bus"] == card.bus]
     if not match:
-        match = [d for d in found if named(d) == named(own) and None in (card.bus, d["bus"])]
+        match = [d for d in found if named(d) == named(own) and not (by_bus and d["bus"] is not None)]
         separate = [d for d in found if d["kind"] == _DISCRETE]
         if (len(match) > 1 and card.vulkan_order
                 and list(map(named, separate)) == list(map(named, card.listed))):

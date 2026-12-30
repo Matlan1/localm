@@ -209,6 +209,12 @@ class _FakeRunner:
     def choose(self, runtime_dir):
         self.shutdown()
 
+    def stop_for_reload(self):
+        self.shutdown()
+
+    def held(self):
+        return None
+
     def ensure_loaded(self, key, runtime_dir, ctx, *, extra_dirs=None, on_event=None,
                       cancel_check=None, timeout=None):
         self.loads.append((key, ctx))
