@@ -439,6 +439,52 @@ test("the news about numbers is in the language of the page", async () => {
   }
 });
 
+const GONE = [{ number: 2, card: "RTX A4000", missing: 1 }];
+const THERE = [{ number: 0, name: "RTX 4090", total: 24 * 2 ** 30 }, { number: 3, name: "", total: 0 }];
+
+test("without any chosen card the page offers another one or all, and starts nothing by itself", async () => {
+  const p = await page(quiet({ moved: GONE, choose: THERE }));
+  for (const id of ["chat-load-notice", "models-load-notice"]) {
+    assert.match(p.box(id).textContent, /^Your chosen graphics card is missing.*your RTX A4000 \(GPU 1\) and cannot find it\./);
+    assert.deepEqual([...p.box(id).querySelectorAll("option")].map((o) => o.textContent), ["GPU 0: RTX 4090 (24 GB)", "GPU 3"]);
+    assert.deepEqual(buttons(p.box(id)), ["Use this card", "Use all cards"]);
+  }
+  assert.deepEqual(p.posts, []);
+  p.box().querySelector("select").value = "3";
+  await p.press("Use this card");
+  await p.press("Use all cards");
+  assert.deepEqual(p.posts, [{ card: 3 }, { all_cards: true }]);
+});
+
+test("a single card that is there is offered by its name, none leaves the way to all", async () => {
+  const one = await page(quiet({ moved: [...GONE, { number: 4, card: "", missing: 4 }], choose: THERE.slice(0, 1) }));
+  assert.match(one.box().textContent, /^Your chosen graphics cards are missing.*your RTX A4000 \(GPU 1\) and GPU 4 and cannot find them\./);
+  assert.deepEqual(buttons(one.box()), ["Use GPU 0: RTX 4090 (24 GB)"]);
+  await one.press("Use GPU 0: RTX 4090 (24 GB)");
+  assert.deepEqual(one.posts, [{ card: 0 }]);
+  assert.deepEqual(buttons((await page(quiet({ moved: GONE, choose: [] }))).box()), ["Use all cards"]);
+});
+
+test("a choice that cannot be saved is said, and the notice stays", async () => {
+  const p = await page(quiet({ moved: GONE, choose: THERE }), { detail: "GPU 0 is not there." });
+  p.ok = false;
+  await p.press("Use this card");
+  assert.match(p.w.document.body.textContent, /The choice was not saved: GPU 0 is not there\./);
+  assert.equal(p.box().firstElementChild.dataset.setup, "missing");
+});
+
+test("one of several chosen cards is missing: said once, with OK", async () => {
+  const p = await page(quiet({ moved: [...GONE, { number: 0, card: "RTX 3060", before: 1 }], choose: null }));
+  assert.match(p.box().textContent, /^One of your chosen graphics cards is missing.*your RTX A4000 \(GPU 1\) and goes on with the others.*other numbers now/);
+  assert.deepEqual(buttons(p.box()), ["OK"]);
+  await p.press("OK");
+  assert.deepEqual(p.posts, [{ moved: true }]);
+});
+
+test("the notice about a missing card goes before the setup for another card", async () => {
+  assert.equal((await page(state({ moved: GONE, choose: THERE }))).box().firstElementChild.dataset.setup, "missing");
+});
+
 test("the page asks again while the numbers of the cards are compared", async () => {
   const p = await page(quiet({ comparing: true, moved: [] }));
   const waits = [];
