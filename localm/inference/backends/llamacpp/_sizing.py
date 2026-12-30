@@ -1440,8 +1440,8 @@ class VramSizingMixin:
             want_layers = int(self.n_gpu_layers)
         configured_moe = int(getattr(self, "n_cpu_moe", 0) or 0)
         want_moe = configured_moe if (configured_moe > 0 or not auto) else None
-        from localm.config import load_config
-        projector_on = load_config().get("main_gpu_index")
+        from localm.discover import llama_settings
+        projector_on = llama_settings(gpus=getattr(self, "_sizing_gpus", None)).get("main_gpu_index")
         placement = plan_placement(plan_devices, units, n_gpu_layers=want_layers,
                                    n_cpu_moe=want_moe, projector_on=projector_on)
         if ((not placement.full_offload or not placement.fits)
