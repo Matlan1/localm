@@ -107,9 +107,10 @@ _FORMATS: dict[str, str] = {
 # closing quote of a text: white space, then nothing or free text that begins with
 # what cannot follow the text there, so the whole is no JSON any more. ``tail-k`` is
 # for a text of an object with fixed keys, ``tail-o`` with open keys, ``tail-a`` for
-# one of a list. ``out-mark`` is a character no key begins with, ``out-rest`` what
-# follows an opening quote that begins no key: a text no colon stands after.
-_OUT_MARKS = "!#%&'()*+,-./:;<=>?[\\]^`{|}~"
+# one of a list. A quote after a comma goes on as free text only when no colon stands
+# after the text it opens (``out-rest``), and with fixed keys only before a mark
+# (``out-mark``).
+_OUT_MARKS = "!#%&'()*+,-./:;<=>?[]^`{|}~"
 _OUT_PRIMITIVES: dict[str, str] = {
     "out-ws": "[ \\t\\n\\r]{0,40}",
     "out-any": "[^\\x00]*",
@@ -605,19 +606,6 @@ class _Compiler:
         finally:
             self.tail, self.value_rule = before
 
-    def _tail_before_keys(self, props: dict, hint: str) -> str:
-        """The ``tail-*`` rule for a text of an object with the keys *props* and no
-        others: ``tail-k``, or a rule of its own when a key begins with one of
-        ``_OUT_MARKS``."""
-        firsts = {json.dumps(k, ensure_ascii=False)[1] for k in props}
-        if not self.way_out or not firsts & set(_OUT_MARKS):
-            return "tail-k"
-        for name in ("out-ws", "out-any", "out-o", "out-key", "out-rest"):
-            self.prim(name)
-        marks = "".join(f"\\x{ord(c):02X}" for c in _OUT_MARKS if c not in firsts)
-        return self.add(f"{hint}-tail", (
-            f'out-ws ((out-o | "," out-ws (out-key | "\\"" [{marks}] out-rest)) out-any)?'))
-
     def _object(self, schema: dict, hint: str) -> str:
         self.prim("ws")
         props = schema.get("properties")
@@ -634,7 +622,7 @@ class _Compiler:
             props.setdefault(name, True)
         members: list[tuple[str, bool, bool]] = []
         open_keys = extra is True or isinstance(extra, dict) or (extra is None and not props)
-        tail = "tail-o" if open_keys else self._tail_before_keys(props, hint)
+        tail = "tail-o" if open_keys else "tail-k"
         for name, sub in props.items():
             with self._inside(tail, "value-o"):
                 value = self.visit(sub, f"{hint}-{name}")

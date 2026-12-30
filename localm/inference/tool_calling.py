@@ -637,7 +637,7 @@ class ToolCallStream:
                     calls = self._parse_bare(raw)
                     if calls:
                         events.extend(("call", c) for c in calls)
-                        self._skip_ws = True
+                        self._skip_tag = True
                         self._new_segment()
                     else:
                         self._text(events, raw_at, raw_at + end, raw)

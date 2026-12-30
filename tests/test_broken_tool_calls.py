@@ -91,7 +91,7 @@ def test_whole_calls_fit_both_grammars(case):
 
 def test_the_way_out_keeps_keys_numbers_and_choices():
     _strict, out = grammars()
-    for bad in ('a", "zz": 1', 'a", "$x": 1', 'a", " cmd": 1', 'a", "\u00e9": 1', 'a", "-x": 1',
+    for bad in ('a", "zz": 1', 'a", "zz', 'a", "$x": 1', 'a", " cmd": 1', 'a", "\u00e9": 1', 'a", "-x": 1', 'a", "\\\\"q": 1',
                 'a", "n": x', 'a", "mode": "maybe"', 'a", "mode": "on"x'):
         assert not begins(out, HEAD + bad), bad
 
@@ -105,17 +105,22 @@ def test_a_key_that_begins_with_a_mark_still_fits():
     assert begins(out, HEAD + 'x.split(",")') and not begins(out, HEAD + 'a", "-z": 1')
 
 
-@pytest.mark.parametrize("count", [20, 23, 40])
-def test_many_tools_keep_their_schemas(count):
-    """Tools the strict grammar can hold are held with the way out too, or without it."""
-    props = {f"p{i}": s for i, s in enumerate([
-        {"type": "string"}, {"type": "integer"}, {"enum": ["a", "b"]},
-        {"type": "array", "items": {"type": "string"}}, {"type": "boolean"}])}
-    tools = validate_tools([{"type": "function", "function": {
-        "name": f"tool_{n}", "parameters": {"type": "object", "properties": props}}}
-        for n in range(count)])
-    strict, out = (tool_grammar(tools, ToolChoice("auto"), way_out=w)[0] for w in (False, True))
-    assert ("p2" in strict) == ("p2" in out)
+def test_large_tool_sets_keep_their_schemas():
+    """A set the strict grammar can just hold is held with the way out asked for too."""
+    def tools(length):
+        props = {f"p{i}": {"type": "string"} for i in range(8)}
+        sets = [{"type": "object", "properties": props}] * 24
+        sets.append({"type": "object", "properties": {"q" * length: {"type": "string"}}})
+        return validate_tools([{"type": "function", "function": {
+            "name": f"tool_{n}", "parameters": s}} for n, s in enumerate(sets)])
+
+    held = []
+    for length in range(1600, 2500, 100):
+        strict, out = (tool_grammar(tools(length), ToolChoice("auto"), way_out=w)[0]
+                       for w in (False, True))
+        assert ("p7" in strict) == ("p7" in out), length
+        held.append("p7" in strict)
+    assert held[0] and not held[-1]
 
 
 def test_a_tool_with_one_parameter_lets_a_comma_after_the_quote_out():
@@ -390,6 +395,8 @@ def test_one_piece_over_and_over_ends_the_reply_wherever_it_is(home, stream, sta
 def test_without_tools_one_piece_over_and_over_is_left_alone(home):  # noqa: F811
     served = Served(["0" * 50] * 200)
     assert len(served.chat().json()["choices"][0]["message"]["content"]) == 10000
+    text = "".join(d.get("content") or "" for d in deltas(served.chat(stream=True)))
+    assert len(text) == 10000
 
 
 def test_repeated_calls_stop_a_whole_reply_at_once(home):  # noqa: F811
