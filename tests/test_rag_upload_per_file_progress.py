@@ -178,7 +178,7 @@ class TestItReachesAJobListing:
 
         job = Job(id="j1", kind="rag-upload", argv=[])
         coll.add_uploads(_files(4), embed_fn=_embed,
-                         on_progress=_job_progress(job))
+                         on_progress=_job_progress(job, coll))
 
         summary = job.summary()
         assert summary["pct"] == 100.0, (

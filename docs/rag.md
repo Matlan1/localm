@@ -182,9 +182,10 @@ The choice is there when you have such a key. In a terminal it is `localm rag ac
 `--key KEYNAME`.
 
 The collection stays hidden from all other keys: in the list, a search, a chat, the coder and a scheduled job. This holds at
-once. What such a key is adding right now stops at its next step, and text that is already in a chat stays there. If a key wants to make a
-collection with that name, it is told that the name is not available. A key you make later gets such a collection only when you
-tick it, and if the file that says who may use it is damaged, only you can.
+once. What such a key is adding right now stops at its next step, and text that is already in a chat stays there.
+
+If a key wants to make a collection with that name, it is told that the name is not available. A key you make later gets such a
+collection only when you tick it, and if the file that says who may use it is damaged, only you can.
 
 Two kinds of keys reach every collection: those with `admin`, and those with `coder:full`, which can read every file on this
 computer through commands.
