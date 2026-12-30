@@ -324,6 +324,33 @@ def test_a_comfyui_at_work_is_left_running(comfy, choose, state):
     assert comfy.ensure()[0] is True and comfy.done == []
 
 
+@pytest.mark.parametrize("alive, state, moves", [(False, "match", True), (True, "match", False), (False, "mismatch", False)])
+def test_a_comfyui_of_a_localm_that_has_ended_moves_too(comfy, choose, monkeypatch, alive, state, moves):
+    from localm.media import comfy_launch_record as rec
+    held = {}
+    monkeypatch.setattr(comfy_client, "_launched_choice", {})
+    monkeypatch.setattr(comfy_client, "spawned_pid", lambda u: held.get(u))
+    monkeypatch.setattr(comfy_client, "_remember_spawned", lambda u, proc: held.update({u: proc}))
+    record = {"api_url": comfy.url, "pid": 7, "cards": card_use.choice()}
+    monkeypatch.setattr(rec, "read_record", lambda u: record)
+    monkeypatch.setattr(rec, "owner_alive", lambda r: alive)
+    monkeypatch.setattr(rec, "adopt", lambda r: (state, 7 if state == rec.MATCH else None))
+    comfy.ensure()
+    assert comfy.done == []
+    choose(main_gpu_index=1)
+    comfy.ensure()
+    assert comfy.done == (["stop", "start"] if moves else [])
+
+
+@pytest.mark.parametrize("cards", [("split", (0, 2), (3, 1)), ("main", "GPU-a"), (), None])
+def test_the_launch_record_keeps_the_choice(choose, cards):
+    import os
+
+    from localm.media import comfy_launch_record as rec
+    assert rec.write_record("http://127.0.0.1:8188", os.getpid(), cards) == (True, "")
+    assert rec.read_record("http://127.0.0.1:8188").get("cards") == cards
+
+
 def test_a_comfyui_is_not_stopped_for_a_card_that_is_missing(comfy, choose, monkeypatch):
     choose(main_gpu_index=1)
     monkeypatch.setattr(discover, "missing_cards_refusal", lambda: "Your chosen graphics card is missing: GPU 1.")
