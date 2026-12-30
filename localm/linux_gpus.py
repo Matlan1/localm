@@ -253,9 +253,13 @@ def _throttled_call(src: Sources, address: str, figure: str, interval: float,
     return value
 
 
+def maker(vendor: int) -> Optional[str]:
+    """The short name of the maker with PCI vendor number *vendor*, or None when it is not known."""
+    return {PCI_VENDOR_AMD: "AMD", PCI_VENDOR_INTEL: "Intel", PCI_VENDOR_NVIDIA: "NVIDIA"}.get(vendor)
+
+
 def _vendor_name(vendor: int) -> str:
-    return {PCI_VENDOR_AMD: "AMD", PCI_VENDOR_INTEL: "Intel",
-            PCI_VENDOR_NVIDIA: "NVIDIA"}.get(vendor, f"PCI vendor {vendor:#06x}")
+    return maker(vendor) or f"PCI vendor {vendor:#06x}"
 
 
 def pci_ids_name(src: Sources, vendor: int, device_id: int) -> Optional[str]:

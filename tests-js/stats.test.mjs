@@ -203,7 +203,7 @@ test("hw-stats: the rule does not truncate", () => {
 test("hw-stats: the rule lays the metrics out as a grid instead", () => {
   const css = hwStatsCss();
   assert.match(css, /display:\s*grid/, "metrics must be allowed onto a second line");
-  assert.match(css, /grid-template-columns:\s*minmax\(0, auto\) max-content/,
+  assert.match(css, /grid-template-columns:\s*auto auto/,
     "two columns: load on the left, memory on the right");
 });
 
@@ -313,11 +313,13 @@ test("hw-stats: a card that reports its own load shows it in its row", () => {
     "card 0 carries its load, card 1 (no reading) keeps its plain name");
 });
 
-test("hw-stats: a card without a number of LocaLM's shows its name", () => {
+test("hw-stats: a card without a number is called by its maker, with its name on hover", () => {
   const { window } = loadApp({ fetchImpl: goodFetch() });
   const stats = JSON.parse(JSON.stringify(MULTI));
-  Object.assign(stats.vram.devices[1], { index: null, name: "Radeon RX 7600", gpu_percent: 12 });
+  Object.assign(stats.vram.devices[1], { index: null, label: "AMD", name: "AMD Radeon RX 7600", gpu_percent: 12 });
   window.renderHwStats(stats);
-  const text = [...window.document.querySelectorAll("#hw-stats span")].map((s) => s.textContent);
-  assert.deepEqual(text.slice(2), ["GPU 0", "20.0/24.0 GB", "Radeon RX 7600: 12%", "2.0/24.0 GB"]);
+  const spans = [...window.document.querySelectorAll("#hw-stats span")].slice(2);
+  assert.deepEqual(spans.map((s) => s.textContent), ["GPU 0", "20.0/24.0 GB", "AMD: 12%", "2.0/24.0 GB"]);
+  assert.deepEqual(spans.map((s) => s.title), ["", "", "AMD Radeon RX 7600: 12%", ""]);
+  assert.equal(spans[2].getAttribute("aria-label"), "AMD Radeon RX 7600: 12%");
 });

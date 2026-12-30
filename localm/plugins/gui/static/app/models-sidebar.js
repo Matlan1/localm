@@ -82,9 +82,15 @@ export function renderHwStats(data) {
   const spans = [];
   // `metric` pins the span to a GRID COLUMN in CSS (load left, memory right).
   // See the .hw-stats rule.
-  const add = (metric, text, cls) => {
+  // *full*: what the short *text* stands for, shown on hover and read by a screen reader.
+  const add = (metric, text, cls, full) => {
     const s = document.createElement("span");
     s.textContent = text;
+    if (full) {
+      s.title = full;
+      s.setAttribute("role", "img");
+      s.setAttribute("aria-label", full);
+    }
     s.dataset.metric = metric;
     if (cls) s.className = cls;
     spans.push(s);
@@ -121,11 +127,13 @@ export function renderHwStats(data) {
     // path below is unaffected.
     if (multi) {
       v.devices.forEach((d, i) => {
-        const label = d.index == null ? d.name || `GPU ${i}` : `GPU ${d.index}`;
+        const label = d.index == null ? d.label || `GPU ${i}` : `GPU ${d.index}`;
         // Column 1 carries the card's identity, plus that card's own load when
-        // /api/stats gives one (gpu_percent). A card LocaLM cannot number has its name.
+        // /api/stats gives one (gpu_percent). A card LocaLM cannot number is called by its
+        // maker (label), with its name on hover.
         // gpu.percent is ONE system-wide figure that belongs to no single card.
-        add("gpu", typeof d.gpu_percent === "number" ? `${label}: ${Math.round(d.gpu_percent)}%` : label);
+        const load = typeof d.gpu_percent === "number" ? `: ${Math.round(d.gpu_percent)}%` : "";
+        add("gpu", label + load, "", d.index == null && d.name ? d.name + load : "");
         if (d.used != null) {
           add("vram", `${gib(d.used)}/${gib(d.total)} GB`, `vram-usage ${band(d.used, d.total)}`);
         } else {

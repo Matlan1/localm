@@ -56,7 +56,19 @@ def test_a_card_of_another_maker_is_shown_beside_the_nvidia_card(linux, drm, mon
     nvidia, other = _rows(_nvidia(0))
     assert (nvidia["index"], nvidia["gpu_percent"]) == (0, 7.0)
     assert (other["index"], other["used"], other["total"], other["gpu_percent"]) == (None, 1 * GB, 8 * GB, 90.0)
-    assert other["name"]
+    assert other["name"] and other["label"] == "AMD"
+
+
+@pytest.mark.parametrize("vendors, labels", [
+    ([0x1002], ["AMD"]), ([0x8086], ["Intel"]), ([0x1002, 0x1002], ["AMD 1", "AMD 2"]),
+    ([0x1002, 0x8086, 0x1002], ["AMD 1", "Intel", "AMD 2"]), ([0x1234], ["GPU"]), ([0x1234, 0x1234], ["GPU", "GPU"]),
+])
+def test_a_card_without_a_number_is_called_by_its_maker(linux, monkeypatch, vendors, labels):  # noqa: F811
+    cards = [linux_gpus.Card(address=f"0000:{i + 1:02x}:00.0", bus=i + 1, vendor=v, device_id=1, driver="d",
+                             name=f"card {i}", total=(i + 1) * GB) for i, v in enumerate(vendors)]
+    monkeypatch.setattr(linux_gpus, "read_cards", lambda *a, **k: list(reversed(cards)))
+    others = _rows(_nvidia(0))[1:]
+    assert [(r["label"], r["name"]) for r in others] == [(n, f"card {i}") for i, n in enumerate(labels)]
 
 
 @pytest.mark.parametrize("told", [True, None])

@@ -873,19 +873,24 @@ def _shape_vram(info: dict, status, devices: list | None = None) -> dict:
 
 def _cards_not_listed(listed: list) -> list:
     """Rows for the Linux graphics cards that *listed* (``discover.list_gpus`` entries) leaves
-    out, as one of another maker is: no ``index``, the name, memory and load from the
-    driver's files. [] when an entry of *listed* has no PCI bus number. Never raises."""
+    out, as one of another maker is, by PCI address: no ``index``, the ``label`` (the maker, with a
+    number when several are of the same, "GPU" when it is not known), the name, memory and load
+    from the driver's files. [] when an entry of *listed* has no PCI bus number. Never raises."""
     if not sys.platform.startswith("linux") or not listed:
         return []
     known = {g.get("pci_bus_id") for g in listed}
     if not all(isinstance(bus, int) for bus in known):
         return []
-    from localm.discover import _linux_driver_gpus
+    from localm import discover, linux_gpus
+    cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), load=False)
+    left = [(linux_gpus.maker(c.vendor), g) for c in sorted(cards, key=lambda c: c.address)
+            for g in discover._linux_driver_gpus([c])
+            if g.get("integrated") is not True and g["pci_bus_id"] not in known]
+    makers = [m for m, _g in left]
     rows = []
-    for g in _linux_driver_gpus():
-        if g.get("integrated") is True or g["pci_bus_id"] in known:
-            continue
-        row = {"index": None, "name": g["name"], "total": g["total"]}
+    for at, (made_by, g) in enumerate(left):
+        number = f" {makers[:at + 1].count(made_by)}" if made_by and makers.count(made_by) > 1 else ""
+        row = {"index": None, "label": f"{made_by or 'GPU'}{number}", "name": g["name"], "total": g["total"]}
         if "free" in g:
             row["used"] = g["total"] - g["free"]
             row["percent"] = round(row["used"] / g["total"] * 100, 1)
