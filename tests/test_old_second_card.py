@@ -993,6 +993,7 @@ _MAY_READ_SAVED = {
     "discover.py::media_card": "the media engines, whose own cards without code it takes out",
     "discover.py::in_torch_numbers": "is given the settings",
     "discover.py::missing_cards": "names what the settings chose",
+    "card_use.py::choice": "compares what was chosen",
     "discover.py::listed_gpu_order": "the wording of a warning",
     "discover.py::torch_cards": "PyTorch",
     "discover.py::split_device_count": "a label",
