@@ -276,3 +276,63 @@ def test_a_real_javac_flags_a_record_in_a_java_8_project_only(tmp_path, no_time_
 def test_a_deeply_nested_compile_commands_file_is_ignored(tmp_path):
     (tmp_path / "compile_commands.json").write_text("[" * 100000 + "]" * 100000)
     assert versioncheck._load_compile_commands(tmp_path) == {}
+
+
+@pytest.mark.parametrize("source", [
+    '#include "\\\\host\\share\\x.h"\n',
+    "#include <//host/share/x.h>\n",
+    "#include/**/<//host/share/x.h>\n",
+    "  # include \\\n\"//host/share/x.h\"\n",
+    "%:include \"//host/share/x.h\"\n",
+    '??=include "??/??/host??/share??/x.h"\n',
+    '#include "near.h"\n',
+    '#include/**/"near.h"\n',
+    '/**/#include "near.h"\n',
+    '#/**/include "near.h"\n',
+    '\f#include "near.h"\n',
+    '#include /* a\n comment */ "near.h"\n',
+    "#include <far.h>\n",
+    '#include "marked.h"\n',
+    "#define H \"near.h\"\n#include H\n",
+    "#include HEADER\n",
+    '#if __has_include(<//host/share/x.h>)\n#endif\n',
+    '#if __has_include(PATH)\n#endif\n',
+    '#pragma GCC dependency "//host/share/x"\n',
+    '_Pragma("GCC dependency \\"x\\"")\n',
+    'const char *a = R"(/*)";\n#include "//host/share/x.h"\n/**/\n',
+    'const char *a = R"(no end\n',
+])
+def test_a_source_that_leads_to_another_computer_is_told_apart(tmp_path, source):
+    (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    (tmp_path / "marked.h").write_text('\ufeff#include "near.h"\n', encoding="utf-8")
+    (tmp_path / "inc").mkdir()
+    (tmp_path / "inc" / "far.h").write_text('#include <\\\\host\\share\\x.h>\n', encoding="utf-8")
+
+    assert versioncheck._reaches_another_computer([source], tmp_path, [tmp_path / "inc"], tmp_path, True)
+
+
+def test_an_ordinary_source_does_not_lead_to_another_computer(tmp_path):
+    (tmp_path / "a.h").write_text('#include "b.h"\n// see docs/x\n', encoding="utf-8")
+    (tmp_path / "b.h").write_text('#include "a.h"\n#endif //A_H\n', encoding="utf-8")
+    source = ('#include <stddef.h> // https://example.com/docs/\n#include "a.h"\n'
+              '#define HOMEPAGE "https://example.com/"\n#define MARK "//"\n// TODO/FIXME\n'
+              'int n = 1\'000\'000; /* #include "//host/share/x.h" */\n// #include "//host/share/x.h"\n'
+              'const char *u = "#include //host/share/x";\n#if a < b && c > 0\n#endif\n'
+              'const char *r = R"(\n#include "//host/share/x.h"\n)";\n')
+
+    assert not versioncheck._reaches_another_computer([source], tmp_path, [], tmp_path, True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
+@pytest.mark.parametrize("named, runs", [("//localhost/no-such-share/x.h", False), ("vector", True)])
+def test_no_compiler_is_started_on_a_source_that_names_a_share(tmp_path, monkeypatch, named, runs):
+    ctx = _cpp_project(tmp_path, "17")
+    monkeypatch.setattr(LanguageContext, "tool",
+                        lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
+    calls = []
+    monkeypatch.setattr(versioncheck, "_run", lambda argv, **kwargs: calls.append(argv) or (0, ""))
+
+    note = versioncheck.version_note("cpp", tmp_path / "a.cpp", f"#include <{named}>\n", ctx)
+
+    assert bool(calls) is runs
+    assert (note is None) if runs else "was not run on a.cpp" in note

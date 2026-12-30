@@ -111,6 +111,8 @@ Settings > Plugins > Coder.
 - **Tasks from another program over MCP** also edit files freely. See [MCP](mcp.md).
 - **Commands that only read**, such as `ls`, `cat`, `grep` or `git log` inside the project, run without a question in a session. Set
   `auto_allow_read_only_shell = false` in the [project settings](#project-settings) to be asked.
+  In a partial clone git downloads nothing for such a command unless [network access](network.md) is `allow`. If it needs a
+  file that was never downloaded, it fails, and the same command then asks. With a git older than 2.45 it asks at once.
 
 To let edits through but still be asked about commands and tests, use `--yes --interactive-confirm`. On the page, tick
 **Still confirm shell commands** together with auto-approve.

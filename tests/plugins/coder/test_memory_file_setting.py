@@ -226,3 +226,38 @@ def test_trusted_digest_does_not_survive_a_rewrite_of_the_file(tmp_path, monkeyp
     (root / "notes.md").write_text("two", encoding="utf-8")
     assert hook_trust.project_trusted(root) is False
     assert find_memory_file(root) is None
+
+
+def test_restricted_search_replace_leaves_the_configured_file(tmp_path):
+    from localm.plugins.coder.tools.files import tool_search_replace
+    root = _project(tmp_path, "docs/notes.md")
+    (root / "docs").mkdir()
+    (root / "docs" / "notes.md").write_text("alpha\n", encoding="utf-8")
+    (root / "docs" / "other.md").write_text("alpha\n", encoding="utf-8")
+
+    result = tool_search_replace(root, "alpha", "beta", _restricted=True)
+
+    assert (root / "docs" / "notes.md").read_text(encoding="utf-8") == "alpha\n"
+    assert (root / "docs" / "other.md").read_text(encoding="utf-8") == "beta\n"
+    assert RESTRICTED_CONFIGURED_MEMORY_MESSAGE in result.output
+
+
+def test_restricted_search_replace_on_only_the_configured_file_is_an_error(tmp_path):
+    from localm.plugins.coder.tools.files import tool_search_replace
+    root = _project(tmp_path, "notes.md")
+    (root / "notes.md").write_text("alpha\n", encoding="utf-8")
+
+    result = tool_search_replace(root, "alpha", "beta", glob="notes.md", _restricted=True)
+
+    assert not result.ok, result.output
+    assert (root / "notes.md").read_text(encoding="utf-8") == "alpha\n"
+
+
+def test_an_unrestricted_search_replace_changes_the_configured_file(tmp_path):
+    from localm.plugins.coder.tools.files import tool_search_replace
+    root = _project(tmp_path, "notes.md")
+    (root / "notes.md").write_text("alpha\n", encoding="utf-8")
+
+    tool_search_replace(root, "alpha", "beta", glob="notes.md")
+
+    assert (root / "notes.md").read_text(encoding="utf-8") == "beta\n"
