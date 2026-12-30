@@ -66,6 +66,8 @@ JSON_MARKS = {
         (1, 'Writes the owner record of a partial file with a new random name before that partial file exists.'),
     'localm/music_gen/comfy.py _music_job':
         (1, 'Writes the settings file beside the track just saved; one cut short is ignored with a warning and the track is listed without settings.'),
+    'localm/plugins/builtin/exllama/spm_tokenizer.py build':
+        (1, 'Writes into a fresh building folder that is renamed into place only when the whole build is done, and removed when it fails.'),
     'localm/plugins/builtin/image/backends/native.py _write_sidecar':
         (1, 'Writes the settings file of the image just saved, so nothing older that still has its image is lost, and read_sidecar lists an unreadable one without settings.'),
     'localm/plugins/builtin/jobs/store.py _write_result_file':
