@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from localm import config, hwdetect, pyinstall, runtime_location, selfcmd, uv_tool
+from localm import config, hwdetect, pyinstall, runtime_location, selfcmd, storekit, uv_tool
 from localm.debuglog import logger
 from localm.setup_llama._common import _net_allowed, console
 from localm.setup_llama.library_files import RUNTIME_SUBDIRS
@@ -798,69 +798,25 @@ def _provisioning_lock(target: Path):
     """Cross-process, fail-fast single-flight guard around a run that mutates
     *target*. FAILS FAST rather than blocking: a provision can legitimately run
     for minutes (a download over a slow link), and a caller blocked that long
-    is indistinguishable from a hang - a GUI button would spin forever with no
-    way to tell the user why.
+    is indistinguishable from a hang.
 
-    Staleness is judged by PID LIVENESS, never elapsed time, for the same
-    reason managed_comfy_update.py's lock is: the operation is unbounded, so
-    any fixed timeout would eventually reclaim a LIVE holder's lock and
-    recreate the exact race this exists to prevent. ``pid_alive`` is
-    conservative - when it genuinely cannot tell, it returns True - so an
-    uncertain answer keeps the lock rather than stealing it.
-
-    Raises :class:`ProvisioningBusyError` with an honest reason when the lock
-    cannot be acquired. Always released in ``finally``."""
-    from localm.instances import pid_alive
+    The system drops the lock of a process that ends. Raises
+    :class:`ProvisioningBusyError` with an honest reason when the lock cannot be
+    taken. Always released in ``finally``."""
     lock = _provision_lock_path(target)
-    acquired = False
-    for attempt in (1, 2):
-        try:
-            lock.parent.mkdir(parents=True, exist_ok=True)
-            os.mkdir(str(lock))              # ATOMIC: creates or raises
-            acquired = True
-            break
-        except FileExistsError as exc:
-            pid = _provision_lock_holder_pid(lock)
-            if pid is not None and not pid_alive(pid):
-                # The holder is provably gone. Reclaim once, then retry the
-                # atomic create - never assume the retry wins, another caller
-                # may have taken it in the meantime.
-                with contextlib.suppress(OSError):
-                    shutil.rmtree(str(lock))
-                if attempt == 1:
-                    continue
-                raise ProvisioningBusyError(
-                    "Another setup-llama run is already provisioning the "
-                    "runtime. Wait for it to finish, then try again.") from exc
-            if pid is None:
-                # Cannot tell who holds it: do NOT steal (that is how two
-                # provisions end up interleaved). Say how to clear it by hand.
-                raise ProvisioningBusyError(
-                    f"A provisioning lock exists at {lock} but its owner could "
-                    "not be read. If no setup-llama run is in progress, remove "
-                    "that folder and try again.") from exc
-            raise ProvisioningBusyError(
-                f"Another setup-llama run is already provisioning the runtime "
-                f"(process {pid}). Wait for it to finish, then try again.") from exc
-        except OSError as e:
-            raise ProvisioningBusyError(
-                f"Could not take the provisioning lock at {lock}: {e}") from e
-    if not acquired:
+    try:
+        held = storekit.take_process_lock(lock, _provision_lock_holder_pid)
+    except OSError as e:
+        raise ProvisioningBusyError(
+            f"Could not take the provisioning lock at {lock}: {e}") from e
+    if held is None:
         raise ProvisioningBusyError(
             "Another setup-llama run is already provisioning the runtime. "
             "Wait for it to finish, then try again.")
-    # Record who holds it, so a future caller's staleness check can ask
-    # instances.pid_alive() instead of guessing from elapsed time.
-    try:
-        (lock / _PROVISION_LOCK_OWNER).write_text(
-            json.dumps({"pid": os.getpid()}), encoding="utf-8")
-    except OSError:
-        pass
     try:
         yield
     finally:
-        with contextlib.suppress(OSError):
-            shutil.rmtree(str(lock))
+        held.release()
 
 
 def _exit_provisioning_busy(e: ProvisioningBusyError) -> None:

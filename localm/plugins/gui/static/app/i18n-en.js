@@ -5627,7 +5627,6 @@ export const I18N_EN = {
   "why.notPlaced": "The new runtime could not be put in place.",
   "why.notNow": "The runtime cannot be installed right now.",
   "why.busy": "Another installation of the runtime is running. Wait until it is done, then try again.",
-  "why.leftLock": "An earlier installation left the folder {path}. If none is running now, delete it and try again.",
   "why.downloadFailed": "The download failed.",
   "why.refused": "Nothing was installed.",
   "why.damaged": "The downloaded file is incomplete or damaged.",

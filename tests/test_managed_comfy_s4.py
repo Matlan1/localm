@@ -750,6 +750,26 @@ def _lock_dir():
     return upd._update_lock_path()
 
 
+def _held_lock():
+    """The managed-checkout lock, held by another holder."""
+    from filelock import FileLock
+    lock = _lock_dir()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    held = FileLock(str(lock.parent / (lock.name.removesuffix(".lock") + ".flock")))
+    held.acquire()
+    return held
+
+
+def _lock_is_free() -> bool:
+    from filelock import Timeout
+    try:
+        held = _held_lock()
+    except Timeout:
+        return False
+    held.release()
+    return True
+
+
 def _installed_git_checkout(home):
     """An installed managed ComfyUI that reads as a git checkout, so update gets past
     its read-only refusals and reaches the locked section."""
@@ -768,32 +788,27 @@ def _installed_git_checkout(home):
 def test_update_refuses_while_a_LIVE_holder_owns_the_lock(home, monkeypatch):
     """The core guarantee. A second update must be REFUSED, not interleaved - two
     fetch/checkout/patch sequences on one tree corrupt it."""
-    import json as _json
     from localm.media import managed_comfy_update as upd
     _installed_git_checkout(home)
     monkeypatch.setattr(upd, "_rev_parse_head", lambda root: "abc123")
 
-    lock = _lock_dir()
-    lock.mkdir(parents=True)
-    (lock / upd._LOCK_OWNER).write_text(_json.dumps({"pid": os.getpid()}),
-                                        encoding="utf-8")   # THIS process: provably alive
-
     ran = []
     monkeypatch.setattr(source_archive, "download", lambda *a, **k: ran.append(a))
-    res = upd.update_managed_comfy()
+    held = _held_lock()
+    try:
+        res = upd.update_managed_comfy()
+    finally:
+        held.release()
 
     assert res.ok is False
     assert res.status == "busy", res.status
     assert "already running" in res.message
-    assert str(os.getpid()) in res.message, "name the holder so the user can check"
     # It refused BEFORE touching the tree.
     assert ran == [], "a refused update must not fetch anything"
 
 
-def test_update_reclaims_a_lock_whose_owner_is_DEAD(home, monkeypatch):
-    """A crashed update must not wedge every later one. Staleness is judged by PID
-    LIVENESS, never elapsed time - the operation is unbounded, so any fixed timeout
-    would eventually reclaim a LIVE holder's lock."""
+def test_update_clears_a_lock_folder_whose_owner_is_DEAD(home, monkeypatch):
+    """A crashed update of an older localm must not wedge every later one."""
     import json as _json
     from localm.media import managed_comfy_update as upd
     _installed_git_checkout(home)
@@ -812,23 +827,21 @@ def test_update_reclaims_a_lock_whose_owner_is_DEAD(home, monkeypatch):
     assert res.status != "busy", f"a dead holder must be reclaimed, got {res.message}"
 
 
-def test_update_will_not_steal_a_lock_it_cannot_identify(home, monkeypatch):
-    """An unreadable owner means we cannot tell whether a live update holds it.
-    Conservative: refuse and say how to clear it by hand. Stealing here is exactly how
-    two updates end up interleaved."""
+def test_update_clears_a_lock_folder_without_an_owner(home, monkeypatch):
+    """An older localm killed between making its lock folder and writing the owner
+    leaves nothing that would ever end: it is cleared."""
     from localm.media import managed_comfy_update as upd
     _installed_git_checkout(home)
     monkeypatch.setattr(upd, "_rev_parse_head", lambda root: "abc123")
+    monkeypatch.setattr(upd, "apply_patches", lambda root: [])
+    monkeypatch.setattr(mc, "is_managed_comfy_installed", lambda: True)
     lock = _lock_dir()
     lock.mkdir(parents=True)          # no owner file at all
 
-    ran = []
-    monkeypatch.setattr(source_archive, "download", lambda *a, **k: ran.append(a))
-    res = upd.update_managed_comfy()
-    assert res.ok is False and res.status == "busy"
-    assert "could not be read" in res.message
-    assert str(lock) in res.message, "tell the user WHICH folder to remove"
-    assert ran == []
+    res = upd.update_managed_comfy(target_commit="abc123")
+
+    assert res.status != "busy", res.message
+    assert not lock.exists()
 
 
 def test_update_releases_the_lock_on_success_and_on_failure(home, monkeypatch):
@@ -841,7 +854,7 @@ def test_update_releases_the_lock_on_success_and_on_failure(home, monkeypatch):
     monkeypatch.setattr(upd, "apply_patches", lambda root: [])
 
     upd.update_managed_comfy(target_commit="abc123")
-    assert not _lock_dir().exists(), "lock leaked after a SUCCESSFUL update"
+    assert _lock_is_free(), "lock leaked after a SUCCESSFUL update"
 
     # Now a failing update: the fetch fails, so it rolls back and returns an error.
     def _boom(url, dest):
@@ -850,7 +863,7 @@ def test_update_releases_the_lock_on_success_and_on_failure(home, monkeypatch):
     monkeypatch.setattr(source_archive, "download", _boom)
     res = upd.update_managed_comfy(target_commit="b" * 40)
     assert res.ok is False
-    assert not _lock_dir().exists(), "lock leaked after a FAILED update"
+    assert _lock_is_free(), "lock leaked after a FAILED update"
 
 
 def test_the_lock_lives_outside_the_checkout_git_force_cannot_disturb_it(home):
@@ -872,30 +885,24 @@ def test_the_lock_lives_outside_the_checkout_git_force_cannot_disturb_it(home):
 # interpreter, so the second arm below uses a REAL child process.
 
 def test_remove_refuses_while_another_process_holds_the_lock(home, monkeypatch):
-    """The lock is held by a LIVE holder (this process's own pid, recorded as an
-    update): remove must not delete a single path, must leave the lock in
-    place, and must say who holds it."""
-    import json as _json
-    from localm.media import managed_comfy_update as upd
+    """While another holds the lock, remove must not delete a single path, and
+    says that an update or removal is running."""
     paths = _installed_git_checkout(home)
-    lock = _lock_dir()
-    lock.mkdir(parents=True)
-    (lock / upd._LOCK_OWNER).write_text(
-        _json.dumps({"pid": os.getpid(), "op": "update"}), encoding="utf-8")
 
     rm: list = []
     monkeypatch.setattr(mc, "rmtree_robust", lambda p: rm.append(p))
     exc = None
+    held = _held_lock()
     try:
         mc.remove_managed_comfy(False)
     except mc.ManagedComfyBusy as e:
         exc = e
+    finally:
+        held.release()
     assert paths.root.exists(), "the tree was deleted under a live lock holder"
     assert rm == [], f"rmtree ran under a live lock holder: {rm}"
-    assert lock.exists(), "a refused remove must not disturb the holder's lock"
     assert exc is not None, "remove did not refuse"
-    assert "already running" in exc.reason and str(os.getpid()) in exc.reason, exc.reason
-    assert "update" in exc.reason, exc.reason
+    assert "already running" in exc.reason and "update" in exc.reason, exc.reason
 
 
 # The child prints ITS OWN pid: sys.executable can be a venv launcher that runs
@@ -914,7 +921,7 @@ def test_remove_refuses_a_lock_held_by_a_REAL_separate_process(home, monkeypatch
     """A genuinely separate interpreter holds the lock (what an in-flight
     `localm comfy update` child is). The parent's remove is refused and the
     tree survives; once the child releases, the same remove succeeds and the
-    lock directory is gone. A threading.Lock cannot pass this arm."""
+    lock is free. A threading.Lock cannot pass this arm."""
     import sys
     paths = _installed_git_checkout(home)
     env = dict(os.environ)
@@ -926,8 +933,7 @@ def test_remove_refuses_a_lock_held_by_a_REAL_separate_process(home, monkeypatch
     try:
         first = child.stdout.readline().strip()
         assert first.startswith("acquired "), f"the child could not take the lock: {first!r}"
-        holder_pid = first.split()[1]
-        assert _lock_dir().exists(), "the child reported a lock that is not on disk"
+        assert not _lock_is_free(), "the child reported a lock that nobody holds"
 
         exc = None
         try:
@@ -936,7 +942,7 @@ def test_remove_refuses_a_lock_held_by_a_REAL_separate_process(home, monkeypatch
             exc = e
         assert paths.root.exists(), "the tree was deleted under another process's lock"
         assert exc is not None, "remove did not refuse a lock held by another process"
-        assert holder_pid in exc.reason, exc.reason
+        assert "already running" in exc.reason, exc.reason
 
         child.stdin.write("go\n")
         child.stdin.flush()
@@ -945,13 +951,13 @@ def test_remove_refuses_a_lock_held_by_a_REAL_separate_process(home, monkeypatch
     finally:
         if child.poll() is None:
             child.kill()
-    assert not _lock_dir().exists(), "the child did not release the lock"
+    assert _lock_is_free(), "the child did not release the lock"
 
     removed, failed = mc.remove_managed_comfy(False)
     assert failed == []
     assert paths.root in removed
     assert not paths.root.exists()
-    assert not _lock_dir().exists(), "remove leaked the lock it took"
+    assert _lock_is_free(), "remove leaked the lock it took"
 
 
 def test_remove_releases_the_lock_on_success_and_on_failure(home, monkeypatch):
@@ -965,16 +971,14 @@ def test_remove_releases_the_lock_on_success_and_on_failure(home, monkeypatch):
         removed, failed = mc.remove_managed_comfy(False)
     assert removed == [] and failed and "disk says no" in failed[0]
     assert paths.root.exists()
-    assert not _lock_dir().exists(), "lock leaked after a FAILED remove"
+    assert _lock_is_free(), "lock leaked after a FAILED remove"
 
     removed, failed = mc.remove_managed_comfy(False)
     assert failed == [] and not paths.root.exists()
-    assert not _lock_dir().exists(), "lock leaked after a SUCCESSFUL remove"
+    assert _lock_is_free(), "lock leaked after a SUCCESSFUL remove"
 
 
-def test_remove_lock_names_a_remove_holder_to_a_contending_update(home, monkeypatch):
-    """A lock taken by remove records op="remove"; an update refused by it says
-    a remove is running, not an update."""
+def test_an_update_is_refused_while_a_remove_holds_the_lock(home, monkeypatch):
     from localm.media import managed_comfy_update as upd
     _installed_git_checkout(home)
     monkeypatch.setattr(upd, "_rev_parse_head", lambda root: "abc123")
@@ -985,7 +989,7 @@ def test_remove_lock_names_a_remove_holder_to_a_contending_update(home, monkeypa
         monkeypatch.setattr(source_archive, "download", lambda *a, **k: ran.append(a))
         res = upd.update_managed_comfy()
         assert res.ok is False and res.status == "busy"
-        assert "remove" in res.message and str(os.getpid()) in res.message, res.message
+        assert "removal is already running" in res.message, res.message
         assert ran == []
     finally:
         mc._release_update_lock()

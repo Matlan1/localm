@@ -5200,7 +5200,6 @@
   "why.notPlaced": "Le nouveau moteur n'a pas pu être mis en place.",
   "why.notNow": "Le moteur ne peut pas être installé pour l'instant.",
   "why.busy": "Une autre installation du moteur est en cours. Attendez qu'elle soit terminée, puis réessayez.",
-  "why.leftLock": "Une installation précédente a laissé le dossier {path}. Si aucune n'est en cours, supprimez-le et réessayez.",
   "why.downloadFailed": "Le téléchargement a échoué.",
   "why.refused": "Rien n'a été installé.",
   "why.damaged": "Le fichier téléchargé est incomplet ou endommagé.",
