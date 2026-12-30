@@ -188,9 +188,9 @@ def test_a_card_without_room_for_its_part_gets_what_fits_and_the_others_the_rest
 
 
 def test_shares_that_just_fit_are_applied_without_a_word():
-    model, files = _model()
-    cards, short, why = card_parts.plan(model, files, [5200 * MIB] * 2, [1, 1])
-    assert cards[1:-1] == [0] * 4 + [1] * 4 and (short, why) == ([], "")
+    model, files = _model(layers=80, layer=100)
+    cards, short, why = card_parts.plan(model, files, [5100 * MIB, 20000 * MIB], [1, 1])
+    assert cards[1:-1] == [0] * 40 + [1] * 40 and (short, why) == ([], "")
 
 
 @pytest.mark.parametrize("change, why", [
