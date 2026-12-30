@@ -5797,6 +5797,8 @@
   "comfyCard.why.stopped": "ComfyUI fue detenido antes de terminar de iniciarse.",
   "comfyCard.why.cannotStart": "No se pudo ejecutar el comando que inicia ComfyUI: {command}. Corrige «ComfyUI: comando de inicio».",
   "comfyCard.why.cannotStartHidden": "No se pudo ejecutar el comando que inicia ComfyUI.",
+  "comfyCard.why.heldHidden": "La dirección configurada para ComfyUI está ocupada por un programa que no responde como ComfyUI.",
+  "comfyCard.why.redirectHidden": "La dirección configurada para ComfyUI redirige a otra dirección y no responde como ComfyUI.",
   "comfyCard.why.tooSlow": "ComfyUI no respondió en {count} segundos. El primer inicio puede tardar más, o ComfyUI terminó con un error.",
   "comfyCard.folder": "Elegir la carpeta de ComfyUI",
   "comfyCard.use": "Usar el ComfyUI propio de LocaLM",

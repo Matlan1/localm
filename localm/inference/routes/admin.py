@@ -18,6 +18,7 @@ import localm.inference.http_server as _hs
 from localm import scopes
 from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
 from localm.inference.errors import format_localm_error
+from localm.settings_schema import admin_only_keys
 
 
 def _watchdog_probe_host(bind_host) -> str:
@@ -206,7 +207,9 @@ def register(app: FastAPI, ctx) -> None:
         filename and digest. A body carrying ``upload`` is refused with 400
         before anything is saved. For a caller other than the local operator
         the ``path`` field and the saved report text are path-scrubbed, so
-        ``report_markdown`` and what a later send uploads hold no host path.
+        ``report_markdown`` and what a later send uploads hold no host path, and
+        the report holds no owner-only setting and none of the server's log; with
+        ``include_log`` the response then says so in ``log_left_out``.
         Requires the owner or config-write scope, and a same-origin request."""
         from localm import bugreport
         if body.get("upload"):
@@ -239,7 +242,8 @@ def register(app: FastAPI, ctx) -> None:
                 description, what_i_expected=what_i_expected, what_happened=what_happened,
                 include_log=bool(body.get("include_log")), client=client,
                 stall_stacks=recent_stall_stacks(),
-                scrub=None if show is str else show, attachments=attached)
+                scrub=None if show is str else show, attachments=attached,
+                left_out_settings=None if _hs.caller_is_operator(request) else admin_only_keys())
 
         try:
             result = await _saved_report_response(_save, show, "bug report",
@@ -250,6 +254,9 @@ def register(app: FastAPI, ctx) -> None:
         if folder:
             result["files_folder"] = show(folder)
         bugreport.STAGED.release(ids)
+        if body.get("include_log") and not _hs.caller_is_operator(request):
+            from localm.bugreport.assembly import LOG_NOT_INCLUDED
+            result["log_left_out"] = LOG_NOT_INCLUDED
         return result
 
     @app.get("/api/bug-report/attachments/capability",

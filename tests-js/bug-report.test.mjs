@@ -550,3 +550,13 @@ test("the automatic retry sends nothing once the confirmed report is no longer o
     "nothing was sent for the report that was never confirmed");
   assert.match(doc.getElementById("bug-result").textContent, /Not sent\./);
 });
+
+test("the log choice is offered to the owner only", async () => {
+  for (const owner of [true, false]) {
+    const { window } = loadAppWithPages({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
+      json: async () => (String(url) === "/api/capabilities" ? { plugins: [], may: { owner } } : {}) }) });
+    await window.refreshPluginCommands();
+    assert.equal(window.document.getElementById("bug-include-log").closest("label").hidden, !owner);
+  }
+});
+

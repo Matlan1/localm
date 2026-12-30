@@ -517,7 +517,9 @@ async def music_comfy_models(request: Request):
             _backend._comfy_model_roles, s, roles, timeout=20.0)
     except ThreadCallTimeout as e:
         raise HTTPException(504, f"Reading ComfyUI's model list timed out: {e}") from e
-    out = {"api_url": s["api_url"], **resolved}
+    out = {**resolved}
+    if _host is not None and _host.caller_is_owner(request):
+        out["api_url"] = s["api_url"]
     if not resolved["reachable"]:
         out["message"] = ("ComfyUI is not running or does not answer - "
                           "launch it to see available models.")
@@ -547,7 +549,10 @@ async def music_comfy_launch(request: Request):
             _backend.ensure_available, s, timeout=budget)
     except ThreadCallTimeout as e:
         raise HTTPException(504, f"Launching ComfyUI timed out: {e}") from e
-    return {"ok": ok, "message": path_formatter(request)(message), "api_url": s["api_url"]}
+    out = {"ok": ok, "message": path_formatter(request)(message)}
+    if _host is not None and _host.caller_is_owner(request):
+        out["api_url"] = s["api_url"]
+    return out
 
 
 _host = None

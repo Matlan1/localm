@@ -247,10 +247,17 @@ def _source_lines(value) -> list:
     return [f"(not collected: unexpected {type(value).__name__} from the source)"]
 
 
+#: What a report made by somebody else than the owner holds instead of the server's log.
+LOG_NOT_INCLUDED = "The server's log is not included: only the owner's report carries it."
+
+
 def build_sections(summary: str, reason: str = "",
                    error: Optional[BaseException] = None,
                    context: Optional[dict] = None) -> list:
-    """The sections (``layout.Section``) of a report, scrubbed."""
+    """The sections (``layout.Section``) of a report, scrubbed. With ``left_out_settings`` in
+    *context* (a collection of config keys, for a report made by somebody else than the
+    owner), those settings are left out, and in place of the server's log (recent activity,
+    log tail, stall record) stands ``LOG_NOT_INCLUDED``."""
     # The user-typed summary/reason are the only report fields not otherwise
     # scrubbed; a home path (username) or pasted credential in them would ship
     # in the uploaded body - and, via the derived title, into a PUBLIC issue.
@@ -273,6 +280,10 @@ def build_sections(summary: str, reason: str = "",
     diag = collect_diagnostics(context)
     err = _format_error(error)
 
+    others = ctx.get("left_out_settings") is not None
+    left_out = ctx.get("left_out_settings") or ()
+    if "llama_runtime_pin" in left_out:
+        diag.pop("native_runtime_pin", None)
     env_lines = _environment_lines(diag)
 
     sections = [
@@ -317,7 +328,8 @@ def build_sections(summary: str, reason: str = "",
             sections.append(Section(f"## {title} (when this report was made)",
                                     "\n".join(f"- {line}" for line in lines)))
 
-    config_subset = diag.get("config_subset") or {}
+    config_subset = {key: value for key, value in (diag.get("config_subset") or {}).items()
+                     if key not in left_out}
     if config_subset:
         section = []
         if diag.get("config_unreadable"):
@@ -334,12 +346,15 @@ def build_sections(summary: str, reason: str = "",
 
     if err:
         sections.append(Section("## Error detail", err, fenced=True))
-    sections += _context_diagnostic_sections(context)
+    if not others:
+        sections += _context_diagnostic_sections(context)
 
     # Always-on in-memory breadcrumbs (INFO+; no chat content) so even a non-debug
     # report shows what the app was doing right before the problem.
-    ring = _ring_activity()
-    if ctx.get("prior_run"):
+    ring = [] if others else _ring_activity()
+    if others:
+        sections.append(Section("## Server log", LOG_NOT_INCLUDED))
+    elif ctx.get("prior_run"):
         sections.append(_last_activity_section(str(ctx.get("last_activity") or "")))
     elif ring:
         sections.append(Section("## Recent activity (in-memory log)",

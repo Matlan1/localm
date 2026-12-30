@@ -1041,7 +1041,9 @@ async def imagine_comfy_models(request: Request):
         loras = await run_in_threadpool_bounded(_backend._comfy_lora_options, s, timeout=20.0)
     except ThreadCallTimeout as e:
         raise HTTPException(504, f"Reading ComfyUI's model list timed out: {e}") from e
-    out = {"api_url": s["api_url"], "loras": loras or [], **resolved}
+    out = {"loras": loras or [], **resolved}
+    if _host is not None and _host.caller_is_owner(request):
+        out["api_url"] = s["api_url"]
     if not resolved["reachable"]:
         out["message"] = ("ComfyUI is not running or does not answer - "
                           "launch it to see available models.")
@@ -1074,7 +1076,10 @@ async def imagine_comfy_launch(request: Request):
             _backend._COMFY_REF.ensure_available, s, timeout=budget)
     except ThreadCallTimeout as e:
         raise HTTPException(504, f"Launching ComfyUI timed out: {e}") from e
-    return {"ok": ok, "message": path_formatter(request)(message), "api_url": s["api_url"]}
+    out = {"ok": ok, "message": path_formatter(request)(message)}
+    if _host is not None and _host.caller_is_owner(request):
+        out["api_url"] = s["api_url"]
+    return out
 
 
 _host = None

@@ -48,6 +48,7 @@ from localm.media.comfy_client import (
     _upload_image,
     _venv_python,
     _with_warning,
+    submit_unreachable,
     apply_model_overrides,
     clear_comfy_history,
     comfy_console_tail_start,
@@ -778,7 +779,7 @@ def generate_image(
                 "usual cause - check the names in your workflow template."
             )
         elif kind == SUBMIT_URL_ERROR:
-            return False, (
+            return False, submit_unreachable(
                 f"Could not connect to ComfyUI at {api_url}.\n"
                 f"Error: {value}\n"
                 "Make sure ComfyUI is running."
