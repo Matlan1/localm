@@ -119,6 +119,8 @@ def _runner_main(req_q, resp_q, cancel, crash_trace_path=None) -> None:
                 os.environ["HIP_VISIBLE_DEVICES"] = "-1"
                 os.environ["ROCR_VISIBLE_DEVICES"] = "-1"
                 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            from localm import cpu_threads
+            cpu_threads.configure(params.pop(cpu_threads.SETTING, 0))
             try:
                 from localm.inference.backends.llamacpp.mtmd_gen import SpeechSynthesizer
                 synth = SpeechSynthesizer(**params)

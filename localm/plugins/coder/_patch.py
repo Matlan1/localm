@@ -31,6 +31,8 @@ from typing import Optional
 
 from localm import textfile
 
+from .said_paths import quoted
+
 
 # ---------------------------------------------------------------------------
 #  Exceptions
@@ -236,7 +238,7 @@ def closest_snippet(text: str, old: str, min_score: float = 0.55) -> str:
     old_lines = [l for l in old.splitlines() if l.strip()]
     start = max(0, best_i - 1)
     end = min(len(text_lines), best_i + len(old_lines) + 1)
-    return "\n".join(f"{n + 1:4d}: {text_lines[n]}" for n in range(start, end))
+    return quoted("\n".join(f"{n + 1:4d}: {text_lines[n]}" for n in range(start, end)))
 
 
 def _first_difference(expected: list[str], lines: list[str], base: int) -> str:
@@ -265,9 +267,9 @@ def _first_difference(expected: list[str], lines: list[str], base: int) -> str:
                     f"has {want[:len(want) - len(want.lstrip())]!r}.")
         if have.split() == want.split():
             return (f"Line {number} of the file has other spacing inside the line "
-                    f"than the diff: {have.strip()!r} against {want.strip()!r}.")
-        return (f"Line {number} of the file reads {have.strip()!r} where the "
-                f"diff has {want.strip()!r}.")
+                    f"than the diff: {quoted(repr(have.strip()))} against {quoted(repr(want.strip()))}.")
+        return (f"Line {number} of the file reads {quoted(repr(have.strip()))} where the "
+                f"diff has {quoted(repr(want.strip()))}.")
     return ""
 
 
@@ -288,12 +290,12 @@ def _hunk_miss(number: int, hunk: _Hunk, start: int, lines: list[str], file: lis
     out = [f"Hunk {number} (near line {hunk.old_start}) could not be applied - "
            "the file does not hold the lines the diff expects there.",
            f"The diff expects these {count} line(s):",
-           "\n".join(f"  | {l}" for l in shown) + more]
+           quoted("\n".join(f"  | {l}" for l in shown)) + more]
     first = max(1, min(start, max(len(lines), 1)))
     last = min(len(lines), first + max(count, 1) - 1, first + _SHOWN_FILE - 1)
     if last >= first:
         out.append(f"The file at lines {first}-{last} reads:")
-        out.append("\n".join(f"{n:4d}: {lines[n - 1]}" for n in range(first, last + 1)))
+        out.append(quoted("\n".join(f"{n:4d}: {lines[n - 1]}" for n in range(first, last + 1))))
     else:
         out.append(f"The file has only {len(lines)} line(s).")
     text = "\n".join(lines)

@@ -73,7 +73,7 @@ VISIBLE_FIELD_GROUP = {
     "binary_dir": "Engine", "start_model": "Engine", "n_ctx": "Engine", "n_ctx_max": "Engine",
     "n_ctx_grow": "Engine", "ctx_auto": "Engine", "n_gpu_layers": "Engine",
     "ctx_reserve": "Engine", "unload_for_room": "Engine",
-    "n_cpu_moe": "Engine", "moe_cache_mib": "Engine", "use_mmap": "Engine",
+    "n_cpu_moe": "Engine", "moe_cache_mib": "Engine", "cpu_threads": "Engine", "use_mmap": "Engine",
     "kv_cache_type": "Engine", "n_gpu_layers_auto": "Engine", "mtp_enabled": "Engine",
     "gguf_unpin_host_weights": "Engine",
     "mtp_draft_tokens": "Engine", "spec_source": "Engine", "spec_draft_tokens": "Engine",
@@ -145,7 +145,7 @@ VISIBLE_FIELD_GROUP = {
 # the GUI does not edit them (CLI, launcher or a dedicated page owns the value).
 HIDDEN_RENDERED_BY = {
     **dict.fromkeys(SAVED_DEFAULTS, "app/samplers.js"),
-    "llama_runtime_pin": None, "llama_runtime_history": None,
+    "llama_runtime_pin": None, "llama_runtime_history": None, "last_model": "pages/settings.js",
     "main_gpu_index": "app/settings-perf.js", "gpu_split_indices": "app/settings-perf.js",
     "gpu_split_ratios": "app/settings-perf.js", "max_resident_models": "app/settings-perf.js",
     "pinned_models": "app/settings-perf.js",

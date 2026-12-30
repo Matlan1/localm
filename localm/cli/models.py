@@ -2651,10 +2651,13 @@ def config_cmd(key, value):
     # update_config() is the atomic read-modify-write helper; a bare
     # load_config()/save_config() pair has an unlocked window where a
     # concurrent config write can be silently lost.
+    from localm.config import NameLeftInBackup
     try:
         update_config(lambda cfg: cfg.update(validated))
     except ConfigUnreadable as e:
         raise click.ClickException(str(e)) from e
+    except NameLeftInBackup as e:
+        console.print(f"[yellow]{escape(str(e))}[/yellow]")
     # `key` only reaches here after validate_update() proved it is one of
     # DEFAULT_CONFIG's own keys, and is escaped anyway; `value` (a free-text
     # setting like mdns_name) has no such guarantee.
@@ -2981,6 +2984,29 @@ def _restarted_as(instances, entry: dict, entries: list) -> Optional[str]:
     return None
 
 
+def _end_waiting_start(who: dict, timeout: float) -> bool:
+    """End the process *who* (``{"pid", "identity"}``) of a restart that is still starting,
+    and every process below it: a start that repairs itself runs the repair as a child.
+    Returns whether the process ended."""
+    import psutil
+
+    from .. import instances
+    try:
+        below = psutil.Process(int(who["pid"])).children(recursive=True)
+    except psutil.Error:
+        below = []
+    stopped = instances.kill_pid(int(who["pid"]), timeout=timeout, start_identity=who["identity"])
+    for child in below if stopped else []:
+        try:
+            child.kill()
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.Error as e:
+            logger.warning("stop: process %s below the stopped start could not be ended: %s",
+                           child.pid, e)
+    return stopped
+
+
 @main.command("stop")
 @click.argument("instance_id", required=False)
 @click.option("--all", "stop_all", is_flag=True,
@@ -3027,14 +3053,53 @@ def stop_cmd(instance_id, stop_all, timeout):
         sys.exit(1)
 
     home = home_dir()
+    from .. import bugreport, restart_record
+    crash_dir = bugreport._crash_dir(home=home)
+    # A server a restart is still starting has no registry entry of its own yet.
+    here = None if instance_id or stop_all else instances._canon(instances.resolve_root_dir())
+    starting = [data for data in restart_record.records(crash_dir)
+                if stop_all
+                or (instance_id and str(data.get("instance_id", "")).startswith(instance_id))
+                or (here is not None and instances._canon(data.get("root_dir", "")) == here)]
+    any_failed = False
+    for found in starting:
+        short = str(found.get("instance_id", ""))[:8]
+        # The record first: nothing starts it again once it is gone, and a new process
+        # that has not read it yet ends when it finds it gone. What it held when it was
+        # deleted names the new process.
+        taken = restart_record.cancel(crash_dir, [found.get("instance_id")])
+        data = taken[0] if taken else found
+        successor, who = data.get("successor"), restart_record.running(data)
+        if who is None and successor and instances.pid_alive(int(successor.get("pid") or -1)):
+            console.print(f"[red]{escape(short)}:[/red] its new process (pid {successor.get('pid')}) "
+                          f"cannot be identified; close it from its own window or terminal.")
+            any_failed = True
+        elif who is None or _end_waiting_start(
+                who, instances.STOP_TIMEOUT_S if timeout is None else timeout):
+            console.print(f"[green]stopped[/green]  {escape(short)}  a restart that was still "
+                          f"starting")
+        else:
+            console.print(f"[red]{escape(short)}:[/red] could not confirm it stopped "
+                          f"(pid {who['pid'] if who else '?'})")
+            any_failed = True
     # Removes only entries whose process is gone; the loop below reports
     # and removes stale ones.
     instances.reap_stale(
         home, is_alive=lambda e: instances.entry_process_state(e)[0] != "gone")
     entries = instances.list_entries(home)
 
+    if starting and not stop_all:
+        if instance_id:
+            alone = not any(str(e.get("instance_id", "")).startswith(instance_id) for e in entries)
+        else:
+            alone = instances.find_attachable(home, instances.resolve_root_dir()) is None
+        if alone:
+            sys.exit(1 if any_failed else 0)
+
     if stop_all:
         targets = entries
+        if not targets and starting:
+            sys.exit(1 if any_failed else 0)
         if not targets:
             console.print("[dim]No running localm instances.[/dim]")
             return
@@ -3085,7 +3150,6 @@ def stop_cmd(instance_id, stop_all, timeout):
             sys.exit(1)
         targets = [entry]
 
-    any_failed = False
     for entry in targets:
         iid = str(entry.get("instance_id", ""))[:8]
         root = entry.get("root_dir", "")
@@ -3120,6 +3184,8 @@ def stop_cmd(instance_id, stop_all, timeout):
             console.print(f"[yellow]{escape(iid)}:[/yellow] this entry was stale: "
                           f"{escape(reason)} Removed the entry and stopped nothing.")
             continue
+        # A stop by a person: a restart under way does not start it again.
+        restart_record.cancel(crash_dir, [entry.get("instance_id")], [pid])
         # The shutdown request is sent only to a server whose /whoami names
         # this entry's instance id.
         verified = is_own_address(dial) and instances.default_probe(entry, timeout=2.0)

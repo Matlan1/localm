@@ -92,6 +92,9 @@ volumes:
 Start it with `docker compose up -d`. `LOCALM_ALLOWED_HOSTS` lists the names you use to reach the server, see
 [host names](#host-names).
 
+Keep a restart policy such as `restart: unless-stopped`: when a restart of LocaLM fails while the server is
+starting, the container ends, and the policy is what starts it again.
+
 ## The web page
 
 Start the image with `gui`. This container takes the place of the one from [first run](#first-run):
@@ -174,8 +177,14 @@ docker run -d --name localm -v localm-data:/data -p 8642:8642 ghcr.io/matlan1/lo
 Any other first word runs as a `localm` command, for example `key`, `pull`, `list` or `doctor`. `sh` and `bash` open a shell; add
 `-it`.
 
-Without a model name, the server loads the **Model at start** from the settings, or the first chat model in the list if none is set
-there. If the one that is set cannot be loaded, the server starts without a model.
+Without a model name, the server loads the **Model at start** from the settings. If none is set there, or the one that is set
+cannot be loaded, it starts without a model. A program that names a model gets it loaded with its first request.
+
+To have a model loaded at every start, set it once, or give `:last` for the one that was loaded last:
+
+```bash
+docker run --rm -v localm-data:/data ghcr.io/matlan1/localm config start_model MODEL
+```
 
 | Option | Effect |
 |---|---|

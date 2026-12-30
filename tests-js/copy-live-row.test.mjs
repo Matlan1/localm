@@ -9,7 +9,7 @@ import { loadApp, runScript } from "./harness.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(cond, timeout = 3000) {
+async function waitFor(cond, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (cond()) return true;

@@ -79,7 +79,7 @@ How models use memory and the graphics card. [Model tuning](model-tuning.md) exp
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
 | **llama.cpp binary folder**<br>`binary_dir`<br>*admin* | Folder of your own llama.cpp build, with llama.dll and the ggml libraries. Blank uses the installed one, and its path is shown. | the built-in one | next load |
-| **Model at start**<br>`start_model` | The model that loads when you start LocaLM without naming one. "None, I pick one myself" starts without a model. | the first chat model in your list | next start |
+| **Model at start**<br>`start_model` | The model that loads when you start LocaLM without naming one. "The last one loaded" is the chat model loaded last, by you or by a program. "None, I pick one myself" starts without a model. | none | next start |
 | **Context window (initial)**<br>`n_ctx` | Tokens of history a model starts with. The window grows when a chat needs more, up to "Context window (max)", or as memory allows while "Auto-size context from VRAM" is on. | `4096` (512 to 1048576) | next load |
 | **Context window (max)**<br>`n_ctx_max` | The most the window may grow to. 0 is no limit. Used only while "Auto-size context from VRAM" is off; with it on, free graphics memory and RAM set the limit. | `16384` (0 to 1048576) | next load |
 | **Context growth step**<br>`n_ctx_grow` | When the window fills, it expands by this many tokens at a time. | `4096` (256 to 1048576) | next load |
@@ -89,6 +89,7 @@ How models use memory and the graphics card. [Model tuning](model-tuning.md) exp
 | **Context window (minimum)**<br>`ctx_reserve` | Every model keeps at least this many tokens of context usable, if the model and "Context window (max)" allow. MoE models keep more experts in RAM for it. The coder asks for 32768. | `16384` (0 to 1048576) | next load |
 | **Unload other models to make room**<br>`unload_for_room` | For idle models whose memory a new one needs. "Always" unloads them. "Ask me" and "Never" keep them, so the new one is slower. A manual switch then asks. Another LocaLM's model always asks first. Choices: Always (`always`), Ask me (`ask`), Never (`never`). | `always` | at once |
 | **MoE expert GPU cache (MB)**<br>`moe_cache_mib` | Mixture-of-Experts models: graphics memory for the most used experts kept in RAM. 0 is off. No effect while the model is read from disk ("Memory-map model files"), but the memory stays reserved. | `0` (0 to 262144) | next load |
+| **Processor cores for models**<br>`cpu_threads` | Processor cores a model uses for the part computed there. 0 is automatic: the fast cores of this PC. Fewer leave more of the PC free, too many make it slower. | `0` (0 to 512) | next load |
 | **Memory-map model files**<br>`use_mmap` | "Automatic" reads from disk if part of the model runs on the processor or it may not fit in RAM, and warns if that is slow. "On" always reads from disk, "Off" loads it all into memory first. Choices: Automatic (`auto`), On (`on`), Off (`off`). | `auto` | next load |
 | **KV cache type**<br>`kv_cache_type` | q8_0 stores the context in about half the memory of f16, so nearly twice as much fits. Replies are slightly slower. It needs flash attention. f16 is the default. Choices: `f16`, `q8_0`. | `f16` | next load |
 | **Auto-size GPU layers from VRAM**<br>`n_gpu_layers_auto` | With "GPU layers (next load)" at 99, puts as many layers on the graphics card as fit and runs the rest on the processor. So a model that is too large still loads. | `on` | next load |
@@ -491,7 +492,7 @@ localm gui
 | Variable | What it does | Default |
 |---|---|---|
 | `LOCALM_HOME` | The [data folder](data.md). | chosen by setup |
-| `LOCALM_MODEL` | Model that `localm.bat` starts on Windows when you give it no command, and that `localm mcp` uses for calls that name none. | `localm.bat`: **Model at start**, or the first chat model if you have chosen none; no chat starts if that one cannot be loaded or you chose to start without a model. `localm mcp`: the first chat model |
+| `LOCALM_MODEL` | Model that `localm.bat` starts on Windows when you give it no command, and that `localm mcp` uses for calls that name none. | `localm.bat`: **Model at start**; no chat starts if you have chosen none or that one cannot be loaded. `localm mcp`: the first chat model |
 | `LOCALM_MODE` | `privacy`, `log` or `full` for chat, server and coding agent. Wins over the settings. | the settings |
 | `LOCALM_NET_MODE` | `off`, `ask` or `allow`. Wins over **Network access**. | the setting |
 | `LOCALM_URL` | Address of another LocaLM server for `localm unload`, `cancel`, `rename`, `comfy` and `plugin config`. `localm image`, `music` and `video` may unload the chat model of that server to make room. | the server of the current folder; none for `image`, `music` and `video` |

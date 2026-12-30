@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from rich.markup import escape
+
 from localm.debuglog import logger
 from localm.setup_llama._common import console
 from localm.setup_llama.download import _extract_archive, _validate_archive, ArtifactError
@@ -92,6 +94,9 @@ class NvidiaInfo:
     # Every GPU nvidia-smi lists, in nvidia-smi's own order:
     # [{"index", "name", "total_mib", "free_mib"}, ...].
     gpus: list = field(default_factory=list)
+    # The first line nvidia-smi printed when it ended with an error and listed no
+    # GPU; every other field except ``present`` is then empty.
+    failed: str = ""
 
     @property
     def caps(self) -> list:
@@ -145,15 +150,23 @@ def new_to_cuda(info: NvidiaInfo) -> list:
     return [name for name, on in runs if on and info.driver_runs(on.needs)] or [info.gpu_name]
 
 
+class _SmiOutput(str):
+    """What a nvidia-smi call printed, its exit status as ``returncode``."""
+    returncode = 0
+
+
 def _nvidia_smi(*args: str) -> str:
-    """Combined nvidia-smi output, or "" if it is not present/usable."""
+    """Combined nvidia-smi output, or "" if it is not present/usable. A str whose
+    ``returncode`` is the call's exit status."""
     from localm import sysprog
     exe = sysprog.find("nvidia-smi")
     if not exe:
         return ""
     try:
         r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=8)
-        return (r.stdout or "") + (r.stderr or "")
+        out = _SmiOutput((r.stdout or "") + (r.stderr or ""))
+        out.returncode = r.returncode
+        return out
     except Exception:
         return ""
 
@@ -177,6 +190,9 @@ def nvidia_preflight() -> NvidiaInfo:
     driver's version says what it CAN run; the compute capability says what
     the CARD IS, which is what decides whether the 12.x build's fatbin even
     has kernels for it (see NvidiaInfo.cuda_line).
+
+    When nvidia-smi ends with an error and lists no GPU, only ``present`` and
+    ``failed`` are set.
 
     Never raises. Asks explicitly for the driver version, the (untruncated)
     GPU name, the compute capability and every GPU's memory. The max CUDA
@@ -213,9 +229,16 @@ def nvidia_preflight() -> NvidiaInfo:
     if cap:
         info.compute_capability = _newest_capability(cap)
         info.capabilities = cap
-    info.gpus = _parse_gpu_memory(_sl._nvidia_smi(
+    memory = _sl._nvidia_smi(
         "--query-gpu=index,name,memory.total,memory.free",
-        "--format=csv,noheader,nounits"))
+        "--format=csv,noheader,nounits")
+    info.gpus = _parse_gpu_memory(memory)
+    # A listed GPU is a line that starts with its index, whatever its figures read.
+    code = getattr(out, "returncode", 0)
+    if code and not re.search(r"^\d+,", memory, re.MULTILINE):
+        said = out.strip().splitlines()[0].strip()
+        logger.debug("nvidia-smi ended with %s: %s", code, said)
+        return NvidiaInfo(present=True, failed=said)
     missing = [label for label, value in (("driver version", info.driver_version),
                                           ("CUDA version", info.cuda_capability),
                                           ("GPU name", info.gpu_name))
@@ -517,6 +540,9 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
       * driver too old but of the line's own CUDA major, for a GPU whose chip is not
         known or has no entry in ``pins._CUDA_BUILDS``, with *same_major_ok* (re-provisioning an install that keeps its choice, as an update does)
         -> CUDA is installed and the load test decides.
+      * nvidia-smi fails (``info.failed``) -> say so and confirm-continue (No
+        uses vulkan for now and keeps the CUDA choice). With --yes, CUDA is
+        attempted and the load test decides.
       * no NVIDIA detected, hardware unknown -> confirm-continue (No switches
         to vulkan). With --yes, CUDA is attempted and the load test decides.
       * no NVIDIA detected, but *det* (the SAME hwdetect.Detection
@@ -530,7 +556,9 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
                   "Checking your system...")
     need = info.pick.needs
     other_vendors = [v for v in (det.vendors if det else []) if v != "nvidia"]
-    if info.present:
+    if info.failed:
+        console.print(f"  [yellow]![/yellow] nvidia-smi is installed but failed: {escape(info.failed)}")
+    elif info.present:
         console.print(f"  [green]OK[/green] NVIDIA GPU: {info.gpu_name or 'detected'}")
         if info.compute_capability:
             line_note = " (Blackwell)" if info.image_line == "cuda-13" else ""
@@ -554,7 +582,7 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
                       "detected here (or it is not on PATH).")
 
     # A GPU whose line has no build for this CPU architecture: nothing to fetch.
-    if (info.present and _sl._machine_arch() == "arm64"
+    if (info.present and not info.failed and _sl._machine_arch() == "arm64"
             and info.cuda_line not in _ARM64_CUDA_LINES):
         return _keep_choice_and_use_vulkan(
             f"this GPU needs the {info.cuda_line} CUDA line, which has no ARM64 build "
@@ -570,6 +598,16 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
             f"the CUDA builds need a Linux with glibc {'.'.join(map(str, cuda_fit.LINUX_GLIBC_ADAPTED))} or "
             f"newer, and this one has {glibc}",
             assume_yes, explicit)
+
+    if info.failed:
+        if assume_yes:
+            console.print("  [dim]--yes: installing CUDA as chosen; the load test "
+                          "decides whether it can run here.[/dim]")
+            return "cuda", True, None
+        _sl._flush_stdin()
+        if _sl._confirm("  Continue with CUDA anyway? (No = use Vulkan for now)", default=False):
+            return "cuda", True, None
+        return "vulkan", False, f"nvidia-smi is installed but failed: {info.failed}"
 
     # Driver too old: the one thing we cannot fetch for the user.
     if info.present and info.cuda_capability and not info.driver_ok:
@@ -706,7 +744,8 @@ def check_staged_cuda_runtime(target: Path, allow_no_gpu: bool = False) -> tuple
     except _sl.LoadTestNotRun as e:
         return False, [str(e)]
     if not ok:
-        return False, [f"the {line} runtime did not load for {gpu}: {detail}"]
+        smi = [f"nvidia-smi is installed but failed: {info.failed}"] if info.failed else []
+        return False, [f"the {line} runtime did not load for {gpu}: {detail}", *smi]
     return True, [f"CUDA runtime ({line}) loaded for {gpu}",
                   *(["The first start with this card takes longer: the NVIDIA driver prepares the "
                      "engine for it."] if pick.compiles else [])]

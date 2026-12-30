@@ -1,7 +1,7 @@
 [plugin]
 name = "exllama"
 version = "0.1.0"
-description = "Run EXL3 quantized models with ExLlama on an NVIDIA GPU (Linux)."
+description = "Run EXL2 and EXL3 quantized models with ExLlama on an NVIDIA GPU (Linux)."
 scope = "exllama"
 register = "plug"
 capabilities = ["inference-backend"]
@@ -14,5 +14,5 @@ finish = "envsetup.py"
 # What the page calls the download.
 download_name = "PyTorch, ExLlama"
 abi = 1
-download_bytes = 3090080506
-disk_bytes = 5621586159
+download_bytes = 3092157924
+disk_bytes = 5627586159

@@ -232,9 +232,14 @@ CORE_FIELDS: list = [
                  "setup-llama so `--rollback` knows what to return to.",
                  group="Engine", tier=Tier.OWNER),
     SettingField("start_model", Widget.TEXT, "Model at start",
-                 "The model that loads when you start LocaLM without naming one. \"None, I pick "
+                 "The model that loads when you start LocaLM without naming one. \"The last one "
+                 "loaded\" is the chat model loaded last, by you or by a program. \"None, I pick "
                  "one myself\" starts without a model.",
                  group="Engine", tier=Tier.CONFIG_WRITE),
+    SettingField("last_model", Widget.HIDDEN, "Model loaded last",
+                 "The chat model loaded last, kept while \"Model at start\" is \"The last one "
+                 "loaded\".",
+                 group="Engine", engine_managed=True, tier=Tier.CONFIG_WRITE),
     # Help text in this schema names another setting rather than placing it
     # ("below", "above"): .settings-fields is a TWO-COLUMN grid (style.css), so
     # the next field renders to the RIGHT, not below.
@@ -292,6 +297,11 @@ CORE_FIELDS: list = [
                  "RAM. 0 is off. No effect while the model is read from disk (\"Memory-map model "
                  "files\"), but the memory stays reserved.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=262144, tier=Tier.CONFIG_WRITE),
+    SettingField("cpu_threads", Widget.NUMBER, "Processor cores for models",
+                 "Processor cores a model uses for the part computed there. 0 is automatic: the "
+                 "fast cores of this PC. Fewer leave more of the PC free, too many make it "
+                 "slower.",
+                 group="Engine", applies=Applies.NEXT_LOAD, min=0, max=512, tier=Tier.CONFIG_WRITE),
     SettingField("use_mmap", Widget.SELECT, "Memory-map model files",
                  "\"Automatic\" reads from disk if part of the model runs on the processor or it "
                  "may not fit in RAM, and warns if that is slow. \"On\" always reads from disk, "

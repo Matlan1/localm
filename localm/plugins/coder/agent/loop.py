@@ -29,6 +29,7 @@ from ..tools import ToolResult
 from ..tools.base import DECLINED, FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
+from localm.pathsafe import with_disk_names
 from localm.textguard import written_out
 from localm.textnorm import strip_think
 from ..audit import SessionMode
@@ -40,6 +41,7 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..said import STEERING
+from ..said_paths import told
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
 from localm import textfile
@@ -1060,6 +1062,7 @@ class _LoopMixin:
         def _drain_queued(self) -> list: ...
 
         def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult: ...
+        def _told_line(self, text: str, call: ToolCall, ok: bool = False) -> str: ...
 
         def _root_agent(self) -> Any: ...
         def _look_at_list(self, begin: bool = False) -> None: ...
@@ -2605,9 +2608,10 @@ class _LoopMixin:
             return ""
         content, _complete = fmt.progress_value(text, "content")
         kept_writes = self.__dict__.setdefault("_kept_writes", {})
-        key = cut_writes.path_key(path)
+        own = with_disk_names(self.cwd, path)
+        key = cut_writes.path_key(own)
         before = kept_writes.get(key) or cut_writes.Kept(
-            target=self._cut_target_state(path))
+            target=self._cut_target_state(own))
         start = cut_writes.progress_start_line(text) if before.text else None
         kept = cut_writes.keep_more(before, content or "", start)
         if not kept.text:
@@ -2627,6 +2631,8 @@ class _LoopMixin:
         if kept.stalls >= cut_writes.MAX_STALLS:
             self._kept_stalled = path
             where = f" They are saved in {kept.stored}." if kept.stored else ""
+            if self.restricted:
+                where = told(where, self.cwd)
             return (f"[tool-call format] Your write_file call for {path} was cut off "
                     f"again without one new complete line, {kept.stalls} times in a "
                     f"row, so it is not asked for again. Its first {count} line(s) are "
@@ -2701,6 +2707,7 @@ class _LoopMixin:
         args = getattr(call, "args", None)
         if not isinstance(args, dict) or not isinstance(args.get("path"), str):
             return call
+        args = {**args, "path": with_disk_names(self.cwd, args["path"])}
         kept_writes = self.__dict__.get("_kept_writes") or {}
         key = cut_writes.path_key(args["path"])
         kept = kept_writes.get(key)
@@ -2766,6 +2773,8 @@ class _LoopMixin:
                 continue
             where = (f"saved in {kept.stored}" if kept.stored is not None
                      else "kept in this session's memory only")
+            if self.restricted:
+                where = told(where, self.cwd)
             notes.append(f"{said}; the first {kept.lines} line(s) are {where}.")
         if not notes:
             return written_out(answer)
@@ -5287,7 +5296,8 @@ class _LoopMixin:
                         try:
                             result = fut.result()
                         except Exception as exc:
-                            result = ToolResult.error(f"Parallel execution error: {exc}")
+                            result = ToolResult.error(
+                                self._told_line(f"Parallel execution error: {exc}", call))
                         ordered[i] = self._result_block(call, result)
                         if interactive:
                             batch_spinner.stop()

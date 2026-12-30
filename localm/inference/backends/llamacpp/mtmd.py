@@ -233,11 +233,9 @@ class MtmdGpuEncodeFailed(VisionInputError):
 
 
 def _encode_threads() -> int:
-    """Threads for the projector. mtmd defaults to a flat 4 regardless of the
-    machine; leave one core for the rest of the server rather than taking the box.
-    Falls back to mtmd's own default when the CPU count is unknown."""
-    n = os.cpu_count() or 4
-    return max(1, n - 1)
+    """Threads for the projector and for speech (``cpu_threads.encoder_threads``)."""
+    from localm import cpu_threads
+    return cpu_threads.encoder_threads()
 
 
 class _ParamLayout(NamedTuple):

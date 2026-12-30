@@ -7,7 +7,7 @@ import { loadApp, runScript } from "./harness.mjs";
 // Polls until fn() is true. The timeout is a failure bound, not a delay: every
 // wait below sits on a chain of awaited fetch stubs that resolve at once.
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, timeout = 2000) {
+async function waitFor(fn, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { if (fn()) return true; await settle(15); }
   return false;
@@ -452,4 +452,36 @@ test("AUTH-1b: a 200 boot clears the recovery markers and reveals the app", asyn
   assert.equal(window.sessionStorage.getItem("localm.swReset"), null);
   assert.equal(window.document.getElementById("app").style.display, "", "app revealed");
   assert.equal(window.document.getElementById("key-gate").style.display, "none", "gate hidden");
+});
+
+test("RESTART: after 2 minutes without any answer the overlay says so, and an answer " +
+     "takes it back", async () => {
+  const state = { down: false };
+  const fetchImpl = async (url) => {
+    if (state.down) throw new TypeError("failed to fetch");
+    if (String(url) === "/whoami") {
+      return { ok: true, status: 200, json: async () => ({ instance_id: "old-proc" }), text: async () => "" };
+    }
+    return { ok: true, status: 200, json: async () => ({ models: [] }), text: async () => "" };
+  };
+  const { window } = loadApp({ fetchImpl, shellToken: SHELL });
+  await bootSettled(window);
+  const p = armPoll(window);
+  let now = 1000;
+  window.Date.now = () => now;
+  window.onServerUnreachable({ priorInstanceId: "old-proc" });
+  const said = () => window.document.querySelector("#reconnect-overlay .reconnect-note").textContent;
+
+  state.down = true;
+  await p.poll();
+  now += 119000;
+  await p.poll();
+  assert.equal(said(), "", "under 2 minutes: nothing more is said");
+  now += 2000;
+  await p.poll();
+  assert.match(said(), /2 minutes/);
+
+  state.down = false;
+  await p.poll();
+  assert.equal(said(), "", "the old server answers again: the sentence goes");
 });

@@ -113,9 +113,16 @@ def llama_context_default_params():
     reads (``n_ctx``, ``n_batch``, ``rope_scaling_type``, ``offload_kqv``, ...)
     is named identically in all of them, since each split is a single INSERTED
     field, not a rename or reorder of anything already in use - see ``_structs``.
-    A field no caller sets keeps the build's own default."""
+    A field no caller sets keeps the build's own default, except the two thread
+    counts, which are ``cpu_threads.context_threads()`` once that is configured in
+    this process."""
+    from localm import cpu_threads
     fn = _bind("llama_context_default_params", _context_params_class())
-    return fn()
+    params = fn()
+    threads = cpu_threads.context_threads()
+    if threads:
+        params.n_threads = params.n_threads_batch = threads
+    return params
 
 
 def llama_sampler_chain_default_params() -> LlamaSamplerChainParams:

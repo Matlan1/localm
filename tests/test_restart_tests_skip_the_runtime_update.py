@@ -29,7 +29,7 @@ def steps(monkeypatch):
     monkeypatch.setattr(hs, "_finish_pending_update_steps",
                         lambda: calls.append("steps") or False)
 
-    def execv_restart(port, instance_id, *, update_steps_done=False):
+    def execv_restart(port, instance_id, *, update_steps_done=False, watched=False, armed=False):
         raise SystemExit(0)
     monkeypatch.setattr(hs, "_execv_restart", execv_restart)
     monkeypatch.setattr(hs, "_set_restart_env", lambda: None)

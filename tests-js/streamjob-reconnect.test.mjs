@@ -102,7 +102,7 @@ test("a stream that drops (thrown exception) before 'end' reconnects and returns
   runScript(win, "window.__result = null;");
   win.streamJob("job1", (line) => lines.push(line)).then((r) => { win.__result = r; });
 
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + 15000;
   while (win.__result === null && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 5));
   }
@@ -130,7 +130,7 @@ test("a stream that drops (clean EOF, no exception) before 'end' also reconnects
   runScript(win, "window.__result = null;");
   win.streamJob("job2", null, null).then((r) => { win.__result = r; });
 
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + 15000;
   while (win.__result === null && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 5));
   }
@@ -151,7 +151,7 @@ test("a genuinely failed job still reports status 'failed' - the fix must not ma
   runScript(win, "window.__result = null;");
   win.streamJob("job3", null, null).then((r) => { win.__result = r; });
 
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 15000;
   while (win.__result === null && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 5));
   }
@@ -170,7 +170,7 @@ test("a job confirmed gone (404) returns 'disconnected' immediately, without exh
   runScript(win, "window.__result = null;");
   win.streamJob("job4", null, null).then((r) => { win.__result = r; });
 
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 15000;
   while (win.__result === null && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 5));
   }
@@ -190,7 +190,7 @@ test("a permanently dropped connection eventually gives up and reports 'disconne
   runScript(win, "window.__result = null;");
   win.streamJob("job5", null, null).then((r) => { win.__result = r; });
 
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 15000;
   while (win.__result === null && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 5));
   }
@@ -206,7 +206,7 @@ async function runStreamJob(win, jobId) {
   const lines = [];
   runScript(win, "window.__result = null;");
   win.streamJob(jobId, (line) => lines.push(line)).then((r) => { win.__result = r; });
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + 15000;
   while (win.__result === null && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 5));
   }

@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
+from localm.pathsafe import with_disk_names
 from localm.storekit import ConfigUnreadable, replace_file
 from localm.web_retrieval.consent import choice_needed, keep_choice
 
@@ -44,6 +45,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
+from ..said_paths import telling, told, told_result
 from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
 from ..testcalls import (
     PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
@@ -57,7 +59,7 @@ from ..tools.diagnostics import DIAGNOSED_TOOLS
 from ..audit import SessionMode
 from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
-    _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
+    _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NESTED_PATH_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
     _PATCH_OVERLAY_READ_TOOLS,
     _RESTRICTED_PATH_WRITE_TOOLS, _SCOPE_PATH_ARGS,
@@ -874,7 +876,7 @@ class _ExecutionMixin:
                 rel = Path(raw).relative_to(cwd)
             except ValueError:
                 return None   # outside cwd, and NOT re-checked via resolve()
-            return rel.as_posix()
+            return None if ".." in rel.parts else rel.as_posix()
         # Relative: collapse any leading ./ and reject cwd escapes (../).
         rel_posix = (Path(".") / raw).as_posix()
         if rel_posix.startswith("./"):
@@ -941,7 +943,8 @@ class _ExecutionMixin:
         cwd = Path(os.path.abspath(self.cwd))
         if p.is_absolute():
             try:
-                return p.relative_to(cwd).as_posix()
+                rel = p.relative_to(cwd)
+                return None if ".." in rel.parts else rel.as_posix()
             except ValueError:
                 return None   # outside cwd, and NOT re-checked via resolve()
         # Relative: collapse any leading ./ and reject cwd escapes (../).
@@ -1229,8 +1232,10 @@ class _ExecutionMixin:
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
         from ..toolchains import using_context
         try:
-            with using_context(self.language_context):
+            with using_context(self.language_context), telling(self.restricted, self.cwd, call.args):
                 result = self._execute_tool_body(call, interactive)
+                if self.restricted:     # inside: what the call quoted stays
+                    result = told_result(result, self.cwd, call.args)
         except BaseException as exc:
             self._audit_unanswered_call(call, audit_state, False,
                                         f"aborted: {type(exc).__name__}")
@@ -1263,6 +1268,10 @@ class _ExecutionMixin:
         reason *why* and further *facts*. The first end of a step counts; a
         later one, such as that of a tool the run gave up on, is not sent."""
         self._step_called(call, refused=True)
+        if self.restricted:
+            summary = self._told_line(summary, call, ok)
+            if facts.get("output") and not ok:
+                facts["output"] = told(facts["output"], self.cwd, call.args)
         if _step_state().first("ended"):
             self._emit("tool_result", tool=call.name, ok=ok, summary=summary,
                        outcome=outcome, **({"why": why} if why else {}), **facts)
@@ -1347,14 +1356,21 @@ class _ExecutionMixin:
         has exactly one tool_result whichever way the call ended."""
         if state["called"] and not state["resulted"]:
             state["resulted"] = True
-            self._audit.tool_result(call.name, ok, summary or "")
+            self._audit.tool_result(call.name, ok, self._told_line(summary or "", call, ok))
 
     def _audit_tool_call(self, call: ToolCall) -> None:
         self._audit.tool_call(call.name, call.args)
         _audit_state()["called"] = True
 
+    def _told_line(self, text: str, call: ToolCall, ok: bool = False) -> str:
+        """*text* of localm's own about *call*, as this session is told it:
+        ``said_paths.told`` for a session without shell rights, unless the call
+        succeeded (*ok*)."""
+        return told(text, self.cwd, call.args) if self.restricted and not ok else text
+
     def _audit_tool_result(self, call: ToolCall, result: ToolResult) -> None:
-        self._audit.tool_result(call.name, result.ok, result.summary)
+        self._audit.tool_result(call.name, result.ok,
+                                self._told_line(result.summary, call, result.ok))
         _audit_state()["resulted"] = True
 
     def _audit_refused(self, call: ToolCall, summary: str) -> None:
@@ -1368,8 +1384,31 @@ class _ExecutionMixin:
 
     def _audit_result_as(self, call: ToolCall, summary: str) -> None:
         """Write the audit tool_result of a failed *call* with *summary*."""
-        self._audit.tool_result(call.name, False, summary)
+        self._audit.tool_result(call.name, False, self._told_line(summary, call))
         _audit_state()["resulted"] = True
+
+    def _with_disk_names(self, call: ToolCall) -> dict:
+        """The arguments of *call*, one of localm's own tools, with every path in the working
+        folder written in the capitals the disk has (``pathsafe.with_disk_names``), so that one
+        file has one name in every check and record of the call. A pattern stays as written,
+        and so does all of a call that a limited session is refused in both spellings: its
+        answer names nothing the model did not write."""
+        if call.name.startswith(("mcp_", "plugin_")):
+            return call.args
+        listed: dict[Path, list[str]] = {}
+
+        def real(value: Any) -> Any:
+            return with_disk_names(self.cwd, value, listed) if isinstance(value, str) and value else value
+        items, key = _NESTED_PATH_TOOLS.get(call.name, ("", ""))
+        args = {name: real(value) if name in ("path", "output_path", "input_image")
+                else [real(v) for v in value] if name == "files" and isinstance(value, list)
+                else [{**v, key: real(v.get(key))} if isinstance(v, dict) and key in v else v for v in value]
+                if name == items and isinstance(value, list) else value for name, value in call.args.items()}
+
+        def refused(named: ToolCall) -> bool:
+            return bool(self.scope and call.name in _SCOPED_TOOLS and self._scope_violation(named)
+                        or self.restricted and self._data_guard_verdict(named))
+        return call.args if args != call.args and refused(dataclasses.replace(call, args=args)) and refused(call) else args
 
     def _execute_tool_body(self, call: ToolCall, interactive: bool) -> ToolResult:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
@@ -1472,6 +1511,7 @@ class _ExecutionMixin:
         from ..argnorm import bad_args_message, int_args_message, normalize_args
         beside = call.beside if isinstance(call, ToolCall) else None
         call.args, _renamed = normalize_args(tool_def, call.args or {}, beside)
+        call.args = self._with_disk_names(call)
 
         self._audit_tool_call(call)
         if interactive:

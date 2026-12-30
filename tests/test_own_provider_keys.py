@@ -269,7 +269,8 @@ def test_a_plain_coder_key_uses_its_own_key_and_no_address(home, tmp_path, monke
         r = client.post("/api/coder/sessions", headers=_h(mine["key"]), json=body)
         assert r.status_code == 200, r.text
         assert any("with your saved key" in n for n in r.json()["notes"])
-        assert r.json()["cwd"] == str(proj.resolve())
+        assert app.state.coder_sessions.get(r.json()["id"]).cwd == proj.resolve()
+        assert r.json()["cwd"].endswith("proj") and r.json()["cwd"] != str(proj.resolve())
         r = client.post("/api/coder/sessions", headers=_h(mine["key"]),
                         json={**body, "backend": "url",
                               "backend_url": "http://127.0.0.1:11434/v1"})

@@ -809,6 +809,9 @@ def run(model, prompt, system, max_tokens, temperature, sampler_specs, thinking,
     try:
         with engine:
             _maybe_persist_cli_mmproj(model, mmproj, is_registered, engine)
+            if router.in_process and is_registered:
+                from localm.model_manager.start_model import note_loaded
+                note_loaded(model)
             if prompt is not None:
                 messages = []
                 if system:

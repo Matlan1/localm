@@ -1470,7 +1470,8 @@ function _watchForPreparing(model) {
   }, PREPARES_AFTER_MS);
 }
 
-/** Show or hide the chat area's loading line to match the load in flight. */
+/** Show or hide the chat area's loading line to match the load in flight, and let the
+ *  empty chat page name it. */
 function _renderLoadBanner() {
   const banner = $("chat-load-banner");
   if (!banner) return;
@@ -1484,6 +1485,7 @@ function _renderLoadBanner() {
       : "chat.modelLoadingBanner", { model: loading }) : "";
   }
   banner.hidden = !loading && !_conversion;
+  _refreshEmptyHint();
   _releaseLoadWaiters();
 }
 
@@ -1524,12 +1526,14 @@ export function waitForModelLoad(signal) {
   });
 }
 
-/** Redraw the empty chat page when it is what the chat area shows, so it names
- *  the model that is active now instead of the one it was drawn for. */
+/** Redraw the empty chat page when it is what the chat area shows and would now say
+ *  something else, so it names the model that is active now, or that there is none. */
 function _refreshEmptyHint() {
   const box = $("chat-messages");
   const hint = box && box.children.length === 1 && box.firstElementChild;
-  if (hint && hint.classList.contains("empty-hint")) hint.replaceWith(buildEmptyHint());
+  if (!hint || !hint.classList.contains("empty-hint")) return;
+  const now = buildEmptyHint();
+  if (now.textContent !== hint.textContent) hint.replaceWith(now);
 }
 
 // Tracks whether refreshModels() has completed at least once, so the very first
