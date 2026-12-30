@@ -417,3 +417,46 @@ test("the tab that asked takes the old version from the step frame", async () =>
   assert.equal(server.posted.length, 1);
   assert.equal(window.__dropped, 1);
 });
+
+test("a tab shown again loads another version, and only another", async () => {
+  const server = keeper();
+  server.who = { instance_id: "a", version: "1.0.0" };      // what the page starts from
+  const window = await page(server);
+  typeIn(window, "img-prompt", "a fox");
+  let hidden = false;
+  Object.defineProperty(window.document, "hidden", { configurable: true, get: () => hidden });
+  const shown = async () => {
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+    await settle(80);
+  };
+  server.who = { instance_id: "b", version: "1.0.0" };
+  await shown();                                // restarted, the same version
+  assert.equal(server.posted.length, 0);
+
+  server.who = { instance_id: "c", version: "1.0.1" };
+  hidden = true;
+  await shown();
+  assert.equal(server.posted.length, 0, "a hidden tab waits");
+  window.__localmLocked = true;
+  hidden = false;
+  await shown();
+  assert.equal(server.posted.length, 0, "a locked page has its own way back");
+
+  window.__localmLocked = false;
+  await shown();
+  assert.equal(server.posted[0].boxes["img-prompt"], "a fox");
+  assert.equal(window.__dropped, 1);
+});
+
+test("the version is the one from the page's start, not from its first showing", async () => {
+  const server = keeper();
+  server.who = { instance_id: "a", version: "1.0.0" };
+  const window = await page(server);
+  typeIn(window, "img-prompt", "a fox");
+  server.who = { instance_id: "b", version: "1.0.1" };
+
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+  await settle(80);
+
+  assert.equal(server.posted.length, 1);
+});
