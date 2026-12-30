@@ -816,7 +816,7 @@ class SessionTests:
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
             named = {f for f in in_names if (self.cwd / f).is_file()} or new.files | shown or self._files_of(new)
-            self._failed(began, named, new.names)
+            self._failed(began, named, new.single)
             for rel in sorted(named):
                 self.baseline.setdefault(rel, self._text(rel))
         new.early = bool(early)
@@ -1151,13 +1151,13 @@ class SessionTests:
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
-            if code:
-                self._failed(began, hit, names)
-            for rel in hit if code else ():
-                self.baseline.setdefault(rel, self._text(rel))
             new = TestRun("", {}, "", "failed" if code else "passed", f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
                           failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
             self._count(new)
+            if code:
+                self._failed(began, hit, new.single)
+            for rel in hit if code else ():
+                self.baseline.setdefault(rel, self._text(rel))
             self._take(new)
             for rel in () if code or self.left else hit:
                 if not changed_lines(self._text(rel), self.baseline.get(rel, ""), rel):
