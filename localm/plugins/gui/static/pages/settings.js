@@ -1203,7 +1203,7 @@ async function saveKeyChange() {
   }
   if (Number(expiry) > 0) body.expires_in = Number(expiry);
   else if (expiry === "" && k.expires) body.expires = null;
-  if ($("key-memory").value !== (k.memory || "own")) body.memory = $("key-memory").value;
+  if (!$("key-memory-block").hidden && $("key-memory").value !== (k.memory || "own")) body.memory = $("key-memory").value;
   save.disabled = true;
   try {
     const r = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`, {

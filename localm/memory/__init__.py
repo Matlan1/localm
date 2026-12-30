@@ -83,13 +83,18 @@ def key_code(key_hash: Optional[str]) -> str:
 def entries_of_key(key_hash: str, *, forget: bool = False) -> int:
     """How many entries the key's own chat memory holds; with *forget* they are erased for
     good, with everything kept beside them, and what was said up to now is not learned
-    again. Waits for a pass that learns for it. OSError naming what could not be erased."""
+    again by itself. Waits for a pass that learns for it. OSError naming what could not be
+    erased or kept, CollectionLockedError while another program holds the memory."""
     with one_pass(namespace_file(key_hash, "chat", "")):
         store = open_store(key_hash, "chat")
         count = len(store.all())
         if forget:
-            position.read_up_to(store.path, "logs", time.time() * 1000)
+            now = time.time() * 1000
+            position.read_up_to(store.path, "logs", now)
             store.clear(include_forgotten=True)
             if left := open_store(key_hash, "chat").remnants():
-                raise OSError(f"{', '.join(left)} could not be erased")
+                raise OSError(f"{', '.join(left)} could not be erased from {store.path}")
+            if position.cleared(store.path) < now:
+                raise OSError("The memory is empty, but it could not be saved that what was said "
+                              f"before is not to be learned again: {store.path}")
         return count

@@ -168,7 +168,7 @@ Facts you stored earlier are prepared for the new model in the background.
   the key can ask for what it holds.
 - Only your own memory learns from your saved chats, never that of another key.
 - Before LocaLM 0.3.8, the memory of a key could also learn from other people's chats. To delete what it remembered, press **Change** at
-  the key, then **Delete what it remembered**.
+  the key, then **Delete what it remembered**. What was said before is not learned again by itself.
 
 ## Privacy
 

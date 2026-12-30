@@ -1050,11 +1050,13 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
     if req.messages and not said:
         return {"status": "skipped", "reason": "nothing_new", "added": 0}
     nothing_new = {"status": "ask", "reason": "already_read", "added": 0}
+    from localm.inference.http_server import memory_principal
     from localm.memory import key_code
+    owner = request is None or memory_principal(request) is None
 
     def _look() -> list:
         with _one_pass(principal):
-            return _unread(_chat_store(principal), said, set(req.read), req.again, principal is None,
+            return _unread(_chat_store(principal), said, set(req.read), req.again, owner,
                            key_code(principal))
 
     if said and not await _off_loop(_look, embedder_bound=False):
@@ -1099,7 +1101,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
                                     conversation=conversation, again=req.again,
-                                    owner_chats=principal is None)
+                                    owner_chats=owner)
         if res.get("reason") == "nothing_new":
             return {**res, "status": "ask", "reason": "already_read"}
         path, read = _chat_path(principal), [mark for mark, _turn in taken]

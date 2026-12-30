@@ -341,3 +341,40 @@ def test_the_time_of_erasing_outlives_a_later_read(home):
     position.read_up_to(store.path, "logs", 0.0)
     position.move(store.path, "logs", time.time() * 1000)
     assert time.time() * 1000 - position.cleared(store.path) < 60_000
+
+
+def test_a_place_that_cannot_be_kept_is_no_success(home, server, monkeypatch):
+    key_id, _secret, anna = _key("anna")
+    _fill(anna)
+    monkeypatch.setattr(position, "_change", lambda *a, **k: None)
+    answer = _memories(server, key_id, "delete")
+    assert answer.status_code == 500 and "learned again" in answer.json()["detail"]
+    done = server.delete(f"/v1/keys/{key_id}?forget=true", headers=_h())
+    assert "learned again" in done.json()["warnings"][0]
+
+
+def test_a_memory_that_is_in_use_is_told(home, server, monkeypatch):
+    from localm.rag.collection_lock import CollectionLockedError
+    key_id, _secret, anna = _key("anna")
+    _fill(anna)
+
+    def held(self, **more):
+        raise CollectionLockedError("in use")
+    monkeypatch.setattr(MemoryStore, "clear", held)
+    assert _memories(server, key_id, "delete").status_code == 409
+
+
+@pytest.mark.parametrize("who, chats", [("phone", False), ("admin", True)])
+def test_a_key_on_the_owner_s_memory_never_starts_a_look_at_the_saved_chats(home, server, monkeypatch, who, chats):
+    key = _key("phone", ("chat", "memory", "jobs"), memory="owner") if who == "phone" else _key("a", ("admin",))
+    seen = []
+    monkeypatch.setattr(plug, "synthesize_memory", lambda complete, **more: seen.append(
+        (more["principal"], more["owner_chats"])) or {"status": "ok", "added": 0, "facts": []})
+    monkeypatch.setattr(plug, "_live_engine", _Model)
+    request = SimpleNamespace(headers={}, state=SimpleNamespace())
+    monkeypatch.setattr(hs, "memory_principal", lambda request: None if chats else key[2])
+    import asyncio
+    asyncio.run(plug.memory_consolidate(None, request))
+    job = Job(name="t", task_kind="memory", prompt="", schedule_kind="interval", schedule=60, owner=key[2])
+    runner._run_memory(job, engine=_Model())
+    assert seen == [(None, chats)] * 2

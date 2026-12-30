@@ -12,6 +12,7 @@ import localm.inference.http_server as _hs
 from localm import scopes
 from localm.bindhost import is_loopback_host as _is_loopback
 from localm.memory import entries_of_key
+from localm.rag.collection_lock import CollectionLockedError
 
 #: Held across the last-key check and the revoke of one DELETE /v1/keys/{id}.
 _REVOKE_LOCK = threading.Lock()
@@ -359,8 +360,10 @@ def register(app: FastAPI, ctx) -> None:
 
         try:
             return {"id": key_id, "entries": await run_in_threadpool(_ask)}
+        except CollectionLockedError as e:
+            raise HTTPException(409, str(e)) from e
         except OSError as e:
-            raise HTTPException(500, _hs.path_formatter(request)(e)) from e
+            raise HTTPException(500, _hs.path_formatter(request)(str(e))) from e
 
     @app.get("/v1/keys/{key_id}/memory", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
     async def key_memory_ep(key_id: str, request: Request):

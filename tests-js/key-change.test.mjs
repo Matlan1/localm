@@ -151,8 +151,12 @@ test("whose memory a key uses is chosen, saved and shown", async () => {
 test("the choice is gone for an admin key, for who is not the owner and while Memory is off", async () => {
   const p = await open();
   assert.deepEqual([p.el("key-memory-block").hidden, p.el("key-memory-forget").hidden], [false, true]);
+  p.change(0).click();
+  p.el("key-memory").value = "owner";
   p.box("admin").click();
   assert.equal(p.el("key-memory-block").hidden, true);
+  await p.el("key-change-save").onclick();
+  assert.equal("memory" in p.sent()[0][2], false);
   for (const how of [{ isOwner: false }, { memory: false }]) {
     assert.equal((await open(how)).el("key-memory-block").hidden, true);
   }

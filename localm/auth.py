@@ -1702,13 +1702,13 @@ def key_hash_live_checked(key_hash: Optional[str], cuts: Optional[int] = None) -
     return False
 
 
-def memory_of(key_hash: Optional[str]) -> Optional[str]:
+def memory_of(key_hash: Optional[str], *, chosen: bool = True) -> Optional[str]:
     """Whose chat memory the key with this hash uses: its own (*key_hash*), or the owner's
-    (None) for no key, a key with ADMIN and one that was set to the owner's. A key that
-    cannot be read has its own."""
+    (None) for no key, a key with ADMIN and one that was set to the owner's (without
+    *chosen* that setting is passed over). A key that cannot be read has its own."""
     from localm import scopes as S
     record = next((r for r in _load_keystore() if r.get("hash") == key_hash), {}) if key_hash else {}
-    owners = key_hash is None or record.get("memory") == "owner" or S.ADMIN in record.get("scopes", [])
+    owners = key_hash is None or (chosen and record.get("memory") == "owner") or S.ADMIN in record.get("scopes", [])
     return None if owners else key_hash
 
 
