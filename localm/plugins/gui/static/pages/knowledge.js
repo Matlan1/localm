@@ -104,6 +104,11 @@ export async function refreshKnowledgePage() {
     nameTd.appendChild(nameLine);
     nameLine.appendChild(iconEl("book", "ic ic-doc"));
     nameLine.appendChild(el("span", "name", c.name));
+    const who = c.access && c.access.who;
+    if (who && who !== "all") {
+      nameLine.appendChild(el("span", "job-state st-skipped kb-who", who === "owner" ? t("knowledge.access.badge.owner")
+        : tn("knowledge.access.badge.keys", c.access.keys.filter((k) => k.may).length)));
+    }
     tr.appendChild(nameTd);
     tr.appendChild(el("td", "mono shrink-cell", String(c.n_docs)));
     tr.appendChild(el("td", "mono shrink-cell", String(c.n_chunks)));
@@ -1263,6 +1268,50 @@ async function paintGone(box, name, own) {
   if (box.childNodes.length) box.className = "kb-left";
 }
 
+/** Fills *box* with who may use the collection *name*, *access* of the server's answer. Each
+ *  change is sent at once, and the box shows what the server has afterwards. */
+function paintAccess(box, name, access, pick = access.who) {
+  const send = async (who, keys = []) => {
+    for (const field of box.querySelectorAll("input")) field.disabled = true;
+    let now;
+    try {
+      const r = await fetch(`/api/rag/collections/${encodeURIComponent(name)}/access`,
+        { method: "PUT", headers: authHeaders(), body: JSON.stringify({ who, keys }) });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || r.statusText || r.status);
+      now = data.access;
+      refreshKnowledgePage();
+    } catch (e) {
+      toast(t("knowledge.access.failed", { message: e.message }), true);
+      if (box.isConnected && $("modal").style.display !== "none") kbInfoModal(name);
+      return;
+    }
+    if (now) paintAccess(box, name, now, who);
+    else box.replaceChildren();
+  };
+  const line = (type, label, on, change) => {
+    const row = el("label", "key-scope"), field = el("input");
+    Object.assign(field, { type, name: type === "radio" ? "kb-access" : "", checked: on });
+    field.onchange = change;
+    row.append(field, " ", label);
+    return row;
+  };
+  const ticked = () => access.keys.filter((k) => k.may).map((k) => k.id);
+  box.className = "kb-left";
+  box.replaceChildren(el("b", "", t("knowledge.access.title")),
+    line("radio", t("knowledge.access.all"), pick === "all", () => send("all")),
+    line("radio", t("knowledge.access.owner"), pick === "owner", () => send("owner")),
+    line("radio", t("knowledge.access.keys"), pick === "keys", () => send("keys", ticked())));
+  if (pick === "keys") {
+    const list = box.appendChild(el("div", "kb-access-keys"));
+    for (const k of access.keys) {
+      list.appendChild(line("checkbox", k.name, ticked().includes(k.id), (e) =>
+        send("keys", e.target.checked ? [...ticked(), k.id] : ticked().filter((id) => id !== k.id))));
+    }
+  }
+  if (pick !== "all") box.appendChild(el("div", "sub", t("knowledge.access.others")));
+}
+
 export async function kbInfoModal(name) {
   let r, data;
   try {
@@ -1314,6 +1363,7 @@ export async function kbInfoModal(name) {
       paintGone(body.appendChild(el("div")), name, new Set(data.docs.filter(mayChange).map((d) => d.path)));
     }
     paintLeftOut(body, name, data);
+    if (data.access) paintAccess(body.appendChild(el("div")), name, data.access);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {
       const kind = d.only_for_owner === "key" ? "keyFile" : "keysInside";

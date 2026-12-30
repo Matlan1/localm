@@ -3,25 +3,40 @@
 
 Both delegate to localm.rag.store (the RAG plugin's own data model) directly,
 in-process - no HTTP round-trip, no dependency on the rag plugin's router being
-mounted. RAG collections have no per-collection ownership to check against, so an
-HTTP hop would add nothing the coder's own restricted/unrestricted toolset split
-(SAFE_RESTRICTED_TOOLS, registry.py) does not already provide."""
+mounted. Only an unrestricted session has them (SAFE_RESTRICTED_TOOLS, registry.py).
+In one that runs under another key than the owner's they show the collections that key
+may use, asked at each call: none for a key without a right to Knowledge."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 from .base import NOTHING, ToolResult
 
+KNOWLEDGE_TOOLS = frozenset({"rag_list_collections", "rag_search"})
 
-def tool_rag_list_collections(cwd: Path) -> ToolResult:
+
+def _may_use(name: str, key: Optional[str]) -> bool:
+    """Whether the key *key* (its hash) may use the collection *name*; None, the owner, may."""
+    from localm import auth, scopes
+    from localm.rag.store import Collection
+    if key is None:
+        return True
+    roots = auth.rag_roots_for_key_hash(key)
+    return (roots is not None and scopes.grants(auth.scopes_for_key_hash(key) or set(), scopes.RAG_SEARCH)
+            and Collection.is_there_for(name, key)
+            and (not roots or bool(Collection.confined_to(name, roots, sender=key))))
+
+
+def tool_rag_list_collections(cwd: Path, _key: Optional[str] = None) -> ToolResult:
     """List every indexed RAG collection with its stats.
 
     Metadata only (names, doc/chunk counts, retrieval mode) - no document
     content - so this is auto-approved, the same trust tier as list_dir."""
     from localm.rag.store import Collection, collection_names
 
-    names = collection_names()
+    names = [n for n in collection_names() if _may_use(n, _key)]
     if not names:
         return ToolResult.success(
             "No RAG collections have been indexed yet. Create one with: "
@@ -30,7 +45,8 @@ def tool_rag_list_collections(cwd: Path) -> ToolResult:
         )
     lines = []
     for name in names:
-        stats = Collection(name, cache=False).stats()
+        coll = Collection(name, cache=False)
+        stats = coll.stats() if _key is None else coll.detail(sender=_key)
         mode = "hybrid" if stats["has_vectors"] else "BM25"
         missing = f", {stats['n_missing']} missing" if stats["n_missing"] else ""
         lines.append(
@@ -43,7 +59,8 @@ def tool_rag_list_collections(cwd: Path) -> ToolResult:
     )
 
 
-def tool_rag_search(cwd: Path, collection: str, query: str, k: int = 4) -> ToolResult:
+def tool_rag_search(cwd: Path, collection: str, query: str, k: int = 4,
+                    _key: Optional[str] = None) -> ToolResult:
     """Query a RAG collection and return the top-k matching excerpts.
 
     SECURITY: retrieved chunk text is UNTRUSTED - it comes from a file the owner
@@ -69,12 +86,14 @@ def tool_rag_search(cwd: Path, collection: str, query: str, k: int = 4) -> ToolR
         return ToolResult.error("query must not be empty.")
 
     coll = Collection(collection)
-    if not coll.exists():
-        available = collection_names()
+    if not coll.exists() or not _may_use(coll.name, _key):
+        available = [n for n in collection_names() if _may_use(n, _key)]
         hint = (f" Available: {', '.join(available)}." if available
                 else " No collections have been indexed yet.")
         return ToolResult.error(f"No RAG collection named '{collection}'.{hint}")
 
+    if _key is not None:
+        coll = coll.open_view(_key)
     hits = coll.query(query, k=max(1, min(int(k), 20)), embed_fn=None)
     if not hits:
         return ToolResult.success(

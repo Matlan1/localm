@@ -105,6 +105,12 @@ test("the form of a key has the two smaller rights and says what each may change
   assert.deepEqual(["rag", "rag:add", "rag:search"].map((s) => box(s).parentElement.textContent.trim()),
     ["Knowledge (RAG)", "Knowledge: search and add", "Knowledge: search only"]);
   assert.equal($("key-knowledge-note").hidden, true);
+  assert.equal($("key-coder-note").hidden, true);
+  box("coder:full").click();
+  assert.equal($("key-coder-note").hidden, false);
+  assert.match($("key-coder-note").textContent, /With Coder \(full\) this key can read every file on this computer/);
+  box("coder:full").click();
+  assert.equal($("key-coder-note").hidden, true);
   win.showKeyChange({ id: "a", name: "phone", scopes: ["chat", "rag:add"] });
   assert.equal($("key-knowledge-note").hidden, false);
   assert.match($("key-knowledge-note").querySelector(".setting-short-text").textContent, /^Only "Knowledge" may change what others added\.$/);
@@ -113,4 +119,73 @@ test("the form of a key has the two smaller rights and says what each may change
   assert.equal($("key-change-ends").hidden, false);
   box("rag").click();
   assert.equal($("key-change-ends").hidden, true, "the wider right includes it");
+});
+
+/** The Info window of a collection whose server keeps *access* and answers a change with it. */
+async function info(access, refuse) {
+  const sent = [];
+  let now = access;
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const u = String(url);
+    if (u.endsWith("/api/capabilities")) return ok({ knowledge: "all", plugins: [{ name: "rag", active: true }], core: {}, may: {}, fs_access: "host" });
+    if (u.endsWith("/access")) {
+      const { who, keys } = JSON.parse(opts.body);
+      sent.push([opts.method, who, keys]);
+      if (refuse) return { ...ok({ detail: refuse }), ok: false, status: 409 };
+      const told = now.keys.map((k) => ({ ...k, may: who === "all" || who === "keys" && keys.includes(k.id) }));
+      now = { who: who === "keys" && !keys.length ? "owner" : who, keys: told };
+      return ok({ access: now });
+    }
+    if (u.endsWith("/api/rag/collections/kb")) return ok({ ...row("kb", false), docs: DOCS, access: now });
+    if (u.endsWith("/api/rag/collections")) return ok({ collections: [{ ...row("kb", false), access: now }] });
+    if (u.endsWith("/api/rag/embedding")) return ok({ status: "ready", model: "m", internal: [], registered: [] });
+    return ok({});
+  } });
+  await settle();
+  runScript(win, "refreshPluginCommands();");
+  await settle();
+  await win.refreshKnowledgePage();
+  await settle();
+  runScript(win, 'kbInfoModal("kb");');
+  await settle();
+  const body = win.document.getElementById("modal-body");
+  const fields = () => [...body.querySelectorAll(".key-scope")].map((l) => [l.textContent.trim(), l.querySelector("input").checked]);
+  const click = async (label) => {
+    [...body.querySelectorAll(".key-scope")].find((l) => l.textContent.trim() === label).querySelector("input").click();
+    await settle();
+  };
+  return { win, body, sent, fields, click, badge: () => win.document.querySelector("#kb-table .kb-who")?.textContent };
+}
+
+const KEYS = [{ id: "1", name: "phone", may: true }, { id: "2", name: "laptop", may: true }];
+const answers = (on) => ["All keys with access to Knowledge", "Only me", "Selected keys only"].map((l, i) => [l, i === on]);
+
+test("the owner chooses who may use a collection, and each click counts", async () => {
+  const p = await info({ who: "all", keys: KEYS });
+  assert.match(p.body.textContent, /Access to this collection/);
+  assert.deepEqual(p.fields(), answers(0));
+  assert.equal(p.badge(), undefined);
+  await p.click("Selected keys only");
+  assert.deepEqual(p.fields(), [...answers(2), ["phone", true], ["laptop", true]], "nobody is shut out by this click");
+  assert.equal(p.badge(), "only 2 keys");
+  await p.click("phone");
+  assert.deepEqual(p.fields(), [...answers(2), ["phone", false], ["laptop", true]]);
+  assert.equal(p.badge(), "only 1 key");
+  await p.click("Only me");
+  assert.deepEqual(p.fields(), answers(1));
+  assert.equal(p.badge(), "only me");
+  assert.match(p.body.textContent, /This collection stays hidden from all other keys/);
+  assert.deepEqual(p.sent, [["PUT", "keys", ["1", "2"]], ["PUT", "keys", ["2"]], ["PUT", "owner", []]]);
+});
+
+test("a change that did not go through is told, and the page shows what still holds", async () => {
+  const p = await info({ who: "all", keys: KEYS }, "Nothing was changed for 'kb'");
+  await p.click("Only me");
+  assert.deepEqual(p.fields(), answers(0));
+  assert.equal(p.badge(), undefined);
+  assert.match(p.win.document.body.textContent, /Not changed: Nothing was changed for 'kb'/);
+});
+
+test("without a key there is no question", async () => {
+  assert.doesNotMatch((await info(null)).body.textContent, /Access to this/);
 });
