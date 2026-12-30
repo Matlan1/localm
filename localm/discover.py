@@ -993,6 +993,8 @@ def _reset_gpu_probe_cache() -> None:
     write a no-op (see _run), which the clears alone cannot do."""
     global _gpu_last_good, _gpu_probe_inflight, _gpu_probe_epoch
     global _gpu_probe_done, _gpu_probe_result, _isolated_torch_unavailable
+    global _runtime_devices_kept, _runtime_total_kept
+    _runtime_devices_kept, _runtime_total_kept = (None, [], 0.0), (None, 0)
     global _isolated_torch_broken_warned, _child_stderr_cap_reported
     global _isolated_torch_unanswered, _torch_round_unanswered
     global _isolated_torch_retry_wait, _isolated_torch_retry_at
@@ -2769,11 +2771,11 @@ def _kept_torch_gpus(*, torch_was_asked: bool = False) -> list | None:
     return fresh
 
 
-def nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
-    """``{pci_bus_number: (total_bytes, used_bytes)}`` for every board nvidia-smi
+def nvidia_smi_memory_by_bus() -> dict[int, tuple[int, int]]:
+    """``{pci_bus_number: (total_bytes, free_bytes)}`` for every board nvidia-smi
     lists, or ``{}`` when nvidia-smi is absent, fails or times out. Whole-board
-    figures, counting every process. A bus number two boards share names neither
-    and is left out. Never raises."""
+    figures, counting every process and what the driver keeps for itself. A bus number
+    two boards share names neither and is left out. Never raises."""
     import subprocess
 
     from localm import sysprog
@@ -2794,10 +2796,10 @@ def nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
                 proc.communicate(timeout=_ISOLATED_TORCH_DRAIN_TIMEOUT)
             except subprocess.TimeoutExpired:
                 pass
-            logger.debug("nvidia-smi used VRAM: no answer within 5s")
+            logger.debug("nvidia-smi free VRAM: no answer within 5s")
             return {}
         if proc.returncode != 0:
-            logger.debug("nvidia-smi used VRAM: exited with %s", proc.returncode)
+            logger.debug("nvidia-smi free VRAM: exited with %s", proc.returncode)
             return {}
         boards: dict[int, tuple[int, int]] = {}
         shared: set[int] = set()
@@ -2807,17 +2809,16 @@ def nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
                 continue
             bus = _pci_bus_number(parts[0])
             try:
-                total = int(parts[1]) * 1024 ** 2
-                free = int(parts[2]) * 1024 ** 2
+                total, free = int(parts[1]) * 1024 ** 2, int(parts[2]) * 1024 ** 2
             except ValueError:
                 continue
             if bus is not None:
                 if bus in boards:
                     shared.add(bus)
-                boards[bus] = (total, max(0, total - free))
-        return {bus: figures for bus, figures in boards.items() if bus not in shared}
+                boards[bus] = (total, free)
+        return {bus: memory for bus, memory in boards.items() if bus not in shared}
     except Exception as e:
-        logger.debug("nvidia-smi used VRAM: query failed: %s", e)
+        logger.debug("nvidia-smi free VRAM: query failed: %s", e)
         return {}
 
 
@@ -2825,12 +2826,13 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
                           linux_cards: list | None = None) -> list | None:
     """Copies of *devices* (a list_gpus() reading) with each device's ``free`` and
     ``free_scope`` re-read from sources that never import torch, or None when any
-    device that reports ``free`` has no such source, or none reports ``free``.
+    device that reports ``free`` has no such source, or none reports ``free``. A part of
+    an NVIDIA card (MIG) has none: nvidia-smi names the whole board.
 
-    Sources, in order: the Windows ADL/PDH device-global reading
-    (:func:`localm.gpu_usage.device_global_used_bytes`), then nvidia-smi matched
-    on the device's ``pci_bus_id`` (*nvidia_smi*, default
-    :func:`nvidia_smi_used_by_bus`), then on Linux the drivers' own files matched
+    Sources, in order: nvidia-smi for a card that can be an NVIDIA one
+    (:func:`localm.gpu_usage.gpu_may_be_nvidia`), matched on the device's ``pci_bus_id``
+    (*nvidia_smi*, default :func:`nvidia_smi_memory_by_bus`), the Windows ADL/PDH device-global
+    reading (:func:`localm.gpu_usage.device_global_used_bytes`), then on Linux the drivers' own files matched
     on the same bus number (*linux_cards*, default
     :func:`localm.linux_gpus.read_cards`; read only when a device is still
     unmatched). The re-read ``free`` is device-global and
@@ -2840,33 +2842,139 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
     wanted = [d for d in fresh if d.get("free") is not None]
     if not wanted:
         return None
-    try:
-        used = dict(gpu_usage.device_global_used_bytes(fresh))
-    except Exception as e:
-        logger.debug("device-global used VRAM reading unavailable: %s", e)
-        used = {}
-    if any(d["index"] not in used for d in wanted):
-        boards = (nvidia_smi or nvidia_smi_used_by_bus)()
+    free: dict = {}
+    if any(gpu_usage.gpu_may_be_nvidia(d) for d in wanted):
+        boards = (nvidia_smi or nvidia_smi_memory_by_bus)()
         for d in wanted:
-            bus = d.get("pci_bus_id")
-            if (d["index"] not in used and isinstance(bus, int)
-                    and not isinstance(bus, bool) and bus in boards):
-                used[d["index"]] = boards[bus][1]
-    if any(d["index"] not in used for d in wanted) and sys.platform.startswith("linux"):
+            if gpu_usage.gpu_may_be_nvidia(d) and d.get("pci_bus_id") in boards:
+                board, left = boards[d["pci_bus_id"]]
+                if board > int(d["total"]) * 1.2:
+                    return None
+                free[d["index"]] = left
+    if any(d["index"] not in free for d in wanted):
+        try:
+            used = dict(gpu_usage.device_global_used_bytes(fresh))
+        except Exception as e:
+            logger.debug("device-global used VRAM reading unavailable: %s", e)
+            used = {}
+        free.update({d["index"]: int(d["total"]) - int(used[d["index"]]) for d in wanted
+                     if d["index"] not in free and d["index"] in used})
+    if any(d["index"] not in free for d in wanted) and sys.platform.startswith("linux"):
         for d in wanted:
-            if d["index"] in used:
+            if d["index"] in free:
                 continue
             u = _linux_used_by_bus(d.get("pci_bus_id"), linux_cards)
             if u is not None:
-                used[d["index"]] = u
+                free[d["index"]] = int(d["total"]) - int(u)
+    if any(d["index"] not in free for d in wanted):
+        return None
     for d in wanted:
-        u = used.get(d["index"])
-        if u is None:
-            return None
-        total = int(d["total"])
-        d["free"] = max(0, min(total, total - int(u)))
+        d["free"] = max(0, min(int(d["total"]), int(free[d["index"]])))
         d["free_scope"] = FREE_SCOPE_DEVICE
     return fresh
+
+
+def reads_from_driver() -> bool:
+    """Whether the installed llama.cpp runtime is one (CUDA or HIP) whose cards the
+    drivers' own sources read as well: opening a card for its free memory is then
+    not needed. False for a runtime that numbers and bounds its cards itself."""
+    return (any("cuda" in n or "hip" in n for n in _native_backend_ggml_names())
+            and not _native_gpu_index_space_is_opaque())
+
+
+def driver_free() -> dict:
+    """``{index: free bytes}`` of the graphics cards now, from sources that open none and
+    count every process: the cards of the last :func:`list_gpus` reading, else the one
+    card of the Windows registry. {} when they do not answer for each. Never probes."""
+    from localm import gpu_usage
+    try:
+        known = last_gpu_reading()
+        if known:
+            fresh = fresh_device_readings(known) or []
+            return {d["index"]: d["free"] for d in fresh if d.get("free") is not None}
+        entry = _windows_largest_adapter_registry_entry()
+        used = gpu_usage.device_global_used_bytes([entry]) if entry else {}
+        return {0: max(0, entry["total"] - used[0])} if entry and 0 in used else {}
+    except Exception as e:
+        logger.debug("free VRAM not read from the drivers (%s: %s)", type(e).__name__, e)
+        return {}
+
+
+# ``(runtime and environment, total bytes)`` of the one card as the runtime last reported it.
+_runtime_total_kept: tuple = (None, 0)
+
+
+# ``(runtime and environment, devices, when)`` of the last :func:`runtime_devices` answer.
+_runtime_devices_kept: tuple = (None, [], 0.0)
+
+
+def _runtime_loader():
+    """The module that loads the llama.cpp runtime and asks its probe daemon."""
+    from localm.inference.backends.llamacpp import _loader
+    return _loader
+
+
+def runtime_devices() -> list:
+    """The installed llama.cpp runtime's own devices (``_loader.gpu_devices_isolated``) for what
+    does not change about them. Asked once where asking opens a card (:func:`reads_from_driver`),
+    then without ``free``; [] when it does not answer or lists none, and then asked again after
+    :data:`_CUDA_NUMBERS_RETRY` seconds. Blocks."""
+    global _runtime_devices_kept
+    _loader = _runtime_loader()
+    if not reads_from_driver():
+        return list(_loader.gpu_devices_isolated() or [])
+    key = (_loader.runtime_identity(), _device_visibility_env())
+    kept, devices, at = _runtime_devices_kept
+    if kept != key or (not devices and time.monotonic() - at > _CUDA_NUMBERS_RETRY):
+        found = _loader.gpu_devices_isolated() or []
+        _runtime_devices_kept = (key, [{k: v for k, v in d.items() if k != "free"} for d in found], time.monotonic())
+    return [dict(d) for d in _runtime_devices_kept[1]]
+
+
+def _runtime_total() -> Optional[int]:
+    """The memory of the one card of the installed llama.cpp runtime as it counts it, asked
+    of it once; None when it has not exactly one or does not answer. Blocks."""
+    global _runtime_total_kept
+    _loader = _runtime_loader()
+    key = (_loader.runtime_identity(), _device_visibility_env())
+    if _runtime_total_kept[0] != key:
+        found = _loader.gpu_memory_isolated()
+        if found is None or found == _loader.NO_ROOM:
+            return None
+        _runtime_total_kept = (key, int(found[1]))
+    return _runtime_total_kept[1]
+
+
+def load_card_reading() -> Optional[dict]:
+    """``{"free", "total", "card"}`` of the one card a llama.cpp load runs on, read without opening
+    it: bytes, *free* counting every process, *card* its :func:`list_gpus` entry, or that of the
+    Windows registry. None when the load runs on several, when the card is graphics inside the
+    processor, when the runtime bounds its cards itself (:func:`reads_from_driver`), when no
+    fresh reading of the whole card is there, and in a process that has loaded the runtime. Blocks."""
+    from localm import gpu_usage
+    if _runtime_loader().native_lib_loaded() or not reads_from_driver():
+        return None
+    try:
+        gpus, status = _list_gpus_kw(return_status=True, wait_for_inflight=True)
+        cfg = llama_settings()
+        if status != GPU_PROBE_OK or load_spans_several_gpus(cfg, len(gpus or [])):
+            return None
+        if gpus:
+            card = load_gpu_entry(gpus, cfg)
+            if (card is None or card.get("integrated") or card.get("free") is None
+                    or card.get("free_scope") != FREE_SCOPE_DEVICE):
+                return None
+            return {"free": int(card["free"]), "total": int(card["total"]), "card": dict(card)}
+        entry = _windows_largest_adapter_registry_entry()
+        used = gpu_usage.device_global_used_bytes([entry]) if entry else {}
+        total = _runtime_total() if entry and 0 in used else None
+        if entry is None or total is None:
+            return None
+        free = max(0, total - int(used[0]))
+        return {"free": free, "total": total, "card": {**entry, "total": total, "free": free}}
+    except Exception as e:
+        logger.debug("the card of the load was not read from its driver (%s: %s)", type(e).__name__, e)
+        return None
 
 def _linux_used_by_bus(bus, cards: list | None) -> int | None:
     """Used VRAM in bytes of the Linux card on PCI bus number *bus*, or None when
@@ -3039,7 +3147,12 @@ def _apply_device_global_free(gpus: list) -> None:
         # real blindness is reported without over-claiming one where it is not.
         logger.debug("list_gpus: device-global VRAM source failed: %s", e)
         used = {}
+    from localm.gpu_usage import gpu_may_be_nvidia
     for g in gpus:
+        if g.get("free") is not None and uncorrected_scope == FREE_SCOPE_DEVICE and gpu_may_be_nvidia(g):
+            # The free figure of an NVIDIA driver counts every process.
+            g["free_scope"] = FREE_SCOPE_DEVICE
+            continue
         u = used.get(g.get("index"))
         if u is None:
             g["free_scope"] = uncorrected_scope
@@ -3465,8 +3578,7 @@ def native_gpu_devices() -> Optional[list]:
     XT...") over the backend's terse name ("Vulkan0"). ``total``/``free`` are
     included only when the registry reported positive bytes - the GUI drops
     its size suffix for an absent key rather than showing "0.0 GB"."""
-    from localm.inference.backends.llamacpp import _loader
-    raw = _loader.gpu_devices_isolated()
+    raw = _runtime_loader().gpu_devices_isolated()
     if raw is None:
         return None
     out = []
@@ -3684,10 +3796,11 @@ def resolve_gpu_split(configured_indices, configured_ratios=None, *,
         valid = [i for i in deduped if i in known]
         dropped = [i for i in deduped if i not in known]
         if dropped:
+            from localm.gpu_choice import named
             logger.warning(
                 "gpu_split_indices contains %d device(s) not currently "
                 "detected (%s); dropping them from the split",
-                len(dropped), dropped)
+                len(dropped), named(dropped))
     else:
         # Detection unmeasurable (no torch, no nvidia-smi) OR the active
         # native backend's index space is opaque to list_gpus() (vulkan or
@@ -5116,10 +5229,9 @@ def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight:
     refusal threshold. Answers ``{}``, i.e. "no implicit combined figure - use
     the single-device reading", in every case where a sum would be dishonest:
 
-    - A ``gpu_split_indices`` IS configured: an explicit ``tensor_split`` is
+    - A ``gpu_split_indices`` of 2+ GPUs IS configured: an explicit ``tensor_split`` is
       written, the shares are the configured/auto ratios rather than the
       free-memory default, and :func:`vram_capacity` already owns that case.
-      Answered from config alone, with NO hardware probe.
     - Fewer than 2 devices are detected: the single-GPU majority, and the case
       where this must cost nothing and change nothing. Except: when a torch
       reading's integrated GPUs are dropped beside exactly one discrete GPU,
@@ -5133,8 +5245,8 @@ def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight:
       load is never sized from a frozen last-known-good snapshot, matching
       :func:`gpu_split_shortfall`'s probe-freshness contract.
 
-    With a ``main_gpu_index`` as the only choice the load is confined to that GPU
-    (:func:`chosen_cards`): the answer is that GPU alone (``"devices": 1``).
+    With one chosen GPU (``main_gpu_index``, or one entry of ``gpu_split_indices`` that is present) the
+    load is confined to it (:func:`chosen_cards`): the answer is that GPU alone (``"devices": 1``).
 
     On a build whose GPU index space is opaque to list_gpus() (vulkan or
     sycl - see :func:`_native_gpu_index_space_is_opaque`) the reading comes
@@ -5149,9 +5261,14 @@ def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight:
     from localm.config import load_config
     saved = config if config is not None else load_config()
     cfg = llama_settings(saved)
-    only = None if saved.get("gpu_split_indices") else chosen_cards(cfg)
-    if only:
-        return {} if only[0].get("unmeasured") else {"free": only[0]["free"], "total": only[0]["total"], "devices": 1}
+    if cfg.get("gpu_split_indices"):
+        try:
+            only = chosen_cards(cfg) or []
+        except GpuSplitConfigError:
+            return {}
+        if len(only) != 1 or only[0].get("unmeasured"):
+            return {}
+        return {"free": only[0]["free"], "total": only[0]["total"], "devices": 1}
     devices = _implicit_split_readings(cfg, wait_for_inflight)
     if devices is None:
         return {}
@@ -5718,8 +5835,9 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
         if chosen:
             unknown = [i for i in chosen if i not in by_index]
             if unknown:
+                from localm.gpu_choice import named
                 logger.warning("the chosen GPU(s) %s are not present; "
-                               "the others are used", unknown)
+                               "the others are used", named(unknown))
             seen = set()
             for pos, i in enumerate(chosen):
                 if i in by_index and i not in seen:

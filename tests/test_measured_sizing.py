@@ -572,7 +572,7 @@ def test_a_changed_file_stamp_frees_the_kept_handle(monkeypatch, model_file):
 def test_a_breakdown_request_carries_the_model_files_stamp(monkeypatch, model_file):
     sent = []
     monkeypatch.setattr(_loader, "_probe_roundtrip",
-                        lambda request, parse, timeout=None: sent.append(request))
+                        lambda request, parse, timeout=None, **kw: sent.append(request))
     _loader.breakdown_isolated({"model_path": str(model_file)}, [4096])
     model_file.write_bytes(b"\0" * 200)
     _loader.breakdown_isolated({"model_path": str(model_file)}, [4096])
@@ -582,7 +582,7 @@ def test_a_breakdown_request_carries_the_model_files_stamp(monkeypatch, model_fi
 
 def test_a_breakdown_reply_is_parsed_into_figures_by_buffer_type(monkeypatch):
     monkeypatch.setattr(_loader, "_probe_roundtrip",
-                        lambda request, parse, timeout=None: parse(json.dumps(
+                        lambda request, parse, timeout=None, **kw: parse(json.dumps(
                             {"read": {"4096": {"ROCm0": [1, 2, 3], "CPU": [4, 5, 6]}},
                              "why": "x"})))
     got = _loader.breakdown_isolated({"model_path": "m"}, [4096])
@@ -592,12 +592,12 @@ def test_a_breakdown_reply_is_parsed_into_figures_by_buffer_type(monkeypatch):
 def test_a_breakdown_request_that_is_not_json_is_not_sent(monkeypatch):
     sent = []
     monkeypatch.setattr(_loader, "_probe_roundtrip",
-                        lambda request, parse, timeout=None: sent.append(request))
+                        lambda request, parse, timeout=None, **kw: sent.append(request))
     assert _loader.breakdown_isolated({"model_path": object()}, [1]) is None and sent == []
 
 
 def test_a_breakdown_reply_of_the_wrong_shape_is_refused(monkeypatch):
-    def roundtrip(request, parse, timeout=None):
+    def roundtrip(request, parse, timeout=None, **kw):
         with pytest.raises(ValueError):
             parse(json.dumps({"read": [], "why": ""}))
     monkeypatch.setattr(_loader, "_probe_roundtrip", roundtrip)
@@ -1185,7 +1185,7 @@ def test_a_load_never_reserves_less_than_the_flat_overhead_where_nothing_was_mea
         # The Vulkan runtime's margin and its copy of one layer of 4096 tokens.
         assert overhead == max(flat, compute + 512 * MIB) + 16 * MIB
     else:
-        assert overhead == max(flat, compute + 300 * MIB)
+        assert overhead == max(flat, compute + (450 if "cuda" in library else 300) * MIB)
 
 
 @pytest.mark.parametrize("compute_mib", [500, 3000])

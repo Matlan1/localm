@@ -991,6 +991,13 @@ def _gpu_is_amd(gpu: dict) -> bool:
     return "amd" in name or "radeon" in name
 
 
+def gpu_may_be_nvidia(gpu: dict) -> bool:
+    """Whether a GPU entry can be an NVIDIA card: its human name (see :func:`_gpu_is_amd`) is of
+    no other maker. A driver also names one without its maker, like "A100-SXM4-80GB"."""
+    name = str(gpu.get("name") or "").lower()
+    return bool(name) and not _gpu_is_amd(gpu) and "intel" not in name
+
+
 def device_global_used_bytes(gpus: list) -> dict[int, int]:
     """``{gpu_index: device_global_used_bytes}`` for as many of *gpus* as can be
     mapped to a real adapter, or ``{}`` when this platform has no better source than

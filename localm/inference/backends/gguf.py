@@ -69,20 +69,25 @@ def _mtp_status_kind(status) -> str:
     return str(status or "").split(":", 1)[0]
 
 
-def _driver_card_for_worker(gpu_layers: int, gpus: list) -> Optional[tuple]:
-    """``(PCI bus number, total bytes)`` of the card the model process reads
-    free memory of from the driver, so that it starts no probe daemon of its own:
-    Linux with a CUDA runtime, layers on a GPU and exactly one GPU in *gpus*.
-    None otherwise. There the driver's free figure is what a process holding a
-    context on the card reads."""
-    if gpu_layers == 0 or not sys.platform.startswith("linux") or len(gpus) != 1:
-        return None
-    bus, total = gpus[0].get("pci_bus_id"), gpus[0].get("total")
-    if not (isinstance(bus, int) and isinstance(total, int) and total > 0):
-        return None
+def _driver_cards_for_worker(gpu_layers: int, gpus: list, chosen: Optional[list],
+                             card: Optional[dict], shown: bool = True) -> list:
+    """The ``discover.list_gpus`` entries of the cards the model process loads on, in the order
+    it counts them, whose free memory it reads from their drivers, so that it starts no
+    probe daemon of its own: the *chosen* ones (``gpu_devices`` entries, whose PCI id each
+    takes along) of the reading *gpus*, else the one card *card* (``discover.load_card_reading``)
+    of the load. *shown*: whether the process sees only the chosen ones, counted from 0. [] for a load without layers on a GPU, where the runtime bounds its cards
+    itself, for several cards that are not *shown* alone, and when one of them is not in the reading or
+    does not report its memory."""
     from .llamacpp._sizing import _discover_module
-    names = _discover_module()._native_backend_ggml_names()
-    return (bus, total) if any("cuda" in n for n in names) else None
+    if gpu_layers == 0 or not _discover_module().reads_from_driver():
+        return []
+    if not chosen:
+        return [card["card"]] if card is not None else []
+    if len(chosen) > 1 and not shown:
+        return []
+    by_index = {g.get("index"): g for g in gpus}
+    cards = [dict(by_index.get(d.get("index")) or {}, device_id=d.get("device_id")) for d in chosen]
+    return cards if all(isinstance(c.get("free"), int) and not c.get("integrated") for c in cards) else []
 
 
 def _count(value) -> int:
@@ -91,6 +96,11 @@ def _count(value) -> int:
         return max(0, int(value or 0))
     except (TypeError, ValueError):
         return 0
+
+
+class _CardsNotFreeAgain(Exception):
+    """The cards have less free than the load was sized with, after its measuring ended."""
+
 
 # The worker's message when llama_init_from_model returned NULL: the runtime
 # loaded the weights, then could not create the context.
@@ -909,10 +919,27 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.preflight()
         self._reading_failed = False
         self._use_repaired_copy()
-        from localm.discover import (GpuSplitConfigError, end_shared_gpu_reading,
-                                     left_out_note, start_shared_gpu_reading)
-        if self.n_gpu_layers != 0 and (note := left_out_note()):
+        if self.n_gpu_layers == 0:
+            self._sized_load()
+            return
+        from .llamacpp._sizing import _discover_module
+        if note := _discover_module().left_out_note():
             console.print(f"[yellow]  gpu:[/yellow] {note}", highlight=False)
+        from localm.inference.backends.llamacpp import _loader
+        with _loader.measuring(load=True):
+            self._sized_load()
+
+    def _size(self, again: bool = False) -> None:
+        """Size this load from one reading of the GPUs: the draft model's place, the GPU
+        layers and the checks before the model process starts. The GPUs are read once for
+        all of it, before anything measures the model (``start_shared_gpu_reading``, which
+        _load_native ends before it starts the model process); with *again* they are read anew."""
+        from localm.inference.backends.llamacpp import _loader
+        from .llamacpp._sizing import _discover_module
+        if again:
+            _loader.forget_readings()
+            _discover_module().end_shared_gpu_reading()
+        _discover_module().start_shared_gpu_reading()
         if self.n_gpu_layers != 0:
             self._start_probe_helper()
         # Place the draft model before the target's GPU layers are sized.
@@ -926,23 +953,37 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 _dbg.warning("draft model %s does not fit in VRAM beside %s; it runs "
                              "on the CPU", Path(str(self.spec_draft_model)).name,
                              Path(self.model_path).name)
-        # The sizing below reads the GPUs through one list_gpus probe;
-        # _load_native ends the shared reading before it spawns the worker.
-        start_shared_gpu_reading()
+        self._set_parallel_copies(self._requested_parallel_slots())
+        self._recall_vram_margin()
+        # Resolve the effective GPU-layer count once, so _check_vram and
+        # _load_native both read the same value.
+        self.effective_gpu_layers = self._effective_gpu_layers()
+        # A memory reading that failed raised the overhead: place the draft again.
+        if self._draft_moved_after_failed_reading():
+            self.effective_gpu_layers = self._effective_gpu_layers()
+        self._check_vram()
+
+    # Whether _load_native may ask for one more sizing (:class:`_CardsNotFreeAgain`).
+    _may_size_again = False
+
+    def _sized_load(self, again: bool = False) -> None:
+        """:meth:`load` after its preflight: size it and load; once more, with *again*, when
+        the cards have less free after the measuring than it was sized with."""
+        self._may_size_again = not again
+        try:
+            self._size_and_load(again)
+        except _CardsNotFreeAgain:
+            self._sized_load(again=True)
+
+    def _size_and_load(self, again: bool) -> None:
+        """:meth:`_size`, then the load, whose failure is raised as what the person is told."""
+        from localm.discover import GpuSplitConfigError, end_shared_gpu_reading
         self._repair_before_sizing = True
         try:
-            self._set_parallel_copies(self._requested_parallel_slots())
-            self._recall_vram_margin()
-            # Resolve the effective GPU-layer count once, so _check_vram and
-            # _load_native both read the same value.
-            self.effective_gpu_layers = self._effective_gpu_layers()
-            # A memory reading that failed raised the overhead: place the draft again.
-            if self._draft_moved_after_failed_reading():
-                self.effective_gpu_layers = self._effective_gpu_layers()
-            self._check_vram()
+            self._size(again)
             try:
                 self._load_native_repairing_scales()
-            except (ModelLoadCancelled, PretokenizerUnusableModelError,
+            except (_CardsNotFreeAgain, ModelLoadCancelled, PretokenizerUnusableModelError,
                     UnsupportedModelRoleError, AdapterLoadError, GpuSplitConfigError):
                 # Propagate as-is, bypassing the load-failure handling below.
                 raise
@@ -1195,11 +1236,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         the runtime's memory breakdown asks for
         them (``_measured.read``); None where the breakdown does not describe the
         load: a CPU-only load, a diffusion model and a placement over several
-        GPUs, which the placement plan sizes per device. The chosen GPUs are named, so that the
-        measuring process opens no other."""
+        GPUs, which the placement plan sizes per device. The measuring process sees only the
+        chosen GPUs, by ``cards`` (``discover.shown_cards``), so that it opens no other."""
         if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
             return None
-        from localm.discover import GpuSplitConfigError, chosen_cards
+        from localm.discover import GpuSplitConfigError, chosen_cards, shown_cards
         try:
             cards = chosen_cards(gpus=getattr(self, "_sizing_gpus", None) or None)
         except GpuSplitConfigError:
@@ -1218,8 +1259,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             use_mmap=False,
         )
         if cards:
+            seen, shown = shown_cards(cards)
             params["gpu_devices"] = [{"slot": c["slot"], "device_id": c.get("device_id"),
-                                      "units": c.get("ratio") or 1} for c in cards]
+                                      "units": c.get("ratio") or 1} for c in seen]
+            if shown:
+                params["cards"] = {"env": shown, "index": [c["index"] for c in cards]}
         if n_ubatch:
             params["n_ubatch"] = int(n_ubatch)
         if self.adapters:
@@ -1261,7 +1305,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Skipped for a CPU-only load (gpu_layers == 0): nothing is placed on a
         # GPU, and this would otherwise be the first VRAM touch of the process.
         from localm.discover import (GPU_PROBE_OK, chosen_cards, configured_split_placement,
-                                     default_split_main_gpu, fit_main_gpu, leading_card,
+                                     default_split_main_gpu, end_shared_gpu_reading, fit_main_gpu, leading_card,
                                      list_gpus, llama_settings, main_gpu_of_its_own,
                                      load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
@@ -1491,9 +1535,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             vram_margin=self.vram_margin,
             vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
-        card = _driver_card_for_worker(gpu_layers, vram_before)
-        if card is not None:
-            params["driver_card"] = card
         if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
             params["ctx_auto"] = True
             params["ctx_vram_window"] = int(self.ctx_vram_window)
@@ -1521,6 +1562,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["gpu_devices"] = seen
             params["main_gpu"] = next(s["slot"] for s, d in zip(seen, gpu_devices, strict=True)
                                       if d["slot"] == main_slot)
+        driver_cards = _driver_cards_for_worker(
+            gpu_layers, vram_before if vram_before_status == GPU_PROBE_OK else [], gpu_devices,
+            self._card_reading() if gpu_layers != 0 else None, shown=bool(params.get("cards")))
+        if driver_cards:
+            params["driver_cards"] = driver_cards
         if self.is_diffusion:
             for key in ("diffusion_steps", "diffusion_max_tokens"):
                 value = cfg.get(key)
@@ -1557,8 +1603,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             )
             # cancel_event aborts the load mid-flight if superseded, relayed to the
             # child over its control queue.
-            from localm.discover import end_shared_gpu_reading
+            from localm.inference.backends.llamacpp._loader import forget_readings, leave_cards
             end_shared_gpu_reading()
+            forget_readings()
+            if gpu_layers != 0 and not leave_cards(now=True) and self._may_size_again:
+                raise _CardsNotFreeAgain
             meta, mmap_decision = self._load_in_worker(params, mmap_decision, timeout)
 
         self._loaded = True

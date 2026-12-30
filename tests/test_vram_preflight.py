@@ -908,6 +908,26 @@ def test_spawn_probe_daemon_uses_localm_capable_interpreter(monkeypatch):
     assert captured["argv"][-1].endswith("_vram_probe")
 
 
+def test_the_probe_process_is_shown_the_cards_it_is_started_for(monkeypatch):
+    import subprocess
+
+    from localm import _mp_spawn as mp_spawn
+    from localm.inference.backends.llamacpp import _loader
+    monkeypatch.setattr(mp_spawn, "interpreter_for_localm_children", lambda: "python")
+    monkeypatch.setattr(_loader, "_PROBE_CARDS", None)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3,4")
+    monkeypatch.setenv("LOCALM_TEST_KEPT", "yes")
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: started.append(kwargs.get("env")) or _FakeDaemonProc([]))
+
+    _loader._spawn_probe_daemon()
+    _loader._spawn_probe_daemon({"HIP_VISIBLE_DEVICES": "4", "CUDA_VISIBLE_DEVICES": None})
+
+    assert started[0] is None
+    assert started[1]["HIP_VISIBLE_DEVICES"] == "4" and started[1]["LOCALM_TEST_KEPT"] == "yes"
+    assert "CUDA_VISIBLE_DEVICES" not in started[1]
+
+
 def test_vram_probe_daemon_names_its_load_failure(monkeypatch, capsys):
     """The daemon's startup load_lib failure must ride along in its ERR replies
     ("ERR <cause>"): its stderr is discarded by the caller, so the protocol

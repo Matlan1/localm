@@ -825,10 +825,8 @@ def _shape_vram(info: dict, status, devices: list | None = None) -> dict:
         raw = devices if devices is not None else last_known_gpus()
         if not raw:
             try:
-                from localm.discover import _apply_device_global_free
-                from localm.inference.backends.llamacpp._loader import (
-                    gpu_devices_isolated)
-                raw = list(gpu_devices_isolated() or [])
+                from localm.discover import _apply_device_global_free, runtime_devices
+                raw = runtime_devices()
                 # The registry returns a raw driver `free` with no free_scope tag,
                 # and on Windows with AMD that counts only this process's
                 # allocations. _apply_device_global_free corrects it and tags the
@@ -901,18 +899,18 @@ def _cards_not_listed(listed: list) -> list:
     return rows
 
 
-def _nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
-    """:func:`localm.discover.nvidia_smi_used_by_bus`: every board nvidia-smi
-    lists, by PCI bus, as ``(total_bytes, used_bytes)``."""
-    from localm.discover import nvidia_smi_used_by_bus
-    return nvidia_smi_used_by_bus()
+def _nvidia_smi_memory_by_bus() -> dict[int, tuple[int, int]]:
+    """:func:`localm.discover.nvidia_smi_memory_by_bus`: every board nvidia-smi
+    lists, by PCI bus, as ``(total_bytes, free_bytes)``."""
+    from localm.discover import nvidia_smi_memory_by_bus
+    return nvidia_smi_memory_by_bus()
 
 
 def _fresh_device_readings(devices: list) -> list | None:
     """:func:`localm.discover.fresh_device_readings` of *devices*, with
-    nvidia-smi read through :func:`_nvidia_smi_used_by_bus`."""
+    nvidia-smi read through :func:`_nvidia_smi_memory_by_bus`."""
     from localm.discover import fresh_device_readings
-    return fresh_device_readings(devices, nvidia_smi=_nvidia_smi_used_by_bus)
+    return fresh_device_readings(devices, nvidia_smi=_nvidia_smi_memory_by_bus)
 
 
 def _cheap_vram(fresh: list) -> dict:
