@@ -1274,11 +1274,15 @@ class CoderSession:
         self._drop_offer()
         self._say_project_notes()
         self._say_kept_asks()
+        self.follow_verify()
+        return True
+
+    def follow_verify(self) -> None:
+        """Take up the check command the agent has now, or why there is none."""
         self.verify_cmd = self.agent.verify_cmd
         self.verify_reason = (
             None if self.restricted or self.verify_off or self.verify_cmd is not None
-            else self._no_check_reason(cwd, self.agent.language_context))
-        return True
+            else self._no_check_reason(self.cwd, self.agent.language_context))
 
     def ask_checks_again(self) -> None:
         """Forget the answer about this project's checks (the REPL's /verify ask).

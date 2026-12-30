@@ -1072,17 +1072,19 @@ class Agent(
         notes, skills and, unless the check command was typed or switched off, its check."""
         self._init_tool_hooks(self.cwd)
         self._follow_project()
-        if self._system_override is None:
-            self._custom_instructions = _agent.load_custom_instructions(self.cwd)
         hooks = self._tool_hooks
         self._project_trust_loaded = bool(hooks is not None and hooks.trusted)
-        self._load_notes()
-        self._init_skill_tools(self.cwd)
         if not (self.verify_off or self.typed_verify):
+            from localm.debuglog import logger
+
             from ..verify import detect_verify_command
-            self.verify_cmd = detect_verify_command(self.cwd, self.language_context)
-        self._rebuild_system_prompt()
-        self._restart_record()
+            try:
+                self.verify_cmd = detect_verify_command(self.cwd, self.language_context)
+            except Exception as e:                             # noqa: BLE001
+                logger.warning("coder: could not detect the check of %s: %s", self.cwd, e)
+        self._read_project_files()
+        if page := self.__dict__.get("page"):
+            page.follow_verify()
 
     def _ask_include(self, file: str, shares: list[str]) -> frozenset:
         """Of *shares*, which includes of *file* name, those the C and C++ version check may open,
@@ -1095,7 +1097,7 @@ class Agent(
         linked = link_shares(root.cwd)
         waiting = [share for share in shares
                    if share.lower() not in linked and include_decision(root.cwd, share) is None]
-        if waiting and root.links_asker is not None:
+        if waiting and root.links_asker is not None and not (self.restricted or root.restricted):
             with self.counted_question():
                 said = root.links_asker(LinksQuestion(display_safe(file), 0, waiting, True))
             if said is not None and (line := answer_include(root.cwd, waiting, *said)):
@@ -1324,6 +1326,12 @@ class Agent(
         if trusted == getattr(self, "_project_trust_loaded", False):
             return False
         self._project_trust_loaded = trusted
+        self._read_project_files()
+        return True
+
+    def _read_project_files(self) -> None:
+        """Read the project's trust-gated files and rebuild the system prompt and the native
+        tool list."""
         self._load_notes()
         if self._system_override is None:
             self._custom_instructions = _agent.load_custom_instructions(self.cwd)
@@ -1339,7 +1347,6 @@ class Agent(
         backend: Any = self.backend
         if getattr(backend, "native_tools", False):
             backend.set_tools(self._native_tool_defs())
-        return True
 
     def report_deferred_mcp(self, interactive: bool) -> None:
         """Say, once per session, that the project's MCP servers were not

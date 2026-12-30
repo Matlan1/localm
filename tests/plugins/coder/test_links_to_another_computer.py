@@ -476,8 +476,10 @@ def test_a_run_asks_before_it_starts_and_reads_after_a_yes(project, far, read):
     assert any(str(e.get("text", "")).startswith("Left out") for e in events) is not read
 
 
-def test_the_page_asks_on_a_card_and_needs_no_second_click(project, far):
-    session = CoderSession(project, _Quiet(), auto_verify=False)
+def test_the_page_asks_on_a_card_and_needs_no_second_click(project, far, monkeypatch):
+    monkeypatch.setattr(verify, "detect_verify_command", lambda cwd, ctx=None: None)
+    session = CoderSession(project, _Quiet())
+    monkeypatch.setattr(verify, "detect_verify_command", lambda cwd, ctx=None: "echo after-the-yes")
     thread = threading.Thread(target=session.agent.apply_project_trust)
     thread.start()
     deadline = time.monotonic() + 30
@@ -492,6 +494,7 @@ def test_the_page_asks_on_a_card_and_needs_no_second_click(project, far):
     thread.join(30)
 
     assert "write_file" in session.agent.always_confirm
+    assert session.verify_cmd == session.agent.verify_cmd == "echo after-the-yes"
     hooks = ToolHooks.load(project)
     assert not hooks.links_unanswered()
     assert not any("another computer" in line for line in hooks.describe_own(True))
@@ -531,6 +534,16 @@ def test_an_include_share_without_a_yes_stays_closed(tmp_path, answer, asked_tim
     assert agent._ask_include("main.cpp", [SHARE]) == set()
 
     assert len(asked) == asked_times
+
+
+def test_a_restricted_caller_is_not_asked_about_an_include(tmp_path):
+    agent, asked = _make_agent(tmp_path), []
+    agent.restricted = True
+    agent.links_asker = lambda question: asked.append(question) or (True, False)
+
+    assert agent._ask_include("main.cpp", [SHARE]) == set()
+
+    assert asked == []
 
 
 def test_a_share_the_links_lead_to_is_not_asked_about_for_an_include(project, far):
