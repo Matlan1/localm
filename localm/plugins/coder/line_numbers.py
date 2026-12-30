@@ -109,10 +109,12 @@ def without_numbers(message: str, say: bool = True) -> str:
             reads[at] += end + NUMBERED
             continue
         due, behind, elided = first.number, int(cut[-1]) + 1 if cut else 0, False
+        last = before.rpartition(">")[2].partition(" of ")[0].rpartition("-")[2]          # of "14" or "40-42 of 100"
         for n, line in enumerate(lines):
             one = _read(line)
             elided = elided or not one and _ELIDED in line
-            goes_on = elided and one and one.number > due and "".join(lines[n + 1:n + 2]).startswith(f"{one.number + 1}\t")
+            goes_on = elided and one and one.number > due and (
+                f"{one.number}" == last or "".join(lines[n + 1:n + 2]).startswith(f"{one.number + 1}\t"))
             if one and line.startswith(f"{one.number}\t") and (one.number in (due, behind) or goes_on):
                 lines[n], due = one.text, one.number + 1
         reads[at] = before + frame + "\n".join(lines) + end + _WITHOUT

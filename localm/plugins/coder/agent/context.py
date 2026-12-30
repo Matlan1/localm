@@ -114,6 +114,8 @@ _WORKING_STATE_HEADER = "[Working state, recorded by the harness]"
 
 # Opening of the text that replaces a tool result dropped from the context.
 _DROPPED_OUTPUT_MARK = "[Output dropped from the context to save space"
+# Characters by which _compress_results moves a cut to reach the end or the start of a line.
+_LINE_NEAR = 300
 
 _TOOL_RESULT_HEAD_RE = re.compile(
     r'(?:\A|</tool_result>\n\n)<tool_result name="([^"]{1,64})" status="(\w{1,16})"')
@@ -2014,6 +2016,11 @@ ws     ::= [ \t\n\r]*
                 continue
             tail = max(self._COMPRESS_TAIL_CHARS, keep // 4)
             head = keep - tail
+            # Both parts end and begin at a line where one is near.
+            line_end = block.rfind("\n", max(0, head - _LINE_NEAR), head)
+            head = line_end if line_end > 0 else head
+            line_start = block.find("\n", len(block) - tail - 1, len(block) - tail + _LINE_NEAR)
+            tail = len(block) - line_start - 1 if line_start > 0 else tail
             dropped = len(block) - head - tail
             compressed[i] = compose(
                 slice_guarded(block, 0, head),

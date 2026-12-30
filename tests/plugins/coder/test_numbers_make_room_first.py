@@ -44,24 +44,22 @@ def test_a_cut_read_loses_the_numbers_on_both_sides_and_keeps_those_of_the_file(
     assert len(end) > 20 and end == lines[-len(end):]
 
 
-def test_a_read_cut_a_second_time_loses_all_its_numbers(proj, home):  # noqa: F811
-    (proj / "f.txt").write_text("".join(f"text {n}\n" for n in range(1, 501)), encoding="utf-8", newline="\n")
-    agent = _agent(proj, _Backend(16384))
-    agent._result_room = lambda needed: needed // 2
-    [short] = agent._compress_results([_answer(proj, "f.txt")])
-    assert "chars of tool output elided" in short
-    lines = _text(without_numbers(short)).split("\n")
-    assert [line for line in lines if "\t" in line] == [] and lines[0] == "text 1" and lines[-2:] == ["text 500", ""]
-
-
-def test_a_read_cut_a_second_time_keeps_the_numbers_of_the_file(proj, home):  # noqa: F811
-    (proj / "f.txt").write_text("".join(f"{100000 + n}\tname{n}\n" for n in range(1, 351)), encoding="utf-8", newline="\n")
+@pytest.mark.parametrize("line", ["text {n}", "{own}\tname{n}", "{n}\t" + "9999\tq" * 80], ids=["plain", "own numbers", "long lines with numbers in them"])
+def test_a_read_cut_a_second_time_loses_all_our_numbers_and_none_of_the_file(proj, home, line):  # noqa: F811
+    count = 7200 // len(line.format(n=100, own=100000) + "100 \n")
+    text = [line.format(n=n, own=100000 + n) for n in range(1, count + 1)]
+    (proj / "f.txt").write_text("\n".join(text) + "\n", encoding="utf-8", newline="\n")
     agent, shown = _agent(proj, _Backend(16384)), _answer(proj, "f.txt")
-    for share in range(400, 440):
-        agent._result_room = lambda needed, share=share: needed * share // 1000
+    assert "[file truncated" not in shown and len(shown) > agent._COMPRESS_MIN_CHARS
+    for room in range(1000, 2000, 3):
+        agent._result_room = lambda needed, room=room: room
         [short] = agent._compress_results([shown])
-        tail = _text(without_numbers(short)).split("elided to save context")[1].split("\n")[2:-1]
-        assert len(tail) > 20 and all(line.startswith("100") for line in tail), (share, tail[:3])
+        if short == shown:
+            continue
+        begin, end = _text(without_numbers(short)).split("\n[... ")
+        begin, end = begin.split("\n"), end.split("middle ...]\n")[1].split("\n")[:-1]
+        assert begin[:-1] == text[:len(begin) - 1] and text[len(begin) - 1].startswith(begin[-1]), room
+        assert end[1:] == text[-len(end) + 1:] and text[-len(end)].endswith(end[0]), room
 
 
 def test_a_refusal_of_the_server_makes_more_room_than_the_numbers(proj, home):  # noqa: F811
