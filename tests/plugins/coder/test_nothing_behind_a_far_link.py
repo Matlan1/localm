@@ -288,6 +288,20 @@ def test_a_page_session_reaches_nothing_behind_a_refused_link(traced):
     assert not trace.hits, trace.found()
 
 
+def test_a_scheduled_job_reaches_nothing_behind_a_refused_link(traced, monkeypatch):
+    from localm.plugins.builtin.jobs import runner as jobs
+    from localm.plugins.builtin.jobs.store import Job
+    from tests.plugins.coder.test_audit_log_session_identity import _StubBackend
+    proj, trace = traced
+    monkeypatch.setattr(jobs, "_coder_backend", lambda job: _StubBackend())
+    monkeypatch.setattr(jobs, "_cwd_trusted", lambda job: True)
+    monkeypatch.setattr(Agent, "_call_llm", lambda self, *a, **k: "Done.")
+
+    jobs._run_coder(Job(name="j", task_kind="coder", prompt="look around", cwd=str(proj)))
+
+    assert not trace.hits, trace.found()
+
+
 def test_the_tracer_sees_a_read_through_a_link(traced):
     proj, trace = traced
 
