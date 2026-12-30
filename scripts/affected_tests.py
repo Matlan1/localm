@@ -294,6 +294,10 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         ("localm/*.py", "localm/*.pyw", "installer/*.py", "installer/*.pyw", "scripts/*.py",
          "scripts/*.pyw", "docker/*.py"),
         "searches all product and script code for unsafe saves and names made from the time alone"),
+    "tests/test_commands_are_not_glued.py": (
+        ("localm/*.py", "localm/*.pyw", "installer/*.py", "installer/*.pyw", "scripts/*.py",
+         "scripts/*.pyw", "docker/*.py", "launcher.pyw", "localm.py", "hatch_build.py"),
+        "searches all product and script code for commands put together or split by hand"),
     "tests/test_coder_patterns_stay_fast.py": (
         ("localm/plugins/coder/*.py",),
         "looks at every search pattern in the modules of the coder"),
