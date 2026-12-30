@@ -94,7 +94,9 @@ def tool_rag_search(cwd: Path, collection: str, query: str, k: int = 4,
 
     if _key is not None:
         coll = coll.open_view(_key)
-    hits = coll.as_shown(coll.query(query, k=max(1, min(int(k), 20)), embed_fn=None), _key)
+    hits = coll.query(query, k=max(1, min(int(k), 20)), embed_fn=None)
+    if _key is not None:
+        hits = coll.as_shown(hits, _key)
     if not hits:
         return ToolResult.success(
             f"No matches for '{query}' in collection '{collection}'.",

@@ -116,8 +116,8 @@ def told_a_key(text: str, names: dict) -> str:
 def _salt() -> bytes:
     """The secret the short codes are made with, kept in the Knowledge folder; one of this
     run's own when it cannot be kept."""
-    from localm.rag.store import rag_dir
-    kept = rag_dir() / "names.salt"
+    from localm.rag import store as _st
+    kept = _st.rag_dir() / "names.salt"
     try:
         if not kept.is_file():
             kept.parent.mkdir(parents=True, exist_ok=True)
