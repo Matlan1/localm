@@ -55,7 +55,8 @@ def far(monkeypatch, tmp_path):
 
 def test_near_links_are_read_as_before(project):
     assert {lang.name for lang in langdetect.detect_languages(project)} >= {"javascript", "python"}
-    assert memory.find_memory_file(project) == project / "LOCALCODER.md"
+    # LOCALCODER.md waits: a link that leaves an untrusted project is passed over.
+    assert memory.find_memory_file(project) == project / ".localcoder" / "memory.md"
     assert project_config.find_project_config(project) is not None
     assert langdetect.package_manager(project) == "pnpm"
 
