@@ -162,8 +162,48 @@ class TestAChosenGpuThatCannotBeUsed:
         (dict(gpu_split_indices=None, main_gpu_index=None), None)])
     def test_one_that_cannot_be_told_from_the_others(self, cfg, said):
         gpus = _torch_readings((20.0, False), (10.0, False), (10.0, False))
-        refused = self._refused(gpus, None, cfg)
+        told = {"names": {str(n): "RTX A4000" for n in range(3)}, "news": []}
+        refused = self._refused(gpus, None, dict(cfg, gpu_choice=told))
         assert refused == (said and f"LocaLM cannot tell right now {said}. Nothing was started on another card.")
+        assert self._refused(gpus, None, cfg) is None, "never told: the saved number counts as before"
+
+    def test_it_is_asked_once_more_and_the_page_offers_the_cards(self, monkeypatch):
+        gpus = _torch_readings((20.0, False), (10.0, False), (10.0, False))
+        told = {"names": {"1": "RTX A4000"}, "news": []}
+        cfg = _config(gpu_split_indices=None, main_gpu_index=1, gpu_choice=told)
+        answers, asked = [], []
+        monkeypatch.setattr(discover, "_why_not_told", lambda chosen, cfg: answers.pop(0))
+        monkeypatch.setattr(discover, "request_gpu_reenumeration", lambda: asked.append(1))
+        with _box(gpus, _registry(gpus)), mock.patch("localm.config.load_config", return_value=cfg), \
+                mock.patch.object(discover, "left_out_note", lambda: ""):
+            answers[:] = ["no answer", ""]
+            assert discover.unusable_choice_refusal() is None and asked == [1] and discover.unclear_cards() == []
+            answers[:] = ["no answer", "no answer"]
+            assert discover.unusable_choice_refusal() and asked == [1, 1]
+            assert discover.unclear_cards() == [{"number": 1, "card": "RTX A4000", "missing": 1}]
+            monkeypatch.setattr(discover, "_cards_by_number", lambda: None)
+            assert [c["number"] for c in discover.cards_to_choose()] == [0, 1, 2]
+            cfg["main_gpu_index"] = 0
+            assert discover.unclear_cards() == [], "another choice was made"
+
+    def test_a_card_chosen_then_is_kept_by_its_id(self, monkeypatch):
+        from localm import card_code, gpu_choice
+        kept = []
+        monkeypatch.setattr(gpu_choice, "choose", lambda *a: kept.append(a))
+        monkeypatch.setattr(discover, "_cards_by_number", lambda: None)
+        monkeypatch.setattr(card_code, "nvidia_ids", lambda: {0x0b: "GPU-n"})
+        monkeypatch.setattr(discover, "native_gpu_devices", lambda: [
+            {"index": i, "name": "AMD Radeon RX 9070 XT", "device_id": f"0000:{b}:00.0"} for i, b in enumerate(("0a", "0b"))])
+        for number in (0, 1, None):
+            discover.choose_card(number)
+        assert kept == [(0, "RX 9070 XT", "pci:0a"), (1, "RX 9070 XT", "GPU-n"), (None,)]
+
+    @pytest.mark.parametrize("saved, planned, main", [
+        (dict(main_gpu_index=1), dict(main_gpu_index=1, gpu_split_indices=[1]), 1),
+        (dict(main_gpu_index=1), dict(main_gpu_index=0), 0), (dict(main_gpu_index=None), dict(main_gpu_index=None), 0),
+        (dict(main_gpu_index=1, gpu_split_indices=[0, 1]), dict(main_gpu_index=1, gpu_split_indices=[1]), 0)])
+    def test_a_saved_number_that_was_never_told_is_still_the_main_gpu(self, saved, planned, main):
+        assert discover.main_gpu_of_its_own(saved, planned) == main
 
     @pytest.mark.parametrize("main", [1, 2])
     def test_a_known_one_is_used(self, main):
@@ -200,7 +240,7 @@ class TestAChosenGpuThatCannotBeUsed:
                 "localm.config.load_config", return_value=_config(gpu_split_indices=None, main_gpu_index=1)):
             assert [(c["index"], c["slot"]) for c in discover.chosen_cards()] == [(1, 1)]
 
-    @pytest.mark.parametrize("numbering, ids, chosen, slots", [
+    @pytest.mark.parametrize("numbering, ids, chosen, slots", [      # no slots: refused, without an id used as saved
         ("driver", {}, [1], None), ("driver", {"1": "pci:0a"}, [1], [0]), ("driver", {"1": "pci:33"}, [1], None),
         ("driver", {"0": "pci:33", "1": "pci:0b"}, [0, 1], [1]), ("driver", {"0": "pci:33", "1": "pci:34"}, [0, 1], None),
         ("nvidia-smi", {}, [1], None), ("nvidia-smi", {"1": "GPU-x"}, [1], None),
@@ -210,12 +250,13 @@ class TestAChosenGpuThatCannotBeUsed:
         gpus = [dict(g, numbering=numbering, source="linux-drm" if numbering == "driver" else numbering) for g in _torch_readings((20.0, False), (20.0, False), (20.0, False))]
         registry = [dict(d, device_id=f"0000:{b}:00.0") for d, b in zip(_registry(gpus), ("0a", "0b", "0c"), strict=True)]
         monkeypatch.setattr(card_code, "nvidia_ids", lambda: {0x0c: "GPU-n"})
-        cfg = _config(gpu_split_indices=chosen, main_gpu_index=None, gpu_choice={"names": {}, "news": [], "ids": ids})
+        cfg = _config(gpu_split_indices=chosen, main_gpu_index=None, gpu_choice={
+            "names": dict.fromkeys(ids, "RTX A4000"), "news": [], "ids": ids})
         with _box(gpus, registry), mock.patch("localm.config.load_config", return_value=cfg), \
                 mock.patch.object(discover, "left_out_note", lambda: ""):
             cards, refused = discover.chosen_cards(), discover.unusable_choice_refusal()
         assert [c["slot"] for c in cards or []] == (slots or [])
-        assert (refused is None) is bool(slots)
+        assert (refused is None) is (bool(slots) or not ids)
 
     def test_a_chosen_gpu_that_tells_no_free_memory_is_used(self):
         gpus = [dict(g, free=None) for g in _torch_readings((20.0, False), (20.0, False))]

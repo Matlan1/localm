@@ -1696,6 +1696,7 @@ class IsolatedEmbedder(VramSizingMixin):
         from localm.config import load_config
         from localm.discover import (SplitPlacement, card_names, chosen_cards, configured_split_placement,
                                      default_split_main_gpu, last_gpu_reading, llama_settings,
+                                     main_gpu_of_its_own,
                                      resolve_auto_split_ratios, shown_cards, single_gpu_placement)
         cpu_only = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
         auto_ratios = None
@@ -1715,10 +1716,13 @@ class IsolatedEmbedder(VramSizingMixin):
                         else default_split_main_gpu(gpus=reading,
                                                     wait_for_inflight=True))
             saved = load_config()
-            if placement is None and llama_settings(saved, reading) is not saved:
+            planned = llama_settings(saved, reading)
+            if placement is None and planned is not saved:
                 # The worker reads the saved settings: it gets a split and a main GPU of its own.
                 placement = single_gpu_placement(wait_for_inflight=True) or SplitPlacement({}, main_gpu)
-                main_gpu = placement.main_gpu or 0
+                main_gpu = placement.main_gpu
+                if main_gpu is None:
+                    main_gpu = 0 if placement.mapping else main_gpu_of_its_own(saved, planned)
         from localm.model_manager import gguf_repack
         reason = gguf_repack.unconvertible_message(self.model_path)
         if reason:

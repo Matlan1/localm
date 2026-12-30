@@ -206,12 +206,15 @@ def lines() -> list:
     return [sentence(x) for x in news]
 
 
-def choose(number: Optional[int]) -> None:
-    """Use the card *number* alone in place of the cards chosen so far, None: every card again."""
+def choose(number: Optional[int], card: str = "", ident: str = "") -> None:
+    """Use the card *number* alone in place of the cards chosen so far, None: every card again. *card*
+    and *ident* are kept as its name and its id."""
     def change(cfg: dict) -> None:
         single = bool(cfg.get("gpu_split_indices"))
         cfg.update(gpu_split_indices=[number] if single and number is not None else None, gpu_split_ratios=None,
                    main_gpu_index=None if single else number, gpu_choice=None)
+        if card and ident:
+            cfg["gpu_choice"] = {"names": {str(number): card}, "ids": {str(number): ident}, "news": []}
     config.update_config(change)
 
 

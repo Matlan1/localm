@@ -3264,12 +3264,28 @@ def settle_gpu_choice() -> None:
 
 
 def cards_to_choose() -> list:
-    """``[{"number", "name", "total"?}]`` of the cards that are there, in the numbers of the settings; []
-    when they cannot be told now. Asks the driver or the runtime."""
-    names = _cards_by_number() or {}
-    gpus = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else listed_gpus()
+    """``[{"number", "name", "total"?}]`` of the cards that are there, in the numbers of the settings, or
+    of the runtime when those cannot be told now; [] when that lists none. Asks the driver or the runtime."""
+    from localm.runtime_choice import short_card
+    names, own = _cards_by_number(), _native_gpu_index_space_is_opaque()
+    gpus = (native_gpu_devices() or []) if own or names is None else listed_gpus()
+    if names is None:
+        names = {g["index"]: short_card(str(g.get("name") or "")) for g in gpus}
     return [{"number": g["index"], "name": names[g["index"]], **({"total": g["total"]} if g.get("total") else {})}
             for g in gpus if g.get("index") in names]
+
+
+def choose_card(number: Optional[int]) -> None:
+    """:func:`localm.gpu_choice.choose` for a card of :func:`cards_to_choose`, None for every card. Where
+    the numbers of the settings cannot be told now, the card is kept by its id."""
+    if number is None or _cards_by_number():
+        return gpu_choice.choose(number)
+    from localm.card_code import nvidia_ids
+    from localm.runtime_choice import short_card
+    card = next((g for g in native_gpu_devices() or [] if g["index"] == number), {})
+    bus = _bus_of(card)
+    gpu_choice.choose(number, short_card(str(card.get("name") or "")),
+                      "" if bus is None else nvidia_ids().get(bus) or f"pci:{bus:02x}")
 
 
 def missing_cards_refusal() -> Optional[str]:
@@ -3281,12 +3297,45 @@ def missing_cards_refusal() -> Optional[str]:
     return gpu_choice.refusal(gone) if gone else None
 
 
+_unclear_choice: Optional[list] = None      # the chosen numbers the last load was refused for as not told
+
+
+def _why_not_told(chosen: list, cfg: dict) -> str:
+    """Why it cannot be told which cards the numbers *chosen* are, with other cards there, "" when it can
+    or one card alone is known. *cfg*: the settings with *chosen* as gpu_split_indices. Raises
+    GpuSplitConfigError for graphics inside the processor. Asks the driver and the runtime."""
+    readings = last_gpu_reading() or []
+    devices, reason = gguf_split_devices(cfg, gpus=readings or None, wait_for_inflight=True, least=1)
+    if devices or any(known in reason for known in _CHOICE_IS_CLEAR):
+        return ""
+    gone = any(map(_own_numbering, readings)) and _on_the_runtimes_list(chosen) == []
+    if not gone and len(chosen) == 1 and single_gpu_placement(cfg, wait_for_inflight=True) is not None:
+        return ""
+    known = max(len(_engine_devices(readings)), len(native_gpu_devices() or []))
+    return reason if known > len(chosen) or gone else ""
+
+
+def unclear_cards() -> list:
+    """The news (as of :func:`missing_cards`) of the chosen cards when the last load was refused because
+    it could not be told which they are, [] otherwise and after another choice."""
+    from localm.config import load_config
+    cfg = load_config()
+    if not _unclear_choice or _unclear_choice != (cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]):
+        return []
+    names = (cfg.get("gpu_choice") or {}).get("names") or {}
+    return [{"number": n, "card": names.get(str(n), ""), "missing": n} for n in _unclear_choice]
+
+
 def unusable_choice_refusal() -> Optional[str]:
     """The sentence a llama.cpp load is refused with when other cards are there and none of the chosen
     ones can take it: llama.cpp cannot compute on them (:func:`left_out_cards`), one is graphics inside
-    the processor, or which card a chosen number is cannot be told. None when one can, when nothing is
-    chosen and where one card alone is known. Asks the engine and the driver; can take seconds."""
+    the processor, or which card a chosen number is cannot be told this time, also not when asked once
+    more, though it was told before (``gpu_choice`` keeps their names or ids). None when one can, when nothing
+    is chosen, where one card alone is known and where the numbers were never told. Asks the engine and
+    the driver; can take seconds."""
     from localm.config import load_config
+    global _unclear_choice
+    _unclear_choice = None
     cfg = load_config()
     ticked, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
     chosen = list(ticked) if isinstance(ticked, (list, tuple)) and ticked else [main]
@@ -3298,20 +3347,23 @@ def unusable_choice_refusal() -> Optional[str]:
         if all(i in out for i in chosen):
             return " ".join([*(out[i].sentence() for i in chosen), nothing])
     alone = dict(cfg, gpu_split_indices=chosen, gpu_split_ratios=None)
+    kept = cfg.get("gpu_choice") or {}
+    known = {**(kept.get("ids") or {}), **(kept.get("names") or {})}
     try:
-        devices, reason = gguf_split_devices(alone, gpus=last_gpu_reading() or None, wait_for_inflight=True, least=1)
-        if devices or any(known in reason for known in _CHOICE_IS_CLEAR):
+        why = _why_not_told(chosen, alone)
+        if why and not all(known.get(str(n)) for n in chosen):
+            logger.warning("which cards the chosen numbers %r are was never told: %s", chosen, why)
             return None
-        readings = last_gpu_reading() or []
-        gone = any(map(_own_numbering, readings)) and _on_the_runtimes_list(chosen) == []
-        if not gone and len(chosen) == 1 and single_gpu_placement(alone, wait_for_inflight=True) is not None:
-            return None
+        if why:
+            request_gpu_reenumeration()
+            list_gpus(wait_for_inflight=True)
+            why = _why_not_told(chosen, alone)
     except GpuSplitConfigError as e:
         return f"{e.card} is an integrated GPU. llama.cpp does not use it while a discrete GPU is present. {nothing}"
-    known = max(len(_engine_devices(last_gpu_reading() or [])), len(native_gpu_devices() or []))
-    if known <= len(chosen) and not gone:
+    if not why:
         return None
-    logger.warning("the chosen cards %r are not matched among %d: %s", chosen, known, reason)
+    logger.warning("the chosen cards %r are not told from the others: %s", chosen, why)
+    _unclear_choice = chosen
     named = " and ".join(f"GPU {i}" for i in chosen)
     return (f"LocaLM cannot tell right now which graphics {'card is' if len(chosen) == 1 else 'cards are'} "
             f"{named}. {nothing}")
@@ -3740,6 +3792,13 @@ def llama_settings(config: Optional[dict] = None, gpus: Optional[list] = None, a
     if isinstance(shares, (list, tuple)) and len(shares) == len(chosen):
         cfg["gpu_split_ratios"] = [shares[p] for p in stay] or None
     return cfg
+
+
+def main_gpu_of_its_own(saved: dict, planned: dict) -> int:
+    """The main GPU of a load that gets no placement from *planned* (:func:`llama_settings` of *saved*):
+    the saved main_gpu_index where it was the only choice and still is, else 0."""
+    main = saved.get("main_gpu_index")
+    return main if main is not None and not saved.get("gpu_split_indices") and planned.get("main_gpu_index") == main else 0
 
 
 def picture_cards(devices: list, settings: dict) -> list:

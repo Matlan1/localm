@@ -145,8 +145,8 @@ def register(app: FastAPI, ctx) -> None:
     async def setup_card_state(request: Request):
         """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last, moved,
         comparing, choose, others}``. While ``comparing``, ``moved`` may still get news. ``choose`` (owner only)
-        has the cards that are there (``discover.cards_to_choose``) while every chosen one is missing,
-        else it is null. ``others``: the numbers of the ticked cards that are there.
+        has the cards that are there (``discover.cards_to_choose``) while every chosen one is missing or
+        could not be told from the others by the last load, else it is null. ``others``: the numbers of the ticked cards that are there.
         ``judged`` is False until the cards and parts were looked at, in the background;
         ``ends`` (what a restart would end) is the owner's only."""
         def answer() -> dict:
@@ -158,7 +158,7 @@ def register(app: FastAPI, ctx) -> None:
             if last and last.get("detail"):
                 last = {**last, "detail": show(last["detail"])}
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
-            gone = discover.missing_cards() if owner else []
+            gone = (discover.missing_cards() or discover.unclear_cards()) if owner else []
             return {"choose": discover.cards_to_choose() if gone else None, "others": gpu_choice.others(),
                     "owner": owner, "judged": found is not None, "comparing": comparing,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
@@ -186,7 +186,7 @@ def register(app: FastAPI, ctx) -> None:
             if body.all_cards or body.card is not None:
                 if not body.all_cards and body.card not in {c["number"] for c in discover.cards_to_choose()}:
                     raise HTTPException(409, f"GPU {body.card} is not there.")
-                gpu_choice.choose(None if body.all_cards else body.card)
+                discover.choose_card(None if body.all_cards else body.card)
                 discover.settle_gpu_choice()
                 return {"status": "saved"}
             state["later"] = body.later

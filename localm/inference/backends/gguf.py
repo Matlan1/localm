@@ -1262,7 +1262,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # GPU, and this would otherwise be the first VRAM touch of the process.
         from localm.discover import (GPU_PROBE_OK, chosen_cards, configured_split_placement,
                                      default_split_main_gpu, fit_main_gpu, leading_card,
-                                     list_gpus, llama_settings,
+                                     list_gpus, llama_settings, main_gpu_of_its_own,
                                      load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
                                      single_gpu_index, single_gpu_placement)
@@ -1388,7 +1388,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if planned is not saved:
             # The worker reads the saved settings: it gets a split and a main GPU of its own.
             worker_split = {} if worker_split is None else worker_split
-            main_gpu = main_gpu or 0
+            if main_gpu is None:
+                main_gpu = main_gpu_of_its_own(saved, planned)
 
         # The context ceiling is sized from the devices this load uses: a fit
         # that leaves devices out bounds it by the devices it keeps, and a
