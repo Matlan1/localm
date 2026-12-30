@@ -257,15 +257,29 @@ def test_a_reason_at_a_hook_after_a_change_is_in_the_result_of_the_step(tmp_path
     assert ("declined" in told) == bool(said) and _logged(logs, "user") == ["Read a.txt.", *said] == _recap(agent._messages)
 
 
-@pytest.mark.parametrize("typed,said", [("n: too slow", ["too slow"]), ("n", [])])
-def test_a_check_that_was_declined_is_not_asked_for_again(tmp_path, logs, monkeypatch, typed, said):  # noqa: F811
+_VERIFY = ["python", "-c", "pass"]
+
+
+@pytest.mark.parametrize("typed,verify,states,again,told", [
+    ("n: too slow", _VERIFY, {"verify": "each"}, False, "verify"), ("n", _VERIFY, {"verify": "each"}, False, ""),
+    ("n: too slow", None, {"tests": "each"}, False, "tests"),
+    ("n: too slow", _VERIFY, {"lint": "each", "verify": "nobody"}, True, "lint"), ("n", None, {"lint": "each"}, True, ""),
+    ("n", _VERIFY, {"verify": "nobody"}, True, ""), ("n", _VERIFY, {"verify": "unreadable"}, True, ""),
+])
+def test_only_a_check_the_person_said_no_to_is_not_asked_for_again(tmp_path, logs, monkeypatch, typed, verify, states, again, told):  # noqa: F811
+    from localm.plugins.coder import project_checks
     _typing(monkeypatch, typed)
     agent = _made(tmp_path / "p", [_xml("write_file", path="b.py", content="x = 1\n"), "Done.", "Read it again."],
-                  verify_cmd=["python", "-c", "pass"], self_verify=True)
-    monkeypatch.setattr(agent, "_verify_refusal", lambda label, interactive, check="verify": agent._run_refusal(label, interactive))
+                  verify_cmd=verify, self_verify=True)
+    (tmp_path / "p" / "test_b.py").write_text("def test_b(): pass\n", encoding="utf-8")
+    (tmp_path / "p" / "pyproject.toml").write_text("[tool.ruff]\n", encoding="utf-8")
+    monkeypatch.setattr(project_checks, "stand", lambda agent, check, *_a, **_k: (states.get(check, "nobody"), "broken"))
     monkeypatch.setattr(agent, "_hook_run_gate", lambda *_a, **_k: "ask")
     agent.chat("Write b.py.")
     [nudge] = [str(m["content"]) for m in agent._messages if str(m["content"]).startswith("[self-verification]")]
-    assert "re-read the changed files" in nudge and "python -c" not in nudge
-    assert ("did not run because the user declined to run it: too slow." in nudge) == bool(said)
-    assert _logged(logs, "user") == ["Write b.py.", *said]
+    assert ("re-read the changed files" not in nudge) == again == (("python -c" if verify else "run_tests") in nudge)
+    assert nudge.partition("Then give your final answer.")[2] == (
+        f" The project's own check ({told}) did not run because the user declined to run it: too slow." if told else "")
+    assert _logged(logs, "user") == ["Write b.py.", *(["too slow"] if told else [])]
+    agent._start_run_record()
+    assert agent._checks_declined == {}

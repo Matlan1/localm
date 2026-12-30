@@ -622,6 +622,7 @@ class _ExecutionMixin:
         def _look_at_files(self, ran: bool = False) -> bool: ...
         _answered_with_example: set
         _loose_answers: dict
+        _checks_declined: dict[str, str]
         _always: set[tuple]
         _project_confirm: frozenset
         _lists_lock: Any
@@ -3145,6 +3146,8 @@ class _ExecutionMixin:
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         refused = refusal(self, check, label, interactive)
+        if refused and refused.startswith(_DECLINED):
+            self._checks_declined[check] = refused
         # The switch may have been turned on while that asked.
         return NoRunOrder(self.says_no()) if refused is None and self.run_nothing else refused
 
