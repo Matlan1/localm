@@ -6,6 +6,7 @@ answer for a name that matches nothing.
 from __future__ import annotations
 
 import fnmatch
+import contextlib
 import json
 import os
 import time
@@ -799,10 +800,14 @@ def test_a_filter_that_windows_cannot_pass_on_does_not_stop_the_run(tmp_path, mo
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_filter_keeps_the_tests_of_the_folder_jest_runs_in(tmp_path):
-    app = _put(tmp_path / "app", {"package.json": "{}", "..x/deep.test.js": "", "a.test.js": ""})
-    files = [app / "a.test.js", app / "..x" / "deep.test.js", tmp_path / "beside.test.js", tmp_path / "app2" / "b.test.js"]
+    app = _put(tmp_path / "app", {"..x/deep.test.js": "", "a.test.js": ""})
+    _put(tmp_path, {"beside.test.js": "", "app2/b.test.js": ""})
+    inside, outside = [app / "a.test.js", app / "..x" / "deep.test.js"], [tmp_path / "beside.test.js", tmp_path / "app2" / "b.test.js"]
+    with contextlib.suppress(OSError):          # Windows may refuse to make a link
+        (tmp_path / "linked").symlink_to(app, target_is_directory=True)
+        inside.append(tmp_path / "linked" / "a.test.js")
     ask = "const f = require(process.argv[1]); console.log(JSON.stringify(f(process.argv.slice(2)).filtered))"
-    done = subprocess.run([shutil.which("node"), "-e", ask, shell._JEST_FILTER, *map(str, (file.resolve() for file in files))],
+    done = subprocess.run([shutil.which("node"), "-e", ask, shell._JEST_FILTER, *map(str, inside + outside)],
                           cwd=tmp_path, env={**os.environ, "JEST_KEPT_TO_FOLDER": str(app)}, capture_output=True, text=True, timeout=60, check=True)
-    kept = [str(file.resolve()) for file in files[:2]]
+    kept = [str(file) for file in inside]
     assert json.loads(done.stdout) == [*kept, *({"test": path} for path in kept)]
