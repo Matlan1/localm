@@ -23,11 +23,13 @@ def test_the_schema_tells_the_owner_only_the_media_settings(served):  # noqa: F8
 
 def test_a_bug_report_lists_owner_only_settings_for_the_owner_only(served):  # noqa: F811
     _app, client, keys, _folder = served
+    from localm.config import update_config
+    update_config(lambda c: c.__setitem__("llama_runtime_pin", "b1234567"))
 
     for who in ("config", "owner"):
         answer = client.post("/api/bug-report", json={"description": "x"}, headers=_bearer(keys[who]))
         assert answer.status_code == 200, answer.text
         text = answer.json()["report_markdown"]
         assert "## Configuration (safe subset)" in text, text
-        told = [word for word in ("comfy_launch_cmd", "--owner-flag", "comfy_workdir") if word in text]
-        assert len(told) == (3 if who == "owner" else 0), (who, told)
+        told = [word for word in ("comfy_launch_cmd", "--owner-flag", "comfy_workdir", "b1234567") if word in text]
+        assert len(told) == (4 if who == "owner" else 0), (who, told)

@@ -273,6 +273,9 @@ def build_sections(summary: str, reason: str = "",
     diag = collect_diagnostics(context)
     err = _format_error(error)
 
+    left_out = ctx.get("left_out_settings", ())
+    if "llama_runtime_pin" in left_out:
+        diag.pop("native_runtime_pin", None)
     env_lines = _environment_lines(diag)
 
     sections = [
@@ -318,7 +321,7 @@ def build_sections(summary: str, reason: str = "",
                                     "\n".join(f"- {line}" for line in lines)))
 
     config_subset = {key: value for key, value in (diag.get("config_subset") or {}).items()
-                     if key not in ctx.get("left_out_settings", ())}
+                     if key not in left_out}
     if config_subset:
         section = []
         if diag.get("config_unreadable"):
