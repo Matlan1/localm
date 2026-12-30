@@ -147,13 +147,15 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/v1/server/restart",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def server_restart_ep():
+    async def server_restart_ep(request: Request):
         """Restart this server in place (owner / config-write scope). Loaded
         models are unloaded first, then the process restarts with the same command
-        line and comes back on the same port. Returns ``{"restarting": true}``."""
+        line and comes back on the same port. Returns ``{"restarting": true,
+        "wait": ...}``, ``wait`` being what is known about this restart."""
+        wait = _hs._restart_notice(app, owner=_hs.caller_is_operator(request))
         _request_restart(port=getattr(app.state, "instance_port", None),
                          instance_id=getattr(app.state, "instance_id", None))
-        return {"restarting": True}
+        return {"restarting": True, "wait": wait}
 
     @app.get("/v1/server/saving", dependencies=[Depends(_hs._require_auth)])
     async def server_saving_ep(request: Request):
@@ -774,9 +776,10 @@ def register(app: FastAPI, ctx) -> None:
         if kept is not None and kept[3] is not prepared:
             app.state.update_confirm = None
             kept[3].discard()
+        wait = _hs._restart_notice(app, owner=_hs.caller_is_operator(request), update=True)
         _request_restart(port=port, instance_id=getattr(app.state, "instance_id", None),
                          update=prepared)
-        return {"applied": True, "version": prepared.new, "restarting": True,
+        return {"applied": True, "version": prepared.new, "restarting": True, "wait": wait,
                 "handed_off": True, "verified": prepared.verified,
                 "verify_reason": prepared.verify_reason, "downgrade": prepared.downgrade,
                 "edited": prepared.edited, "notes": prepared.notes, "available": True}
@@ -919,6 +922,7 @@ def register(app: FastAPI, ctx) -> None:
             return {"repaired": False, "error": format_localm_error(e)}
         out = {"repaired": True, "notes": res["notes"], "restarting": False}
         if res["restart_needed"]:
+            out["wait"] = _hs._restart_notice(app, owner=True)
             _request_restart(port=getattr(app.state, "instance_port", None),
                              instance_id=getattr(app.state, "instance_id", None))
             out["restarting"] = True
@@ -1145,6 +1149,7 @@ def register(app: FastAPI, ctx) -> None:
                      f"Details: {e}") from e
         # Only now: the restore completed, so re-exec into it. Same port pinning as
         # /v1/server/restart, so the GUI's reconnect overlay finds the new process.
+        res["wait"] = _hs._restart_notice(app, owner=_hs.caller_is_operator(request))
         _request_restart(port=getattr(app.state, "instance_port", None),
                          instance_id=getattr(app.state, "instance_id", None))
         res["restarting"] = True

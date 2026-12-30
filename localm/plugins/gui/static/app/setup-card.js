@@ -175,9 +175,10 @@ async function _restart() {
     t("setupCard.confirm.text", { ends }), t("setupCard.action.restart"), "btn-primary"))) return;
   if (!(await okToQuit())) return;
   const before = await window.fetchWhoami?.();
-  if ((await _postSetup({ restart: true })).status !== "restarting") return;
+  const said = await _postSetup({ restart: true });
+  if (said.status !== "restarting") return;
   _mark();
-  window.onServerUnreachable?.({ priorInstanceId: before?.instance_id });
+  window.onServerUnreachable?.({ priorInstanceId: before?.instance_id, wait: said.wait });
 }
 
 const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }),

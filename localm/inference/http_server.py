@@ -7568,6 +7568,71 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
 card_restart = threading.Event()
 
 
+def _next_address(app) -> Optional[dict]:
+    """Where a restarted server is reached, when that differs from now: ``{"scheme",
+    "host" (None: every address), "local_only"}``. None when it stays, or cannot be
+    told. A restart keeps the command line and the port; the address and the
+    encryption the command line does not name come from the settings."""
+    import sys
+
+    from localm.auth import any_key_configured
+    from localm.bindhost import is_loopback_host, is_valid_bind_host
+    from localm.config import load_config
+    args = sys.argv[1:]
+
+    def given(*names: str) -> bool:
+        return any(a == n or a.startswith(n + "=") for a in args for n in names)
+
+    now_host = getattr(app.state, "bind_host", None)
+    now_scheme = getattr(app.state, "instance_scheme", None)
+    if not now_host or not now_scheme:
+        return None
+    cfg = load_config()
+    host = now_host
+    if not (given("--host") or any(a.startswith("-H") for a in args)):
+        host = str(cfg.get("bind_host") or "127.0.0.1")
+        if not is_valid_bind_host(host) or not (
+                is_loopback_host(host) or "--insecure" in args or any_key_configured()):
+            host = "127.0.0.1"
+    scheme = now_scheme
+    if not given("--no-tls", "--tls-cert"):
+        if cfg.get("tls_cert") and cfg.get("tls_key"):
+            scheme = "https"
+        elif cfg.get("tls_enabled", True) is False or is_loopback_host(host):
+            scheme = "http"
+        else:
+            scheme = "https"
+    every = host in ("0.0.0.0", "::")
+    moved = host != now_host and not every and not (
+        is_loopback_host(host) and is_loopback_host(now_host))
+    if scheme == now_scheme and not moved:
+        return None
+    return {"scheme": scheme, "host": None if every else host,
+            "local_only": is_loopback_host(host)}
+
+
+def _restart_notice(app, *, owner: bool, card: bool = False, update: bool = False) -> dict:
+    """What is known as a restart is asked, for the page to say while it waits:
+    ``work`` is "card" (set up for another graphics card), "update", "repair" or None,
+    and ``address`` is :func:`_next_address`, for the owner only. Never raises."""
+    notice: dict = {"work": "update" if update else "card" if card else None,
+                    "address": None}
+    try:
+        from localm import updater_components, updater_runtime
+        if notice["work"] is None:
+            pending = [p for p in (updater_runtime.read_pending(),
+                                   updater_components.read_pending()) if p]
+            if pending:
+                notice["work"] = ("repair" if all(p.get("repair") for p in pending)
+                                  else "update")
+        if owner:
+            notice["address"] = _next_address(app)
+    except Exception:
+        _dbg_swallow("what this restart changes could not be told to the page",
+                     level="warning")
+    return notice
+
+
 def _request_restart(delay: float = 0.25, *, port: Optional[int] = None,
                      instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
     """Run _do_restart shortly after returning, so the 200 response flushes to the
