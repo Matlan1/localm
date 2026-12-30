@@ -547,6 +547,8 @@ def _shown_text(text: str, first_line: int, total_lines: int, budget: int) -> tu
     if len(shown) <= budget:
         return shown, False
     half = budget // 2
+    last = shown[shown.rfind("\n", 0, half) + 1:half]
+    half -= len(last) * ("\t" not in last)          # the beginning ends before a number, not inside of it
     start = shown.find("\n", len(shown) - half - 1) + 1
     whole = 0 < start < len(shown)
     if not whole:                                   # the end lies in the last line, behind its number

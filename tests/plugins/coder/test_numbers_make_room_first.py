@@ -8,6 +8,7 @@ import pytest
 
 from localm.plugins.coder.agent.context import _DROPPED_OUTPUT_MARK
 from localm.plugins.coder.line_numbers import NUMBERED, without_numbers
+from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.tools import tool_read_file
 from tests.plugins.coder.test_compaction_policy import _agent, _Backend, home, proj  # noqa: F401
 
@@ -41,6 +42,24 @@ def test_a_cut_read_loses_the_numbers_on_both_sides_and_keeps_those_of_the_file(
     assert begin.split("\n")[:-1] == lines[:begin.count("\n")]
     end = end.split("] ...\n\n")[1].split("\n[file truncated")[0].split("\n")[:-1]
     assert len(end) > 20 and end == lines[-len(end):]
+
+
+def test_a_read_cut_a_second_time_loses_all_its_numbers(proj, home):  # noqa: F811
+    (proj / "f.txt").write_text("".join(f"text {n}\n" for n in range(1, 700)), encoding="utf-8", newline="\n")
+    agent = _agent(proj, _Backend(16384))
+    agent._result_room = lambda needed: needed // 2
+    [short] = agent._compress_results([_answer(proj, "f.txt")])
+    assert "chars of tool output elided" in short
+    lines = _text(without_numbers(short)).split("\n")
+    assert [line for line in lines if "\t" in line] == [] and lines[0] == "text 1" and lines[-2:] == ["text 699", ""]
+
+
+def test_the_beginning_of_a_cut_read_never_ends_inside_a_number(tmp_path):
+    from localm.plugins.coder.tools.files import _shown_text
+    text = "".join(f"v{n} = {n}\n" for n in range(1, 900))
+    for budget in range(3000, 3060):
+        begin = _shown_text(text, 1, 899, budget)[0].split("\n\n... [")[0]
+        assert all("\t" in line for line in begin.rstrip("\n").split("\n")), budget
 
 
 def test_the_end_of_one_very_long_line_keeps_a_number_it_begins_with(tmp_path):
@@ -86,6 +105,32 @@ def test_no_answer_goes_earlier_than_without_the_numbers(proj, home):  # noqa: F
         seen.add((len(_kept(with_them)), sum(NUMBERED in m["content"] for m in with_them._messages)))
     assert {kept for kept, _ in seen} == {1, 9} and (9, 9) in seen and (9, 0) in seen
     assert any(0 < numbered < 9 for _, numbered in seen), "the newest reads keep their numbers while that is enough"
+
+
+def test_nor_when_the_server_made_room_itself(proj, home):  # noqa: F811
+    dropped = set()
+    for window in range(16000, 26000, 1000):
+        kept = []
+        for numbers in (False, True):
+            agent = _conversation(proj, window, numbers)
+            agent._server_compacted = True
+            agent._maybe_compact(interactive=False)
+            kept.append(_kept(agent))
+        assert kept[0] == kept[1], window
+        dropped.add(len(kept[0]))
+    assert len(dropped) > 1
+
+
+def test_a_long_file_read_again_after_its_numbers_went_is_not_sent_twice(proj, home):  # noqa: F811
+    (proj / "long.py").write_text("".join(f"value_{n} = {n}  # a line of a long file\n" for n in range(180)), encoding="utf-8")
+    agent = _agent(proj, _Backend(10 ** 6))
+    answers = []
+    for _ in range(2):
+        call = ToolCall(name="read_file", args={"path": "long.py"}, raw="", start=0, end=0)
+        answers += agent._execute_tools([call], interactive=False)
+        agent._messages.append({"role": "user", "content": answers[-1]})
+        agent._take_numbers_out(high=1, window=10 ** 6)
+    assert "value_90 = 90" in answers[0] and "is unchanged since you read it" in answers[1] and "value_90 = 90" not in answers[1]
 
 
 def test_the_newest_reads_keep_their_numbers_and_the_person_is_told(proj, home):  # noqa: F811

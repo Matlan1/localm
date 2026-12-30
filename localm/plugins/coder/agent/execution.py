@@ -2343,9 +2343,11 @@ class _ExecutionMixin:
             return result
         seen = self.__dict__.setdefault("_reads_seen", {})
         earlier = seen.get(key)
+        from ..line_numbers import without_numbers
         block = f">\n{result.output}\n</tool_result>"
+        blocks = {block, without_numbers(block), without_numbers(block, say=False)}
         if earlier is None or earlier[0] != result.output or not any(
-                block in text and '<tool_result name="read_file"' in text
+                any(one in text for one in blocks) and '<tool_result name="read_file"' in text
                 for text in (str(m.get("content", "")) for m in self._messages
                              if m.get("role") == "user")):
             seen[key] = (result.output, self._turns)

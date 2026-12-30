@@ -16,6 +16,7 @@ _READ = "</lines>\n<content>\n"
 NUMBERED = "\n[LocaLM put a number and a tab before each line; the file itself has neither.]"      # behind such a read
 _WITHOUT = "\n[LocaLM took the line numbers out of this to save room. grep and outline_file give them.]"
 _AFTER_A_CUT = re.compile(r"\n\[file truncated - lines \d+-(\d+) of \d+ are missing ")
+_ELIDED = "chars of tool output elided to save context"          # in the line where agent/context.py cuts a long answer
 _COUNTED = re.compile(r"\d+\b")
 _LIKE = 0.5             # from this likeness on (1 is the same) a line is a changed form of another
 _COMPARED = 80          # characters of a line that are compared
@@ -107,10 +108,11 @@ def without_numbers(message: str, say: bool = True) -> str:
         if first is None:
             reads[at] += end + NUMBERED
             continue
-        due, behind = first.number, int(cut[-1]) + 1 if cut else 0
+        due, behind, elided = first.number, int(cut[-1]) + 1 if cut else 0, False
         for n, line in enumerate(lines):
             one = _read(line)
-            if one and line.startswith(f"{one.number}\t") and one.number in (due, behind):
+            elided = elided or not one and _ELIDED in line
+            if one and line.startswith(f"{one.number}\t") and (one.number in (due, behind) or elided and one.number > due):
                 lines[n], due = one.text, one.number + 1
         reads[at] = before + frame + "\n".join(lines) + end + _WITHOUT
     bare = "".join(reads) + rest

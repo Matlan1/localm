@@ -1282,9 +1282,10 @@ class _ContextMixin:
 
     def _compact_to(self, target_tokens: int, window: int, *, summarise: bool = True) -> bool:
         """Bring the expected prompt down to *target_tokens* in a *window*-token
-        context: first drop old tool output (keeping the newest that fits
-        ``_COMPACT_KEEP_OUTPUT_RATIO`` of the window, then only the newest
-        one), and summarise older turns (``_compact_history``) only when that
+        context: first take the line numbers out of reads
+        (``_take_numbers_out``), then drop old tool output (keeping the newest
+        that fits ``_COMPACT_KEEP_OUTPUT_RATIO`` of the window, then only the
+        newest one), and summarise older turns (``_compact_history``) only when that
         is not enough and *summarise* is True. Returns True when the history
         changed. When it changed, the system prompt is rebuilt with the
         current project map."""
@@ -1298,6 +1299,8 @@ class _ContextMixin:
         if self._provider_record() is not None:
             return summarise and self._compact_history(target_tokens=target_tokens)
         before = list(self._messages)
+        if self._take_numbers_out(target_tokens, window):
+            return True
         dropped = self._drop_old_tool_output(int(window * _COMPACT_KEEP_OUTPUT_RATIO))
         if self._prompt_tokens_now() > target_tokens:
             dropped += self._drop_old_tool_output(0)
