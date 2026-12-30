@@ -1822,7 +1822,7 @@ def test_a_held_provisioning_lock_leaves_the_install_untouched(world, monkeypatc
         held = None
     else:
         held = FileLock(str(world.lib.parent / "lib.setup.flock"))
-        held.acquire()
+        held.acquire(timeout=0)
     _upstream_win_vulkan(world)
     r = world.invoke("--backend", "vulkan")
     assert r.exit_code == 1

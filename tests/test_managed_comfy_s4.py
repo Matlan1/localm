@@ -756,7 +756,7 @@ def _held_lock():
     lock = _lock_dir()
     lock.parent.mkdir(parents=True, exist_ok=True)
     held = FileLock(str(lock.parent / (lock.name.removesuffix(".lock") + ".flock")))
-    held.acquire()
+    held.acquire(timeout=0)
     return held
 
 

@@ -450,7 +450,7 @@ def test_cli_remove_refuses_while_another_process_holds_the_lock(cli_runner):
     lock = mc._update_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
 
-    with FileLock(str(lock.parent / (lock.name.removesuffix(".lock") + ".flock"))):
+    with FileLock(str(lock.parent / (lock.name.removesuffix(".lock") + ".flock")), timeout=0):
         res = cli_runner.invoke(main, ["comfy", "remove", "--yes"])
     assert paths.root.exists(), "the CLI deleted the tree under a live lock holder"
     assert res.exit_code != 0, res.output
