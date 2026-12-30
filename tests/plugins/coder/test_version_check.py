@@ -16,6 +16,7 @@ import pytest
 
 from localm.plugins.coder import data_guard, langdetect, toolchains, versioncheck
 from localm.plugins.coder.hooks import ToolHooks
+from localm.plugins.coder.project_config import find_project_config
 from localm.plugins.coder.syntaxcheck import other_syntax_note
 from localm.plugins.coder.toolchains import LanguageContext, session_context
 
@@ -347,6 +348,7 @@ def test_no_compiler_is_started_on_a_source_that_names_a_share(tmp_path, monkeyp
     if allowed:     # the person says yes to a link of the project that leads to the same share
         os.symlink(allowed[0] + "\\linked.h", tmp_path / "linked.h")
         ToolHooks.load(tmp_path).trust_for_session()
+        find_project_config(tmp_path)     # a run reads the config after an answer
     monkeypatch.setattr(LanguageContext, "tool",
                         lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
     calls = []
