@@ -157,6 +157,45 @@ def test_a_long_file_read_again_after_its_numbers_went_is_not_sent_twice(proj, h
     assert "value_90 = 90" in answers[0] and "is unchanged since you read it" in answers[1] and "value_90 = 90" not in answers[1]
 
 
+def _read(agent, name, **part):
+    call = ToolCall(name="read_file", args={"path": name, **part}, raw="", start=0, end=0)
+    return agent._execute_tools([call], interactive=False)[0]
+
+
+def test_files_read_after_the_numbers_went_are_shown_as_they_are(proj, home):  # noqa: F811
+    agent = _conversation(proj, 10 ** 6, True, files=2)
+    (proj / "own.txt").write_text("1\tAnna\n2\tBen\n3\tCy\n", encoding="utf-8", newline="\n")
+    assert "<content>\n1\t1\tAnna\n2\t2\tBen\n" in _read(agent, "own.txt") and not agent._numbers_out
+    agent._take_numbers_out(high=1, window=10 ** 6)
+    whole, part = _read(agent, "own.txt"), _read(agent, "own.txt", offset=2, limit=1)
+    assert "<content>\n1\tAnna\n2\tBen\n3\tCy\n\n</content>" in whole and "<content>\n2\tBen\n\n</content>" in part
+    assert "[LocaLM " not in whole + part
+
+
+def test_reads_have_numbers_while_there_is_room(proj, home):  # noqa: F811
+    agent = _conversation(proj, 10 ** 6, True, files=2)
+    agent._maybe_compact(interactive=False)
+    assert NUMBERED in _read(agent, "m1.py")
+
+
+@pytest.mark.parametrize("begin", [lambda agent: agent.reset(), lambda agent: agent.resume_checkpoint({"messages": []})], ids=["cleared", "resumed"])
+def test_another_conversation_begins_with_numbers(proj, home, begin):  # noqa: F811
+    agent = _conversation(proj, 10 ** 6, True, files=2)
+    agent._take_numbers_out(high=1, window=10 ** 6)
+    assert NUMBERED not in _read(agent, "m1.py")
+    begin(agent)
+    assert NUMBERED in _read(agent, "m1.py")
+
+
+def test_a_file_read_again_without_numbers_is_known(proj, home):  # noqa: F811
+    (proj / "long.py").write_text("".join(f"value_{n} = {n}  # a line of a long file\n" for n in range(180)), encoding="utf-8")
+    agent = _conversation(proj, 10 ** 6, True, files=1)
+    agent._take_numbers_out(high=1, window=10 ** 6)
+    agent._messages.append({"role": "user", "content": _read(agent, "long.py")})
+    again = _read(agent, "long.py")
+    assert "is unchanged since you read it" in again and "value_90 = 90" not in again
+
+
 def test_the_newest_reads_keep_their_numbers_and_the_person_is_told(proj, home):  # noqa: F811
     need = _conversation(proj, 10 ** 6, True)._prompt_tokens_now()
     window = next(w for w in range(need, need * 2, 20) if _conversation(proj, w, True)._compaction_bounds(w)[0] >= need - 60)

@@ -171,7 +171,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="read_file",
         fn=tool_read_file,
         description=(
-            "Read the contents of a file, each line behind its number. Large files are truncated - "
+            "Read the contents of a file. Large files are truncated - "
             "re-read a specific region with offset/limit."
         ),
         params={

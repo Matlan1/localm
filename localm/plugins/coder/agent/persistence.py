@@ -963,6 +963,7 @@ class _PersistenceMixin:
         self._compact_futile = False
         self._server_compacted = False
         self._usage_base = None
+        self._numbers_out = False
 
     def _restore_record(self, raw) -> None:
         """Restore the provider's record from a checkpoint. A record of another

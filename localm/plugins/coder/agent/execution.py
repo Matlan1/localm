@@ -564,6 +564,7 @@ class _ExecutionMixin:
         _hook_objections: Any
         _no_run_order: Any
         _hooks_left_out: bool
+        _numbers_out: bool
 
         @property
         def run_nothing(self) -> bool: ...
@@ -2264,6 +2265,9 @@ class _ExecutionMixin:
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)
+            if self._numbers_out:
+                from ..line_numbers import without_numbers
+                result = dataclasses.replace(result, output=without_numbers(result.output, say=False))
         for ran_call, ran in [(dataclasses.replace(call, args=args), run) for args, run in result.runs] or [(call, result)]:
             self._note_test_run(ran_call, ran, duration_s, began)
 

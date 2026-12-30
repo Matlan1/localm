@@ -1254,11 +1254,13 @@ class _ContextMixin:
             self._usage_base = None
         return dropped
 
+    _numbers_out = False            # True once line numbers were taken out of this conversation
+
     def _take_numbers_out(self, high: int, window: int) -> bool:
         """Take the line numbers out of the reads in the conversation (``line_numbers.without_numbers``): first out of all but
         the newest that fit ``_COMPACT_KEEP_OUTPUT_RATIO`` of the window, then out of those too, then the sentence that says so.
         True as soon as the expected prompt is at most *high* tokens. A message whose own typed text holds a read, and a conversation a cloud model keeps
-        its own record of, stay as they are."""
+        its own record of, stay as they are. Once numbers were taken out, read_file shows none in this conversation (``_numbers_out``)."""
         from localm.inference.compact import token_meter
         from ..line_numbers import without_numbers
         if self._provider_record() is not None:
@@ -1277,6 +1279,7 @@ class _ContextMixin:
                     self._messages[i] = {**m, "content": bare}
                     self._usage_base = None
                     taken.add(i)
+                    self._numbers_out = True
             if taken and self._prompt_tokens_now() <= high:
                 self._compaction_say(f"Took the line numbers out of {len(taken)} earlier message(s) with files to free space.")
                 return True
