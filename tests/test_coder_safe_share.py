@@ -192,8 +192,10 @@ def test_scoped_coder_key_is_locked_to_safe_tools_and_confined(tmp_path, monkeyp
                         headers={"Authorization": f"Bearer {made['key']}"},
                         json={"cwd": str(other)})        # asks for 'other'...
         assert r.status_code == 200
-        assert r.json()["cwd"] == str(proj.resolve())    # ...but is forced into the project root
         sess = app.state.coder_sessions.get(r.json()["id"])
+        assert sess.cwd == proj.resolve()                # ...but is forced into the project root
+        shown = r.json()["cwd"]                          # and is told no full path of it
+        assert shown.endswith("proj") and shown != str(proj.resolve())
         dis = sess.agent.disabled_tools
         # Every execution / network / exfil / sub-agent tool is disabled...
         assert {"run_shell", "run_tests", "git_commit", "git_push", "git_create_branch",

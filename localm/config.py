@@ -833,6 +833,10 @@ DEFAULT_CONFIG: dict = {
     # beside them with the VRAM that is left).
     "unload_for_room": "always",
     "moe_cache_mib": 0,    # MB of VRAM caching MoE experts kept in system RAM; 0 = off
+    # Processor cores (llama.cpp threads) for the part of a GGUF model the
+    # processor computes; 0 = automatic (localm.cpu_threads). Applies at the next
+    # model load.
+    "cpu_threads": 0,
     # Memory-map the model file: "auto" (the loader decides), "on" (only the
     # pages a run touches are resident, so a model that may not fit in
     # available RAM can run from disk-backed memory, slower than from memory) or
