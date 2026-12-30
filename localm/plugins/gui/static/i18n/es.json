@@ -13,6 +13,7 @@
   "activity.stallPill": "El servidor se colgó un momento",
   "activity.stallsHead": "Últimas veces que se colgó el servidor",
   "appearance.language": "Idioma",
+  "appearance.language.helpKey": "El idioma de esta página. Con esta clave se guarda solo en este navegador.",
   "appearance.language.help": "En qué idioma se muestra LocaLM. Vale en todos los navegadores que usan este LocaLM. Lo que aún no está traducido se queda en inglés.",
   "appearance.language.help.short": "Vale en todos tus dispositivos.",
   "appearance.language.saveFailed": "No se pudo guardar el idioma. Vale en este navegador hasta que recargues la página; entonces vuelve el guardado.",

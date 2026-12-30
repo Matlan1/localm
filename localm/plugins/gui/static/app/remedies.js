@@ -1601,7 +1601,7 @@ export const REMEDIES = {
 };
 
 /** What this person may do from the page. Until the server has answered, everything. */
-const _rights = { owner: true, settings: true, models: true, packages: true, web: true,
+const _rights = { owner: true, settings: true, models: true, packages: true, web: true, keys: true,
   readSettings: true, readModels: true, readPlugins: true };
 
 /** Take the rights over from the /api/capabilities answer *data*: `may` names them, `core`
@@ -1618,7 +1618,7 @@ export function setRights(data) {
 export const mayDo = (right) => !!_rights[right];
 
 /** Stands for the server's refusal of a request that is not sent for lack of the right. */
-export const NOT_ASKED = Object.freeze({ ok: false, status: 403, json: async () => ({}) });
+export const NOT_ASKED = Object.freeze({ ok: false, status: 403 });
 
 /** What this key cannot do: *what* (a command, dictation), who can allow it, and where. */
 export const keyCannotText = (what) => t("key.cannot", { what, settings: t("nav.settings"),

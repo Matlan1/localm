@@ -13,6 +13,7 @@
   "activity.stallPill": "Serveur resté figé",
   "activity.stallsHead": "Derniers blocages du serveur",
   "appearance.language": "Langue",
+  "appearance.language.helpKey": "La langue de cette page. Avec cette clé, elle est enregistrée dans ce navigateur seulement.",
   "appearance.language.help": "La langue dans laquelle LocaLM s'affiche. Vaut dans tous les navigateurs qui utilisent ce LocaLM. Ce qui n'est pas encore traduit reste en anglais.",
   "appearance.language.help.short": "Vaut sur tous vos appareils.",
   "appearance.language.saveFailed": "La langue n'a pas pu être enregistrée. Elle vaut dans ce navigateur jusqu'au rechargement de la page ; ensuite, la langue enregistrée revient.",

@@ -4828,6 +4828,7 @@ export const I18N_EN = {
 
   // ---- Settings > Appearance ----
   "appearance.language": "Interface language",
+  "appearance.language.helpKey": "The language of this page. With this key it is kept in this browser only.",
   "appearance.language.help":
     "The language the interface is shown in. Saved on the server, so it follows this instance to every browser that connects to it. Parts of the app that are not translated yet stay in English.",
   "appearance.language.help.short": "Language of this app, on every device.",

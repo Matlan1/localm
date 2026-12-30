@@ -10,7 +10,7 @@ import { chat, clearSignedOutChats, dropSignedOut, connectStore, convUI, ingestS
 import { populateSetupModels, reattachSessions } from "./coder.js";
 import { $, SHELL_TOKEN, authHeaders, confirmDangerAsync, el, instanceCacheTrusted, refreshCsrf, reloadApp, safeStorageGet, sentPreviousShellToken, sentShellToken, setShellToken, toast } from "./helpers.js";
 import { onLanguageReload, setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
-import { keyCannotText } from "./remedies.js";
+import { keyCannotText, mayDo } from "./remedies.js";
 import { syncLogoStyleFromConfig } from "./logo.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
 import { capsLoaded, capsReady, keyLacks, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
@@ -697,6 +697,8 @@ export async function runPluginProbes(probes = PLUGIN_BOOT_PROBES) {
   await Promise.allSettled(started);
 }
 
+const RIGHTS_WAIT_MS = 2000;
+
 // Boot auth probe (AUTH-1b refactor). Returns true when authed (the caller then
 // loads the app). status 0 / unreachable -> reconnect overlay (NOT the gate);
 // 401 -> key gate, OR a one-shot stale-shell self-heal if a prior login should
@@ -820,11 +822,12 @@ window.bootAuthProbe = bootAuthProbe;
   // wait for the plugin tabs' view sections to exist before it can land on one.
   const clientPluginsReady = loadClientPlugins();
   refreshPluginCommands();
-  capsReady.then(() => {
-    syncLanguageFromConfig();   // reconcile the interface language with the shared config, or this browser's choice
+  capsReady.then(() => { if (window.__localmLocked === false) setLanguageReloadOpen(true); });
+  // Once the rights are known, or after RIGHTS_WAIT_MS without them.
+  Promise.race([capsReady, new Promise((r) => setTimeout(r, RIGHTS_WAIT_MS))]).then(() => {
+    if (mayDo("settings")) syncLanguageFromConfig();   // showLanguageList does it for the others
     startHwStats();   // live CPU/RAM/VRAM/GPU readout in the status bar
     setupPerfCard();  // Settings: GPU-layers/context sliders + live VRAM estimate
-    if (window.__localmLocked === false) setLanguageReloadOpen(true);
   });
   setInterval(refreshModels, 30000);
   // A tab brought back to the front re-reads the model at once: a model loaded

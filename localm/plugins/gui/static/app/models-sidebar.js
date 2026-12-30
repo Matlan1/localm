@@ -1460,7 +1460,7 @@ function _watchForPreparing(model) {
   if (model === _preparing.model) return;
   clearTimeout(_preparing.timer);
   const mine = _preparing = { model, timer: 0, says: false };
-  if (!model) return;
+  if (!model || !mayDo("readSettings")) return;
   mine.timer = setTimeout(async () => {
     try {
       const r = await fetch("/api/backend?loading=" + encodeURIComponent(model), { headers: authHeaders() });

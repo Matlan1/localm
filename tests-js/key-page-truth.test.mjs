@@ -14,12 +14,13 @@ const DE = JSON.parse(readFileSync(new URL("../localm/plugins/gui/static/i18n/de
 const NEEDS = [[/^\/api\/(load-notices|setup-card|gpus|vram-estimate|media\/runtimes)/, "models:read"],
   [/^\/api\/models\/pulls\/interrupted/, "models:write"], [/^\/api\/plugins/, "plugins:read"],
   [/^\/api\/(start-notes|backend|integrity|update\/|instances|uploads|doctor|runtime|comfy)/, "config:read"],
-  [/^\/v1\/(config\/schema|keys|media|plugins|comfy)/, "config:read"],
+  [/^\/v1\/(config\/schema|media|plugins|comfy)/, "config:read"], [/^\/v1\/keys/, "keys:admin"],
+  [/^\/api\/pairing/, "admin"], [/^\/api\/companion/, "config:read"],
   [/^\/api\/(image|imagine)\//, "image"], [/^\/api\/music\//, "music"], [/^\/api\/video\//, "video"],
   [/^\/api\/voice\//, "voice"], [/^\/api\/memory/, "memory"], [/^\/api\/rag\//, "rag"]];
 const PLUGINS = ["chat", "image", "music", "video", "web", "memory", "voice", "rag"];
 
-async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, answers = true } = {}) {
+async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, answers = true, models = {} } = {}) {
   const owner = rights === "owner", has = (r) => owner || rights.includes(r);
   const refused = [], asked = [];
   const J = (data, status = 200) => ({ ok: status < 400, status, statusText: "", json: async () => data,
@@ -31,12 +32,14 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
     const need = method === "PATCH" && u === "/v1/config" ? "config:write" : NEEDS.find(([re]) => re.test(u))?.[1];
     if (need && !has(need)) { refused.push(u); return J({ detail: `Key lacks required scope: ${need}` }, 403); }
     if (u === "/api/capabilities") {
-      return !answers ? J({}, 503) : J({ plugins: PLUGINS.filter(has).map((name) => ({ name, active: true, commands: [], builtin: true })),
+      if (answers === "never") return new Promise(() => {});
+      const late = answers === "late" && asked.filter((a) => a.endsWith("/capabilities")).length < 4;
+      return late || !answers ? J({}, 503) : J({ plugins: PLUGINS.filter(has).map((name) => ({ name, active: true, commands: [], builtin: true })),
         core: { chat: has("chat"), models: has("models:read"), plugins: has("plugins:read"), settings: has("config:read") },
-        may: { owner, settings: has("config:write"), models: has("models:write"), web: has("web"), plugins: owner },
+        may: { owner, settings: has("config:write"), models: has("models:write"), web: has("web"), keys: has("keys:admin"), plugins: owner },
         update_available: true });
     }
-    if (u.startsWith("/api/models")) return J({ models: [], active: "", ...(has("models:read") ? {} : { limited: true }) });
+    if (u.startsWith("/api/models")) return J({ models: [], active: "", ...(has("models:read") ? {} : { limited: true }), ...models });
     if (u === "/v1/config") return J({ instance_id: "i", ...config });
     return J({});
   } });
@@ -48,7 +51,7 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
   const menu = () => { type("/"); const all = [...window.document.querySelectorAll("#view-chat .slash-menu .cmd")]
     .map((c) => c.textContent.split(" ")[0]); type(""); return all; };
   const choose = async (list, id) => { $(list).value = id; $(list).onchange(); await wait(200); };
-  return { window, refused, asked, $, menu, choose, lang: () => window.document.documentElement.lang };
+  return { window, refused, asked, wait, $, menu, choose, lang: () => window.document.documentElement.lang };
 }
 
 for (const rights of [["chat"], ["chat", "models:read"], ["chat", "config:read"], ["chat", "plugins:read", "image"]]) {
@@ -61,6 +64,7 @@ for (const rights of [["chat"], ["chat", "models:read"], ["chat", "config:read"]
     window.document.dispatchEvent(new window.Event("visibilitychange"));
     await window.refreshModels();
     if (rights.includes("image")) window.showView("images");
+    if (rights.includes("config:read")) window.showView("settings");
     await wait(100);
     assert.deepEqual(refused, []);
     assert.equal($("key-language").hidden, false);
@@ -130,4 +134,37 @@ test("a key that only reads the settings keeps its choice in this browser, from 
     await window.__sync;
     assert.equal(window.document.documentElement.lang, "de", "still so at the next start");
   }
+});
+
+test("while a model loads long, only who reads the settings asks about the engine", async () => {
+  for (const [rights, asks] of [[["chat"], false], ["owner", true]]) {
+    const models = {}, later = [];
+    const { window, asked } = await open(rights, { models });
+    models.loading = "a";
+    window.setTimeout = (fn, ms) => { if (ms === 15000) later.push(fn); return 1; };
+    await window.refreshModels();
+    for (const fn of later) await fn();
+    assert.equal(asked.some((a) => a.startsWith("GET /api/backend?loading=")), asks);
+  }
+});
+
+test("rights that come late still bring the language of the key", async () => {
+  const { lang, $ } = await open(["chat"], { answers: "late", languages: ["en"], config: { language: "fr" },
+    stored: { "localm.languageChoice": "de" } });
+  await wait(6500);
+  assert.deepEqual([lang(), $("key-lang-select").value], ["de", "de"]);
+});
+
+test("without any answer about the rights the page starts its reads all the same", async () => {
+  const { asked } = await open("owner", { answers: "never" });
+  assert.equal(asked.some((a) => a.startsWith("GET /api/start-notes")), false);
+  await wait(2200);
+  assert.ok(asked.some((a) => a.startsWith("GET /api/start-notes")));
+});
+
+test("an unknown stored choice counts as none, and the help in Settings says where it is kept", async () => {
+  const { lang, $ } = await open(["chat", "config:read"], { languages: ["de"], stored: { "localm.languageChoice": "xx" } });
+  assert.equal(lang(), "de");
+  assert.match($("lang-help").textContent, /^Die Sprache dieser Seite\. Mit diesem Schl/);
+  assert.match((await open("owner")).$("lang-help").textContent, /^The language the interface is shown in\./);
 });

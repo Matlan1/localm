@@ -1,5 +1,6 @@
 {
   "appearance.language": "Sprache",
+  "appearance.language.helpKey": "Die Sprache dieser Seite. Mit diesem Schlüssel wird sie nur in diesem Browser gespeichert.",
   "appearance.language.help": "In welcher Sprache LocaLM angezeigt wird. Gilt in jedem Browser, der dieses LocaLM benutzt. Was noch nicht übersetzt ist, bleibt englisch.",
   "appearance.language.help.short": "Gilt auf allen Ihren Geräten.",
   "appearance.language.saveFailed": "Die Sprache ließ sich nicht speichern. Sie gilt in diesem Browser, bis Sie die Seite neu laden; dann kommt die gespeicherte zurück.",

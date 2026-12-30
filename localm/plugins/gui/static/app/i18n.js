@@ -309,9 +309,9 @@ export async function setLanguage(id) {
 // The language a person whose key cannot change settings chose in this browser.
 const LANGUAGE_CHOICE_KEY = "localm.languageChoice";
 
-/** The first language of this browser that LocaLM has, "" for none. */
+/** The first language of this browser that LocaLM has. */
 const browserLanguage = () => (navigator.languages || [navigator.language])
-  .map((tag) => String(tag).slice(0, 2).toLowerCase()).find(isKnownLanguage) || "";
+  .map((tag) => String(tag).slice(0, 2).toLowerCase()).find(isKnownLanguage);
 
 /** Apply the language recorded in the server config. With a key that cannot change
  *  settings: the one chosen in this browser, else the browser's own, else the recorded. */
@@ -320,7 +320,7 @@ export async function syncLanguageFromConfig() {
     const r = await fetch("/v1/config", { headers: authHeaders() });
     const recorded = r.ok ? (await r.json())?.language : "";
     const want = mayDo("settings") ? recorded
-      : safeStorageGet(LANGUAGE_CHOICE_KEY) || browserLanguage() || recorded;
+      : [safeStorageGet(LANGUAGE_CHOICE_KEY), browserLanguage(), recorded].find(isKnownLanguage);
     if (want && typeof want === "string" && want !== _language) await applyLanguage(want);
   } catch { /* ignored */ }
   renderLanguagePicker();
@@ -334,9 +334,15 @@ async function chooseLanguage(id) {
   renderLanguagePicker();
 }
 
-/** Show the list at the foot of the sidebar to a key that cannot change settings. */
+/** Show the list at the foot of the sidebar to a key that cannot change settings. When that
+ *  is new, the language and the help in Settings follow. */
 export function showLanguageList() {
-  $("key-language").hidden = mayDo("settings");
+  const box = $("key-language"), saved = mayDo("settings");
+  if (box.hidden === saved) return;
+  box.hidden = saved;
+  $("lang-help").dataset.i18n = saved ? "appearance.language.help" : "appearance.language.helpKey";
+  applyI18n($("lang-help").parentElement);
+  syncLanguageFromConfig();
 }
 
 /** Fill the language lists of Settings > Appearance and of the sidebar. Each option is
