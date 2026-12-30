@@ -260,17 +260,17 @@ _MCP_PLUGIN_ROUTES = {
 }
 
 _MEMORY_PLUGIN_ROUTES = {
-    ('api', 'GET', '/api/memory'): ('scope:memory',),
-    ('api', 'PUT', '/api/memory'): ('scope:memory',),
-    ('api', 'POST', '/api/memory/append'): ('scope:memory',),
-    ('api', 'POST', '/api/memory/back'): ('scope:memory',),
-    ('api', 'POST', '/api/memory/consolidate'): ('scope:memory',),
-    ('api', 'POST', '/api/memory/corrections/{cid}/accept'): ('scope:memory',),
-    ('api', 'POST', '/api/memory/corrections/{cid}/reject'): ('scope:memory',),
-    ('api', 'GET', '/api/memory/forgotten'): ('scope:memory',),
-    ('api', 'POST', '/api/memory/forgotten/{mem_id}/restore'): ('scope:memory',),
-    ('api', 'DELETE', '/api/memory/{mem_id}'): ('scope:memory',),
-    ('api', 'PATCH', '/api/memory/{mem_id}'): ('scope:memory',),
+    ('api', 'GET', '/api/memory'): ('scope:memory', '_note_caller'),
+    ('api', 'PUT', '/api/memory'): ('scope:memory', '_note_caller'),
+    ('api', 'POST', '/api/memory/append'): ('scope:memory', '_note_caller'),
+    ('api', 'POST', '/api/memory/back'): ('scope:memory', '_note_caller'),
+    ('api', 'POST', '/api/memory/consolidate'): ('scope:memory', '_note_caller'),
+    ('api', 'POST', '/api/memory/corrections/{cid}/accept'): ('scope:memory', '_note_caller'),
+    ('api', 'POST', '/api/memory/corrections/{cid}/reject'): ('scope:memory', '_note_caller'),
+    ('api', 'GET', '/api/memory/forgotten'): ('scope:memory', '_note_caller'),
+    ('api', 'POST', '/api/memory/forgotten/{mem_id}/restore'): ('scope:memory', '_note_caller'),
+    ('api', 'DELETE', '/api/memory/{mem_id}'): ('scope:memory', '_note_caller'),
+    ('api', 'PATCH', '/api/memory/{mem_id}'): ('scope:memory', '_note_caller'),
 }
 
 _MUSIC_PLUGIN_ROUTES = {
