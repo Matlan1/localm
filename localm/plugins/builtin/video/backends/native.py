@@ -403,6 +403,21 @@ def free_vram(s: dict) -> bool:
     return shared.free()
 
 
+def held(s: dict) -> Optional[tuple]:
+    """``(card, bytes)`` of the job's own model where the engine holds it already (``SdRunner.held``),
+    else None."""
+    key = shared.runner.loaded_key
+    if not isinstance(key, tuple):
+        return None
+    now = shared.runner.held()
+    if now is None:
+        return None
+    try:
+        return now if resolve_models(s)["key"] == key[0] else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def vram_estimate_bytes(s: dict) -> Optional[int]:
     """Peak VRAM estimate for the configured model files (their size plus a
     fixed compute allowance), or None when they cannot be resolved."""
@@ -953,7 +968,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
             if runner.loaded_key != key or not runner.is_alive():
                 say(f"Loading {models['label']} (stable-diffusion.cpp, {rt.backend})...")
                 ctx = sd_budget.reload_ctx(runner, ctx, rt.backend, say,
-                                           cancel_check, devices=rt.devices)
+                                           cancel_check, devices=rt.devices, runtime_dir=rt.path)
             info = runner.ensure_loaded(key, rt.path, ctx,
                                         extra_dirs=rt.extra_dirs, on_event=relay,
                                         cancel_check=cancel_check)

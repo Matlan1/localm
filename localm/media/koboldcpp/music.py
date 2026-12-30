@@ -135,14 +135,14 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
                  lowvram: bool = False, timeout: float = 3600.0,
                  on_progress: Optional[Progress] = None,
                  cancel_check: Optional[CancelCheck] = None,
-                 gpus: Optional[Callable[[], list]] = None) -> tuple[bytes, str]:
+                 choose_card: Optional[Callable] = None) -> tuple[bytes, str]:
     """Generate one track. Returns (WAV bytes, backend that produced it). Steps, guidance
     and shift that *request* leaves out are put into it (``sampling.fill``).
     Under ``auto`` a backend that crashed while loading is remembered as not
     working here (``runtime.record_backend``) only when a later backend then
-    produced the track, so a broken model file marks no backend. *gpus*
-    (``discover.list_gpus``) lists the GPUs the configured main GPU is
-    counted among (:func:`server.device_for`)."""
+    produced the track, so a broken model file marks no backend. *choose_card*
+    (``discover.media_card``) names the card the person chose for a backend; without it, and
+    without a choice, KoboldCpp picks its own."""
     say = on_progress or (lambda _m: None)
     order = backend_order(choice)
     resolved = resolve_models(native_cfg, use_lm=plan, pull_missing=False,
@@ -153,17 +153,16 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
             logger.info("koboldcpp music: job uses model %s", Path(path).name)
     say(sampling.fill(request, resolved.dit, str(native_cfg.get("dit") or "")))
     models = runtime_paths(resolved)
-    from localm.config import load_config
-    main_gpu = load_config().get("main_gpu_index")
     errors: list[str] = []
     crashed: list[tuple[str, str]] = []
     auto = choice.strip().lower() == "auto"
     for i, backend in enumerate(order):
         rt = _ensure_runtime(backend, say, cancel_check)
+        place = _place(backend, choose_card)
         try:
             data = server.run(rt, backend, models, work_dir(), prepare=plan,
                               request=request, timeout=timeout, lowvram=lowvram,
-                              device=server.device_for(backend, main_gpu, gpus),
+                              **place,
                               on_progress=say, cancel_check=cancel_check)
         except StartError as e:
             if auto and e.crashed:
@@ -191,6 +190,27 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
             runtime.record_backend(backend, True)
         return data, backend
     raise NativeMusicError("; ".join(errors) or "no backend to try")
+
+
+def _place(backend: str, choose_card: Optional[Callable]) -> dict:
+    """The ``device``, ``card`` and ``env`` arguments of :func:`server.run` for *backend*. The card is
+    shown alone: on Vulkan by ``vulkan_cards.environment``, on CUDA by its UUID, which holds in the PCI
+    order KoboldCpp sets; without a UUID it is named by its number (:func:`server.device_for`)."""
+    if choose_card is None or backend == "cpu":
+        return {}
+    card, device, env = server.running_on(backend)
+    chosen = choose_card(backend, card)
+    if chosen.kept:
+        return {"device": device, "card": card, "env": env}
+    if chosen.index is None:
+        return {}
+    if backend == "vulkan":
+        from localm.media.vulkan_cards import environment
+        return {"card": chosen.index, "env": environment(chosen)}
+    if "GPU-" in ((chosen.env or {}).get("CUDA_VISIBLE_DEVICES") or ""):
+        return {"card": chosen.index, "env": chosen.env}
+    return {"card": chosen.index,
+            "device": server.device_for(backend, chosen.number, lambda: list(chosen.listed))}
 
 
 def broken_reason(data: bytes) -> Optional[str]:

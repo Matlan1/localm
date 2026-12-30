@@ -11,9 +11,9 @@ import click
 
 from . import pins, runtime
 
-# The GPUs the main GPU setting counts in (``discover.list_gpus``) for the test
-# track, set by the localm command line that mounts this command.
-gpu_list: Optional[Callable[[], list]] = None
+# Names the chosen card (``discover.media_card``) for the test track, set by the
+# localm command line that mounts this command.
+choose_card: Optional[Callable] = None
 
 
 @click.command("setup-music")
@@ -105,7 +105,7 @@ def _test(console, backend: str, say) -> None:
         data, used = generate_wav({}, backend, {
             "caption": "calm acoustic guitar", "lyrics": "[Instrumental]",
             "instrumental": True, "duration": 5.0, "seed": 1, "stereo": True,
-        }, plan=False, on_progress=say, gpus=gpu_list)
+        }, plan=False, on_progress=say, choose_card=choose_card)
         work_dir().mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work_dir()) as tmp:
             seconds = write_wav(data, Path(tmp) / "test.wav")

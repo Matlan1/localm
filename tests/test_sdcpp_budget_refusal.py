@@ -189,6 +189,17 @@ class _Runner:
     def is_alive(self):
         return self.alive
 
+    card = None
+
+    def choose(self, runtime_dir):
+        self.shutdown()
+
+    def stop_for_reload(self):
+        self.shutdown()
+
+    def held(self):
+        return None
+
     def ensure_loaded(self, key, runtime_dir, ctx, **kw):
         info = {"version": "Flux", "image": True, "video": self.video}
         if self.alive and key == self.loaded_key:

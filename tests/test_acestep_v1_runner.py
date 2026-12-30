@@ -245,7 +245,7 @@ def test_the_first_probe_answer_is_kept_and_a_failed_probe_is_not(monkeypatch):
     answers = [runner.V1Error("no worker"), "PyTorch cannot see a GPU"]
     asked = []
 
-    def probe():
+    def probe(choose_card=None):
         asked.append(1)
         answer = answers.pop(0)
         if isinstance(answer, Exception):

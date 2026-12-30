@@ -12,6 +12,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import queue as _queue
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -51,8 +52,9 @@ def _ctx_model_name(ctx: dict) -> str:
 
 
 class SdRunner:
-    """One isolated sd.cpp worker. ``loaded_key`` names the model set it holds
-    and ``loaded_ctx`` is the context fields it was loaded with."""
+    """One isolated sd.cpp worker. ``loaded_key`` names the model set it holds,
+    ``loaded_ctx`` is the context fields it was loaded with and ``card`` the GPU the person
+    chose that it runs on, None for the runtime's own choice."""
 
     def __init__(self) -> None:
         self._proc = None
@@ -64,6 +66,9 @@ class SdRunner:
         self.loaded_key: Optional[Any] = None
         self.load_info: Optional[dict] = None
         self.loaded_ctx: Optional[dict] = None
+        self.card: Optional[int] = None
+        self._on: Optional[tuple] = None
+        self._next: Optional[Any] = None
         self._attention_rate: Optional[dict] = None
 
     def is_alive(self) -> bool:
@@ -95,6 +100,54 @@ class SdRunner:
     def pid(self) -> Optional[int]:
         proc = self._proc
         return None if proc is None else proc.pid
+
+    def _chosen(self, runtime_dir):
+        """The ``discover.MediaCard`` for the runtime in *runtime_dir*, with the ``env`` that shows
+        it alone. A worker running that runtime stays on its card while it is one of the chosen ones."""
+        from localm.discover import media_card
+        from .runtime import card_engine
+        folder = Path(runtime_dir)
+        maker = folder.name.rpartition("-")[2]
+        same = self._on is not None and self._on[0] == folder and self.is_alive()
+        chosen = media_card(maker, self.card if same else None, engine=card_engine(folder))
+        if maker == "vulkan" and chosen.index is not None and not chosen.kept:
+            from localm.media.vulkan_cards import environment
+            return replace(chosen, env=environment(chosen))
+        return chosen
+
+    def stop_for_reload(self) -> None:
+        """Stop the worker; the next :meth:`ensure_loaded` starts one on the same card."""
+        on = self._on
+        self.shutdown()
+        self._next = on[1] if on is not None else None
+
+    def _start_on(self, runtime_dir, chosen) -> None:
+        """A fresh worker for *chosen* (:meth:`_chosen`), in place of the one that runs."""
+        if chosen.kept and self._on is not None:
+            chosen = self._on[1]
+        self.shutdown()
+        self._spawn()
+        self._on, self.card = (Path(runtime_dir), chosen), chosen.index
+
+    def held(self) -> Optional[tuple]:
+        """``(card, bytes)`` of the model the worker holds on the chosen card, ``bytes`` the size of its
+        files, at most its ``max_vram`` budget when that is one figure; None without one."""
+        from localm.vram import files_bytes
+        if self.card is None or self.loaded_ctx is None or not self.is_alive():
+            return None
+        size = files_bytes(self.loaded_ctx.values())
+        try:
+            size = min(size, int(float(self.loaded_ctx["max_vram"]) * 1024 ** 3))
+        except (KeyError, TypeError, ValueError):
+            pass    # no budget, or one for each of several devices
+        return self.card, size
+
+    def choose(self, runtime_dir):
+        """Stop the worker and choose the card of the next :meth:`ensure_loaded` with the runtime in
+        *runtime_dir*, so the caller can size that load for it. Returns the ``discover.MediaCard``."""
+        self.shutdown()
+        self._next = self._chosen(runtime_dir)
+        return self._next
 
     def _spawn(self) -> None:
         from localm._mp_spawn import ensure_spawn_uses_venv_python
@@ -260,17 +313,21 @@ class SdRunner:
                       timeout: float = LOAD_TIMEOUT,
                       on_event: Optional[EventCallback] = None,
                       cancel_check: Optional[Callable[[], bool]] = None) -> dict:
-        """Hold the model set *ctx* (identified by *key*) in a live worker,
-        spawning or replacing the worker when it holds something else.
+        """Hold the model set *ctx* (identified by *key*) in a live worker on the
+        chosen card (:meth:`_chosen`), spawning or replacing the worker when it holds
+        something else or lies on another card. A worker replaced here stays on its card while that
+        is a chosen one; :meth:`choose` picks anew.
         Returns the load info (model version, capabilities, devices)."""
-        if self.is_alive() and self.loaded_key == key and self.load_info is not None:
+        chosen, self._next = self._next or self._chosen(runtime_dir), None
+        if (self.is_alive() and self.loaded_key == key and self.load_info is not None
+                and self.card == chosen.index):
             return self.load_info
-        self.shutdown()
-        self._spawn()
+        self._start_on(runtime_dir, chosen)
+        assert self._on is not None
         try:
             info = self._request("load", {"runtime_dir": str(runtime_dir),
                                           "extra_dirs": [str(d) for d in extra_dirs or []],
-                                          "ctx": ctx},
+                                          "cards": self._on[1].env, "ctx": ctx},
                                  timeout, on_event=on_event, cancel_check=cancel_check)
         except BaseException:
             self.shutdown(grace=0)
@@ -321,12 +378,12 @@ class SdRunner:
         """Upscale one image with an ESRGAN model (*params*: ``model_path``,
         ``image`` as ``{"width", "height", "channel", "data"}``, optional
         ``tile_size``). Starts a worker holding no diffusion model when none is
-        running. Returns ``{"width", "height", "channel", "data", "scale"}``;
+        running on the chosen card (:meth:`_chosen`). Returns ``{"width", "height", "channel", "data", "scale"}``;
         raises :class:`SdCancelled` or :class:`SdWorkerError`."""
-        if not self.is_alive():
-            self.shutdown(grace=0)
-            self._spawn()
-        payload = dict(params, runtime_dir=str(runtime_dir),
+        chosen = self._chosen(runtime_dir)
+        if not self.is_alive() or self.card != chosen.index:
+            self._start_on(runtime_dir, chosen)
+        payload = dict(params, runtime_dir=str(runtime_dir), cards=chosen.env,
                        extra_dirs=[str(d) for d in extra_dirs or []])
         result = self._request("upscale_image", payload, timeout,
                                on_event=on_event, cancel_check=cancel_check)
@@ -371,6 +428,8 @@ class SdRunner:
         self.loaded_key = None
         self.load_info = None
         self.loaded_ctx = None
+        self.card = None
+        self._on = None
         self._attention_rate = None
 
     def shutdown(self, grace: float = 5.0) -> bool:

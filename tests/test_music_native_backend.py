@@ -206,16 +206,11 @@ def test_generate_writes_a_clean_wav_and_a_sidecar(tmp_path, fake_generate):
     assert "requested 2 s" in msg and "seed 42" in msg
 
 
-def test_generate_hands_koboldcpp_the_gpu_list_the_main_gpu_counts_in(tmp_path,
-                                                                     fake_generate,
-                                                                     monkeypatch):
-    listed = [{"index": 0, "pci_bus_id": 3}]
-    monkeypatch.setattr("localm.discover.list_gpus", lambda *a, **k: listed)
+def test_generate_lets_koboldcpp_ask_for_the_chosen_card(tmp_path, fake_generate):
+    from localm.discover import media_card
     ok, msg = native.generate(_s(), "x", tmp_path / "t.wav", duration_seconds=1.0)
     assert ok, msg
-    assert fake_generate[0]["gpus"]() == listed
-    from localm.discover import listed_gpus
-    assert fake_generate[0]["gpus"] is listed_gpus
+    assert fake_generate[0]["choose_card"] is media_card
 
 
 def test_privacy_mode_writes_no_sidecar(tmp_path, fake_generate):

@@ -191,6 +191,17 @@ class _FakeRunner:
     def is_alive(self):
         return self.alive
 
+    card = None
+
+    def choose(self, runtime_dir):
+        self.shutdown()
+
+    def stop_for_reload(self):
+        self.shutdown()
+
+    def held(self):
+        return None
+
     def ensure_loaded(self, key, runtime_dir, ctx, **kw):
         self.loads.append(ctx)
         self.loaded_key = key

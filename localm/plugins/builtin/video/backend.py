@@ -165,15 +165,17 @@ def apply_job_choice(s: dict, choice: dict, full_config: dict) -> dict:
 def _set_vram_estimate(s: dict, full_config: dict) -> dict:
     """A native *s*'s ``native_engine`` ("sdcpp"), and its ``vram_estimate_bytes`` set
     from the model files it resolves to, or the plugin default when they do not resolve;
+    ``held`` is that model where its engine holds it already (``native.held``);
     the estimate is left as is when the plugin sets ``vram_estimate_gb``.
     Returns *s*, updated in place."""
     if s.get("backend") != "native":
         return s
     s["native_engine"] = "sdcpp"
+    from .backends import native
+    s["held"] = native.held(s)
     block, _w = media_config.resolve_config("video", full_config)
     if isinstance(block.get("vram_estimate_gb"), (int, float)):
         return s
-    from .backends import native
     s["vram_estimate_bytes"] = (native.vram_estimate_bytes(s)
                                 or media_estimate_bytes("video", block))
     return s

@@ -304,7 +304,7 @@ def managed_comfy_workdir() -> str:
     return str(managed_comfy_paths().root)
 
 
-def managed_comfy_launch_cmd(config: Optional[dict] = None) -> str:
+def managed_comfy_launch_cmd() -> str:
     """The command that starts the managed instance: its OWN venv interpreter
     running its OWN ``main.py``, on the managed port - never the user's
     ``comfy_launch_cmd``/auto-discovered launcher script, which only make sense
@@ -320,35 +320,13 @@ def managed_comfy_launch_cmd(config: Optional[dict] = None) -> str:
     it; the media generators strip it from the fetched copy either way, and
     say so when the container is one they cannot strip.
 
-    Names a PREFERRED GPU via ``--default-device`` when the user configured a
-    split or a main GPU, so the swap gate (which reads COMBINED free VRAM across
-    the split) and the actual loader agree on which card the work lands on.
-    Without it a media job that "fit" in 2x4 GB combined would OOM on one 4 GB
-    card.
-
-    ``--default-device``, NOT ``--cuda-device``. Both flags express "use this
-    card", but ``--cuda-device`` sets ``CUDA_VISIBLE_DEVICES`` to that one id
-    (``main.py:78-81``), DELETING the other cards from torch's view, which
-    disables ComfyUI core's own per-component placement nodes
-    (``SelectModelDevice``/``SelectCLIPDevice``/``SelectVAEDevice``,
-    ``comfy_extras/nodes_multigpu.py``, registered ``nodes.py:2440``) because a
-    ``gpu:1`` that no longer exists is a no-op. ``--default-device`` REORDERS the
-    visible list so the chosen card leads and the rest stay usable
-    (``main.py:69-76``).
-
-    Creates nothing on disk, but is not pure: resolving the device reads config
-    and probes the GPU via ``discover.list_gpus()``. That probe runs the driver
-    query on a helper thread but BLOCKS THIS CALLING THREAD up to the probe
-    deadline (15s default) - fine from the media job worker threads that call it,
-    but it must NOT be called inline on the server's event loop.
+    Names no GPU: the cards it may use are in its environment
+    (``comfy_client.comfy_child_env``), and ``--default-device`` would show it every
+    card again. Creates nothing on disk.
     """
     paths = managed_comfy_paths()
     cmd = (f'"{paths.venv_python}" "{paths.main_py}" '
            f'--listen 127.0.0.1 --port {MANAGED_COMFY_PORT} --disable-metadata')
-    from localm.discover import resolve_preferred_device
-    device = resolve_preferred_device(config)
-    if device is not None:
-        cmd += f" --default-device {device}"
     return cmd
 
 

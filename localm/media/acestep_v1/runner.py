@@ -93,7 +93,9 @@ def check_request(request: dict) -> None:
 class V1Runner:
     """One isolated ACE-Step v1 worker. ``loaded_key`` names the checkpoint it holds;
     *worker_job* is the picklable callable the worker runs for each job in place of the
-    engine."""
+    engine. ``card`` is the chosen GPU the running worker is on, None without a choice; ``number``
+    its number there where the worker sees other cards too, ``source`` the checkpoint of
+    its last finished job, which it still holds."""
 
     def __init__(self, worker_job: Optional[Callable] = None) -> None:
         self.worker_job = worker_job
@@ -103,6 +105,9 @@ class V1Runner:
         self._resp_q = None
         self._cancel = None
         self._survivors: list = []
+        self.card: Optional[int] = None
+        self.number: Optional[int] = None
+        self.source = None
 
     def is_alive(self) -> bool:
         proc = self._proc
@@ -151,15 +156,42 @@ class V1Runner:
                                  name="localm-acestep-v1-worker", daemon=True)
         self._proc.start()
 
-    def probe(self, timeout: float = PROBE_TIMEOUT) -> Optional[str]:
+    def held(self) -> Optional[tuple]:
+        """``(card, bytes)`` of the checkpoint the worker holds on the chosen card, ``bytes`` the size of its files; None without one."""
+        from localm.vram import files_bytes
+        if self.card is None or self.source is None or not self.is_alive():
+            return None
+        return self.card, files_bytes(self.source.values() if isinstance(self.source, dict)
+                                      else [self.source])
+
+    def _ready(self, choose_card: Optional[Callable], source=None) -> Optional[dict]:
+        """Have a worker on the card *choose_card* (``discover.media_card``) names, starting it anew when
+        it lies on another one. A chosen card stays for the checkpoint the worker holds; for another
+        *source* that one is given back first and the card chosen anew. Returns the variables that show it
+        that card alone, None for a worker that has them already or sees every card."""
+        if source is not None and self.card is not None and self.source not in (None, source):
+            self.shutdown()
+        stays = self.is_alive() and (source is None or self.source == source)
+        chosen = choose_card("torch", self.card if stays else None) if choose_card else None
+        card = chosen.index if chosen else None
+        if self.is_alive() and self.card == card:
+            return None
+        self.shutdown(grace=0)
+        self._spawn()
+        self.card = card
+        if chosen is None:
+            return None
+        self.number = None if chosen.env else chosen.number
+        return chosen.env
+
+    def probe(self, timeout: float = PROBE_TIMEOUT, choose_card: Optional[Callable] = None) -> Optional[str]:
         """Ask the worker whether PyTorch sees a GPU: None when it does, else why not. Starts
-        the worker when none runs. Raises :class:`V1Error` when it cannot be asked."""
-        if not self.is_alive():
-            self.shutdown(grace=0)
-            self._spawn()
+        the worker when none runs on the chosen card (:meth:`_ready`). Raises :class:`V1Error` when
+        it cannot be asked."""
+        cards = self._ready(choose_card)
         assert self._req_q is not None and self._cancel is not None
         self._cancel.clear()
-        self._req_q.put(("probe", None))
+        self._req_q.put(("probe", {"cards": cards}))
         return self._wait(timeout, None, None).get("cpu_reason")
 
     def _exit_reason(self) -> str:
@@ -238,7 +270,7 @@ class V1Runner:
     def generate(self, model_path, request: dict, out_path: str, *,
                  on_event: Optional[Callable[[tuple], None]] = None,
                  cancel_check: Optional[Callable[[], bool]] = None,
-                 device_index: Optional[int] = None,
+                 choose_card: Optional[Callable] = None,
                  commit_bytes: Optional[int] = None,
                  timeout: float = STALL_TIMEOUT) -> dict:
         """Generate one song with *model_path* (the path of an all-in-one checkpoint, or a part
@@ -246,6 +278,7 @@ class V1Runner:
 
         *request* carries ``tags``, ``lyrics``, ``duration`` (3 to 240 s), ``seed`` and
         ``options`` (the fields of :class:`SamplerOptions`; unset ones take their defaults).
+        *choose_card* names the GPU (:meth:`_ready`); without it the worker takes the first one.
         *commit_bytes* is the memory the machine can still commit now (None when unknown), which
         a run on the CPU is checked against. Returns ``{"seconds", "device", "elapsed_s", ...}``. Raises
         :class:`V1Cancelled`, :class:`V1BudgetRefused` or :class:`V1Error`; a failed or
@@ -263,17 +296,18 @@ class V1Runner:
         except (ValueError, KeyError, TypeError, struct.error) as e:
             raise V1Error(f"The checkpoint header cannot be read: {e}") from e
         payload = dict(request, model_path=source, out_path=str(out_path),
-                       device_index=device_index, needed_bytes=needed,
+                       needed_bytes=needed,
                        commit_bytes=commit_bytes)
         existed = os.path.exists(out_path)
-        if not self.is_alive():
-            self.shutdown(grace=0)
-            self._spawn()
+        payload["cards"] = self._ready(choose_card, source)
+        payload["device_index"] = self.number
         assert self._req_q is not None and self._cancel is not None
         self._cancel.clear()
         self._req_q.put(("generate", payload))
         try:
-            return self._wait(timeout, on_event, cancel_check)
+            result = self._wait(timeout, on_event, cancel_check)
+            self.source = source
+            return result
         except BaseException:
             for leftover in ((out_path + ".part",) if existed else (out_path, out_path + ".part")):
                 try:
@@ -297,6 +331,7 @@ class V1Runner:
         self._req_q = None
         self._resp_q = None
         self._cancel = None
+        self.card = self.number = self.source = None
 
     def shutdown(self, grace: float = 5.0) -> bool:
         """Stop the worker (asking first, then killing) and kill again any earlier worker that

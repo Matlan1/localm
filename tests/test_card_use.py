@@ -7,6 +7,7 @@ runtime's own list has them in another order than the driver's numbers where a t
 import contextlib
 import os
 import queue
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
@@ -25,6 +26,8 @@ def _own_environment(monkeypatch):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     monkeypatch.setattr(card_use, "_entered", False)
+    # PyTorch counts as not loaded for card_use alone; the rest of the process keeps its own.
+    monkeypatch.setattr(card_use, "sys", SimpleNamespace(modules={k: v for k, v in sys.modules.items() if k != "torch"}))
     monkeypatch.setattr(card_code, "answer", lambda *a, **k: {})
     monkeypatch.setattr(discover, "_llama_engine", lambda: None)
 

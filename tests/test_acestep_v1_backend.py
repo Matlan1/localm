@@ -56,7 +56,7 @@ V1_SETTINGS = {"backend": "native", "native": {"dit": "ace_step_v1_3.5b"}, "plan
 
 @pytest.fixture(autouse=True)
 def no_worker_probe(monkeypatch):
-    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda: None)
+    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda choose_card=None: None)
 
 
 @pytest.fixture
@@ -546,7 +546,7 @@ def test_the_native_models_route_reports_the_engine_however_the_settings_name_th
 def test_a_gpu_that_pytorch_cannot_see_is_announced_before_the_chat_model_would_be_unloaded(reg, monkeypatch):
     monkeypatch.setattr(runner, "torch_build_has_gpu", lambda: True)
     monkeypatch.setattr("localm.discover.vram_capacity", lambda *a, **k: {"total": 8 * 1024 ** 3})
-    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda: "PyTorch cannot see a GPU")
+    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda choose_card=None: "PyTorch cannot see a GPU")
     s = music_backend._set_vram_estimate(dict(V1_SETTINGS), {})
     assert s["cpu_reason"] == "PyTorch cannot see a GPU" and s["swap_policy"] == "never"
     assert s["vram_estimate_bytes"] == 0
