@@ -3646,9 +3646,11 @@ def left_out_note() -> str:
 def llama_settings(config: Optional[dict] = None, gpus: Optional[list] = None, ask: bool = False) -> dict:
     """The settings a llama.cpp load is planned with: *config* (the saved ones when None)
     without the :func:`left_out_cards` of reading *gpus* (else :func:`last_gpu_reading`): off
-    gpu_split_indices with their shares, and as main_gpu_index the first other card. *config*
-    itself when it names none, or the reading numbers the cards its own way. With *ask* the cards
-    are asked first when no load did so yet (blocks)."""
+    gpu_split_indices with their shares, and as main_gpu_index the first other card. A
+    main_gpu_index that is the only choice is the only entry of gpu_split_indices, unless it is one of
+    those cards or the reading has a single card. *config* itself when nothing of this applies, or the
+    reading numbers the cards its own way. With *ask* the cards are asked first when no load did so
+    yet (blocks)."""
     from localm.card_code import answer
     from localm.config import load_config
     cfg = config if config is not None else load_config()
@@ -3660,6 +3662,8 @@ def llama_settings(config: Optional[dict] = None, gpus: Optional[list] = None, a
     readings = gpus or last_gpu_reading() or []
     out = {} if any(_own_numbering(g) for g in readings) else left_out_cards(readings)
     chosen = list(split) if isinstance(split, (list, tuple)) else []
+    if not split and main not in out and len(readings) != 1:
+        return dict(cfg, gpu_split_indices=[main], gpu_split_ratios=None)
     if not out.keys() & {*chosen, main}:
         return cfg
     stay, shares = [p for p, i in enumerate(chosen) if i not in out], cfg.get("gpu_split_ratios")
@@ -4906,8 +4910,7 @@ def _native_gpus_sum() -> Optional[dict]:
     return out
 
 
-def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight: bool = False,
-                            main_alone: bool = False) -> dict:
+def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight: bool = False) -> dict:
     """``{"free", "total", "devices"}`` summed across every GPU device
     llama.cpp's DEFAULT layer split will spread a load over, or ``{}`` when no
     implicit split applies or it is not measurable.
@@ -4961,7 +4964,7 @@ def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight:
       load is never sized from a frozen last-known-good snapshot, matching
       :func:`gpu_split_shortfall`'s probe-freshness contract.
 
-    With *main_alone* and a ``main_gpu_index`` the load is confined to that GPU
+    With a ``main_gpu_index`` as the only choice the load is confined to that GPU
     (:func:`chosen_cards`): the answer is that GPU alone (``"devices": 1``).
 
     On a build whose GPU index space is opaque to list_gpus() (vulkan or
@@ -4974,8 +4977,10 @@ def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight:
     receives the layers. Same branch as :func:`resolve_auto_split_ratios`.
 
     Never raises."""
-    cfg = llama_settings(config)
-    only = chosen_cards(cfg, main_alone=True) if main_alone and not cfg.get("gpu_split_indices") else None
+    from localm.config import load_config
+    saved = config if config is not None else load_config()
+    cfg = llama_settings(saved)
+    only = None if saved.get("gpu_split_indices") else chosen_cards(cfg)
     if only:
         return {"free": only[0]["free"], "total": only[0]["total"], "devices": 1}
     devices = _implicit_split_readings(cfg, wait_for_inflight)
@@ -5578,25 +5583,21 @@ def by_share(devices: list) -> list:
     return [{**d, "units": d.get("ratio") or max(1, d["free"] >> 20)} for d in devices]
 
 
-def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None,
-                 main_alone: bool = False) -> Optional[list]:
+def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None) -> Optional[list]:
     """The cards the person chose for a llama.cpp load, as ``gguf_split_devices`` entries with their
-    ``units`` (:func:`by_share`): those of gpu_split_indices that are present, in that order; with
-    *main_alone*, main_gpu_index where no others are chosen. None when nothing is chosen, on a computer
+    ``units`` (:func:`by_share`): those of gpu_split_indices that are present, in that order, or
+    main_gpu_index where no others are chosen. None when nothing is chosen, on a computer
     with one card, when the cards cannot be matched and when the only choice is graphics inside the
     processor. Raises GpuSplitConfigError when such graphics are one of several gpu_split_indices.
     Blocks."""
     cfg = llama_settings(config, gpus)
-    main = cfg.get("main_gpu_index")
     ticked = cfg.get("gpu_split_indices")
     if not ticked:
-        if not main_alone or main is None:
-            return None
-        cfg = dict(cfg, gpu_split_indices=[main], gpu_split_ratios=None)
+        return None
     try:
         devices, reason = gguf_split_devices(cfg, gpus=gpus, wait_for_inflight=True, least=1)
     except GpuSplitConfigError:
-        if ticked and len(ticked) > 1:
+        if len(ticked) > 1:
             raise
         devices, reason = None, "it is graphics inside the processor"
     if not devices:

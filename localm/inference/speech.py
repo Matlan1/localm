@@ -306,7 +306,7 @@ class SpeechEngine:
             "n_gpu_layers": self.n_gpu_layers, "n_ctx": self.n_ctx,
             "n_threads": n_threads, "cpu_only": self.n_gpu_layers <= 0}
         if self.n_gpu_layers > 0:
-            chosen = chosen_cards(main_alone=True)
+            chosen = chosen_cards()
             if chosen:
                 logger.info("speech: %s goes on %s", Path(model.path).name, card_names(chosen))
                 params["gpu_devices"], params["cards"] = shown_cards(chosen)

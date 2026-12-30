@@ -146,7 +146,7 @@ def test_the_mcp_server_unloads_no_model_on_other_cards(choose, monkeypatch):
 
 @pytest.mark.parametrize("since, now, apart", [
     (("split", (0, 1), ()), [2, 3], True), (("split", (0, 1), ()), [1, 2], False),
-    (("main", 0), [2, 3], False), ((), [2, 3], False), (None, [2, 3], False), (("split", (0,), ()), None, False)])
+    (("main", 0), [2, 3], True), (("main", 2), [2, 3], False), ((), [2, 3], False), (None, [2, 3], False), (("split", (0,), ()), None, False)])
 def test_cards_that_have_none_in_common(choose, since, now, apart):
     choose(gpu_split_indices=now)
     assert card_use.apart(since) is apart

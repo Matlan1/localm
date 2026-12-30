@@ -899,9 +899,6 @@ class VramSizingMixin:
             mem = load_device_memory_isolated()
         return int(mem[1]) if mem is not None else None
 
-    # Whether main_gpu_index as the only choice confines this model to that GPU.
-    _MAIN_GPU_ALONE = False
-
     @classmethod
     def _split_free_total_bytes(cls) -> tuple[Optional[int], Optional[int], int]:
         """``(free, total, devices)`` summed across the 2+ devices this load
@@ -909,7 +906,7 @@ class VramSizingMixin:
         budget applies and the caller must fall back to the single-device
         readings above. With no ``gpu_split_indices``, ``devices`` is 1 when
         ``discover.implicit_split_capacity`` answers for the one discrete GPU
-        left beside integrated ones, or, with ``_MAIN_GPU_ALONE``, for main_gpu_index.
+        left beside integrated ones, or for main_gpu_index as the only choice.
 
         BOTH SPLITS COUNT. A CONFIGURED ``gpu_split_indices`` writes an
         explicit ``tensor_split`` (``discover.apply_gpu_split``). An UNSET one
@@ -971,8 +968,7 @@ class VramSizingMixin:
             cfg = load_config()
             if not cfg.get("gpu_split_indices"):
                 from localm.discover import implicit_split_capacity
-                alone = {"main_alone": True} if cls._MAIN_GPU_ALONE else {}
-                info = implicit_split_capacity(cfg, wait_for_inflight=True, **alone)
+                info = implicit_split_capacity(cfg, wait_for_inflight=True)
                 free, total = info.get("free"), info.get("total")
                 devices = info.get("devices") or 0
                 if devices < 1 or free is None or total is None:
@@ -1618,11 +1614,11 @@ class VramSizingMixin:
 
     @staticmethod
     def _gpu_split_configured() -> bool:
-        """Whether ``gpu_split_indices`` is set in the config. False when the
-        config cannot be read. Never raises."""
+        """Whether ``gpu_split_indices`` names two or more GPUs in the config. False
+        when the config cannot be read. Never raises."""
         try:
             from localm.config import load_config
-            return bool(load_config().get("gpu_split_indices"))
+            return len(load_config().get("gpu_split_indices") or ()) >= 2
         except Exception as e:
             from localm.debuglog import logger as _dbg
             _dbg.debug("config unreadable for the GPU split check (%s)", type(e).__name__)

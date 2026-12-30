@@ -1633,9 +1633,6 @@ class IsolatedEmbedder(VramSizingMixin):
         self.active_requests = 0
         self._reload()
 
-    # With main_gpu_index as the only choice the model lies on that card alone.
-    _MAIN_GPU_ALONE = True
-
     def _preflight_vram(self) -> None:
         """Refuse a load that cannot fit BEFORE spawning a child.
 
@@ -1703,7 +1700,7 @@ class IsolatedEmbedder(VramSizingMixin):
         placement = None
         main_gpu = None
         # The cards the person chose; None where llama.cpp divides the model over every card.
-        cards = None if cpu_only else chosen_cards(main_alone=True)
+        cards = None if cpu_only else chosen_cards()
         if not cpu_only and not cards:
             # wait_for_inflight: loads run off the event loop, so a
             # heartbeat-probe collision joins instead of declining auto into

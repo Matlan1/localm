@@ -213,22 +213,22 @@ def test_each_llama_cpp_process_is_narrowed_before_its_model(monkeypatch, gpu, v
 ])
 def test_the_chosen_cards_and_what_each_gets(cfg, cards):
     with _computer((9, 5, 12), cfg):
-        assert [(d["index"], d["units"]) for d in discover.chosen_cards(main_alone=True)] == cards
+        assert [(d["index"], d["units"]) for d in discover.chosen_cards()] == cards
 
 
 @pytest.mark.parametrize("cfg, free", [({}, (15, 15, 15)), ({"gpu_split_indices": [0]}, (15,)), ({"gpu_split_indices": [7]}, (15, 15, 15))])
 def test_without_a_choice_the_engine_divides_over_every_card(cfg, free):
     with _computer(free, cfg):
-        assert discover.chosen_cards(main_alone=True) is None
+        assert discover.chosen_cards() is None
 
 
 def test_main_gpu_inside_the_processor_leaves_the_cards_to_the_engine():
     with _computer(cfg={"main_gpu_index": 3}, inside=True):
-        assert discover.chosen_cards(main_alone=True) is None
+        assert discover.chosen_cards() is None
     with _computer(cfg={"gpu_split_indices": [3]}, inside=True):
-        assert discover.chosen_cards(main_alone=True) is None
+        assert discover.chosen_cards() is None
     with _computer(cfg={"gpu_split_indices": [3, 0]}, inside=True), pytest.raises(discover.GpuSplitConfigError):
-        discover.chosen_cards(main_alone=True)
+        discover.chosen_cards()
 
 
 @pytest.mark.parametrize("cfg, free", [({"main_gpu_index": 1}, 5), ({}, 26)])
@@ -389,6 +389,32 @@ def test_a_chat_model_with_one_chosen_card_sees_only_that_one(tmp_path, card):
     assert backend.load_gpu_index == card
 
 
+@pytest.mark.parametrize("card", [0, 2])
+def test_a_chat_model_with_a_main_card_alone_sees_only_that_one(tmp_path, card):
+    backend, got = _chat(tmp_path, {"free": (15,) * 4}, main_gpu_index=card)
+    assert got["cards"] == {CUDA: str(card)}
+    assert [(d["slot"], d["device_id"]) for d in got["gpu_devices"]] == [(0, _bus(card))]
+    assert backend.load_gpu_index == card
+
+
+@pytest.mark.parametrize("cfg, free, chosen", [
+    ({"main_gpu_index": 1}, (9, 5), [1]), ({"main_gpu_index": 0}, (9,), None), ({}, (9, 5), None),
+    ({"main_gpu_index": 1, "gpu_split_indices": [0, 1]}, (9, 5), [0, 1])])
+def test_the_main_card_as_the_only_choice_is_the_only_card(cfg, free, chosen):
+    with _computer(free, cfg):
+        discover.list_gpus()
+        got = discover.llama_settings(dict(cfg), [{"index": i, "total": 1, "free": 1} for i in range(len(free))])
+        assert got.get("gpu_split_indices") == chosen
+
+
+def test_experts_go_to_ram_by_themselves_with_one_chosen_card(monkeypatch):
+    from localm import config
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    for ticked, two in (([1], False), ([0, 1], True), (None, False)):
+        monkeypatch.setattr(config, "load_config", lambda t=ticked: {"gpu_split_indices": t})
+        assert VramSizingMixin._gpu_split_configured() is two
+
+
 def test_a_chat_model_over_two_of_four_cards_sees_those_two_in_order(tmp_path):
     _, got = _chat(tmp_path, {"free": (15,) * 4}, gpu_split_indices=[3, 0], main_gpu_index=0)
     assert got["cards"] == {CUDA: "3,0"}
@@ -400,7 +426,7 @@ def test_a_chat_model_over_two_of_four_cards_sees_those_two_in_order(tmp_path):
 def test_the_picture_reader_goes_on_the_card_it_was_planned_on(tmp_path, monkeypatch, main, cards):
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
     monkeypatch.setattr(VramSizingMixin, "_projector_vram_bytes", lambda self: 6 * 1024 ** 3)
-    backend, got = _chat(tmp_path, {"free": (5, 9, 15, 15)}, main_gpu_index=main)
+    backend, got = _chat(tmp_path, {"free": (5, 9, 15, 15)}, gpu_split_indices=[0, 1, 2, 3], main_gpu_index=main)
     placed = backend._gpu_placement
     assert placed.projector.index in cards
     shown = [d["device_id"] for d in got["gpu_devices"]]
