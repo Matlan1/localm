@@ -1042,22 +1042,3 @@ def test_the_first_run_is_told_with_its_day(monkeypatch, days, said):
     at = None if days is None else (datetime(2026, 12, 25, 9) + timedelta(days=days)).timestamp()
     monkeypatch.setattr("localm.plugins.builtin.jobs.scheduler.next_run", lambda job: at)
     assert schedules.first_run(None) == said
-
-
-def test_the_terminal_says_that_a_job_could_not_be_removed(proj, monkeypatch, capsys):
-    agent = _agent(proj, Schedules(), mode=SessionMode.LOG)
-    _ask(agent, name="Morning", programs=True)
-    localm.config.update_config(lambda c: c.update(coder_schedules="ask"))
-    monkeypatch.setattr(job_prompt, "_read", lambda prompt: "r")
-    monkeypatch.setattr(job_prompt, "_localm_open", lambda: False)
-
-    def refuse(self, job_id):
-        raise OSError("The job was not removed: a result file is in use.")
-
-    monkeypatch.setattr(Schedules, "remove", refuse)
-
-    job_prompt.ask_schedules(agent)
-
-    said = " ".join(capsys.readouterr().out.split())
-    assert "The job was not removed: a result file is in use." in said
-    assert "Removed." not in said

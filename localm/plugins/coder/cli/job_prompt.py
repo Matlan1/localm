@@ -194,12 +194,8 @@ def _ask_schedule(schedules, job: dict) -> Optional[dict]:
     if schedules.get(job["id"]) is None:
         print_info("  This job was removed.")
     elif raw == "r" or (raw != "y" and not job["stored"]):
-        try:
-            schedules.remove(job["id"])
-        except OSError as e:
-            print_info(f"  {e}")
-        else:
-            print_info("  Removed." if job["stored"] else "  Not saved.")
+        schedules.remove(job["id"])
+        print_info("  Removed." if job["stored"] else "  Not saved.")
     elif raw != "y":
         print_info(f"  Off. Turn it on with: localm job enable {job['id']}")
     else:
