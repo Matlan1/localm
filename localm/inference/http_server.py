@@ -6751,7 +6751,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
     try:
         _browsers = sys.modules.get("localm.browser.session")
         if _browsers is not None:
-            _browsers.close_all()
+            _browsers.close_all_for_exit()
     except Exception:
         _dbg_swallow("closing the browsers during shutdown failed "
                      "(non-fatal); a browser profile folder may stay",
@@ -7289,7 +7289,7 @@ def _restart_once(*, port: Optional[int] = None,
     try:
         _browsers = sys.modules.get("localm.browser.session")
         if _browsers is not None:
-            _browsers.close_all()
+            _browsers.close_all_for_exit()
     except Exception:
         _dbg_swallow("closing the browsers during restart failed "
                      "(non-fatal); a browser profile folder may stay",

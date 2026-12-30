@@ -263,7 +263,7 @@ def test_an_exit_right_after_a_disable_waits_for_its_closes(monkeypatch):
 def test_a_server_stop_closes_the_browsers(monkeypatch, stop):
     from localm.browser import session as bsession
     closed = []
-    monkeypatch.setattr(bsession, "close_all", lambda: closed.append(1))
+    monkeypatch.setattr(bsession, "close_all_for_exit", lambda: closed.append(1))
     monkeypatch.setattr(hs, "_engine", None)
     monkeypatch.setattr(os, "_exit", _raise_exit)
     monkeypatch.setattr(os, "execv", _raise_exit)
@@ -272,3 +272,35 @@ def test_a_server_stop_closes_the_browsers(monkeypatch, stop):
     except SystemExit:
         pass
     assert closed == [1]
+
+
+@pytest.mark.parametrize("stop", ["_do_shutdown", "_do_restart"])
+def test_a_browser_that_never_closes_does_not_hold_up_a_server_stop(monkeypatch, caplog, stop):
+    from localm.browser import session as bsession
+    release = threading.Event()
+    entered, returned = [], []
+
+    class _Hanging:
+        def __init__(self, session_id):
+            self.session_id = session_id
+
+        def stop(self):
+            entered.append(self.session_id)
+            release.wait(20)
+            returned.append(self.session_id)
+
+    monkeypatch.setattr(bsession, "_SESSIONS", {sid: _Hanging(sid) for sid in ("one", "two")})
+    monkeypatch.setattr(bsession, "EXIT_CLOSE_SECONDS", 0.5)
+    monkeypatch.setattr(hs, "_engine", None)
+    monkeypatch.setattr(os, "_exit", _raise_exit)
+    monkeypatch.setattr(os, "execv", _raise_exit)
+    try:
+        try:
+            getattr(hs, stop)()
+        except SystemExit:
+            pass
+        assert sorted(entered) == ["one", "two"], "the browsers were not closed at once"
+        assert returned == [], "the stop waited for a browser that does not close"
+        assert "a profile folder may stay" in caplog.text
+    finally:
+        release.set()
