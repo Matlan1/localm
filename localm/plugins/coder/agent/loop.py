@@ -481,7 +481,8 @@ def asks_for_change(text: str) -> bool:
                 if prev in _CHANGE_NOUN_CONTEXT:
                     continue
                 if word in _CHANGE_AT_START and k != first and not (
-                        word != "code" and prev in ("and", "then") and words[k + 1:k + 2] and words[k + 1] in _THINGS):
+                        word != "code" and prev in ("and", "then") and not _ASKING.intersection(words[:k])
+                        and (words[first] not in _LOOKING or words[k + 1:k + 2] and words[k + 1] in _THINGS)):
                     continue
                 if k == first and _is_statement_subject(words[k + 1:]):
                     continue
@@ -635,9 +636,12 @@ _CHANGE_VERBS = frozenset({
     "develop", "extend", "replace", "insert", "apply", "port", "convert",
     "finish", "complete", "rename", "delete", "remove", "drop", "bump",
 })
-# Those that tell to change something only where a clause starts, or, but for "code", between
-# "and" or "then" and a word that points at a thing ("read a.py and remove the flag").
+# Those that tell to change something only where a clause starts, or, but for "code", after "and"
+# or "then" ("read a.py and remove the flag"), in a clause that asks nothing (_ASKING). In one
+# that starts with a word of _LOOKING a word that points at a thing has to follow (_THINGS).
 _CHANGE_AT_START = frozenset({"code", "delete", "remove", "drop", "bump"})
+_ASKING = frozenset({"how", "what", "where", "which", "who", "why", "when", "whether", "if"})
+_LOOKING = frozenset({"list", "explain", "show", "describe", "compare", "tell", "check", "find", "review", "look", "search", "summarize", "summarise"})
 _THINGS = frozenset({"the", "a", "an", "this", "that", "these", "those", "it", "them", "all", "any", "every", "its", "my", "our", "unused"})
 # Words right before a change word that make it a noun, a participle of a
 # description or part of a question ("the update", "was added", "where users

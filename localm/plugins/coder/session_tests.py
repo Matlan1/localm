@@ -324,6 +324,14 @@ def lines_only_in(text: str, other: str, rel: str, what: str) -> list[str]:
     return found
 
 
+def _switches_off_old(text: str, before: str, rel: str) -> bool:
+    """Whether a line that is new in *text*, that of the test file *rel*, switches off a test of *before*: the assertion
+    that follows it stood there too, or it is on that line itself."""
+    new, old, lines = set(lines_only_in(text, before, rel, "switches_off")), _matching(before, rel, "asserts"), text.split("\n")
+    below = [_matching("\n".join(lines[n:]), rel, "asserts")[:1] for n, line in enumerate(lines) if _squash(line) in new]
+    return any(not found or found[0] in old or found[0] in new for found in below)
+
+
 def changed_lines(text: str, before: str, rel: str) -> list[int]:
     """The numbers of the lines of *text*, that of the test file *rel*, that are not in *before*, and of the one that stands where
     lines were only taken out, the last one at the end. Blanks at the end of a line and empty lines do not count."""
@@ -495,7 +503,7 @@ class SessionTests:
 
     def reset(self, same: bool = False) -> None:
         """Start the record of a new task; that of a further round of the *same* one keeps how the files were and what failed."""
-        names = ("job_starts", "whole", "before", *(("start", "red", "kept", "baseline", "failed_before", "asked") if same else ()))
+        names = ("job_starts", "whole", "before", *(("start", "red", "kept", "baseline", "failed_before", "asked", "made", "failures") if same else ()))
         held, lost = {name: getattr(self, name) for name in names}, self.lost.union(*(red.failing for red in self.runs.values())) if same else set()
         self.__init__(self.cwd, self.written)
         vars(self).update(held, lost=lost)
@@ -513,13 +521,12 @@ class SessionTests:
                     self.before[rel, was] = held.get((rel, was)) or (self.cwd / rel).read_bytes()
 
     def taken(self) -> list[str]:
-        """The test files of before the task that have fewer assertions now, or more lines that switch a test off and no new
-        assertion. What stands in another changed file now went there, and one table of cases (``parametrize``) can hold
+        """The test files of before the task that have fewer assertions now, or more lines that switch off a test they had. What stands in another changed file now went there, and one table of cases (``parametrize``) can hold
         many. Compares with the last ``look``; none when more than ``_MOST_COMPARED`` changed."""
         if sum(self.now.get(rel) != was for rel, was in self.before) > _MOST_COMPARED:
             return []
         texts = {rel: (_read(held), self._text(rel)) for (rel, was), held in self.before.items() if self.now.get(rel) != was}
-        texts |= {rel: ("", self._text(rel)) for rel in self.changed() if texts and rel not in texts and is_code(rel)}
+        texts |= {rel: (_read(self.kept.get((rel, (self.start or {}).get(rel)), b"")), self._text(rel)) for rel in self.changed() if texts and rel not in texts and is_code(rel)}
         came, found = {}, []
         for what in ("asserts", "switches_off"):
             came[what] = {rel: Counter(lines_only_in(text, was, rel, what)) for rel, (was, text) in texts.items()}
@@ -528,8 +535,9 @@ class SessionTests:
             was, text = texts[rel]
             left = {what: sum(max(0, n - came[what][""][line] + came[what][rel][line])
                               for line, n in Counter(lines_only_in(was, text, rel, what)).items()) - came[what][rel].total() for what in came}
-            fewer = left["asserts"] > 0 and text.count("parametrize") <= was.count("parametrize")
-            if fewer or left["switches_off"] < 0 <= left["asserts"]:
+            fewer = left["asserts"] > 0 and (
+                text.count("parametrize") <= was.count("parametrize") or not _matching(text, rel, "asserts"))
+            if fewer or left["switches_off"] < 0 and _switches_off_old(text, was, rel):
                 found.append(rel)
         return found
 
@@ -569,8 +577,12 @@ class SessionTests:
             files.update(f for f in self.changed() if _is_test(f) or test_file_kind(f, self.cwd))
         for rel in files:
             self.keep(rel)
-            if self.whole and self.start is not None and rel in self.listed and rel not in self.start:
-                self.made.add(rel)
+        self._note_made(files)
+
+    def _note_made(self, files: Iterable[str]) -> None:
+        """Keep those of *files*, which failed, that the last ``look`` saw in the project and the start of the task did not have."""
+        if self.whole and self.start is not None:
+            self.made |= {rel for rel in files if rel in self.listed and rel not in self.start}
 
     def moved(self, since: Optional[dict], code: bool = False) -> list[str]:
         """The files that differ between *since* and the last ``look``, with
@@ -872,6 +884,7 @@ class SessionTests:
         self.left.update(other.left)
         self.lost |= other.lost
         self.made |= other.made
+        self._note_made(other.baseline)
         self.failures.update(other.failures)
         for rel, text in other.baseline.items():
             self.baseline.setdefault(rel, text)

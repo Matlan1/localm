@@ -58,8 +58,45 @@ def _taken(tests, **files):
     return tests.taken()
 
 
-def test_a_test_that_is_switched_off_counts(tmp_path):
-    assert _taken(_record(tmp_path, _FILES), test_calc="import pytest\n@pytest.mark.skip\n" + _TWO) == ["test_calc.py"]
+_OFF = "import pytest\n@pytest.mark.skip\n" + _TWO
+
+
+@pytest.mark.parametrize("text", [
+    _OFF, _OFF + "\n\ndef test_new():\n    assert add(0, 0) == 0\n",
+    "import pytest\n@pytest.mark.parametrize('a', [1])\ndef test_add(a):\n    add(a, a)\n",
+], ids=["switched off", "switched off beside a new test", "a table without a check"])
+def test_a_test_that_checks_nothing_any_more_counts(tmp_path, text):
+    assert _taken(_record(tmp_path, _FILES), test_calc=text) == ["test_calc.py"]
+
+
+def test_a_line_the_code_always_had_is_no_new_place_of_a_check(tmp_path):
+    code = _RIGHT + "\n\ndef safe(a):\n    assert a > 0\n"
+    tests = _record(tmp_path, {"calc.py": code, "test_calc.py": "def test_a():\n    assert a > 0\n"})
+    tests.keep("calc.py")
+    assert _taken(tests, calc=code + "# seen\n", test_calc="def test_a():\n    pass\n") == ["test_calc.py"]
+
+
+def test_what_was_made_is_known_in_the_next_round_of_the_task(tmp_path):
+    tests = _record(tmp_path, _FILES)
+    (tmp_path / "test_own.py").write_text(_OWN, encoding="utf-8")
+    red = "FAILED test_own.py::test_a - assert 2 == 3\n1 failed in 0.1s\n"
+    tests.record("run_shell", {"command": "pytest test_own.py"}, {"state": "failed", "detail": "exit 1"}, red)
+    tests.reset(same=True)
+    (tmp_path / "test_own.py").unlink()
+    assert tests.thrown_away() == {"test_own.py"} and tests.failures["test_own.py"] == 1
+    tests.reset()
+    assert tests.thrown_away() == set()
+
+
+def test_what_only_a_sub_agent_saw_fail_was_made_here_too(tmp_path):
+    mine = _record(tmp_path, _FILES)
+    (tmp_path / "test_own.py").write_text(_OWN, encoding="utf-8")
+    child = SessionTests(tmp_path)
+    child.begin()
+    child.record("run_shell", {"command": "pytest test_own.py"}, {"state": "failed", "detail": "exit 1"}, "FAILED test_own.py::test_a - x\n1 failed in 0.1s\n")
+    mine.take_over(child)
+    (tmp_path / "test_own.py").unlink()
+    assert not child.made and mine.thrown_away() == {"test_own.py"}
 
 
 @pytest.mark.parametrize("files", [
