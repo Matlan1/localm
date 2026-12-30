@@ -72,6 +72,13 @@ def moved(since: object) -> bool:
         return False
 
 
+def apart(since: object) -> bool:
+    """Whether an engine started with the :func:`choice` *since* lies on none of the cards ticked now."""
+    now = choice()
+    return (isinstance(since, tuple) and since[:1] == now[:1] == ("split",)
+            and not set(since[1]) & set(now[1]))
+
+
 def divide(need: int, free: list, shares: Optional[list], spare: int,
            layer: Optional[int] = None) -> Optional[list]:
     """How many bytes of a model of *need* bytes each card may take when an engine fills them one after

@@ -294,6 +294,14 @@ def is_serving(engine) -> bool:
     return getattr(engine, "active_requests", 0) != 0
 
 
+def on_other_cards(engines: Mapping[str, Any]) -> frozenset:
+    """The names of the models in *engines* that lie on none of the graphics cards chosen now
+    (``card_use.apart``): unloading one gives a new model no room."""
+    from localm import card_use
+    return frozenset(name for name, engine in list(engines.items())
+                     if card_use.apart(getattr(engine, "loaded_choice", None)))
+
+
 def pick_eviction_victim(
     lru: Iterable[str],
     engines: Mapping[str, Any],

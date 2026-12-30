@@ -16,6 +16,8 @@ import random
 import time
 from unittest import mock
 
+from dataclasses import replace
+
 import pytest
 
 from localm import discover
@@ -67,6 +69,26 @@ def _llama_counts(placement):
         if pos is not None:
             counts[pos] += 1
     return counts, out
+
+
+@pytest.mark.parametrize("free, named, on", [
+    ([10, 20, 14], None, 1),            # the most room is left where the most is free
+    ([20, 20, 20], 2, 2),               # the main card, where it is no worse
+    ([20, 20, 20], 7, None),            # a main card that is not one of them says nothing
+    ([6, 20, 20], 0, "other"),          # the main card would cost layers
+])
+def test_the_projector_goes_on_the_card_that_leaves_the_best_placement(free, named, on):
+    units = replace(_dense(n_layer=30, layer=1000 * MiB, kv=0, output=MiB, logits=MiB, reserve=GiB),
+                    projector_bytes=5 * GiB)
+    plan = plan_placement(_devices(free), units, projector_on=named)
+    assert [ld.device.held for ld in plan.loads].count(5 * GiB) == 1 and plan.fits
+    assert plan.projector is not None and plan.full_offload == (sum(free) >= 40)
+    if on == "other":
+        assert plan.projector.index != 0
+        assert plan.n_gpu_layers == plan_placement(_devices(free), units).n_gpu_layers
+    elif on is not None:
+        assert plan.projector.index == on
+    assert plan_placement(_devices(free), replace(units, projector_bytes=0)).projector is None
 
 
 class TestPlanner:

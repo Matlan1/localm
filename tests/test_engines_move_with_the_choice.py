@@ -15,7 +15,7 @@ from localm.inference.engine import Engine
 from localm.media import comfy_client
 from tests.test_gpu_load_placement_reporting import _FakeEngine
 from tests.test_switch_engine_transition_matrix import (  # noqa: F401
-    _fresh_switch_state, _install, _seat)
+    GB, _fresh_switch_state, _install, _seat)
 
 
 @pytest.fixture
@@ -112,6 +112,55 @@ def test_the_next_use_of_a_chat_model_loads_it_on_the_cards_chosen_now(choose, m
     assert hs._engines["m"] is engine and engine.loaded and hs._active_model_name == "m"
     asyncio.run(ask(env))
     assert len(engine.done) == 2
+
+
+def test_only_a_model_on_a_card_the_new_one_needs_is_unloaded(choose, monkeypatch):
+    choose(gpu_split_indices=[0, 1])
+    elsewhere, here, new = _Moving("elsewhere"), _Moving("here"), _Moving("new")
+    here.loaded_choice = ("split", (2, 3), ())
+    env = _install(monkeypatch, {"elsewhere": elsewhere, "here": here, "new": new},
+                   reading=lambda: {"total": 10 * GB, "free": 1 * GB if here.loaded else 10 * GB})
+    _seat("elsewhere", elsewhere)
+    _seat("here", here, active=True)
+    choose(gpu_split_indices=[3, 2])
+    asyncio.run(hs.switch_engine("new", env.factory, force=True))
+    assert (elsewhere.done, here.done, new.loaded) == ([], ["unload"], True)
+
+
+def test_the_mcp_server_unloads_no_model_on_other_cards(choose, monkeypatch):
+    from localm.plugins.mcpserver.server import EngineCache
+    choose(gpu_split_indices=[0, 1])
+    models = {n: _Moving(n) for n in ("elsewhere", "here", "new")}
+    cache = EngineCache(None, engine_factory=models.__getitem__)
+    monkeypatch.setattr(cache, "resolve_model", lambda name: name)
+    monkeypatch.setattr(cache, "_fits_alongside", lambda name, need: True)
+    for name in ("elsewhere", "here"):
+        cache.get(name)
+        models[name]._loaded = True
+    models["here"].loaded_choice = ("split", (2, 3), ())
+    choose(gpu_split_indices=[2, 3])
+    monkeypatch.setattr(cache, "_fits_alongside", lambda name, need: not models["here"].loaded)
+    cache.get("new")
+    assert models["elsewhere"].done == [] and models["here"].done == ["unload"]
+
+
+@pytest.mark.parametrize("since, now, apart", [
+    (("split", (0, 1), ()), [2, 3], True), (("split", (0, 1), ()), [1, 2], False),
+    (("main", 0), [2, 3], False), ((), [2, 3], False), (None, [2, 3], False), (("split", (0,), ()), None, False)])
+def test_cards_that_have_none_in_common(choose, since, now, apart):
+    choose(gpu_split_indices=now)
+    assert card_use.apart(since) is apart
+
+
+def test_a_model_on_other_cards_still_goes_for_the_number_of_models(choose):
+    from localm.inference import switch_admission as sa
+    engines = {"elsewhere": _Moving("elsewhere")}
+    engines["elsewhere"]._loaded = True
+    for free, cap, said in ((100, 1, sa.EVICT_IDLE), (1, None, sa.EXHAUSTED)):
+        budget = sa.LoadBudget(name="new", vram_required=50, headroom=0, resident_cap=cap, pinned=frozenset(),
+                               check_split_fit=False, elsewhere=frozenset({"elsewhere"}))
+        probe = sa.VramProbe(free=free, probe_ok=True, process_scoped=False, shortfall=(), shares_adaptive=False)
+        assert sa.decide_admission(probe, budget, ["elsewhere"], engines).action == said
 
 
 def test_a_model_of_the_mcp_server_moves_too(choose):

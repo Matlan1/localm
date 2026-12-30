@@ -956,6 +956,7 @@ class EngineCache:
         cfg = load_config()
         cap = residency.resident_cap(cfg)
         pinned = residency.pinned_model_names(cfg) | self._protect
+        elsewhere = residency.on_other_cards(self._engines)
         required = self._model_required_bytes(name)
         started = time.monotonic()
         waited = 0.0
@@ -977,7 +978,8 @@ class EngineCache:
             if not over_cap and vram_ok:
                 return
             victim = residency.pick_eviction_victim(
-                self._lru, self._engines, requested=name, pinned=pinned)
+                self._lru, self._engines, requested=name,
+                pinned=pinned if over_cap else pinned | elsewhere)
             if victim is None and not over_cap:
                 shared = residency.pick_shared_eviction_victim(
                     self._shared_to_try(shared_tried))
@@ -991,7 +993,7 @@ class EngineCache:
                 return
             if victim is None:
                 busy = [n for n in self._lru
-                        if n != name and n not in pinned
+                        if n != name and n not in pinned and (over_cap or n not in elsewhere)
                         and residency.is_serving(self._engines.get(n))]
                 waited = time.monotonic() - started
                 if busy and waited < BUSY_WAIT_SECONDS:

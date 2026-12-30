@@ -78,6 +78,8 @@ class LoadBudget:
     needs (a Mixture-of-Experts model with its routed experts in system RAM),
     or None when it is not known or equals ``backend_need``.
     ``unload_policy`` is the ``unload_for_room`` setting (``UNLOAD_POLICIES``).
+    ``elsewhere`` are the resident models on other graphics cards than the chosen
+    ones (``residency.on_other_cards``), which are not unloaded for VRAM.
     ``experts_on_disk`` is True for a checkpoint whose routed experts the backend reads from
     its files as they are needed when it does not fit.
     """
@@ -94,6 +96,7 @@ class LoadBudget:
     min_need: Optional[int] = None
     unload_policy: str = UNLOAD_ALWAYS
     experts_on_disk: bool = False
+    elsewhere: frozenset = frozenset()
 
     @property
     def needed_bytes(self) -> int:
@@ -277,7 +280,8 @@ def decide_admission(probe: VramProbe, budget: LoadBudget, lru: Iterable[str],
     if vram_ok and not over_cap:
         return AdmissionDecision(ADMIT, vram_ok, over_cap)
     victim = residency.pick_eviction_victim(
-        lru, engines, requested=budget.name, pinned=budget.pinned)
+        lru, engines, requested=budget.name,
+        pinned=budget.pinned if vram_ok else budget.pinned | budget.elsewhere)
     if victim is None and vram_ok:
         return AdmissionDecision(ADMIT_OVER_CAP, vram_ok, over_cap)
     if victim is None:
@@ -321,7 +325,7 @@ def busy_victim_candidate(budget: LoadBudget, lru: Iterable[str],
     if not preempt or already_attempted:
         return None
     return residency.pick_busy_eviction_victim(
-        lru, engines, requested=budget.name, pinned=budget.pinned)
+        lru, engines, requested=budget.name, pinned=budget.pinned | budget.elsewhere)
 
 
 def idle_wait_candidate(budget: LoadBudget, lru: Iterable[str],
@@ -338,7 +342,7 @@ def idle_wait_candidate(budget: LoadBudget, lru: Iterable[str],
     if preempt or already_waited:
         return None
     return residency.pick_busy_eviction_victim(
-        lru, engines, requested=budget.name, pinned=budget.pinned)
+        lru, engines, requested=budget.name, pinned=budget.pinned | budget.elsewhere)
 
 
 def evictable_residents(budget: LoadBudget, lru: Iterable[str],
@@ -346,10 +350,11 @@ def evictable_residents(budget: LoadBudget, lru: Iterable[str],
     """Every resident chat model an explicit switch to ``budget.name`` may
     evict, idle or busy, least recently used first: the same exclusions as
     ``residency.pick_busy_eviction_victim`` (never the requested model, a
-    pinned one, one no longer registered or one already mid-unload)."""
+    pinned one, one on other graphics cards, one no longer registered or one
+    already mid-unload)."""
     out = []
     for candidate in lru:
-        if candidate == budget.name or candidate in budget.pinned:
+        if candidate == budget.name or candidate in budget.pinned | budget.elsewhere:
             continue
         engine = engines.get(candidate)
         if engine is None or getattr(engine, "unloading", False) is True:

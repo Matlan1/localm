@@ -396,6 +396,17 @@ def test_a_chat_model_over_two_of_four_cards_sees_those_two_in_order(tmp_path):
     assert got["main_gpu"] == 1, "the picture reader goes on the main card, the second one here"
 
 
+@pytest.mark.parametrize("main, cards", [(None, (2, 3)), (3, (3,)), (0, (2, 3))])
+def test_the_picture_reader_goes_on_the_card_it_was_planned_on(tmp_path, monkeypatch, main, cards):
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    monkeypatch.setattr(VramSizingMixin, "_projector_vram_bytes", lambda self: 6 * 1024 ** 3)
+    backend, got = _chat(tmp_path, {"free": (5, 9, 15, 15)}, main_gpu_index=main)
+    placed = backend._gpu_placement
+    assert placed.projector.index in cards
+    shown = [d["device_id"] for d in got["gpu_devices"]]
+    assert shown[got["main_gpu"]] == _bus(placed.projector.index)
+
+
 @pytest.mark.parametrize("ratios, units", [(None, [15 * 1024, 9 * 1024]), ([3, 1], [3, 1])])
 def test_a_model_whose_layers_cannot_be_read_stays_on_the_chosen_cards(tmp_path, monkeypatch, ratios, units):
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin

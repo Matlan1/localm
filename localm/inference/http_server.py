@@ -1511,6 +1511,7 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
                         and backend_registry.backend_for(str(info[0])) is not None),
         unload_policy=switch_admission.unload_policy(cfg),
         experts_on_disk=info is not None and worth_using(str(info[0]), 0),
+        elsewhere=residency.on_other_cards(_engines) - {name},
     )
 
 
@@ -2360,7 +2361,8 @@ async def _switch_planned_free_vram(loop, budget: switch_admission.LoadBudget,
         if free >= budget.needed_bytes and not over_cap:
             break
         victim = residency.pick_eviction_victim(
-            remaining, engines, requested=budget.name, pinned=budget.pinned)
+            remaining, engines, requested=budget.name,
+            pinned=budget.pinned if free >= budget.needed_bytes else budget.pinned | budget.elsewhere)
         if victim is None:
             break
         remaining.remove(victim)
