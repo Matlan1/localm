@@ -967,6 +967,7 @@ class _LoopMixin:
         _abort_write_loop: tuple | None
         _breakers_nudged: set
         _reads_seen: dict
+        _recent_finals: list[tuple]
         _write_window: Any
         _changed_files: dict
         _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
@@ -1514,6 +1515,7 @@ class _LoopMixin:
         self._abort_write_loop = None
         self._breakers_nudged = set()      # per-run: see _breaker_trip
         self._reads_seen = {}              # per-run: see _unchanged_read
+        self._asked_again = set()          # per-run: calls made again after their answer was gone
         self._refused_quotations = []
         self._denied_unconfirmed = []      # per-run: see Agent.denied_unconfirmed
         self._reply_limit = None           # per-run: see _raise_reply_limit
@@ -1681,29 +1683,7 @@ class _LoopMixin:
                     response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
-                # ---- repeated-scaffold breaker ---------------------------
-                # Counts a turn whose response is SIMILAR (not identical) to any
-                # turn in a bounded history AND whose tool-call signature matches
-                # that turn's. Both conditions must hold. Matching against the
-                # whole history, not just the previous turn, also catches an
-                # A-B-A-B alternation.
-                fp = (response or "").strip()
-                sig = " | ".join(
-                    f"{c.name}({sorted((c.args or {}).items())!r})" for c in calls)
-                if fp:
-                    history = getattr(self, "_recent_finals", None)
-                    if history is None:
-                        history = self._recent_finals = []
-                    match = max((response_similarity(fp, prev_fp)
-                                 for prev_fp, prev_sig in history
-                                 if prev_sig == sig), default=0.0)
-                    if match >= _REPEAT_SIMILARITY:
-                        self._repeat_response_count += 1
-                    else:
-                        self._repeat_response_count = 0
-                    history.append((fp, sig))
-                    del history[:-_REPEAT_HISTORY_MAX]
-                    self._last_response_fp = fp
+                self._count_repeat(response, calls)
                 stops, repeat_nudge = self._repeat_breaker(response, calls)
                 if stops:
                     final_response = repeat_nudge
@@ -1939,6 +1919,8 @@ class _LoopMixin:
                 combined = compose_join("\n\n", result_blocks)
                 self._answer_provider_batch(asked, combined, result_blocks)
                 self._add_user(combined)
+                if (response or "").strip():
+                    self._recent_finals[-1] = (*self._recent_finals[-1][:2], combined)
 
                 if breaker_msg is not None:
                     final_response = (self._checks_at_refusals(breaker_msg, interactive, st)
@@ -4968,6 +4950,28 @@ class _LoopMixin:
         nudges += self.__dict__.get("_breaker_nudges", ())
         self.__dict__["_breaker_nudges"] = []
         return nudges
+
+    def _count_repeat(self, response: str, calls: list) -> None:
+        """Count the reply *response* with *calls* in ``_repeat_response_count`` when it repeats one of the newest replies
+        (``_REPEAT_HISTORY_MAX``), else set the count back to 0: its words are SIMILAR (not identical) and its calls the
+        same, which also catches an A-B-A-B alternation. Calls whose answer has left the conversation may be made again
+        once in a run without counting."""
+        fp = (response or "").strip()
+        if not fp:
+            return
+        sig = " | ".join(f"{c.name}({sorted((c.args or {}).items())!r})" for c in calls)
+        history = self._recent_finals
+        match = max((response_similarity(fp, prev_fp) for prev_fp, prev_sig, _ in history if prev_sig == sig), default=0.0)
+        in_view = [m.get("content") for m in self._messages if m.get("role") == "user"]
+        if (match >= _REPEAT_SIMILARITY and sig not in self._asked_again
+                and not any(prev_sig == sig and (answer is None or answer in in_view)
+                            for _, prev_sig, answer in history)):
+            self._asked_again.add(sig)
+            match = 0.0
+        self._repeat_response_count = self._repeat_response_count + 1 if match >= _REPEAT_SIMILARITY else 0
+        history.append((fp, sig, None))
+        del history[:-_REPEAT_HISTORY_MAX]
+        self._last_response_fp = fp
 
     def _repeat_breaker(self, response: str, calls: list) -> tuple[bool, str]:
         """``(stops, text)`` of the repeated-response breaker for the reply
