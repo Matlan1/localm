@@ -506,14 +506,13 @@ class _PersistenceMixin:
         """Look at the files of the project, and keep in ``_by_commands`` those that changed since
         the last look: with *ran*, right after a command ended, or when a background job or what
         a command left running ran since then, or may have. A file that is again as it was before
-        them is dropped, and a cache is left out. Whether any changed; False too when it cannot be
+        them is dropped. Whether any changed; False too when it cannot be
         told: after a stop, or in a folder with too many files, which is not looked at again."""
         if not self._looks:
             return False
         from .. import leftovers
         from ..jobs_run import run_jobs, runs
         from ..predone_checks import Watch, _Stopped
-        from .loop import _CACHE_DIRS
         watch = self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch())
         last, unsettled = self._files_seen, leftovers.pending(self.job_owner)
         found, problem = run_jobs(self) if self._has_shell_jobs() else ([], "")
@@ -530,7 +529,7 @@ class _PersistenceMixin:
             return False
         changed = [file for file in last.keys() | now.keys() if last.get(file) != now.get(file)]
         for file in changed:
-            if self._by_commands.setdefault(file, last.get(file)) == now.get(file) or _CACHE_DIRS.intersection(file.split("/")):
+            if self._by_commands.setdefault(file, last.get(file)) == now.get(file):
                 del self._by_commands[file]
         if changed and not ran and self._unrecorded.count("run_shell_background") == 1:
             self._unrecorded.remove("run_shell_background")

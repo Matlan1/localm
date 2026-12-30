@@ -107,8 +107,10 @@ def test_what_a_test_run_wrote_after_a_command_is_named(project):
     (project / "test_w.py").write_text("def test_w():\n    open('a.txt', 'a').write('two')\n", encoding="utf-8")
     agent = _agent(project, _Backend([]))
     _command(agent, "print('nothing')\n")
-    _call(agent, "run_tests")
-    assert "1 file(s) changed while commands ran: a.txt" in _said(agent)
+    leftovers.settle()
+    with patch.object(leftovers, "pending", return_value=False):
+        _call(agent, "run_tests")
+        assert "1 file(s) changed while commands ran: a.txt" in _said(agent)
 
 
 def _jobs(agent, *jobs):
@@ -236,6 +238,7 @@ def test_what_the_command_of_a_sub_agent_changed_is_named(project):
     _command(child, _write("a.txt"))
     child._unrecorded.append("run_shell")
     agent._absorb_child_state(child)
+    leftovers.settle()
     assert "1 file(s) changed while commands ran: a.txt; 2 command(s) ran" in _said(agent)
 
 
