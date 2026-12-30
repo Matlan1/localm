@@ -84,16 +84,22 @@ def _counts(cfg: dict) -> list:
 
 def _not_told(cfg: dict, cards: dict, ids: dict) -> list:
     """The chosen numbers that count and were taken from the runtime's list (:data:`RUNTIME`), of which
-    *cards* and *ids* (as for :func:`_compare`) do not say which card it is: more than one card is there,
-    none has an id of the kind that is kept, and not exactly one the name. None with
-    ``gpu_choice_follows`` "number"."""
+    *cards* and *ids* (as for :func:`_compare`) do not say which card it is. They say it when one of
+    *ids* is the kept one, or when it is of none of *cards* and each of them has an id, one of that kind among
+    them. Without an id of that kind the name says it, where one card alone has it now and had it in the
+    runtime's list. None with one card alone, and with ``gpu_choice_follows`` "number"."""
     state = _state(cfg)
     if state.get("namer") != RUNTIME or len(cards) < 2 or cfg.get("gpu_choice_follows") == "number":
         return []
-    names, kept = state["names"], state.get("ids", {})
-    return [n for n in _counts(cfg) if (ident := kept.get(str(n)))
-            and not any(i[:4] == ident[:4] for i in ids.values())
-            and list(cards.values()).count(names.get(str(n))) != 1]
+
+    def told(number: int) -> bool:
+        ident, name = state.get("ids", {}).get(str(number)), state["names"].get(str(number))
+        if ident is None or ident in ids.values():
+            return True
+        if any(i[:4] == ident[:4] for i in ids.values()):
+            return all(n in ids for n in cards)
+        return all(list(x.values()).count(name) == 1 for x in (cards, state.get("slots", {})))
+    return [n for n in _counts(cfg) if not told(n)]
 
 
 def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = "") -> None:
@@ -154,8 +160,9 @@ def settle(cards_now: Callable[[], Optional[dict]], runtime: object, ids_now: Ca
             if not _chosen(cfg) or hidden_from_outside():
                 _untold = []
                 return
-            if ((_chosen(cfg), cfg.get("gpu_choice_follows"), runtime) == _settled
-                    or not (cards := cards_now())):
+            _untold = []
+            if (((_chosen(cfg), cfg.get("gpu_choice_follows"), runtime) == _settled
+                 and _state(cfg).get("namer") == namer) or not (cards := cards_now())):
                 return
             known = {n: i for n, i in ids_now().items() if n in cards}
             _untold = _not_told(cfg, cards, known)
@@ -238,20 +245,26 @@ def lines() -> list:
     return [sentence(x) for x in news]
 
 
-def choose(number: Optional[int], card: str = "", ident: str = "") -> None:
+def choose(number: Optional[int], card: str = "", ident: str = "", listed: Optional[dict] = None) -> None:
     """Use the card *number* alone in place of the cards chosen so far, None: every card again. *card*
-    and *ident*, its name and its id in the runtime's list, are kept. The choice is compared with the
-    cards anew."""
+    and *ident*, its name and its id in the runtime's list, are kept, with *listed*, ``{id: name}`` of
+    every card there. The choice is compared with the cards anew."""
     def change(cfg: dict) -> None:
         single = bool(cfg.get("gpu_split_indices"))
         cfg.update(gpu_split_indices=[number] if single and number is not None else None, gpu_split_ratios=None,
                    main_gpu_index=None if single else number, gpu_choice=None)
         if ident:
             cfg["gpu_choice"] = {"names": {str(number): card} if card else {}, "ids": {str(number): ident},
-                                 "news": [], "namer": RUNTIME}
+                                 "news": [], "namer": RUNTIME, "slots": listed or {ident: card}}
     global _settled, _untold
     config.update_config(change)
     _settled, _untold = None, []
+
+
+def given(cfg: dict) -> None:
+    """The person gave the numbers in *cfg* themself: what was kept from the runtime's list goes."""
+    if _state(cfg).get("namer") == RUNTIME:
+        cfg["gpu_choice"] = None
 
 
 def answer() -> None:

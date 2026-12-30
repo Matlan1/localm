@@ -410,16 +410,18 @@ def test_the_same_card_chosen_again_is_learned_again(pc):
     assert config.load_config()["gpu_choice"]["names"] == {"1": B}
 
 
-@pytest.mark.parametrize("cards, slots, main, word", [
-    ({0: A, 1: B}, {}, 1, ""), ({0: B, 1: A}, {}, 0, ""), ({0: "gfx1", 1: "gfx2"}, dict(SLOTS), 1, ""),
-    ({0: "gfx1", 1: "gfx2"}, {0: SLOTS[1], 1: SLOTS[0]}, 0, ""), ({0: "gfx1"}, {}, 1, "is missing"),
-    ({0: "gfx1", 1: "gfx2"}, {}, 1, "cannot tell"), ({0: B, 1: B}, {}, 1, "cannot tell"),
-    ({0: A, 2: C}, {}, 1, "cannot tell"), ({0: A, 2: C}, {0: SLOTS[0]}, 1, "is missing")])
-def test_a_card_from_the_runtimes_list_is_used_only_where_it_is_told(pc, monkeypatch, cards, slots, main, word):
+@pytest.mark.parametrize("cards, slots, main, word, twin", [
+    ({0: A, 1: B}, {}, 1, "", False), ({0: B, 1: A}, {}, 0, "", False),
+    ({0: "gfx1", 1: "gfx2"}, dict(SLOTS), 1, "", False), ({0: "gfx1", 1: "gfx2"}, {0: SLOTS[1], 1: SLOTS[0]}, 0, "", False),
+    ({0: "gfx1", 1: "gfx2"}, {}, 1, "cannot tell", False), ({0: B, 1: B}, {}, 1, "cannot tell", True),
+    ({0: B, 1: C}, {}, 1, "cannot tell", True), ({0: B, 1: C}, {0: SLOTS[0], 1: "pci:09"}, 2, "is missing", True),
+    ({0: A, 1: C}, {0: SLOTS[0]}, 1, "cannot tell", False), ({0: A, 2: C}, {}, 1, "cannot tell", False),
+    ({0: A, 2: C}, {0: SLOTS[0], 2: "pci:09"}, 1, "is missing", False), ({0: "gfx1"}, {}, 1, "is missing", False)])
+def test_a_card_from_the_runtimes_list_is_used_only_where_it_is_told(pc, monkeypatch, cards, slots, main, word, twin):
     monkeypatch.setattr(discover, "request_gpu_reenumeration", lambda: None)
     monkeypatch.setattr(discover, "list_gpus", lambda **kw: [])
     pc.cards, pc.slots = cards, slots
-    gpu_choice.choose(1, B, SLOTS[1])
+    gpu_choice.choose(1, B, SLOTS[1], {SLOTS[0]: B if twin else A, SLOTS[1]: B})
     refused = discover.missing_cards_refusal() or ""
     assert (word in refused) if word else refused == ""
     assert config.load_config()["main_gpu_index"] == main
@@ -439,6 +441,7 @@ def test_a_card_that_cannot_be_told_ends_with_a_reading_that_tells_or_another_ch
     gpu_choice.choose(1, B, SLOTS[1])
     assert "cannot tell" in discover.missing_cards_refusal() and len(asked) == 1
     kept = config.load_config()
+    gpu_choice._settled = ([1], "card", (pc.runtime, {}))
     discover.settle_gpu_choice()
     assert config.load_config() == kept and discover.unclear_cards()[0]["unclear"] is True, "after a start too"
     pc.cured = True
@@ -449,6 +452,13 @@ def test_a_card_that_cannot_be_told_ends_with_a_reading_that_tells_or_another_ch
     config.update_config(lambda cfg: cfg.update(gpu_choice_follows="number"))
     assert discover.missing_cards_refusal() is None, "the number counts, whatever card has it"
     config.update_config(lambda cfg: cfg.update(gpu_choice_follows="card"))
+    gpu_choice.choose(1, B, SLOTS[1])
+    assert discover.missing_cards_refusal()
+    from click.testing import CliRunner
+
+    from localm.cli.models import config_cmd
+    assert CliRunner().invoke(config_cmd, ["main_gpu_index", "1"]).exit_code == 0
+    assert discover.missing_cards_refusal() is None, "the person gave the number"
     gpu_choice.choose(1, B, SLOTS[1])
     assert discover.missing_cards_refusal()
     gpu_choice.choose(0)

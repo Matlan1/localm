@@ -2652,8 +2652,14 @@ def config_cmd(key, value):
     # load_config()/save_config() pair has an unlocked window where a
     # concurrent config write can be silently lost.
     from localm.config import NameLeftInBackup
+    from localm.gpu_choice import given
+
+    def change(cfg: dict) -> None:
+        cfg.update(validated)
+        if key in ("main_gpu_index", "gpu_split_indices"):
+            given(cfg)
     try:
-        update_config(lambda cfg: cfg.update(validated))
+        update_config(change)
     except ConfigUnreadable as e:
         raise click.ClickException(str(e)) from e
     except NameLeftInBackup as e:

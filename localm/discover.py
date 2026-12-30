@@ -3285,10 +3285,14 @@ def choose_card(number: Optional[int]) -> None:
         return gpu_choice.choose(number)
     from localm.card_code import nvidia_ids
     from localm.runtime_choice import short_card
-    card = next((g for g in native_gpu_devices() or [] if g["index"] == number), {})
-    bus = _bus_of(card)
-    ident = "" if bus is None else nvidia_ids().get(bus) or f"pci:{bus:02x}"
-    gpu_choice.choose(number, short_card(str(card.get("name") or "")), ident)
+    uuids, listed, mine = nvidia_ids(), {}, ("", "")
+    for g in native_gpu_devices() or []:
+        bus, name = _bus_of(g), short_card(str(g.get("name") or ""))
+        ident = "" if bus is None else uuids.get(bus) or f"pci:{bus:02x}"
+        listed[ident or f"at:{g['index']}"] = name
+        if g["index"] == number:
+            mine = (name, ident)
+    gpu_choice.choose(number, *mine, listed)
 
 
 def missing_cards_refusal() -> Optional[str]:

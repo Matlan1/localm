@@ -202,7 +202,8 @@ class TestAChosenGpuThatCannotBeUsed:
         for number in (0, 1, None):
             discover.choose_card(number)
         assert discover._unclear_choice is None
-        assert kept == [(0, "RX 9070 XT", "pci:0a"), (1, "RX 9070 XT", "GPU-n"), (None,)]
+        listed = {"pci:0a": "RX 9070 XT", "GPU-n": "RX 9070 XT"}
+        assert kept == [(0, "RX 9070 XT", "pci:0a", listed), (1, "RX 9070 XT", "GPU-n", listed), (None,)]
 
     @pytest.mark.parametrize("saved, planned, main", [
         (dict(main_gpu_index=1), dict(main_gpu_index=1, gpu_split_indices=[1]), 1),
