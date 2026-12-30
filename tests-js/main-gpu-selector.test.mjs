@@ -51,10 +51,11 @@ test("two detected GPUs: selector shows, populated with name + VRAM, preselects 
   const row = window.document.getElementById("perf-gpu-select-row");
   const sel = window.document.getElementById("perf-main-gpu");
   assert.ok(await waitFor(() => row.hidden === false), "row becomes visible for 2+ GPUs");
-  assert.equal(sel.options.length, 2, "one option per detected GPU");
-  assert.match(sel.options[0].textContent, /RTX 4090/);
-  assert.match(sel.options[0].textContent, /24\.0 GB/);
-  assert.match(sel.options[1].textContent, /RTX 3060/);
+  assert.equal(sel.options.length, 3, "Automatic, then one option per detected GPU");
+  assert.equal(sel.options[0].textContent, "Automatic (all cards)");
+  assert.match(sel.options[1].textContent, /RTX 4090/);
+  assert.match(sel.options[1].textContent, /24\.0 GB/);
+  assert.match(sel.options[2].textContent, /RTX 3060/);
   assert.equal(sel.value, "1", "preselected on the configured main_gpu_index");
 });
 
@@ -91,7 +92,7 @@ test("changing the selection PATCHes main_gpu_index to /v1/config", async () => 
   ];
   const { window } = loadApp({ fetchImpl: makeFetch(calls, { gpus, mainGpuIndex: 0 }) });
   const sel = window.document.getElementById("perf-main-gpu");
-  assert.ok(await waitFor(() => sel.options.length === 2), "selector populated");
+  assert.ok(await waitFor(() => sel.options.length === 3), "selector populated");
   sel.value = "1";
   sel.dispatchEvent(new window.Event("change", { bubbles: true }));
   assert.ok(await waitFor(() => calls.some(
@@ -99,6 +100,24 @@ test("changing the selection PATCHes main_gpu_index to /v1/config", async () => 
   const patch = calls.find((c) => c.u.endsWith("/v1/config") && c.method === "PATCH");
   const body = JSON.parse(patch.body);
   assert.equal(body.main_gpu_index, 1, "PATCH carries the newly selected index");
+});
+
+test("no main GPU is shown as Automatic, and Automatic takes the choice back", async () => {
+  const calls = [], gpus = [{ index: 0, name: "GPU A" }, { index: 1, name: "GPU B" }];
+  const { window } = loadApp({ fetchImpl: makeFetch(calls, { gpus, mainGpuIndex: null }) });
+  const sel = window.document.getElementById("perf-main-gpu");
+  assert.ok(await waitFor(() => sel.options.length === 3));
+  assert.equal(sel.value, "");
+  const sent = () => calls.filter((c) => c.method === "PATCH" || (c.method === "POST" && c.u === "/api/setup-card"))
+    .map((c) => JSON.parse(c.body));
+  const choose = async (value, count) => {
+    sel.value = value;
+    sel.dispatchEvent(new window.Event("change", { bubbles: true }));
+    assert.ok(await waitFor(() => sent().length === count));
+  };
+  await choose("0", 2);
+  await choose("", 3);
+  assert.deepEqual(sent(), [{ main_gpu_index: 0 }, { alone: true }, { main_gpu_index: null }]);
 });
 
 test("what stays when cards change places is shown and saved, only with two or more cards", async () => {

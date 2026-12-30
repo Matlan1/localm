@@ -2698,9 +2698,9 @@ def _pick_provider_model(key: str) -> None:
 def gpus_cmd():
     """List detected GPUs, the configured main GPU index, and any GPU split.
 
-    On a multi-GPU system a GGUF chat model spreads over every GPU;
-    main_gpu_index picks the GPU for HuggingFace models and the vision
-    projector. Pick one from this list, then:
+    On a multi-GPU system a GGUF chat model spreads over every GPU.
+    main_gpu_index makes one GPU the only one localm uses, for everything
+    ("" goes back to all). Pick one from this list, then:
 
     \b
       localm config main_gpu_index <index>
@@ -2798,7 +2798,7 @@ def gpus_cmd():
     elif configured is not None and not any(g["index"] == configured for g in gpus):
         console.print(
             f"[yellow]![/yellow]  configured main_gpu_index={configured} does not "
-            "match any GPU detected right now; loads fall back to device 0.")
+            "match any GPU detected right now; no model is loaded on another one.")
     if not unmatched and split and not all(any(g["index"] == idx for g in gpus)
                                            for idx in split):
         console.print(

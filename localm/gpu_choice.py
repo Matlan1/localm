@@ -190,12 +190,27 @@ def lines() -> list:
     return [sentence(x) for x in news]
 
 
+def alone(cfg: Optional[dict] = None) -> Optional[dict]:
+    """``{"number", "card"}`` of a main_gpu_index that is the only choice, until :func:`answer_alone`
+    or with its card missing None."""
+    cfg = cfg or config.load_config()
+    state, main = _state(cfg), cfg.get("main_gpu_index")
+    if type(main) is not int or cfg.get("gpu_split_indices") or state.get("alone") or missing(cfg)[1]:
+        return None
+    return {"number": main, "card": state.get("names", {}).get(str(main), "")}
+
+
+def answer_alone() -> None:
+    """The person knows that the main GPU is the only one used."""
+    config.update_config(lambda cfg: cfg.update(gpu_choice={"names": {}, "news": [], **_state(cfg), "alone": True}))
+
+
 def choose(number: Optional[int]) -> None:
     """Use the card *number* alone in place of the cards chosen so far, None: every card again."""
     def change(cfg: dict) -> None:
         single = bool(cfg.get("gpu_split_indices"))
         cfg.update(gpu_split_indices=[number] if single and number is not None else None, gpu_split_ratios=None,
-                   main_gpu_index=None if single else number, gpu_choice=None)
+                   main_gpu_index=None if single else number, gpu_choice={"names": {}, "news": [], "alone": True})
     config.update_config(change)
 
 

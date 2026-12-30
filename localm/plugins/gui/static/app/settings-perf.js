@@ -451,7 +451,8 @@ function _leftOut(g) {
 }
 
 /** Populate the "Main GPU" selector from GET /api/gpus: one option per detected
- *  device (name + total VRAM), pre-selected on the currently configured index.
+ *  device (name + total VRAM) behind "Automatic", pre-selected on the currently
+ *  configured index, on "Automatic" when none is.
  *  Hidden entirely on a single-GPU box (the common case) - there is nothing
  *  useful to choose there, and showing a one-option dropdown would just be
  *  noise. Also hidden when the endpoint is unreachable or a FRESH probe found
@@ -471,7 +472,8 @@ export async function refreshMainGpuSelector() {
       if (data.probe_status && data.probe_status !== "ok") return;
       row.hidden = true; syncIndexSpaceHint(data.index_space ?? null); return;
     }
-    sel.replaceChildren();
+    sel.replaceChildren(Object.assign(document.createElement("option"),
+      { value: "", textContent: t("settings.perf.mainGpuAuto") }));
     for (const g of gpus) {
       const opt = document.createElement("option");
       opt.value = String(g.index);
@@ -479,8 +481,7 @@ export async function refreshMainGpuSelector() {
       opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`;
       sel.appendChild(opt);
     }
-    const current = typeof data.main_gpu_index === "number" ? data.main_gpu_index : 0;
-    sel.value = String(current);
+    sel.value = typeof data.main_gpu_index === "number" ? String(data.main_gpu_index) : "";
     sel.disabled = data.index_space === "nvidia-smi" || data.index_space === "driver";
     $("perf-gpu-follows").value = data.gpu_choice_follows || "card";
     row.hidden = false;
@@ -490,23 +491,26 @@ export async function refreshMainGpuSelector() {
   }
 }
 
-/** Wire the Main GPU selector's onchange to PATCH /v1/config (main_gpu_index
- *  is a NEXT_LOAD setting, unlike the GPU-layers/context sliders above, so it
- *  saves on its own instead of waiting for the shared Apply button), then
- *  populate it. */
+/** Wire the Main GPU selector's onchange to PATCH /v1/config (main_gpu_index,
+ *  null for "Automatic", saves on its own instead of waiting for the shared
+ *  Apply button), then populate it. A card chosen here is not explained again
+ *  by the notice about the main GPU. */
 export function setupMainGpuSelector() {
   const sel = $("perf-main-gpu"), follows = $("perf-gpu-follows");
   if (!sel) return;
   sel.onchange = follows.onchange = async (e) => {
-    const idx = Number(sel.value), main = e.target === sel;
-    if (main && (!Number.isInteger(idx) || idx < 0)) return;   // options are always valid indices
+    const idx = sel.value === "" ? null : Number(sel.value), main = e.target === sel;
+    if (main && idx !== null && (!Number.isInteger(idx) || idx < 0)) return;   // options are always valid indices
     try {
       const r = await fetch("/v1/config", {
         method: "PATCH", headers: authHeaders(),
         body: JSON.stringify(main ? { main_gpu_index: idx } : { gpu_choice_follows: follows.value }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-      toast(t("settings.perf.savedNextLoad"));
+      toast(t(main ? "settings.perf.savedNextAnswer" : "settings.perf.savedNextLoad"));
+      if (main && idx !== null) {
+        await fetch("/api/setup-card", { method: "POST", headers: authHeaders(), body: JSON.stringify({ alone: true }) });
+      }
     } catch (e) { toast(t("settings.perf.saveFailedToast", { message: e.message }), true); }
   };
   refreshMainGpuSelector();

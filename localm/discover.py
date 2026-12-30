@@ -3249,6 +3249,13 @@ def cards_to_choose() -> list:
             for g in gpus if g.get("index") in names]
 
 
+def main_card_alone() -> Optional[dict]:
+    """:func:`localm.gpu_choice.alone` on a computer with two or more cards, else None. Asks the driver
+    or the runtime."""
+    found = gpu_choice.alone()
+    return found if found and len(_cards_by_number() or {}) >= 2 else None
+
+
 def missing_cards_refusal() -> Optional[str]:
     """The sentence a load is refused with when every card the person chose is missing
     (``gpu_choice.refusal``), None when one is there, none was chosen or the cards cannot be told now.
