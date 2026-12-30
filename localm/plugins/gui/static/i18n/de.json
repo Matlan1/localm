@@ -5214,7 +5214,6 @@
   "why.notPlaced": "Die neue Engine konnte nicht an ihren Platz gebracht werden.",
   "why.notNow": "Die Engine kann gerade nicht installiert werden.",
   "why.busy": "Es läuft schon eine Installation der Engine. Warten Sie, bis sie fertig ist, und versuchen Sie es noch einmal.",
-  "why.leftLock": "Eine frühere Installation hat den Ordner {path} zurückgelassen. Wenn gerade keine läuft, löschen Sie ihn und versuchen Sie es noch einmal.",
   "why.downloadFailed": "Der Download ist fehlgeschlagen.",
   "why.refused": "Es wurde nichts installiert.",
   "why.damaged": "Die heruntergeladene Datei ist unvollständig oder beschädigt.",

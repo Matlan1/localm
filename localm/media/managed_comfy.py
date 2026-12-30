@@ -36,7 +36,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+# filelock picks its lock class by sys.platform at its first import.
+import filelock  # noqa: F401
+
 from localm import config as localm_config
+from localm import storekit
 from localm.debuglog import logger
 
 # Serializes remove_managed_comfy() callers WITHIN this process: a GUI retry
@@ -190,6 +194,7 @@ def managed_comfy_remove_targets(with_models: bool = False) -> list:
 # protecting them. Held by update_managed_comfy (managed_comfy_update.py) and
 # remove_managed_comfy below.
 _LOCK_OWNER = "owner.json"
+_held_lock = None
 
 
 class ManagedComfyBusy(Exception):
@@ -230,55 +235,27 @@ def _lock_holder_pid(lock: Path) -> Optional[int]:
 
 def _acquire_update_lock(op: str = "update") -> tuple:
     """Take the managed-checkout lock for *op* ("update" or "remove"). Returns
-    ``(True, "")`` or ``(False, <reason>)``.
-
-    Fails fast rather than waiting. Staleness is judged by PID LIVENESS, never
-    by elapsed time: a lock whose recorded owner is provably dead is reclaimed
-    once, an unreadable owner is never stolen, and ``pid_alive``'s "cannot tell"
-    answer keeps the lock. The reason names the holder's pid and operation."""
-    from localm.instances import pid_alive
+    ``(True, "")`` or ``(False, <reason>)``. Fails fast rather than waiting; the
+    system drops the lock of a process that ends."""
+    global _held_lock
     lock = _update_lock_path()
-    for attempt in (1, 2):
-        try:
-            lock.parent.mkdir(parents=True, exist_ok=True)
-            os.mkdir(str(lock))                      # ATOMIC: creates or raises
-        except FileExistsError:
-            pid, held_op = _lock_holder(lock)
-            if pid is not None and not pid_alive(pid):
-                logger.debug("reclaiming stale comfy-%s lock from dead pid %s", held_op, pid)
-                try:
-                    shutil.rmtree(str(lock))
-                except OSError as e:
-                    return False, (f"An earlier ComfyUI {held_op} left a lock at {lock} "
-                                   f"that could not be cleared ({e}). Remove that "
-                                   "folder and try again.")
-                if attempt == 1:
-                    continue
-                return False, f"Another ComfyUI {held_op} is already running."
-            if pid is None:
-                return False, (f"A ComfyUI {held_op} lock exists at {lock} but its owner "
-                               f"could not be read. If no {held_op} is running, remove "
-                               "that folder and try again.")
-            return False, (f"Another ComfyUI {held_op} is already running (process {pid}). "
-                           "Wait for it to finish, then try again.")
-        except OSError as e:
-            return False, f"Could not take the ComfyUI {op} lock at {lock}: {e}"
-        try:
-            (lock / _LOCK_OWNER).write_text(
-                json.dumps({"pid": os.getpid(), "op": op}), encoding="utf-8")
-        except OSError as e:
-            logger.debug("could not write comfy-%s lock owner: %s", op, e)
-        return True, ""
-    return False, f"Another ComfyUI {op} is already running."
+    try:
+        held = storekit.take_process_lock(lock, _lock_holder_pid)
+    except OSError as e:
+        return False, f"Could not take the ComfyUI {op} lock at {lock}: {e}"
+    if held is None:
+        return False, ("Another ComfyUI update or removal is already running. "
+                       "Wait for it to finish, then try again.")
+    _held_lock = held
+    return True, ""
 
 
 def _release_update_lock() -> None:
-    """Drop the managed-checkout lock. Never raises; a leftover lock is reclaimed
-    by the next caller once its recorded pid is dead."""
-    try:
-        shutil.rmtree(str(_update_lock_path()))
-    except OSError as e:
-        logger.debug("could not remove comfy lock: %s", e)
+    """Drop the managed-checkout lock, when this process holds it."""
+    global _held_lock
+    if _held_lock is not None:
+        _held_lock.release()
+        _held_lock = None
 
 
 def remove_managed_comfy(with_models: bool = False) -> tuple:

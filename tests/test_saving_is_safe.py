@@ -46,8 +46,6 @@ JSON_MARKS = {
         (1, 'Writes the conversion record to a part file, then puts it in place with os.replace.'),
     'localm/media/koboldcpp/runtime.py _install':
         (1, 'Writes the runtime marker into a staging folder inside a fresh scratch folder, before that folder is put in place.'),
-    'localm/media/managed_comfy.py _acquire_update_lock':
-        (1, 'The owner record of a lock folder: still written in place; one cut short holds the lock until removed.'),
     'localm/media/managed_comfy_fresh.py _write_fresh_marker':
         (1, 'The marker is written into a ComfyUI folder that this setup created (it refuses an existing one), after all install steps are done.'),
     'localm/media/managed_comfy_provision.py _write_marker':
@@ -96,8 +94,6 @@ JSON_MARKS = {
         (1, "If the write fails the build's own CPU backend is put back, and a marker cut short reads as no overlay."),
     'localm/setup_llama/rocm_cpu.py _record_overlay_attempt':
         (1, 'cpu_overlay_failed reads a cut marker as no failed attempt, so rocm_build_is_current is false and the next provision tries the overlay and writes the marker again.'),
-    'localm/setup_llama/runtime_dir.py _provisioning_lock':
-        (1, 'The owner record of a lock folder: still written in place; one cut short holds the lock until removed.'),
     'localm/start_repair.py write_spare':
         (1, 'Writes the state file into a freshly built spare folder that is renamed into place afterwards.'),
     'localm/start_repair_run.py report':

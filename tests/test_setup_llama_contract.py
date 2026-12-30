@@ -34,6 +34,7 @@ from types import SimpleNamespace
 
 import click
 import pytest
+from filelock import FileLock
 from click.testing import CliRunner
 
 import localm.setup_llama as sl
@@ -1808,27 +1809,30 @@ def test_other_http_statuses_are_worded_by_meaning(world, status, fragment):
     assert "flaky" not in r.text
 
 
-@pytest.mark.parametrize("owner, message", [
-    ("live", "Cannot provision the runtime right now: Another setup-llama run is already "
-             "provisioning the runtime (process {pid}). Wait for it to finish, then try again."),
-    ("unreadable", "Cannot provision the runtime right now: A provisioning lock exists at {lock} "
-                   "but its owner could not be read. If no setup-llama run is in progress, "
-                   "remove that folder and try again."),
-])
-def test_a_held_provisioning_lock_leaves_the_install_untouched(world, owner, message):
+@pytest.mark.parametrize("holder", ["this version", "an older version"])
+def test_a_held_provisioning_lock_leaves_the_install_untouched(world, monkeypatch, holder):
+    message = ("Cannot provision the runtime right now: Another setup-llama run is already "
+               "provisioning the runtime. Wait for it to finish, then try again.")
     world.seed_target("llama.dll", marker="cpu b1")
     lock = world.lib.parent / "lib.setup.lock"
-    lock.mkdir()
-    if owner == "live":
-        (lock / "owner.json").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    if holder == "an older version":
+        lock.mkdir()
+        (lock / "owner.json").write_text(json.dumps({"pid": 424242}), encoding="utf-8")
+        monkeypatch.setattr("localm.procs.list", lambda *a, **k: [SimpleNamespace(pid=424242)])
+        held = None
+    else:
+        held = FileLock(str(world.lib.parent / "lib.setup.flock"))
+        held.acquire(timeout=0)
     _upstream_win_vulkan(world)
     r = world.invoke("--backend", "vulkan")
     assert r.exit_code == 1
-    assert message.format(pid=os.getpid(), lock=lock) in r.text
+    assert message in r.text
     assert world.files() == [".localm-backend", "llama.dll"]
     assert world.marker() == "cpu b1\n"
     assert world.requests == []
-    assert lock.is_dir()
+    assert lock.is_dir() is (holder == "an older version")
+    if held is not None:
+        held.release()
 
 
 # --------------------------------------------------------------------------- #

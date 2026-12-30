@@ -713,10 +713,7 @@ export const REMEDIES = {
     { "to": "why.notNow", "says": [
       "Cannot provision the runtime right now"] },
     { "to": "why.busy", "says": [
-      "Another setup-llama run is already provisioning the runtime (process {count}). Wait for it to finish, then try again",
       "Another setup-llama run is already provisioning the runtime. Wait for it to finish, then try again"] },
-    { "to": "why.leftLock", "says": [
-      "A provisioning lock exists at {path} but its owner could not be read. If no setup-llama run is in progress, remove that folder and try again"] },
     { "to": "why.downloadFailed", "says": [
       "Download failed"] },
     { "to": "why.refused", "says": [

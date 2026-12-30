@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import stat
 import sys
 import threading
@@ -1006,6 +1007,50 @@ def _lock_token(pid: int, nonce: str) -> bytes:
         start = host = None
     tail = json.dumps(start, separators=(",", ":"), sort_keys=True) if start else ""
     return f"{pid}:{nonce}:{host or ''}:{tail}".encode("ascii")
+
+
+def take_process_lock(folder: Path, holder_of: Callable[[Path], Optional[int]]):
+    """Take, without waiting, the lock between processes that stands for *folder*: the
+    file ``<folder without .lock>.flock`` beside it, locked by the system, which drops
+    the lock when its holder ends. Returns the held lock (end it with ``release()``), or
+    None when another holds it. Raises OSError.
+
+    *folder* is the lock folder localm up to 0.3.7 makes. While a running localm process
+    of this install owns it (*holder_of* reads its pid), the lock counts as held; else
+    the folder is removed. No such folder is made."""
+    from filelock import FileLock, Timeout
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(str(folder.with_name(folder.name.removesuffix(".lock") + ".flock")),
+                    thread_local=False)
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return None
+    try:
+        if folder.is_dir():
+            if _runs_here(holder_of(folder)):
+                lock.release()
+                return None
+            shutil.rmtree(folder)
+    except OSError:
+        lock.release()
+        raise
+    return lock
+
+
+def _runs_here(pid: Optional[int]) -> bool:
+    """Whether *pid* is another running localm process of this install. Where the running
+    processes cannot be listed, any running process with that pid counts."""
+    if pid is None or pid == os.getpid():
+        return False
+    from localm import procs
+    try:
+        running = procs.list()
+    except OSError:
+        running = []
+    if running:
+        return any(entry.pid == pid for entry in running)
+    return procid.pid_alive(pid)
 
 
 def _lock_holder_state(raw: bytes) -> str:
