@@ -30,13 +30,14 @@ const _KEPT_MS = 5 * 60 * 1000;      // how long the server keeps an entry
 const _typed = new Set();
 let _mediaChanged = false;
 
+// Only what the person did counts, not events the page sends itself.
 function _noteChange(e) {
   const node = e.target;
-  if (!node || !node.matches || !node.matches("input, textarea, select")) return;
-  if (node.id === "chat-input" || _BOXES.includes(node.id)) return;
+  if (!e.isTrusted || !node.matches || !node.matches("input, textarea, select")) return;
+  if (node.id === "chat-input" || _BOXES.includes(node.id) || /search|filter/i.test(node.id)) return;
   if (node.closest(_MEDIA_VIEWS)) { _mediaChanged = true; return; }
   if (node.closest("#view-settings, #params")) return;
-  if (node.matches(_TEXT_FIELDS) && !/search|filter/i.test(node.id)) _typed.add(node);
+  if (node.matches(_TEXT_FIELDS)) _typed.add(node);
 }
 document.addEventListener("input", _noteChange, true);
 document.addEventListener("change", _noteChange, true);
@@ -59,8 +60,7 @@ export function wouldLose() {
  *  nothing: the server has confirmed it, or there was nothing to give. */
 async function _handOver() {
   try {
-    if (!chat.privacy && !(await flushDrafts())) return false;
-    const held = tabChatState();
+    const held = tabChatState(await flushDrafts());
     const boxes = {};
     for (const id of _BOXES) if ($(id) && $(id).value) boxes[id] = $(id).value;
     if (!held && !Object.keys(boxes).length) return true;
@@ -90,8 +90,9 @@ export async function reloadKeeping() {
 }
 
 function _apply(held) {
-  if (held.chat) restoreTabChatState(held.chat);
-  const boxes = held.boxes || {};
+  const state = held && held.chat;
+  if (state) restoreTabChatState(state);
+  const boxes = (held && held.boxes) || {};
   for (const [id, text] of Object.entries(boxes)) {
     const box = $(id);
     if (!box) continue;
@@ -99,7 +100,7 @@ function _apply(held) {
     box.dispatchEvent(new window.Event("input", { bubbles: true }));
   }
   return Object.entries(boxes).every(([id, text]) => $(id) && $(id).value === text)
-    && (held.chat?.conversations || []).every((c) => chat.conversations.some((x) => x.id === c.id));
+    && (state?.conversations || []).every((c) => chat.conversations.some((x) => x.id === c.id));
 }
 
 /** Take back what a reload handed over. The server forgets it only after this
@@ -110,16 +111,24 @@ export async function restoreHandover() {
   try { id = sessionStorage.getItem(HANDOVER_KEY); } catch { return; }
   if (!id) return;
   const url = `/api/handover/${encodeURIComponent(id)}`;
-  for (const until = Date.now() + _KEPT_MS; Date.now() < until;) {
+  let held;
+  for (const until = Date.now() + _KEPT_MS; held === undefined && Date.now() < until;) {
     try {
       const r = await fetch(url, { method: "POST", headers: authHeaders() });
       if (r.status === 404) break;
-      if (r.ok) {
-        if (_apply(await r.json())) await fetch(url, { method: "DELETE", headers: authHeaders() });
-        break;
-      }
-    } catch { /* asked again */ }
-    await new Promise((resolve) => setTimeout(resolve, _RETRY_MS));
+      if (r.ok) held = await r.json();
+    } catch { /* the answer did not arrive whole: asked again */ }
+    if (held === undefined) await new Promise((resolve) => setTimeout(resolve, _RETRY_MS));
+  }
+  if (held !== undefined) {
+    try {
+      // Not all of it arrived: the server and the id keep it for another load.
+      if (!_apply(held)) return;
+      await fetch(url, { method: "DELETE", headers: authHeaders() });
+    } catch (e) {
+      console.warn("localm: what was handed over could not be restored:", e && e.name);
+      return;
+    }
   }
   try { sessionStorage.removeItem(HANDOVER_KEY); } catch { /* it names nothing by now */ }
 }

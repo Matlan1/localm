@@ -3037,29 +3037,33 @@ function saveDraftsNow() {
 }
 
 /** Write what is typed, attached and queued to the draft store now. Resolves
- *  true once it is written, false when it could not be. */
+ *  true once it is written; false in privacy mode, without a draft store, or
+ *  when the write failed. */
 export async function flushDrafts() {
-  settlePendingScopedWrites();
+  if (chat.privacy || !_draftsRestored || !draftStore.available()) return false;
   saveDraftsNow();
   for (let i = 0; i < 200 && _pendingDraftSave; i++) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   await _draftChain;
-  return !_pendingDraftSave && !_draftWarned;
+  return !chat.privacy && !_pendingDraftSave && !_draftWarned && !_draftsDead;
 }
 
 /** What of the chat only this tab holds: the chats no store keeps, the drafts
  *  and queued messages the draft store does not keep, and which chat is open.
- *  null when there is nothing. */
-export function tabChatState() {
-  const stored = (id) => !chat.privacy && convPersistable(chat.conversations.find((c) => c.id === id));
+ *  *inStore* is what flushDrafts() answered. null when there is nothing. */
+export function tabChatState(inStore) {
+  const of = (id) => chat.conversations.find((c) => c.id === id);
   const conversations = chat.conversations.filter((c) => !c._meta && (chat.privacy || c.tabOnly) &&
     ((c.messages || []).length || (c.branches || []).length || c.params || c.title !== "New chat"));
   const drafts = [];
-  const add = (id, d) => { if (!draftIsEmpty(d) && (d.held || !stored(id))) drafts.push([id, d]); };
+  const add = (id, d) => {
+    const kept = inStore && !d.held && (of(id) ? convPersistable(of(id)) : id === null);
+    if (!draftIsEmpty(d) && !kept) drafts.push([id, d]);
+  };
   add(_composerOwner, liveDraft());
   for (const [id, d] of _drafts) add(id, d);
-  const queue = chat.queue.filter((q) => q.held || !stored(q.convId));
+  const queue = chat.queue.filter((q) => !(inStore && convPersistable(of(q.convId))));
   if (!conversations.length && !drafts.length && !queue.length) return null;
   return { conversations, drafts, queue, activeId: chat.activeId };
 }

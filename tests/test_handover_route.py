@@ -68,6 +68,26 @@ def test_only_the_same_key_gets_it(client):
     assert client.post(f"/api/handover/{ident}", headers=_as()).status_code == 200
 
 
+def test_each_tab_has_its_own(client):
+    first, second = _keep(client, body=b"one").json()["id"], _keep(client, body=b"two").json()["id"]
+
+    assert first != second
+    assert client.post(f"/api/handover/{second}", headers=_as()).content == b"two"
+    assert client.post(f"/api/handover/{first}", headers=_as()).content == b"one"
+
+
+def test_it_goes_with_the_key_that_gave_it(client):
+    made = auth.create_key("phone", [S.CONFIG_READ])
+    mine = _keep(client).json()["id"]
+    assert _keep(client, made["key"]).status_code == 200
+    assert len(client.app.state.handover) == 2
+
+    auth.revoke_key(made["id"])
+    client.post(f"/api/handover/{mine}", headers=_as())
+
+    assert list(client.app.state.handover) == [mine]
+
+
 def test_it_goes_after_its_time(client, monkeypatch):
     monkeypatch.setattr(handover, "KEEP_S", 0.05)
     ident = _keep(client).json()["id"]
@@ -86,7 +106,8 @@ def test_size_and_number_are_bounded(client, monkeypatch):
     assert _keep(client).status_code == 429
 
 
-def test_nothing_of_it_reaches_the_disk_or_the_log(client, caplog):
+def test_nothing_of_it_reaches_the_disk_or_the_log(client, caplog, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "full")
     caplog.set_level(logging.DEBUG)
     ident = _keep(client).json()["id"]
     client.post(f"/api/handover/{ident}", headers=_as())

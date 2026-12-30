@@ -19,6 +19,7 @@ import time
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
+from localm import auth
 from localm.debuglog import logger
 from localm.inference.http_server import _require_auth, principal_id
 
@@ -30,14 +31,24 @@ MAX_BYTES = 32 * 1024 * 1024
 MAX_HELD = 8
 
 
+def _key_gone(owner) -> bool:
+    """True when the key *owner* stands for no longer works. A keystore that could
+    not be read answers False."""
+    return (owner is not None and not auth.is_owner_identity(owner)
+            and auth.key_hash_live_checked(owner) is False)
+
+
 def _held(app) -> dict:
     """``{id: (principal, body, expires)}`` of the entries still kept."""
     store = getattr(app.state, "handover", None)
     if store is None:
         store = app.state.handover = {}
     now = time.monotonic()
-    for ident in [i for i, (_, _, expires) in store.items() if expires <= now]:
-        _drop(store, ident, "expired")
+    for ident, (owner, _, expires) in list(store.items()):
+        if expires <= now:
+            _drop(store, ident, "expired")
+        elif _key_gone(owner):
+            _drop(store, ident, "its key no longer works")
     return store
 
 
