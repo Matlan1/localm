@@ -125,7 +125,9 @@ def test_nothing_of_it_reaches_the_disk_or_the_log(client, caplog, monkeypatch):
     client.post(f"/api/handover/{ident}", headers=_as())
     client.delete(f"/api/handover/{ident}", headers=_as())
 
-    assert WORDS not in caplog.text and "handover: kept" in caplog.text
+    said = [f"{r.name} {r.levelname}: {r.getMessage()[:600]}" for r in caplog.records
+            if WORDS in r.getMessage()]
+    assert said == [] and "handover: kept" in caplog.text
     written = [p for p in Path(client.home).rglob("*")
                if p.is_file() and WORDS.encode() in p.read_bytes()]
     assert written == []
