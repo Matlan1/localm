@@ -480,7 +480,8 @@ def asks_for_change(text: str) -> bool:
                     continue
                 if prev in _CHANGE_NOUN_CONTEXT:
                     continue
-                if word == "code" and k != first:
+                if word in _CHANGE_AT_START and k != first and not (
+                        word != "code" and prev in ("and", "then") and words[k + 1:k + 2] and words[k + 1] in _THINGS):
                     continue
                 if k == first and _is_statement_subject(words[k + 1:]):
                     continue
@@ -634,6 +635,10 @@ _CHANGE_VERBS = frozenset({
     "develop", "extend", "replace", "insert", "apply", "port", "convert",
     "finish", "complete", "rename", "delete", "remove", "drop", "bump",
 })
+# Those that tell to change something only where a clause starts, or, but for "code", between
+# "and" or "then" and a word that points at a thing ("read a.py and remove the flag").
+_CHANGE_AT_START = frozenset({"code", "delete", "remove", "drop", "bump"})
+_THINGS = frozenset({"the", "a", "an", "this", "that", "these", "those", "it", "them", "all", "any", "every", "its", "my", "our", "unused"})
 # Words right before a change word that make it a noun, a participle of a
 # description or part of a question ("the update", "was added", "where users
 # create").

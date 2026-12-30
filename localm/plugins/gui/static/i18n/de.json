@@ -751,6 +751,7 @@
   "coder.final.noneFailed": "die Tests liefen und keiner schlug fehl",
   "coder.final.notTested": "nicht getestet: {why}",
   "coder.final.taken": "aber in {files} wurden Prüfungen entfernt oder abgeschaltet",
+  "coder.final.takenAlone": "in {files} wurden Prüfungen entfernt oder abgeschaltet",
   "coder.final.weaker.one": "aber {files} wurde nach dem Fehlschlag geändert",
   "coder.final.weaker.other": "aber {files} wurden nach dem Fehlschlag geändert",
   "coder.final.changed": "geändert: {files}",

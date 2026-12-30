@@ -927,7 +927,8 @@ export function finalLine(ev) {
     parts.push(passed ? t(unnamed ? "coder.final.noneFailed" : "coder.final.testsPass") : t("coder.final.notTested", {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
-  if (ev.ok && parts.length && (weaker.length || taken.length)) {
+  if (ev.ok && !parts.length && taken.length) parts.push(t("coder.final.takenAlone", { files: fewNames(taken) }));
+  else if (ev.ok && parts.length && (weaker.length || taken.length)) {
     const said = [parts.pop(), ...(taken.length ? [t("coder.final.taken", { files: fewNames(taken) })] : []), ...(weaker.length ? [
       tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })] : [])].join(", ");
     parts.push(touched.length ? t("coder.final.checkChanges", { said, files: fewNames(touched) }) : said);

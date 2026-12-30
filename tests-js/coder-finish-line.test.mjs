@@ -42,6 +42,8 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, tests pass, but test_calc.py was changed after it failed: check that the changes in test_calc.py:3 are what you asked for"],
   ["green, checks taken out", "finished", { passed: true, taken: ["test_calc.py"] },
     "warning | Task finished, tests pass, but checks were removed or switched off in test_calc.py"],
+  ["checks taken out, no test ran", "finished", { taken: ["test_calc.py"] },
+    "warning | Task finished, checks were removed or switched off in test_calc.py"],
   ["green, checks taken out and another changed", "finished", { passed: true, taken: ["a.py"], weaker: ["b.py"], touched: ["b.py:3"] },
     "warning | Task finished, tests pass, but checks were removed or switched off in a.py, but b.py was changed after it failed: check that the changes in b.py:3 are what you asked for"],
   ["green, two changed tests", "finished", { passed: true, weaker: ["test_a.py", "test_b.py"] },

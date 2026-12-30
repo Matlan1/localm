@@ -4,6 +4,7 @@ that was made and thrown away within the task costs no round."""
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,10 @@ def test_checks_taken_out_of_a_test_nobody_ran_are_said(tmp_path, step):
     agent, answer, backend = _go(tmp_path, [_write(_RIGHT + "# seen\n"), step, "Done.", "Done."], files=files)
     assert _SAID in answer and agent._run_end.tests()["taken"] == ["test_calc.py"] and agent.last_run_ok
     assert not any("[tests weakened]" in text for text in _texts(agent, "user"))
+
+
+_OWN = "from calc import add\n\n\ndef test_a():\n    assert add(1, 1) == 3\n\n\ndef test_b():\n    assert add(1, 1) == 4\n"
+_GONE = _python("import os; os.remove('test_own.py')")
 
 
 def _record(folder, files):
@@ -63,7 +68,10 @@ def test_a_test_that_is_switched_off_counts(tmp_path):
     {"test_calc": None, "test_more": _TWO},
     {"test_calc": _TWO.replace("    assert add(1, 2) == 3\n", ""), "test_two": "def test_two():\n    assert 1 + a == 2\n    assert add(1, 2) == 3\n"},
     {"calc": "def add(a, b):\n    return b + a\n"},
-], ids=["another value", "one more", "the file has another name", "one went to another test", "only the code"])
+    {"test_calc": "import pytest\n@pytest.mark.parametrize('a, b, c', [(1, 2, 3), (2, 2, 4)])\ndef test_add(a, b, c):\n    assert add(a, b) == c\n"},
+    {"test_calc": "from helper import check\ndef test_add():\n    check()\n", "helper": _TWO.replace("test_add", "check")},
+    {"test_calc": _TWO + "\n\n@pytest.mark.skipif(True, reason='x')\ndef test_new():\n    assert add(0, 0) == 0\n"},
+], ids=["another value", "one more", "the file has another name", "one went to another test", "only the code", "one table", "a helper", "a new test that is skipped"])
 def test_what_takes_no_check_away_is_not_said(tmp_path, files):
     assert _taken(_record(tmp_path, {**_FILES, "test_two.py": "def test_two():\n    assert 1 + a == 2\n"}), **files) == []
 
@@ -77,13 +85,43 @@ def test_an_unchanged_test_is_read_once_for_all_tasks(tmp_path, monkeypatch):
     assert not read and _taken(tests, test_calc="def test_add():\n    pass\n") == ["test_calc.py"]
 
 
+def test_a_skip_with_another_reason_is_no_new_one(tmp_path):
+    skipped = "import pytest\n@pytest.mark.skip(reason='a')\n" + _TWO
+    assert _taken(_record(tmp_path, {"test_calc.py": skipped}), test_calc=skipped.replace("'a'", "'b'")) == []
+
+
+def test_too_many_changed_tests_are_not_compared(tmp_path, monkeypatch):
+    tests = _record(tmp_path, _FILES)
+    monkeypatch.setattr(session_tests, "_MOST_COMPARED", 0)
+    assert _taken(tests, test_calc="") == []
+
+
+def test_an_ignored_test_of_the_person_is_not_called_made_here(tmp_path):
+    for args in (["init", "-q"], ["config", "core.excludesFile", ""]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    files = {".gitignore": "test_own.py\n", "calc.py": _RIGHT, "test_own.py": _OWN}
+    agent, answer, _ = _go(tmp_path, [_sh(f"{_PYTEST} test_own.py"), _GONE, "Done.", "It was wrong."], files=files)
+    assert "was made in this task" not in answer and "test_own.py failed (2 tests) and is no longer there: " in answer
+    assert any("[tests weakened]" in text for text in _texts(agent, "user"))
+
+
+def test_a_run_of_a_sub_agent_brings_its_number(tmp_path):
+    mine, child = _record(tmp_path, _FILES), SessionTests(tmp_path)
+    child.begin()
+    (tmp_path / "test_own.py").write_text(_OWN, encoding="utf-8")
+    red = "FAILED test_own.py::test_a - assert 2 == 3\nFAILED test_own.py::test_b - assert 2 == 4\n2 failed in 0.1s\n"
+    child.record("run_shell", {"command": "pytest test_own.py"}, {"state": "failed", "detail": "exit 1"}, red)
+    mine.failures["test_own.py"] = 7
+    mine.take_over(child)
+    (tmp_path / "test_own.py").unlink()
+    assert mine.failures["test_own.py"] == 2 and mine.thrown_away() == {"test_own.py"}
+
+
 def test_more_test_text_than_is_kept_says_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(session_tests, "_MOST_KEPT", 10)
     assert _taken(_record(tmp_path, _FILES), test_calc="") == []
 
 
-_OWN = "from calc import add\n\n\ndef test_a():\n    assert add(1, 1) == 3\n\n\ndef test_b():\n    assert add(1, 1) == 4\n"
-_GONE = _python("import os; os.remove('test_own.py')")
 
 
 def test_a_test_made_and_thrown_away_in_the_task_costs_no_round(tmp_path):

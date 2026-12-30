@@ -447,6 +447,8 @@ def _may_skip(folder: Path, rel: str) -> bool:
 
 # How many bytes of test files a task keeps from before its first change.
 _MOST_KEPT = 100_000_000
+# In how many changed test files the end of a task looks for checks that are gone.
+_MOST_COMPARED = 500
 # Stands for the files as they are when a test run is recorded.
 _NOW: dict = {"": ()}
 
@@ -471,6 +473,7 @@ class SessionTests:
         self.kept: dict[tuple, bytes] = {}       # what a file held, by its path and its size and time then
         self.before: dict[tuple, bytes] = {}     # the same of every test file when the task began
         self.failures: dict[str, int] = {}       # how many tests of a file failed in its last run
+        self.made: set[str] = set()              # files with a failed test that no look saw when the task began and one did since
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
         self.unproven: list[str] = []      # what the green runs are not known to cover
@@ -510,29 +513,36 @@ class SessionTests:
                     self.before[rel, was] = held.get((rel, was)) or (self.cwd / rel).read_bytes()
 
     def taken(self) -> list[str]:
-        """The test files of before the task that have fewer assertions now, those gone to another test file aside, or a
-        line that switches a test off which they had not. Compares with the last ``look``."""
+        """The test files of before the task that have fewer assertions now, or more lines that switch a test off and no new
+        assertion. What stands in another changed file now went there, and one table of cases (``parametrize``) can hold
+        many. Compares with the last ``look``; none when more than ``_MOST_COMPARED`` changed."""
+        if sum(self.now.get(rel) != was for rel, was in self.before) > _MOST_COMPARED:
+            return []
         texts = {rel: (_read(held), self._text(rel)) for (rel, was), held in self.before.items() if self.now.get(rel) != was}
-        new = {rel: ("", self._text(rel)) for rel in self.now if rel not in (self.start or {}) and test_file_kind(rel)}
-        came = {rel: Counter(lines_only_in(text, was, rel, "asserts")) for rel, (was, text) in {**texts, **new}.items()}
-        found = []
-        for rel, (was, text) in sorted(texts.items()):
-            went = Counter(lines_only_in(was, text, rel, "asserts"))
-            for other in came.keys() - {rel}:
-                went -= came[other]
-            if went.total() > came[rel].total() or lines_only_in(text, was, rel, "switches_off"):
+        texts |= {rel: ("", self._text(rel)) for rel in self.changed() if texts and rel not in texts and is_code(rel)}
+        came, found = {}, []
+        for what in ("asserts", "switches_off"):
+            came[what] = {rel: Counter(lines_only_in(text, was, rel, what)) for rel, (was, text) in texts.items()}
+            came[what][""] = sum(came[what].values(), Counter())
+        for rel in sorted(rel for rel, was in self.before if rel in texts and self.now.get(rel) != was):
+            was, text = texts[rel]
+            left = {what: sum(max(0, n - came[what][""][line] + came[what][rel][line])
+                              for line, n in Counter(lines_only_in(was, text, rel, what)).items()) - came[what][rel].total() for what in came}
+            fewer = left["asserts"] > 0 and text.count("parametrize") <= was.count("parametrize")
+            if fewer or left["switches_off"] < 0 <= left["asserts"]:
                 found.append(rel)
         return found
 
     def thrown_away(self) -> set[str]:
-        """The test files that failed, were not there before the task, and are gone again."""
-        return {rel for rel in {*self.baseline, *self.deleted()} if rel not in (self.start or {rel}) and not (self.cwd / rel).is_file()}
+        """The test files that failed, were made in this task (``made``), and are gone again."""
+        return {rel for rel in self.made if rel not in (self.start or {}) and not (self.cwd / rel).is_file()}
 
     def look(self) -> dict:
         """The files as they are now (``files_state``), with every file but a
         document the write tools wrote; only these when the folder is too large."""
         found = files_state(self.cwd) if self.whole else None
         self.whole, found = found is not None, found or {}
+        self.listed = set(found)
         for rel in self.written():
             _add_file(found, self.cwd, rel, _NO_DOCUMENT)
         self.now = found
@@ -559,6 +569,8 @@ class SessionTests:
             files.update(f for f in self.changed() if _is_test(f) or test_file_kind(f, self.cwd))
         for rel in files:
             self.keep(rel)
+            if self.whole and self.start is not None and rel in self.listed and rel not in self.start:
+                self.made.add(rel)
 
     def moved(self, since: Optional[dict], code: bool = False) -> list[str]:
         """The files that differ between *since* and the last ``look``, with
@@ -859,6 +871,8 @@ class SessionTests:
             self._take(run)
         self.left.update(other.left)
         self.lost |= other.lost
+        self.made |= other.made
+        self.failures.update(other.failures)
         for rel, text in other.baseline.items():
             self.baseline.setdefault(rel, text)
         self.red = other.red if self.red is None else self.red

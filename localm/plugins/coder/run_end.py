@@ -194,7 +194,9 @@ class RunEnd:
                 said.append(NONE_FAILED if facts.unnamed else "tests pass")
             elif facts.not_tested:
                 said.append(f"not tested: {facts.not_tested}")
-        if self.end == FINISHED and said and (facts.weaker or facts.taken):
+        if self.end == FINISHED and facts.taken and not said:
+            said.append(checks_taken(facts.taken))
+        elif self.end == FINISHED and said and (facts.weaker or facts.taken):
             said[-1] += ", but " + ", and ".join([*([checks_taken(facts.taken)] if facts.taken else []), *(
                 [changed_after_failing(facts.weaker)] if facts.weaker else [])]) + (
                 f": check that the changes in {', '.join(facts.touched)} are what you asked for" if facts.touched else "")

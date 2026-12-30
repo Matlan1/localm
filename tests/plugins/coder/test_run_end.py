@@ -55,6 +55,7 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
     (Facts(tests_pass=True, taken=("a", "b", "c", "d"), weaker=("e",)), FINISHED,
      "[tests pass, but checks were removed or switched off in a, b, c and 1 more, and e was changed after it failed]"),
     (Facts(red=("test_a",), taken=("a.py",)), TESTS_FAIL, "[tests fail: test_a]"),
+    (Facts(taken=("a.py",)), FINISHED, "[checks were removed or switched off in a.py]"),
     (Facts(tests_pass=True, weaker=("a", "b")), FINISHED, "[tests pass, but a and b were changed after they failed]"),
     (Facts(tests_pass=True, weaker=("a", "b", "c", "d", "e")), FINISHED,
      "[tests pass, but a, b, c and 2 more were changed after they failed]"),
