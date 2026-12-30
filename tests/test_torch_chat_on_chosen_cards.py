@@ -27,7 +27,8 @@ def cards(monkeypatch):
     """``cards(free per card in GB, uuids=True, **choice)``: a computer with these equal cards."""
     monkeypatch.setattr(card_use, "_entered", False)
     monkeypatch.setattr(_hf_worker, "_CARDS", None)
-    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    # PyTorch counts as not loaded for card_use alone; the rest of the process keeps its own.
+    monkeypatch.setattr(card_use, "sys", SimpleNamespace(modules={k: v for k, v in sys.modules.items() if k != "torch"}))
     for name in (CUDA, HIP):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
