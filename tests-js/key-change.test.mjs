@@ -169,7 +169,7 @@ test("what a key remembered is deleted only after a yes that names key and numbe
   p.el("key-forget").onclick();
   await settle();
   assert.equal(p.el("modal-title").textContent, 'Delete what was remembered with "phone"?');
-  assert.match(p.el("modal-body").textContent, /12 memories are deleted for good/);
+  assert.match(p.el("modal-body").textContent, /12 memories are deleted\. They only come back if/);
   press(p, "Cancel");
   await settle();
   assert.deepEqual(deleted(), []);
