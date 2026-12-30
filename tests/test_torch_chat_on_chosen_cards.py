@@ -1,0 +1,267 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Transformers and ExLlama models lie on the chosen graphics cards only, each with its part."""
+
+import json
+import os
+import re
+import struct
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+import localm.config as cfg
+from localm import card_code, card_use, discover
+from localm.inference.backends import _hf_worker, hf
+from localm.plugins.builtin.exllama import backend as exl
+from localm.plugins.builtin.exllama import worker as exl_worker
+
+GB = 1024 ** 3
+CUDA, HIP = "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"
+
+
+@pytest.fixture
+def cards(monkeypatch):
+    """``cards(free per card in GB, uuids=True, **choice)``: a computer with these equal cards."""
+    monkeypatch.setattr(card_use, "_entered", False)
+    monkeypatch.setattr(_hf_worker, "_CARDS", None)
+    modules = dict(sys.modules)
+    modules.pop("torch", None)
+    monkeypatch.setattr(sys, "modules", modules)
+    for name in (CUDA, HIP):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
+
+    def make(*free, uuids=True, status=discover.GPU_PROBE_OK, numbering=None, **choice):
+        listed = [{"index": i, "name": "RTX A4000", "free": f * GB, "total": 24 * GB, "pci_bus_id": 0x41 + i,
+                   **({"numbering": numbering} if numbering else {})} for i, f in enumerate(free)]
+        asked = []
+
+        def list_gpus(*a, return_status=False, **k):
+            asked.append(1)
+            return (list(listed), status) if return_status else list(listed)
+        monkeypatch.setattr(discover, "list_gpus", list_gpus)
+        monkeypatch.setattr(card_code, "nvidia_ids",
+                            lambda: {0x41 + i: f"GPU-{i}" for i in range(len(free))} if uuids else {})
+        monkeypatch.setattr(cfg, "load_config", lambda: {"vram_overhead_mb": 0, **choice})
+        return asked
+    return make
+
+
+# --- which cards --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("choice, chosen, shares", [
+    ({}, [], []),
+    ({"gpu_split_indices": [2]}, [2], [None]),
+    ({"main_gpu_index": 1}, [1], [None]),
+    ({"gpu_split_indices": [2, 0], "main_gpu_index": 1}, [2, 0], [None, None]),
+    ({"gpu_split_indices": [2, 0], "gpu_split_ratios": [3, 1]}, [2, 0], [3, 1]),
+    ({"gpu_split_indices": [2, 0], "gpu_split_ratios": [3]}, [2, 0], [None, None]),
+    ({"gpu_split_indices": [2, 9, 0], "gpu_split_ratios": [3, 5, 1]}, [2, 0], [3, 1]),
+    ({"gpu_split_indices": [9]}, [], []),
+])
+def test_the_cards_of_a_pytorch_model(cards, choice, chosen, shares):
+    asked = cards(9, 9, 9, **choice)
+    found, env = discover.torch_cards("cuda")
+    assert ([c["index"] for c in found], [c["share"] for c in found]) == (chosen, shares)
+    assert env == ({CUDA: ",".join(f"GPU-{i}" for i in chosen)} if chosen else None)
+    assert choice or asked == [], "without a choice no card is asked"
+
+
+def test_on_a_rocm_build_the_cards_are_named_by_their_place(cards, monkeypatch):
+    cards(9, 9, 9, 9, uuids=False, gpu_split_indices=[3, 1])
+    monkeypatch.setenv(HIP, "4,5,6,7")
+    assert discover.torch_cards("rocm")[1] == {HIP: "7,5"}
+
+
+@pytest.mark.parametrize("state, said", [
+    ({"status": discover.GPU_PROBE_TIMEOUT}, "no fresh GPU reading"),
+    ({"numbering": discover.GPU_NUMBERING_NVIDIA_SMI}, "nvidia-smi numbers the GPUs its own way"),
+])
+def test_cards_that_cannot_be_told_are_not_guessed(cards, caplog, state, said):
+    cards(9, 9, gpu_split_indices=[1], **state)
+    assert discover.torch_cards("cuda") == ([], None)
+    assert said in caplog.text
+
+
+def test_one_card_is_left_alone(cards):
+    cards(9, main_gpu_index=0)
+    assert discover.torch_cards("cuda") == ([], None)
+
+
+def test_the_shares_follow_a_runtime_that_numbers_the_cards_itself(cards, monkeypatch):
+    cards(9, 9, 9, gpu_split_indices=[0, 2], gpu_split_ratios=[3, 1])
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: True)
+    monkeypatch.setattr(discover, "native_gpu_devices", lambda: [
+        {"index": i, "name": "RTX A4000", "device_id": f"0000:{bus}:00.0"} for i, bus in enumerate((43, 41, 42))])
+    found, env = discover.torch_cards("cuda")
+    assert [(c["index"], c["share"]) for c in found] == [(2, 3), (1, 1)] and env == {CUDA: "GPU-2,GPU-1"}
+
+
+# --- how much each gets -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("need, free, shares, caps", [
+    (30, [20, 20, 20], None, [11, 11, 20]),          # as much free, as much to do
+    (30, [40, 10, 10], None, [21, 6, 10]),           # by what each has free
+    (30, [20, 20, 20], [4, 1, 1], [20, 6, 20]),      # by the typed shares, never more than is free
+    (28, [20, 20], [1, 2], [10, 20]),
+    (30, [9, 9, 9], None, None),                     # no room
+    (30, [5, 28, 2], [1, 1, 1], None),               # a card without the room for its part
+    (0, [9, 9], None, None),
+    (30, [0, 0], None, None),
+])
+def test_the_part_of_each_card(need, free, shares, caps):
+    assert card_use.divide(need, free, shares, 1) == caps
+
+
+# --- Transformers -------------------------------------------------------------------------------
+
+def _model(folder: Path, gib: float) -> Path:
+    """A model folder of ten layers whose one weight takes *gib* GiB (a header, no data)."""
+    size = int(gib * GB)
+    header = json.dumps({"w": {"dtype": "BF16", "shape": [size // 2], "data_offsets": [0, size]}}).encode()
+    (folder / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
+    (folder / "config.json").write_text(json.dumps({"num_hidden_layers": 10}), encoding="utf-8")
+    return folder
+
+
+def _torch(*free):
+    fake = MagicMock()
+    fake.cuda.device_count.return_value = len(free)
+    fake.cuda.mem_get_info.side_effect = lambda i: (free[i] * GB, 24 * GB)
+    fake.cuda.get_device_properties.side_effect = lambda i: SimpleNamespace(is_integrated=False)
+    return fake
+
+
+def _gpu_parts(kwargs) -> dict:
+    return {i: round(b / GB, 1) for i, b in kwargs["max_memory"].items() if isinstance(i, int)}
+
+
+@pytest.mark.parametrize("seen, free, map_kind, parts", [
+    ([{"index": 2, "share": 3}, {"index": 0, "share": 1}], (20, 20), "sequential", {0: 9.5, 1: 20.0}),
+    ([{"index": 2, "share": None}, {"index": 0, "share": None}], (15, 5), "sequential", {0: 9.5, 1: 5.0}),
+    ([{"index": 2, "share": None}, {"index": 0, "share": None}], (5, 5), "auto", {0: 5.0, 1: 5.0}),
+    ([{"index": 2, "share": None}], (20,), "auto", {0: 19.5}),
+    (None, (15, 5, 5), "sequential", {0: 8.0, 1: 4.0, 2: 5.0}),
+])
+def test_a_transformers_model_is_divided_over_the_cards_it_sees(cards, monkeypatch, tmp_path, seen, free, map_kind, parts):
+    cards(*free)
+    monkeypatch.setattr(_hf_worker, "_CARDS", seen)
+    kwargs, keep = _hf_worker._placement(_torch(*free), str(_model(tmp_path, 10)), "cuda", None)
+    assert (kwargs["device_map"], _gpu_parts(kwargs), keep) == (map_kind, pytest.approx(parts, abs=0.1), False)
+    assert kwargs["max_memory"]["cpu"] > 0
+
+
+def test_shares_that_cannot_be_kept_are_named(cards, monkeypatch, caplog, tmp_path):
+    cards(9, 9)
+    monkeypatch.setattr(_hf_worker, "_CARDS", [{"index": 0, "share": 1}, {"index": 1, "share": 1}])
+    assert _hf_worker._placement(_torch(9, 9), str(tmp_path), "cuda", None)[0]["device_map"] == "auto"
+    assert "could not be sized" in caplog.text
+
+
+def test_the_transformers_process_narrows_itself_before_pytorch(cards, monkeypatch, tmp_path):
+    cards(9, 9, 9)
+    seen = []
+
+    def torch():
+        seen.append(os.environ.get(CUDA))
+        raise RuntimeError("stop here")
+    monkeypatch.setattr(_hf_worker, "_require_torch", torch)
+    monkeypatch.setattr(_hf_worker, "_trust_remote_code_enabled", lambda: False)
+    chosen = [{"index": 2, "name": "A", "share": None}]
+    with pytest.raises(RuntimeError, match="stop here"):
+        _hf_worker.HFWorker(str(tmp_path), cards=chosen, cards_env={CUDA: "GPU-2"}).load()
+    assert seen == ["GPU-2"] and _hf_worker._CARDS == chosen
+
+
+@pytest.mark.parametrize("device, shown", [(None, "GPU-2,GPU-0"), ("auto", "GPU-2,GPU-0"), ("cuda", "GPU-2,GPU-0"),
+                                           ("cpu", None), ("cuda:1", None)])
+def test_the_transformers_process_is_handed_the_cards(cards, monkeypatch, tmp_path, device, shown):
+    cards(9, 9, 9, gpu_split_indices=[2, 0], gpu_split_ratios=[3, 1])
+    monkeypatch.setattr(_hf_worker, "_torch_build", lambda: "cuda")
+    runner = MagicMock()
+    runner.return_value.spawn_and_load.side_effect = RuntimeError("stop here")
+    monkeypatch.setattr(hf, "HFRunner", runner)
+    monkeypatch.setattr(hf.HFBackend, "preflight", lambda self: None)
+    with pytest.raises(RuntimeError, match="stop here"):
+        hf.HFBackend(str(tmp_path), device=device).load()
+    params = runner.return_value.spawn_and_load.call_args.args[0]
+    assert (params.get("cards_env") or {}).get(CUDA) == shown
+    assert [c["share"] for c in params.get("cards", [])] == ([3, 1] if shown else [])
+
+
+# --- ExLlama ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("device, shown", [(None, "GPU-2,GPU-0"), ("auto", "GPU-2,GPU-0"), ("cuda:1", None)])
+def test_the_exllama_process_is_handed_the_cards(cards, monkeypatch, tmp_path, device, shown):
+    cards(9, 9, 9, gpu_split_indices=[2, 0], gpu_split_ratios=[3, 1])
+    runner = MagicMock()
+    runner.return_value.spawn_and_load.side_effect = RuntimeError("stop here")
+    monkeypatch.setattr(exl, "HFRunner", runner)
+    monkeypatch.setattr(exl, "load_refusal", lambda *a: None)
+    monkeypatch.setattr(exl, "packages_folder", lambda: None)
+    monkeypatch.setattr(exl.ExllamaBackend, "full_offload_vram_bytes", lambda self: 5)
+    monkeypatch.setattr("localm.inference.hf_tokenizer_safety.validate_tokenizer_json", lambda *a: None)
+    monkeypatch.setattr("localm.inference.hf_shard_index_safety.validate_shard_index", lambda *a: None)
+    with pytest.raises(RuntimeError, match="stop here"):
+        exl.ExllamaBackend(str(tmp_path), device=device).load()
+    params = runner.return_value.spawn_and_load.call_args.args[0]
+    assert ((params["cards_env"] or {}).get(CUDA), params["need_bytes"]) == (shown, 5)
+    exl_worker.ExllamaWorker(**params)
+
+
+@pytest.mark.parametrize("shares, free, device, parts", [
+    ([3, 1], (20, 20), None, [9.0, 19.5]),
+    ([None, None], (15.5, 5.5), None, [9.0, 5.0]),
+    ([None, None], (6, 6), None, None),
+    ([None], (20,), None, None),
+    ([3, 1], (20, 20), "cuda:1", None),
+])
+def test_the_part_of_each_card_of_an_exllama_model(cards, tmp_path, shares, free, device, parts):
+    cards(*free)
+    w = exl_worker.ExllamaWorker(str(tmp_path), 256, device=device, need_bytes=10 * GB,
+                                 cards=[{"index": i, "share": s} for i, s in enumerate(shares)])
+    assert w._parts(_torch(*free)) == (None if parts is None else pytest.approx(parts, abs=0.01))
+
+
+def test_the_exllama_process_narrows_itself_before_its_packages(cards, monkeypatch, tmp_path):
+    cards(9, 9)
+    seen = []
+
+    def prepare(folder):
+        seen.append(os.environ.get(CUDA))
+        raise RuntimeError("stop here")
+    monkeypatch.setattr(exl_worker, "_beside", lambda name: SimpleNamespace(prepare=prepare))
+    w = exl_worker.ExllamaWorker(str(tmp_path), 256, packages="p", cards_env={CUDA: "GPU-1"})
+    with pytest.raises(RuntimeError, match="stop here"):
+        w.load()
+    assert seen == ["GPU-1"]
+
+
+# --- every engine -------------------------------------------------------------------------------
+
+#: Every file of LocaLM that starts a process of its own through ``multiprocessing``, with the file whose
+#: code narrows that process to the chosen cards, or why it needs none.
+_STARTS = {
+    "inference/_embedder_runner.py": "inference/_embedder_runner.py",
+    "inference/_speech_runner.py": "inference/_speech_runner.py",
+    "inference/backends/_hf_runner.py": "inference/backends/_hf_worker.py",
+    "inference/backends/llamacpp/_runner.py": "inference/backends/llamacpp/_runner.py",
+    "media/acestep_v1/runner.py": "media/acestep_v1/_child.py",
+    "media/sdcpp/runner.py": "media/sdcpp/_child.py",
+    "diagnostics.py": "starts nothing on a card: it looks whether a process can start",
+    "voice.py": "runs on the processor",
+}
+
+
+def test_every_engine_process_narrows_itself_to_the_chosen_cards():
+    root = Path(discover.__file__).parent
+    starts = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
+              if re.search(r"\bctx\.Process\(", p.read_text(encoding="utf-8"))}
+    assert starts == set(_STARTS), "a new process: name what shows it the chosen cards"
+    for child in _STARTS.values():
+        if child.endswith(".py"):
+            assert "card_use.enter(" in (root / child).read_text(encoding="utf-8"), child

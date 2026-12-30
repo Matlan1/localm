@@ -26,6 +26,7 @@ import contextlib
 import hashlib
 import inspect
 import io
+import json
 import logging
 import os
 import sys
@@ -101,10 +102,9 @@ def _is_strict_dataclass_error(err: BaseException) -> bool:
     return isinstance(err, StrictDataclassError)
 
 
-# The listed GPUs, in their listed order, when this process sees only them in
-# that order (_apply_gpu_order): a GPU's position here is its torch number in
-# this process. None otherwise.
-_GPU_ORDER: Optional[list] = None
+# The cards of this load (``discover.torch_cards``) when this process sees only them, in their
+# order: a card's position here is its torch number in this process. None otherwise.
+_CARDS: Optional[list] = None
 
 
 def _parse_torch_build(version_py: str) -> Optional[str]:
@@ -140,48 +140,35 @@ def _torch_build() -> Optional[str]:
         return None
 
 
-def _apply_gpu_order(order: Optional[list]) -> bool:
-    """Make torch in this process see only the GPUs in *order* (GPU numbers of
-    the parent's torch), numbered from 0 in that order. On a CUDA torch build
-    it sets ``CUDA_VISIBLE_DEVICES``, narrowing an inherited value (entry N of
-    it is GPU N). On a ROCm (HIP) torch build it sets ``HIP_VISIBLE_DEVICES``,
-    narrowing an inherited ``HIP_VISIBLE_DEVICES``, else an inherited
-    ``CUDA_VISIBLE_DEVICES`` (which it then removes). Must run before torch is
-    imported. Returns True when applied (and sets ``_GPU_ORDER``); False, with
-    a WARNING, when torch is already imported, its build cannot be read, or
-    the inherited value has no entry for a GPU in *order*; False when *order*
-    is empty."""
-    global _GPU_ORDER
-    if not order:
-        return False
-    if "torch" in sys.modules:
-        logger.warning("gpu_split_indices %s: torch was loaded before the GPU order "
-                       "could be set, so the GPUs are filled by number", order)
-        return False
-    build = _torch_build()
-    if build is None:
-        logger.warning("gpu_split_indices %s: the torch build (CUDA or ROCm) could "
-                       "not be read, so the GPUs are filled by number", order)
-        return False
-    if build == "cuda":
-        var, source = "CUDA_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"
-    else:
-        var = "HIP_VISIBLE_DEVICES"
-        source = ("HIP_VISIBLE_DEVICES" if os.environ.get("HIP_VISIBLE_DEVICES", "").strip()
-                  else "CUDA_VISIBLE_DEVICES")
-    inherited = [v.strip() for v in os.environ.get(source, "").split(",") if v.strip()]
-    if inherited and any(i >= len(inherited) for i in order):
-        logger.warning("gpu_split_indices %s: %s=%s has no entry for every listed GPU, "
-                       "so the GPUs are filled by number", order, source,
-                       os.environ.get(source))
-        return False
-    visible = [inherited[i] for i in order] if inherited else [str(i) for i in order]
-    os.environ[var] = ",".join(visible)
-    if source != var:
-        os.environ.pop(source, None)
-    _GPU_ORDER = list(order)
-    logger.debug("hf worker: %s=%s (GPUs %s in this order)", var, os.environ[var], order)
-    return True
+def _show_cards(cards: Optional[list], env: Optional[dict]) -> None:
+    """Make this process see only *cards* (``discover.torch_cards``) through *env*, numbered from 0 in
+    their order. Raises RuntimeError when torch is imported already. Does nothing without *env*."""
+    global _CARDS
+    if not cards or not env:
+        return
+    from localm import card_use
+    card_use.enter(env)
+    _CARDS = list(cards)
+
+
+def _weight_bytes(model_path: str) -> int:
+    """Bytes the weights of *model_path* take on a GPU, at most: floating-point ones count as bfloat16, and
+    a checkpoint that may be expanded as expanded. 0 when they cannot be sized."""
+    from localm.inference.backends import _hf_fp8
+    if _hf_fp8.quant_method(model_path) == "compressed-tensors":
+        return _hf_fp8.compressed_expanded_bytes(model_path, _hf_fp8.BF16_BYTES) or 0
+    return _hf_fp8.expanded_bf16_bytes(model_path) or 0
+
+
+def _layer_count(model_path: str) -> int:
+    """``num_hidden_layers`` of the model's ``config.json``, or 32."""
+    try:
+        config = json.loads((Path(model_path) / "config.json").read_text(encoding="utf-8"))
+        text = config.get("text_config")
+        n = (text if isinstance(text, dict) else config).get("num_hidden_layers")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return 32
+    return n if isinstance(n, int) and n > 0 else 32
 
 
 def _require_torch():
@@ -608,7 +595,7 @@ def _require_transformers():
         raise
 
 
-def _cuda_device_map(torch, config: Optional[dict] = None) -> dict:
+def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[str] = None) -> dict:
     """Build the ``device_map`` (+ optional ``max_memory``) load kwargs for a
     CUDA load, honouring ``gpu_split_indices`` / ``main_gpu_index`` the same
     way the GGUF backend's native params do (see
@@ -621,11 +608,16 @@ def _cuda_device_map(torch, config: Optional[dict] = None) -> dict:
       (``discover.single_gpu_index``), else a valid ``main_gpu_index`` ->
       ``"auto"`` confined to that ONE device by the same technique (its id is
       the only GPU in ``max_memory``).
-    - when the worker sees only the listed GPUs in their listed order
-      (``_apply_gpu_order``), positions 0..N-1 stand for them in that order.
+    - when the worker sees only the chosen GPUs (``_show_cards``), positions 0..N-1
+      stand for them in their order.
     - neither configured -> ``"auto"`` across every visible discrete device,
       each given a budget (plain ``"auto"`` when fewer than two devices can be
       read).
+
+    With *model_path* the devices of a multi-device placement are filled one after another
+    (``"sequential"``), each up to its share: ``gpu_split_ratios``, without them what it has free
+    (``card_use.divide``). ``"auto"`` with the free memory of each stays where the weights cannot be
+    sized or the shares cannot hold them.
 
     A device in a multi-device placement keeps ``vram_overhead_mb`` free (the
     per-device reserve the GGUF backend charges, for the KV cache and the
@@ -643,16 +635,6 @@ def _cuda_device_map(torch, config: Optional[dict] = None) -> dict:
     from localm.discover import (resolve_gpu_split, resolve_main_gpu_index,
                                  single_gpu_index)
     cfg = config if config is not None else load_config()
-    if _GPU_ORDER:
-        # This process sees only the listed GPUs, numbered from 0 in their order.
-        ratios = cfg.get("gpu_split_ratios")
-        if isinstance(ratios, (list, tuple)) and len(ratios) == len(cfg.get("gpu_split_indices") or []):
-            by_gpu = dict(zip(cfg.get("gpu_split_indices") or [], ratios, strict=True))
-            ratios = [by_gpu.get(i) for i in _GPU_ORDER]
-        else:
-            ratios = None
-        cfg = dict(cfg, gpu_split_indices=list(range(len(_GPU_ORDER))),
-                   gpu_split_ratios=ratios, main_gpu_index=None)
 
     headroom = int(0.5e9)   # kept free on the one device of a one-device placement
     from localm.vram import VRAM_OVERHEAD_BYTES
@@ -682,7 +664,29 @@ def _cuda_device_map(torch, config: Optional[dict] = None) -> dict:
         import psutil
         return int(psutil.virtual_memory().available)
 
-    pairs = resolve_gpu_split(cfg.get("gpu_split_indices"), cfg.get("gpu_split_ratios"))
+    def _divided(budgets: dict, shares: dict) -> dict:
+        """The placement over the devices of *budgets* (bytes each has to give)."""
+        order = list(budgets)
+        typed = [shares.get(i) for i in order]
+        given: Optional[list] = [s for s in typed if s] if all(typed) else None
+        need = _weight_bytes(model_path) if model_path else 0
+        caps = None
+        if need:
+            from localm.card_use import divide
+            caps = divide(need, [budgets[i] for i in order], given,
+                          2 * need // _layer_count(model_path or ""))
+        if caps is None and given:
+            logger.warning("gpu_split_ratios are not applied to this model: %s", "the shares leave a GPU "
+                           "without the room for its part" if need else "its weights could not be sized")
+        return {"device_map": "auto" if caps is None else "sequential",
+                "max_memory": {**(budgets if caps is None else dict(zip(order, caps, strict=True))),
+                               "cpu": _cpu_budget()}}
+
+    if _CARDS:
+        pairs = [(i, c.get("share")) for i, c in enumerate(_CARDS)] if len(_CARDS) > 1 else []
+    else:
+        pairs = resolve_gpu_split(cfg.get("gpu_split_indices"), cfg.get("gpu_split_ratios"))
+    typed_shares = dict(pairs) if _CARDS or cfg.get("gpu_split_ratios") else {}
     if len(pairs) >= 2:
         max_memory: dict = {}
         for idx, _ratio in pairs:
@@ -691,14 +695,14 @@ def _cuda_device_map(torch, config: Optional[dict] = None) -> dict:
                 continue   # one device failing to report never blocks the rest
             max_memory[idx] = budget
         if len(max_memory) >= 2:
-            max_memory["cpu"] = _cpu_budget()
-            return {"device_map": "auto", "max_memory": max_memory}
+            return _divided(max_memory, typed_shares)
         logger.warning(
             "gpu_split_indices is configured but free VRAM could not be read "
             "for enough devices (only %s usable); falling back to the "
             "default device_map", sorted(max_memory))
 
-    single = single_gpu_index(cfg.get("gpu_split_indices"))
+    single = (0 if _CARDS and len(_CARDS) == 1 else None if _CARDS
+              else single_gpu_index(cfg.get("gpu_split_indices")))
     if single is not None or cfg.get("main_gpu_index") is not None:
         idx = (single if single is not None
                else resolve_main_gpu_index(cfg.get("main_gpu_index")))
@@ -734,8 +738,7 @@ def _cuda_device_map(torch, config: Optional[dict] = None) -> dict:
             if budget is not None:
                 max_memory[idx] = budget
         if len(max_memory) >= 2:
-            max_memory["cpu"] = _cpu_budget()
-            return {"device_map": "auto", "max_memory": max_memory}
+            return _divided(max_memory, {})
     return {"device_map": "auto"}
 
 
@@ -900,7 +903,7 @@ def _placement(torch, model_path: str, device: str, index: Optional[int]) -> tup
     if device == "cuda" and index is not None:
         return {"device_map": {"": index}}, False
     if device == "cuda":
-        return _cuda_device_map(torch), False
+        return _cuda_device_map(torch, model_path=model_path), False
     if device == "cpu":
         return _cpu_device_map(model_path)
     if device == "mps":
@@ -2050,11 +2053,12 @@ class HFWorker:
     can_be_multimodal = True
 
     def __init__(self, model_path: str, device: Optional[str] = None,
-                 task: str = "chat", gpu_order: Optional[list] = None) -> None:
+                 task: str = "chat", cards: Optional[list] = None,
+                 cards_env: Optional[dict] = None) -> None:
         self.model_path = str(Path(model_path).resolve())
         self._device = device      # None = auto-detect
-        # The listed GPUs in their order, applied before torch loads (_apply_gpu_order).
-        self._gpu_order = gpu_order
+        # The chosen cards and what shows them to this process (_show_cards).
+        self._cards, self._cards_env = cards, cards_env
         # "chat" for every ordinary model; "rerank" loads the checkpoint's
         # sequence-classification head for rerank() instead.
         self.task = task
@@ -2119,7 +2123,7 @@ class HFWorker:
         without_own_code = runs_without_its_own_code(self.model_path)
         transformers_classes = uses_transformers_classes(self.model_path)
         trust_remote_code = _trust_remote_code_enabled() and not transformers_classes
-        _apply_gpu_order(self._gpu_order)
+        _show_cards(self._cards, self._cards_env)
         torch = _require_torch()
         from localm.model_manager import folder_code
         if transformers_classes:
@@ -2199,7 +2203,7 @@ class HFWorker:
                 gpus = sorted(i for i in device_map_kwargs["max_memory"]
                               if isinstance(i, int))
                 names = ", ".join(
-                    f"{_GPU_ORDER[i] if _GPU_ORDER and i < len(_GPU_ORDER) else i}:"
+                    f"{_CARDS[i]['index'] if _CARDS and i < len(_CARDS) else i}:"
                     f"{torch.cuda.get_device_name(i)}" for i in gpus)
                 where = f"split across {names}" if len(gpus) > 1 else names
                 logger.debug("hf load: gpu=%s (overflow to CPU if needed)", where)

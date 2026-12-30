@@ -6068,45 +6068,45 @@ def listed_gpu_order(config: Optional[dict] = None) -> Optional[list]:
     return order if len(order) >= 2 and order != sorted(order) else None
 
 
-def hf_gpu_order(config: Optional[dict] = None, *,
-                 gpus: Optional[list] = None) -> Optional[list]:
-    """The ``gpu_split_indices`` GPUs, in their listed order, for an HF
-    (transformers) load to see as its only GPUs, numbered from 0 in that order.
+def torch_cards(maker: Optional[str] = None, config: Optional[dict] = None) -> tuple[list, Optional[dict]]:
+    """The chosen cards for a chat model that runs on PyTorch, and the environment that shows its process
+    these and no other one (:func:`cards_env`; *maker* as there): ``gpu_split_indices`` in their order,
+    else ``main_gpu_index``, each ``{"index", "name", "share"}``, ``share`` its ``gpu_split_ratios``
+    entry or None. ``([], None)`` when nothing is chosen, on a computer with one card, and, with a
+    warning naming why, when the cards cannot be shown that way. Chosen cards that are not detected are
+    left out. Blocks."""
+    from localm.config import load_config
+    cfg = config if config is not None else load_config()
+    if not _device_choice_configured(cfg):
+        return [], None
+    chosen = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
 
-    ``None`` when the GPUs are not listed out of number order
-    (:func:`listed_gpu_order`), and, with a WARNING naming why, when the order
-    cannot be applied: the build's GPU numbering is opaque to torch (vulkan or
-    sycl), the reading is not fresh or is in nvidia-smi's own numbering, fewer
-    than two of the listed GPUs are detected or the detected ones are by
-    number, or the reading fails. Listed GPUs that are not detected are left
-    out. *gpus* is a reading to use instead of probing. Never raises."""
-    order = listed_gpu_order(config)
-    if order is None:
-        return None
-
-    def _not_applied(reason: str) -> None:
-        logger.warning("gpu_split_indices %s: a Transformers model fills the GPUs "
-                       "by number, not in the listed order (%s)", order, reason)
-        return None
-
-    try:
-        if _native_gpu_index_space_is_opaque():
-            return _not_applied("this GPU runtime numbers the GPUs its own way")
-        if gpus is None:
-            gpus, status = list_gpus(return_status=True, wait_for_inflight=True)
-            if status != GPU_PROBE_OK:
-                return _not_applied(f"no fresh GPU reading, probe status {status}")
-        reading = list(gpus or [])
-        if any(_own_numbering(g) for g in reading):
-            return _not_applied(f"torch did not answer, and {_own_numbering_text(reading)}")
-        present = {g.get("index") for g in reading}
-        kept = [i for i in order if i in present]
-        if len(kept) < 2 or kept == sorted(kept):
-            return _not_applied(f"GPU(s) {[i for i in order if i not in present]} "
-                                "are not detected")
-        return kept
-    except Exception as e:
-        return _not_applied(f"the GPU reading failed: {type(e).__name__}: {e}")
+    def not_shown(reason: str) -> tuple[list, Optional[dict]]:
+        logger.warning("the chosen cards %s are not shown to PyTorch alone: %s", chosen, reason)
+        return [], None
+    reading, status = list_gpus(return_status=True, wait_for_inflight=True)
+    gpus: list = list(reading or [])
+    if status != GPU_PROBE_OK:
+        return not_shown(f"no fresh GPU reading, probe status {status}")
+    if len(gpus) < 2:
+        return [], None
+    if any(_own_numbering(g) for g in gpus):
+        return not_shown(f"torch did not answer, and {_own_numbering_text(gpus)}")
+    cfg = in_torch_numbers(cfg, gpus)
+    ticked = cfg.get("gpu_split_indices")
+    ratios = cfg.get("gpu_split_ratios") if ticked else None
+    if ratios and (len(ratios) != len(ticked) or not all(isinstance(r, (int, float)) and r > 0 for r in ratios)):
+        logger.warning("gpu_split_ratios %s are not one share above 0 for each of the GPUs %s; each GPU "
+                       "gets its part by what it has free", ratios, chosen)
+        ratios = None
+    share = dict(zip(ticked, ratios, strict=True)) if ratios else {}
+    by_index = {g.get("index"): g for g in gpus}
+    wanted = list(dict.fromkeys(ticked or [cfg.get("main_gpu_index")]))
+    cards = [{"index": i, "name": by_index[i].get("name"), "share": share.get(i)} for i in wanted if i in by_index]
+    if len(cards) < len(wanted):
+        logger.warning("of the chosen cards %s only %s are detected", chosen, [c["index"] for c in cards])
+    env = cards_env([c["index"] for c in cards], gpus, maker) if cards else None
+    return (cards, env) if env else ([], None)
 
 
 def visible_device_order(config: Optional[dict] = None, *,
@@ -6236,8 +6236,11 @@ def in_torch_numbers(cfg: dict, gpus: list) -> dict:
     def number(i) -> Optional[int]:
         found = _same_card(natives[i], gpus) if i in natives else None
         return None if found is None else found["index"]
-    ticked = [n for n in map(number, cfg.get("gpu_split_indices") or ()) if n is not None]
-    return dict(cfg, gpu_split_indices=ticked or None, gpu_split_ratios=None,
+    split, ratios = cfg.get("gpu_split_indices") or [], cfg.get("gpu_split_ratios") or []
+    shares = ratios if len(ratios) == len(split) else [None] * len(split)
+    ticked = [(n, s) for n, s in zip(map(number, split), shares, strict=True) if n is not None]
+    return dict(cfg, gpu_split_indices=[n for n, _s in ticked] or None,
+                gpu_split_ratios=[s for _n, s in ticked] if ratios and None not in shares else None,
                 main_gpu_index=number(cfg.get("main_gpu_index")))
 
 
