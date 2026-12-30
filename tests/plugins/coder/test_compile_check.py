@@ -624,3 +624,25 @@ def test_every_program_has_a_place_it_comes_from():
     programs = {program for tool in languages.STARTED for program in tool.programs} - {"gradlew", "mvnw", "gmake", "mingw32-make"}
     assert programs <= set(SITES), programs - set(SITES)
     assert comes_from("nothing") == ""
+
+
+@pytest.mark.parametrize("files", [
+    {"p/x.csproj": '<Project Sdk="Some.Custom.Sdk/1.2.3"></Project>'},
+    {"p/x.csproj": '<Project Sdk="Some.Custom.Sdk"></Project>',
+     "global.json": '{"msbuild-sdks": {"Some.Custom.Sdk": "1.2.3"}}'},
+    {"p/x.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>',
+     "Directory.Build.props": '<Project><Sdk Name="Some.Custom.Sdk" Version="1.2.3" /></Project>'},
+])
+def test_dotnet_build_is_not_started_while_it_would_download_an_sdk(tmp_path, monkeypatch, files):
+    for name in ("APPDATA", "HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    monkeypatch.setenv("NUGET_PACKAGES", str(tmp_path / "packages"))
+    monkeypatch.setattr(predone_checks, "_start_of", lambda cwd, linter: ["dotnet"])
+    _put(tmp_path / "proj", files)
+    part = tmp_path / "proj" / "p"
+
+    with pytest.raises(predone_checks.NotRunnable, match="download Some.Custom.Sdk 1.2.3"):
+        predone_checks._tool_command(part, "dotnet build", ["x.csproj"])
+
+    (tmp_path / "packages" / "some.custom.sdk" / "1.2.3").mkdir(parents=True)
+    assert predone_checks._tool_command(part, "dotnet build", ["x.csproj"])[:2] == ["dotnet", "build"]

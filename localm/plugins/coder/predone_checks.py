@@ -32,7 +32,7 @@ from localm.jsonreply import loads
 
 from . import languages, run_baseline
 from .languages.getting import comes_from
-from .own_run import NOT_FETCHED, _fetches, telling_line
+from .own_run import NOT_FETCHED, _fetches, _missing_sdk, telling_line
 from .run_end import Said
 from .session_tests import _SKIPPED_DIRS, _by_part, _js_patterns, files_state, test_file_kind
 from .testresults import _ANSI
@@ -307,7 +307,10 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
     start = _start_of(cwd, linter)
     if not start or not start[0]:
         return None
-    settings = _all_settings(cwd, linter, files) if linter.unless or linter.reports else ""
+    builds_dotnet = name == "dotnet build"
+    settings = _all_settings(cwd, linter, files) if linter.unless or linter.reports or builds_dotnet else ""
+    if builds_dotnet and (missing := _missing_sdk(settings, cwd)):
+        raise NotRunnable(f"it would have to download {missing} first")
     for pattern, why in linter.unless:
         if re.search(pattern, settings, re.MULTILINE):
             raise NotRunnable(why)
