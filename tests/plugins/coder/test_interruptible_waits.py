@@ -200,7 +200,7 @@ def silent_server(request, tmp_path_factory):
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(5)
-    silent, left = threading.Event(), threading.Event()
+    silent, left, over = threading.Event(), threading.Event(), threading.Event()
 
     def serve() -> None:
         while True:
@@ -228,9 +228,11 @@ def silent_server(request, tmp_path_factory):
             except OSError:
                 pass
             left.set()
+            over.wait(20)             # a server that hangs does not hang up either
 
     threading.Thread(target=serve, daemon=True).start()
     yield f"{request.param}://127.0.0.1:{listener.getsockname()[1]}/v1", silent, left
+    over.set()
     listener.close()
 
 
