@@ -199,6 +199,15 @@ def cpu_reason(s: dict) -> Optional[str]:
     return v1_shared.runtime_cpu_reason(media_card)
 
 
+def held(s: dict) -> Optional[tuple]:
+    """``(card, bytes)`` of what the job's engine holds on the chosen card now, or None."""
+    if _engine(s) == "acestep_v1":
+        from localm.media.acestep_v1.shared import runner
+        return runner.held()
+    from localm.media.koboldcpp import server
+    return server.held()
+
+
 def vram_estimate_bytes(s: dict) -> int:
     """Peak VRAM estimate for the model files the job would load, or for the
     default set when they are not downloaded yet."""

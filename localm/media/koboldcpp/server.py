@@ -130,12 +130,23 @@ def pci_order_index(index: int, gpus: list) -> Optional[int]:
 
 
 def running_on(backend: str) -> tuple:
-    """``(card, device)`` of the running server of *backend* (:class:`ServerKey`), ``(None, None)``
+    """``(card, device, env)`` of the running server of *backend* (:class:`ServerKey`), all None
     when none runs."""
     srv = _server
     if srv is None or srv.key.backend != backend or not srv.alive():
-        return None, None
-    return srv.key.card, srv.key.device
+        return None, None, None
+    return srv.key.card, srv.key.device, srv.key.env
+
+
+def held() -> Optional[tuple]:
+    """``(card, bytes)`` of the models the running server holds on the chosen card, ``bytes`` the
+    size of their files; None without one."""
+    from localm.vram import files_bytes
+    srv = _server
+    if srv is None or srv.key.card is None or not srv.alive():
+        return None
+    models = srv.key.models
+    return srv.key.card, files_bytes([models.text_encoder, models.dit, models.vae, models.lm])
 
 
 def device_for(backend: str, main_gpu_index,

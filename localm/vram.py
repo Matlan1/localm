@@ -144,6 +144,13 @@ def media_keep_note(settings: dict, *,
             f"{need / 1024 ** 3:.1f} GB - no chat model unload needed.")
 
 
+def files_bytes(paths) -> int:
+    """The size of the files among *paths*, each counted once; anything else in it is left out."""
+    import os
+    return sum(os.path.getsize(p) for p in {str(p) for p in paths if isinstance(p, (str, os.PathLike))}
+               if os.path.isfile(p))
+
+
 def media_single_device_shortfall(settings: dict, *,
                                   config: Optional[dict] = None) -> Optional[dict]:
     """``{"index", "needed", "free"}`` when the ONE card ComfyUI will actually use
@@ -174,6 +181,9 @@ def media_single_device_shortfall(settings: dict, *,
     checks a per-device RATIO SHARE - right for a tensor_split GGUF, an UNDER-check
     here (a card holding 40% of a split would be asked for 40% of the model and then
     handed 100% of it).
+
+    While the media engine holds a model on one of the chosen cards (``settings["held"]``,
+    ``(card, bytes)``), that card is the one asked about, and the bytes it holds count as free.
 
     Uses the SAME headroom as ``should_swap_for_media`` so the per-device check is
     not held to a thinner margin than the aggregate ceiling it composes with.
@@ -220,7 +230,15 @@ def media_single_device_shortfall(settings: dict, *,
     every, gpus = gpus, picture_cards(gpus, settings)
     if not split and _discrete_gpus_sum(every) is None:
         return None
-    idx = resolve_preferred_device(cfg, gpus=gpus)
+    held, own = settings.get("held"), 0
+    idx = None
+    if held and held[0] in (cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]):
+        from localm.discover import in_torch_numbers
+        idx = in_torch_numbers(dict(cfg, gpu_split_indices=None, main_gpu_index=held[0]),
+                               gpus)["main_gpu_index"]
+        own = 0 if idx is None else held[1]
+    if idx is None:
+        idx = resolve_preferred_device(cfg, gpus=gpus)
     if idx is None and (not split or len(gpus) < len(every)):
         # Nothing chosen: the media backend loads on the first GPU.
         from localm.discover import _llama_visible_torch_devices
@@ -232,7 +250,7 @@ def media_single_device_shortfall(settings: dict, *,
     dev = {g.get("index"): g for g in gpus}.get(idx)
     if dev is None or dev.get("free") is None:
         return None
-    needed = need + _DEFAULT_HEADROOM
+    needed = max(0, need - own) + _DEFAULT_HEADROOM
     free = dev["free"]
     if free >= needed:
         return None

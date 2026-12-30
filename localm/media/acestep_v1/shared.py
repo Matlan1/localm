@@ -33,8 +33,8 @@ def cancel_idle_timer() -> None:
 
 def runtime_cpu_reason(choose_card: Optional[Callable] = None) -> Optional[str]:
     """Why PyTorch in the worker sees no GPU, or None when it sees one or cannot be asked
-    (a warning is logged). *choose_card*: as for ``V1Runner.probe``. The first answer is kept for the life of this process. Never waits
-    for a running job."""
+    (a warning is logged). *choose_card*: as for ``V1Runner.probe``. The first answer is kept for
+    the life of this process. Never waits for a running job."""
     if "reason" in _probed:
         return _probed["reason"]
     if not lock.acquire(blocking=False):

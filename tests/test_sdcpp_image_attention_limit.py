@@ -140,6 +140,11 @@ class _ImageRunner:
     def is_alive(self):
         return self.alive
 
+    card = None
+
+    def choose(self, runtime_dir):
+        self.shutdown()
+
     def ensure_loaded(self, key, runtime_dir, ctx, **kw):
         if not (self.alive and key == self.loaded_key):
             self.loads.append((key, dict(ctx)))

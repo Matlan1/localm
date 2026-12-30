@@ -94,7 +94,8 @@ class V1Runner:
     """One isolated ACE-Step v1 worker. ``loaded_key`` names the checkpoint it holds;
     *worker_job* is the picklable callable the worker runs for each job in place of the
     engine. ``card`` is the chosen GPU the running worker is on, None without a choice; ``number``
-    its number there where the worker sees other cards too."""
+    its number there where the worker sees other cards too, ``source`` the checkpoint it was last
+    asked to use."""
 
     def __init__(self, worker_job: Optional[Callable] = None) -> None:
         self.worker_job = worker_job
@@ -106,6 +107,7 @@ class V1Runner:
         self._survivors: list = []
         self.card: Optional[int] = None
         self.number: Optional[int] = None
+        self.source = None
 
     def is_alive(self) -> bool:
         proc = self._proc
@@ -154,17 +156,29 @@ class V1Runner:
                                  name="localm-acestep-v1-worker", daemon=True)
         self._proc.start()
 
-    def _ready(self, choose_card: Optional[Callable]) -> Optional[dict]:
+    def held(self) -> Optional[tuple]:
+        """``(card, bytes)`` of the checkpoint the worker was last asked to use on the chosen card,
+        ``bytes`` the size of its files; None without one."""
+        from localm.vram import files_bytes
+        if self.card is None or self.source is None or not self.is_alive():
+            return None
+        return self.card, files_bytes(self.source.values() if isinstance(self.source, dict)
+                                      else [self.source])
+
+    def _ready(self, choose_card: Optional[Callable], source=None) -> Optional[dict]:
         """Have a worker on the card *choose_card* (``discover.media_card``) names, starting it anew when
-        it lies on another one. Returns the variables that show it that card alone, None for a worker
+        it lies on another one or holds a checkpoint other than *source*. Returns the variables that show it that card alone, None for a worker
         that has them already or sees every card."""
+        if choose_card and source is not None and self.source not in (None, source):
+            self.shutdown()
+        self.source = source or self.source
         chosen = choose_card("torch", self.card if self.is_alive() else None) if choose_card else None
         card = chosen.index if chosen else None
         if self.is_alive() and self.card == card:
             return None
         self.shutdown(grace=0)
         self._spawn()
-        self.card = card
+        self.card, self.source = card, source
         if chosen is None:
             return None
         self.number = None if chosen.env else chosen.number
@@ -285,7 +299,7 @@ class V1Runner:
                        needed_bytes=needed,
                        commit_bytes=commit_bytes)
         existed = os.path.exists(out_path)
-        payload["cards"] = self._ready(choose_card)
+        payload["cards"] = self._ready(choose_card, source)
         payload["device_index"] = self.number
         assert self._req_q is not None and self._cancel is not None
         self._cancel.clear()
@@ -315,7 +329,7 @@ class V1Runner:
         self._req_q = None
         self._resp_q = None
         self._cancel = None
-        self.card = self.number = None
+        self.card = self.number = self.source = None
 
     def shutdown(self, grace: float = 5.0) -> bool:
         """Stop the worker (asking first, then killing) and kill again any earlier worker that

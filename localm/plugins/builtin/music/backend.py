@@ -185,6 +185,7 @@ def _set_vram_estimate(s: dict, full_config: dict) -> dict:
         if reason:
             s["cpu_reason"] = reason
             s["swap_policy"] = "never"
+    s["held"] = native.held(s)
     block, _w = media_config.resolve_config("music", full_config)
     if isinstance(block.get("vram_estimate_gb"), (int, float)):
         return s

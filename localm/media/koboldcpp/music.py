@@ -198,10 +198,10 @@ def _place(backend: str, choose_card: Optional[Callable]) -> dict:
     order KoboldCpp sets; without a UUID it is named by its number (:func:`server.device_for`)."""
     if choose_card is None or backend == "cpu":
         return {}
-    card, device = server.running_on(backend)
+    card, device, env = server.running_on(backend)
     chosen = choose_card(backend, card)
     if chosen.kept:
-        return {"device": device, "card": card}
+        return {"device": device, "card": card, "env": env}
     if chosen.index is None:
         return {}
     if backend == "vulkan":

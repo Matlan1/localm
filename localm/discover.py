@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple, Optional
 
 from localm import gpu_choice
@@ -6000,7 +6001,7 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
     devices = gpus if gpus is not None else list_gpus()
     if _driver_numbered(devices):
         return None                 # the Linux driver files' numbers are not torch's
-    cfg = _in_torch_numbers(cfg, devices)
+    cfg = in_torch_numbers(cfg, devices)
     split, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
     by_index = {g.get("index"): g for g in devices}
     if not by_index:
@@ -6138,7 +6139,7 @@ def visible_device_order(config: Optional[dict] = None, *,
     if chosen is None:
         return None
     listed = {g.get("index") for g in devices}
-    ticked = [i for i in _in_torch_numbers(cfg, devices).get("gpu_split_indices") or () if i in listed]
+    ticked = [i for i in in_torch_numbers(cfg, devices).get("gpu_split_indices") or () if i in listed]
     return list(dict.fromkeys([chosen, *ticked]))
 
 
@@ -6154,8 +6155,8 @@ def cards_env(cards: list, gpus: list, maker: Optional[str] = None) -> Optional[
     if maker != "rocm":
         from localm.card_code import nvidia_ids
         ids, bus_of = nvidia_ids(), {g.get("index"): g.get("pci_bus_id") for g in gpus}
-        named = [ids.get(bus_of.get(c)) for c in cards]
-        if named and all(named):
+        named = [i for i in (ids.get(bus_of.get(c)) for c in cards) if i]
+        if named and len(named) == len(cards):
             return {"CUDA_VISIBLE_DEVICES": ",".join(named)}
     names = {"cuda": ["CUDA_VISIBLE_DEVICES"], "rocm": ["HIP_VISIBLE_DEVICES"]}.get(
         maker or "", ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"])
@@ -6179,15 +6180,17 @@ def comfy_env(config: Optional[dict] = None) -> Optional[dict]:
     cfg = config if config is not None else load_config()
     if not _device_choice_configured(cfg):
         return None
-    devices = list_gpus()
+    devices = listed_gpus()
     order = visible_device_order(cfg, gpus=devices)
     return cards_env(order, devices) if order else None
 
 
-class MediaCard(NamedTuple):
+@dataclass(frozen=True)
+class MediaCard:
     """The card of a media engine: its number *index* in the settings, None for the engine's own
     choice, and its PCI *bus*. ``env`` shows the engine that card alone (:func:`cards_env`), ``number``
-    is its number in torch's order, ``listed`` what the choice was made among. ``kept``: the engine's
+    is its number in torch's order, ``listed`` what the choice was made among, ``vulkan_order``: that is
+    in the order Vulkan gives the separate cards. ``kept``: the engine's
     process lies on the card already and nothing was read."""
     index: Optional[int] = None
     env: Optional[dict] = None
@@ -6195,6 +6198,13 @@ class MediaCard(NamedTuple):
     kept: bool = False
     bus: Optional[int] = None
     number: Optional[int] = None
+    vulkan_order: bool = False
+
+    def of(self, gpus: list) -> list:
+        """The entries of the ``list_gpus`` reading *gpus* that are this card: by its bus, by its
+        number when no entry has the bus."""
+        return ([g for g in gpus if self.bus is not None and _bus_of(g) == self.bus]
+                or [g for g in gpus if self.number is not None and g.get("index") == self.number])
 
 
 def _bus_of(gpu: dict) -> Optional[int]:
@@ -6212,7 +6222,7 @@ def _same_card(gpu: dict, gpus: list) -> Optional[dict]:
     return same[0] if len(same) == 1 else None
 
 
-def _in_torch_numbers(cfg: dict, gpus: list) -> dict:
+def in_torch_numbers(cfg: dict, gpus: list) -> dict:
     """*cfg* with its GPU numbers in those of the reading *gpus*. They differ where the llama.cpp
     runtime numbers the cards itself (Vulkan, SYCL); a number whose card is not in *gpus* is
     left out there."""
@@ -6230,8 +6240,8 @@ def _in_torch_numbers(cfg: dict, gpus: list) -> dict:
 
 def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaCard:
     """The card the person chose for a media engine of *maker* (``"cuda"``, ``"rocm"``, ``"torch"`` for
-    either, ``"vulkan"``): of several ticked ones the one with the most free memory, never one *engine*
-    (``card_code.Engine``) cannot compute on. *keep*: the card its running process lies on, which stays
+    either, ``"vulkan"``): of several ticked ones the one with the most free memory, one *engine*
+    (``card_code.Engine``) cannot compute on only when it can on none of them. *keep*: the card its running process lies on, which stays
     while it is one of the chosen cards. A Vulkan engine gets no ``env`` here
     (``media.vulkan_cards.environment``). Blocks."""
     from localm.config import load_config
@@ -6241,31 +6251,34 @@ def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaC
         return MediaCard()
     if keep is not None and keep in chosen:
         return MediaCard(keep, kept=True)
-    listed = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else list_gpus()
+    own_numbers = _native_gpu_index_space_is_opaque()
+    listed = list(native_gpu_devices() or []) if own_numbers else listed_gpus()
     if _driver_numbered(listed):
         return MediaCard()
     found = [g for i in dict.fromkeys(chosen) for g in listed if g.get("index") == i]
     if engine is not None and found:
         from localm.card_code import unfit_cards
         out = {c.bus for c in unfit_cards(engine, ask=True)}
-        found = [g for g in found if _bus_of(g) not in out]
+        found = [g for g in found if _bus_of(g) not in out] or found
     if not found:
         logger.warning("%s media engine: none of the chosen cards %r is there for it; it takes a card of "
                        "its own", maker, chosen)
         return MediaCard()
     card = max(found, key=lambda g: g.get("free") or 0)
     logger.info("%s media engine: GPU %s (%s)", maker, card["index"], card.get("name"))
-    result = MediaCard(card["index"], listed=tuple(listed), bus=_bus_of(card))
+    gpus = listed_gpus() if own_numbers else listed
+    seen = _same_card(card, gpus) if own_numbers else card
+    result = MediaCard(card["index"], listed=tuple(listed), bus=_bus_of(card),
+                       number=None if seen is None else seen["index"],
+                       vulkan_order=own_numbers and _native_backend_has_vulkan())
     if maker == "vulkan":
         return result
-    gpus = listed if not _native_gpu_index_space_is_opaque() else list_gpus()
-    seen = _same_card(card, gpus) if gpus is not listed else card
     if seen is None:
         logger.warning("GPU %s (%s) could not be told apart among the cards PyTorch lists; the media engine "
                        "takes a card of its own", card["index"], card.get("name"))
         return MediaCard()
-    return result._replace(listed=tuple(gpus), number=seen["index"],
-                           env=cards_env([seen["index"]], gpus, None if maker == "torch" else maker))
+    return replace(result, listed=tuple(gpus),
+                   env=cards_env([seen["index"]], gpus, None if maker == "torch" else maker))
 
 
 def comfy_gpu_option(device_index: int, config: Optional[dict] = None, *,

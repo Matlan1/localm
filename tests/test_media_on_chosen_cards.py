@@ -9,9 +9,10 @@ import pytest
 
 import localm.config as cfg
 from localm import card_code, card_use, discover
-from localm.media import managed_comfy
+from localm.media import managed_comfy, vulkan_cards
 from localm.media.koboldcpp import music, server
 from localm.media.sdcpp import _child, runner, runtime
+from localm.media.sdcpp import budget as budgets
 
 GB = 1024 ** 3
 CUDA, HIP = "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"
@@ -61,7 +62,6 @@ def test_a_running_engine_stays_on_its_card_while_that_is_a_chosen_one(cards):
     asked = cards(3, 15, 9, gpu_split_indices=[0, 1])
     assert discover.media_card("cuda", 0) == discover.MediaCard(0, kept=True) and asked == []
     assert discover.media_card("cuda", 2).index == 1
-    assert discover.resolve_preferred_device(cfg.load_config(), keep=0) == 0
 
 
 def test_a_card_the_engine_cannot_use_is_not_taken(cards, monkeypatch):
@@ -72,7 +72,8 @@ def test_a_card_the_engine_cannot_use_is_not_taken(cards, monkeypatch):
 
 def test_a_vulkan_engine_gets_the_number_and_no_environment(cards):
     cards(3, 15, gpu_split_indices=[1])
-    assert discover.media_card("vulkan")[:2] == (1, None)
+    chosen = discover.media_card("vulkan")
+    assert (chosen.index, chosen.env, chosen.bus) == (1, None, 0x42)
 
 
 # --- how it is shown ----------------------------------------------------------------------------
@@ -157,8 +158,19 @@ def test_another_model_goes_on_the_emptiest_chosen_card(cards, pictures):
     cards(15, 3, 9, gpu_split_indices=[0, 1])
     r.ensure_loaded("k", folder, {"model_path": "m"})
     assert r.card == 1 and len(sent) == 1, "a full card is no reason to move"
+    r.choose(folder)
     r.ensure_loaded("k2", folder, {"model_path": "n"})
     assert sent[-1][1]["cards"] == {CUDA: "GPU-0"}
+
+
+def test_a_vulkan_picture_engine_sees_the_chosen_card(cards, pictures, monkeypatch, tmp_path):
+    r, sent, _folder = pictures
+    folder = tmp_path / "master-1-vulkan"
+    folder.mkdir()
+    monkeypatch.setattr(vulkan_cards, "listed", lambda: [_vk(0, bus=0x42), _vk(1, bus=0x41)])
+    cards(3, 15, gpu_split_indices=[1])
+    r.ensure_loaded("k", folder, {"model_path": "m"})
+    assert sent[-1][1]["cards"] == {"GGML_VK_VISIBLE_DEVICES": "0"}
 
 
 def test_the_upscaler_sees_the_chosen_card(cards, pictures):
@@ -202,8 +214,8 @@ def song(monkeypatch):
     monkeypatch.setattr(music, "broken_reason", lambda data: None)
     monkeypatch.setattr(music.runtime, "backend_worked", lambda b: True)
 
-    def make(backend, choose_card=discover.media_card):
-        music.generate_wav({}, backend, {}, plan=False, choose_card=choose_card)
+    def make(backend, native=None):
+        music.generate_wav(native or {}, backend, {}, plan=False, choose_card=discover.media_card)
         return keys
     return make
 
@@ -221,13 +233,29 @@ def test_koboldcpp_sees_the_chosen_card_and_moves_with_the_choice(cards, song):
     assert (song("cuda")[-1].card, keys[-1].env, len(keys)) == (None, None, 3)
 
 
-@pytest.mark.parametrize("backend, uuids, device", [("vulkan", True, 1), ("cuda", False, 1), ("cpu", True, None)])
+@pytest.mark.parametrize("backend, uuids, device", [("cuda", False, 1), ("cpu", True, None)])
 def test_koboldcpp_is_given_the_number_where_no_id_names_the_card(cards, song, backend, uuids, device):
     cards(3, 15, uuids=uuids, gpu_split_indices=[1])
     keys = song(backend)
     assert (keys[-1].device, keys[-1].env) == (device, None)
     song(backend)
     assert len(keys) == 1
+
+
+def test_koboldcpp_keeps_the_chosen_card_when_its_server_is_started_again(cards, song, monkeypatch):
+    cards(3, 15, 9, gpu_split_indices=[0, 1])
+    song("cuda")
+    monkeypatch.setattr(music, "resolve_models", lambda *a, **k: server.ModelSet("t", "other", "v"))
+    keys = song("cuda")
+    assert len(keys) == 2 and (keys[-1].card, keys[-1].env) == (1, {CUDA: "GPU-1"})
+
+
+def test_koboldcpp_on_vulkan_is_shown_the_chosen_card(cards, song, monkeypatch):
+    monkeypatch.setattr(vulkan_cards, "listed", lambda: [_vk(0, bus=0x42), _vk(1, bus=0x41)])
+    cards(3, 15, gpu_split_indices=[1])
+    keys = song("vulkan")
+    assert (keys[-1].card, keys[-1].env, keys[-1].device) == (1, {"GGML_VK_VISIBLE_DEVICES": "0"}, None)
+    assert server.build_argv(keys[-1], 1)[-1] == "--usevulkan"
 
 
 def test_the_koboldcpp_process_gets_the_environment_of_its_key(cards, monkeypatch, tmp_path):
@@ -245,21 +273,199 @@ def test_the_koboldcpp_process_gets_the_environment_of_its_key(cards, monkeypatc
     assert given[CUDA] == "GPU-1" and HIP not in given
 
 
-def test_the_older_music_engine_stays_on_its_card(cards, monkeypatch, tmp_path):
+@pytest.fixture
+def old_music(monkeypatch, tmp_path):
+    """The ACE-Step v1 runner whose process is a list of what it was sent, and a function that makes a
+    song with a checkpoint."""
     from localm.media.acestep_v1 import runner as v1
-    cards(3, 15, gpu_split_indices=[0, 1])
-    r = v1.V1Runner()
+    sent, r = [], v1.V1Runner()
     monkeypatch.setattr(v1, "check_request", lambda request: None)
     monkeypatch.setattr(v1, "check_dependencies", lambda **k: None)
     monkeypatch.setattr("localm.media.acestep_v1.parts.source_bytes", lambda s: 1)
     monkeypatch.setattr("localm.media.acestep_v1.engine.estimate_bytes", lambda n: 1)
-    monkeypatch.setattr(r, "is_alive", lambda: True)
-    monkeypatch.setattr(r, "_wait", lambda *a: {})
-    r._req_q, r._cancel = SimpleNamespace(put=lambda m: None), SimpleNamespace(clear=lambda: None)
-    r.generate("m", {}, str(tmp_path / "o.wav"), device_index=1)
-    assert r.card == 1
-    cards(15, 3, gpu_split_indices=[0, 1])
-    assert discover.resolve_preferred_device(cfg.load_config(), keep=r.card) == 1
+
+    def spawn():
+        sent.append("start")
+        r._proc = SimpleNamespace(is_alive=lambda: True)
+        r._req_q = SimpleNamespace(put=sent.append)
+        r._cancel = SimpleNamespace(clear=lambda: None)
+
+    def shutdown(grace=0):
+        r._req_q = None
+        r._reset()
+        return True
+    monkeypatch.setattr(r, "_spawn", spawn)
+    monkeypatch.setattr(r, "shutdown", shutdown)
+    monkeypatch.setattr(r, "_wait", lambda *a, **k: {"cpu_reason": None})
+
+    def make(source):
+        r.generate(source, {}, str(tmp_path / "o.wav"), choose_card=discover.media_card)
+        return sent[-1][1]
+    return r, sent, make
+
+
+def test_the_older_music_engine_sees_the_chosen_card_alone(cards, old_music):
+    r, sent, make = old_music
+    cards(3, 15, 9, gpu_split_indices=[0, 1])
+    assert r.probe(choose_card=discover.media_card) is None
+    assert sent == ["start", ("probe", {"cards": {CUDA: "GPU-1"}})]
+    job = make("m")
+    assert (job["cards"], job["device_index"], sent.count("start")) == (None, None, 1)
+    cards(15, 3, 9, gpu_split_indices=[0, 1])
+    make("m")
+    assert r.card == 1 and sent.count("start") == 1, "a loaded checkpoint stays on its card"
+    assert make("n")["cards"] == {CUDA: "GPU-0"} and sent.count("start") == 2
+    cards(15, 3, 9, gpu_split_indices=[2])
+    assert make("n")["cards"] == {CUDA: "GPU-2"}
+    r.shutdown()
+    assert r.card is None and r.held() is None
+    cards(15, 3, 9)
+    assert make("n")["cards"] is None and r.card is None
+
+
+def test_the_older_music_engine_is_given_the_number_where_nothing_shows_the_card(cards, old_music, monkeypatch):
+    _r, _sent, make = old_music
+    cards(3, 15, 9, uuids=False, gpu_split_indices=[2])
+    monkeypatch.setattr(discover, "cards_env", lambda *a, **k: None)
+    job = make("m")
+    assert (job["cards"], job["device_index"]) == (None, 2)
+
+
+def test_the_older_music_process_narrows_itself_before_pytorch(cards, monkeypatch):
+    import queue
+
+    from localm.media.acestep_v1 import _child as v1_child
+    cards(9, 9)
+    asked, answers = queue.Queue(), queue.Queue()
+    asked.put(("probe", {"cards": {CUDA: "GPU-1"}}))
+    asked.put(("shutdown", None))
+    monkeypatch.setattr(v1_child, "_probe", lambda: os.environ.get(CUDA))
+    monkeypatch.setattr("localm._mp_spawn.install_parent_death_watchdog", lambda: None)
+    monkeypatch.setattr("localm._mp_spawn.prepare_localm_process", lambda name: None)
+    monkeypatch.setattr("localm._mp_spawn.ignore_interrupt_signals", lambda: None)
+    monkeypatch.setattr("localm.debuglog.attach_child_logging", lambda: None)
+    v1_child.worker_main(asked, answers, None, job=lambda *a: None)
+    assert answers.get_nowait() == ("ok", {"cpu_reason": "GPU-1"})
+
+
+# --- Vulkan -------------------------------------------------------------------------------------
+
+def _vk(number, name="RTX A4000", bus=None, kind=2, driver=4, luid=None):
+    return {"number": number, "name": name, "kind": kind, "driver": driver, "bus": bus, "luid": luid}
+
+
+def _card(index, bus, *names, **kw):
+    return discover.MediaCard(index, bus=bus, listed=tuple({"index": i, "name": n} for i, n in enumerate(names)), **kw)
+
+
+A4000 = "RTX A4000"
+
+
+@pytest.mark.parametrize("found, card, number", [
+    # by the bus, whatever the order
+    ([_vk(0, bus=0x43), _vk(1, bus=0x41), _vk(2, bus=0x42)], _card(1, 0x42, A4000, A4000, A4000), "2"),
+    # two drivers show the card: its own one; the translation layer never where another is there
+    ([_vk(0, bus=5, driver=24), _vk(1, bus=5, driver=1), _vk(2, bus=5, driver=3)], _card(0, 5, A4000), "2"),
+    ([_vk(0, bus=5, driver=24), _vk(1, bus=5, driver=1)], _card(0, 5, A4000), "1"),
+    # no bus: by its name, when no other has it
+    ([_vk(0, "RX 580"), _vk(1, A4000)], _card(0, 5, A4000, "RX 580"), "1"),
+    ([_vk(0), _vk(1)], _card(0, 5, A4000, A4000), None),
+    # equal names: by the place only in Vulkan's own order, the integrated graphics left out
+    ([_vk(0, "UHD", kind=1), _vk(1), _vk(2)], _card(1, None, A4000, A4000, vulkan_order=True), "2"),
+    ([_vk(0), _vk(1), _vk(2)], _card(1, None, A4000, A4000, vulkan_order=True), None),
+    # the card is not there
+    ([_vk(0, bus=9), _vk(1, bus=8)], _card(0, 5, A4000), None),
+    ([], _card(0, 5, A4000), None),
+])
+def test_a_vulkan_engine_is_shown_the_chosen_card(monkeypatch, found, card, number):
+    monkeypatch.setattr(vulkan_cards, "listed", lambda: found)
+    assert vulkan_cards.environment(card) == (None if number is None else {"GGML_VK_VISIBLE_DEVICES": number})
+
+
+def test_the_vulkan_devices_take_their_bus_from_windows_where_the_driver_gives_none(monkeypatch):
+    from localm.media.sdcpp import gpureset
+    answer = [_vk(0, bus=3), _vk(1, luid="00000001000000ab"), _vk(2, luid="00000000000000ff")]
+    said = SimpleNamespace(returncode=0, stdout=json.dumps(answer), stderr="")
+    monkeypatch.setattr(vulkan_cards.subprocess, "run", lambda *a, **k: said)
+    adapter = SimpleNamespace(luid="0x00000001_0x000000ab", bus=7)
+    monkeypatch.setattr(gpureset, "Host", lambda: SimpleNamespace(adapters=lambda: [adapter]))
+    assert [d["bus"] for d in vulkan_cards.listed()] == [3, 7, None]
+    said.returncode = 1
+    assert vulkan_cards.listed() == []
+
+
+def test_the_number_of_a_vulkan_runtime_is_the_card_it_counts(cards, monkeypatch):
+    cards(3, 15, 9, gpu_split_indices=[2])
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: True)
+    monkeypatch.setattr(discover, "_native_backend_has_vulkan", lambda: True)
+    monkeypatch.setattr(discover, "native_gpu_devices", lambda: [
+        {"index": 0, "name": A4000, "free": 9 * GB, "device_id": "0000:43:00.0"},
+        {"index": 1, "name": A4000, "free": 3 * GB, "device_id": "0000:41:00.0"},
+        {"index": 2, "name": A4000, "free": 15 * GB, "device_id": "0000:42:00.0"}])
+    chosen = discover.media_card("cuda")
+    assert (chosen.index, chosen.number, chosen.env) == (2, 1, {CUDA: "GPU-1"})
+    chosen = discover.media_card("vulkan")
+    assert (chosen.index, chosen.bus, chosen.env, chosen.vulkan_order) == (2, 0x42, None, True)
+    assert discover.resolve_preferred_device() == 1
+    assert discover.comfy_env() == {CUDA: "GPU-1"}
+
+
+# --- the memory a load may use, and the chat model ------------------------------------------------
+
+def test_the_budget_of_a_picture_model_is_the_one_of_its_card(cards, monkeypatch):
+    cards(3, 15)
+    gpus = [dict(g, free_scope=discover.FREE_SCOPE_DEVICE) for g in discover.list_gpus()]
+    card = discover.MediaCard(0, env={HIP: "0"}, bus=0x41, number=0)
+
+    def budget(card):
+        return budgets.vram_budget("rocm", gpus=gpus, status=discover.GPU_PROBE_OK, platform="win32",
+                                   devices=[["ROCm0", A4000], ["ROCm1", A4000]], card=card)
+    assert (budget(card).setting, budget(card).free) == ("2.50", 3 * GB)
+    assert budget(discover.MediaCard(1, env={HIP: "1"}, bus=0x42, number=1)).setting == "14.50"
+    assert "not among" in budget(discover.MediaCard(5, env={HIP: "5"}, bus=0x99)).reason
+    assert "ROCm1=" in budget(None).setting
+
+
+def test_the_picture_engine_reloads_on_its_card_and_chooses_anew_for_another_model(cards, pictures):
+    r, sent, folder = pictures
+    cards(3, 15, 9, gpu_split_indices=[0, 1])
+    budgets.reload_ctx(r, {}, "cuda", lambda t: None, runtime_dir=folder)
+    r.ensure_loaded("k", folder, {"model_path": "m"})
+    cards(15, 3, 9, gpu_split_indices=[0, 1])
+    r.ensure_loaded("k with flash attention", folder, {"model_path": "m"})
+    assert r.card == 1 and sent[-1][1]["cards"] == {CUDA: "GPU-1"}
+    budgets.reload_ctx(r, {}, "cuda", lambda t: None, runtime_dir=folder)
+    r.ensure_loaded("k2", folder, {"model_path": "n"})
+    assert r.card == 0 and sent[-1][1]["cards"] == {CUDA: "GPU-0"}
+
+
+def test_the_question_whether_the_chat_model_goes_is_asked_of_the_card_the_job_uses(cards, monkeypatch):
+    from localm import vram
+    cards(4, 23, gpu_split_indices=[0, 1])
+    gpus = discover.list_gpus()
+    monkeypatch.setattr(discover, "list_gpus", lambda *a, return_status=False, **k:
+                        (gpus, discover.GPU_PROBE_OK) if return_status else gpus)
+    monkeypatch.setattr(discover, "applied_split_device_count", lambda c: 2)
+    monkeypatch.setattr(discover, "picture_cards", lambda gpus, s: gpus)
+
+    def short(held, need=14):
+        return vram.media_single_device_shortfall({"vram_estimate_bytes": need * GB, "held": held})
+    assert short(None) is None
+    assert short((0, 6 * GB))["index"] == 0
+    assert short((0, 14 * GB)) is None, "what the job's model holds already is no memory it still needs"
+    assert short((7, 6 * GB)) is None, "a card that is no longer chosen is not the job's"
+
+
+def test_an_engine_says_what_it_holds(cards, pictures, song, tmp_path):
+    r, _sent, folder = pictures
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"12345")
+    cards(3, 15, gpu_split_indices=[1])
+    assert r.held() is None and server.held() is None
+    r.ensure_loaded("k", folder, {"model_path": str(model), "vae_path": str(model), "steps": 3})
+    assert r.held() == (1, 5)
+    song("cuda")
+    assert server.held() == (1, 0)
 
 
 # --- ComfyUI ------------------------------------------------------------------------------------
@@ -287,5 +493,4 @@ def test_the_terminal_and_the_music_page_name_the_card_the_same_way(monkeypatch)
     from localm.plugins.builtin.music.backends import native
     assert cli.choose_card is discover.media_card
     assert "choose_card=media_card" in inspect.getsource(native._generate)
-    assert "keep=shared.runner.card" in inspect.getsource(native._generate_v1)
-    assert json.dumps(discover.MediaCard()._asdict())
+    assert "choose_card=media_card" in inspect.getsource(native._generate_v1)

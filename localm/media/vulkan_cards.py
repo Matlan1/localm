@@ -60,18 +60,19 @@ def _once(devices: list) -> list:
 
 def environment(card) -> Optional[dict]:
     """The variable that shows a Vulkan engine only *card* (``discover.MediaCard``), or None with a
-    warning when the card cannot be told apart. A card whose bus is not known is taken by its name
-    when no other has it, or by its place when Vulkan's separate cards are the ones *card* was
-    chosen among, name for name."""
+    warning when the card cannot be told apart. Where a bus is not known the card is taken by its
+    name when no other has it, or by its place when the cards it was chosen among are in Vulkan's own
+    order (``MediaCard.vulkan_order``) and are Vulkan's separate cards, name for name."""
     def named(d) -> str:
         return " ".join(str(d.get("name") or "").split()).casefold()
     found = _once(listed())
     own = next((g for g in card.listed if g.get("index") == card.index), {})
     match = [d for d in found if card.bus is not None and d["bus"] == card.bus]
-    if card.bus is None:
-        match = [d for d in found if named(d) == named(own)]
+    if not match:
+        match = [d for d in found if named(d) == named(own) and None in (card.bus, d["bus"])]
         separate = [d for d in found if d["kind"] == _DISCRETE]
-        if len(match) > 1 and list(map(named, separate)) == list(map(named, card.listed)):
+        if (len(match) > 1 and card.vulkan_order
+                and list(map(named, separate)) == list(map(named, card.listed))):
             match = [separate[list(card.listed).index(own)]]
     if len(match) != 1:
         logger.warning("GPU %s (%s) could not be told apart among the %d Vulkan devices; the media engine "
