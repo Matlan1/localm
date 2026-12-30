@@ -156,7 +156,7 @@ class LocalDoor:
                 if self.body_was_read or left is None or left > _MAX_UNREAD:
                     return
                 self.body_was_read = True
-                ends = time.monotonic() + self.timeout
+                ends = time.monotonic() + REQUEST_TIMEOUT
                 try:
                     while left > 0 and (wait := ends - time.monotonic()) > 0:
                         self.connection.settimeout(wait)
