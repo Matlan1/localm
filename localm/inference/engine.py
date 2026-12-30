@@ -653,18 +653,37 @@ class Engine:
         """Whether the person chose other cards since this model was loaded and no request beyond
         *own* holds it, so that its next use loads it there. Reads the settings only."""
         from localm import card_use
+        if self.move_refused is not None and not card_use.moved(self.loaded_choice):
+            self.move_refused = None
         return (self.loaded and card_use.moved(self.loaded_choice)
                 and (self.move_refused is None or card_use.moved(self.move_refused))
                 and getattr(self, "active_requests", 0) <= own)
 
+    def may_move(self) -> bool:
+        """Whether :meth:`preflight` lets this loaded model be loaded anew on the cards chosen now. When it
+        refuses, the model stays for this choice (``move_refused``)."""
+        from localm import card_use
+        try:
+            if not Path(self.model_path).exists():
+                raise FileNotFoundError(f"{Path(self.model_path).name} is not there any more")
+            self.preflight()
+            return True
+        except Exception as exc:
+            logger.info("%s stays on its graphics cards: %s", self.display_name, exc)
+            self.move_refused = card_use.choice()
+            return False
+
     def follow_choice(self) -> None:
         """Load this model anew on the cards chosen now when it lies on others (:meth:`cards_moved`).
-        It stays where it is while another load holds the GPU. Raises ``ChosenCardMissingError`` before
-        anything is unloaded, and what :meth:`load` raises."""
+        It stays where it is while another load holds the GPU, and when its files or the settings refuse
+        the load (:meth:`may_move`). Raises ``ChosenCardMissingError`` before anything is unloaded, and
+        what :meth:`load` raises."""
         if not self.cards_moved():
             return
         from localm.inference import load_lease
         self.require_card()
+        if not self.may_move():
+            return
         try:
             keys = load_lease.acquire(self._lease_keys(), timeout=0, purpose=f"loading {self.display_name}")
         except load_lease.LoadBusyError as exc:

@@ -88,6 +88,11 @@ class _Moving(_FakeEngine):
 
     cards_moved, move_refused = Engine.cards_moved, None
 
+    def may_move(self):
+        if self.refused:
+            self.move_refused = card_use.choice()
+        return not self.refused
+
     def require_card(self):
         self.done.append("card")
 
@@ -199,6 +204,26 @@ def test_a_model_of_the_terminal_moves_once_the_gpu_is_free(choose, lease):
     lease.busy, engine.done = False, []
     Engine.follow_choice(engine)
     assert engine.done == ["card", "unload", ("load", ("main", 1))] and lease.held == []
+    engine.refused, engine.done = True, []
+    choose(main_gpu_index=2)
+    Engine.follow_choice(engine)
+    Engine.follow_choice(engine)
+    assert engine.done == ["card"] and engine.loaded, "asked once for each choice"
+
+
+def test_a_model_whose_file_is_gone_stays_until_another_choice(choose, tmp_path):
+    engine = Engine.__new__(Engine)
+    engine._backend, engine._backend_args = SimpleNamespace(loaded=True, n_gpu_layers=99), {}
+    engine.display_name, engine.active_requests, engine.model_path = "m", 0, str(tmp_path / "m.gguf")
+    engine._kept_load(lambda: None)
+    choose(main_gpu_index=1)
+    assert engine.cards_moved() is True and engine.may_move() is False and engine.cards_moved() is False
+    (tmp_path / "m.gguf").write_bytes(b"")
+    engine.preflight = lambda: None
+    choose(main_gpu_index=0)
+    assert engine.cards_moved() is False
+    choose(main_gpu_index=1)
+    assert engine.cards_moved() is True and engine.may_move() is True, "tried again after the old cards were chosen"
 
 
 def test_the_terminal_lets_the_model_follow_before_it_answers():
@@ -221,6 +246,9 @@ def test_a_model_of_the_mcp_server_moves_too(choose, lease):
     assert cache.get("m") is engine and engine.done == ["card"] and engine.loaded and engine.unloading is False
     lease.busy, engine.done = False, []
     assert cache.get("m") is engine and engine.done == ["card", "unload"] and engine.unloading is False
+    engine._loaded, engine.refused, engine.done = True, True, []
+    choose(main_gpu_index=2)
+    assert cache.get("m") is engine and engine.done == ["card"] and engine.loaded and lease.held == []
 
 
 # --- search, reranker, speech -------------------------------------------------------------------
@@ -439,11 +467,14 @@ def test_a_picture_made_without_a_page_counts_as_a_job(tmp_path):
 @pytest.mark.parametrize("command, script, names", [
     ("python main.py", "", False), ("python main.py --cuda-device 1", "", True),
     ("start.sh --listen", "python main.py", False), ("start.sh", "python main.py --default-device 1", True),
-    ("start.bat", "set CUDA_VISIBLE_DEVICES=1", True), ("missing.sh", None, False)])
+    ("start.bat", "set CUDA_VISIBLE_DEVICES=1", True), ("missing.sh", None, False),
+    ("start.bat", "REM set CUDA_VISIBLE_DEVICES=1\r\n:: --cuda-device 1\r\npython main.py", False),
+    ("start.sh", "# --cuda-device 1\npython main.py", False)])
 def test_a_card_named_in_the_start_script_is_seen(tmp_path, command, script, names):
     if script is not None:
-        (tmp_path / command.split()[0]).write_text(script, encoding="utf-8")
+        (tmp_path / command.split()[0]).write_text(script, encoding="utf-8", newline="")
     assert comfy_client._names_a_card(command, str(tmp_path)) is names
+    assert comfy_client._names_a_card(f"shell /c {command}", str(tmp_path)) is names
 
 
 @pytest.mark.parametrize("queue, lists", [

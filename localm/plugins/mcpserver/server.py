@@ -788,11 +788,12 @@ class EngineCache:
                     unloaded = False
                     try:
                         engine.require_card()
-                        with self._admission_lease(name, timeout=0):
-                            report_progress(LOADING_MODEL_STATUS)
-                            unloaded = True
-                            engine.unload()
-                            self._make_room_for(name)
+                        if engine.may_move():
+                            with self._admission_lease(name, timeout=0):
+                                report_progress(LOADING_MODEL_STATUS)
+                                unloaded = True
+                                engine.unload()
+                                self._make_room_for(name)
                     except LoadBusyError as e:
                         if unloaded:
                             raise
