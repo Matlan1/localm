@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence
 
+from localm import card_use
 from localm.console import console
 
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
@@ -1310,8 +1311,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         main_slot = None
         if gpu_placement is not None and gpu_placement.loads:
             placed = list(gpu_placement.loads)
-            gpu_devices = [{"slot": d.device.slot, "device_id": d.device.device_id,
-                            "units": d.units} for d in placed]
+            gpu_devices = [{"slot": d.device.slot, "index": d.device.index, "device_id": d.device.device_id,
+                            "own_number": d.device.own_number, "units": d.units} for d in placed]
             self._fit_source_index = {d.device.slot: d.device.index for d in placed}
             # The vision projector's GPU: the configured main_gpu_index when the
             # placement uses it, else the placed GPU with the most memory left.
@@ -1320,6 +1321,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                               if d.device.index == chosen_main), None)
             if main_slot is None:
                 main_slot = max(placed, key=lambda d: d.device.free - d.need).device.slot
+        elif gpu_layers != 0 and gpu_placement is None and not getattr(self, "_gpu_placement_unmatched", False):
+            # One chosen card beside others: handed over as the list it is, like a split.
+            one = card_use.chosen_card(gpus=vram_before if vram_before_status == GPU_PROBE_OK else None)
+            if one is not None:
+                gpu_devices = [{**one, "units": 1}]
+                main_slot, self.load_gpu_index = one["slot"], one["index"]
         saved = load_config()
         planned = llama_settings(saved, vram_before)
         configured = planned.get("gpu_split_indices")
@@ -1488,7 +1495,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
         if gpu_devices is not None:
-            params["gpu_devices"] = gpu_devices
+            # The worker sees only these cards, counted from 0 in this order.
+            seen, params["cards"] = card_use.shown(gpu_devices)
+            params["gpu_devices"] = seen
+            params["main_gpu"] = next(s["slot"] for s, d in zip(seen, gpu_devices, strict=True)
+                                      if d["slot"] == main_slot)
         if self.is_diffusion:
             for key in ("diffusion_steps", "diffusion_max_tokens"):
                 value = cfg.get(key)

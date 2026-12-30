@@ -130,7 +130,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from localm import typedtext
+from localm import card_use, typedtext
 from localm.inference.compact import COUNT_WAIT_S
 
 from localm.inference.backends.base import (
@@ -570,8 +570,11 @@ def _runner_main(req_q, resp_q, ctrl_q) -> None:
             try:
                 if os.environ.get(_FORCE_LOAD_CANCEL_ENV):
                     raise ModelLoadCancelled("forced cancellation (test-only)")
+                cards = payload.pop("cards", None)
                 if payload.get("n_gpu_layers") == 0:
                     hide_gpus_from_this_process()
+                else:
+                    card_use.enter(cards)
                 worker = GgufWorker(cancel_event=load_cancel_event, **payload)
                 worker.stream_cancel = stream_cancel_event
                 meta = worker.load()

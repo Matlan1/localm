@@ -32,7 +32,7 @@ class PlanDevice:
     ``index`` the GPU number the user sees (``localm gpus``, the GUI),
     ``device_id`` its PCI bus id when the runtime reports one. ``free`` and
     ``total`` are bytes. ``ratio`` is a pinned split ratio, None for an
-    automatic share."""
+    automatic share. ``own_number``: ``index`` is not its number in CUDA or HIP."""
     slot: int
     index: int
     name: str
@@ -40,6 +40,7 @@ class PlanDevice:
     total: int
     device_id: Optional[str] = None
     ratio: Optional[float] = None
+    own_number: bool = False
 
 
 @dataclass(frozen=True)
@@ -325,7 +326,7 @@ def _spread(devices: Sequence[PlanDevice], units: ModelUnits, n_cpu_moe: int,
     ordered = _order(devices)
     gpu_units = _gpu_units(units, n_cpu_moe, n_gpu_layers)
     pinned = [PlanDevice(d.slot, d.index, d.name, d.free, d.total, d.device_id,
-                         ratio=float(max(1, d.free))) for d in ordered]
+                         ratio=float(max(1, d.free)), own_number=d.own_number) for d in ordered]
     counts = _pack_ratios(gpu_units, pinned)
     loads = _charge(ordered, counts, gpu_units, units)
     return Placement(loads, len(gpu_units), n_cpu_moe, units.n_layer,

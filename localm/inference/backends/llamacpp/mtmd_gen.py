@@ -927,7 +927,8 @@ class SpeechSynthesizer:
 
     def __init__(self, model_path: str, mmproj_path: str, *,
                  n_gpu_layers: int = 0, n_ctx: int = DEFAULT_N_CTX,
-                 n_threads: Optional[int] = None, main_gpu: Optional[int] = None) -> None:
+                 n_threads: Optional[int] = None, main_gpu: Optional[int] = None,
+                 gpu_devices: Optional[list] = None) -> None:
         from .llama import _quiet_stderr
         from .mtmd import MtmdContext, _encode_threads, _load_lib
         self.model_path = model_path
@@ -957,9 +958,13 @@ class SpeechSynthesizer:
         if n_gpu_layers >= 99:
             from ._structs import set_use_mmap
             set_use_mmap(mp, False)
-        from localm.discover import apply_main_gpu, apply_no_gpu
+        from localm.discover import apply_gpu_devices, apply_main_gpu, apply_no_gpu
+        projector_gpu = 0
         if n_gpu_layers == 0:
             _devices_keepalive = apply_no_gpu(mp)
+        elif gpu_devices:
+            _devices_keepalive = apply_gpu_devices(mp, gpu_devices)
+            projector_gpu = gpu_devices[0]["slot"]
         elif main_gpu is not None:
             apply_main_gpu(mp, slot=main_gpu)
         else:
@@ -981,7 +986,7 @@ class SpeechSynthesizer:
                 if not self._ctx:
                     raise SpeechUnavailable("could not create the speech model's context")
                 self._mtmd = MtmdContext(mmproj_path, self._model,
-                                         gpu_index=int(mp.main_gpu),
+                                         gpu_index=projector_gpu or int(mp.main_gpu),
                                          use_gpu=int(n_gpu_layers) > 0)
             self._vocab = api.llama_model_get_vocab(self._model)
             self._mem = api.llama_get_memory(self._ctx)

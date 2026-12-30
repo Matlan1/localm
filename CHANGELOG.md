@@ -19,6 +19,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 ### Fixed
 
 - ExLlama models load with `--device auto`. Before, the load failed with that option.
+- With several graphics cards, the search model, a reranker and the speech model run on the card you chose. Before, they were spread over every card. Without a choice each of them now takes one card, the one with the most free memory, instead of a piece of every card.
+- A GGUF model and these models no longer take any memory on cards you did not choose. Before, about 250 MB went to each of the others.
 
 ## [0.3.7] - 2026-12-26
 

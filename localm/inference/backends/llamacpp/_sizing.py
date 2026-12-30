@@ -1423,7 +1423,8 @@ class VramSizingMixin:
         from localm.inference.backends.llamacpp._gpu_plan import PlanDevice, plan_placement
         plan_devices = [PlanDevice(slot=d["slot"], index=d["index"], name=d["name"],
                                    free=d["free"], total=d["total"],
-                                   device_id=d.get("device_id"), ratio=d.get("ratio"))
+                                   device_id=d.get("device_id"), ratio=d.get("ratio"),
+                                   own_number=bool(d.get("own_number")))
                         for d in devices]
         auto = (bool(getattr(self, "n_gpu_layers_auto", False))
                 and self.n_gpu_layers == self._DEFAULT_GPU_LAYERS)
@@ -1530,7 +1531,8 @@ class VramSizingMixin:
             plan = plan_placement(
                 [PlanDevice(slot=d["slot"], index=d["index"], name=d["name"],
                             free=d["free"], total=d["total"],
-                            device_id=d.get("device_id"), ratio=d.get("ratio"))
+                            device_id=d.get("device_id"), ratio=d.get("ratio"),
+                            own_number=bool(d.get("own_number")))
                  for d in devices],
                 units, n_gpu_layers=units.n_layer + 1,
                 n_cpu_moe=(int(getattr(self, "n_cpu_moe", 0) or 0)

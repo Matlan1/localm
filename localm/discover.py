@@ -5358,17 +5358,18 @@ def _llama_slots_uncached(kept: list) -> tuple[Optional[dict], str]:
 
 
 def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = None,
-                       wait_for_inflight: bool = False) -> tuple[Optional[list], str]:
+                       wait_for_inflight: bool = False, least: int = 2) -> tuple[Optional[list], str]:
     """``(devices, "")`` for a GGUF load that spreads over two or more GPUs,
-    else ``(None, reason)``.
+    else ``(None, reason)``. With *least* 1 also for one chosen GPU beside others.
 
-    The GPUs are the ``gpu_split_indices`` ones when two or more are set
+    The GPUs are the ``gpu_split_indices`` ones when *least* or more are set
     (in GPU numbering, the one ``localm gpus`` and the GUI show), in that
     order, else every discrete GPU by number. Each entry is ``{"slot", "index", "name", "free", "total",
     "device_id", "ratio"}``: ``slot`` is the device's position in llama.cpp's
     own device list, ``device_id`` its PCI bus id when the runtime reports
     one, ``ratio`` the ``gpu_split_ratios`` entry paired with it (None when
-    ratios are not set).
+    ratios are not set). ``own_number`` is True when ``index`` is not the
+    device's number in CUDA or HIP (:func:`_own_numbering`).
 
     The reading is *gpus*, else a probe (*wait_for_inflight* joins one in
     flight). On a vulkan or sycl build the devices are the runtime's own
@@ -5388,7 +5389,7 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
                 chosen = [int(i) for i in configured]
             except (TypeError, ValueError):
                 return None, f"gpu_split_indices {configured!r} is not a list of GPU numbers"
-            if len(chosen) < 2:
+            if len(chosen) < least:
                 return None, "one GPU is chosen"
         ratios = cfg.get("gpu_split_ratios") if chosen else None
         if _native_gpu_index_space_is_opaque():
@@ -5434,7 +5435,7 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
                 {"slot": slots[g["index"]][0], "index": g["index"],
                  "name": str(g.get("name") or f"GPU {g['index']}"),
                  "free": g.get("free"), "total": g.get("total"),
-                 "device_id": slots[g["index"]][1]}
+                 "device_id": slots[g["index"]][1], "own_number": _own_numbering(g)}
                 for g in kept]
         by_index = {c["index"]: c for c in candidates}
         if chosen:
@@ -5464,8 +5465,9 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
                     e["ratio"] = None
         else:
             picked = [dict(c, ratio=None) for c in sorted(candidates, key=lambda c: c["index"])]
-        if len(picked) < 2:
-            return None, "fewer than two of the chosen GPUs are present"
+        if len(picked) < least:
+            return None, ("fewer than two of the chosen GPUs are present" if least == 2 else
+                          "the chosen GPU is not present")
         for e in picked:
             if not (isinstance(e["free"], int) and isinstance(e["total"], int)):
                 return None, f"GPU {e['index']} did not report its free memory"

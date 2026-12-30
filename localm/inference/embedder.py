@@ -49,7 +49,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm import cpu_threads
+from localm import card_use, cpu_threads
 from localm import livefeed as _livefeed
 from localm import pathscrub
 from localm.cancellation import Cancelled
@@ -1100,7 +1100,8 @@ class GGUFEmbedder:
                  n_ctx: Optional[int] = None,
                  pooling_type: object = _POOLING_DEFAULT,
                  gpu_split_ratios: Optional[list] = None,
-                 main_gpu: Optional[int] = None) -> None:
+                 main_gpu: Optional[int] = None,
+                 gpu_devices: Optional[list] = None) -> None:
         from localm.inference.backends.llamacpp import _api as api
         from localm.inference.backends.llamacpp._structs import (
             llama_pos, llama_seq_id, llama_token)
@@ -1145,9 +1146,13 @@ class GGUFEmbedder:
         # llama_model_load_from_file below. VRAM preflight lives in the PARENT
         # (IsolatedEmbedder, below), not here.
         # n_gpu_layers 0: no GPU device at all (discover.apply_no_gpu).
-        from localm.discover import apply_gpu_split, apply_main_gpu, apply_no_gpu
+        # gpu_devices: exactly the cards the parent chose (discover.apply_gpu_devices).
+        from localm.discover import (apply_gpu_devices, apply_gpu_split, apply_main_gpu,
+                                     apply_no_gpu)
         if n_gpu_layers == 0:
             _devices_keepalive = apply_no_gpu(mp)
+        elif gpu_devices:
+            _devices_keepalive = apply_gpu_devices(mp, gpu_devices)
         else:
             if main_gpu is not None:
                 apply_main_gpu(mp, slot=main_gpu)
@@ -1571,6 +1576,9 @@ class IsolatedEmbedder(VramSizingMixin):
     loaded_spec: Optional[str] = None
     # The installed runtime the worker was started with; None before a load.
     _runtime: Optional[list] = None
+    # The cards the next load goes on (card_use.small_model_cards), None where llama.cpp's
+    # own placement stands: one card, or cards that cannot be matched.
+    _cards: Optional[list] = None
 
     @property
     def english_only(self) -> bool:
@@ -1627,9 +1635,10 @@ class IsolatedEmbedder(VramSizingMixin):
         self._reload()
 
     def _preflight_vram(self) -> None:
-        """Refuse a load that cannot fit BEFORE spawning a child.
+        """Choose the cards of the load (``_cards``) and refuse one that cannot fit
+        BEFORE spawning a child: RuntimeError when the chosen cards together are too small.
 
-        A multi-GPU split gets its own per-device check:
+        Without chosen cards a multi-GPU split gets its own per-device check:
         VramSizingMixin._check_vram() budgets the split's COMBINED capacity
         (see _split_free_total_bytes), so one device's proportional share can
         be individually short while the aggregate passes. The single-GPU case
@@ -1637,8 +1646,21 @@ class IsolatedEmbedder(VramSizingMixin):
         from localm.config import load_config
         from localm.discover import (applied_split_device_count, gpu_split_shortfall,
                                      left_out_note, llama_settings)
+        self._cards = None
         if self.gpu_fallback_reason is None and self.n_gpu_layers != 0:
             left_out_note()
+            try:
+                need = int(Path(self.model_path).stat().st_size * 1.2)
+            except OSError:
+                need = 0
+            self._cards = card_use.small_model_cards(need)
+            if self._cards:
+                if sum(d["total"] for d in self._cards) < need:
+                    raise RuntimeError(
+                        f"Not enough VRAM on {card_use.names(self._cards)} to load the embedding model "
+                        f"(it needs ~{need // 1024 ** 2} MB).")
+                logger.info("embedder: %s goes on %s", Path(self.model_path).name, card_use.names(self._cards))
+                return
         cfg = llama_settings(load_config())
         # applied_split_device_count (loader truth), NOT split_device_count: on
         # the vulkan build list_gpus() is blind to the real split devices, so
@@ -1692,7 +1714,7 @@ class IsolatedEmbedder(VramSizingMixin):
         auto_ratios = None
         placement = None
         main_gpu = None
-        if not cpu_only and self.n_gpu_layers != 0:
+        if not cpu_only and not self._cards:
             # wait_for_inflight: loads run off the event loop, so a
             # heartbeat-probe collision joins instead of declining auto into
             # the equal fallback.
@@ -1721,6 +1743,8 @@ class IsolatedEmbedder(VramSizingMixin):
             params["gpu_split_ratios"] = placement.mapping
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
+        if self._cards and not cpu_only:
+            params["gpu_devices"], params["cards"] = card_use.shown(self._cards)
         threads = cpu_threads.from_config(load_config())
         if threads:
             params[cpu_threads.SETTING] = threads

@@ -241,6 +241,7 @@ def _runner_main(req_q, resp_q, crash_trace_path=None) -> None:
             # CPU to dispatch to, independent of model size. Set in THIS child
             # process only - never touches the parent's environment or a
             # concurrently-loading chat model.
+            cards = load_params.pop("cards", None)
             if load_params.pop("cpu_only", False):
                 # "-1", not "": Windows' CRT putenv("VAR=") with nothing after
                 # '=' REMOVES the variable instead of setting it empty. "-1" is
@@ -249,7 +250,8 @@ def _runner_main(req_q, resp_q, crash_trace_path=None) -> None:
                 os.environ["HIP_VISIBLE_DEVICES"] = "-1"
                 os.environ["ROCR_VISIBLE_DEVICES"] = "-1"
                 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-            from localm import cpu_threads
+                cards = None
+            from localm import card_use, cpu_threads
             cpu_threads.configure(load_params.pop(cpu_threads.SETTING, 0))
             paused = bool(load_params.pop(_NATIVE_CONSOLE_PAUSED_KEY, False))
             # The reply is sent after the paused scope has closed, so its native
@@ -257,6 +259,7 @@ def _runner_main(req_q, resp_q, crash_trace_path=None) -> None:
             with _paused_load_scope(paused):
                 from localm.inference.embedder import _POOLING_RANK, GGUFEmbedder
                 try:
+                    card_use.enter(cards)
                     embedder = GGUFEmbedder(**load_params)
                     # The pooling facts (and, when n_ctx was None/"auto", the
                     # actual window size resolved from the model's own native
