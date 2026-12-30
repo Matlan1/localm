@@ -1003,7 +1003,7 @@ def _push_left_out_keys(job, result: dict) -> None:
         job.push({"type": "left_out", "keys": left})
 
 
-async def _write_off_loop(call):
+async def _write_off_loop(call, request: Optional[Request] = None):
     """Run a blocking collection WRITE on the plugin pool and map a lock refusal
     to 409.
 
@@ -1013,7 +1013,8 @@ async def _write_off_loop(call):
     these calls go to the same pool /extract and the headless index path use. 409
     (not 500) because "someone else is writing this collection, try again shortly"
     is exactly a conflict, and the message names the holder. 404 when the collection
-    is not there for the caller any more."""
+    is not there for the caller any more. Only the owner's *request* is told where the lock
+    file is; without one the caller counts as not the owner."""
     from localm.rag import CollectionLockedError, NotThere
     loop = asyncio.get_running_loop()
     try:
@@ -1021,7 +1022,11 @@ async def _write_off_loop(call):
     except NotThere as e:
         raise HTTPException(404, str(e)) from e
     except CollectionLockedError as e:
-        raise HTTPException(409, str(e)) from e
+        import localm.inference.http_server as _hs
+        said = str(e)
+        if request is None or not _hs.caller_is_operator(request):
+            said = re.sub(r" Its lock file is .*? releases it\.", "", said, flags=re.DOTALL)
+        raise HTTPException(409, said) from e
 
 
 @_search_router.get("/api/rag/collections")
@@ -1111,7 +1116,7 @@ async def rag_create(req: RagCreateRequest, request: Request):
     # Off the loop like every other write: create() takes the collection write
     # lock (it can race a delete of the same name), so it can block.
     try:
-        await _write_off_loop(lambda: coll.create(sender))
+        await _write_off_loop(lambda: coll.create(sender), request)
     except NameTaken as e:
         raise HTTPException(409, str(e)) from e
     return coll.stats() if sender is None else {
@@ -1194,7 +1199,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
         raise HTTPException(400, f"No key with Knowledge has this id: {', '.join(sorted(unknown))}")
     only = None if req.who == "all" else [h for h, k in keys.items() if req.who == "keys" and k["id"] in req.keys]
     try:
-        await _write_off_loop(lambda: set_access(name, only))
+        await _write_off_loop(lambda: set_access(name, only), request)
     except OSError as e:
         raise HTTPException(409, f"Nothing was changed for '{name}': the choice could not be saved ({e.strerror or e}).") from e
     return _access(only_keys(name), keys)
@@ -1218,7 +1223,7 @@ async def rag_delete(name: str, request: Request):
     _require_rag_confinement(name, request)
     try:
         who = _caller(request)
-        if not await _write_off_loop(lambda: delete_collection(name, **who)):
+        if not await _write_off_loop(lambda: delete_collection(name, **who), request):
             raise HTTPException(404, f"No such collection: {name}")
     except NotYours as e:
         raise HTTPException(403, str(e)) from e
@@ -2206,7 +2211,7 @@ async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
     from localm.rag import NotYours
     who = _caller(request)
     try:
-        if not await _write_off_loop(lambda: coll.remove_doc(req.path, **who)):
+        if not await _write_off_loop(lambda: coll.remove_doc(req.path, **who), request):
             raise HTTPException(404, f"Not in this collection: {req.path}")
     except NotYours as e:
         raise HTTPException(403, str(e)) from e
@@ -2306,7 +2311,7 @@ async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request
     _require_rag_confinement(name, request, coll)
     owner, who = _hs.caller_is_operator(request), _caller(request)
     return await _write_off_loop(
-        lambda: coll.remove_gone(req.docs, req.folders if owner else [], **who))
+        lambda: coll.remove_gone(req.docs, req.folders if owner else [], **who), request)
 
 
 @_search_router.post("/api/rag/extract")

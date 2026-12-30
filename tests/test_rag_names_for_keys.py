@@ -315,3 +315,19 @@ def test_a_scheduled_re_sync_that_breaks_tells_a_key_no_path(shared, monkeypatch
 
     assert record["status"] == "error" and "PermissionError" in record["error"], record
     assert SECRET not in str(record), record
+
+
+def test_a_locked_collection_names_its_lock_file_to_the_owner_only(shared, monkeypatch):
+    from localm.rag.collection_lock import lock_path_for
+    from localm.rag.store import collection_dir
+    kb, _root = shared
+    monkeypatch.setenv("LOCALM_RAG_LOCK_WAIT", "0.3")
+    lock_path_for(collection_dir("shared")).write_text("not a lock record", encoding="utf-8")
+
+    owner = kb.ask("owner", "POST", "/shared/remove-doc", path="nothing")
+    other = kb.ask("full", "POST", "/shared/remove-doc", path="notes/old.md")
+
+    assert owner.status_code == other.status_code == 409, (owner.text, other.text)
+    assert "Its lock file is" in owner.json()["detail"], owner.text
+    said = other.json()["detail"]
+    assert "lock file" not in said and "is being written by" in said, said
