@@ -782,11 +782,16 @@ class EngineCache:
             engine = self._engines.get(name)
             if engine is not None:
                 moved = getattr(engine, "cards_moved", None)
-                if callable(moved) and moved() is True:
+                from localm.inference.residency import begin_unload
+                if callable(moved) and moved() is True and begin_unload(engine):
                     report_progress(LOADING_MODEL_STATUS)
-                    with self._admission_lease(name):
-                        engine.unload()
-                        self._make_room_for(name)
+                    try:
+                        engine.require_card()
+                        with self._admission_lease(name):
+                            engine.unload()
+                            self._make_room_for(name)
+                    finally:
+                        engine.unloading = False
                     self._touch(name)
                     return engine
                 if (getattr(engine, "loaded", True)

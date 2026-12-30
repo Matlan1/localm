@@ -508,5 +508,5 @@ test("the page asks again while the numbers of the cards are compared", async ()
   await new Promise((r) => setTimeout(r, 30));
   waits.length = 0;
   await p.w.pollSetupCard();
-  assert.deepEqual(waits, []);
+  assert.deepEqual(waits, [30000]);
 });

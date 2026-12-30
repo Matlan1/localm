@@ -485,9 +485,22 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
     from localm.config import load_config
     from localm.inference import load_lease
     configured = load_config().get("n_gpu_layers", 99)
-    lease = load_lease.acquire(
-        load_lease.lease_keys(n_gpu_layers=configured if type(configured) is int else None),
-        purpose="loading a speech model")
+    load_lease.require_card(on_cpu=configured == 0)
+    with _LOCK:
+        moving = _ENGINE if _ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive else None
+    try:
+        lease = load_lease.acquire(
+            load_lease.lease_keys(n_gpu_layers=configured if type(configured) is int else None),
+            purpose="loading a speech model", timeout=0 if moving is not None else None)
+    except load_lease.LoadBusyError:
+        if moving is None:
+            raise
+        with _LOCK:             # it moves with a later call
+            if _ENGINE is not moving:
+                raise
+            if claim:
+                moving.claim()
+            return moving
     try:
         from localm.inference.backends.llamacpp.mtmd_gen import DEFAULT_N_CTX
         from localm import card_use

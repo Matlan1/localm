@@ -20,7 +20,8 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
     for name in gpu_choice._VISIBILITY:
         monkeypatch.delenv(name, raising=False)
-    out = SimpleNamespace(cards={0: A, 1: B}, asked=0, runtime=["ggml-cuda.dll"], ids={})
+    out = SimpleNamespace(cards={0: A, 1: B}, asked=0, runtime=["ggml-cuda.dll"], ids={}, slots={},
+                          gpu_runtime=True, vulkan=False)
 
     def cards():
         out.asked += 1
@@ -29,7 +30,9 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_choice, "_settled", None)
     monkeypatch.setattr(discover, "_last_card_ids", None)
     monkeypatch.setattr(card_code, "nvidia_ids", lambda: dict(out.ids))
-    monkeypatch.setattr(discover, "_ids_by_number", lambda ids: ids)
+    monkeypatch.setattr(discover, "_ids_by_number", lambda ids: {**out.slots, **ids})
+    monkeypatch.setattr(discover, "native_backend_has_gpu", lambda: out.gpu_runtime)
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: out.vulkan)
     monkeypatch.setattr(discover, "_native_backend_ggml_names", lambda: out.runtime)
 
     def start():
@@ -245,11 +248,89 @@ def test_without_any_chosen_card_nothing_is_loaded_on_another(pc, settings, said
     pc.cards, pc.runtime = {0: A}, ["another"]
     for _ in range(2):
         with pytest.raises(ChosenCardMissingError) as refused:
-            load_lease.lease_keys()
+            load_lease.require_card()
         assert str(refused.value) == f"{said} Nothing was started on another card."
-    assert load_lease.lease_keys(n_gpu_layers=0) == load_lease.lease_keys(device="cpu") == ()
-    pc.cards, pc.runtime = {0: A, 1: B, 2: C}, ["again"]
-    assert load_lease.lease_keys()
+    load_lease.require_card(on_cpu=True)
+    pc.gpu_runtime = False
+    load_lease.require_card()
+    with pytest.raises(ChosenCardMissingError):
+        load_lease.require_card(llama=False)
+    pc.cards, pc.runtime, pc.gpu_runtime = {0: A, 1: B, 2: C}, ["again"], True
+    load_lease.require_card()
+
+
+@pytest.mark.parametrize("args, layers, refused", [
+    ({}, 99, True), ({}, None, True), ({}, 0, False), ({"device": "cpu"}, None, False), ({"device": "auto"}, 99, True)])
+def test_only_a_model_that_needs_a_card_is_refused(pc, args, layers, refused):
+    from localm.inference.engine import Engine
+    pc.save(main_gpu_index=1)
+    pc.cards, pc.runtime = {0: A}, ["another"]
+    engine = Engine.__new__(Engine)
+    engine._backend_args, engine._backend = args, SimpleNamespace(n_gpu_layers=layers)
+    if refused:
+        with pytest.raises(ChosenCardMissingError):
+            engine.require_card()
+        with pytest.raises(ChosenCardMissingError):
+            engine._load_guard()
+    else:
+        engine.require_card()
+
+
+# --- cards without an id ------------------------------------------------------------------------
+
+SLOTS = {0: "pci:03", 1: "pci:0a"}
+
+
+def test_equal_cards_without_an_id_are_told_apart_by_their_slots(pc):
+    pc.cards, pc.slots = {0: A, 1: A}, dict(SLOTS)
+    for chosen in (1, 0):
+        pc.cards, pc.slots = {0: A, 1: A}, dict(SLOTS)
+        pc.save(main_gpu_index=chosen, gpu_choice=None)
+        pc.cards, pc.slots = {0: A}, {0: SLOTS[1 - chosen]}
+        assert pc.start()[2] == [{"number": 1, "card": A, "missing": chosen}], "the other one is not the chosen one"
+    pc.cards, pc.slots = {0: A, 1: A}, dict(SLOTS)
+    assert pc.start()[:2] == (0, None) and gpu_choice.missing() == ([], False)
+
+
+def test_a_card_that_moved_to_another_slot_is_followed(pc):
+    pc.cards, pc.slots = {0: A, 1: B}, dict(SLOTS)
+    pc.save(main_gpu_index=1)
+    pc.cards, pc.slots = {0: B, 1: A}, {0: "pci:02", 1: "pci:03"}
+    assert pc.start() == (0, None, [{"number": 0, "card": B, "before": 1}])
+    pc.cards, pc.slots = {0: C, 1: A}, {0: "pci:02", 1: "pci:03"}
+    assert pc.start()[2] == [{"number": 2, "card": B, "missing": 0}], "another card in its slot"
+
+
+@pytest.mark.parametrize("slots", [{0: "pci:03"}, {}])
+def test_another_name_from_another_runtime_is_no_missing_card(pc, slots):
+    pc.cards, pc.slots = {0: "RX 6900 XT"}, slots
+    pc.save(main_gpu_index=0)
+    pc.cards, pc.vulkan, pc.runtime = {0: "RX 6900 XT (RADV NAVI21)"}, True, ["ggml-vulkan.dll"]
+    assert pc.start() == (0, None, [])
+    assert discover.missing_cards_refusal() is None
+
+
+def test_an_order_from_outside_hides_no_card(pc, monkeypatch):
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    pc.save(main_gpu_index=1)
+    pc.cards = {0: B, 1: A}
+    assert pc.start()[0] == 0
+
+
+def test_the_news_ends_with_the_choice(pc):
+    pc.save(gpu_split_indices=[0, 1])
+    pc.cards = {0: A}
+    assert len(pc.start()[2]) == 1
+    config.update_config(lambda cfg: cfg.update(gpu_split_indices=None))
+    assert gpu_choice.unseen() == [] and discover.gpu_choice_lines() == []
+
+
+def test_the_page_and_the_terminal_offer_a_way_out_with_cards_hidden_from_outside(pc, monkeypatch):
+    from localm.cli import missing_cards
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    pc.save(main_gpu_index=3)
+    assert discover.missing_cards() == [{"number": 3, "card": "", "missing": 3}]
+    assert missing_cards.commands().startswith("Use another card: localm config main_gpu_index <number>")
 
 
 def test_the_other_chosen_cards_go_on_without_the_missing_one(pc):
@@ -297,8 +378,9 @@ def test_the_terminal_names_the_commands_that_choose_another_card(pc, settings, 
     pc.save(**settings)
     assert missing_cards.lines() == [] and missing_cards.commands() == ""
     pc.cards, pc.runtime = {0: A}, ["another"]
+    both = 'localm config gpu_split_indices "" and localm config main_gpu_index ""'
     said = (f"Use another card: localm config {key} <number> (localm gpus lists them). "
-            f'Use all cards: localm config {key} ""')
+            f"Use all cards: {both if len(settings) == 2 else f'localm config {key} {chr(34) * 2}'}")
     assert missing_cards.lines() == [
         f"Your chosen graphics card is missing: {B} (GPU 1). When it is back, LocaLM uses it again.", said]
     assert missing_cards.lines() == [] and missing_cards.commands() == said
@@ -350,9 +432,8 @@ def test_every_chat_route_says_which_card_is_missing(pc, tmp_path, monkeypatch, 
     config.save_registry({"m": {"path": str(model), "source": "local", "model_type": "chat"}})
     monkeypatch.setattr(hs, "_enforce_request", lambda request, scope: None)
 
-    async def ready(name, *args, **kw):
-        return None, None
-    monkeypatch.setattr(hs, "_switch_preflight_first", ready)
+    engine = SimpleNamespace(require_card=load_lease.require_card, loaded=False, display_name="m")
+    monkeypatch.setattr(hs, "_engine_factory", lambda name: engine)
     body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "input": "hi", "max_tokens": 4, "stream": False}
     if path == "/v1/responses":
         body = {"model": "m", "input": "hi"}

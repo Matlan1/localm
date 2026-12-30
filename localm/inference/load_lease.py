@@ -109,32 +109,48 @@ def lease_root(home: Optional[Path] = None) -> Path:
     return Path(home) / "run" / "gpu-lease"
 
 
+def _discover():
+    """``localm.discover``, imported when a load asks for it."""
+    from localm import discover
+    return discover
+
+
 def lease_keys(cfg: Optional[dict] = None, *, device: Optional[str] = None,
                n_gpu_layers: Optional[int] = None) -> tuple[str, ...]:
     """The lease keys of a load under config *cfg* (default: the current
     config). Empty for a CPU-only load (*device* ``"cpu"`` or *n_gpu_layers*
     0); ``gpu<i>`` for each non-negative integer in ``gpu_split_indices``,
     sorted; otherwise, or when llama.cpp can use none of them, ``(ALL_DEVICES,)``.
-    The current config is brought up to the cards first; raises ``ChosenCardMissingError`` when every
-    card chosen in it is missing (``discover.missing_cards_refusal``)."""
+    The current config is brought up to the cards first (``discover.settle_gpu_choice``)."""
     if isinstance(device, str) and device.strip().lower() == "cpu":
         return ()
     if n_gpu_layers == 0:
         return ()
-    from localm.discover import llama_settings, missing_cards_refusal
     if cfg is None:
         from localm.config import load_config
-        refused = missing_cards_refusal()
-        if refused:
-            from localm.inference.backends.base import ChosenCardMissingError
-            raise ChosenCardMissingError(refused)
+        _discover().settle_gpu_choice()
         cfg = load_config()
     raw = cfg.get("gpu_split_indices") if isinstance(cfg, dict) else None
     if isinstance(raw, (list, tuple)):
         idx = sorted({i for i in raw if type(i) is int and i >= 0})
-        if idx and llama_settings(cfg, ask=True).get("gpu_split_indices"):
+        if idx and _discover().llama_settings(cfg, ask=True).get("gpu_split_indices"):
             return tuple(f"gpu{i}" for i in idx)
     return (ALL_DEVICES,)
+
+
+def require_card(*, on_cpu: bool = False, llama: bool = True) -> None:
+    """Raise ``ChosenCardMissingError`` when every card the person chose is missing
+    (``discover.missing_cards_refusal``), unless the load goes *on_cpu* or, with *llama*, the installed
+    llama.cpp runtime uses no GPU. Can take seconds."""
+    if on_cpu:
+        return
+    discover = _discover()
+    if llama and discover.native_backend_has_gpu() is False:
+        return
+    refused = discover.missing_cards_refusal()
+    if refused:
+        from localm.inference.backends.base import ChosenCardMissingError
+        raise ChosenCardMissingError(refused)
 
 
 def _conflicts(a: str, b: str) -> bool:

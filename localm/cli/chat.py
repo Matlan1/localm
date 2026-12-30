@@ -1324,10 +1324,11 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         if "on_status" not in interactive_opts:
             interactive_opts["on_status"] = status_lines.status
         interrupted = False
-        moved = getattr(engine, "cards_moved", None)
-        if callable(moved) and moved() is True:
-            engine.unload()     # chat_stream loads it on the cards chosen now
         try:
+            moved = getattr(engine, "cards_moved", None)
+            if callable(moved) and moved() is True:
+                engine.require_card()
+                engine.unload()     # chat_stream loads it on the cards chosen now
             with native_console_paused():
                 for token in router.chat_stream(engine, messages, **interactive_opts):
                     if first_at is None:

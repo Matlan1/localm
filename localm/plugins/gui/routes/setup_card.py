@@ -161,12 +161,12 @@ def register(app: FastAPI, ctx) -> None:
             if last and last.get("detail"):
                 last = {**last, "detail": show(last["detail"])}
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
-            gone = owner and gpu_choice.missing()[1]
+            gone = discover.missing_cards() if owner else []
             return {"choose": discover.cards_to_choose() if gone else None, "others": gpu_choice.others(),
                     "alone": discover.main_card_alone() if owner and not comparing else None,
                     "owner": owner, "judged": found is not None, "comparing": comparing,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
-                    "driver": seen.get("driver", ""), "moved": gpu_choice.unseen() if owner else [],
+                    "driver": seen.get("driver", ""), "moved": (gpu_choice.unseen() or gone) if owner else [],
                     "running": {**{k: progress.get(k) for k in ("part", "number", "of")},
                                 "log": show(_log(job)) if owner else ""} if job else None,
                     "ready": card_setup.ready() if needed and not job else [],

@@ -3,14 +3,17 @@
 chosen, and a request that runs on it is not cut."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 from localm import card_use, config, discover, vram
-from localm.inference import embedder, reranker, speech
+from localm.inference import embedder, load_lease, reranker, speech
 from localm.inference import http_server as hs
+from localm.inference.backends.base import ChosenCardMissingError
 from localm.inference.engine import Engine
 from localm.media import comfy_client
 from tests.test_gpu_load_placement_reporting import _FakeEngine
@@ -24,6 +27,7 @@ def choose(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "HOME_DIR", tmp_path)
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(discover, "settle_gpu_choice", lambda: None)
+    monkeypatch.setattr(discover, "missing_cards", lambda: [])
     choose = lambda **settings: config.update_config(lambda cfg: cfg.update(settings))  # noqa: E731
     choose(main_gpu_index=0)
     return choose
@@ -62,10 +66,11 @@ def test_a_card_with_a_new_number_is_the_same_choice(choose):
 
 @pytest.mark.parametrize("args, moves", [
     ({}, True), ({"device": "auto"}, True), ({"n_gpu_layers": 0}, False), ({"device": "cpu"}, False),
-    ({"device": "cuda:1"}, False)])
+    ({"device": "cuda:1"}, False), ({"setting": 0}, False)])
 def test_a_loaded_model_knows_the_cards_it_was_loaded_for(choose, args, moves):
     engine = Engine.__new__(Engine)
-    engine._backend, engine._backend_args = SimpleNamespace(loaded=True), args
+    layers = args.pop("setting", args.get("n_gpu_layers", 99))
+    engine._backend, engine._backend_args = SimpleNamespace(loaded=True, n_gpu_layers=layers), args
     engine.display_name, engine.active_requests = "m", 0
     engine._kept_load(lambda: None)
     assert engine.cards_moved() is False
@@ -79,9 +84,16 @@ class _Moving(_FakeEngine):
     """A model whose load takes the choice as Engine does, and says what was done with it."""
     def __init__(self, name):
         super().__init__(name)
-        self.done, self.active_requests, self.loaded_choice = [], 0, card_use.choice()
+        self.done, self.active_requests, self.loaded_choice, self.refused = [], 0, card_use.choice(), False
 
     cards_moved = Engine.cards_moved
+
+    def require_card(self):
+        self.done.append("card")
+
+    def preflight(self):
+        if self.refused:
+            raise RuntimeError("requires custom code")
 
     def load(self):
         self.done.append(("load", card_use.choice()))
@@ -108,10 +120,49 @@ def test_the_next_use_of_a_chat_model_loads_it_on_the_cards_chosen_now(choose, m
     assert engine.done == [], "a running answer is not cut"
     engine.active_requests = 0
     asyncio.run(ask(env))
-    assert engine.done == ["unload", ("load", ("main", 1))]
+    assert [x for x in engine.done if x != "card"] == ["unload", ("load", ("main", 1))]
+    assert engine.done[0] == "card", "whether the card is there is asked before anything is given up"
+    engine.done = []
     assert hs._engines["m"] is engine and engine.loaded and hs._active_model_name == "m"
     asyncio.run(ask(env))
-    assert len(engine.done) == 2
+    assert engine.done == []
+
+
+def _asked_after_another_choice(choose, monkeypatch, engine):
+    env = _install(monkeypatch, {"m": engine})
+    monkeypatch.setattr(hs, "_engine_factory", env.factory)
+    _seat("m", engine, active=True)
+    choose(main_gpu_index=1)
+    return lambda: asyncio.run(hs.get_engine("m"))
+
+
+def test_a_missing_card_gives_up_no_loaded_model(choose, monkeypatch):
+    engine = _Moving("m")
+
+    def missing():
+        raise ChosenCardMissingError("Your chosen graphics card is missing: GPU 1.")
+    engine.require_card = missing
+    with pytest.raises(HTTPException) as refused:
+        _asked_after_another_choice(choose, monkeypatch, engine)()
+    assert refused.value.status_code == 409 and engine.done == [] and hs._engines["m"] is engine
+
+
+@pytest.mark.parametrize("why", ["files", "preflight"])
+def test_a_model_that_cannot_be_loaded_anew_is_used_as_it_is(choose, monkeypatch, why):
+    engine = _Moving("m")
+    ask = _asked_after_another_choice(choose, monkeypatch, engine)
+    engine.refused = why == "preflight"
+    if why == "files":
+        def gone(name):
+            raise HTTPException(404, "Model files not found: m")
+        monkeypatch.setattr(hs, "_switch_load_budget", gone)
+    ask()
+    assert engine.done == ["card"] and hs._engines["m"] is engine and engine.loaded
+    ask()
+    assert engine.done == ["card"], "asked once for each choice"
+    choose(main_gpu_index=2)
+    ask()
+    assert engine.done == ["card", "card"]
 
 
 def test_only_a_model_on_a_card_the_new_one_needs_is_unloaded(choose, monkeypatch):
@@ -171,7 +222,7 @@ def test_a_model_of_the_mcp_server_moves_too(choose):
     engine._loaded, engine.loaded_choice = True, card_use.choice()
     assert cache.get("m") is engine and engine.done == []
     choose(main_gpu_index=1)
-    assert cache.get("m") is engine and engine.done == ["unload"]
+    assert cache.get("m") is engine and engine.done == ["card", "unload"] and engine.unloading is False
 
 
 # --- search, reranker, speech -------------------------------------------------------------------
@@ -183,10 +234,12 @@ class _Worker:
     def __init__(self, *args, **kw):
         self.model_path, self.dim, self.active_requests, self.alive, self.closed = args[0], 3, 0, True, False
         self.cls_labels, self.sample_rate, self.projector_on_gpu, self.effective_pooling = [], 1, True, None
+        self.gone = threading.Event()
         _Worker.made.append(card_use.choice())
 
     def close(self, *a, **kw):
         self.closed = True
+        self.gone.set()
 
     def claim(self):
         self.active_requests += 1
@@ -229,8 +282,50 @@ def test_search_reranker_and_speech_move_with_their_next_use(workers, choose, ki
     assert use() is first and not first.closed
     first.active_requests = 0
     second = use()
-    assert second is not first and first.closed and use() is second
+    assert second is not first and use() is second
+    assert first.gone.wait(10), "the old one is given back"
     assert _Worker.made == [("main", 0), ("main", 1)]
+
+
+@pytest.mark.parametrize("kind", ["embedder", "reranker", "speech"])
+def test_while_another_model_loads_the_loaded_one_answers(workers, choose, monkeypatch, kind):
+    first = workers[kind]()
+    choose(main_gpu_index=1)
+
+    def busy(keys, *, purpose, timeout=None):
+        assert timeout == 0, "it does not wait for the other load"
+        raise load_lease.LoadBusyError("Busy: a model is loading.")
+    with monkeypatch.context() as m:
+        m.setattr(load_lease, "acquire", busy)
+        assert workers[kind]() is first and not first.closed
+    assert workers[kind]() is not first
+
+
+def test_a_search_that_runs_is_not_cut_and_later_calls_go_to_the_new_model():
+    old = embedder.IsolatedEmbedder.__new__(embedder.IsolatedEmbedder)
+    closed = threading.Event()
+    old.close, old.active_requests = closed.set, 1
+    new = SimpleNamespace(_call_worker=lambda call, wait=None: ("new", call, wait))
+    embedder._move_on(old, new)
+    assert old._call_worker("a batch") == ("new", "a batch", None)
+    assert not closed.wait(0.3) and old._stopped is False
+    old.active_requests = 0
+    assert closed.wait(10) and old._stopped is True
+    assert old._call_worker("the next batch") == ("new", "the next batch", None)
+
+
+def test_a_failed_load_is_tried_again_for_another_choice(workers, choose, monkeypatch):
+    first = workers["embedder"]()
+    choose(main_gpu_index=1)
+
+    def broken(*args, **kw):
+        raise RuntimeError("out of memory")
+    with monkeypatch.context() as m:
+        m.setattr(embedder, "IsolatedEmbedder", broken)
+        assert workers["embedder"]() is first
+    assert workers["embedder"]() is first, "not tried again for the same choice"
+    choose(main_gpu_index=2)
+    assert workers["embedder"]() is not first and _Worker.made[-1] == ("main", 2)
 
 
 @pytest.mark.parametrize("kind, setting", [
@@ -248,12 +343,13 @@ def test_a_model_on_the_processor_stays(workers, choose, kind, setting):
 def comfy(choose, monkeypatch):
     """The ComfyUI LocaLM launched for card 0: ``.lists`` is its queue, ``.jobs`` the media jobs."""
     url = "http://127.0.0.1:8188"
-    out = SimpleNamespace(url=url, lists=(False, False), jobs=1, done=[], said=[])
+    out = SimpleNamespace(url=url, lists=(False, False), jobs=0, done=[], said=[])
     monkeypatch.setattr(comfy_client, "_launched_choice", {url: card_use.choice()})
     monkeypatch.setattr(comfy_client, "spawned_pid", lambda u: 7)
     monkeypatch.setattr(comfy_client, "comfy_device_error", lambda u: None)
     monkeypatch.setattr(comfy_client, "_comfy_queue_lists", lambda u: out.lists)
-    monkeypatch.setattr(vram, "media_jobs_in_flight", lambda: out.jobs)
+    monkeypatch.setattr(vram, "other_media_jobs", lambda: out.jobs)
+    monkeypatch.setattr(discover, "missing_cards_refusal", lambda: None)
     monkeypatch.setattr(comfy_client, "is_comfy_confirmed", lambda u: True)
     monkeypatch.setattr(comfy_client, "_running_note", lambda u: "running")
     monkeypatch.setattr(comfy_client, "_stop_own_comfy_for_relaunch", lambda u: (out.done.append("stop"), (True, ""))[1])
@@ -270,11 +366,30 @@ def test_an_idle_comfyui_starts_again_on_the_cards_chosen_now(comfy, choose):
 
 
 @pytest.mark.parametrize("state", [
-    dict(lists=(True, False)), dict(lists=(False, True)), dict(lists=None), dict(jobs=2)])
+    dict(lists=(True, False)), dict(lists=(False, True)), dict(lists=None), dict(jobs=1)])
 def test_a_comfyui_at_work_is_left_running(comfy, choose, state):
     choose(main_gpu_index=1)
     vars(comfy).update(state)
     assert comfy.ensure()[0] is True and comfy.done == []
+
+
+def test_a_comfyui_is_not_stopped_for_a_card_that_is_missing(comfy, choose, monkeypatch):
+    choose(main_gpu_index=1)
+    monkeypatch.setattr(discover, "missing_cards_refusal", lambda: "Your chosen graphics card is missing: GPU 1.")
+    assert comfy.ensure() == (False, "Your chosen graphics card is missing: GPU 1.") and comfy.done == []
+
+
+def test_only_the_job_of_another_thread_counts():
+    seen = []
+    job = SimpleNamespace(push=lambda line: None, cancel_requested=False)
+    vram.media_handover_job(lambda j: seen.append(vram.other_media_jobs()))(job)
+
+    def beside(j):
+        t = threading.Thread(target=lambda: seen.append(vram.other_media_jobs()))
+        t.start()
+        t.join()
+    vram.media_handover_job(beside)(job)
+    assert seen == [0, 1] and vram.other_media_jobs() == 0
 
 
 @pytest.mark.parametrize("queue, lists", [
