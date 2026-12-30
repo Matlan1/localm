@@ -165,3 +165,21 @@ def test_setup_bats_call_fails_when_no_shortcut_is_made(tmp_path, monkeypatch, c
     out = capsys.readouterr().out
     assert "[!] the desktop shortcut was not made: " in out
     assert "Shortcut created" not in out
+
+
+def test_setup_bats_shortcut_names_the_folder_as_it_was_typed(tmp_path, monkeypatch):
+    import _winapi
+    real = tmp_path / "real"
+    desktop = tmp_path / "Desktop"
+    real.mkdir()
+    desktop.mkdir()
+    (real / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
+    typed = tmp_path / "typed"
+    _winapi.CreateJunction(str(real), str(typed))
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
+
+    assert winshortcut.main(["launcher", "--root", str(typed)]) == 0
+
+    target = _wscript(desktop / "LocaLM.lnk", "Write-Output $s.TargetPath")
+    assert target == str(typed / "localm-launcher.bat")

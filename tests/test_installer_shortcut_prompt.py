@@ -978,7 +978,7 @@ def test_setup_bat_leaves_the_shortcut_to_localm(bat):
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
 @pytest.mark.parametrize("folder", ["plain", "bang!dir", "a&b (c)"])
 @pytest.mark.parametrize("scpick, kind", [("1", "launcher"), ("2", "gui")])
-@pytest.mark.parametrize("status", [0, 1])
+@pytest.mark.parametrize("status", [0, 1, -1073741510])
 def test_the_choice_reaches_localm_and_only_a_made_shortcut_counts(bat, tmp_path, folder, scpick, kind, status):
     """The real block, with a stand-in for localm.winshortcut that notes its arguments."""
     root = tmp_path / folder

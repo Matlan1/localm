@@ -967,11 +967,11 @@ rem  localm makes, journals and records the shortcut; SCMADE is set when one was
 rem  made.
 if "%SCPICK%"=="1" (
     .venv\Scripts\python -m localm.winshortcut launcher --root .
-    if not errorlevel 1 set "SCMADE=1"
+    if "!errorlevel!"=="0" set "SCMADE=1"
 )
 if "%SCPICK%"=="2" (
     .venv\Scripts\python -m localm.winshortcut gui --root .
-    if not errorlevel 1 set "SCMADE=1"
+    if "!errorlevel!"=="0" set "SCMADE=1"
 )
 if "%SCPICK%"=="3" echo  No shortcut created.
 if defined SCSTEP call :step_done menu-entry || exit /b 99

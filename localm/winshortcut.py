@@ -105,7 +105,8 @@ def main(argv=None) -> int:
     parser.add_argument("kind", choices=("launcher", "gui"))
     parser.add_argument("--root", default=".")
     args = parser.parse_args(argv)
-    root = Path(args.root).resolve()
+    # As typed: a mapped drive keeps its letter, which the launcher needs.
+    root = Path(os.path.abspath(args.root))
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if reconfigure is not None:
         reconfigure(errors="backslashreplace")
