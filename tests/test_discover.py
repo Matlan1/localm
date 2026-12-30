@@ -3494,7 +3494,7 @@ class TestFreeScope:
     """
 
     def _gpus(self):
-        return [{"index": 0, "name": "A", "total": 16_000_000_000, "free": 15_000_000_000}]
+        return [{"index": 0, "name": "AMD Radeon", "total": 16_000_000_000, "free": 15_000_000_000}]
 
     def test_windows_corrects_free_to_device_global_and_tags_device(self, monkeypatch):
         """The whole point: a reading that counted only our own allocations is
@@ -3767,7 +3767,7 @@ class TestFreeScopeColdBudget:
     """
 
     def _gpus(self):
-        return [{"index": 0, "name": "A", "total": 16_000_000_000, "free": 15_000_000_000}]
+        return [{"index": 0, "name": "AMD Radeon", "total": 16_000_000_000, "free": 15_000_000_000}]
 
     def test_cold_source_is_skipped_when_the_budget_is_thin(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
