@@ -53,10 +53,11 @@ def _identity(pid: int) -> dict:
                 "exe": str(proc.exe()), "cmdline": [str(a) for a in proc.cmdline()]}
 
 
-def write_record(api_url: str, pid: Optional[int], cards: Optional[tuple] = None) -> tuple[bool, str]:
+def write_record(api_url: str, pid: Optional[int], cards: Optional[tuple] = None,
+                 names: Optional[list] = None) -> tuple[bool, str]:
     """Record process *pid* as the ComfyUI this localm process launched for
     *api_url*, with the choice of graphics *cards* it was started for
-    (``card_use.choice``). Returns ``(written, reason)``: ``(True, "")`` once the record is
+    (``card_use.choice``) and the *names* of those it was shown, in its order. Returns ``(written, reason)``: ``(True, "")`` once the record is
     on disk, else ``(False, <why not>)``. An existing record for *api_url* of a
     different pid is kept, and nothing is written, when :func:`adopt` still
     finds its process running (``MATCH``). A failure to read the process or
@@ -81,7 +82,8 @@ def write_record(api_url: str, pid: Optional[int], cards: Optional[tuple] = None
         launched = _identity(pid)
         owner = _identity(os.getpid())
         data = {"api_url": api_url, **launched,
-                "owner_pid": owner["pid"], "owner_create_time": owner["create_time"], "cards": cards}
+                "owner_pid": owner["pid"], "owner_create_time": owner["create_time"], "cards": cards,
+                "names": names or []}
         atomic_write(record_path(api_url), json.dumps(data))
         return True, ""
     except ImportError:
@@ -117,6 +119,8 @@ def _parse(text: str) -> Optional[dict]:
         }
         if isinstance(cards := data.get("cards"), list):
             record["cards"] = _as_tuples(cards)
+        if isinstance(names := data.get("names"), list):
+            record["names"] = [str(name) for name in names]
     except (KeyError, TypeError, ValueError):
         return None
     if not record["api_url"] or record["pid"] <= 0:

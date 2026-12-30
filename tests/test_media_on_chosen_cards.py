@@ -441,7 +441,25 @@ def test_the_number_of_a_vulkan_runtime_is_the_card_it_counts(cards, monkeypatch
     chosen = discover.media_card("vulkan")
     assert (chosen.index, chosen.bus, chosen.env, chosen.vulkan_order) == (2, 0x42, None, True)
     assert discover.resolve_preferred_device() == 1
-    assert discover.comfy_env() == {CUDA: "GPU-1"}
+    names: list = []
+    assert discover.comfy_env(names=names) == {CUDA: "GPU-1"} and names == [f"GPU 2 ({A4000})"]
+
+
+@pytest.mark.parametrize("free, ticked, order", [
+    ((15, 3, 9), [0, 2], [0, 2]), ((3, 15, 9), [0, 2], [2, 0]), ((3, 15, 9), [2, 1, 0], [1, 2, 0])])
+def test_the_cards_of_comfyui_are_named_in_the_order_it_counts_them(cards, free, ticked, order):
+    cards(*free, gpu_split_indices=ticked)
+    names: list = ["old"]
+    env = comfy_client.comfy_child_env(cfg.load_config(), names=names)
+    assert env[CUDA] == ",".join(f"GPU-{i}" for i in order)
+    assert names == [f"GPU {i} ({A4000})" for i in order]
+
+
+def test_a_card_without_a_number_in_the_settings_is_called_by_its_name(cards, monkeypatch):
+    cards(3, 15, gpu_split_indices=[1])
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: True)
+    monkeypatch.setattr(discover, "native_gpu_devices", lambda: [])
+    assert discover._in_the_settings([{"index": 1, "name": A4000, "pci_bus_id": 0x42}]) == [A4000]
 
 
 # --- the memory a load may use, and the chat model ------------------------------------------------

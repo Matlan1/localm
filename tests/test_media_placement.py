@@ -738,6 +738,77 @@ def test_each_way_in_hands_comfyui_the_cards_of_its_parts(two_cards, monkeypatch
     assert calls == ["available", "unload", "generate"]
 
 
+URL = "http://127.0.0.1:8188"
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """``started(pid, names)``: what this process remembers of the ComfyUI it launched."""
+    from localm.media import comfy_client as cc
+
+    def put(pid, names):
+        monkeypatch.setattr(cc, "spawned_pid", lambda url: pid)
+        monkeypatch.setattr(cc, "_launched_names", {} if names is None else {URL: names})
+    return put
+
+
+@pytest.mark.parametrize("names, said", [
+    (["GPU 0 (A100)", "GPU 2 (A100)"], "GPU 2 (A100)"), (["GPU 2 (A100)", "GPU 0 (A100)"], "GPU 0 (A100)"),
+    ([], "gpu:1")])
+def test_the_notice_names_the_card_as_localm_counts_it(two_cards, started, names, said):
+    from localm.media.comfy_client import resolve_media_placement
+    started(7, names)
+    plan, notice = resolve_media_placement(cfg.load_config(), URL)
+    assert plan == {"model": None, "clip": "gpu:1", "vae": "gpu:1"}, "ComfyUI gets its own count"
+    assert f"the text encoder and VAE on {said} to free the main card" in notice
+
+
+@pytest.mark.parametrize("state, known", [("match", True), ("mismatch", False), ("gone", False), ("unverifiable", False)])
+def test_a_comfyui_another_localm_process_started_is_known_by_its_record(two_cards, started, monkeypatch, state, known):
+    import os
+
+    from localm.media import comfy_client as cc
+    from localm.media import comfy_launch_record as rec
+    started(None, ["GPU 5 (of an earlier one)"])
+    assert cc.shown_card_names(URL) == [], "no record: LocaLM did not start it"
+    assert rec.write_record(URL, os.getpid(), ("split", (0, 2), ()), ["GPU 0 (A100)", "GPU 2 (A100)"]) == (True, "")
+    monkeypatch.setattr(rec, "adopt", lambda record: (state, None))
+    assert cc.shown_card_names(URL) == (["GPU 0 (A100)", "GPU 2 (A100)"] if known else [])
+
+
+def test_a_record_written_before_the_names_were_kept_has_none(two_cards, started, monkeypatch):
+    from localm.media import comfy_client as cc
+    from localm.media import comfy_launch_record as rec
+    started(None, None)
+    monkeypatch.setattr(rec, "read_record", lambda url: {"api_url": URL, "pid": 7})
+    monkeypatch.setattr(rec, "adopt", lambda record: (rec.MATCH, None))
+    assert cc.shown_card_names(URL) == []
+
+
+@pytest.mark.parametrize("command, names", [("python main.py", ["GPU 0 (A100)", "GPU 2 (A100)"]), ("python main.py --cuda-device 1", [])])
+def test_the_start_of_comfyui_keeps_the_names_of_the_cards_it_is_shown(two_cards, monkeypatch, tmp_path, command, names):
+    """An argument that names a card makes ComfyUI choose itself, so nothing is known of its order."""
+    import os
+
+    from localm import procs
+    from localm.media import comfy_client as cc
+    from localm.media import comfy_launch_record as rec
+
+    def env(config, *, names):
+        names[:] = ["GPU 0 (A100)", "GPU 2 (A100)"]
+        return dict(os.environ)
+    running = MagicMock(pid=os.getpid(), returncode=None, poll=lambda: None)
+    monkeypatch.setattr(cc, "comfy_child_env", env)
+    monkeypatch.setattr(procs, "start", lambda *a, **k: running)
+    monkeypatch.setattr(cc, "comfy_port_holder", lambda url: None)
+    monkeypatch.setattr(cc, "_comfy_alive", lambda url: True)
+    monkeypatch.setattr(cc, "_spawned_procs", {})
+    monkeypatch.setattr(cc, "_launched_names", {})
+    monkeypatch.setattr(cc, "_launched_choice", {})
+    assert cc._launch_and_wait(URL, command, str(tmp_path), 30, lambda line: None)[0] is True
+    assert cc.shown_card_names(URL) == names and rec.read_record(URL)["names"] == names
+
+
 def test_a_caller_without_progress_gets_the_notice_in_its_answer(two_cards, monkeypatch, tmp_path):
     _handed, message, _calls = _made(monkeypatch, tmp_path, "image")
     assert message.startswith("done\n") and "text encoder and VAE on gpu:1" in message

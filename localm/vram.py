@@ -14,7 +14,7 @@ import contextlib
 import functools
 import threading
 import time
-from typing import Any, Callable, Collection, Optional
+from typing import Any, Callable, Collection, Optional, Sequence
 
 _VALID_POLICIES = ("auto", "always", "never")
 
@@ -256,9 +256,9 @@ def media_single_device_shortfall(settings: dict, *,
     return {"index": idx, "needed": needed, "free": free}
 
 
-def _placement_targets(placement: Optional[dict]) -> list:
+def _placement_targets(placement: Optional[dict], names: Sequence[str] = ()) -> list:
     """The distinct non-empty ``gpu:N`` targets in a placement plan (``[]`` when the plan
-    is None or every component is left on its default card)."""
+    is None or every component is left on its default card), each as *names*, by ComfyUI's count, calls it."""
     if not isinstance(placement, dict):
         return []
     seen = []
@@ -266,12 +266,13 @@ def _placement_targets(placement: Optional[dict]) -> list:
         t = placement.get(key)
         if t and t not in seen:
             seen.append(t)
-    return seen
+    known = {f"gpu:{i}": name for i, name in enumerate(names)}
+    return [known.get(t, t) for t in seen]
 
 
 def media_split_notice(config: Optional[dict] = None, *,
                        placement: Optional[dict] = None,
-                       capability=None) -> Optional[str]:
+                       capability=None, names: Sequence[str] = ()) -> Optional[str]:
     """A user-visible line about how media generation uses the box's GPUs, or ``None``
     when there is nothing worth saying.
 
@@ -281,7 +282,8 @@ def media_split_notice(config: Optional[dict] = None, *,
        placed where. Per-component placement means the second card DOES carry work
        (the text encoder + VAE), even though a single model still cannot be sharded
        across cards. Fires from the plan alone: placement is capability-driven (two
-       visible cards is enough), so it does not require a configured chat split.
+       visible cards is enough), so it does not require a configured chat split. The card is
+       called as in *names*, the cards in the order ComfyUI counts them, else ``gpu:N``.
 
     2. **Split configured but placement UNAVAILABLE** (*capability* is present and not
        available): the user configured a split and is not getting per-component
@@ -298,7 +300,7 @@ def media_split_notice(config: Optional[dict] = None, *,
     from localm.config import load_config
     from localm.discover import applied_split_device_count, resolve_preferred_device
     cfg = config if config is not None else load_config()
-    targets = _placement_targets(placement)
+    targets = _placement_targets(placement, names)
     if targets:
         where = " and ".join(targets)
         return (f"Note: image/music/video generation is placing the text encoder and VAE "
