@@ -692,10 +692,24 @@ class Engine:
             logger.info("%s stays on its graphics cards for now: %s", self.display_name, exc)
             return
         try:
-            self.unload()
+            self._unload_for_the_move()
             self.load()
         finally:
             load_lease.release(keys)
+
+    def _unload_for_the_move(self) -> None:
+        """:meth:`unload`, then wait until the cards this model lay on have its memory again when one of
+        them is among those chosen now (``localm.vram.wait_for_vram_release``)."""
+        from localm import card_use
+        from localm.vram import cards_of, free_on, live_free_on, wait_for_vram_release
+        cards = None if getattr(self, "cpu_only_load", False) is True else cards_of(self)
+        if cards is None or card_use.apart(self.loaded_choice):
+            self.unload()
+            return
+        before, fresh, _scope = free_on(cards)
+        self.unload()
+        if fresh:
+            wait_for_vram_release(live_free_on(cards), before_bytes=before)
 
     def _kept_load(self, body: Callable[[], None]) -> None:
         """Run *body*, a load of this model made under the load guard, and keep its

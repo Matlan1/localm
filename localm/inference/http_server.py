@@ -2107,6 +2107,33 @@ async def _switch_exhaustion_ladder(loop, probe: switch_admission.VramProbe,
     return step(switch_admission.PROCEED_TO_LOAD)
 
 
+class _ReleaseWatch(NamedTuple):
+    """How the VRAM release of models that are about to be unloaded is seen: ``read`` for the free bytes, what it
+    gave ``before``, whether it counts this process only (``process_scoped``), whether the cards it reads
+    are among those the next load goes on (``serves_load``) and whether they are exactly what the
+    probe of that load reads (``of_load``)."""
+
+    read: Callable[[], Optional[int]]
+    before: Optional[int]
+    process_scoped: bool
+    serves_load: bool = True
+    of_load: bool = True
+
+
+async def _watch_release(loop, probe: switch_admission.VramProbe, *models) -> _ReleaseWatch:
+    """The ``_ReleaseWatch`` of *models*, taken before they are unloaded: the cards they lie on
+    (``localm.vram.cards_of``) where those are known and answer, else what *probe* read."""
+    from localm import discover
+    from localm.vram import cards_of, free_on, live_free_on
+    cards = cards_of(*models)
+    if cards is not None:
+        free, fresh, scope = await loop.run_in_executor(None, free_on, cards)
+        if free is not None and fresh:
+            serves = bool(cards & await loop.run_in_executor(None, _load_gpu_indices))
+            return _ReleaseWatch(live_free_on(cards), free, scope == discover.FREE_SCOPE_PROCESS, serves, False)
+    return _ReleaseWatch(_probe_free_reader(probe), probe.free, probe.process_scoped)
+
+
 async def _switch_evict_embedder(loop, probe: switch_admission.VramProbe,
                                  attempt: switch_admission.EvictionAttempt,
                                  embedder_mod) -> bool:
@@ -2130,6 +2157,7 @@ async def _switch_evict_embedder(loop, probe: switch_admission.VramProbe,
         return False
     attempt.embedder_attempted = True
     cleared = False
+    watch = await _watch_release(loop, probe, *_side_models()) if probe.measurable else None
     if embedder_dim is not None:
         cleared = await loop.run_in_executor(
             None, functools.partial(embedder_mod.reset_embedder, force=False))
@@ -2143,14 +2171,12 @@ async def _switch_evict_embedder(loop, probe: switch_admission.VramProbe,
         ) or cleared
     if not cleared:
         return False
-    if probe.measurable:
+    if watch is not None:
         released, after = await loop.run_in_executor(
-            None,
-            lambda: wait_for_vram_release(
-                _probe_free_reader(probe), before_bytes=probe.free))
+            None, lambda: wait_for_vram_release(watch.read, before_bytes=watch.before))
         _dbg.debug("switch_engine: freed the embedder; VRAM release %s (%s -> %s MB free)",
                    {True: "confirmed", False: "not seen"}.get(released, "not verifiable"),
-                   probe.free // 1024 ** 2,
+                   (watch.before or 0) // 1024 ** 2,
                    after // 1024 ** 2 if after is not None else "?")
     return True
 
@@ -2940,15 +2966,15 @@ async def _switch_free_victim(loop, victim: str, engine,
                               needed: Optional[int] = None,
                               extra_wait: bool = True) -> VictimRelease:
     """Natively unload detached victim *victim* off the event loop, then wait
-    for its VRAM to be released when *probe* was measurable, so the next
-    reading is not stale. *victim* is in ``_evicting_names`` for the whole
+    for its VRAM to be released on the cards it lies on (``_watch_release``) when
+    *probe* was measurable, so the next reading is not stale. *victim* is in ``_evicting_names`` for the whole
     free, and is removed again even when ``unload()`` raises.
 
     A release is expected when ``_victim_vram_estimate`` is at least the rise
     ``wait_for_vram_release`` looks for. When the first wait sees none, a
-    release was expected, *extra_wait* is True, the reading is device-global
-    and free VRAM is still below *needed* (the bytes the pending load needs), it
-    waits up to ``_VICTIM_RELEASE_EXTRA_WAIT_S`` more. A process-scoped reading
+    release was expected, *extra_wait* is True, the reading is device-global,
+    the pending load goes on one of those cards and its own cards have less free than
+    *needed* (the bytes it needs), it waits up to ``_VICTIM_RELEASE_EXTRA_WAIT_S`` more. A process-scoped reading
     that saw no rise reports the release as not verifiable.
 
     Returns the ``VictimRelease``. An expected release that was not confirmed
@@ -2961,29 +2987,34 @@ async def _switch_free_victim(loop, victim: str, engine,
     released, after = None, None
     extended = False
     held_nothing = False
+    watch = _ReleaseWatch(lambda: None, probe.free, probe.process_scoped)
     _evicting_names.add(victim)
     try:
         expected = await loop.run_in_executor(None, _victim_vram_estimate, engine)
         expect_rise = expected >= _MIN_RELEASE_RISE
         held_nothing = _holds_no_vram(engine)
+        if probe.measurable and not held_nothing:
+            watch = await _watch_release(loop, probe, engine)
         await loop.run_in_executor(None, engine.unload)
         if probe.measurable and not held_nothing:
-            reader = _probe_free_reader(probe)
             released, after = await loop.run_in_executor(
-                None, lambda: wait_for_vram_release(reader, before_bytes=probe.free))
+                None, lambda: wait_for_vram_release(watch.read, before_bytes=watch.before))
             if (released is False and expect_rise and extra_wait
-                    and not probe.process_scoped
-                    and needed is not None and after is not None and after < needed):
-                extended = True
-                released, after = await loop.run_in_executor(
-                    None, lambda: wait_for_vram_release(
-                        reader, before_bytes=probe.free,
-                        timeout_s=_VICTIM_RELEASE_EXTRA_WAIT_S))
-            if released is False and probe.process_scoped:
+                    and not watch.process_scoped and watch.serves_load
+                    and needed is not None and after is not None):
+                room = (after if watch.of_load
+                        else await loop.run_in_executor(None, _probe_free_reader(probe)))
+                if room is not None and room < needed:
+                    extended = True
+                    released, after = await loop.run_in_executor(
+                        None, lambda: wait_for_vram_release(
+                            watch.read, before_bytes=watch.before,
+                            timeout_s=_VICTIM_RELEASE_EXTRA_WAIT_S))
+            if released is False and watch.process_scoped:
                 released = None
     finally:
         _evicting_names.discard(victim)
-    result = VictimRelease(victim, released, probe.free, after,
+    result = VictimRelease(victim, released, watch.before, after,
                            time.monotonic() - started, expect_rise, extended,
                            held_nothing)
     if held_nothing:
@@ -3960,6 +3991,13 @@ def user_unloads(model: str | None) -> None:
         _reload_after = None
 
 
+def _side_models() -> list:
+    """The loaded embedding, rerank and speech models of this process. Takes no lock."""
+    from localm.inference import embedder, reranker, speech
+    return [m for m in (getattr(embedder, "_EMBEDDER", None), getattr(reranker, "_RERANKER", None),
+                        getattr(speech, "_ENGINE", None)) if m is not None]
+
+
 async def unload_all_models(*, force: bool = False, media: bool = False,
                             keep: frozenset = frozenset()) -> dict:
     """Release every currently-loaded model from GPU/CPU memory and wait until
@@ -4009,24 +4047,25 @@ async def unload_all_models(*, force: bool = False, media: bool = False,
     take) only when there is one."""
     global _active_model_name, _last_active_model_name, _engine, _inference_sem
     loop = asyncio.get_running_loop()
-    from localm.vram import (_live_free_vram_bytes, _vram_free_reading,
-                             free_reading_status, wait_for_vram_release)
+    from localm.vram import (cards_of, free_on, free_reading_status, live_free_on,
+                             wait_for_vram_release)
     from localm.inference import embedder as _embedder_mod
-
-    _free = _live_free_vram_bytes
 
     cpu_only_names = {n for n, e in list(_engines.items())
                       if e.loaded and _holds_no_vram(e)}
+    cards = cards_of(*_side_models(), *([None] if media else []),
+                     *(e for n, e in list(_engines.items())
+                       if e.loaded and n not in cpu_only_names and n not in keep))
     reading: list = []
     if not await _only_cpu_only_chat_loaded(loop, cpu_only_names, media):
-        reading.append(await loop.run_in_executor(None, _vram_free_reading))
+        reading.append(await loop.run_in_executor(None, free_on, cards))
 
     async def _before_vram_release() -> None:
         # Takes the free-VRAM reading before the first release that can free
         # VRAM, when the CPU-only check skipped it. See
         # test_a_model_holding_vram_loaded_during_the_check_still_waits.
         if not reading:
-            reading.append(await loop.run_in_executor(None, _vram_free_reading))
+            reading.append(await loop.run_in_executor(None, free_on, cards))
 
     unloaded_models = []
     skipped_in_use = []
@@ -4087,7 +4126,7 @@ async def unload_all_models(*, force: bool = False, media: bool = False,
     before, before_fresh, before_scope = before_reading
     if before is not None and freed_vram:
         released, after = await loop.run_in_executor(
-            None, lambda: wait_for_vram_release(_free, before_bytes=before))
+            None, lambda: wait_for_vram_release(live_free_on(cards), before_bytes=before))
     else:
         released, after = 0, before
 
@@ -4276,7 +4315,7 @@ async def _unload_embedder_if_matches(name: str, loop, *,
     # TWO layers, mirroring switch_engine's own chat-engine eviction (its LRU
     # scan's active_requests==0 check, THEN a synchronous defensive re-check
     # right before it commits): the cheap active_requests() precheck here runs
-    # before the _vram_free_reading() hardware probe below, which runs in an
+    # before the free_on() hardware probe below, which runs in an
     # executor and can take up to discover._GPU_PROBE_DEADLINE seconds.
     # reset_embedder(force=False) is what actually authorizes the close,
     # atomically re-checking active_requests()==0 under embedder._LOCK in the
@@ -4292,12 +4331,11 @@ async def _unload_embedder_if_matches(name: str, loop, *,
     if embedder_active > 0 and not force:
         return {"status": "in_use", "model": name, "vram_freed": 0}
 
-    from localm.vram import (_live_free_vram_bytes, _vram_free_reading,
-                             free_reading_status, wait_for_vram_release)
+    from localm.vram import (cards_of, free_on, free_reading_status, live_free_on,
+                             wait_for_vram_release)
 
-    _free = _live_free_vram_bytes
-
-    before_reading = await loop.run_in_executor(None, _vram_free_reading)
+    cards = cards_of(getattr(_embedder_mod, "_EMBEDDER", None))
+    before_reading = await loop.run_in_executor(None, free_on, cards)
     before, before_fresh, before_scope = before_reading
     cleared = await loop.run_in_executor(
         None, functools.partial(_embedder_mod.reset_embedder, force=force))
@@ -4305,7 +4343,7 @@ async def _unload_embedder_if_matches(name: str, loop, *,
         return {"status": "in_use", "model": name, "vram_freed": 0}
     if before is not None:
         released, after = await loop.run_in_executor(
-            None, lambda: wait_for_vram_release(_free, before_bytes=before))
+            None, lambda: wait_for_vram_release(live_free_on(cards), before_bytes=before))
     else:
         released, after = 0, before
     result = {"status": "unloaded", "model": name, "was_active": False}
@@ -4347,12 +4385,11 @@ async def _unload_reranker_if_matches(name: str, loop, *,
     if not force and await loop.run_in_executor(None, _reranker_mod.active_requests) > 0:
         return {"status": "in_use", "model": name, "vram_freed": 0}
 
-    from localm.vram import (_live_free_vram_bytes, _vram_free_reading,
-                             free_reading_status, wait_for_vram_release)
+    from localm.vram import (cards_of, free_on, free_reading_status, live_free_on,
+                             wait_for_vram_release)
 
-    _free = _live_free_vram_bytes
-
-    before_reading = await loop.run_in_executor(None, _vram_free_reading)
+    cards = cards_of(getattr(_reranker_mod, "_RERANKER", None))
+    before_reading = await loop.run_in_executor(None, free_on, cards)
     before, before_fresh, before_scope = before_reading
     cleared = await loop.run_in_executor(
         None, functools.partial(_reranker_mod.reset_reranker, force=force))
@@ -4360,7 +4397,7 @@ async def _unload_reranker_if_matches(name: str, loop, *,
         return {"status": "in_use", "model": name, "vram_freed": 0}
     if before is not None:
         released, after = await loop.run_in_executor(
-            None, lambda: wait_for_vram_release(_free, before_bytes=before))
+            None, lambda: wait_for_vram_release(live_free_on(cards), before_bytes=before))
     else:
         released, after = 0, before
     result = {"status": "unloaded", "model": name, "was_active": False}
@@ -4397,12 +4434,11 @@ async def _unload_speech_if_matches(name: str, loop, *,
     if not force and await loop.run_in_executor(None, _speech_mod.active_requests) > 0:
         return {"status": "in_use", "model": name, "vram_freed": 0}
 
-    from localm.vram import (_live_free_vram_bytes, _vram_free_reading,
-                             free_reading_status, wait_for_vram_release)
+    from localm.vram import (cards_of, free_on, free_reading_status, live_free_on,
+                             wait_for_vram_release)
 
-    _free = _live_free_vram_bytes
-
-    before_reading = await loop.run_in_executor(None, _vram_free_reading)
+    cards = cards_of(getattr(_speech_mod, "_ENGINE", None))
+    before_reading = await loop.run_in_executor(None, free_on, cards)
     before, before_fresh, before_scope = before_reading
     cleared = await loop.run_in_executor(
         None, functools.partial(_speech_mod.reset_speech, force=force))
@@ -4410,7 +4446,7 @@ async def _unload_speech_if_matches(name: str, loop, *,
         return {"status": "in_use", "model": name, "vram_freed": 0}
     if before is not None:
         released, after = await loop.run_in_executor(
-            None, lambda: wait_for_vram_release(_free, before_bytes=before))
+            None, lambda: wait_for_vram_release(live_free_on(cards), before_bytes=before))
     else:
         released, after = 0, before
     result = {"status": "unloaded", "model": name, "was_active": False}
@@ -4448,8 +4484,8 @@ async def unload_one_model(name: str, *, force: bool = False) -> dict:
     unloads it."""
     global _active_model_name, _last_active_model_name, _engine, _inference_sem
     loop = asyncio.get_running_loop()
-    from localm.vram import (_live_free_vram_bytes, _vram_free_reading,
-                             free_reading_status, wait_for_vram_release)
+    from localm.vram import (cards_of, free_on, free_reading_status, live_free_on,
+                             wait_for_vram_release)
 
     engine = _engines.get(name)
     if engine is None or not engine.loaded:
@@ -4470,8 +4506,7 @@ async def unload_one_model(name: str, *, force: bool = False) -> dict:
             return {"status": "confirm_required", "model": name,
                     "detail": _unload_busy_confirm_detail(name, engine)}
 
-    _free = _live_free_vram_bytes
-
+    cards = cards_of(engine)
     sem = _inference_sems.setdefault(name, InferenceGate())
     # Flag BEFORE acquiring the semaphore so no request that arrives after the pin
     # check above can fast-path-pin this engine while we free it (the pin-arrives-
@@ -4485,8 +4520,7 @@ async def unload_one_model(name: str, *, force: bool = False) -> dict:
             if _holds_no_vram(engine):
                 before_reading = (None, True, None)
             else:
-                before_reading = await loop.run_in_executor(
-                    None, _vram_free_reading)
+                before_reading = await loop.run_in_executor(None, free_on, cards)
             before, before_fresh, before_scope = before_reading
             await loop.run_in_executor(None, engine.unload)
             if name in _engines_lru:
@@ -4508,7 +4542,7 @@ async def unload_one_model(name: str, *, force: bool = False) -> dict:
 
     if before is not None:
         released, after = await loop.run_in_executor(
-            None, lambda: wait_for_vram_release(_free, before_bytes=before))
+            None, lambda: wait_for_vram_release(live_free_on(cards), before_bytes=before))
     else:
         released, after = 0, before
 

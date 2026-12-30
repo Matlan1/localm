@@ -1071,7 +1071,7 @@ class EngineCache:
         if victim in self._lru:
             self._lru.remove(victim)
         _log(f"evicting {victim} to make room for {loading}")
-        from localm.vram import _live_free_vram_bytes, _vram_free_reading
+        from localm.vram import cards_of, free_on, live_free_on
         # SEED the wait with the reading even when the probe was not fresh, and
         # poll with the live-only reader, NOT the other way round: for the
         # 'before' SEED, None means "do not wait at all" (wait_for_vram_release
@@ -1080,7 +1080,8 @@ class EngineCache:
         # REPORT, not the wait. scope is folded into the verdict below, not just
         # the report: a process-scoped reading (blind to the model in its
         # isolated worker) CANNOT observe the free rising after unload.
-        before_free, before_fresh, before_scope = _vram_free_reading()
+        cards = cards_of(engine)
+        before_free, before_fresh, before_scope = free_on(cards)
         try:
             engine.unload()
         except Exception as e:
@@ -1095,7 +1096,7 @@ class EngineCache:
         from localm.discover import FREE_SCOPE_DEVICE
         from localm.vram import wait_for_vram_release
         released, _final = wait_for_vram_release(
-            _live_free_vram_bytes, before_bytes=before_free)
+            live_free_on(cards), before_bytes=before_free)
         backable = before_fresh and before_scope == FREE_SCOPE_DEVICE
         if released is False and backable:
             # Fresh AND device-global on both ends: "did not rise" is a claim
