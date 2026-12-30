@@ -122,3 +122,19 @@ def test_the_rollback_of_an_update_records_both_results(tmp_path, monkeypatch):
 
     for name in (updater_runtime.STATUS_FILE, updater_components.STATUS_FILE):
         assert json.loads((updates / name).read_text(encoding="utf-8"))["state"] == "rolled_back"
+
+
+@pytest.mark.parametrize("refused_by", ["a scanner holding it", "a folder that takes no new file"])
+def test_the_source_record_is_written_where_no_swap_or_new_file_is_allowed(writers, monkeypatch, refused_by):
+    path, write = writers[-1]
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError(refused_by)
+
+    if refused_by == "a scanner holding it":
+        monkeypatch.setattr(os, "replace", refused)
+    else:
+        monkeypatch.setattr(updater, "_write_json_atomic", refused)
+    write()
+
+    assert source_archive.read_record(path.parent)["commit"] == "a" * 40

@@ -648,9 +648,12 @@ def _swap_deps(root: Path, cmd: list, uc, *, runner: Optional[Callable], say: Ca
                     say(f"The files the repair replaced could not be deleted: {line}")
                 if different:
                     say(different)
-                    updater._write_json_atomic(snap.parent / REPAIR_STATUS, {
-                        "state": "updated", "note": different, "at": time.time(), "root": str(root),
-                        "version": _version.read_version()})
+                    try:
+                        updater._write_json_atomic(snap.parent / REPAIR_STATUS, {
+                            "state": "updated", "note": different, "at": time.time(),
+                            "root": str(root), "version": _version.read_version()})
+                    except OSError as e:
+                        updater._apply_warn("could not record the repair result: %s", e)
                 return f"reinstalled {what}"
             errors = uc.replay_aside(venv, discard_snapshot=False)
             try:

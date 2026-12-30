@@ -58,6 +58,8 @@ JSON_MARKS = {
         (2, 'failed_before reads a broken marker as no recorded failure, so the build is load-tested again and the marker is written again if it fails. Writes the marker into a temporary staging folder that is moved into place afterwards.'),
     'localm/media/sdcpp/runtime.py _require_vc_runtime':
         (1, 'Records the missing Visual C++ files; _vc_known_missing treats an unreadable record as none, so the next install checks again and writes it again.'),
+    'localm/media/source_archive.py write_record':
+        (1, 'Writes into the record only where the system refuses a new file or the swap; a write cut short is no such refusal.'),
     'localm/model_manager/pull.py _start_part':
         (1, 'The old record and partial are removed first, and a torn new record never matches, so the new download just starts from the beginning.'),
     'localm/model_manager/pull.py _write_partial_owner':
