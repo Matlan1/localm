@@ -7596,9 +7596,7 @@ def _next_address(app) -> Optional[dict]:
             host = "127.0.0.1"
     scheme = now_scheme
     if not given("--no-tls", "--tls-cert"):
-        if cfg.get("tls_cert") and cfg.get("tls_key"):
-            scheme = "https"
-        elif cfg.get("tls_enabled", True) is False or is_loopback_host(host):
+        if cfg.get("tls_enabled", True) is False or is_loopback_host(host):
             scheme = "http"
         else:
             scheme = "https"

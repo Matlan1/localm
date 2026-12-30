@@ -40,6 +40,8 @@ def _to(scheme: str, host, local_only: bool = False) -> dict:
     # nothing changes
     (("0.0.0.0", "https"), {"bind_host": "0.0.0.0"}, True, (), None),
     (("127.0.0.1", "http"), {}, True, (), None),
+    # a certificate in the settings counts past this computer only, as at start
+    (("127.0.0.1", "http"), {"tls_cert": "c.pem", "tls_key": "k.pem"}, True, (), None),
     # all addresses include this computer's
     (("127.0.0.1", "http"), {"bind_host": "0.0.0.0", "tls_enabled": False}, True, (), None),
     # without a key the start stays on this computer
