@@ -56,7 +56,7 @@ def test_evict_on_loop_does_not_freeze_the_server(hsclean):
     the unload coroutine never runs, and it returns 'error'."""
     ran = {"unload": False}
 
-    async def _fake_unload():
+    async def _fake_unload(*, keep):
         ran["unload"] = True
         return {"status": "unloaded"}
 
@@ -83,7 +83,7 @@ def test_evict_off_loop_still_evicts(hsclean):
     UNCHANGED: evict still routes the unload through the loop and completes."""
     ran = {"unload": False}
 
-    async def _fake_unload():
+    async def _fake_unload(*, keep):
         ran["unload"] = True
         return {"status": "unloaded"}
 
