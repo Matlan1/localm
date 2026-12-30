@@ -2085,6 +2085,7 @@ if ($("server-shutdown")) {
           toast(t("settings.server.shuttingDownToast"));
           // Show the shut down overlay while the server goes away.
           if (window.onServerUnreachable) {
+            window.__localmAskedRestart = true;
             setTimeout(() => onServerUnreachable({ reason: "shutdown" }), 800);
           }
         } catch (e) { toast(t("settings.server.shutdownFailed", { message: e.message }), true); }

@@ -688,21 +688,28 @@ test("RESTART: a tab that only heard of a restart says the step and comes back a
   const { window, said, state, shown, frame, poll } = await heard();
   frame("unloading");
   assert.ok(shown());
-  assert.match(said(), /unloading the models/);
+  assert.match(said(), /stopping what is running and unloading the models/);
   state.who = { instance_id: "new-proc", version: "1.0.0" };
   await poll();
 
   assert.ok(!shown(), "the page is shown again, not reloaded");
   assert.equal(window.__localmLocked, false);
+  assert.doesNotMatch(window.document.querySelector("#start-notes").textContent, /version/);
 });
 
-test("RESTART: a tab that only heard of it reloads when another version answers", async () => {
-  const { state, shown, frame, poll } = await heard();
+test("RESTART: after another version answers, a listening tab comes back and says so", async () => {
+  const { window, state, shown, frame, poll } = await heard();
+  window.document.querySelector("#chat-input").value = "half a sentence";
   frame("update");
   state.who = { instance_id: "new-proc", version: "1.0.1" };
   await poll();
 
-  assert.ok(shown(), "the overlay stays while the page reloads");
+  assert.ok(!shown(), "the page is shown again, not reloaded");
+  assert.equal(window.document.querySelector("#chat-input").value, "half a sentence");
+  const notes = window.document.querySelector("#start-notes");
+  assert.equal(notes.hidden, false);
+  assert.match(notes.textContent, /runs version 1\.0\.1.*from the version before/);
+  assert.match(notes.querySelector("button").textContent, /Reload/);
 });
 
 test("RESTART: the tab that asked reloads although a step frame came first", async () => {
@@ -804,4 +811,25 @@ test("RESTART: a restart frame of the live channel opens the overlay", async () 
   runScript(window, '_applyLiveFrame({ type: "restart", step: "parts", instance_id: "old-proc" });');
 
   assert.match(said(), /new versions of its components/);
+});
+
+test("RESTART: work that a step carried out is not said as still to come", async () => {
+  const { window, said, state, frame, poll } = await heard();
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "repair", address: null } });
+  frame("repair");
+  state.who = { instance_id: "old-proc", restart_step: "restart" };
+  await poll();
+  assert.equal(said(), "LocaLM is restarting now.");
+  state.down = true;
+  await poll();
+
+  assert.doesNotMatch(said(), /repairing/);
+});
+
+test("RESTART: work not carried out yet stays said beside the last word", async () => {
+  const { window, said, frame } = await heard();
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "repair", address: null } });
+  frame("restart");
+
+  assert.match(said(), /is restarting now\.\n.*is repairing itself/);
 });

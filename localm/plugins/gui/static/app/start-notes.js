@@ -14,6 +14,26 @@ import { NOT_ASKED, mayDo } from "./remedies.js";
 
 let _notes = [];
 const _closed = new Set();
+// The version LocaLM now runs, set when it is not the one this page is from.
+let _newVersion = "";
+
+/** Say that LocaLM runs *version* and this page is still from the one before, with
+ *  a button that loads it anew. The notice stays until the page is loaded again. */
+export function showPageOutdated(version) {
+  _newVersion = version;
+  renderStartNotes();
+}
+
+function _outdatedCard() {
+  const card = el("div", "load-notice");
+  card.appendChild(el("p", "", t("reconnect.otherVersion", { version: _newVersion })));
+  const actions = el("div", "actions");
+  const again = el("button", "btn-secondary", t("reconnect.reload"));
+  again.addEventListener("click", () => reloadApp());
+  actions.appendChild(again);
+  card.appendChild(actions);
+  return card;
+}
 
 /** The catalog key of one note: its kind, with "_none" for a start model that no
  *  other model stands in for. */
@@ -26,6 +46,7 @@ export function renderStartNotes() {
   const host = $("start-notes");
   if (!host) return;
   host.textContent = "";
+  if (_newVersion) host.appendChild(_outdatedCard());
   for (const note of _notes) {
     const id = JSON.stringify(note);
     if (_closed.has(id) || !hasKey(noteKey(note))) continue;

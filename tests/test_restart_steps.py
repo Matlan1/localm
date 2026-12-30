@@ -5,9 +5,7 @@ took several starts is noted by the server that comes up."""
 from __future__ import annotations
 
 import contextlib
-import json
 import os
-import sys
 import types
 
 import pytest
@@ -32,6 +30,7 @@ def said(monkeypatch) -> list:
     monkeypatch.setattr(hs, "_engine", None)
     monkeypatch.setattr(hs, "_execv_restart", lambda *a, **k: None)
     monkeypatch.setattr(hs, "_hand_off_update", lambda *a: None)
+    monkeypatch.setattr(hs, "_set_restart_env", lambda: None)
     monkeypatch.setattr(updater, "newer_version_installed", lambda: False)
     for module in (updater_runtime, updater_components):
         monkeypatch.setattr(module, "read_pending", lambda *a, **k: None)
@@ -52,10 +51,21 @@ def test_a_plain_restart_says_unloading_then_restart_then_nothing(said):
     assert said == ["unloading", "restart", None]
 
 
-def test_an_update_says_that_it_installs_one(said):
+def test_an_update_says_that_it_installs_one(said, monkeypatch):
+    monkeypatch.setattr(hs, "_hand_off_update",
+                        lambda *a: monkeypatch.setenv("LOCALM_UPDATE_PRIMARY", "u1"))
+
     hs._do_restart(update=object())
 
     assert said == ["unloading", "update", None]
+
+
+def test_an_update_that_was_not_started_says_a_restart(said, monkeypatch):
+    monkeypatch.delenv("LOCALM_UPDATE_PRIMARY", raising=False)
+
+    hs._do_restart(update=object())
+
+    assert said == ["unloading", "restart", None]
 
 
 def test_a_pending_repair_is_said_as_a_repair(said, monkeypatch):

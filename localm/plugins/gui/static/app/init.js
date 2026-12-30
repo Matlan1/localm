@@ -12,6 +12,7 @@ import { $, SHELL_TOKEN, authHeaders, confirmDangerAsync, el, instanceCacheTrust
 import { onLanguageReload, setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
 import { keyCannotText, mayDo } from "./remedies.js";
 import { syncLogoStyleFromConfig } from "./logo.js";
+import { showPageOutdated } from "./start-notes.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
 import { capsLoaded, capsReady, keyLacks, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
 import { CORE_VIEWS, VIEWS, showView } from "./tabs.js";
@@ -442,7 +443,7 @@ let _knownOfRestart = [];
 // The step the server last said the restart is at, or null.
 let _restartStep = null;
 // The page only heard of the restart over the live channel: it comes back as it
-// was, without a reload, unless another version answers.
+// was, without a reload.
 let _onlyHeard = false;
 
 const _STEP_SENTENCES = {
@@ -453,6 +454,9 @@ const _STEP_SENTENCES = {
 };
 // The steps whose sentence says the pending work itself.
 const _STEPS_SAY_WORK = new Set(["card", "repair", "parts", "rollback", "update"]);
+// The steps that carry the pending work out: once one is said, the work sentence
+// is not said again.
+const _STEPS_DO_WORK = new Set(["card", "repair", "parts", "rollback"]);
 
 /** Show the full-page overlay for a server that does not answer.
  *  *mode* "reconnecting" (default): a spinner, the unreachable text and the
@@ -586,6 +590,7 @@ async function _probeServer() {
 // The overlay's note: *first*, then what is known about the restart, a line each.
 function _sayNote(first) {
   const note = document.querySelector("#reconnect-overlay .reconnect-note");
+  if (_STEPS_DO_WORK.has(_restartStep)) _knownOfRestart = ["", _knownOfRestart[1]];
   const [work, address] = _knownOfRestart;
   const workSaid = _STEPS_SAY_WORK.has(_restartStep) && first === t(_STEP_SENTENCES[_restartStep]);
   const text = [first, workSaid ? "" : work, address].filter(Boolean).join("\n");
@@ -689,8 +694,9 @@ export function onServerUnreachable(opts) {
   const done = () => {
     clearInterval(_reconnectTimer);
     _reconnectTimer = null;
-    if (_onlyHeard && (!priorVersion || !newVersion || newVersion === priorVersion)) _showPageAgain();
-    else _serverBack();                        // back up -> clean boot handles 200/401
+    if (_onlyHeard) {
+      _showPageAgain(priorVersion && newVersion && newVersion !== priorVersion ? newVersion : "");
+    } else _serverBack();                      // back up -> clean boot handles 200/401
   };
   // Asked for by this page, the server answered just now: no headline until a probe says.
   const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
@@ -772,12 +778,14 @@ window.onRestartStep = onRestartStep;
 
 /** The server answers again and this page only heard of its restart: the page is
  *  shown as it was, with a renewed shell token in open mode and the models read
- *  again. */
-async function _showPageAgain() {
+ *  again. *otherVersion*, when the new server runs another version, is said above
+ *  the page with a Reload button. */
+async function _showPageAgain(otherVersion) {
   if (SHELL_TOKEN) await renewShellToken(SHELL_TOKEN);
   unlockUI();
   setLanguageReloadOpen(true);
   refreshModels();
+  if (otherVersion) showPageOutdated(otherVersion);
 }
 
 /** The server answers again after the reconnect overlay: reload through

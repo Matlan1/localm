@@ -7319,7 +7319,8 @@ def _restart_once(*, port: Optional[int] = None,
     if not deferred:
         _finish_pending_runtime_update(**({"card": True} if card else {}))
     # The last word: nothing waits for a page to get it.
-    _say_step("update" if update is not None else "restart")
+    if update is None:
+        _say_step("restart")
 
     # A plain restart of the same version leaves the crash watchdog watching over it;
     # an update is guarded by the program that carries it out.
@@ -7371,6 +7372,8 @@ def _restart_once(*, port: Optional[int] = None,
 
     if update is not None:
         _hand_off_update(update, port)
+        # An update that was not started restarts this version.
+        _say_step("update" if os.environ.get("LOCALM_UPDATE_PRIMARY") else "restart")
     _execv_restart(port, instance_id, update_steps_done=not deferred, watched=watched,
                    armed=armed)
 
