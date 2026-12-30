@@ -800,6 +800,20 @@ async function _loadNewVersion() {
   if (!(await reloadKeeping({ fresh: true }))) await _showPageAgain();
 }
 
+let _pageVersion = null;   // the version of the server this page came from
+
+/** A hidden tab hears of no restart. At its start, and when shown again, the page
+ *  reads the server's version; another one than it came from loads anew, keeping
+ *  what only the tab holds, or leaves the page as it is. */
+export async function checkPageVersion() {
+  if (window.__localmLocked || _reconnectTimer) return;
+  const version = (await _probeServer()).who?.version;
+  if (!version) return;
+  _pageVersion = _pageVersion || version;
+  if (version !== _pageVersion) await reloadKeeping({ fresh: true });
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkPageVersion(); });
+
 /** The server answers again after the reconnect overlay: reload through
  *  reloadKeeping. When the page stays (something it holds cannot be kept, or
  *  unsaved Settings edits), the
@@ -962,6 +976,7 @@ window.bootAuthProbe = bootAuthProbe;
   // Server persistence depends on knowing the privacy state first.
   const convReady = refreshCtxLimit().then(connectStore);
   convReady.then(restoreHandover);
+  checkPageVersion();
   // AUD-INSTANCEID (see helpers.js reconcileInstanceId): the startup overlay is
   // position:fixed/inset:0/opaque, fully covering #app and the conversation
   // sidebar. A browser confirmed for a DIFFERENT prior backend (instanceCacheTrusted
