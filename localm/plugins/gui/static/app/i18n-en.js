@@ -18,7 +18,7 @@ export const I18N_EN = {
   "startNote.tls_stand_in": "LocaLM cannot read its certificate and uses a temporary one. Devices that trusted it show a warning.",
   "startNote.start_model_gone": "The model {model} cannot be loaded. {instead} is loaded instead.",
   "startNote.start_model_gone_none": "The model {model} cannot be loaded. LocaLM runs without a model.",
-  "startNote.start_model_ended": "LocaLM went down while loading the model {model}, so the model was not loaded again.",
+  "startNote.start_model_ended": "LocaLM crashed while loading the model {model}, so the model was not loaded again.",
   "startNote.address_unused": "The address {address} cannot be used. LocaLM is reachable from this computer only.",
   "startNote.port_moved": "Port {port} was taken. LocaLM is on port {instead}.",
   "startNote.model_list_unread": "The model list was not updated at this start. Your model files are unchanged.",

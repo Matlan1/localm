@@ -35,7 +35,7 @@ test("each note is a card with its own words, and a plugin left off can be turne
   assert.deepEqual(cards.map((c) => c.querySelector("p").textContent), [
     "Port 8642 was taken. LocaLM is on port 8643.",
     "The model old cannot be loaded. LocaLM runs without a model.",
-    "LocaLM went down while loading the model big, so the model was not loaded again.",
+    "LocaLM crashed while loading the model big, so the model was not loaded again.",
     "The plugin alpha ended the start and is turned off.",
   ]);
   assert.deepEqual(cards.map(buttons), [["Dismiss"], ["Dismiss"], ["Dismiss"], ["Turn on", "Dismiss"]]);

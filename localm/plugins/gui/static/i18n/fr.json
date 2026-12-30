@@ -5855,7 +5855,7 @@
   "startNote.tls_stand_in": "LocaLM ne peut pas lire son certificat et en utilise un temporaire. Les appareils qui lui faisaient confiance affichent un avertissement.",
   "startNote.start_model_gone": "Le modèle {model} ne peut pas être chargé. {instead} est chargé à sa place.",
   "startNote.start_model_gone_none": "Le modèle {model} ne peut pas être chargé. LocaLM fonctionne sans modèle.",
-  "startNote.start_model_ended": "LocaLM s'est arrêté pendant le chargement du modèle {model}, le modèle n'a donc pas été rechargé.",
+  "startNote.start_model_ended": "LocaLM a planté pendant le chargement du modèle {model}, le modèle n'a donc pas été rechargé.",
   "startNote.address_unused": "L'adresse {address} est inutilisable. LocaLM n'est accessible que depuis cet ordinateur.",
   "startNote.port_moved": "Le port {port} était occupé. LocaLM est sur le port {instead}.",
   "startNote.model_list_unread": "La liste des modèles n'a pas été mise à jour à ce démarrage. Vos fichiers de modèles sont inchangés.",
