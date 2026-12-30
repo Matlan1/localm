@@ -224,7 +224,7 @@ def _name_apart(name: str, base: Path) -> Optional[str]:
     name with a number, and return that. None when its folder cannot be moved now, or no
     such pair is there any more."""
     def apart():
-        if not (base / name / "meta.json").is_file() or not _lies_closed(name, base):
+        if not _lies_closed(name, base):
             return None
         other = next(n for i in itertools.count(2) for n in [f"{name[:58]} ({i})"]
                      if not (base / n).exists() and not _lies_closed(n, base))

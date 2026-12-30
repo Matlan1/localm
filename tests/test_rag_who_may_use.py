@@ -347,8 +347,9 @@ def test_a_list_read_while_it_moves_has_it_once_and_with_its_name(kb, monkeypatc
             m.setattr(store, "_lies_closed", meanwhile)
             assert collection_names() == ["kb"]
         assert real("kb", None) is there
-    set_access("kb", [])
-    assert store._name_apart("kb", rag_dir()) is None and collection_names() == ["kb"]
+    for keys in (None, []):
+        set_access("kb", keys)
+        assert store._name_apart("kb", rag_dir()) is None and collection_names() == ["kb"], "one alone keeps its name"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="elsewhere KB and kb are two collections")
