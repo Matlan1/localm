@@ -317,10 +317,11 @@ def _forget_links(agent) -> bool:
 
 def handle_hooks_command(arg: str, agent) -> None:
     """``/hooks`` shows the project's hooks and MCP servers and whether they
-    are trusted; ``/hooks trust`` trusts and remembers them and starts MCP
-    servers the session held back; ``/hooks forget`` drops the remembered trust
+    are trusted; ``/hooks trust`` trusts and remembers them, but not links to
+    another computer, and starts MCP servers the session held back; ``/hooks forget`` drops the remembered trust
     and stops the hooks for this session (MCP servers it already started keep
     running until it ends)."""
+    from ..hook_trust import left_out_line
     hooks = getattr(agent, "_tool_hooks", None)
     if hooks is None or not (hooks.needs_trust() or hooks.own):
         if arg.strip().lower() == "forget" and _forget_links(agent):
@@ -336,9 +337,11 @@ def handle_hooks_command(arg: str, agent) -> None:
         return
     sub = arg.strip().lower()
     if sub == "trust":
-        remembered = _remember(hooks)
+        remembered = _remember(hooks, links=False)
         if remembered:
             print_success(f"{_noun(hooks)} trusted and remembered until they change.")
+        if line := left_out_line(agent.cwd):
+            print_info(line)
         _start_mcp(agent, remembered=remembered)
         return
     if sub == "forget":

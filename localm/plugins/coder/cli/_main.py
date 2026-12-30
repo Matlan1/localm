@@ -345,8 +345,8 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--trust-hooks", "trust_hooks", is_flag=True,
               help="Trust this project's .localcoder folder (its tool hooks, MCP "
                    "servers, auto_approve, verify, model and mode settings, "
-                   "system.md, memory.md and skills) as it is now, and remember "
-                   "that until it changes. Without it, none of those is used "
+                   "system.md, memory.md and skills) as it is now, read its links "
+                   "to other computers, and remember that until it changes. Without it, none of those is used "
                    "while untrusted; an interactive session asks.")
 def main(
     task, model, pin_model, url, api_key, port, cwd,

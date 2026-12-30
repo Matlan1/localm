@@ -32,7 +32,7 @@ from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
 from ..providers import Payer, in_payers_environment
 from ..tools import SAFE_RESTRICTED_TOOLS
-from ..audit import AuditLogT, SessionMode, register_coder_session_mode
+from ..audit import AuditLogT, SessionMode, register_coder_session_mode, unregister_coder_session_mode
 from .constants import EXECUTES_PROJECT_CODE, expand_shell_disable
 from .loop import _LoopMixin
 from .execution import _ExecutionMixin
@@ -1036,7 +1036,6 @@ class Agent(
         """Bring the project's trust-gated files and the project notes in line with
         its current trust, and, in a session that said what the model is given of
         the notes, say a change. Returns whether anything was re-read."""
-        self._ask_links()
         applied = self._apply_project_files(interactive)
         applied = self._apply_own_items() or applied
         applied = self._sync_notes() or applied
@@ -1047,6 +1046,42 @@ class Agent(
                 print_info(notes[2])
             self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return applied
+
+    def _start_run(self) -> None:
+        """Begin a run, before anything of it is recorded: drop a stop left from before, ask
+        what is still open about links to another computer, and take up the mode the project
+        pins. A Stop given while the question is up stands."""
+        self._stop_requested = False
+        if self.parent is None:
+            self._ask_links()
+            self._keep_project_mode()
+
+    def _keep_project_mode(self) -> None:
+        """Lower the session to the mode that the current folder's project pins, when the
+        project has links to another computer and that mode records less. What is written
+        already stays."""
+        from localm.audit import NullAuditLog, mode_at_least_as_private, project_mode
+
+        from ..data_guard import far_links
+        if not far_links(str(self.cwd)):
+            return
+        pinned = project_mode(self.cwd)
+        if pinned is None or mode_at_least_as_private(self.mode, pinned):
+            return
+        line = (f"This project pins {pinned.value} mode in .localcoder/config.toml, so this session "
+                f"runs in {pinned.value} mode, not {self.mode.value}.")
+        unregister_coder_session_mode(self.mode)
+        register_coder_session_mode(pinned)
+        self.mode = pinned
+        cap_backend_session_mode(self.backend, pinned)
+        if pinned == SessionMode.PRIVACY:
+            self._audit.close(end_record=False)
+            self._audit = NullAuditLog()
+            self._init_episodic_memory(self.cwd)
+        self._init_reviewer()
+        if page := self.__dict__.get("page"):
+            page.mode = pinned.value
+        self._warn_and_emit(line)
 
     def _ask_links(self) -> None:
         """Ask about links of the current folder to another computer that have no answer, where
@@ -1061,11 +1096,14 @@ class Agent(
             said = self.links_asker(question)
         if said is None:
             return
-        if line := answer_links(self.cwd, *said):
-            _agent.print_warning(line)
-            self._emit("info", text=line)
+        if line := answer_links(self.cwd, *said, giver=self._giver()):
+            self._warn_and_emit(line)
         if said[0]:
             self._reload_project()
+
+    def _giver(self) -> str:
+        """The id of the page session this agent belongs to, "" at a terminal."""
+        return getattr(self.__dict__.get("page"), "id", "")
 
     def _reload_project(self) -> None:
         """Read the current folder's project again: its hooks, demands, languages, instructions,
@@ -1073,6 +1111,9 @@ class Agent(
         self._init_tool_hooks(self.cwd)
         self._follow_project()
         hooks = self._tool_hooks
+        if hooks is not None and hooks.has_mcp() and self._mcp_config is None:
+            # start_deferred_mcp starts them once trusted, report_deferred_mcp says so until then.
+            self._mcp_config, self._mcp_deferred = hooks.config_path, hooks
         self._project_trust_loaded = bool(hooks is not None and hooks.trusted)
         if not (self.verify_off or self.typed_verify):
             from localm.debuglog import logger
@@ -1089,20 +1130,19 @@ class Agent(
     def _ask_include(self, file: str, shares: list[str]) -> frozenset:
         """Of *shares*, which includes of *file* name, those the C and C++ version check may open,
         in lower case: those the user said yes to for such an include, asking about the ones
-        without an answer where somebody can be asked. A share that a link of the project leads
-        to is not asked about here."""
+        without an answer where somebody can be asked. A sub-agent and a restricted session ask
+        nobody, and a share that a link of the project leads to is not asked about here."""
         from ..hook_trust import LinksQuestion, answer_include, include_decision, link_shares
         from ..hooks import display_safe
         root = self._root_agent()
         linked = link_shares(root.cwd)
         waiting = [share for share in shares
                    if share.lower() not in linked and include_decision(root.cwd, share) is None]
-        if waiting and root.links_asker is not None and not (self.restricted or root.restricted):
+        if waiting and self.parent is None and self.links_asker is not None and not self.restricted:
             with self.counted_question():
-                said = root.links_asker(LinksQuestion(display_safe(file), 0, waiting, True))
-            if said is not None and (line := answer_include(root.cwd, waiting, *said)):
-                _agent.print_warning(line)
-                self._emit("info", text=line)
+                said = self.links_asker(LinksQuestion(display_safe(file), 0, waiting, True))
+            if said is not None and (line := answer_include(root.cwd, waiting, *said, giver=self._giver())):
+                self._warn_and_emit(line)
         return frozenset(share.lower() for share in shares if include_decision(root.cwd, share))
 
     def _say_left_out(self, interactive: bool) -> None:

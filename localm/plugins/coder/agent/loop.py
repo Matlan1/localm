@@ -1165,6 +1165,7 @@ class _LoopMixin:
         Returns the agent's final text response.
         Used by spawn_agent and the CLI `run` command.
         """
+        self._start_run()
         if self._episodic and not self._episode_task:
             self._episode_task = task
         self._request_text = task          # what the pre-done requirement checks read
@@ -1223,6 +1224,7 @@ class _LoopMixin:
         verification failure back to the agent for another fix attempt.
         *interactive* is as for :meth:`run_task`.
         """
+        self._start_run()
         self._last_user_request = message
         self._add_user_with_plan_note(message)
         self._same_task = True             # see _start_run_record
@@ -1241,6 +1243,7 @@ class _LoopMixin:
         changed files and what the person refused stay, the turn limit and the fix
         rounds are new. *interactive* is as for :meth:`run_task`. A run that raises
         leaves the end of the last one as it was."""
+        self._start_run()
         self._no_run_order, last = named_order(self._no_run_order), (self._run_end, self._broke_off)
         try:
             return self._with_kept_report(self._loop(interactive=interactive, again=True))
@@ -1352,6 +1355,7 @@ class _LoopMixin:
         History is preserved between calls.
         Returns the agent's final text response for this turn.
         """
+        self._start_run()
         if not self._session_title:
             # The raw input, before _with_episodes can prepend a lessons preamble.
             self._session_title = user_input
@@ -1497,7 +1501,6 @@ class _LoopMixin:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
         final_response = ""
         self.__dict__["_run_finished"] = False   # per-run: set by finish_checkpoint
-        self._stop_requested = False       # a stale stop must not kill a new task
         self._stop_reason = ""
         self._reject_run = 0
         self._user_stopped = False         # per-run: an earlier run's stop does not

@@ -329,15 +329,20 @@ def link_shares(cwd: Path) -> set[str]:
     return {share_of(target).lower() for _, target in far_links(str(cwd))}
 
 
-def answer_links(cwd: Path, read: bool, keep: bool) -> str:
+# The session answers that a session which can close gave: _SESSION key -> (that session, the folder).
+_GIVEN: dict[str, tuple[str, Path]] = {}
+
+
+def answer_links(cwd: Path, read: bool, keep: bool, giver: str = "") -> str:
     """Record the answer to links_question for *cwd*, kept with *keep*, else for this process,
-    and apply it. Returns what to tell the user when it could not be kept, else ""."""
+    or with *giver*, a session's id, until drop_answers of it; and apply it. Returns what to tell
+    the user when it could not be kept, else ""."""
     from .data_guard import far_links
     links = far_links(str(cwd))
     if not links:
         return ""
     said = _answer(_links_record(cwd), f"{LINKS}:{config_key(cwd)}",
-                   _links_item(cwd, links).digest, read, keep)
+                   _links_item(cwd, links).digest, read, keep, cwd, giver)
     allow_links(cwd)
     return said
 
@@ -352,11 +357,30 @@ def include_decision(cwd: Path, share: str) -> bool | None:
     return own_decision(_links_record(cwd), _include_name(cwd, share), OwnItem(share.lower(), []))
 
 
-def answer_include(cwd: Path, shares: list[str], read: bool, keep: bool) -> str:
+def answer_include(cwd: Path, shares: list[str], read: bool, keep: bool, giver: str = "") -> str:
     """Record the answer about *shares* for the includes of the project at *cwd*, as answer_links does."""
-    said = [_answer(_links_record(cwd), _include_name(cwd, share), share.lower(), read, keep)
+    said = [_answer(_links_record(cwd), _include_name(cwd, share), share.lower(), read, keep, cwd, giver)
             for share in shares]
     return next(filter(None, said), "")
+
+
+def include_answers(cwd: Path) -> dict[str, bool]:
+    """The kept answers about the shares that includes of the project at *cwd* name: each share,
+    in lower case, and whether it is read."""
+    record, prefix = _record(_links_record(cwd)) or {}, _include_name(cwd, "")
+    return {name[len(prefix):]: yes for table, yes in (("own", True), ("refused", False))
+            for name in _table(record.get(table)) if name.startswith(prefix)}
+
+
+def drop_answers(giver: str) -> None:
+    """Drop the session answers about links and includes that the session *giver* gave."""
+    with _SESSION_LOCK:
+        gone = {key: cwd for key, (by, cwd) in _GIVEN.items() if by == giver}
+        for key in gone:
+            del _GIVEN[key]
+            _SESSION.pop(key, None)
+    for cwd in set(gone.values()):
+        allow_links(cwd)
 
 
 def forget_links(cwd: Path) -> bool:
@@ -369,11 +393,17 @@ def _table(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _answer(record: Path, name: str, digest: str, yes: bool, keep: bool) -> str:
+def _answer(record: Path, name: str, digest: str, yes: bool, keep: bool, cwd: Path, giver: str) -> str:
     """Record the answer *yes* about the item *name* with *digest* under *record*, for this process
-    and, with *keep*, in the store: a yes under ``own``, a no under ``refused``. Returns what to
-    tell the user when it could not be kept, else ""."""
+    and, with *keep*, in the store: a yes under ``own``, a no under ``refused``. An answer not
+    kept that the session *giver* of the folder *cwd* gave is remembered for drop_answers.
+    Returns what to tell the user when it could not be kept, else ""."""
     set_session_decision(record, digest, yes, name=name)
+    with _SESSION_LOCK:
+        if giver and not keep:
+            _GIVEN[f"{config_key(record)}|{name}"] = (giver, cwd)
+        else:
+            _GIVEN.pop(f"{config_key(record)}|{name}", None)
     if not keep:
         return ""
     try:

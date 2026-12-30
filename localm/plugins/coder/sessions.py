@@ -35,6 +35,7 @@ from .diffutil import (
 )
 from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
+from .hook_trust import drop_answers
 from .providers import in_payers_environment
 from .run_end import end_of
 from .said import words_of
@@ -909,7 +910,10 @@ class CoderSession:
 
     def _ask_links(self, question) -> Optional[tuple[bool, bool]]:
         """Ask the browser whether files may be read from another computer
-        (hook_trust.LinksQuestion), as _ask_to_allow does."""
+        (hook_trust.LinksQuestion), as _ask_to_allow does. Only the owner is asked: for
+        a session of another key nothing is asked and None comes back."""
+        if self.principal is not None:
+            return None
         return self._ask_to_allow("project_links", question._asdict())
 
     def _ask_to_allow(self, tool: str, args: dict) -> Optional[tuple[bool, bool]]:
@@ -1838,6 +1842,7 @@ class CoderSession:
             self._release_jobs()
             if self.schedules is not None:
                 self.schedules.forget()
+            drop_answers(self.id)
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.

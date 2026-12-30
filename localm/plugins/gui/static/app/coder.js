@@ -3206,6 +3206,7 @@ export async function openHooksModal() {
         if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));        body.appendChild(card);
       }
       const own = data.own || [], waiting = data.waiting || [], rest = data.rest !== false;
+      const includes = data.includes || [];
       const untrusted = rest && !data.trusted;
       const addCards = (lines) => {
         for (const line of lines) {
@@ -3215,6 +3216,12 @@ export async function openHooksModal() {
         }
       };
       addCards([...(data.project || []), ...own, ...(untrusted ? waiting : [])]);
+      for (const inc of includes) {
+        const card = el("div", "card");
+        card.appendChild(el("div", "row", t(inc.read ? "coder.hooks.includeRead" : "coder.hooks.includeNotRead",
+          { share: inc.share })));
+        body.appendChild(card);
+      }
       const mcp = servers.length > 0;
       if (rest) {
         body.appendChild(el("p", "sub", data.trusted
@@ -3248,13 +3255,15 @@ export async function openHooksModal() {
         };
         foot.appendChild(trust);
       }
-      if ((rest && data.trusted) || own.length) {
-        const forget = el("button", "btn-secondary", t("coder.hooks.forgetBtn"));
+      const trusts = (rest && data.trusted) || own.length > 0;
+      if (trusts || includes.length) {
+        const forget = el("button", "btn-secondary", t(trusts ? "coder.hooks.forgetBtn" : "coder.hooks.askAgain"));
         forget.onclick = async () => {
           forget.disabled = true;
           try {
             await episodeOp("POST", "/api/coder/hooks/forget", cwd);
-            toast(t(mcp ? "coder.hooks.forgottenToastMcp" : "coder.hooks.forgottenToast"));
+            toast(t(!trusts ? "coder.hooks.askedAgain"
+              : mcp ? "coder.hooks.forgottenToastMcp" : "coder.hooks.forgottenToast"));
             openHooksModal();
           } catch (e) {
             toast(t("coder.hooks.forgetFailed") + e.message, true);

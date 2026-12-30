@@ -2802,7 +2802,8 @@ async def coder_hooks(request: Request, cwd: str = ""):
     the other settings and files the trust covers (auto_approve, verify, model,
     a widening mode, .localcoder/system.md, memory.md, skills), one display
     line each. ``own`` lists the items asked about by themselves (hook_trust.own_items) in
-    use, ``waiting`` the others; ``rest``: ``trusted`` is about anything else. Each hook's
+    use, ``waiting`` the others; ``rest``: ``trusted`` is about anything else. ``includes`` lists
+    the kept answers about shares that C and C++ includes name, each as ``{"share", "read"}``. Each hook's
     ``matcher``, ``command`` and ``error`` come escaped by
     ``hooks.display_safe`` (non-ASCII as ``\\uXXXX``)."""
     if not _is_owner(request):
@@ -2811,14 +2812,17 @@ async def coder_hooks(request: Request, cwd: str = ""):
 
     def _read():
         from localm.plugins.coder.data_guard import near_path
+        from localm.plugins.coder.hook_trust import include_answers
         from localm.plugins.coder.hooks import display_safe
         from localm.plugins.coder.mcp import mcp_argv
         hooks = _load_hooks(root)
+        includes = [{"share": display_safe(share), "read": read}
+                    for share, read in sorted(include_answers(root).items())]
         if hooks is None or not (hooks.needs_trust() or hooks.own):
-            return {"configured": False, "cwd": str(root),
-                    "warnings": list(hooks.warnings) if hooks else []}
+            return {"configured": bool(includes), "cwd": str(root), "rest": False,
+                    "includes": includes, "warnings": list(hooks.warnings) if hooks else []}
         return {
-            "configured": True, "cwd": str(root),
+            "configured": True, "cwd": str(root), "includes": includes,
             "config_path": str(hooks.config_path) if near_path(hooks.config_path).is_file() else "",
             "project": [display_safe(line) for line in hooks.describe_project()],
             "own": hooks.describe_own(False), "waiting": hooks.describe_own(True),
@@ -2889,13 +2893,14 @@ async def coder_hooks_forget(request: Request, req: EpisodeTargetRequest):
 
     def _forget():
         from localm.plugins.coder.hook_trust import (
-            TrustStoreUnreadable, clear_session_decision, forget_trust, notes_link_target,
-            project_folder, trust_path)
+            TrustStoreUnreadable, clear_session_decision, forget_trust, include_answers,
+            notes_link_target, project_folder, trust_path)
         from localm.plugins.coder.data_guard import far_links, near_path
         from localm.plugins.coder.project_config import find_project_config
         config = find_project_config(root)
         if (config is None and not near_path(project_folder(root)).is_dir()
-                and notes_link_target(root) is None and not far_links(str(root))):
+                and notes_link_target(root) is None and not far_links(str(root))
+                and not include_answers(root)):
             raise HTTPException(404, "No project config found for this folder.")
         path = trust_path(root)
         try:

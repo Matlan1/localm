@@ -515,8 +515,8 @@ Trust covers the settings as they are now. If they change, you are asked again. 
 calls, so read those too. The same goes for the file behind a `system.md` or `memory.md` that is a link.
 
 A link from the project to another computer is not followed until you say yes to it. The terminal asks before it reads the
-project, and after `/cd`; the page asks on a card when the first task starts. See
-[Security](security.md#projects-you-open-with-the-coder).
+project, and after `/cd`; the page asks on a card when the first task starts. `/hooks trust` does not say yes to it, and
+`/hooks forget` makes LocaLM ask again. See [Security](security.md#projects-you-open-with-the-coder).
 
 `LOCALCODER.md` is given to the model without trust, unless it is a link to a file outside the folder
 you opened. In a project that has other settings you did not trust, the model is told to treat the

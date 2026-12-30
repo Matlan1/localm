@@ -980,7 +980,7 @@ Approvals and checks:
 | `-y`, `--yes` | Approves changes and commands, with [these exceptions](coder.md#when-it-does-not-ask) | asks |
 | `--interactive-confirm` | With `--yes`: still asks before anything that runs code | |
 | `--allow-network` | Lets a run nobody watches use the web and `git push` | refused |
-| `--trust-hooks` | [Trusts the project](coder.md#trust-a-project) and its hooks, settings and MCP servers as they are now | asks |
+| `--trust-hooks` | [Trusts the project](coder.md#trust-a-project) and its hooks, settings, MCP servers and links to other computers as they are now | asks |
 | `--verify COMMAND` | In a session: command that must succeed before a turn with changes ends. For a single task use `--until`. | detected |
 | `--no-verify` | In a session: runs no such check | |
 | `--until COMMAND` | Repeats a single task until this command succeeds | |

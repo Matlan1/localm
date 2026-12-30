@@ -318,13 +318,18 @@ def sdks_to_fetch(cwd: Path, files: Iterable[str] = ()) -> list[str]:
 
 
 def sdk_source(cwd: Path) -> str:
-    """Where NuGet takes the packages of the project in *cwd* from, in words: the sources its ``nuget.config`` files in
-    *cwd* and above name, else nuget.org."""
+    """Where NuGet takes the packages of the project in *cwd* from, in words: the project's package sources when a
+    ``nuget.config`` in *cwd* or above names one or cannot be read as XML, else nuget.org."""
     cwd = near_path(cwd)
-    named = [value for up in (cwd, *cwd.parents) for config in up.glob("[Nn]u[Gg]et.[Cc]onfig") for value in re.findall(
-        r"<add\b[^<>]*\bvalue=[\"']([^\"']+)", _read(config).partition("<packageSources>")[2].partition("</packageSources>")[0])]
-    others = [value for value in dict.fromkeys(named) if not value.lower().startswith("https://api.nuget.org/")]
-    return "the package sources its nuget.config names: " + ", ".join(others) if others else "nuget.org"
+    for config in (config for up in (cwd, *cwd.parents) for config in up.glob("[Nn]u[Gg]et.[Cc]onfig")):
+        try:
+            nodes = ElementTree.fromstring(config.read_bytes()).iter()
+            names = any(node.tag.lower() == "packagesources" and any(c.tag.lower() == "add" for c in node) for node in nodes)
+        except (ElementTree.ParseError, LookupError, ValueError, OSError, RecursionError):
+            names = True
+        if names:
+            return "the project's package sources"
+    return "nuget.org"
 
 
 def _tool_command(cwd: Path, name: str, files: list[str],
