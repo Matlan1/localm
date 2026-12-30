@@ -32,7 +32,7 @@ from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
 from ..providers import Payer, in_payers_environment
 from ..tools import SAFE_RESTRICTED_TOOLS
-from ..audit import AuditLogT, SessionMode, register_coder_session_mode, unregister_coder_session_mode
+from ..audit import AuditLogT, SessionMode, register_coder_session_mode
 from .constants import EXECUTES_PROJECT_CODE, expand_shell_disable
 from .loop import _LoopMixin
 from .execution import _ExecutionMixin
