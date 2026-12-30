@@ -271,7 +271,7 @@ def _setup_readline(agent: Agent) -> None:
             import atexit
 
             def _save_history(path=str(hist)):
-                if agent.mode == SessionMode.PRIVACY:
+                if agent._private():
                     return
                 try:
                     readline.write_history_file(path)

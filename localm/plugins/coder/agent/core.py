@@ -1087,7 +1087,7 @@ class Agent(
         register_coder_session_mode(pinned)
         self.mode = pinned
         cap_backend_session_mode(self.backend, pinned)
-        if pinned == SessionMode.PRIVACY:
+        if self._private():
             self._audit.close(end_record=False)
             self._audit = NullAuditLog()
             self._init_episodic_memory(self.cwd)
