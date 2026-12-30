@@ -81,6 +81,8 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
     ids = ids or {}
     state = {"ids": {}, "names": {}, "news": [], "slots": {}, **_state(cfg)}
     follow, chosen = cfg.get("gpu_choice_follows") != "number", _chosen(cfg)
+    if type(cfg.get("main_gpu_index")) is int and str(cfg["main_gpu_index"]) not in state["names"]:
+        state["alone"] = True       # chosen since it is the only card used
     last = {x["number"]: x["missing"] for x in state["news"] if "missing" in x}
     places: dict = {}
     for n in chosen:
@@ -205,8 +207,8 @@ def lines() -> list:
 
 
 def alone(cfg: Optional[dict] = None) -> Optional[dict]:
-    """``{"number", "card"}`` of a main_gpu_index that is the only choice, until :func:`answer_alone`
-    or with its card missing None."""
+    """``{"number", "card"}`` of a main_gpu_index that is the only choice; None when its card is missing,
+    after :func:`answer_alone` and for a choice made since the main GPU is the only card used."""
     cfg = cfg or config.load_config()
     state, main = _state(cfg), cfg.get("main_gpu_index")
     if type(main) is not int or cfg.get("gpu_split_indices") or state.get("alone") or missing(cfg)[1]:
