@@ -544,6 +544,30 @@ def test_only_the_owner_reads_the_news_about_gpu_numbers(page, monkeypatch):
     assert page.get()["moved"] == [] and load_config()["main_gpu_index"] == 0
 
 
+@pytest.mark.parametrize("body, main", [({"card": 0}, 0), ({"all_cards": True}, None)])
+def test_another_card_is_taken_with_one_click(page, monkeypatch, body, main):
+    from localm import card_code, discover, gpu_choice
+    monkeypatch.setattr(gpu_choice, "_settled", None)
+    monkeypatch.setattr(card_code, "nvidia_ids", dict)
+    monkeypatch.setattr(discover, "_cards_by_number", lambda: {0: "RTX 4090"})
+    monkeypatch.setattr(discover, "cards_to_choose", lambda: [{"number": 0, "name": "RTX 4090"}])
+    monkeypatch.setattr(gpu_choice, "_VISIBILITY", ())
+    page.answer.update(needed=None)
+    update_config(lambda cfg: cfg.update(main_gpu_index=1, gpu_choice={"names": {"1": "RTX 3060"}}))
+    for _ in range(200):
+        if page.judged()["moved"]:
+            break
+        threading.Event().wait(0.02)
+    assert page.get()["moved"] == [{"number": 1, "card": "RTX 3060", "missing": 1}]
+    assert page.get()["choose"] == [{"number": 0, "name": "RTX 4090"}]
+    page.owner = False
+    assert page.get()["choose"] is None and page.post(body).status_code == 403
+    page.owner = True
+    assert page.post({"card": 5}).status_code == 409 and load_config()["main_gpu_index"] == 1
+    assert page.post(body).json() == {"status": "saved"} and load_config()["main_gpu_index"] == main
+    assert (page.get()["moved"], page.get()["choose"], page.started) == ([], None, [])
+
+
 def test_the_restart_needs_something_ready(page, pc):
     assert page.post({"restart": True}).json() == {"status": "nothing"} and page.restarts == []
     _prepare(pc, torch=False)

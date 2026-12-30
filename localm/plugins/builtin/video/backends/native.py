@@ -321,6 +321,14 @@ def _runtime_choice(s: dict) -> str:
     return (_native_block(s).get("runtime") or "auto").strip().lower() or "auto"
 
 
+def on_processor(s: dict) -> bool:
+    """Whether a job of settings *s* runs on the processor: the runtime it would use, if installed, is the
+    CPU build, else that is the one chosen."""
+    choice = _runtime_choice(s)
+    rt = sd_runtime.resolve(choice)
+    return (rt.backend if rt is not None else choice) == "cpu"
+
+
 def _ensure_runtime(s: dict, say) -> sd_runtime.Runtime:
     return sd_runtime.ensure(_runtime_choice(s), on_progress=say)
 

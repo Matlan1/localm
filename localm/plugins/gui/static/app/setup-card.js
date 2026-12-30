@@ -13,6 +13,7 @@ import { currentLanguage, hasKey, onLanguageReload, t, tn } from "./i18n.js";
 import { NOT_ASKED, mayDo, partsText } from "./remedies.js";
 
 const POLL_MS = 2000;
+const IDLE_MS = 30000;
 // The mark of this tab that a setup was asked for here and its end was not told yet.
 const ASKED = "localm.setupCard.restart";
 
@@ -25,8 +26,8 @@ export function onSetupCard(draw) {
   _drawers.add(draw);
 }
 
-/** Read the state and show it; again soon while a setup runs or the server still looks,
- *  unless the tab is hidden or the page locked. A read that fails keeps what is shown. */
+/** Read the state and show it; again soon while a setup runs or the server still looks, else
+ *  after a while, unless the tab is hidden or the page locked. A read that fails keeps what is shown. */
 export async function pollSetupCard() {
   clearTimeout(_timer);
   let next = null;
@@ -43,8 +44,10 @@ export async function pollSetupCard() {
     }
     _sayDone();
   }
-  if (_setup && (_setup.running || !_setup.judged || _setup.exchanging || _setup.comparing) && !document.hidden
-      && !window.__localmLocked) _timer = setTimeout(pollSetupCard, POLL_MS);
+  if (_setup && !document.hidden && !window.__localmLocked) {
+    const soon = _setup.running || !_setup.judged || _setup.exchanging || _setup.comparing;
+    _timer = setTimeout(pollSetupCard, soon ? POLL_MS : IDLE_MS);
+  }
 }
 
 /** All that is drawn of the state, as text, but for the last lines of the setup's output,
@@ -52,7 +55,7 @@ export async function pollSetupCard() {
 export function setupCardKey() {
   const kind = setupCardKind();
   return (kind && JSON.stringify([kind, _setup.later, _setup.owner, _words(kind)]))
-    + (_setup?.moved?.length ? JSON.stringify(_setup.moved) : "");
+    + (_setup?.moved?.length ? JSON.stringify([_setup.moved, _setup.choose]) : "");
 }
 
 function _sayDone() {
@@ -183,16 +186,18 @@ async function _restart() {
 }
 
 const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }),
-  read: () => _postSetup({ moved: true }) };
+  read: () => _postSetup({ moved: true }), useCard: (card) => _postSetup({ card }),
+  allCards: () => _postSetup({ all_cards: true }) };
 
-function _button(action, label, cls) {
+function _button(action, label, cls, value = () => undefined) {
   const b = el("button", cls, label);
   b.onclick = async () => {
     b.disabled = true;
     try {
-      await _RUN[action]();
+      await _RUN[action](value());
     } catch (e) {
-      toast(t("setupCard.notStarted", { message: e.message }), true);
+      toast(t(action === "useCard" || action === "allCards" ? "gpuMissing.notSaved" : "setupCard.notStarted",
+        { message: e.message }), true);
     }
     b.disabled = false;
     await pollSetupCard();
@@ -209,19 +214,61 @@ export function setupCardButton() {
       : "setupCard.action.setUp"), "btn-primary");
 }
 
-/** The card that says which numbers the chosen graphics cards have now, null for no news. */
+/** The card that says which numbers the chosen graphics cards have now, or which of them is
+ *  missing while LocaLM goes on with the others; null for no news. */
 function _movedNode() {
   if (!_setup?.moved?.length) return null;
   const card = el("div", "load-notice"), actions = el("div", "actions");
   card.dataset.setup = "moved";
   actions.appendChild(_button("read", t("common.modal.ok"), "btn-primary"));
-  card.append(el("h4", "", t("gpuMoved.title")), ..._setup.moved.map((x) => el("p", "load-notice-reason",
-    t("before" in x ? "gpuMoved.card" : "gpuMoved.number", x))), el("p", "sub", t("gpuMoved.where")), actions);
+  const gone = _setup.moved.filter((x) => "missing" in x), other = _setup.moved.filter((x) => !("missing" in x));
+  if (gone.length) {
+    card.append(el("h4", "", tn("gpuMissing.some.title", gone.length)),
+      el("p", "load-notice-reason", tn("gpuMissing.some.text", gone.length, {
+        cards: _list(gone.map(_goneCard)), others: _list((_setup.others || []).map((n) => `GPU ${n}`)) })));
+  }
+  if (other.length) {
+    card.append(el("h4", "", t("gpuMoved.title")), ...other.map((x) => el("p", "load-notice-reason",
+      t("before" in x ? "gpuMoved.card" : "gpuMoved.number", x))), el("p", "sub", t("gpuMoved.where")));
+  }
+  card.appendChild(actions);
+  return card;
+}
+
+const _goneCard = (x) => (x.card ? `${x.card} (GPU ${x.missing})` : `GPU ${x.missing}`);
+const _thereCard = (c) => `GPU ${c.number}${c.name ? `: ${c.name}` : ""}${c.total
+  ? ` (${Math.round(c.total / 2 ** 30)} GB)` : ""}`;
+
+/** The card for a computer without any of the chosen graphics cards: what is missing, and another
+ *  card or all of them to use instead. null while one is there. */
+function _missingNode() {
+  const there = _setup?.choose, gone = (_setup?.moved || []).filter((x) => "missing" in x);
+  if (!there || !gone.length) return null;
+  const card = el("div", "load-notice"), actions = el("div", "actions");
+  card.dataset.setup = "missing";
+  card.append(el("h4", "", tn("gpuMissing.title", gone.length)), el("p", "load-notice-reason",
+    tn("gpuMissing.text", gone.length, { cards: _list(gone.map(_goneCard)) })));
+  if (there.length === 1) {
+    actions.appendChild(_button("useCard", t("gpuMissing.useOne", {
+      card: `GPU ${there[0].number}${there[0].name ? ` (${there[0].name})` : ""}` }), "btn-primary",
+      () => there[0].number));
+  } else {
+    if (there.length) {
+      const pick = el("select", "gpu-pick");
+      pick.setAttribute("aria-label", t("gpuMissing.pick"));
+      for (const c of there) pick.appendChild(Object.assign(el("option", "", _thereCard(c)), { value: String(c.number) }));
+      actions.append(pick, _button("useCard", t("gpuMissing.use"), "btn-primary", () => Number(pick.value)));
+    }
+    actions.appendChild(_button("allCards", t("gpuMissing.all"), "btn-secondary"));
+  }
+  card.appendChild(actions);
   return card;
 }
 
 /** The card for Chat and Models, null when there is nothing to show or it was put off. */
 export function setupCardNode() {
+  const missing = _missingNode();
+  if (missing) return missing;
   const kind = setupCardKind();
   if (!kind || (_setup.later && kind !== "running")) return _movedNode();
   const card = el("div", "load-notice");

@@ -1656,6 +1656,8 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .load-notice p { margin: 4px 0; }
 .load-notice .load-notice-reason { white-space: pre-wrap; word-break: break-word; }
 .load-notice .actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.load-notice .gpu-pick { width: auto; max-width: 100%; background: var(--bg-raised); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 7px 10px; font: inherit; }
 .setting-spotlight { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .scan-pick-warn {
   display: flex;

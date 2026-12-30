@@ -47,6 +47,18 @@ for (const [lang, said] of Object.entries(CARD_FULL)) {
   });
 }
 
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: a load that was refused for a missing card names the card`, async () => {
+    const { __p: p } = await page(lang);
+    for (const [key, cards] of [["said.cardMissing", "RTX 4090 (GPU 1)"], ["said.cardsMissing", "RTX 4090 (GPU 1), GPU 2"]]) {
+      const text = `Your chosen graphics ${cards.includes(",") ? "cards are" : "card is"} missing: ${cards}. Nothing was started on another card.`;
+      const said = lang === "en" ? text : LANGS[lang][key].replace("{any}", cards);
+      assert.equal(p.pageText(text), said);
+      assert.equal(p.pageInferenceError(`\n[inference error: ${text}]`), `\n[inference error: ${said}]`);
+    }
+  });
+}
+
 for (const [text, notes] of [[CARD_FULL.en, 0], ["the model process died", 1]]) {
   test(`a failed reply says it failed ${notes ? "beside" : "only in"} its own words: ${text.slice(0, 25)}`, async () => {
     const window = await page("de");
