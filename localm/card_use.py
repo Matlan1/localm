@@ -42,3 +42,28 @@ def enter(env: Optional[dict]) -> None:
 def entered() -> bool:
     """Whether :func:`enter` narrowed this process."""
     return _entered
+
+
+def divide(need: int, free: list, shares: Optional[list], spare: int,
+           layer: Optional[int] = None) -> Optional[list]:
+    """How many bytes of a model of *need* bytes each card may take when an engine fills them one after
+    another: its part of *need* by *shares*, without them by *free* (the bytes each has to give),
+    and *spare* for the piece that no longer fits, at least twice the largest piece; the last card all it
+    has. None when the cards cannot hold the model that way or one has less than *spare*: an engine goes
+    past such a card. Then each may take all it has.
+
+    With *layer*, the bytes of one layer, the limits lie closer to the parts where every card has room for
+    its part and half of *spare* for each card and one more: half a layer above the part, on the first card
+    also half of *spare*, which accelerate keeps free there."""
+    parts = shares or free
+    total = sum(parts)
+    if need <= 0 or total <= 0:
+        return None
+    caps = [min(have, int(need * part / total) + spare) for have, part in zip(free, parts, strict=True)]
+    if layer and all(have >= int(need * part / total) + (len(free) + 1) * spare // 2
+                     for have, part in zip(free, parts, strict=True)):
+        caps = [int(need * part / total) + layer // 2 for part in parts]
+        caps[0] += spare // 2
+        return [*caps[:-1], free[-1]]
+    caps[-1] = free[-1]
+    return caps if min(caps[:-1], default=spare) >= spare and sum(caps) >= need + spare * len(caps) else None
