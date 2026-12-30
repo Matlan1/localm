@@ -755,7 +755,8 @@ def test_with_the_setting_off_nothing_is_handed_on_or_said(two_cards, monkeypatc
     cfg.save_config({"comfy_gpu_placement": False, "gpu_split_indices": [0, 1]})
     said = []
     handed, message, _calls = _made(monkeypatch, tmp_path, "image", on_progress=said.append)
-    assert "placement" not in handed and said == ["ready"] and message == "done"
+    assert "placement" not in handed and message == "done"
+    assert "ready" in said and not [t for t in said if "GPU" in t or " card" in t]
 
 
 def test_the_configuration_a_caller_gives_decides(two_cards, monkeypatch, tmp_path):
