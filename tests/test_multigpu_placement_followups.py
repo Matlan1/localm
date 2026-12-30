@@ -245,6 +245,7 @@ class TestAChosenGpuThatCannotBeUsed:
     @pytest.mark.parametrize("numbering, ids, chosen, slots", [      # no slots: refused, without an id used as saved
         ("driver", {}, [1], None), ("driver", {"1": "pci:0a"}, [1], [0]), ("driver", {"1": "pci:33"}, [1], None),
         ("driver", {"0": "pci:33", "1": "pci:0b"}, [0, 1], [1]), ("driver", {"0": "pci:33", "1": "pci:34"}, [0, 1], None),
+        ("driver", {"0": "pci:33", "1": "pci:34", "2": "pci:35"}, [0, 1, 2], None),
         ("nvidia-smi", {}, [1], None), ("nvidia-smi", {"1": "GPU-x"}, [1], None),
         ("nvidia-smi", {"1": "GPU-n"}, [1], [2])])
     def test_where_the_numbers_are_not_the_runtimes_the_kept_id_tells(self, monkeypatch, numbering, ids, chosen, slots):
