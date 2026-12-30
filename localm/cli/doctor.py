@@ -214,6 +214,12 @@ def _check_linux_driver_cards() -> bool:
     return found
 
 
+def _torch_uuid(props) -> Optional[str]:
+    """The UUID torch reports in the device properties *props*, as nvidia-smi writes it, or None."""
+    card = getattr(props, "uuid", None)
+    return f"GPU-{card}" if card else None
+
+
 def _check_vram_torch() -> bool:
     """Probe torch for GPU/VRAM; return True if torch sees a usable GPU.
 
@@ -250,6 +256,7 @@ def _check_vram_torch() -> bool:
         from localm.inference.backends._hf_worker import _mps_unavailable_reason
         if torch.cuda.is_available():
             from localm import discover
+            from localm.nvidia_look import may_be_opened
             # _GPU_PROBE_CLI_DEADLINE is the cold-init-tolerant deadline,
             # passed explicitly so this call keeps it if the default ever
             # changes. Never raises; [] means no correction is available and
@@ -285,7 +292,8 @@ def _check_vram_torch() -> bool:
                         break
                 corrected = free_b is not None
                 allowed = discover._may_open() if torch.cuda.device_count() > 1 else None
-                if free_b is None and allowed is not None and i not in allowed and torch.version.cuda:
+                if (free_b is None and allowed is not None and torch.version.cuda
+                        and not may_be_opened(i, _torch_uuid(props), allowed)):
                     console.print(f"  {_OK_SYM}  GPU {i}: {escape(props.name)}  "
                                   f"{props.total_memory / 1024**3:.1f} GB total")
                     torch_gpu_found = True

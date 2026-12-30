@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Container, Optional
+from typing import Optional
 
 
 def integrated_flag(torch, index: int):
@@ -50,35 +50,38 @@ def pci_bus_flag(torch, index: int):
 
 
 def unopened(torch) -> Optional[list]:
-    """The entries of a CUDA build of *torch* from ``nvidia_look.cards``, which opens no card, without ``free`` where
-    that is not known; None on another build, or when that does not answer for every device torch counts."""
+    """The entries of a CUDA build of *torch* from ``nvidia_look.cards``, which opens no card, with the ``uuid`` of
+    each and without ``free`` where that is not known; None on another build, or when that does not answer for
+    every device torch counts."""
     if not getattr(getattr(torch, "version", None), "cuda", None):
         return None
     from localm import nvidia_look
     found = nvidia_look.cards()
     if found is None or len(found) != torch.cuda.device_count():
         return None
-    return [{k: c[k] for k in ("index", "name", "total", "free", "integrated", "pci_bus_id") if c[k] is not None}
-            for c in found]
+    return [{k: c[k] for k in ("index", "name", "total", "free", "integrated", "pci_bus_id", "uuid")
+             if c[k] is not None} for c in found]
 
 
-def devices(torch, may_open: Optional[Container] = None) -> list:
-    """The CUDA/HIP device list of *torch*, [] when it has none. Of several NVIDIA cards only those whose
-    number is in *may_open* (None: each) are opened for a free figure nothing else gives; such an entry carries
-    ``opened``. The others are listed without ``free``.
+def devices(torch, may_open: Optional[dict] = None) -> list:
+    """The CUDA/HIP device list of *torch*, [] when it has none. Of several NVIDIA cards only those of
+    *may_open* (``nvidia_look.may_be_opened``; None: each) are opened for a free figure nothing else gives; such an
+    entry carries ``opened``. The others are listed without ``free``.
 
     An entry carries ``integrated`` only when torch reports it (:func:`integrated_flag`)
     and ``pci_bus_id`` only when torch reports it (:func:`pci_bus_flag`)."""
     if not torch.cuda.is_available():
         return []
+    from localm.nvidia_look import may_be_opened
     nvidia, count = bool(getattr(getattr(torch, "version", None), "cuda", None)), torch.cuda.device_count()
     out = []
     for i, known in enumerate(unopened(torch) or [None] * count):
+        card = known.pop("uuid", None) if known is not None else None
         if known is not None and "free" in known:
             out.append(known)
             continue
         entry = known or _named(torch, i)
-        if not nvidia or count == 1 or may_open is None or i in may_open:
+        if not nvidia or count == 1 or may_be_opened(i, card, may_open):
             try:
                 free, total = torch.cuda.mem_get_info(i)
             except Exception:
@@ -108,16 +111,17 @@ def _named(torch, index: int) -> dict:
     return entry
 
 
-def _enumerate(may_open: Optional[Container] = None) -> list:
+def _enumerate(may_open: Optional[dict] = None) -> list:
     """:func:`devices` of the torch of this process."""
     import torch
     return devices(torch, may_open)
 
 
-def _may_open(argv: list) -> Optional[set]:
-    """The card numbers of a ``--may-open=0,2`` in *argv*, None without one."""
+def _may_open(argv: list) -> Optional[dict]:
+    """The cards of a ``--may-open=`` (``nvidia_look.as_text``) in *argv*, None without one."""
+    from localm.nvidia_look import from_text
     given = next((a.partition("=")[2] for a in argv if a.startswith("--may-open=")), None)
-    return None if given is None else {int(n) for n in given.split(",") if n}
+    return None if given is None else from_text(given)
 
 
 def main() -> int:

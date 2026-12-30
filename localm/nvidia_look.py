@@ -14,12 +14,38 @@ import logging
 import os
 import subprocess
 import sys
+import time
 import uuid
 from typing import Callable, Optional
 
 _INTEGRATED = 18        # CU_DEVICE_ATTRIBUTE_INTEGRATED
-_SMI_TIMEOUT_S = 5
+#: Shorter than what ``discover`` gives a read in this process (``_TORCH_RESIDENT_READ_TIMEOUT``).
+_SMI_TIMEOUT_S = 2
+#: Seconds nvidia-smi is not asked again after it did not answer in time.
+_SMI_PAUSE_S = 60
+_smi_paused_until = 0.0
 _log = logging.getLogger("localm")
+
+
+def may_be_opened(index: int, card: Optional[str], may_open: Optional[dict]) -> bool:
+    """Whether the card number *index* with the UUID *card* (None: not known) is one of *may_open*,
+    ``{number: UUID or None}``: by the UUID where both are known, else by the number. None names each card."""
+    if may_open is None:
+        return True
+    if card is not None and card in may_open.values():
+        return True
+    return index in may_open and (card is None or may_open[index] is None)
+
+
+def as_text(may_open: dict) -> str:
+    """*may_open* of :func:`may_be_opened` as one word, for :func:`from_text`."""
+    return ",".join(f"{n}={card}" if card else str(n) for n, card in sorted(may_open.items()))
+
+
+def from_text(text: str) -> dict:
+    """What :func:`as_text` made *text* of."""
+    pairs = [part.partition("=") for part in text.split(",") if part]
+    return {int(n): card or None for n, _, card in pairs}
 
 
 class _Memory(ctypes.Structure):
@@ -108,10 +134,12 @@ def _by_nvml(ids: list) -> dict:
 
 
 def _by_nvidia_smi() -> dict:
-    """:func:`_by_nvml` of every card nvidia-smi lists; {} when it does not answer."""
+    """:func:`_by_nvml` of every card nvidia-smi lists; {} when it does not answer. After a time without an
+    answer it is left alone for ``_SMI_PAUSE_S`` seconds."""
+    global _smi_paused_until
     from localm import sysprog
     program = sysprog.find("nvidia-smi")
-    if not program:
+    if not program or time.monotonic() < _smi_paused_until:
         return {}
     try:
         said = subprocess.run(
@@ -120,6 +148,8 @@ def _by_nvidia_smi() -> dict:
             stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError) as e:
         _log.debug("nvidia-smi does not answer (%s: %s)", type(e).__name__, e)
+        if isinstance(e, subprocess.TimeoutExpired):
+            _smi_paused_until = time.monotonic() + _SMI_PAUSE_S
         return {}
     found: dict = {}
     for line in said.stdout.splitlines() if said.returncode == 0 else ():

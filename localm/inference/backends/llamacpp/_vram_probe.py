@@ -208,12 +208,15 @@ def main() -> int:
                 reply = "ERR " + " ".join(f"breakdown failed: {type(e).__name__}: {e}".split())[:900]
             print(reply, flush=True)
             continue
-        if line.strip() == "devices":
+        if line.split()[:1] == ["devices"]:
             # Native device inventory: the vulkan build's selectors need the
             # ggml registry's own index space. Same per-query posture as the
             # memory reply: a failure answers ERR, the daemon stays alive.
+            # "may-open=" names the cards that may be opened (nvidia_look.from_text).
             try:
-                devs = _loader.native_device_inventory()
+                from localm.nvidia_look import from_text
+                given = line.strip().partition(" may-open=")
+                devs = _loader.native_device_inventory(from_text(given[2]) if given[1] else None)
             except Exception:
                 devs = None
             print(_err_reply() if devs is None else json.dumps(devs), flush=True)
