@@ -709,11 +709,11 @@ def _cli_rag_embed_fn(url):
 
     def _embed(texts: list) -> list:
         from localm import tls as _tls
-        from localm.auth import get_api_key
+        from localm.auth import sendable_api_key
         headers = {}
-        # get_api_key() reads the env var, else the persisted <home>/auth.key,
+        # sendable_api_key() reads the env var, else the persisted <home>/auth.key,
         # where a `localm key generate` / launcher-keyed server keeps it.
-        key = get_api_key()
+        key = sendable_api_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
         from localm.http_ssl import send
