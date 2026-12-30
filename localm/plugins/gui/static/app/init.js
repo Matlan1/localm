@@ -58,11 +58,11 @@ const _rawFetch = boundedFetch(window.fetch.bind(window));
 window.__localmRawFetch = _rawFetch;
 window.fetch = async function (input, init) {
   const res = await _rawFetch(input, init);
-  // A server whose restart could not start yet: the reconnect overlay says so.
-  if (res.status === 503 && !window.__localmLocked && _sameOriginUrl(_requestUrl(input))) {
-    _seeRestartWaiting(res.clone());
-  }
   try {
+    // A server whose restart could not start yet: the reconnect overlay says so.
+    if (res.status === 503 && !window.__localmLocked && _sameOriginUrl(_requestUrl(input))) {
+      _seeRestartWaiting(res.clone());
+    }
     const hdrs = init && init.headers;
     const sent = hdrs instanceof Headers ? hdrs.get("X-CSRF-Token")
                : (hdrs && typeof hdrs === "object") ? hdrs["X-CSRF-Token"] : null;
