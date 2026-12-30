@@ -577,8 +577,14 @@ def test_the_search_model_gets_a_split_and_a_main_card_without_the_old_one(
             mock.patch("localm.config.load_config", return_value=_config(
                 gpu_split_ratios=None, **saved)):
         IsolatedEmbedder(str(model))
-    assert captured["gpu_split_ratios"] == pytest.approx(gets)
-    assert captured["main_gpu"] == (max(gets) if len(gets) == 1 else 0)
+    if len(order) > 1:      # two cards with code: the process sees the chosen ones only
+        assert captured["cards"] == {"CUDA_VISIBLE_DEVICES": ",".join(
+            ("GPU-a0", "GPU-b1", "GPU-c2")[order[slot]] for slot in gets)}
+        units = [d["units"] for d in captured["gpu_devices"]]
+        assert [u / sum(units) for u in units] == pytest.approx(list(gets.values()))
+    else:
+        assert captured["gpu_split_ratios"] == pytest.approx(gets)
+        assert captured["main_gpu"] == (max(gets) if len(gets) == 1 else 0)
     assert checked == ([] if len(gets) == 2 else [1])     # one card left is checked as one card
 
 

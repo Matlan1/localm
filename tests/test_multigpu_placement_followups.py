@@ -53,19 +53,18 @@ def _warnings(caplog):
 
 class TestMainGpuMessagesNameTheConfiguredGpu:
     """A main GPU decided in the parent is named by its torch index, and the
-    worker writes the parent's llama.cpp device without warning about it."""
+    worker gets exactly the chosen GPUs as llama.cpp devices."""
 
     def _run(self, tmp_path, gpus, cfg, caplog):
         with caplog.at_level("WARNING", logger="localm"):
             params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg)
-            writes = _worker_writes(params, cfg, gpus)
-        return params, writes, _warnings(caplog)
+        return params, [d["slot"] for d in params["gpu_devices"]], _warnings(caplog)
 
     def test_a_one_gpu_choice_other_than_the_main_gpu(self, tmp_path, caplog):
         gpus = _torch_readings((2.0, True), (20.0, False), (20.0, False))
         cfg = _config(gpu_split_indices=[2], gpu_split_ratios=None, main_gpu_index=1)
-        params, writes, warned = self._run(tmp_path, gpus, cfg, caplog)
-        assert writes == (discover._LLAMA_SPLIT_MODE_NONE, 1, None)
+        params, devices, warned = self._run(tmp_path, gpus, cfg, caplog)
+        assert devices == [1]
         assert params["main_gpu"] == 1
         assert warned == ["main_gpu_index=1 is not one of the GPUs this load uses "
                           "(2); GPU 2 is the primary instead"]
@@ -73,17 +72,17 @@ class TestMainGpuMessagesNameTheConfiguredGpu:
     def test_a_split_that_leaves_the_main_gpu_out(self, tmp_path, caplog):
         gpus = _torch_readings((2.0, True), (20.0, False), (20.0, False), (20.0, False))
         cfg = _config(gpu_split_indices=[2, 3], gpu_split_ratios=None, main_gpu_index=1)
-        params, writes, warned = self._run(tmp_path, gpus, cfg, caplog)
-        assert sorted(params["gpu_split_ratios"]) == [1, 2]
-        assert writes[1] == 1
+        params, devices, warned = self._run(tmp_path, gpus, cfg, caplog)
+        assert devices == [1, 2]
+        assert params["main_gpu"] == 1
         assert warned == ["main_gpu_index=1 is not one of the GPUs this load uses "
                           "(2, 3); GPU 2 is the primary instead"]
 
     def test_a_stale_main_gpu_is_warned_once_by_its_own_number(self, tmp_path, caplog):
         gpus = _torch_readings((2.0, True), (20.0, False), (20.0, False))
         cfg = _config(gpu_split_indices=[1, 2], gpu_split_ratios=None, main_gpu_index=9)
-        params, writes, warned = self._run(tmp_path, gpus, cfg, caplog)
-        assert params["main_gpu"] == 0 and writes[1] == 0
+        params, devices, warned = self._run(tmp_path, gpus, cfg, caplog)
+        assert devices == [0, 1] and params["main_gpu"] == 0
         assert len(warned) == 1 and warned[0].startswith("main_gpu_index=9 ")
         assert not any("integrated" in w for w in warned)
 

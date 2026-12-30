@@ -5533,12 +5533,13 @@ def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None,
     """The cards the person chose for a llama.cpp load, as ``gguf_split_devices`` entries with their
     ``units`` (:func:`by_share`): those of gpu_split_indices that are present, in that order; with
     *main_alone*, main_gpu_index where no others are chosen. None when nothing is chosen, on a computer
-    with one card, when the cards cannot be matched and when main_gpu_index names graphics inside the
-    processor. Raises GpuSplitConfigError when gpu_split_indices names such graphics. Blocks."""
+    with one card, when the cards cannot be matched and when the only choice is graphics inside the
+    processor. Raises GpuSplitConfigError when such graphics are one of several gpu_split_indices.
+    Blocks."""
     from localm.config import load_config
     cfg = llama_settings(config if config is not None else load_config(), gpus)
     main = cfg.get("main_gpu_index")
-    ticked = bool(cfg.get("gpu_split_indices"))
+    ticked = cfg.get("gpu_split_indices")
     if not ticked:
         if not main_alone or main is None:
             return None
@@ -5546,9 +5547,9 @@ def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None,
     try:
         devices, reason = gguf_split_devices(cfg, gpus=gpus, wait_for_inflight=True, least=1)
     except GpuSplitConfigError:
-        if ticked:
+        if ticked and len(ticked) > 1:
             raise
-        devices, reason = None, "Main GPU is graphics inside the processor, which llama.cpp does not use"
+        devices, reason = None, "it is graphics inside the processor"
     if not devices:
         logger.info("the chosen cards %r are not matched: %s", cfg.get("gpu_split_indices"), reason)
         return None
@@ -5557,10 +5558,13 @@ def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None,
 
 def leading_card(devices: list, config: Optional[dict] = None) -> dict:
     """The one of *devices* for what lies on a single card: main_gpu_index, else the one with the
-    most free memory."""
-    from localm.config import load_config
-    main = (config if config is not None else load_config()).get("main_gpu_index")
-    return max(devices, key=lambda d: (d["index"] == main, d["free"]))
+    most free memory, with a warning when main_gpu_index names another one."""
+    main = llama_settings(config).get("main_gpu_index")
+    lead = max(devices, key=lambda d: (d["index"] == main, d["free"]))
+    if main is not None and lead["index"] != main:
+        logger.warning("main_gpu_index=%s is not one of the GPUs this load uses (%s); GPU %s is the "
+                       "primary instead", main, ", ".join(str(d["index"]) for d in devices), lead["index"])
+    return lead
 
 
 def card_names(devices: list) -> str:

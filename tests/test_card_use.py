@@ -222,7 +222,9 @@ def test_without_a_choice_the_engine_divides_over_every_card(cfg, free):
 def test_main_gpu_inside_the_processor_leaves_the_cards_to_the_engine():
     with _computer(cfg={"main_gpu_index": 3}, inside=True):
         assert discover.chosen_cards(main_alone=True) is None
-    with _computer(cfg={"gpu_split_indices": [3]}, inside=True), pytest.raises(discover.GpuSplitConfigError):
+    with _computer(cfg={"gpu_split_indices": [3]}, inside=True):
+        assert discover.chosen_cards(main_alone=True) is None
+    with _computer(cfg={"gpu_split_indices": [3, 0]}, inside=True), pytest.raises(discover.GpuSplitConfigError):
         discover.chosen_cards(main_alone=True)
 
 
