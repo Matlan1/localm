@@ -386,7 +386,7 @@ class Objections:
     """What the post_tool_use hooks of the project *cwd* object to, by hook and file."""
 
     def __init__(self, cwd: Path) -> None:
-        self.cwd, self._open = near_path(cwd), {}
+        self.cwd, self._open = Path(cwd), {}
 
     def take(self, report: PostHookReport, tool: str, files: list, wrote: bool) -> list[str]:
         """The sentences of the objections to a call of *tool* on *files*. When it *wrote* them they
@@ -718,7 +718,7 @@ class ToolHooks:
         to run it or the reason it may not; a hook that may not run blocks the
         call. *project_dir* overrides the folder the hooks run in. Each hook
         reads in its payload whether *plan_mode* is on."""
-        run_dir = near_path(project_dir) if project_dir is not None else self.project_dir
+        run_dir = Path(project_dir) if project_dir is not None else self.project_dir
         payload = self._payload(PRE, tool, args, cwd, run_dir, plan_mode)
         for spec in self.pre:
             if not spec.matches(tool):
@@ -757,7 +757,7 @@ class ToolHooks:
         hook *permit* refuses is skipped with a warning."""
         report = PostHookReport()
         text = str(output or "")
-        run_dir = near_path(project_dir) if project_dir is not None else self.project_dir
+        run_dir = Path(project_dir) if project_dir is not None else self.project_dir
         payload = self._payload(POST, tool, args, cwd, run_dir, plan_mode)
         payload["ok"] = bool(ok)
         payload["output"] = text[:_PAYLOAD_OUTPUT_CAP]

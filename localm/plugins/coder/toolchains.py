@@ -701,7 +701,7 @@ class LanguageContext:
         if not p.is_absolute():
             p = self.cwd / p
         try:
-            rel = near_path(os.path.abspath(p)).relative_to(os.path.abspath(self.cwd))
+            rel = Path(os.path.abspath(p)).relative_to(os.path.abspath(self.cwd))
         except ValueError:
             return None
         text = rel.as_posix()

@@ -1329,7 +1329,7 @@ def _operand_ok(tok: str, current: str, root: str, root_real: str) -> bool:
         if _dotdot_after_link(path, root):
             return False
         hits = glob.glob(path) if any(ch in tok for ch in "*?") else [path]
-        return all(not _behind_a_link(p, root) and _real_inside(p, root, root_real) for p in hits)
+        return all(_real_inside(p, root, root_real) for p in hits)
     except (OSError, ValueError, RecursionError):
         return False
 
@@ -1591,13 +1591,6 @@ def _network_path(path: str) -> bool:
     return path.replace("\\", "/").startswith("//")
 
 
-def _behind_a_link(path: str, root: str) -> bool:
-    """Whether a link on the way to *path* leads to another computer that the user did not allow
-    for the project at *root*. Only links are read."""
-    from .data_guard import allowed_shares, follow_links
-    return follow_links(path, root, allowed_shares(path))[0] is None
-
-
 def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> bool:
     """True when the repository whose git directory is *dotgit* (a ``.git``
     entry in work-tree root *base*, or *base* itself for a bare repository)
@@ -1615,8 +1608,6 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
     path that is not a plain relative path, and submodules nested deeper than
     :data:`_MAX_SUBMODULE_DEPTH` also make the answer True. Raises OSError or
     ValueError when a file cannot be read."""
-    if _behind_a_link(dotgit, root):
-        return True
     root_real = _real(root)
     prefix = os.path.realpath(root).rstrip(os.sep) + os.sep
     real = os.path.realpath(dotgit)
@@ -1637,7 +1628,7 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
     primary: Optional[str] = None
     while gitdirs:
         nxt = gitdirs.pop()
-        if _dotdot_after_link(nxt, root) or _behind_a_link(nxt, root):
+        if _dotdot_after_link(nxt, root):
             return True
         real = os.path.realpath(nxt)
         if not real.startswith(prefix) or real in seen:
@@ -1655,8 +1646,6 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
             if os.path.basename(top) == "hooks" and _has_hook(top):
                 return True
         common = os.path.join(real, "commondir")
-        if _behind_a_link(common, root):
-            return True
         if os.path.isfile(common):
             with open(common, encoding="utf-8", errors="replace") as fh:
                 target = fh.read().strip()
@@ -1668,8 +1657,6 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
         return _hooks_path_ok(value, base, root, root_real)
 
     for path, own in configs:
-        if _behind_a_link(path, root):
-            return True
         real = os.path.realpath(path)
         if not real.startswith(prefix) or not os.path.isfile(real):
             continue

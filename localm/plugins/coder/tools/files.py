@@ -2515,12 +2515,12 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
                                 "All file operations must stay within the project root.")
     full_pattern = str(base / pattern) if not Path(pattern).is_absolute() else pattern
     try:
-        matches = set(_data_guard.glob_near(full_pattern))
+        matches = set(_glob.glob(full_pattern, recursive=True))
         # Bare filename patterns match only the top level, so subdirectories are
         # searched as well.
         if not Path(pattern).is_absolute() and "/" not in pattern \
                 and "\\" not in pattern and "**" not in pattern:
-            matches |= set(_data_guard.glob_near(str(base / "**" / pattern)))
+            matches |= set(_glob.glob(str(base / "**" / pattern), recursive=True))
         matches = sorted(matches)
     except Exception as e:
         return ToolResult.error(str(e))

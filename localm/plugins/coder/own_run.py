@@ -243,7 +243,7 @@ def _own_module(name: str, cwd: Path, root: Path) -> bool:
     if "node_modules" in name or is_unc_or_device_path(name):
         return False
     if re.match(r"\.\.?/|/|[A-Za-z]:", name):
-        return name.startswith(".") or near_path(os.path.abspath(re.sub(r"^/(?=[A-Za-z]:)", "", name))).is_relative_to(cwd.resolve())
+        return name.startswith(".") or Path(os.path.abspath(re.sub(r"^/(?=[A-Za-z]:)", "", name))).is_relative_to(cwd.resolve())
     return any((base / (name.split(".")[0] + end)).exists() for base in {cwd, root, cwd / "src"} for end in ("", ".py"))
 
 

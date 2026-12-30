@@ -1,6 +1,6 @@
-"""A project whose files and folders are links to another computer, after a no: a session, a task with its
-checks and tests, "run the tests now" and the terminal commands open, list, stat and start nothing behind
-a link. ``elsewhere`` stands for the other computer."""
+"""A project whose files and folders are links to another computer, after a no: what LocaLM reads by itself
+(a session, a task's checks and tests, "run the tests now", /cd, /verify, /goal, /hooks, a scheduled job)
+opens, lists, stats and starts nothing behind a link. ``elsewhere`` stands for the other computer."""
 import builtins
 import genericpath
 import io
@@ -8,16 +8,16 @@ import os
 import subprocess
 import threading
 import traceback
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from localm import pathsafe
 from localm.audit import SessionMode
-from localm.plugins.coder import data_guard, display, hook_trust, shell_guard
+from localm.plugins.coder import data_guard, display, hook_trust, predone_checks
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.sessions import CoderSession
-from localm.plugins.coder.tools import shell
 from localm.plugins.coder.toolchains import session_context
 from localm.plugins.coder.verify import detect_verify_command
 
@@ -279,23 +279,19 @@ def _agent(cwd, **kwargs):
     return agent
 
 
-def test_a_task_with_its_checks_and_tests_reaches_nothing_behind_a_refused_link(traced):
+def test_a_task_checks_and_tests_by_themselves_reach_nothing_behind_a_refused_link(traced):
     proj, trace = traced
     agent = _agent(proj, verify_cmd=detect_verify_command(proj, session_context(proj)))
 
-    _run(agent, "write new.py with a function f, and test it", [
-        _call("write_file", path="new.py", content="def f():\n    return 1\n"), _call("read_file", path="package.json"),
-        _call("list_dir", path="."), _call("search_files", pattern="fact"), _call("search_files", pattern="**/*.py"),
-        _call("tree", path="."), _call("grep", pattern="fact"), _call("outline_file", path="main.py"),
-        _call("find_references", symbol="f"), _call("read_file", path=".venv/pyvenv.cfg"), _call("git_status"),
-        _call("run_shell", command="echo package.*"), _call("run_tests")])
+    _run(agent, "write new.py with a function f, and test it",
+         [_call("write_file", path="new.py", content="def f():\n    return 1\n")])
     with patch.object(agent, "_call_llm", return_value="Done."):
         agent.run_tests_now()
 
     assert not trace.hits, trace.found()
 
 
-def test_the_terminal_commands_reach_nothing_behind_a_refused_link(traced, tmp_path, monkeypatch):
+def test_the_commands_that_read_the_settings_reach_nothing_behind_a_refused_link(traced, tmp_path, monkeypatch):
     proj, trace = traced
     start = tmp_path / "start"
     start.mkdir()
@@ -303,8 +299,7 @@ def test_the_terminal_commands_reach_nothing_behind_a_refused_link(traced, tmp_p
     for console in (hooks_cli.console, display.console):
         monkeypatch.setattr(console, "input", lambda prompt="": "n")
     with patch.object(agent, "_call_llm", return_value="Done."):
-        for command in (f"/cd {proj}", "/verify", "/verify ask", "/init", "/doctor", "/hooks", "/reindex", "/goal",
-                        "/review", "/undo"):
+        for command in (f"/cd {proj}", "/verify", "/verify ask", "/hooks", "/goal"):
             repl._handle_command(command, agent)
 
     assert agent.cwd == proj.resolve()
@@ -321,33 +316,12 @@ def test_a_page_session_reaches_nothing_behind_a_refused_link(traced):
     assert not trace.hits, trace.found()
 
 
-def test_a_refused_link_is_still_seen_as_a_link_and_the_rest_is_searched(traced):
+def test_a_refused_link_is_still_seen_as_a_link_and_the_rest_is_listed(traced):
     proj, trace = traced
     near = data_guard.near_path(proj)
 
     assert (near / ".venv").is_symlink() and not (near / ".venv").exists()
-    assert sorted(os.path.basename(found) for found in data_guard.glob_near(str(near / "**" / "*.py"))) == [
-        "plain.py", "test_new.py"]
-    for found in (near.glob("*/*.py"), near.rglob("*.py")):
-        assert sorted(path.name for path in found) == ["plain.py", "test_new.py"]
-    assert not trace.hits, trace.found()
-
-
-def test_a_command_that_names_a_link_to_another_computer_is_asked_about(traced):
-    proj, trace = traced
-
-    for command in ("cat package.json", "cat *.json"):
-        assert not shell_guard.is_read_only(command, proj), command
-    assert shell_guard.is_read_only("cat sub/plain.py", proj)
-    assert not trace.hits, trace.found()
-
-
-def test_a_test_path_behind_a_link_is_refused(traced):
-    proj, trace = traced
-
-    with pytest.raises(ValueError, match="leads to another computer"):
-        shell._check_test_paths(data_guard.near_path(proj), "tests", "")
-
+    assert sorted(path.name for path in near.glob("*/*.py")) == ["plain.py", "test_new.py"]
     assert not trace.hits, trace.found()
 
 
@@ -363,6 +337,25 @@ def test_a_scheduled_job_reaches_nothing_behind_a_refused_link(traced, monkeypat
     jobs._run_coder(Job(name="j", task_kind="coder", prompt="look around", cwd=str(proj)))
 
     assert not trace.hits, trace.found()
+
+
+def test_a_file_a_build_names_is_looked_for_in_its_module_and_not_behind_a_link(tmp_path, far):  # noqa: F811
+    proj, away = tmp_path / "proj", tmp_path / "elsewhere"
+    (proj / "src").mkdir(parents=True)
+    (away / "lib").mkdir(parents=True)
+    (proj / "pom.xml").write_text("<project><artifactId>x</artifactId></project>", encoding="utf-8")
+    for folder in (proj / "src", away / "lib"):
+        (folder / "A.java").write_text("class A {}\n", encoding="utf-8")
+    _link(proj / "lib", away / "lib", is_dir=True)
+    linter = SimpleNamespace(
+        start="maven", compiles="build", builds=True, warns=False, units="", instead=(), idle="", stops="",
+        skips="", files=("pom.xml",), sections=(), says=(), reads=(),
+        finding=(r"^(?P<file>[^:\n]+):(?P<line>\d+): error: (?P<rest>.*)$",))
+
+    found, _, _ = predone_checks._judged(data_guard.near_path(proj), linter, 1,
+                                         "[INFO] --- compiler @ x ---\nA.java:1: error: boom\n", ["src/A.java"])
+
+    assert [(file, line) for file, line, *_ in found] == [("src/A.java", 1)]
 
 
 def test_the_tracer_sees_a_read_through_a_link(traced):

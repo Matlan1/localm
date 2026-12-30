@@ -829,7 +829,7 @@ class Agent(
         resolves the context itself first (``toolchains.resolve_context``)."""
         ctx = self.__dict__.get("_language_context")
         if ctx is not None:
-            if near_path(ctx.cwd) != near_path(self.cwd):
+            if Path(ctx.cwd) != Path(self.cwd):
                 from ..toolchains import for_child
                 ctx = for_child(ctx, near_path(self.cwd), self.restricted)
                 self.__dict__["_language_context"] = ctx

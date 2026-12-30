@@ -223,7 +223,7 @@ def _result_folders(cwd: Path, task: str) -> list[Path]:
     for top, folders, _ in walk_near(cwd):
         if os.path.basename(top) == "test-results" and task in folders and near_path(os.path.join(top, task, "binary")).is_dir():
             found.append(Path(top, task, "binary"))
-        deep = len(near_path(top).relative_to(cwd).parts) >= 6
+        deep = len(Path(top).relative_to(cwd).parts) >= 6
         folders[:] = [] if deep else [name for name in folders if name not in (".git", "node_modules", "src")]
     return found
 
