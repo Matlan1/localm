@@ -181,17 +181,17 @@ def _near_drives(root: str) -> set[str]:
     lie on although they are on the network: the project's own, with the share behind it when that is
     a mapped drive, and the one of the user's home folder. Empty on a system without drives."""
     from localm.pathsafe import is_mapped_network_drive
-    own = os.path.splitdrive(os.path.abspath(root))[0]
-    near = {own, os.path.splitdrive(os.path.expanduser("~"))[0]}
+    own = share_of(os.path.abspath(root))
+    near = {own, share_of(os.path.expanduser("~"))}
     if own and is_mapped_network_drive(own + os.sep):
-        near.add(os.path.splitdrive(os.path.realpath(own + os.sep))[0])
-    return {drive.replace("/", "\\").lower() for drive in near} - {""}
+        near.add(share_of(os.path.realpath(own + os.sep)))
+    return {drive.lower() for drive in near} - {""}
 
 
 def _leads_away(path: str, near: set[str], mapped: bool) -> bool:
     from localm.pathsafe import is_unc_or_device_path
     return ((is_unc_or_device_path(path) if mapped else _is_network_path(path))
-            and os.path.splitdrive(path)[0].replace("/", "\\").lower() not in near)
+            and share_of(path).lower() not in near)
 
 
 def share_of(path: str) -> str:
@@ -209,8 +209,9 @@ def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
     anything follows it. *real* is where the path ends up, with *away* None. *real* is None when
     a link leads to the network or device path or mapped network drive *away* (a mapped drive is
     followed with *mapped*), and both are None when the links go in a circle. The drives and
-    shares of :func:`_near_drives` and those in *allowed* (lower case) are followed."""
-    near = _near_drives(root)
+    shares of :func:`_near_drives`, those in *allowed* (lower case) and the one a project folder
+    holding *path* lies on itself (:func:`project_path`) are followed."""
+    near = _near_drives(root) | _own_shares(path)
 
     def away(one: str) -> bool:
         return _leads_away(one, near, mapped) and share_of(one).lower() not in allowed
@@ -235,6 +236,30 @@ def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
 
 # For each project root, the shares, in lower case, that its readers follow links to.
 _ALLOWED: dict[str, frozenset] = {}
+
+# Each project folder that is itself reached through a link to another computer, with that share.
+_OWN: dict[str, str] = {}
+
+
+def _own_shares(path: str) -> frozenset:
+    """The shares, in lower case, that project folders holding *path* lie on through their own link."""
+    if not _OWN:
+        return frozenset()
+    full = os.path.join(os.path.normcase(os.path.abspath(path)), "")
+    return frozenset(share for root, share in list(_OWN.items()) if full.startswith(os.path.join(root, "")))
+
+
+def project_path(folder) -> Path:
+    """:func:`near_path` of the project folder the person named. A link to another computer that
+    the folder itself is reached through belongs to the project, not to its links."""
+    full = os.path.abspath(folder)
+    try:
+        away = follow_links(full, full)[1]
+    except (OSError, ValueError):
+        away = None
+    if away:
+        _OWN[os.path.normcase(full)] = share_of(away).lower()
+    return near_path(folder)
 
 
 def allow_shares(root: str, shares: Iterable[str]) -> None:
@@ -373,8 +398,13 @@ def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], 
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
-                    if _listed_entry(entry, os.fspath(top)):
-                        (dirs if entry.is_dir() else names).append(entry.name)
+                    try:
+                        if not _listed_entry(entry, os.fspath(top)):
+                            continue
+                        is_dir = entry.is_dir()
+                    except (OSError, ValueError):       # as os.walk: an entry that cannot be told is a file
+                        is_dir = False
+                    (dirs if is_dir else names).append(entry.name)
         except OSError:
             continue
         yield folder, dirs, names

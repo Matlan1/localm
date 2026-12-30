@@ -1315,8 +1315,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
     else:
         requested, job_cwd = job.cwd, job.cwd
 
-    from localm.plugins.coder.data_guard import near_path
-    cwd = near_path(Path(job_cwd or ".").expanduser())
+    from localm.plugins.coder.data_guard import project_path
+    cwd = project_path(Path(job_cwd or ".").expanduser())
     if not cwd.is_dir():
         raise JobError(
             f"The working folder of this job does not exist or is not a folder: {job_cwd}. "

@@ -382,3 +382,5 @@ def handle_hooks_command(arg: str, agent) -> None:
         state = ("trusted: MCP servers start and hooks run" if hooks.trusted else
                  "NOT trusted: no MCP server starts and no hook runs")
     console.print(f"  [dim]{state}. /hooks trust or /hooks forget to change it.[/dim]")
+    if left_out_line(agent.cwd):
+        console.print("  [dim]/hooks forget asks about the links again.[/dim]")

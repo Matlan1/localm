@@ -42,7 +42,7 @@ from localm.stdio import force_utf8_stdio
 import requests
 from urllib3.exceptions import NameResolutionError
 
-from ..data_guard import near_path
+from ..data_guard import near_path, project_path
 from ..backends.http import (
     HTTPBackend,
     make_anthropic_backend,
@@ -391,7 +391,7 @@ def main(
         click.echo(f"The coder plugin is not active.\n{how}", err=True)
         raise SystemExit(1)
 
-    work_dir = near_path(Path(cwd).resolve() if cwd else Path.cwd())
+    work_dir = project_path(Path(cwd).resolve() if cwd else Path.cwd())
 
     # Episodic-memory management: list or clear the lessons stored for this
     # project, then exit. Needs no model or server.

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.textguard import compose_join
-from ..data_guard import near_path
+from ..data_guard import project_path
 from .. import project_checks
 from ..backends.base import ModelSwitchUnsupported
 from ..display import print_info
@@ -498,7 +498,7 @@ class _SessionMixin:
         the caller and does not fail because a stale file could not be moved. A
         failure is logged, and the old checkpoint stays where it was.
         """
-        cwd = near_path(cwd)
+        cwd = project_path(cwd)
         self._migrate_checkpoint(self.cwd, cwd)
         # An "a" answer was given for the old project; the new one asks again.
         self._session_allowed, self._always = set(), set()

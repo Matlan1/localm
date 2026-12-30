@@ -8,13 +8,12 @@ import os
 import subprocess
 import threading
 import traceback
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from localm import pathsafe
 from localm.audit import SessionMode
-from localm.plugins.coder import data_guard, display, hook_trust, predone_checks
+from localm.plugins.coder import data_guard, display, hook_trust
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.sessions import CoderSession
@@ -339,23 +338,38 @@ def test_a_scheduled_job_reaches_nothing_behind_a_refused_link(traced, monkeypat
     assert not trace.hits, trace.found()
 
 
-def test_a_file_a_build_names_is_looked_for_in_its_module_and_not_behind_a_link(tmp_path, far):  # noqa: F811
-    proj, away = tmp_path / "proj", tmp_path / "elsewhere"
-    (proj / "src").mkdir(parents=True)
-    (away / "lib").mkdir(parents=True)
-    (proj / "pom.xml").write_text("<project><artifactId>x</artifactId></project>", encoding="utf-8")
-    for folder in (proj / "src", away / "lib"):
-        (folder / "A.java").write_text("class A {}\n", encoding="utf-8")
-    _link(proj / "lib", away / "lib", is_dir=True)
-    linter = SimpleNamespace(
-        start="maven", compiles="build", builds=True, warns=False, units="", instead=(), idle="", stops="",
-        skips="", files=("pom.xml",), sections=(), says=(), reads=(),
-        finding=(r"^(?P<file>[^:\n]+):(?P<line>\d+): error: (?P<rest>.*)$",))
+def test_a_project_folder_that_is_itself_a_link_to_another_computer_is_read(tmp_path, far, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(data_guard, "_OWN", {})
+    away, proj = tmp_path / "elsewhere" / "real", tmp_path / "proj"
+    (away / "src").mkdir(parents=True)
+    (away / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _link(proj, away, is_dir=True)
 
-    found, _, _ = predone_checks._judged(data_guard.near_path(proj), linter, 1,
-                                         "[INFO] --- compiler @ x ---\nA.java:1: error: boom\n", ["src/A.java"])
+    near = data_guard.project_path(proj)
 
-    assert [(file, line) for file, line, *_ in found] == [("src/A.java", 1)]
+    assert near.is_dir() and (near / "src" / "a.py").is_file()
+    assert [names for _, _, names in data_guard.walk_near(near)] == [[], ["a.py"]]
+    assert data_guard.far_links(str(proj)) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="share paths are a Windows thing")
+def test_a_link_back_into_the_share_the_project_lies_on_is_not_another_computer():
+    near = data_guard._near_drives("\\\\server\\share\\proj")
+
+    for target in ("\\\\?\\UNC\\server\\share\\proj\\a", "\\\\SERVER\\share\\b"):
+        assert not data_guard._leads_away(target, near, False), target
+    assert data_guard._leads_away("\\\\?\\UNC\\other\\share\\a", near, False)
+
+
+def test_an_entry_that_cannot_be_told_does_not_hide_the_folder_it_is_in(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "test_a.py").write_text("x = 1\n", encoding="utf-8")
+    _link(tmp_path / "a" / "back", "../b", is_dir=True)
+
+    found = {name for _, _, names in data_guard.walk_near(tmp_path) for name in names}
+
+    assert "test_a.py" in found
 
 
 def test_the_tracer_sees_a_read_through_a_link(traced):

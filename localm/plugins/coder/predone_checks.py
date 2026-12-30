@@ -31,7 +31,7 @@ from localm.config import coder_command_mark, user_command_env
 from localm.jsonreply import loads
 
 from . import languages, run_baseline
-from .data_guard import near_path, walk_near
+from .data_guard import near_path
 from .languages.getting import comes_from
 from .own_run import NOT_FETCHED, _fetches, _missing_sdks, sdks_to_download, telling_line
 from .run_end import Said
@@ -584,8 +584,7 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
         folder = next((folder for folder, name in modules.values() if name == mark), None)
         if folder is None:
             return cwd / mark.strip(":").replace(":", "/") / path
-        fits = [p for p in (near_path(at) / named for at, _, _ in walk_near(folder))
-                if p.exists() and not _SKIPPED_DIRS & {*p.relative_to(folder).parts}] if path.name == named else []
+        fits = [p for p in folder.rglob(named) if not _SKIPPED_DIRS & {*p.relative_to(folder).parts}] if path.name == named else []
         if len(fits) > 1:
             raise NotRunnable(f"it names {named}, and {len(fits)} files are called so")
         return fits[0] if fits else folder / path

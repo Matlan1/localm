@@ -1039,8 +1039,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         # Force the session into the instance's project root, ignoring req.cwd, so
         # a scoped key cannot point the (confined) file tools at arbitrary paths.
         root = getattr(request.app.state, "root_dir", None) or str(Path.cwd())
-        from localm.plugins.coder.data_guard import near_path
-        cwd = near_path(Path(root).expanduser().resolve())
+        from localm.plugins.coder.data_guard import project_path
+        cwd = project_path(Path(root).expanduser().resolve())
         if not cwd.is_dir():
             raise _refusal(request, f"Project root is not a directory: {cwd}", restricted)
         from localm.plugins.coder import data_guard
@@ -1068,8 +1068,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
                 400, "'cwd' must be a local directory path, not a UNC or device path.")
         if not cwd.is_dir():
             raise HTTPException(400, f"Not a directory: {req.cwd}")
-        from localm.plugins.coder.data_guard import near_path
-        cwd = near_path(cwd.resolve())
+        from localm.plugins.coder.data_guard import project_path
+        cwd = project_path(cwd.resolve())
 
     # A resume of a directory that already has a RESUMED session running here
     # must join that one, not start a second: the GUI's "past sessions" rail
