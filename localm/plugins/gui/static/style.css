@@ -3371,9 +3371,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 
 /* theme button */
 .theme-btn { width: 100%; margin-top: 8px; }
-.key-language { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; }
-.key-language[hidden] { display: none; }
-.key-language select { flex: 1; min-width: 0; }
+#model-box .key-language { margin: 8px 0 0; }
 
 /* slash command menu */
 
