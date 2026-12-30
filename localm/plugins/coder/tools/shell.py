@@ -1699,6 +1699,22 @@ def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
         before = word
 
 
+_JEST_FILTER = str(Path(__file__).with_name("jest_filter.cjs"))
+
+
+def _jest_stays(cwd: Path, words: Sequence[str]) -> list[str]:
+    """``--filter`` with ``jest_filter.cjs``, which keeps the tests in the project *cwd*, when the arguments *words* of jest
+    name a configuration outside it: jest looks for tests from the folder of its configuration. Nothing beside a filter of
+    the call, the test script or that configuration, or when Windows cannot pass the path of the file on: one with ``%``."""
+    named = [cwd / place for place in re.findall(r"(?:^|\n)(?:-c|--config)(?:=|\n)(.+)", "\n".join(words))]
+    outside = [file for file in named if not file.parent.resolve().is_relative_to(cwd.resolve())]
+    own = "--filter" in " ".join([*words, _js_test_script(cwd) or ""])
+    for file in outside:
+        with contextlib.suppress(OSError):
+            own = own or bool(re.search(r"\bfilter[\"']?\s*:", file.read_text(encoding="utf-8", errors="replace")))
+    return [] if own or not outside or sys.platform == "win32" and "%" in _JEST_FILTER else [f"--filter={_JEST_FILTER}"]
+
+
 def _go_path_args(cwd: Path, path: str, extra_args: str) -> list[str]:
     """The arguments of ``go test`` for *path*: the packages of a folder, or
     for a ``_test.go`` file its package and a ``-run`` naming its tests (left
@@ -2044,6 +2060,9 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             at, split = caller_args.index("--"), picks.index("--")
             caller_args[at:at], picks = picks[:split], picks[split + 1:]
         caller_args += picks
+    if program == "js" and _runner_of(cmd, cwd)[1] == "jest":
+        caller_args = _jest_stays(cwd, caller_args) + caller_args
+        variables = {**(variables or {}), "JEST_KEPT_TO_FOLDER": str(cwd.resolve())}
     # Appended through one place, because npm drops flag-shaped arguments that
     # do not follow its `--` separator (see _append_caller_args).
     cmd = _append_caller_args(cmd, caller_args)

@@ -6,11 +6,14 @@ answer for a name that matches nothing.
 from __future__ import annotations
 
 import fnmatch
+import contextlib
 import json
 import os
 import time
 from pathlib import Path
 
+import shutil
+import subprocess
 import pytest
 
 from localm.plugins.coder.failure_report import failing_ids
@@ -744,3 +747,67 @@ def test_a_gradle_report_that_cannot_be_opened_is_unclear(tmp_path, monkeypatch,
     assert read_run(["gradle", "test"], _TASK, tmp_path)[0] == RAN
     monkeypatch.setattr(Path, "open", shut)
     assert read_run(["gradle", "test"], _TASK, tmp_path) == (UNSURE, "Gradle shows no report of the tests")
+
+
+# --------------------------------------------------------------------------- #
+#  jest with a configuration outside the project                               #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("extra, kept", [
+    ("--config ../jest.config.js", True), ("-c ../jest.config.js", True), ("--config=../jest.config.js", True),
+    ("--config ../jest.config.js -- sum", True), ("--config ../jest.config.js -t sum", True),
+    ("", False), ("sum", False), ("--config jest.config.js", False), ("--config ../jest.config.js --filter=./own.js", False),
+])
+def test_jest_keeps_to_the_project_with_a_configuration_outside_it(tmp_path, programs, extra, kept):
+    shell.tool_run_tests(_put(tmp_path / "app", _js("jest")), extra_args=extra)
+    assert programs.ran[0][0] == ["test", "--", "--passWithNoTests", *([f"--filter={shell._JEST_FILTER}"] if kept else []), *extra.split()]
+
+
+def test_a_filter_of_the_project_stays(tmp_path, programs):
+    app = _put(tmp_path / "app", _js("jest --filter=./own.js"))
+    shell.tool_run_tests(app, extra_args="--config ../jest.config.js")
+    _put(app, _js("jest"))
+    _put(tmp_path, {"jest.config.js": "module.exports = {filter: './own.js'}", "plain.config.js": "module.exports = {rootDir: '.'}"})
+    for file in ("jest.config.js", "plain.config.js"):
+        shell.tool_run_tests(app, extra_args=f"--config ../{file}")
+    assert [f"--filter={shell._JEST_FILTER}" in ran[0] for ran in programs.ran] == [False, False, True]
+
+
+def test_the_filter_is_told_the_project(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools.base import command_env
+    told = []
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    monkeypatch.setattr(shell, "run_subprocess", lambda argv, cwd, env=None, **_: told.append(command_env(env)) or SubprocessResult(
+        ok=True, returncode=0, stdout="", stderr=""))
+    app = _put(tmp_path / "app", _js("jest"))
+    shell.tool_run_tests(app, extra_args="--config ../jest.config.js")
+    assert told[0]["JEST_KEPT_TO_FOLDER"] == str(app.resolve())
+
+
+def test_other_test_tools_get_no_filter(tmp_path, programs):
+    shell.tool_run_tests(_put(tmp_path / "app", _js("vitest run")), extra_args="--config ../vitest.config.js")
+    assert not [word for word in programs.ran[0][0] if word.startswith("--filter")]
+
+
+def test_a_filter_that_windows_cannot_pass_on_does_not_stop_the_run(tmp_path, monkeypatch):
+    words = ["--config", "../jest.config.js"]
+    monkeypatch.setattr(shell, "_JEST_FILTER", "/100%/jest_filter.cjs")
+    monkeypatch.setattr(shell.sys, "platform", "win32")
+    assert shell._jest_stays(tmp_path, words) == []
+    monkeypatch.setattr(shell.sys, "platform", "linux")
+    assert shell._jest_stays(tmp_path, words) == ["--filter=/100%/jest_filter.cjs"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_filter_keeps_the_tests_of_the_folder_jest_runs_in(tmp_path):
+    app = _put(tmp_path / "app", {"..x/deep.test.js": "", "a.test.js": ""})
+    _put(tmp_path, {"beside.test.js": "", "app2/b.test.js": ""})
+    inside, outside = [app / "a.test.js", app / "..x" / "deep.test.js"], [tmp_path / "beside.test.js", tmp_path / "app2" / "b.test.js"]
+    with contextlib.suppress(OSError):          # Windows may refuse to make a link
+        (tmp_path / "linked").symlink_to(app, target_is_directory=True)
+        inside.append(tmp_path / "linked" / "a.test.js")
+    ask = "const f = require(process.argv[1]); console.log(JSON.stringify(f(process.argv.slice(2)).filtered))"
+    done = subprocess.run([shutil.which("node"), "-e", ask, shell._JEST_FILTER, *map(str, inside + outside)],
+                          cwd=tmp_path, env={**os.environ, "JEST_KEPT_TO_FOLDER": str(app)}, capture_output=True, text=True, timeout=60, check=True)
+    kept = [str(file) for file in inside]
+    assert json.loads(done.stdout) == [*kept, *({"test": path} for path in kept)]
