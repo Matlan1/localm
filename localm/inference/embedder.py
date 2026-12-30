@@ -49,6 +49,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm import cpu_threads
 from localm import livefeed as _livefeed
 from localm import pathscrub
 from localm.cancellation import Cancelled
@@ -1720,6 +1721,9 @@ class IsolatedEmbedder(VramSizingMixin):
             params["gpu_split_ratios"] = placement.mapping
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
+        threads = cpu_threads.from_config(load_config())
+        if threads:
+            params[cpu_threads.SETTING] = threads
         from localm.setup_llama import installed_runtime_identity
         self._runtime = installed_runtime_identity()
         self._runner = EmbedderRunner()

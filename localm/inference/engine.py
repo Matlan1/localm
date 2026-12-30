@@ -357,6 +357,7 @@ def create_backend(
         return HFBackend(model_path, device=device)
 
     if _is_gguf(model_path):
+        from localm import cpu_threads
         from localm.inference.backends.gguf import GgufBackend
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
         if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
@@ -385,6 +386,7 @@ def create_backend(
             mtp_draft_tokens=_resolve_mtp_draft_tokens(cfg, mtp_draft_tokens),
             vram_overhead_bytes=_resolve_vram_overhead_bytes(cfg),
             moe_cache_mib=_resolve_moe_cache_mib(cfg),
+            cpu_threads=cpu_threads.from_config(cfg),
             parallel_slots=resolve_parallel_slots(cfg),
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
             vram_margin=vram_margin,
