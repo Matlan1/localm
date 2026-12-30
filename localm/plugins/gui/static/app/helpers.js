@@ -1343,7 +1343,9 @@ function _escapeUnknownTags(token) {
  *  the console and in the Recent errors list. Never throws. */
 function _renderMarkdownInto(box, source) {
   try {
-    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source), { walkTokens: _escapeUnknownTags }));
+    // A style element would restyle the whole page.
+    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source), { walkTokens: _escapeUnknownTags }),
+      { FORBID_TAGS: ["style"] });
   } catch (e) {
     const why = String((e && e.message) || e);
     console.warn("localm: Markdown rendering failed, the text is shown unformatted:", e);

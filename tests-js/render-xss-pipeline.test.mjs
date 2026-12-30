@@ -226,3 +226,24 @@ test("CONTROL: without DOMPurify the very same payloads DO go live", () => {
     + "has decayed, so the passing results above prove nothing. Live: "
     + JSON.stringify(wentLive));
 });
+
+test("a reply cannot bring a style element, and its own style attributes stay", () => {
+  const win = loadRealPipeline();
+  const target = render(win, "<think>a\n\n<style>body{display:none}</style></think>Here.\n\n"
+    + "text <style>header{display:none}</style> more\n\n"
+    + "<svg><style>nav{display:none}</style></svg>\n\n"
+    + '<span style="color: red">red</span>');
+  assert.equal(target.querySelectorAll("style").length, 0, target.innerHTML);
+  assert.ok(!target.textContent.includes("display:none"), target.textContent);
+  assert.match(target.querySelector("span[style]").getAttribute("style"), /color:\s*red/);
+});
+
+test("the boxes a reply is drawn in contain what is in them", () => {
+  const win = loadRealPipeline();
+  const target = render(win, "<think>why</think>Because.");
+  const css = fs.readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf8");
+  const rule = css.match(/^([^{}\n]+)\{\s*contain:\s*paint;\s*\}/m);
+  assert.ok(rule, "style.css has no containment rule for reply boxes");
+  const boxes = target.querySelectorAll(rule[1].trim());
+  assert.equal(boxes.length, 2, target.innerHTML);
+});

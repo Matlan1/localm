@@ -92,6 +92,41 @@ def _job_events(client, job_id, headers, timeout=30):
     return events
 
 
+def test_a_settings_file_belongs_to_the_owner_of_its_picture(tmp_path, monkeypatch):
+    app = _gallery_app(tmp_path, monkeypatch, "image")
+    a, b = _mk_keys(["image"], ["image"])
+    with TestClient(app) as c:
+        name = TestImageGalleryOwnership._generate(c, monkeypatch, a)
+        settings = f"{name}.json"
+        for asked in (settings, settings.upper()):
+            assert c.get(f"/api/imagine/file/{asked}", headers=_h(b)).status_code in (400, 404), asked
+            assert c.delete(f"/api/imagine/file/{asked}", headers=_h(b)).status_code in (400, 404), asked
+        assert c.get(f"/api/imagine/file/{settings}", headers=_h(b)).status_code == 404
+        assert c.delete(f"/api/imagine/file/{settings}", headers=_h(b)).status_code == 404
+        assert c.post(f"/api/imagine/file/{settings}/move", headers=_h(b),
+                      json={"dest": str(tmp_path / "out")}).status_code == 404
+        assert c.post(f"/api/imagine/file/{settings}/rename", headers=_h(b),
+                      json={"new_name": "mine"}).status_code == 404
+
+        read = c.get(f"/api/imagine/file/{settings}", headers=_h(a))
+        assert read.status_code == 200 and "a fox" in read.text
+
+
+def test_a_settings_file_cannot_be_renamed_to_that_of_another_picture(tmp_path, monkeypatch):
+    app = _gallery_app(tmp_path, monkeypatch, "image")
+    a, b = _mk_keys(["image"], ["image"])
+    with TestClient(app) as c:
+        theirs = TestImageGalleryOwnership._generate(c, monkeypatch, a)
+        mine = TestImageGalleryOwnership._generate(c, monkeypatch, b)
+        from localm.config import home_dir
+        (home_dir() / "gui_images" / f"{theirs}.json").unlink()
+
+        renamed = c.post(f"/api/imagine/file/{mine}.json/rename", headers=_h(b), json={"new_name": f"{theirs}.json"})
+
+        assert renamed.status_code == 409, renamed.text
+        assert not (home_dir() / "gui_images" / f"{theirs}.json").exists()
+
+
 class TestImageGalleryOwnership:
     @staticmethod
     def _generate(client, monkeypatch, key):

@@ -3428,6 +3428,10 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   color: var(--text-dim);
 }
 
+/* Nothing in a reply or a document is drawn outside its own box, a fixed or
+ * absolute element included. */
+.md-main, .think-block > div { contain: paint; }
+
 /* Shown in place of a reply body that rendered to nothing visible (e.g. a tiny
  * model emitting only an empty ```code fence) - a plain note instead of a blank
  * bubble, so the reply never just looks broken. */
