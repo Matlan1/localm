@@ -349,7 +349,8 @@ class _NearPath(type(Path())):
         return True
 
     def stat(self, *, follow_symlinks: bool = True):
-        self._near()
+        # Without following, only the folders on the way are followed, not this entry.
+        (self if follow_symlinks else self.parent)._near()
         return super().stat(follow_symlinks=follow_symlinks)
 
     def open(self, *args, **kwargs):
@@ -400,8 +401,8 @@ def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], 
         except OSError:
             continue
         yield folder, dirs, names
-        folders.extend(path for name in reversed(dirs)
-                       if followlinks or not os.path.islink(path := os.path.join(folder, name)))
+        below = [os.path.join(folder, name) for name in reversed(dirs)]
+        folders.extend(path for path in below if followlinks or not os.path.islink(path))
 
 
 def _fits(names: tuple, wanted: tuple) -> bool:

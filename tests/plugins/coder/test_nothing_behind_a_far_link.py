@@ -302,6 +302,16 @@ def test_a_page_session_reaches_nothing_behind_a_refused_link(traced):
     assert not trace.hits, trace.found()
 
 
+def test_a_refused_link_is_still_seen_as_a_link_and_the_rest_is_searched(traced):
+    proj, trace = traced
+    near = data_guard.near_path(proj)
+
+    assert (near / ".venv").is_symlink() and not (near / ".venv").exists()
+    assert sorted(os.path.basename(found) for found in data_guard.glob_near(str(near / "**" / "*.py"))) == [
+        "plain.py", "test_new.py"]
+    assert not trace.hits, trace.found()
+
+
 def test_a_scheduled_job_reaches_nothing_behind_a_refused_link(traced, monkeypatch):
     from localm.plugins.builtin.jobs import runner as jobs
     from localm.plugins.builtin.jobs.store import Job
