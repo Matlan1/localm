@@ -13,10 +13,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from localm import pathsafe
 from localm.audit import SessionMode
-from localm.plugins.coder import data_guard, display, hook_trust
+from localm.plugins.coder import data_guard, display, hook_trust, shell_guard
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.sessions import CoderSession
+from localm.plugins.coder.tools import shell
 from localm.plugins.coder.toolchains import session_context
 from localm.plugins.coder.verify import detect_verify_command
 
@@ -225,6 +226,22 @@ def test_a_local_config_keeps_the_mode_the_session_was_given(tmp_path, far, type
     assert agent.mode == SessionMode.LOG
 
 
+@pytest.mark.parametrize("typed, mode", [(False, SessionMode.PRIVACY), (True, SessionMode.LOG)])
+def test_a_mode_named_on_the_command_line_stands_against_a_far_config(tmp_path, far, typed, mode):  # noqa: F811
+    proj = tmp_path / "proj"
+    (proj / ".localcoder").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "config.toml").write_text('mode = "privacy"\n', encoding="utf-8")
+    _link(proj / ".localcoder" / "config.toml", tmp_path / "elsewhere" / "config.toml")
+    agent = _agent(proj)
+    agent.links_asker = lambda question: (True, False)
+    agent.mode_given = typed
+
+    agent._start_run()
+
+    assert agent.mode == mode
+
+
 def test_run_the_tests_now_is_not_ended_by_a_stop_left_from_before(tmp_path):
     agent = _agent(tmp_path)
     _run(agent, "hello", [])
@@ -309,6 +326,25 @@ def test_a_refused_link_is_still_seen_as_a_link_and_the_rest_is_searched(traced)
     assert (near / ".venv").is_symlink() and not (near / ".venv").exists()
     assert sorted(os.path.basename(found) for found in data_guard.glob_near(str(near / "**" / "*.py"))) == [
         "plain.py", "test_new.py"]
+    assert not trace.hits, trace.found()
+
+
+def test_a_command_that_names_a_link_to_another_computer_is_asked_about(traced):
+    proj, trace = traced
+    root = str(proj)
+
+    for operand in ("package.json", "*.json"):
+        assert not shell_guard._operand_ok(operand, root, root, os.path.normcase(root))
+    assert shell_guard._operand_ok("sub/plain.py", root, root, os.path.normcase(os.path.realpath(root)))
+    assert not trace.hits, trace.found()
+
+
+def test_a_test_path_behind_a_link_is_refused(traced):
+    proj, trace = traced
+
+    with pytest.raises(ValueError, match="leads to another computer"):
+        shell._check_test_paths(data_guard.near_path(proj), "tests", "")
+
     assert not trace.hits, trace.found()
 
 
