@@ -1187,6 +1187,13 @@ def _turn(who: str, text: str) -> str:
     return f"{who}: " + "\n".join(re.sub(r"^(?=(?:User|Assistant): )", " ", line) for line in text.splitlines())
 
 
+def _answered(reply: str) -> str:
+    """What the assistant says in *reply*: without its reasoning and without a tool call and
+    what follows it, so a round of a search that only asks for a page says nothing."""
+    from localm.textnorm import strip_think
+    return re.split(r"<\|?tool_call|```[ \t]*tool_call|\[TOOL_CALLS\]", strip_think(reply), maxsplit=1)[0].strip()
+
+
 def _is_turn(rec) -> bool:
     """Whether *rec*, a line of a session log, is a message or a reply the memory may read:
     not one of another program's web page (``page``) and none a server wrote for the coding
@@ -1338,11 +1345,10 @@ def _marks_in_chats(store, *states: int) -> set:
 def _portion(turns: list, max_chars: int = 8000) -> tuple:
     """``(transcript, how many)``: the first of the user *turns* that fit into *max_chars*,
     each with the end of the reply before it, without its reasoning."""
-    from localm.textnorm import strip_think
     pieces: list[str] = []
     size = 0
     for turn in turns:
-        said = strip_think(turn.reply[:_CONVERSATION_ROW_CHARS]).strip()[-_BEFORE_A_TURN_CHARS:]
+        said = _answered(turn.reply[:_CONVERSATION_ROW_CHARS])[-_BEFORE_A_TURN_CHARS:]
         piece = "\n".join([_turn("Assistant", said)] * bool(said)
                           + [_turn("User", p[:_CONVERSATION_USER_CHARS]) for p in turn.parts])
         if pieces and size + len(piece) + 1 > max_chars:
@@ -1391,11 +1397,12 @@ def _recent_sessions_text(max_chars: int = 8000) -> str:
             if who == "Assistant":
                 # Session logs keep the assistant's reasoning channel; the fact
                 # extractor sees only the visible answer.
-                from localm.textnorm import strip_think
-                content = strip_think(content)
-                if not content.strip():
+                content = _answered(content)
+                if not content:
                     continue
             piece = _turn(who, content.strip())
+            if file_pieces[:1] == [piece]:
+                continue                             # the question of the next round once more
             added_len = len(piece) + (1 if out or file_pieces else 0)
             if total + added_len > max_chars:
                 stop = True
@@ -1425,7 +1432,8 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
     it, at most *max_chars* together, the turns of a log beside each other; the time up to which
     that is everything; and whether more is left. The text is "" when the user said nothing new.
     A user turn is cut to ``_CONVERSATION_USER_CHARS``; one whose mark is in *known*
-    is left out, and one that was sent again when its mark is among what *earlier* returns.
+    is left out, and one that was sent again when its mark is among what *earlier* returns or
+    it is in the text already.
     *by_itself* leaves out what was said while the memory did not learn by itself, too, and
     the replies to it."""
     from localm.jsonl import split_jsonl
@@ -1433,6 +1441,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
     rows: list = []
     logs, now, seen = _home() / "sessions", _time.time() * 1000, after
     before: AbstractSet | None = None
+    taken: set = set()
     for path in logs.glob("*.jsonl") if logs.is_dir() else ():
         changed = now
         try:
@@ -1468,8 +1477,11 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
                 continue
             left_out = known
             if data.get("again"):
-                left_out = before = earlier() if before is None else before
-            if (data.get("mark") or mark(text)) not in left_out and (text := text[:_CONVERSATION_USER_CHARS].strip()):
+                before = earlier() if before is None else before
+                left_out = before | taken
+            name = data.get("mark") or mark(text)
+            if name not in left_out and (text := text[:_CONVERSATION_USER_CHARS].strip()):
+                taken.add(name)
                 rows += [reply] if reply else []
                 rows.append((at, path.name, n, _turn("User", text)))
             reply = None
@@ -1499,12 +1511,11 @@ def _oldest(rows: list, seen: float, max_chars: int) -> tuple:
     """``(text, at, more)`` of :func:`_unread_sessions_text` from the *rows* ``(at, name of the
     conversation, number, turn)``; the turn of a reply is None, and its text comes after it.
     *seen* is the time of the last row there is."""
-    from localm.textnorm import strip_think
     rows.sort(key=lambda r: r[:3])
     taken, size = 0, 0
     for n, row in enumerate(rows):
         if row[3] is None:
-            said = strip_think(row[4][:_CONVERSATION_ROW_CHARS]).strip()[-_BEFORE_A_TURN_CHARS:]
+            said = _answered(row[4][:_CONVERSATION_ROW_CHARS])[-_BEFORE_A_TURN_CHARS:]
             rows[n] = row = (*row[:3], _turn("Assistant", said) if said else "")
         size += len(row[3]) + 1
         if taken and size > max_chars:
@@ -1778,14 +1789,13 @@ def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False)
 def _newest_text(rows, max_chars: int) -> str:
     """The transcript of the *rows* ``(said by the user, text)``, which come newest first, in
     the order they were said; as many as fit into *max_chars*, replies without reasoning."""
-    from localm.textnorm import strip_think
     pieces: list[str] = []
     total = 0
     for by_user, content in rows:
-        content = (content if by_user else strip_think(content)).strip()
-        if not content:
-            continue
+        content = content.strip() if by_user else _answered(content)
         piece = f"{'User' if by_user else 'Assistant'}: {content}"
+        if not content or pieces[:1] == [piece]:     # the latter: the question of the next round
+            continue
         if total + len(piece) + 1 > max_chars:
             break
         pieces.insert(0, piece)                    # rebuild chronological order

@@ -124,6 +124,27 @@ def test_a_reply_is_read_only_as_what_the_next_words_answer(home):
     assert model.read[1:] == ["Assistant: Do you like sport?\nUser: Yes, a lot."] and _facts() == []
 
 
+@pytest.mark.parametrize("call", [
+    '<tool_call>{"name": "web_search", "arguments": {"query": "tennis"}}</tool_call>',
+    '<tool_call>{"name": "web_se', '<|tool_call>call:web_search{query:tennis}', '```tool_call\n{"name": "web_search"}\n```'])
+def test_a_round_of_a_search_is_no_answer_and_its_question_is_read_once(home, call):
+    """Each round of the page's web search is a request of its own with the same question."""
+    question = {"content": "Who won at the weekend?", "mark": "q1"}
+    rows = [("user", question), ("llm", {"content": f"<think>hm</think>{call}"}), ("notice", {"kind": "finish_reason", "message": "stopped"}),
+            ("user", {**question, "again": True}), ("llm", {"content": f"Let me look. {call}"}),
+            ("user", {**question, "again": True}), ("llm", {"content": "Leeds won."}), ("user", {"content": "I was there."})]
+    path = home / "sessions" / "s1.jsonl"
+    path.write_text("".join(json.dumps({"t": NOW + n, "type": kind, "data": data}) + "\n"
+                            for n, (kind, data) in enumerate(rows, 1)), encoding="utf-8")
+    model = _Model()
+    plug.synthesize_memory(model)
+    assert model.read == ["User: Who won at the weekend?\nAssistant: Leeds won.\nUser: I was there."]
+    for text in (plug._session_text(path), plug._recent_sessions_text()):
+        assert "tool_call" not in text and "web_se" not in text
+        assert text.endswith("User: Who won at the weekend?\nAssistant: Leeds won.\nUser: I was there.")
+        assert text.splitlines().count("User: Who won at the weekend?") == 2     # before and after "Let me look."
+
+
 def test_turns_of_the_same_moment_are_not_torn_apart(home):
     _log(home, "s1", *((5, "user", f"Message {n}. " + "I walk by the sea. " * 50) for n in range(4)),
          *((9, "user", f"Message {n}. " + "I walk by the sea. " * 50) for n in range(4, 12)))
