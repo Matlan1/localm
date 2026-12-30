@@ -30,6 +30,7 @@ def _repository_already_judged(request, monkeypatch):
     """The tests with a mocked git see only the command they are about."""
     if request.cls is not TestGitIntegration:
         monkeypatch.setattr(git_tools, "repo_runs_programs", lambda cwd: False)
+        monkeypatch.setattr(git_tools, "downloads_unasked", lambda cwd: False)
 
 
 def _make_proc(stdout="", stderr="", returncode=0):

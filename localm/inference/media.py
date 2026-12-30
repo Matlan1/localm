@@ -107,7 +107,7 @@ def _open_bounded(Image, raw: bytes, budget: ImageBudget | None):
     return img.convert("RGB")
 
 
-def decode_image_url(url: str, budget: ImageBudget | None = None):
+def decode_image_url(url: str, budget: ImageBudget | None = None, cancelled=None):
     """Return a PIL.Image.Image from a data-URI or http(s) URL.
 
     Raises ImageLimitError for an image over ``MAX_IMAGE_PIXELS`` or in a
@@ -119,7 +119,9 @@ def decode_image_url(url: str, budget: ImageBudget | None = None):
     A remote (http/https) URL is fetched through localm.netpolicy so a chat
     'image_url' content part cannot turn the server into an SSRF proxy: the
     private-address guard, net_mode, and net_allow/net_deny all apply, every
-    redirect hop is re-validated, and the body is size-capped. (Chat is the
+    redirect hop is re-validated, the body is size-capped, and a body that stalls
+    (``netpolicy.safe_fetch_bytes``, *stall*) or whose asker is gone (*cancelled*
+    answers True) is given up. (Chat is the
     baseline capability - any key can send an image_url - so this fetch must be
     policy-checked like every other model-triggered request.)
     """
@@ -153,9 +155,16 @@ def decode_image_url(url: str, budget: ImageBudget | None = None):
             raise _unreadable_image(e) from e
         return _open_decoded(Image, raw, budget)
 
-    from localm.netpolicy import safe_fetch_bytes
-    _final_url, _content_type, raw = safe_fetch_bytes(
-        url, max_bytes=_IMAGE_MAX_BYTES)
+    from localm.netpin import ReadStalled
+    from localm.netpolicy import RequestCancelled, safe_fetch_bytes
+    try:
+        _final_url, _content_type, raw = safe_fetch_bytes(
+            url, max_bytes=_IMAGE_MAX_BYTES, stall=True, cancelled=cancelled)
+    except (ReadStalled, RequestCancelled) as e:
+        # An error of this request: a worker answers it and keeps serving.
+        from localm.inference.backends.base import VisionInputError
+        raise VisionInputError(
+            f"The attached image could not be fetched: {str(e) or 'the request was cancelled'}") from e
     return _open_decoded(Image, raw, budget)
 
 

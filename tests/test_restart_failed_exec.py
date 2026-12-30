@@ -140,7 +140,8 @@ def quiet(monkeypatch, tmp_path):
         clock[0] += seconds
     from tests._thread_sleep import own_thread_only
     monkeypatch.setattr(time, "sleep", own_thread_only(sleep))
-    return clock
+    yield clock
+    hs._put_restart_env_back()      # what a stubbed re-exec leaves set
 
 
 def test_the_tries_are_1_2_5_and_then_every_10_seconds(quiet, monkeypatch):

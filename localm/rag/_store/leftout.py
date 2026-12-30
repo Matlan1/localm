@@ -22,7 +22,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
-from .confine import is_credential_path, is_own_secret
+from .confine import is_credential_path, is_own_secret, is_update_copy
 from .names import Names
 
 
@@ -88,7 +88,7 @@ def names_key_file(path: str) -> bool:
 def only_owner_is_told(path: str, owner_only: set) -> bool:
     """Whether nobody but the owner is told of the file *path*: a document of *owner_only*
     (``Collection.owner_only``), or one with the name of a key file or in a credential folder."""
-    return path in owner_only or names_key_file(path) or is_credential_path(path)
+    return path in owner_only or names_key_file(path) or is_credential_path(path) or is_update_copy(path)
 
 
 def _below(path: str, root: str) -> bool:
@@ -552,7 +552,8 @@ class _CollectionLeftOut:
         docs = meta.get("docs")
         return {source for source, entry in (docs if isinstance(docs, dict) else {}).items()
                 if isinstance(entry, dict) and sender not in senders(entry)
-                and only_for_owner(source, entry, archives.get(source)) == "key"}
+                and (only_for_owner(source, entry, archives.get(source)) == "key"
+                     or not entry.get(_BY_KEY) and not source.startswith("upload:") and is_update_copy(source))}
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when only other keys
@@ -619,7 +620,7 @@ class _CollectionLeftOut:
                     or is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
                     or (maybe_archive(source) and run.held(source))
-                    or (not source.startswith("upload:") and is_own_secret(source))):
+                    or (not source.startswith("upload:") and (is_own_secret(source) or is_update_copy(source)))):
                 closed.add(source)
         return closed
 

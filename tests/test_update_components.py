@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from localm import _apply_update as au
 from localm import _version, hwdetect, updater, updater_components as uc, updater_runtime, uv_tool
+from localm.bugreport import LocalmError
 from localm.media import source_archive
 from tests._old_client_update import old_client_update
 from tests._source_archives import FakeGitHub
@@ -1099,3 +1100,41 @@ def test_a_pending_update_of_another_install_is_dropped_and_this_one_checked(
     assert uc.read_pending() is None
 
 
+
+
+def test_with_network_access_off_uv_is_not_downloaded_and_the_update_says_so(
+        tmp_path, home, fake_uv_version, monkeypatch):
+    inst = _write_tree(tmp_path / "inst", _files("0.3.1", uv="0.13.6"))
+    _contained_uv(inst, "0.13.4")
+    asked = []
+    monkeypatch.setattr(uv_tool, "bootstrap_uv", lambda *a, **k: asked.append(a))
+    monkeypatch.setenv("LOCALM_NET_MODE", "off")
+    said = []
+    uc.write_pending([{"name": "uv", "update": True}], root=inst, version="0.3.1")
+
+    status = uc.finish_pending(root=inst, runner=lambda c: pytest.fail("no"), say=said.append)
+
+    assert asked == []
+    assert status["state"] == "updated", status
+    assert "uv was not downloaded" in status["note"], status["note"]
+    assert any("uv was not downloaded" in line for line in said), said
+    assert (inst / ".uv" / uv_tool.UV_NAME).read_text(encoding="utf-8") == "0.13.4"
+
+
+@pytest.mark.parametrize("mode, exempt, downloads", [("off", False, False), ("off", True, True), ("ask", False, True)])
+def test_the_uv_a_repair_lacks_follows_the_network_setting(tmp_path, home, monkeypatch, mode, exempt, downloads):
+    monkeypatch.setenv("LOCALM_NET_MODE", mode)
+    set_config(monkeypatch, lambda: {"update_ignore_net_policy": exempt})
+    monkeypatch.setattr(uv_tool, "own_uv", lambda target: None)
+    monkeypatch.setattr(uv_tool, "describe_search", lambda target: "nowhere")
+    monkeypatch.setattr(updater, "_record_contained_uv", lambda target, installed: None)
+    asked = []
+    monkeypatch.setattr(uv_tool, "bootstrap_uv", lambda target: asked.append(target) or tmp_path / "uv")
+
+    if downloads:
+        assert updater._uv_for_deps(tmp_path) == str(tmp_path / "uv")
+    else:
+        with pytest.raises(LocalmError) as said:
+            updater._uv_for_deps(tmp_path)
+        assert "uv was not downloaded" in said.value.reason
+    assert bool(asked) is downloads

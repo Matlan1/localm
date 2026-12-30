@@ -1480,7 +1480,8 @@ class VramSizingMixin:
                   "n_cpu_moe_auto": bool(auto and placement.n_cpu_moe > 0
                                          and not int(getattr(self, "n_cpu_moe", 0) or 0)),
                   "free_bytes": free, "total_bytes": total,
-                  "devices": [{"index": d.device.index, "layers": len(d.layers),
+                  "devices": [{"index": d.device.index, "name": d.device.name,
+                               "layers": len(d.layers),
                                "output": d.output, "need_bytes": d.need,
                                "free_bytes": d.device.free}
                               for d in placement.loads]}
@@ -2213,7 +2214,7 @@ class VramSizingMixin:
             peers = gpu_registry.list_gpu_peers()
             holder = next(
                 (p for p in peers
-                 if p.get("model") and int(p.get("gpu_index", 0) or 0) == idx),
+                 if p.get("model") and gpu_registry.lies_on(p, {idx})),
                 None,
             )
             if holder is not None:
@@ -2222,7 +2223,7 @@ class VramSizingMixin:
                         f"'{holder.get('model')}') holds the graphics card.")
             self_entry = gpu_registry.own_status()
             if (self_entry is not None and self_entry.get("model")
-                    and int(self_entry.get("gpu_index", 0) or 0) == idx):
+                    and gpu_registry.lies_on(self_entry, {idx})):
                 return (
                     f"this server's own currently-loaded model "
                     f"'{self_entry.get('model')}' is holding it."

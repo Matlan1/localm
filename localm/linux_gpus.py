@@ -253,9 +253,13 @@ def _throttled_call(src: Sources, address: str, figure: str, interval: float,
     return value
 
 
+def maker(vendor: int) -> Optional[str]:
+    """The short name of the maker with PCI vendor number *vendor*, or None when it is not known."""
+    return {PCI_VENDOR_AMD: "AMD", PCI_VENDOR_INTEL: "Intel", PCI_VENDOR_NVIDIA: "NVIDIA"}.get(vendor)
+
+
 def _vendor_name(vendor: int) -> str:
-    return {PCI_VENDOR_AMD: "AMD", PCI_VENDOR_INTEL: "Intel",
-            PCI_VENDOR_NVIDIA: "NVIDIA"}.get(vendor, f"PCI vendor {vendor:#06x}")
+    return maker(vendor) or f"PCI vendor {vendor:#06x}"
 
 
 def pci_ids_name(src: Sources, vendor: int, device_id: int) -> Optional[str]:
@@ -318,11 +322,12 @@ def _drm_cards(drm_root: Path) -> list:
 
 
 def read_cards(src: Optional[Sources] = None, *, nvml: bool = True, memory: bool = True,
-               load: bool = True) -> list:
+               load: bool = True, kind: bool = False) -> list:
     """Every card under ``src.drm_root``, each with the figures its driver offers
     now, in card order. *nvml* False leaves NVIDIA cards without figures (nvidia-smi
     answers for them). *memory* False leaves out the VRAM figures and *load* False the
-    load, so a caller that wants one does not make the reads of the other. Never raises; a figure that cannot be read is None and the
+    load, so a caller that wants one does not make the reads of the other. *kind* fills
+    ``integrated`` without the VRAM figures; the driver is asked for it once. Never raises; a figure that cannot be read is None and the
     reason is written to the debug log once."""
     src = src or Sources()
     cards = []
@@ -342,7 +347,7 @@ def read_cards(src: Optional[Sources] = None, *, nvml: bool = True, memory: bool
             continue
         try:
             card = _read_one(src, card_dir, device, slot, int(m.group(2), 16), vendor, device_id,
-                             fields.get("DRIVER", ""), nvml, memory, load)
+                             fields.get("DRIVER", ""), nvml, memory, load, kind)
         except Exception as e:
             _note_once(("read", slot, type(e).__name__),
                        "linux GPU stats: reading %s failed (%s: %s)", slot, type(e).__name__, e)
@@ -353,7 +358,7 @@ def read_cards(src: Optional[Sources] = None, *, nvml: bool = True, memory: bool
 
 def _read_one(src: Sources, card_dir: Path, device: Path, address: str, bus: int,
               vendor: int, device_id: int, driver: str, nvml: bool = True,
-              memory: bool = True, load: bool = True) -> Card:
+              memory: bool = True, load: bool = True, kind: bool = False) -> Card:
     name = _card_name(src, device, vendor, device_id, address)
     status = runtime_status(device)
     asleep = _is_asleep(status)
@@ -363,6 +368,8 @@ def _read_one(src: Sources, card_dir: Path, device: Path, address: str, bus: int
     if driver == DRIVER_AMDGPU:
         if memory:
             total, used, integrated = _amd_memory(src, device, address)
+        elif kind:
+            integrated = _amd_is_apu(src, device, address)
         if load:
             busy = _throttled_call(src, address, "busy", interval,
                                    lambda: _amdgpu_busy(device, address, status))
@@ -372,6 +379,10 @@ def _read_one(src: Sources, card_dir: Path, device: Path, address: str, bus: int
                 src, address, "memory", interval,
                 lambda: _intel_memory(src, card_dir, device, address, driver, asleep))
             total, used, integrated = mem["total"], mem["used"], mem["integrated"]
+        elif kind:
+            with _lock:
+                known = _memory_cache.get(address)
+            integrated = (known or _intel_memory(src, card_dir, device, address, driver, asleep))["integrated"]
         if load:
             busy = _throttled_call(
                 src, address, "busy", interval,
@@ -911,7 +922,8 @@ def card_loads(cards: list) -> dict:
     return {bus: c.busy for bus, c in unique_bus_cards(cards).items() if c.busy is not None}
 
 
-def whole_machine_load(cards: list) -> Optional[float]:
-    """The load of the busiest card that reports one, or None."""
-    loads = [c.busy for c in cards if c.busy is not None]
+def whole_machine_load(cards: list, *, inside: bool = True) -> Optional[float]:
+    """The load of the busiest card that reports one, or None. With *inside* False only
+    the cards that are proven not to be inside the processor count."""
+    loads = [c.busy for c in cards if c.busy is not None and (inside or c.integrated is False)]
     return max(loads) if loads else None

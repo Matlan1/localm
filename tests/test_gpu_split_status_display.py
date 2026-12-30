@@ -173,6 +173,15 @@ class TestModelsRouteExposesActiveSplit:
             data = client.get("/api/models?type=llm").json()
         assert "active_gpu_split" not in data
 
+    def test_the_one_card_of_a_model_is_included(self, gui_app, monkeypatch):
+        import localm.inference.http_server as hs
+        card = {"index": 2, "name": "RTX A4000"}
+        monkeypatch.setattr(hs, "loaded_card", lambda name: card if name == "model-a" else None)
+        with self._client(gui_app, monkeypatch, None) as client:
+            assert client.get("/api/models?type=llm").json()["active_gpu"] == card
+        with self._client(gui_app, monkeypatch, self._SPLIT) as client:
+            assert "active_gpu" not in client.get("/api/models?type=llm").json()
+
     def test_absent_when_no_engine_for_active(self, gui_app, monkeypatch):
         import localm.inference.http_server as hs
         from fastapi.testclient import TestClient

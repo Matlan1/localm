@@ -1035,8 +1035,8 @@ def note_other_vram_holders(
         free, fresh, scope = (read_reading or _vram_free_reading)()
         if not fresh or scope != FREE_SCOPE_DEVICE or _short_of(free, need) is not True:
             return []
+        from localm import gpu_registry
         if list_peers is None:
-            from localm import gpu_registry
             list_peers = gpu_registry.list_gpu_peers
         if gpu_index is None:
             try:
@@ -1055,7 +1055,7 @@ def note_other_vram_holders(
             what.extend(f"the {m}" for m in media)
             if not what:
                 continue
-            if gpu_index is not None and int(p.get("gpu_index") or 0) != gpu_index:
+            if gpu_index is not None and not gpu_registry.lies_on(p, {gpu_index}):
                 continue
             named.append(p)
             job.push({"type": "line", "text":

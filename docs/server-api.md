@@ -499,6 +499,10 @@ Send the assistant message with its `tool_calls` back, followed by one `tool` me
 - `parallel_tool_calls: false` limits the reply to one call.
 - At most 64 tools, with parameter schemas of 64 KB together. Names have 1 to 64 letters, digits, `_`, `-` or `.`.
 - The arguments follow the `parameters` schema. A keyword that cannot be enforced is left out.
+- A model whose chat template teaches Qwen's form of calls (`tool_format` is `qwen3_coder_xml`) is asked for calls in that form,
+  so code and quotes arrive as the model wrote them. Every other model is asked for JSON. Your program sees no difference.
+- Such a model is asked for JSON too when its form cannot carry one of the tools: a parameter's name has other characters
+  than letters, digits, `_`, `-` and `.`, the schema holds the text `</parameter>`, or it is not one object with `properties`.
 - **Unfinished arguments.** A model can break a call, for example with a quote it did not escape, or reach the limit inside
   one. The call then comes with `arguments` as far as they were written, which do not parse as a JSON object, and the reply
   ends with it (`finish_reason` `"tool_calls"`, or `"length"` at the limit). A program that sees this can answer with a `tool`
@@ -2045,6 +2049,7 @@ File access means the owner or a key with `fs_access: host`.
 | `GET /api/companion` | `config:read` | The addresses a phone can use |
 | `GET /api/pairing/qr`, `POST /api/pairing/qr` | `admin`, `keys:admin` | A QR code with a key, for a phone |
 | `GET /api/share/pending`, `POST /api/share/clear`, `POST /share-target` | any key | Things shared to LocaLM from a phone |
+| `POST /api/handover`, `POST /api/handover/{id}`, `DELETE /api/handover/{id}` | any key | What a page holds while it loads anew, kept in memory for the same key |
 | `GET /api/image-proxy` | `chat` | Loads a picture in a reply through the server, if the settings allow it |
 | `POST /api/app/rebuild-launcher`, `POST /api/comfyui/create-launcher` | `config:write` | Makes the start programs |
 | `GET /api/update/old-backup`, `POST /api/update/old-backup/remove` | `config:read`, owner | A backup left by the update of a very old version |
