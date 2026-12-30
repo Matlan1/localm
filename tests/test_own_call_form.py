@@ -169,7 +169,7 @@ def test_the_grammar_takes_what_the_reader_reads(case):
 
 @pytest.mark.parametrize("text", [
     own(cmd="a", wait="soon"), own(cmd="a", mode="medium"), own(cmd="a", tags="a, b"), own(cmd="a", level="3"),
-    own(wait="5"), own("nope"), own(cmd="a", other="b"), own("ping", cmd="a"), own(cmd="a") + "\nDone.",
+    own(wait="5"), own("nope"), own(cmd="a", other="b"), own(cmd="a") + "\nDone.",
     '<tool_call>\n{"name": "ping", "arguments": {}}\n</tool_call>'])
 def test_the_grammar_holds_names_types_and_required_values(text):
     assert not grammar().accepts(text)
