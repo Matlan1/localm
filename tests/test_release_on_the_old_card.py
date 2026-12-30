@@ -262,3 +262,11 @@ def test_a_model_on_the_processor_moves_without_a_reading(computer, monkeypatch)
     engine.cpu_only_load = True
     Engine._unload_for_the_move(engine)
     assert not engine.loaded and pc.readings == []
+
+
+def test_a_model_that_stays_on_a_card_is_waited_for_before_it_loads_again(computer, monkeypatch):
+    pc = computer()
+    monkeypatch.setattr(card_use, "choice", lambda: ("main", 0))
+    engine = pc.model("m", 0, comes_back=False, loaded_choice=("split", (0, 1), ()))
+    Engine._unload_for_the_move(engine)
+    assert not engine.loaded and pc.waited == pytest.approx(5, abs=0.2)
