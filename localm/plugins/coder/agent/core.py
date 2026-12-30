@@ -474,7 +474,7 @@ class Agent(
         self._abort_plan_refused: Optional[str] = None  # set when they reach the limit
         self._last_response_fp: str = ""       # last LLM response (repeated-scaffold breaker)
         self._repeat_response_count: int = 0   # consecutive near-identical responses
-        self._recent_finals: list[str] = []    # bounded history the breaker compares against
+        self._recent_finals: list[tuple] = []  # (reply, its calls, the message that answered it), newest last
         self._compact_warned: bool = False
         # Sticky, session-wide: latched True once the SERVER has authoritatively
         # refused a grammar-bearing request (see context._disable_grammar_on_

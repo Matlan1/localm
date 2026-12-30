@@ -1683,7 +1683,8 @@ class _LoopMixin:
                 # turn in a bounded history AND whose tool-call signature matches
                 # that turn's. Both conditions must hold. Matching against the
                 # whole history, not just the previous turn, also catches an
-                # A-B-A-B alternation.
+                # A-B-A-B alternation. A turn with calls is compared only while
+                # the conversation still holds the message that answered it.
                 fp = (response or "").strip()
                 sig = " | ".join(
                     f"{c.name}({sorted((c.args or {}).items())!r})" for c in calls)
@@ -1691,14 +1692,17 @@ class _LoopMixin:
                     history = getattr(self, "_recent_finals", None)
                     if history is None:
                         history = self._recent_finals = []
+                    in_view = [m.get("content") for m in self._messages if m.get("role") == "user"]
+                    if history and history[-1][2] is None:
+                        history[-1] = (*history[-1][:2], in_view[-1] if in_view else "")
                     match = max((response_similarity(fp, prev_fp)
-                                 for prev_fp, prev_sig in history
-                                 if prev_sig == sig), default=0.0)
+                                 for prev_fp, prev_sig, answer in history
+                                 if prev_sig == sig and (not sig or answer in in_view)), default=0.0)
                     if match >= _REPEAT_SIMILARITY:
                         self._repeat_response_count += 1
                     else:
                         self._repeat_response_count = 0
-                    history.append((fp, sig))
+                    history.append((fp, sig, None))
                     del history[:-_REPEAT_HISTORY_MAX]
                     self._last_response_fp = fp
                 stops, repeat_nudge = self._repeat_breaker(response, calls)

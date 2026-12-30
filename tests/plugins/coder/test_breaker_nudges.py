@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from localm.inference import tool_formats as tf
 from localm.plugins.coder.agent.constants import _UNCHANGED_READ_RESEND_TOKENS
 from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import _agent, _run
@@ -195,6 +197,53 @@ def test_the_repeat_breaker_nudges_before_it_stops(tmp_path):
             in result)
     assert "also after a note" in result
     assert agent.turns == 6
+
+
+def _read_once(tmp_path, names):
+    """An agent that has read each of the files *names* in one task."""
+    for name in names:
+        (tmp_path / name).write_text(f"TEXT_OF_{name[0]} = 1\n" + "x = 1  # a line\n" * 60, encoding="utf-8")
+    agent = _agent(tmp_path, *JSON, max_turns=30)
+    _run(agent, "Read every file and say what it does.", [*[_tc("read_file", path=name) for name in names], "All read."])
+    return agent
+
+
+def _forget(agent, how):
+    if how == "dropped":
+        assert agent._drop_old_tool_output(0)
+    elif how == "summarised":
+        agent.backend.chat.return_value = '{"summary": "Files were read.", "open_tasks": []}'
+        assert agent.compact()
+
+
+@pytest.mark.parametrize("how", ["dropped", "summarised"])
+def test_files_whose_text_left_the_conversation_can_be_read_again(tmp_path, how):
+    names = [f"{letter}.py" for letter in "abcdefgh"]
+    agent = _read_once(tmp_path, names)
+    _forget(agent, how)
+    result = _run(agent, "Read them again.", [*[_tc("read_file", path=name) for name in names], "Read again."])
+    assert "Read again." in result and "circuit breaker" not in result
+    assert not [text for text in _users(agent) if "[loop]" in text]
+    assert all(any(f"TEXT_OF_{name[0]}" in text for text in _users(agent)) for name in names)
+
+
+@pytest.mark.parametrize("how", ["in view", "dropped", "summarised"])
+@pytest.mark.parametrize("ring", [["a.py"], ["a.py", "b.py", "c.py"]], ids=["one file", "three files"])
+def test_a_model_that_goes_round_in_circles_is_stopped_all_the_same(tmp_path, ring, how):
+    agent = _read_once(tmp_path, ["a.py", "b.py", "c.py"])
+    _forget(agent, how)
+    result = _run(agent, "Read them again.", [_tc("read_file", path=name) for name in ring * 12])
+    assert "circuit breaker: the model repeated essentially the same response" in result
+    assert [text for text in _users(agent) if "[loop] Your last 5 replies" in text] and agent.turns < 20
+
+
+def test_the_same_answer_without_a_call_counts_whatever_is_in_view(tmp_path):
+    agent = _agent(tmp_path, *JSON, max_turns=30)
+    agent.backend.chat.return_value = '{"summary": "A question.", "open_tasks": []}'
+    for _ in range(3):
+        _run(agent, "What is this?", ["It is a folder with nothing in it, as far as I can tell."])
+        agent.compact()
+    assert agent._repeat_response_count == 2
 
 
 def test_the_tool_streak_breaker_nudges_and_a_changed_method_finishes_the_run(tmp_path):
