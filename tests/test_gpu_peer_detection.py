@@ -328,6 +328,14 @@ class TestListGpuPeers:
                    for p in gpu_registry.list_gpu_peers(timeout=_FIND_TIMEOUT)]
         assert ids == ["aaa", "bbb"]
 
+    def test_only_the_named_ports_are_looked_at(self, monkeypatch):
+        with peer_server(localm_whoami("one")) as a, peer_server(localm_whoami("two")) as b, \
+                peer_server(localm_whoami("three")) as c:
+            low, _between, high = sorted((a, b, c), key=lambda s: s.port)
+            enable_detection(monkeypatch, low.port, high.port)
+            found = gpu_registry.list_gpu_peers(timeout=_FIND_TIMEOUT)
+        assert sorted(p["port"] for p in found) == [low.port, high.port]
+
     def test_a_failing_probe_does_not_hide_the_other_peers(self, monkeypatch):
         with peer_server(localm_whoami("good")) as good, \
                 peer_server(localm_whoami("bad")) as bad:
