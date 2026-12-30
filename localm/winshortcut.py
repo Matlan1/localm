@@ -48,10 +48,12 @@ def make(root: Path, kind: str) -> tuple:
     Returns ``(path, opens)``: the file written ("" when its place could not be read)
     and words for what it opens. Raises :class:`NotMade`, leaving an existing shortcut
     as it was."""
+    from localm import selfcmd
     root = Path(root)
     exe = root / ".venv" / "localm-app" / "LocaLM.exe"
     if kind == "gui" and exe.exists():
-        target, args, opens = str(exe), "-P -m localm gui", "opens the GUI as LocaLM.exe"
+        args = " ".join(selfcmd.argv("gui")[1:])
+        target, opens = str(exe), "opens the GUI as LocaLM.exe"
     elif kind == "gui":
         target, args, opens = str(root / ".venv" / "Scripts" / "localm.exe"), "gui", "opens the GUI"
     else:

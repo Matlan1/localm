@@ -174,7 +174,7 @@ def test_the_batch_launchers_start_localm_with_safe_path():
         for line in launches:
             assert "-P -m localm" in line, (name, line)
     # setup.bat's shortcut is made by this module.
-    assert '"-P -m localm gui"' in (ROOT / "localm" / "winshortcut.py").read_text(encoding="utf-8")
+    assert 'selfcmd.argv("gui")' in (ROOT / "localm" / "winshortcut.py").read_text(encoding="utf-8")
 
 
 def test_the_update_preparation_runs_this_localm_from_a_folder_holding_another(tmp_path, monkeypatch):
