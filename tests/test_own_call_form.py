@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from localm.inference import tool_params
 from localm.inference import tool_request as tr
 from localm.inference.tool_calling import OPEN_TAG, ToolChoice, validate_tools
 from localm.inference.tool_formats import QWEN3_CODER_XML, value_types
@@ -314,13 +315,13 @@ def test_a_schema_that_branches_again_and_again_is_read_once():
 
 def test_a_choice_that_names_itself_again_and_again_ends(monkeypatch):
     reads = []
-    real = tr.resolved_schema
-    monkeypatch.setattr(tr, "resolved_schema", lambda *a: reads.append(1) or real(*a))
+    real = tool_params.resolved_schema
+    monkeypatch.setattr(tool_params, "resolved_schema", lambda *a: reads.append(1) or real(*a))
     for times in (1, 60):
         schema = {"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}] * times}}}
-        assert tr._fixed_values({"$ref": "#/$defs/a"}, schema) is None and len(reads) < 70
+        assert tool_params.fixed_values({"$ref": "#/$defs/a"}, schema) is None and len(reads) < 70
         reads.clear()
-    assert tr._fixed_values({"oneOf": [{"const": 1}, {"anyOf": [{"enum": ["a"]}, {"type": "null"}]}]}, {}) == [1, "a", None]
+    assert tool_params.fixed_values({"oneOf": [{"const": 1}, {"anyOf": [{"enum": ["a"]}, {"type": "null"}]}]}, {}) == [1, "a", None]
 
 
 @pytest.mark.parametrize("text", ["a</parameter>" + " " * 3000 + "b", "\n" * 3000, "<" * 3000, "</parameter" * 300])

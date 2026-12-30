@@ -1871,7 +1871,7 @@ class Gemma4Format(ToolFormat):
 
     def triggers(self, tool_names: Sequence[str] = (), *,
                  reasoning: Optional[bool] = None) -> list[str]:
-        return [r"(<\|tool_call>[\s\S]*)"]
+        return [gbnf.GEMMA_CALL_TRIGGER]
 
     def forced_grammar(self, tools: Sequence[Tool]) -> str:
         return self._grammar(tools, forced=True)
