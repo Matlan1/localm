@@ -569,9 +569,11 @@ class SessionTests:
                 if self.red is not None and rel not in self.red and rel not in self.now and rel not in self.look():       # git ignores it
                     self.red[rel] = state[rel]
 
-    def _failed(self, began: Optional[dict], named: Iterable[str]) -> None:
+    def _failed(self, began: Optional[dict], named: Iterable[str], tests: set[str]) -> None:
         """Keep what the test files hold that a failed run *named*, at the first one also those the task changed and the files *began* it began with."""
-        files = set(named)
+        files, by_file = set(named), Counter(name.split("::", 1)[0] for name in tests)
+        whole = len(tests) if len(files) == 1 and not any(map(_IN_FILE.match, tests)) else 0      # names without a file
+        self.failures.update({rel: by_file[rel] or whole for rel in files})
         if self.red is None:
             self.red = dict(self.now if began is None else began)
             files.update(f for f in self.changed() if _is_test(f) or test_file_kind(f, self.cwd))
@@ -814,10 +816,9 @@ class SessionTests:
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
             named = {f for f in in_names if (self.cwd / f).is_file()} or new.files | shown or self._files_of(new)
-            self._failed(began, named)
+            self._failed(began, named, new.names)
             for rel in sorted(named):
                 self.baseline.setdefault(rel, self._text(rel))
-                self.failures[rel] = sum(name.split("::", 1)[0] == rel for name in new.names)
         new.early = bool(early)
         self._take(new)
         for rel in list(self.baseline) if new.state == "passed" and not (new.part or self.left) else ():
@@ -1151,13 +1152,12 @@ class SessionTests:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
             if code:
-                self._failed(began, hit)
+                self._failed(began, hit, names)
             for rel in hit if code else ():
                 self.baseline.setdefault(rel, self._text(rel))
             new = TestRun("", {}, "", "failed" if code else "passed", f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
                           failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
             self._count(new)
-            self.failures.update({rel: sum(name.split("::", 1)[0] == rel for name in new.names) for rel in new.failing})
             self._take(new)
             for rel in () if code or self.left else hit:
                 if not changed_lines(self._text(rel), self.baseline.get(rel, ""), rel):
