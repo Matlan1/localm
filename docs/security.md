@@ -300,17 +300,21 @@ A project from somebody else can contain things that run programs or steer the a
     push this includes the hooks of a target folder on this computer or on a network drive.
   - A run that nobody watches commits or pushes in such a repository only with `--yes`, or as a scheduled job that may run commands.
 - **Links to another computer.** A project can hold links to a network share, for example a `package.json` that really lies there.
-  LocaLM does not follow them when it reads the project by itself until you say yes. One question names them and the share: in a
-  terminal session before the project is read, on the page on a card when the first task starts. On the page only the owner is
-  asked. Your answer holds for this session or, if you say so, until the links change. `--trust-hooks` says yes. A job and `--ci`
-  ask nothing: they use a yes you kept, and a job that the server runs also uses a "this session" answer while the session that
-  gave it is open. Files left out this way are named once per session. Once they are read, a `mode` the project pins that keeps
-  less holds for the session from then on. A program that LocaLM starts in the project, such as a test
-  runner, a linter or git, follows links by itself, whatever you answered.
-- **C and C++ files:** on Windows the coder checks their syntax with the project's compiler. When an include leads to a share you did
-  not say yes to, the same question names the file and the share before the check runs. Where nobody can be asked, also in a
-  sub-agent, the compiler is not started and the note names the share. An include that a macro names is not looked into. On the
-  page, **hooks** lists the answers you kept for such shares and can forget them.
+  LocaLM does not follow them when it reads the project by itself until you say yes.
+  - One question names them and the share: in a terminal session before the project is read, on the page on a card when the first
+    task starts. On the page only the owner is asked.
+  - Your answer holds for this session or, if you say so, until the links change. `--trust-hooks` says yes. Files left out are
+    named once per session.
+  - A job and `--ci` ask nothing: they use a yes you kept. A job that the server runs also uses a "this session" answer while
+    the session that gave it is open.
+  - Once they are read, a `mode` the project pins that keeps less holds for the session from then on.
+  - Not covered: the model's file tools and commands, commands you type such as `/init`, and programs that LocaLM starts in the
+    project, such as a test runner, a linter or git. They follow links whatever you answered.
+- **C and C++ files:** on Windows the coder checks their syntax with the project's compiler.
+  - When an include leads to a share you did not say yes to, the same question names the file and the share before the check runs.
+  - Where nobody can be asked, also in a sub-agent, the compiler is not started and the note names the share.
+  - An include that a macro names is not looked into.
+  - On the page, **hooks** lists the answers you kept for such shares and can forget them.
 - **Network paths that the settings or build files of a project name**, for example a build folder on another computer, are not opened
   by LocaLM's own look at the project. If the git settings of a project lead there, LocaLM does not run git in it and says which setting it is. The share the
   project itself is on works as usual.
