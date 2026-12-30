@@ -278,14 +278,15 @@ def _check_vram_torch() -> bool:
                 # and is blind to every other process. discover.list_gpus()
                 # applies the device-global correction where one exists and
                 # tags what it could not correct.
-                free_b, total_b = torch.cuda.mem_get_info(i)
-                scope = None
-                corrected = False
+                free_b = total_b = scope = None
                 for g in _gpus_corrected:
                     if g.get("index") == i and g.get("free") is not None:
-                        free_b, scope = g["free"], g.get("free_scope")
-                        corrected = True
+                        free_b, total_b, scope = g["free"], g.get("total"), g.get("free_scope")
                         break
+                corrected = free_b is not None
+                if free_b is None or total_b is None:
+                    raw_free, total_b = torch.cuda.mem_get_info(i)
+                    free_b = raw_free if free_b is None else free_b
                 # Which reading `free_b` is decides whether it can be trusted:
                 #   * corrected (a device-global entry was substituted in) -
                 #     trustworthy only when that correction was fresh
