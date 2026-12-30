@@ -2829,11 +2829,10 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
     device that reports ``free`` has no such source, or none reports ``free``. A part of
     an NVIDIA card (MIG) has none: nvidia-smi names the whole board.
 
-    Sources, in order: nvidia-smi for an NVIDIA card, matched
-    on the device's ``pci_bus_id`` (*nvidia_smi*, default
-    :func:`nvidia_smi_memory_by_bus`), the Windows ADL/PDH device-global reading
-    (:func:`localm.gpu_usage.device_global_used_bytes`), nvidia-smi for any other
-    device, then on Linux the drivers' own files matched
+    Sources, in order: nvidia-smi for a card that can be an NVIDIA one
+    (:func:`localm.gpu_usage.gpu_may_be_nvidia`), matched on the device's ``pci_bus_id``
+    (*nvidia_smi*, default :func:`nvidia_smi_memory_by_bus`), the Windows ADL/PDH device-global
+    reading (:func:`localm.gpu_usage.device_global_used_bytes`), then on Linux the drivers' own files matched
     on the same bus number (*linux_cards*, default
     :func:`localm.linux_gpus.read_cards`; read only when a device is still
     unmatched). The re-read ``free`` is device-global and
@@ -2844,11 +2843,10 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
     if not wanted:
         return None
     free: dict = {}
-    boards: Optional[dict] = None
-    if any(gpu_usage.gpu_is_nvidia(d) for d in wanted):
+    if any(gpu_usage.gpu_may_be_nvidia(d) for d in wanted):
         boards = (nvidia_smi or nvidia_smi_memory_by_bus)()
         for d in wanted:
-            if gpu_usage.gpu_is_nvidia(d) and d.get("pci_bus_id") in boards:
+            if gpu_usage.gpu_may_be_nvidia(d) and d.get("pci_bus_id") in boards:
                 board, left = boards[d["pci_bus_id"]]
                 if board > int(d["total"]) * 1.2:
                     return None
@@ -2861,14 +2859,6 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
             used = {}
         free.update({d["index"]: int(d["total"]) - int(used[d["index"]]) for d in wanted
                      if d["index"] not in free and d["index"] in used})
-    if any(d["index"] not in free for d in wanted):
-        if boards is None:
-            boards = (nvidia_smi or nvidia_smi_memory_by_bus)()
-        for d in wanted:
-            bus = d.get("pci_bus_id")
-            if (d["index"] not in free and isinstance(bus, int)
-                    and not isinstance(bus, bool) and bus in boards):
-                free[d["index"]] = boards[bus][1]
     if any(d["index"] not in free for d in wanted) and sys.platform.startswith("linux"):
         for d in wanted:
             if d["index"] in free:
@@ -3157,9 +3147,9 @@ def _apply_device_global_free(gpus: list) -> None:
         # real blindness is reported without over-claiming one where it is not.
         logger.debug("list_gpus: device-global VRAM source failed: %s", e)
         used = {}
-    from localm.gpu_usage import gpu_is_nvidia
+    from localm.gpu_usage import gpu_may_be_nvidia
     for g in gpus:
-        if g.get("free") is not None and gpu_is_nvidia(g):
+        if g.get("free") is not None and uncorrected_scope == FREE_SCOPE_DEVICE and gpu_may_be_nvidia(g):
             # The free figure of an NVIDIA driver counts every process.
             g["free_scope"] = FREE_SCOPE_DEVICE
             continue

@@ -483,6 +483,12 @@ def test_an_nvidia_card_on_windows_goes_by_its_driver_and_not_by_the_counters(mo
     assert (listed[0]["free"], listed[0]["free_scope"]) == (5000 * MIB, discover.FREE_SCOPE_DEVICE)
 
 
+@pytest.mark.parametrize("name, may", [("A100-SXM4-80GB", True), ("NVIDIA GeForce RTX 4090", True), ("Tesla T4", True),
+                                       ("AMD Radeon RX 9070 XT", False), ("Intel(R) Arc(TM) B580", False), ("", False)])
+def test_a_card_can_be_an_nvidia_one_unless_its_name_says_another_maker(name, may):
+    assert gpu_usage.gpu_may_be_nvidia({"name": name}) is may
+
+
 def test_a_free_figure_above_the_size_of_the_card_is_cut(monkeypatch):
     monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
     assert discover.fresh_device_readings([_a100()], nvidia_smi=lambda: {7: (81920 * MIB, 81920 * MIB)})[0]["free"] == 81152 * MIB
