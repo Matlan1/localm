@@ -902,9 +902,13 @@ class CoderSession:
         asker protocol of project_checks.py). Returns ``(run, keep)``, or None
         when the question ended without an answer: the task was stopped, the
         session closed, or a configured coder_confirm_timeout ran out."""
+        from .project_checks import Download
+        downloads = [line for line in names if isinstance(line, Download)]
         pending = _PendingConfirm(
             id=uuid.uuid4().hex[:8], tool="project_checks",
-            args={"checks": names, "can_remember": self.principal is None}, diff=None)
+            args={"checks": [name for name in names if name not in downloads],
+                  "can_remember": self.principal is None,
+                  **({"downloads": downloads} if downloads else {})}, diff=None)
         self._register_pending(pending)
         self._push({"type": "confirm_request", "confirm_id": pending.id, "tool": pending.tool,
                     "args": pending.args, "diff": None, "agent": None, "exact": True})

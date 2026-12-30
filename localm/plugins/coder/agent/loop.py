@@ -4788,7 +4788,8 @@ class _LoopMixin:
             run = run_checks(self.cwd, written, compiled=compiled, cancel=self._cancel_check, wrote=wrote, may_start=lambda: not self.run_nothing,
                            watch=self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch()),
                            task=(lambda rel: _run_baseline.start_text(self._lint_seen[0], self._changed_files, rel), self._lint_seen[1]),
-                           before=lambda rel: self._start_text_of(st, rel), started=(
+                           before=lambda rel: self._start_text_of(st, rel),
+                           download=lambda sdks: project_checks.download_refusal(self, sdks), started=(
                 lambda name, files: print_info(
                     f"(running the project's linter: {name} over {', '.join(files)})"))
                 if interactive else None)

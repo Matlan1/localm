@@ -105,7 +105,8 @@ def _checks_to_list(hooks, work_dir, typed_verify) -> list[str]:
         if checks_answer(work_dir) is not None:
             return []
         command = None if named else detect_verify_command(work_dir)
-        return project_checks.folder_checks(work_dir, command, linters_only=named)
+        checks = project_checks.folder_checks(work_dir, command, linters_only=named)
+        return checks + project_checks.download_lines(work_dir) if checks else []
     except (OSError, TrustStoreUnreadable, ProjectConfigUnreadable) as e:
         print_warning(f"The project's own checks could not be listed: {e}")
         return []
@@ -119,8 +120,11 @@ def ask_trust(hooks, checks: Sequence[str] = ()) -> str:
     rest = hooks.needs_trust() and not hooks.trusted
     _show_hooks(hooks, new_only=not rest)
     if checks:
+        downloads = [line for line in checks if isinstance(line, project_checks.Download)]
         console.print("This project's own checks, run after tasks that change files: "
-                      + markup_safe(", ".join(checks)))
+                      + markup_safe(", ".join(name for name in checks if name not in downloads)))
+        for line in downloads:
+            console.print(markup_safe(line))
     if not rest:
         console.print("These come from the project folder and are not used yet. "
                       + ("What you trusted before stays as it is. " if hooks.trusted else "")
@@ -201,23 +205,45 @@ def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool,
         return None
     if hooks is None or not hooks.unanswered():
         return None
+    reads_more = hooks.links_unanswered()
+    said = None
     if trust_flag:
+        choice = "always"
         if _remember(hooks):
             print_success(f"{_noun(hooks)} in {hooks.trust_path.parent} trusted.")
+    elif not can_prompt:
         return None
-    if not can_prompt:
-        return None
-    checks = _checks_to_list(hooks, work_dir, typed_verify) if list_checks else []
-    choice = ask_trust(hooks, checks)
-    if choice == "always":
-        if _remember(hooks):
-            print_success(f"{_noun(hooks)} trusted and remembered until they change.")
-    elif choice == "session":
-        hooks.trust_for_session()
-        print_info(f"{_noun(hooks)} trusted for this session.")
     else:
-        hooks.refuse()
-    return (choice != "no", choice == "always") if checks else None
+        checks = _checks_to_list(hooks, work_dir, typed_verify) if list_checks else []
+        choice = ask_trust(hooks, checks)
+        if choice == "always":
+            if _remember(hooks):
+                print_success(f"{_noun(hooks)} trusted and remembered until they change.")
+        elif choice == "session":
+            hooks.trust_for_session()
+            print_info(f"{_noun(hooks)} trusted for this session.")
+        else:
+            hooks.refuse()
+        said = (choice != "no", choice == "always") if checks else None
+    if reads_more and choice != "no":
+        # What the links lead to can be read now; what it holds is settled too.
+        return settle_project_trust(
+            work_dir, trust_flag=trust_flag, can_prompt=can_prompt,
+            list_checks=list_checks and said is None, typed_verify=typed_verify) or said
+    return said
+
+
+def settle_links(work_dir) -> None:
+    """Settle the trust of the project at *work_dir* before any of it is read, when its
+    links to another computer have no answer yet."""
+    from ..hooks import ToolHooks
+    from ..project_config import ProjectConfigUnreadable
+    try:
+        hooks = ToolHooks.load(work_dir)
+    except ProjectConfigUnreadable:
+        return
+    if hooks is not None and hooks.links_unanswered():
+        settle_project_trust(work_dir, trust_flag=False, can_prompt=True)
 
 
 def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
@@ -295,6 +321,9 @@ def handle_hooks_command(arg: str, agent) -> None:
         hooks.revoke()
         try:
             forget_trust(hooks.trust_path)
+            for item in hooks.own.values():
+                if item.record is not None:
+                    forget_trust(item.record)
         except (OSError, TrustStoreUnreadable) as e:
             print_warning(f"Could not update the trust record ({e}); the hooks "
                           "are stopped for this session only.")

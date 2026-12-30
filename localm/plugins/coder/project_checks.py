@@ -6,7 +6,9 @@ One answer per folder covers all of them, checks added later included, except a
 command the person typed for the folder (``typed_verify``). It is kept in the
 trust store (hook_trust.checks_answer) or for the session on its top agent
 (``checks_session``). ``checks_asker`` on the top agent asks: a callable
-``names -> (run, keep)``, or None when the question ended without an answer."""
+``names -> (run, keep)``, or None when the question ended without an answer.
+Its *names* may end in :class:`Download` lines. A download of ``dotnet build``
+is covered by the answer whose question named it (:func:`download_refusal`)."""
 
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ from typing import Optional
 
 from . import languages
 from .hook_trust import (
-    TrustStoreUnreadable, checks_answer, config_key, forget_checks, remember_checks)
+    TrustStoreUnreadable, checks_answer, checks_sdks, config_key, forget_checks, remember_checks)
 
 DECLINED = "Not checked: you declined this project's checks (/verify ask to be asked again)."
 NOT_ASKED = "Not checked: nobody has said yes to this project's checks yet."
@@ -35,6 +37,53 @@ class Refusal(str):
 
 class NoRunOrder(str):
     """The words with which the person's own request forbids to run anything."""
+
+
+class Download(str):
+    """A line of the question that says what a check downloads first."""
+
+
+def downloads(cwd: Path, files=()) -> list[str]:
+    """The SDKs that the question about the checks of *cwd* names as downloads: those ``dotnet build`` would first
+    fetch, for the changed *files* too, while the network mode is ``ask``."""
+    from localm.netpolicy import network_mode
+
+    from .predone_checks import project_linters, sdks_to_fetch
+    if network_mode() != "ask" or "dotnet build" not in project_linters(cwd, files):
+        return []
+    return sdks_to_fetch(cwd, files)
+
+
+def download_lines(cwd: Path, files=()) -> list[str]:
+    """The :class:`Download` line of the question about the checks of *cwd*, when there is one."""
+    from .hooks import display_safe
+    from .predone_checks import sdk_source
+    sdks = downloads(cwd, files)
+    return [Download(display_safe(f"dotnet build first downloads the SDK {', '.join(sdks)} from "
+                                  f"{sdk_source(Path(cwd))}."))] if sdks else []
+
+
+def download_refusal(agent, sdks: list[str]) -> str:
+    """Why ``dotnet build`` may not first download *sdks*, "" when it may: the network mode is ``allow``, or
+    somebody can be asked and the question they said yes to named each of them."""
+    from localm.netpolicy import network_mode
+    mode = network_mode()
+    if mode == "allow":
+        return ""
+    why = f"it would have to download {sdks[0]} first"
+    if mode == "off":
+        return f"{why}, and network access is off"
+    root = agent._root_agent()
+    if root.checks_asker is None:
+        return why
+    key = config_key(agent.checks_folder)
+    try:
+        named = root.checks_sdks.get(key, []) if key in root.checks_session else checks_sdks(agent.checks_folder)
+        if set(sdks) <= set(named):
+            return ""
+        return f"{why}, which your yes to this project's checks did not name" if answer(agent) else why
+    except TrustStoreUnreadable:
+        return why
 
 
 def check_name(command) -> str:
@@ -249,7 +298,8 @@ def _ask(agent, command, in_task: bool) -> None:
         return
     consume_prompt_ended()
     with agent.counted_question():
-        said = agent.checks_asker(names(agent, command) or [_TEST_COMMAND])
+        said = agent.checks_asker([*(names(agent, command) or [_TEST_COMMAND]),
+                                   *download_lines(agent.cwd, _changed(agent))])
     ended = consume_prompt_ended()
     if ended and in_task:
         agent._stop_for_prompt_end(ended)
@@ -267,9 +317,10 @@ def settle(agent, run: bool, keep: bool) -> None:
     from .agent import print_warning
     session, key = agent.checks_session, config_key(agent.checks_folder)
     session[key] = run
+    sdks = agent.checks_sdks[key] = downloads(agent.checks_folder, _changed(agent)) if run else []
     if keep:
         try:
-            remember_checks(agent.checks_folder, run)
+            remember_checks(agent.checks_folder, run, sdks)
             session.pop(key, None)
         except (OSError, TrustStoreUnreadable) as e:
             line = f"Your answer holds for this session only: it could not be saved ({e})."

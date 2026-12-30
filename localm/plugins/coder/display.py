@@ -776,8 +776,11 @@ def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
     Ctrl+C, end of input)."""
     answers = {"a": (True, True), "y": (True, False), "n": (False, True), "": (False, False)}
     answers |= {"always": answers["a"], "yes": answers["y"], "no": answers["n"]}
+    from .project_checks import Download
+    downloads = [line for line in names if isinstance(line, Download)]
     for text in (
-            f"This project has its own checks: {visible(', '.join(names))}",
+            f"This project has its own checks: {visible(', '.join(n for n in names if n not in downloads))}",
+            *downloads,
             "LocaLM can run them, and checks added later, after each task that changes "
             "files. They are programs from this project: they can do anything you can do "
             "on this PC.",

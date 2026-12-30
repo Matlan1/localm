@@ -613,6 +613,8 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                     print_warning(refusal)
                 else:
                     had_goal, had_typed = agent.goal_cmd, agent.typed_verify
+                    from .hooks_cli import settle_links
+                    settle_links(new_dir)
                     agent.set_cwd(new_dir)
                     print_info(f"Working directory: {new_dir}")
                     for note in agent.demand_notes:

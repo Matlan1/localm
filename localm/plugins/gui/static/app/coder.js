@@ -1395,7 +1395,8 @@ export function buildChecksCard(s, ev) {
     askButton("btn-secondary", t("coder.checks.dontRun"), () => answer(false)));
   if (args.can_remember) buttons.append(keepLine);
   return askCard(s, ev, "checks-card", t("coder.checks.title"),
-    [askBand((args.checks || []).join(", ")), el("p", "ask-say", t("coder.checks.body")),
+    [askBand((args.checks || []).join(", ")), ...(args.downloads || []).map((line) => el("p", "ask-say", line)),
+      el("p", "ask-say", t("coder.checks.body")),
       el("p", "ask-say", t("coder.checks.trust"))], buttons, { kind: "checks" });
 }
 

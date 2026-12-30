@@ -31,8 +31,9 @@ from localm.config import coder_command_mark, user_command_env
 from localm.jsonreply import loads
 
 from . import languages, run_baseline
+from .data_guard import near_path
 from .languages.getting import comes_from
-from .own_run import NOT_FETCHED, _fetches, _missing_sdk, sdk_to_download, telling_line
+from .own_run import NOT_FETCHED, _fetches, _missing_sdks, sdks_to_download, telling_line
 from .run_end import Said
 from .session_tests import _SKIPPED_DIRS, _by_part, _js_patterns, files_state, test_file_kind
 from .testresults import _ANSI
@@ -300,9 +301,38 @@ def _keeps_its_toolchain(cargo: str) -> None:
                 raise NotRunnable("its rustup is older than 1.28.1 and could download a version of Rust by itself")
 
 
-def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]:
+def _sdks_needed(cwd: Path, settings: str) -> list[str]:
+    """The SDKs that ``dotnet build`` in *cwd*, with the text *settings* of its settings files, would first download."""
+    return list(dict.fromkeys((*_missing_sdks(settings, cwd), *sdks_to_download(cwd))))
+
+
+def sdks_to_fetch(cwd: Path, files: Iterable[str] = ()) -> list[str]:
+    """The SDKs that ``dotnet build`` would first download in the project in *cwd*, in its parts and in those the *files*
+    lie in."""
+    from .langdetect import find_subprojects
+    linter, cwd, found = _BY_NAME["dotnet build"], near_path(Path(cwd).resolve()), []
+    for root in dict.fromkeys((cwd, *(cwd / part for part in find_subprojects(cwd)), *_by_part(cwd, list(files)))):
+        if linter.name in configured_linters(root):
+            found += _sdks_needed(root, _all_settings(root, linter, []))
+    return list(dict.fromkeys(found))
+
+
+def sdk_source(cwd: Path) -> str:
+    """Where NuGet takes the packages of the project in *cwd* from, in words: the sources its ``nuget.config`` files in
+    *cwd* and above name, else nuget.org."""
+    cwd = near_path(cwd)
+    named = [value for up in (cwd, *cwd.parents) for config in up.glob("[Nn]u[Gg]et.[Cc]onfig") for value in re.findall(
+        r"<add\b[^<>]*\bvalue=[\"']([^\"']+)", _read(config).partition("<packageSources>")[2].partition("</packageSources>")[0])]
+    others = [value for value in dict.fromkeys(named) if not value.lower().startswith("https://api.nuget.org/")]
+    return "the package sources its nuget.config names: " + ", ".join(others) if others else "nuget.org"
+
+
+def _tool_command(cwd: Path, name: str, files: list[str],
+                  download: Optional[Callable[[list[str]], str]] = None) -> Optional[list[str]]:
     """The argv that runs linter *name* on *files*, without their names and its ``{words}`` not filled in, or None when the
-    linter is not installed for this project. Raises ``NotRunnable`` when it would download something or change a file."""
+    linter is not installed for this project. Raises ``NotRunnable`` when it would download something or change a file.
+    *download* says for the SDKs that ``dotnet build`` would first download why it may not, "" when it may; without it
+    it may not."""
     linter = _BY_NAME[name]
     start = _start_of(cwd, linter)
     if not start or not start[0]:
@@ -310,8 +340,9 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
     builds_dotnet = name == "dotnet build"
     settings = _all_settings(cwd, linter, files) if linter.unless or linter.reports or builds_dotnet else ""
     if builds_dotnet:
-        if missing := _missing_sdk(settings, cwd) or sdk_to_download(cwd):
-            raise NotRunnable(f"it would have to download {missing} first")
+        if sdks := _sdks_needed(cwd, settings):
+            if why := download(sdks) if download else f"it would have to download {sdks[0]} first":
+                raise NotRunnable(why)
         # A nuget.config of the project that moves the package folder leaves open what is there.
         moved = any(re.search("(?i)fallbackPackageFolders|globalPackagesFolder", _read(config))
                     for up in (cwd, *cwd.parents) for config in up.glob("[Nn]u[Gg]et.[Cc]onfig"))
@@ -815,7 +846,8 @@ def run_lint(cwd: Path, files: list[str],
              wrote: Optional[Callable[[str, list[str]], None]] = None,
              may_start: Optional[Callable[[], bool]] = None, compiled: bool = False,
              only: Optional[dict[str, list[str]]] = None,
-             task: tuple[Callable[[str], Optional[str]], dict] = (lambda rel: None, {})) -> LintRun:
+             task: tuple[Callable[[str], Optional[str]], dict] = (lambda rel: None, {}),
+             download: Optional[Callable[[list[str]], str]] = None) -> LintRun:
     """Run each linter *cwd* configures, or those of *only* with the files of each, over the files in *files* it reads
     (relative to *cwd*, see :func:`_concerns`), for its findings in these files. A linter that is not installed
     or that stops without naming a problem is left out with a note in *notes*,
@@ -824,6 +856,7 @@ def run_lint(cwd: Path, files: list[str],
     builds runs. No program starts once *may_start* says no. *before* gives the text of a file
     before the task, "" for a new one and None when it is not known. A stop by *cancel* ends the whole run, ``unfinished``.
     *task* has the same for the linters that are no formatter, and what the earlier runs of the task saw (:func:`_untouched`).
+    *download* is that of :func:`_tool_command`.
 
     The files of the project are compared before and after each linter, however it ended. Those that changed, appeared
     or went are named, and *wrote* gets its name and them. What it found does not count when it was asked about one of
@@ -845,7 +878,7 @@ def run_lint(cwd: Path, files: list[str],
             run.notes.append(Said(f"{name} was not started: running was switched off", code="lint_off", name=name))
             continue
         try:
-            command = _tool_command(cwd, name, mine)
+            command = _tool_command(cwd, name, mine, download)
             if command is None:
                 raise NotRunnable(f"it is configured but not installed for this project.{comes_from(_BY_NAME[name].start)}".rstrip("."))
         except (NotRunnable, OSError, subprocess.SubprocessError) as e:

@@ -35,6 +35,13 @@ test("the card names the checks and offers to keep the answer, box ticked", () =
   assert.equal(card.querySelector("input[type=checkbox]").checked, true);
 });
 
+test("the card says what a check downloads first", () => {
+  const { window } = app();
+  const line = "dotnet build first downloads the SDK Some.Sdk 1.2.3 from nuget.org.";
+  const card = window.buildConfirmCard(session(), request({ downloads: [line] }));
+  assert.ok([...card.querySelectorAll(".ask-say")].some((p) => p.textContent === line));
+});
+
 test("a session that cannot keep the answer offers no box and posts none", async () => {
   const { window, posts } = app();
   const card = window.buildConfirmCard(session(), request({ can_remember: false }));

@@ -1,25 +1,37 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The readers of project files nobody named follow no link to another computer.
+"""The readers of project files nobody named follow no link to another computer until the user
+says yes to the project's links.
 
 A folder beside the project stands for the other computer: ``_leads_away`` is
-told that paths in it are on one, so the tests run on every system.
+told that paths in it are on one, and ``share_of`` names its share, so the tests
+run on every system.
 """
 
 import os
 
 import pytest
 
-from localm.plugins.coder import data_guard, langdetect, memory, project_config, verify
+from localm.plugins.coder import (data_guard, hook_trust, langdetect, memory, project_config,
+                                  verify)
+from localm.plugins.coder.cli import hooks_cli, repl
+from localm.plugins.coder.hooks import ToolHooks
 from localm.plugins.coder.tools import shell
+from tests.plugins.coder.test_session_test_gate import _make_agent, _run
+
+FAR = "\\\\far\\share"
 
 FILES = {
     "package.json": '{"scripts": {"test": "jest"}, "packageManager": "pnpm@9"}',
     "pyproject.toml": "[project]\nrequires-python = '>=3.11'\n",
     "Makefile": "test:\n\techo\n",
     "LOCALCODER.md": "a fact\n",
-    ".localcoder/config.toml": 'verify = "echo from-the-link"\n',
+    ".localcoder/config.toml": 'verify = "echo from-the-link"\nalways_confirm = ["write_file"]\n',
     ".localcoder/memory.md": "a fact\n",
+    ".localcoder/system.md": "be brief\n",
 }
+
+LINKED = [".localcoder/config.toml", ".localcoder/memory.md", ".localcoder/system.md",
+          "LOCALCODER.md", "Makefile", "package.json", "pyproject.toml", "src"]
 
 
 def _link(link, target, is_dir=False):
@@ -46,11 +58,22 @@ def project(tmp_path):
     return proj
 
 
+@pytest.fixture(autouse=True)
+def _nothing_allowed_yet(monkeypatch):
+    monkeypatch.setattr(data_guard, "_ALLOWED", {})
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+
+
 @pytest.fixture()
 def far(monkeypatch, tmp_path):
     away = os.path.normcase(str(tmp_path / "elsewhere"))
-    monkeypatch.setattr(data_guard, "_leads_away",
-                        lambda path, near, mapped: os.path.normcase(os.path.abspath(path)).startswith(away))
+    share_of = data_guard.share_of
+
+    def there(path):
+        return os.path.normcase(os.path.abspath(path)).startswith(away)
+
+    monkeypatch.setattr(data_guard, "_leads_away", lambda path, near, mapped: there(path))
+    monkeypatch.setattr(data_guard, "share_of", lambda path: FAR if there(path) else share_of(path))
 
 
 def test_near_links_are_read_as_before(project):
@@ -68,6 +91,7 @@ def test_nothing_is_read_through_a_link_to_another_computer(project, far):
     assert memory.find_memory_file(project) is None
     assert project_config.find_project_config(project) is None
     assert verify.detect_verify_command(project) is None
+    assert memory._existing_instructions_file(project) is None
     with pytest.raises(project_config.ProjectConfigUnreadable):
         project_config.read_project_config_file(project / ".localcoder" / "config.toml")
 
@@ -115,3 +139,210 @@ def test_a_project_with_links_of_its_own_is_read_as_before(tmp_path, far):
     near = data_guard.near_path(proj)
     assert (near / "src").is_dir()
     assert (near / "package.json").read_text(encoding="utf-8") == FILES["package.json"]
+
+
+def test_the_links_to_another_computer_are_listed(project, far):
+    assert [name for name, _target in data_guard.far_links(str(project))] == LINKED
+
+
+def test_links_in_folders_below_and_a_config_above_are_listed(tmp_path, far):
+    target = tmp_path / "elsewhere" / "f"
+    target.parent.mkdir()
+    target.write_text("x", encoding="utf-8")
+    proj = tmp_path / "top" / "proj"
+    for folder in (proj / "web", proj / "node_modules", tmp_path / "top" / ".localcoder"):
+        folder.mkdir(parents=True)
+    _link(proj / "web" / "package.json", target)
+    _link(proj / "node_modules" / "x", target)
+    _link(tmp_path / "top" / ".localcoder" / "config.toml", target)
+
+    assert [name for name, _target in data_guard.far_links(str(proj))] == [
+        "../.localcoder/config.toml", "web/package.json"]
+
+
+def test_one_question_covers_all_the_links(project, far):
+    hooks = ToolHooks.load(project)
+
+    assert [name.partition(":")[0] for name in hooks.own] == ["links"]
+    assert hooks.describe_own(True) == [
+        f".localcoder/config.toml and 7 more files are links to another computer: {FAR}. "
+        "LocaLM reads them only after your yes."]
+    assert hooks.links_unanswered()
+
+
+def test_one_link_is_named_alone(tmp_path, far):
+    target = tmp_path / "elsewhere" / "package.json"
+    target.parent.mkdir()
+    target.write_text("{}", encoding="utf-8")
+    (tmp_path / "proj").mkdir()
+    _link(tmp_path / "proj" / "package.json", target)
+
+    assert ToolHooks.load(tmp_path / "proj").describe_own(True) == [
+        f"package.json is a link to another computer: {FAR}. LocaLM reads it only after your yes."]
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_the_files_are_read_only_after_a_yes(project, far, yes):
+    hooks = ToolHooks.load(project)
+    hooks.trust_for_session() if yes else hooks.refuse()
+
+    assert (project_config.find_project_config(project) is not None) is yes
+    assert bool(langdetect.detect_languages(project)) is yes
+    assert (langdetect.package_manager(project) == "pnpm") is yes
+    assert (memory.find_memory_file(project) == project / "LOCALCODER.md") is yes
+    assert (shell._detect_test(project)[0] != "none") is yes
+
+
+def test_a_kept_yes_holds_later_until_the_links_change_or_are_forgotten(project, far, monkeypatch, tmp_path):
+    ToolHooks.load(project).remember_trust()
+    monkeypatch.setattr(data_guard, "_ALLOWED", {})
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+    assert project_config.find_project_config(project) is not None
+
+    _link(project / "go.mod", tmp_path / "elsewhere" / "pom.xml")
+    assert project_config.find_project_config(project) is None
+
+    (project / "go.mod").unlink()
+    assert project_config.find_project_config(project) is not None
+    agent = _make_agent(project)
+    hooks_cli.handle_hooks_command("forget", agent)
+    assert project_config.find_project_config(project) is None
+
+
+def test_the_trust_flag_covers_what_the_links_hold(project, far):
+    hooks_cli.settle_project_trust(project, trust_flag=True, can_prompt=False)
+
+    assert project_config.load_project_config(project)["verify"] == "echo from-the-link"
+
+
+@pytest.mark.parametrize("answers, asked, read", [(["y", "y"], 2, True), (["n"], 1, False)])
+def test_the_terminal_asks_before_the_settings_are_read(project, far, monkeypatch, answers, asked, read):
+    said = []
+    monkeypatch.setattr(hooks_cli.console, "input",
+                        lambda prompt: said.append(prompt) or answers[len(said) - 1])
+
+    hooks_cli.settle_project_trust(project, trust_flag=False, can_prompt=True)
+
+    assert len(said) == asked
+    assert (project_config.load_project_config(project).get("verify") == "echo from-the-link") is read
+
+
+def test_cd_asks_before_the_folder_is_read(project, far, monkeypatch, tmp_path):
+    (tmp_path / "start").mkdir()
+    agent = _make_agent(tmp_path / "start")
+    monkeypatch.setattr(hooks_cli.console, "input", lambda prompt: "y")
+
+    repl._handle_command(f"/cd {project}", agent)
+
+    assert agent.cwd == project.resolve()
+    assert "write_file" in agent.always_confirm
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_a_run_says_once_which_files_were_left_out(project, far, yes):
+    if yes:
+        hooks_cli.settle_project_trust(project, trust_flag=True, can_prompt=False)
+    agent, events = _make_agent(project), []
+    agent.on_event = events.append
+
+    _run(agent, "hello", [])
+    _run(agent, "hello again", [])
+
+    said = [e["text"] for e in events if str(e.get("text", "")).startswith("Left out")]
+    assert said == ([] if yes else [
+        f"Left out, because they are links to another computer: {', '.join(LINKED)}."])
+
+
+def test_a_scheduled_job_says_what_it_left_out(project, far, monkeypatch, tmp_path):
+    from localm.plugins.builtin.jobs import runner as jobs
+    from localm.plugins.builtin.jobs.store import Job
+    from localm.plugins.coder.agent import Agent
+    from tests.plugins.coder.test_audit_log_session_identity import _StubBackend
+    monkeypatch.setattr(jobs, "_coder_backend", lambda job: _StubBackend())
+    monkeypatch.setattr(jobs, "_cwd_trusted", lambda job: True)
+    monkeypatch.setattr(Agent, "_call_llm", lambda self, *a, **k: "Done.")
+
+    out = jobs._run_coder(Job(name="j", task_kind="coder", prompt="look around", cwd=str(project)))
+
+    assert "[jobs] Left out, because they are links to another computer: " in out, out
+
+
+def _one_far_link(tmp_path, proj):
+    target = tmp_path / "elsewhere" / "package.json"
+    target.parent.mkdir()
+    target.write_text(FILES["package.json"], encoding="utf-8")
+    proj.mkdir(parents=True)
+    _link(proj / "package.json", target)
+
+
+def test_forgetting_in_a_folder_below_a_project_forgets_its_links_too(tmp_path, far):
+    proj = tmp_path / "top" / "sub"
+    _one_far_link(tmp_path, proj)
+    (tmp_path / "top" / ".localcoder").mkdir()
+    (tmp_path / "top" / ".localcoder" / "config.toml").write_text("auto_approve = true\n", encoding="utf-8")
+    ToolHooks.load(proj).remember_trust()
+    project_config.find_project_config(proj)
+    assert langdetect.package_manager(proj) == "pnpm"
+
+    hooks_cli.handle_hooks_command("forget", _make_agent(proj))
+    project_config.find_project_config(proj)
+
+    assert langdetect.package_manager(proj) == "npm"
+
+
+def test_the_page_shows_trusts_and_forgets_the_links(tmp_path, far, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tests.plugins.coder.test_audit_log_session_identity import _coder_app
+    proj = tmp_path / "proj"
+    _one_far_link(tmp_path, proj)
+    client, owner = TestClient(_coder_app(tmp_path, monkeypatch)), {"Authorization": "Bearer ownersecret"}
+
+    shown = client.get("/api/coder/hooks", params={"cwd": str(proj)}, headers=owner).json()
+    assert shown["waiting"] == [
+        f"package.json is a link to another computer: {FAR}. LocaLM reads it only after your yes."]
+    trusted = client.post("/api/coder/hooks/trust", headers=owner,
+                          json={"cwd": str(proj), "digest": shown["digest"]})
+    assert trusted.status_code == 200
+    project_config.find_project_config(proj)
+    assert langdetect.package_manager(proj) == "pnpm"
+
+    forgot = client.post("/api/coder/hooks/forget", headers=owner, json={"cwd": str(proj)})
+    assert forgot.json() == {"forgotten": True}
+
+
+def test_a_linked_localcoder_folder_is_not_looked_into(tmp_path, far):
+    folder = tmp_path / "elsewhere" / "cfg"
+    folder.mkdir(parents=True)
+    (folder / "system.md").write_text("be brief\n", encoding="utf-8")
+    (tmp_path / "proj").mkdir()
+    _link(tmp_path / "proj" / ".localcoder", folder, is_dir=True)
+
+    assert hook_trust.project_content(tmp_path / "proj") == []
+
+
+def test_a_share_is_named_the_same_in_every_spelling():
+    for spelled in ("\\\\server\\share\\a", "//server/share/a", "\\\\?\\UNC\\server\\share\\a"):
+        assert data_guard.share_of(spelled) == "\\\\server\\share", spelled
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
+def test_a_link_through_this_computers_own_share(tmp_path):
+    target = tmp_path / "elsewhere" / "package.json"
+    target.parent.mkdir()
+    target.write_text(FILES["package.json"], encoding="utf-8")
+    drive, rest = os.path.splitdrive(str(target))
+    shared = f"\\\\localhost\\{drive[0]}${rest}"
+    if not os.path.isfile(shared):
+        pytest.skip("this computer's drive share cannot be read")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    _link(proj / "package.json", shared)
+
+    assert [name for name, _target in data_guard.far_links(str(proj))] == ["package.json"]
+    assert langdetect.package_manager(proj) == "npm"
+    hooks = ToolHooks.load(proj)
+    assert f"\\\\localhost\\{drive[0]}$." in hooks.describe_own(True)[0]
+    hooks.trust_for_session()
+    assert project_config.find_project_config(proj) is None
+    assert langdetect.package_manager(proj) == "pnpm"

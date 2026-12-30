@@ -398,7 +398,8 @@ def custom_instructions_file(cwd: Path) -> Path:
 
 
 def _existing_instructions_file(cwd: Path) -> Optional[Path]:
-    p = custom_instructions_file(cwd)
+    from .data_guard import near_path
+    p = near_path(custom_instructions_file(cwd))
     return p if p.is_file() else None
 
 

@@ -82,7 +82,7 @@ def _linter(folder: Path, monkeypatch):
     """A flake8 the project configures, which counts its runs in lint.txt."""
     (folder / ".flake8").write_text("[flake8]\n", encoding="utf-8")
     monkeypatch.setattr(predone_checks, "_tool_command",
-                        lambda cwd, name, files: _counting(folder, "lint.txt"))
+                        lambda cwd, name, files, download=None: _counting(folder, "lint.txt"))
 
 
 # --- the kept answer ------------------------------------------------------- #

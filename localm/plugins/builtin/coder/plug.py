@@ -2810,6 +2810,7 @@ async def coder_hooks(request: Request, cwd: str = ""):
     root = _episode_root(cwd)
 
     def _read():
+        from localm.plugins.coder.data_guard import near_path
         from localm.plugins.coder.hooks import display_safe
         from localm.plugins.coder.mcp import mcp_argv
         hooks = _load_hooks(root)
@@ -2818,7 +2819,7 @@ async def coder_hooks(request: Request, cwd: str = ""):
                     "warnings": list(hooks.warnings) if hooks else []}
         return {
             "configured": True, "cwd": str(root),
-            "config_path": str(hooks.config_path) if hooks.config_path.is_file() else "",
+            "config_path": str(hooks.config_path) if near_path(hooks.config_path).is_file() else "",
             "project": [display_safe(line) for line in hooks.describe_project()],
             "own": hooks.describe_own(False), "waiting": hooks.describe_own(True),
             "rest": hooks.needs_trust(),
@@ -2890,15 +2891,18 @@ async def coder_hooks_forget(request: Request, req: EpisodeTargetRequest):
         from localm.plugins.coder.hook_trust import (
             TrustStoreUnreadable, clear_session_decision, forget_trust, notes_link_target,
             project_folder, trust_path)
+        from localm.plugins.coder.data_guard import far_links, near_path
         from localm.plugins.coder.project_config import find_project_config
         config = find_project_config(root)
-        if (config is None and not project_folder(root).is_dir()
-                and notes_link_target(root) is None):
+        if (config is None and not near_path(project_folder(root)).is_dir()
+                and notes_link_target(root) is None and not far_links(str(root))):
             raise HTTPException(404, "No project config found for this folder.")
         path = trust_path(root)
         try:
             clear_session_decision(path)
-            return {"forgotten": forget_trust(path)}
+            # The answer about links to another computer has a record of its own.
+            return {"forgotten": any([forget_trust(path),
+                                      forget_trust(project_folder(root) / "config.toml")])}
         except TrustStoreUnreadable as e:
             raise HTTPException(500, f"The hook trust record could not be read: {e}") from e
 

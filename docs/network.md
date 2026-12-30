@@ -74,7 +74,8 @@ LocaLM downloads something by itself only in these cases:
 
 - **In `allow` mode:** the embedding model for memory and Knowledge, or the speech model, when a task needs it. If you have not chosen
   an embedding model and another one is installed, LocaLM does not download its default. In `ask` mode such a task goes on without the
-  model; memory and Knowledge then search by words only.
+  model; memory and Knowledge then search by words only. Also an SDK that a .NET project names, when the coder's
+  [compile check](coder.md#compile-check) needs it.
 - **In `ask` and `allow` mode:**
   - the program that makes images, videos or music, with the first one you make
   - the missing vision part of a model you downloaded from Hugging Face, when LocaLM starts or lists models

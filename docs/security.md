@@ -299,6 +299,12 @@ A project from somebody else can contain things that run programs or steer the a
   - LocaLM's own look at a repository starts none of them. The question before a commit, a push or parallel sub-agents names them. For a
     push this includes the hooks of a target folder on this computer or on a network drive.
   - A run that nobody watches commits or pushes in such a repository only with `--yes`, or as a scheduled job that may run commands.
+- **Links to another computer.** A project can hold links to a network share, for example a `package.json` that really lies there.
+  LocaLM does not follow them when it reads the project by itself until you say yes. One question names them and the share, in a
+  terminal session and under **hooks** on the page, and `--trust-hooks` says yes. A new or changed link asks again. A job and `--ci`
+  ask nothing and use a yes you kept. Files left out this way are named once per session.
+- **C and C++ files:** on Windows the coder checks their syntax with the project's compiler. When an include leads to a share you did
+  not say yes to, the compiler is not started and the note names the share. An include that a macro names is not looked into.
 - **Network paths that the settings or build files of a project name**, for example a build folder on another computer, are not opened
   by LocaLM's own look at the project. If the git settings of a project lead there, LocaLM does not run git in it and says which setting it is. The share the
   project itself is on works as usual.

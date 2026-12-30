@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional, Union
 
 from . import languages
+from .data_guard import allowed_shares, follow_links
 from localm.pathsafe import is_unc_or_device_path
 
 from .marks import without_comments
@@ -113,13 +114,17 @@ def cannot_start(root: Path, tool: str, program: str, changed: Iterable[Path] = 
 
 def _dotnet_projects(root: Path) -> Iterator[tuple[Path, str]]:
     """Each .NET project of the solution in *root*, else one there or nearest below, and those it refers to, with its
-    text without comments and without what stands under a condition."""
+    text without comments and without what stands under a condition. One that lies on another computer, but on an
+    allowed share, is left out."""
     solutions = [_read(p) for p in root.glob("*.sln*")]
     left = [root / rel.replace("\\", "/") for text in solutions for rel in re.findall(r"[\"']([^\"'\n]+\.\w\wproj)[\"']", text)] or next(
         filter(None, (list(root.glob(f"{depth}*.??proj")) for depth in ("", "*/", "*/*/"))), [])
     seen = set()
     while left:
-        project = left.pop().resolve()
+        named = left.pop()
+        if follow_links(str(named), str(root), allowed_shares(str(named)))[0] is None:
+            continue
+        project = named.resolve()
         text = "" if project in seen else re.sub(
             r"<!--[\s\S]*?(?:-->|\Z)|<(ItemGroup|ImportGroup|When)\b[^<>]*\bCondition=[\s\S]*?(?:</\1>|\Z)", "", _read(project))
         seen.add(project)
@@ -127,9 +132,9 @@ def _dotnet_projects(root: Path) -> Iterator[tuple[Path, str]]:
         left += [project.parent / other.replace("\\", "/") for other in re.findall(r"<ProjectReference\b[^<>]*\bInclude=\"([^\"$]+)\"", text)]
 
 
-def sdk_to_download(root: Path) -> str:
-    """An SDK with a version that a .NET project of *root* takes from NuGet and that is not on this PC, else ""."""
-    return next(filter(None, (_missing_sdk(text, project.parent) for project, text in _dotnet_projects(root))), "")
+def sdks_to_download(root: Path) -> list[str]:
+    """The SDKs with a version that the .NET projects of *root* take from NuGet and that are not on this PC."""
+    return [sdk for project, text in _dotnet_projects(root) for sdk in _missing_sdks(text, project.parent)]
 
 
 def _not_restored(root: Path) -> str:
@@ -148,22 +153,27 @@ def _not_restored(root: Path) -> str:
 
 
 def _missing_sdk(text: str, folder: Path) -> str:
-    """An SDK with a version that the .NET project *text* in *folder* takes from NuGet and that is not on this PC, else ""."""
+    """The first of :func:`_missing_sdks`, else ""."""
+    return next(iter(_missing_sdks(text, folder)), "")
+
+
+def _missing_sdks(text: str, folder: Path) -> list[str]:
+    """The SDKs with a version that the .NET project *text* in *folder* takes from NuGet and that are not on this PC."""
     above, kept = [folder, *folder.parents], os.environ.get("NUGET_PACKAGES")
     text = re.sub(r"<!--[\s\S]*?(?:-->|\Z)", "", text).replace("'", '"')
     settings = "".join(map(_read, [file for one in above for file in one.glob("[Nn]u[Gg]et.[Cc]onfig")] + [file for one in (
         f"{os.environ.get('APPDATA') or '~'}/NuGet", "~/.nuget/NuGet", "~/.nuget/config") for file in Path(one).expanduser().rglob("*.[Cc]onfig")]))
     if os.environ.get("NUGET_FALLBACK_PACKAGES") or re.search("(?i)fallbackPackageFolders" + "|globalPackagesFolder" * (not kept), settings):
-        return ""
+        return []
     fixed = dict(re.findall(r'"([\w.-]+)"\s*:\s*"([^"]+)"', "".join(re.findall(
         r'"msbuild-sdks"\s*:\s*\{([^{}]*)\}', next(filter(None, (_read(one / "global.json") for one in above)), "")))))
     tags = [dict(re.findall(r'(?<!\w)(\w+)="([^"]*)"', tag)) for tag in re.findall(r"<(?:Sdk|Import)\b(?![^<>]*\bCondition=)[^<>]*>", text)]
     asked = [one.strip().partition("/")[::2] for named in re.findall(r'<Project\b[^<>]*?\bSdk="([^"]+)"', text) for one in named.split(";")]
     asked += [(tag.get("Sdk") or tag.get("Name", ""), tag.get("Version", "")) for tag in tags]
     end = r"(?<!\.0)(?:\.0)+(?=[-+]|$)|\+.*|(?<=\.)0+(?=\d)"       # what NuGet leaves out of the name of a package's folder, or adds
-    return next((f"{name} {version}" for name, version in ((name, version or fixed.get(name, "")) for name, version in asked)
-                 if re.fullmatch(r"[\w.-]+", name) and re.fullmatch(r"\d[\w.+-]*", version) and not name.startswith("Microsoft.NET.Sdk") and re.sub(end, "", version.lower())
-                 not in {re.sub(end, "", one.name.lower()) for one in (Path(kept or "~/.nuget/packages").expanduser() / name.lower()).glob("*")}), "")
+    return [f"{name} {version}" for name, version in ((name, version or fixed.get(name, "")) for name, version in asked)
+            if re.fullmatch(r"[\w.-]+", name) and re.fullmatch(r"\d[\w.+-]*", version) and not name.startswith("Microsoft.NET.Sdk") and re.sub(end, "", version.lower())
+            not in {re.sub(end, "", one.name.lower()) for one in (Path(kept or "~/.nuget/packages").expanduser() / name.lower()).glob("*")}]
 
 
 def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:

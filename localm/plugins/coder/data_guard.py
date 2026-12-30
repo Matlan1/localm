@@ -33,6 +33,7 @@ the shell half.
 from __future__ import annotations
 
 import errno
+import ntpath
 import os
 from pathlib import Path
 from typing import Iterable, Optional
@@ -193,32 +194,130 @@ def _leads_away(path: str, near: set[str], mapped: bool) -> bool:
             and os.path.splitdrive(path)[0].replace("/", "\\").lower() not in near)
 
 
+def share_of(path: str) -> str:
+    """The drive or network share *path* lies on, a share as ``\\\\server\\share``, "" for none. Only
+    the text is read."""
+    text = path.replace("/", "\\")
+    if text[:8].lower() in ("\\\\?\\unc\\", "\\??\\unc\\"):
+        text = "\\\\" + text[8:]
+    return ntpath.splitdrive(text)[0].rstrip("\\")
+
+
+def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
+                 mapped: bool = False) -> tuple[Optional[str], Optional[str]]:
+    """``(real, away)`` of *path* for the project at *root*, every link on the way read before
+    anything follows it. *real* is where the path ends up, with *away* None. *real* is None when
+    a link leads to the network or device path or mapped network drive *away* (a mapped drive is
+    followed with *mapped*), and both are None when the links go in a circle. The drives and
+    shares of :func:`_near_drives` and those in *allowed* (lower case) are followed."""
+    near = _near_drives(root)
+
+    def away(one: str) -> bool:
+        return _leads_away(one, near, mapped) and share_of(one).lower() not in allowed
+
+    for _hop in range(_MAX_LINK_HOPS):
+        if away(path) or away(path := os.path.abspath(path)):
+            return None, path
+        target = _first_link_target(path)
+        if target is None:
+            return path, None
+        path = target
+    return None, None
+
+
 def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
     """*path* with every link on the way replaced by its target, each read before
     anything follows it. None when one leads in a circle, to a network or device path or
     to a mapped network drive (allowed with *mapped*), other than those of
     :func:`_near_drives` for the project at *root*."""
-    near = _near_drives(root)
-    for _hop in range(_MAX_LINK_HOPS):
-        if _leads_away(path, near, mapped) or _leads_away(path := os.path.abspath(path), near, mapped):
-            return None
-        target = _first_link_target(path)
-        if target is None:
-            return path
-        path = target
-    return None
+    return follow_links(path, root, mapped=mapped)[0]
+
+
+# For each project root, the shares, in lower case, that its readers follow links to.
+_ALLOWED: dict[str, frozenset] = {}
+
+
+def allow_shares(root: str, shares: Iterable[str]) -> None:
+    """Let the readers of project files (:func:`near_path`) follow links of the project at *root*
+    to the *shares* (:func:`share_of`), and to no others."""
+    low = frozenset(share.lower() for share in shares)
+    for form in {os.path.normcase(os.path.abspath(root)), os.path.normcase(os.path.realpath(root))}:
+        if low:
+            _ALLOWED[form] = low
+        else:
+            _ALLOWED.pop(form, None)
+
+
+def allowed_shares(path: str) -> frozenset:
+    """The shares, in lower case, that *path* may lead to: those allowed for a project it lies
+    in, and for a path in a ``.localcoder`` folder above a project those of that project."""
+    if not _ALLOWED:
+        return frozenset()
+    full = os.path.join(os.path.normcase(os.path.abspath(path)), "")
+    above = os.path.join(full.partition(os.sep + ".localcoder" + os.sep)[0], "")
+    return frozenset(
+        share for root, shares in list(_ALLOWED.items())
+        if full.startswith(os.path.join(root, ""))
+        or above != full and os.path.join(root, "").startswith(above)
+        for share in shares)
+
+
+def far_links(root: str) -> list[tuple[str, str]]:
+    """The links of the project at *root* that lead to another computer, as sorted
+    ``(name relative to root, where it leads)``. Looked at are the entries of *root*, those of the
+    folders directly in it (``.localcoder``, ``src``, ``lib``, ``app`` and every other one that is
+    not hidden and that the project map does not skip), and ``.localcoder/config.toml`` in the folders above, as far as
+    the search for the project config goes. Only links are read; no other computer is contacted."""
+    from .indexer import _SKIP_DIRS
+    root = os.path.abspath(root)
+    found: dict[str, str] = {}
+
+    def away(path: str) -> bool:
+        """Whether *path* is not to be looked into, noting where it leads."""
+        try:
+            real, target = follow_links(path, root)
+        except (OSError, ValueError):
+            return True
+        share = share_of(target or "")
+        if share and not share.startswith(("\\\\.\\", "\\\\?\\")):
+            found[os.path.relpath(path, root).replace(os.sep, "/")] = target
+        return real is None
+
+    def look(folder: str, top: bool) -> None:
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if (entry.is_symlink() or entry.is_junction()) and away(entry.path):
+                        continue
+                    name = entry.name
+                    if (top and (name == ".localcoder" or not name.startswith(".") and name not in _SKIP_DIRS)
+                            and os.path.isdir(entry.path)):
+                        look(entry.path, False)
+        except OSError:
+            return
+
+    look(root, True)
+    folder = root
+    for _ in range(0 if ".localcoder" in found else 10):
+        config = os.path.join(folder, ".localcoder", "config.toml")
+        if away(config) or os.path.isfile(config) or os.path.dirname(folder) == folder:
+            break
+        folder = os.path.dirname(folder)
+    return sorted(found.items())
 
 
 class _NearPath(type(Path())):
-    """A path through which nothing reaches another computer by a link. Where
-    :func:`real_local` gives none for it, it reads as not being there: ``stat``, ``open``
+    """A path through which nothing reaches another computer by a link, but for the shares
+    allowed for it (:func:`allowed_shares`). Where :func:`follow_links` gives no real path for
+    it, it reads as not being there: ``stat``, ``open``
     and what is built on them raise FileNotFoundError or answer False, a folder lists
     nothing and ``resolve`` follows nothing. Paths made from it are of this class too.
     ``os.scandir`` and ``os.path`` functions given it follow as they always do."""
 
     def _near(self) -> None:
-        if real_local(str(self), os.path.dirname(os.path.abspath(str(self)))) is None:
-            raise FileNotFoundError(errno.ENOENT, "a link leads to another computer", str(self))
+        path = str(self)
+        if follow_links(path, os.path.dirname(os.path.abspath(path)), allowed_shares(path))[0] is None:
+            raise FileNotFoundError(errno.ENOENT, "a link leads to another computer", path)
 
     def _is_near(self) -> bool:
         try:

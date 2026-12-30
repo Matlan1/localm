@@ -341,6 +341,7 @@ class Agent(
         self.checks_folder: Path = cwd if parent is None else parent.checks_folder
         self.typed_verify = getattr(parent, "typed_verify", None)
         self.checks_session: dict[str, bool] = {}
+        self.checks_sdks: dict[str, list] = {}      # what the question of each answer named as downloads
         self.checks_asker: Any = None
         self.checks_unanswered = False
         self.verify_max_retries = verify_max_retries
@@ -1035,12 +1036,26 @@ class Agent(
         applied = self._apply_project_files(interactive)
         applied = self._apply_own_items() or applied
         applied = self._sync_notes() or applied
+        self._say_left_out(interactive)
         shown = interactive or self.on_event is not None
         if shown and "_notes_said" in self.__dict__ and (notes := self.notes_news()):
             if self.on_event is None:
                 print_info(notes[2])
             self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return applied
+
+    def _say_left_out(self, interactive: bool) -> None:
+        """Say, once for each folder of the session, which links to another computer were
+        not followed; the line stays in ``links_left_out``."""
+        looked = self.__dict__.setdefault("_left_out_looked", set())
+        if self.parent is not None or self.cwd in looked:
+            return
+        looked.add(self.cwd)
+        from ..hook_trust import left_out_line
+        if line := left_out_line(self.cwd):
+            self.links_left_out = line
+            _agent.print_warning(line, to_stderr=not interactive)
+            self._emit("info", text=line)
 
     def _take_project_demands(self) -> None:
         """Let the tools that must always ask in the current folder's project ask, in place
