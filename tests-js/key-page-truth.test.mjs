@@ -20,7 +20,7 @@ const NEEDS = [[/^\/api\/(load-notices|setup-card|gpus|vram-estimate|media\/runt
   [/^\/api\/voice\//, "voice"], [/^\/api\/memory/, "memory"], [/^\/api\/rag\//, "rag"]];
 const PLUGINS = ["chat", "image", "music", "video", "web", "memory", "voice", "rag"];
 
-async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, answers = true, models = {} } = {}) {
+async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, answers = true, models = {}, view = "" } = {}) {
   const owner = rights === "owner", has = (r) => owner || rights.includes(r);
   const refused = [], asked = [];
   const J = (data, status = 200) => ({ ok: status < 400, status, statusText: "", json: async () => data,
@@ -45,6 +45,7 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
   } });
   Object.defineProperty(window.navigator, "languages", { value: languages });
   for (const [k, v] of Object.entries(stored)) window.localStorage.setItem(k, v);
+  if (view) window.showView(view);
   await wait(400);
   const $ = (id) => window.document.getElementById(id);
   const type = (text) => { $("chat-input").value = text; $("chat-input").dispatchEvent(new window.Event("input", { bubbles: true })); };
@@ -167,4 +168,10 @@ test("an unknown stored choice counts as none, and the help in Settings says whe
   assert.equal(lang(), "de");
   assert.match($("lang-help").textContent, /^Die Sprache dieser Seite\. Mit diesem Schl/);
   assert.match((await open("owner")).$("lang-help").textContent, /^The language the interface is shown in\./);
+});
+
+test("Settings opened with the page asks for nothing before the rights are known", async () => {
+  const { refused } = await open(["chat", "config:read"], { view: "settings" });
+  assert.deepEqual(refused, []);
+  assert.ok((await open("owner", { view: "settings" })).asked.some((a) => a.startsWith("GET /api/vram-estimate")));
 });
