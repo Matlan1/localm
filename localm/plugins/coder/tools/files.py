@@ -31,6 +31,7 @@ from ..said_paths import as_told, quoted
 from .base import (
     DONE, NOTHING, RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
     because,
+    RESTRICTED_CONFIGURED_MEMORY_MESSAGE, _is_configured_memory,
     has_other_hard_link, inside_unwritable_dir, unwritable_component,
     unwritable_file_name, unwritable_redirects,
 )
@@ -2943,8 +2944,9 @@ def tool_search_replace(
     _restricted:
         Set by the dispatcher for a restricted session. A matching file inside a
         ``RESTRICTED_UNWRITABLE_DIRS`` directory, in a folder such an entry
-        redirects to, or with another hard link is left unchanged and listed
-        in the output; when every match is such a file, the call is an error.
+        redirects to, with another hard link, or named by the project config's
+        ``memory_file`` is left unchanged and listed in the output; when every
+        match is such a file, the call is an error.
     _allowed:
         The check of what the session may see. Files it says no to are left out and counted,
         except those it ``hides``, which the answer says nothing about.
@@ -2981,6 +2983,8 @@ def tool_search_replace(
     joined_files: set[Path] = set()
     unreadable: list[str] = []  # files we could not read; a replacement may be left partial
     locked: list[str] = []      # matching files a restricted session may not change
+    memory_locked: list[str] = []  # the same, for the file named by memory_file
+    memory_memo: dict = {}
     redirects: Optional[tuple[Path, ...]] = None
     if _restricted:
         try:
@@ -3058,6 +3062,9 @@ def tool_search_replace(
                 or (fp.exists() and has_other_hard_link(fp.resolve()))):
             locked.append(str(rel))
             continue
+        if _restricted and _is_configured_memory(cwd, fp.resolve(), memory_memo):
+            memory_locked.append(str(rel))
+            continue
         cut = _refusal_reason(fp, text, new_text, syntax=False)
         if cut:
             return ToolResult.error(
@@ -3118,11 +3125,15 @@ def tool_search_replace(
             f"\n[NOT replaced in {len(locked)} matching file(s): "
             f"{RESTRICTED_UNWRITABLE_MESSAGE}: {shown}]"
         )
+    if memory_locked:
+        locked_note += (
+            f"\n[NOT replaced in {', '.join(memory_locked[:20])}: "
+            f"{RESTRICTED_CONFIGURED_MEMORY_MESSAGE}]")
 
     if not changes:
         if binary:
             return ToolResult.error(f"search_replace changed nothing.{unreadable_note}{locked_note}{oversized_note}")
-        if locked:
+        if locked or memory_locked:
             return ToolResult.error(
                 f"search_replace changed nothing.{locked_note}{oversized_note}{unreadable_note}")
         if unchanged:

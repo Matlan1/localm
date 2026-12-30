@@ -1376,6 +1376,20 @@ def _require_runnable(cmd, klass: str) -> None:
                f"localm folder to repair the install, then update again")
 
 
+def uv_download_refusal() -> Optional[str]:
+    """Why the network policy keeps an update or a repair from downloading uv, else None.
+    Under ``net_mode = off`` the update channel's own exemption
+    (``update_ignore_net_policy``) and ``net_allow_model_downloads`` let it through."""
+    from localm.netpolicy import NetworkPolicyError, check_url, network_mode
+    if network_mode() == "off" and _net_policy_allows_update_check():
+        return None
+    try:
+        check_url("https://github.com/astral-sh/uv/releases/", allow_when_off=True)
+    except NetworkPolicyError as e:
+        return f"uv was not downloaded: {e}"
+    return None
+
+
 def _require_deps_source(tree: Path) -> None:
     """Refuse, before anything is swapped, a dependency step the build at *tree*
     cannot run: it has no ``uv.lock``, or the network policy refuses the package
@@ -1411,6 +1425,11 @@ def _uv_for_deps(target: Path) -> str:
     if found:
         return found
     searched = uv_tool.describe_search(target)
+    refused = uv_download_refusal()
+    if refused:
+        raise LocalmError(
+            "this update needs uv to reinstall the dependencies, and uv could not be found or installed",
+            reason=f"looked for uv in: {searched}. {refused}")
     try:
         installed = uv_tool.bootstrap_uv(target)
         _record_contained_uv(target, installed)

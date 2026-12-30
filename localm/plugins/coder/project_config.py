@@ -78,7 +78,8 @@ KEYS: dict[str, str] = {
 
 def find_project_config(cwd: Path) -> Path | None:
     """Walk up from cwd looking for .localcoder/config.toml."""
-    current = cwd.resolve()
+    from .data_guard import near_path
+    current = near_path(cwd).resolve()
     for _ in range(10):   # cap the walk
         candidate = current / _CONFIG_NAME
         if candidate.is_file():
@@ -115,7 +116,8 @@ def read_project_config_file(path: Path) -> dict[str, Any]:
                 f"{path}: no TOML parser is available to read it", path) from e
 
     try:
-        with open(path, "rb") as f:
+        from .data_guard import near_path
+        with near_path(path).open("rb") as f:
             raw = tomllib.load(f)
     except Exception as e:
         raise ProjectConfigUnreadable(f"{path}: {e}", path) from e

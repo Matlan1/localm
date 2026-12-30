@@ -312,3 +312,14 @@ test("hw-stats: a card that reports its own load shows it in its row", () => {
   assert.deepEqual(text.slice(2), ["GPU 0: 87%", "20.0/24.0 GB", "GPU 1", "2.0/24.0 GB"],
     "card 0 carries its load, card 1 (no reading) keeps its plain name");
 });
+
+test("hw-stats: a card without a number is called by its maker, with its name on hover", () => {
+  const { window } = loadApp({ fetchImpl: goodFetch() });
+  const stats = JSON.parse(JSON.stringify(MULTI));
+  Object.assign(stats.vram.devices[1], { index: null, label: "AMD", name: "AMD Radeon RX 7600", gpu_percent: 12 });
+  window.renderHwStats(stats);
+  const spans = [...window.document.querySelectorAll("#hw-stats span")].slice(2);
+  assert.deepEqual(spans.map((s) => s.textContent), ["GPU 0", "20.0/24.0 GB", "AMD: 12%", "2.0/24.0 GB"]);
+  assert.deepEqual(spans.map((s) => s.title), ["", "", "AMD Radeon RX 7600: 12%", ""]);
+  assert.equal(spans[2].getAttribute("aria-label"), "AMD Radeon RX 7600: 12%");
+});

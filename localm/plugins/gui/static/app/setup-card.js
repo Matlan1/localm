@@ -181,6 +181,7 @@ async function _restart() {
   const said = await _postSetup({ restart: true });
   if (said.status !== "restarting") return;
   _mark();
+  window.__localmAskedRestart = true;
   window.onServerUnreachable?.({ priorInstanceId: before?.instance_id, wait: said.wait });
 }
 

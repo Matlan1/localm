@@ -342,3 +342,58 @@ def test_require_auth_no_key_fails_closed_even_with_forged_cookie(tmp_path, monk
         assert c.get("/v1/models").status_code == 401
         c.cookies.set(SESSION_COOKIE, "forged-value")
         assert c.get("/v1/models").status_code == 401
+
+
+def test_a_sign_in_whose_key_is_replaced_while_it_is_stored_does_not_sign_in(client, monkeypatch):
+    from localm import sessions
+    create = sessions.create
+
+    def replaced_first(**kwargs):
+        os.environ["LOCALM_API_KEY"] = "the-new-owner-key-0123456789"
+        sessions.revoke_all()
+        return create(**kwargs)
+
+    monkeypatch.setattr(sessions, "create", replaced_first)
+
+    signed = _login(client)
+
+    assert signed.status_code == 401, signed.text
+    assert not _set_cookies(signed)
+    assert not sessions.any_stored()
+    assert client.get("/api/session").json()["authed"] is False
+
+
+def test_a_sign_in_kept_its_key_stays_signed_in_across_a_later_new_key(client):
+    assert _login(client).status_code == 200
+
+    os.environ["LOCALM_API_KEY"] = "the-new-owner-key-0123456789"
+
+    assert client.get("/api/session").json()["authed"] is True
+
+
+def test_a_sign_in_whose_key_is_replaced_right_after_its_check_does_not_sign_in(client, monkeypatch):
+    from localm import auth, sessions
+    checked = auth.key_grant
+
+    def replaced_after(*args, **kwargs):
+        grant = checked(*args, **kwargs)
+        monkeypatch.setenv("LOCALM_API_KEY", "the-new-owner-key-0123456789")
+        return grant
+
+    monkeypatch.setattr(auth, "key_grant", replaced_after)
+
+    signed = _login(client)
+
+    assert signed.status_code == 401, signed.text
+    assert not _set_cookies(signed)
+    assert not sessions.any_stored()
+
+
+def test_a_named_key_signs_in(client):
+    from localm import auth
+    device = auth.create_key("phone", ["chat"])["key"]
+
+    signed = _login(client, device)
+
+    assert signed.status_code == 200, signed.text
+    assert client.get("/api/session").json()["authed"] is True

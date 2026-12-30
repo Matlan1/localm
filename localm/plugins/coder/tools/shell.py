@@ -453,6 +453,7 @@ def tool_run_shell(
     timeout: int | None = None,
     _privacy: bool = False,
     _cancel=None,
+    _offline_git: bool = False,
 ) -> ToolResult:
     """
     Execute a shell command and wait for it to finish.
@@ -466,7 +467,8 @@ def tool_run_shell(
 
     In privacy mode (``_privacy=True``) the subprocess environment has
     shell-history variables zeroed. ``_cancel`` is the run's cancel check: once
-    it answers True the command is killed and reported as cancelled.
+    it answers True the command is killed and reported as cancelled. With
+    ``_offline_git`` git downloads no missing objects of a partial clone.
     """
     try:
         shell_cmd = _shell_argv(command)
@@ -476,6 +478,9 @@ def tool_run_shell(
 
     from ..testresults import NONE, NOT_BUILT, UNSURE, english_env, read_failed, read_run
     env = english_env(command, env)
+    if _offline_git:
+        from .git import NO_LAZY_FETCH
+        env = {**(os.environ if env is None else env), **NO_LAZY_FETCH}
     from ..testcalls import entered_folder, is_test_command, runs_tests
     from ..testrunners import TEST_IDLE_TIMEOUT_S
     idle = None
@@ -1244,8 +1249,10 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     ``package.json`` without a ``test`` script and Python seen only weakly
     (see :func:`_python_evidence`) are used only when nothing else fits; a
     Python language choice counts any Python evidence as strong."""
+    from ..data_guard import near_path
     from ..testrunners import (NotRunnable, build_plan, chosen_kinds, preferred_order,
                                present_kinds)
+    cwd = near_path(cwd)
     build = present_kinds(cwd)
     python = _python_evidence(cwd)
     if python == "weak" and "python" in chosen_kinds(cwd):

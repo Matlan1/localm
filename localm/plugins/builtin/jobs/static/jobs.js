@@ -585,6 +585,7 @@ export function register(ctx) {
       if (r.answered_by) {
         item.appendChild(el("div", "job-meta sub", tr("jobs.answeredBy", { model: r.answered_by })));
       }
+      if (r.no_web) item.appendChild(el("div", "job-meta sub", tr("jobs.noWebRight")));
       if (r.routing) item.appendChild(el("div", "job-meta sub job-routing", r.routing));
       body.appendChild(item);
     }

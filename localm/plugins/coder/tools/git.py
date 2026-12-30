@@ -52,6 +52,53 @@ def git_argv(*args: str, config: tuple[str, ...] = ()) -> list[str]:
     return [*argv, *args]
 
 
+# In a partial clone git downloads objects it is missing. git 2.45 and newer leave
+# them out under this variable.
+NO_LAZY_FETCH = {"GIT_NO_LAZY_FETCH": "1"}
+_LEFT_OUT = ("lazy fetching disabled", "from promisor remote", "fatal: Cannot read blob")
+_git_numbers: list[tuple[int, int]] = []
+
+
+def _stops_lazy_fetch() -> bool:
+    """Whether the installed git honours :data:`NO_LAZY_FETCH`. False when its version cannot be read."""
+    if not _git_numbers:
+        said = run_subprocess(["git", "--version"], Path(__file__).parent, timeout=10)
+        found = re.search(r"(?<!\d)(\d++)\.(\d++)", str(said.stdout or ""))
+        if found is None:
+            return False
+        _git_numbers.append((int(found[1]), int(found[2])))
+    return _git_numbers[0] >= (2, 45)
+
+
+def partial_clone(cwd: Path) -> bool:
+    """Whether the repository git uses at *cwd* is a partial clone."""
+    from .. import shell_guard
+    try:
+        return any(key in ("promisor", "partialclone")
+                   for _section, _name, key, _value in shell_guard._git_settings(str(cwd)))
+    except (OSError, ValueError):
+        return False
+
+
+def downloads_unasked(cwd: Path) -> bool:
+    """Whether git at *cwd* may download objects for a command that only reads, although
+    the network mode is not ``allow``: a partial clone with a git older than 2.45."""
+    from localm.netpolicy import network_mode
+    return network_mode() != "allow" and not _stops_lazy_fetch() and partial_clone(cwd)
+
+
+def left_objects_out(cwd: Path, output: str) -> bool:
+    """Whether *output* of a git command run at *cwd* under :data:`NO_LAZY_FETCH` says
+    that objects of a partial clone were missing."""
+    return any(said in output for said in _LEFT_OUT) and partial_clone(cwd)
+
+
+def _read_env() -> Optional[dict]:
+    """The environment of a git read tool: without downloads unless the network mode is ``allow``."""
+    from localm.netpolicy import network_mode
+    return None if network_mode() == "allow" else {**os.environ, **NO_LAZY_FETCH}
+
+
 def git_env(env: Optional[dict] = None) -> dict:
     """Environment for a hardened git: *env* (default ``os.environ``) copied,
     with program-naming variables removed. The system and global config stay in
@@ -240,6 +287,10 @@ def _refuse_risky(cwd: Path, name: str, path: str = "",
         return ToolResult.error(_NO_GIT_FAR if restricted else far)
     if repo_runs_programs(cwd):
         return ToolResult.error(f"{name} {_RISKY_REFUSAL}")
+    if name != "git status" and downloads_unasked(cwd):
+        return ToolResult.error(
+            f"{name} was not run: this is a partial clone, and a git older than 2.45 cannot be "
+            "kept from downloading. The same command through run_shell asks first.")
     return None
 
 
@@ -378,6 +429,9 @@ def tool_git_status(cwd: Path, _restricted: bool = False) -> ToolResult:
     if refused is not None:
         return refused
     args = ["status", "--short", "--branch"]
+    # Finding renames reads file contents.
+    if downloads_unasked(cwd):
+        args.append("--no-renames")
     extra: dict = {}
     if _restricted:
         words = _restricted_words(_project_prefix(cwd))
@@ -389,7 +443,7 @@ def tool_git_status(cwd: Path, _restricted: bool = False) -> ToolResult:
         if specs:
             args += ["--", *specs]
         extra = {"config": _RESTRICTED_GIT_CONFIG, "words": words}
-    out, ok = _git(cwd, *args, **extra)
+    out, ok = _git(cwd, *args, env=_read_env(), **extra)
     return ToolResult(ok=ok, output=out, summary=f"git status ({len(out.splitlines())} lines)")
 
 
@@ -430,7 +484,7 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False,
         extra = {"config": _RESTRICTED_GIT_CONFIG, "words": words}
     if specs:
         args += ["--", *specs]
-    out, ok = _git(cwd, *args, timeout=15, **extra)
+    out, ok = _git(cwd, *args, timeout=15, env=_read_env(), **extra)
     if ok and path and specs and out == "(no output)" and _path_unknown(cwd, path, specs[0]):
         return ToolResult.error(_PATH_UNKNOWN.format(path=path))
     out, trunc = _truncate(out)
@@ -459,7 +513,7 @@ def tool_git_log(cwd: Path, n: int = 10, path: str = "",
         extra = {"words": words}
     if specs:
         args += ["--", *specs]
-    out, ok = _git(cwd, *args, config=config, **extra)
+    out, ok = _git(cwd, *args, config=config, env=_read_env(), **extra)
     if (ok and path and specs and out == "(no output)"
             and _path_unknown(cwd, path, specs[0], config)):
         return ToolResult.error(_PATH_UNKNOWN.format(path=path))

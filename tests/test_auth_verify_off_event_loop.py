@@ -214,7 +214,7 @@ def test_session_login_derives_the_key_identity_off_the_event_loop(keyed_app):
             patch.object(auth, "_hash_key", fake_hash):
         waited, resp = asyncio.run(_request_with_a_concurrent_coroutine(
             keyed_app, "POST", "/api/session", json={"key": SECRET}))
-    assert calls == [False], (
+    assert calls and not any(calls), (
         "auth._hash_key was not called, or was called on the event loop, from "
         f"POST /api/session (on_loop flags: {calls})")
     assert waited < BLOCK_S * 0.5

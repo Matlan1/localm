@@ -14,7 +14,7 @@ import os
 import re
 import shlex
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Union
+from typing import Callable, Iterable, Iterator, Optional, Union
 
 from . import languages
 from localm.pathsafe import is_unc_or_device_path
@@ -111,9 +111,9 @@ def cannot_start(root: Path, tool: str, program: str, changed: Iterable[Path] = 
     return ""
 
 
-def _not_restored(root: Path) -> str:
-    """A package that a .NET project of the solution in *root*, else one there or nearest below, or one it refers to names
-    without a condition and that its last restore did not bring."""
+def _dotnet_projects(root: Path) -> Iterator[tuple[Path, str]]:
+    """Each .NET project of the solution in *root*, else one there or nearest below, and those it refers to, with its
+    text without comments and without what stands under a condition."""
     solutions = [_read(p) for p in root.glob("*.sln*")]
     left = [root / rel.replace("\\", "/") for text in solutions for rel in re.findall(r"[\"']([^\"'\n]+\.\w\wproj)[\"']", text)] or next(
         filter(None, (list(root.glob(f"{depth}*.??proj")) for depth in ("", "*/", "*/*/"))), [])
@@ -123,9 +123,21 @@ def _not_restored(root: Path) -> str:
         text = "" if project in seen else re.sub(
             r"<!--[\s\S]*?(?:-->|\Z)|<(ItemGroup|ImportGroup|When)\b[^<>]*\bCondition=[\s\S]*?(?:</\1>|\Z)", "", _read(project))
         seen.add(project)
+        yield project, text
+        left += [project.parent / other.replace("\\", "/") for other in re.findall(r"<ProjectReference\b[^<>]*\bInclude=\"([^\"$]+)\"", text)]
+
+
+def sdk_to_download(root: Path) -> str:
+    """An SDK with a version that a .NET project of *root* takes from NuGet and that is not on this PC, else ""."""
+    return next(filter(None, (_missing_sdk(text, project.parent) for project, text in _dotnet_projects(root))), "")
+
+
+def _not_restored(root: Path) -> str:
+    """A package that a .NET project of *root* (:func:`_dotnet_projects`) names without a condition and that its last
+    restore did not bring, or an SDK of theirs that is not on this PC."""
+    for project, text in _dotnet_projects(root):
         if missing := _missing_sdk(text, project.parent):
             return missing
-        left += [project.parent / other.replace("\\", "/") for other in re.findall(r"<ProjectReference\b[^<>]*\bInclude=\"([^\"$]+)\"", text)]
         assets = _read(project.parent / "obj" / "project.assets.json")
         for name, version in re.findall(r"<PackageReference\b(?![^<>]*\bCondition=)[^<>]*?\bInclude=\"([^\"$]+)\"(?:[^<>]*?\bVersion=\"([\w.+-]+)\")?",
                                         text) if assets else ():
@@ -138,6 +150,7 @@ def _not_restored(root: Path) -> str:
 def _missing_sdk(text: str, folder: Path) -> str:
     """An SDK with a version that the .NET project *text* in *folder* takes from NuGet and that is not on this PC, else ""."""
     above, kept = [folder, *folder.parents], os.environ.get("NUGET_PACKAGES")
+    text = re.sub(r"<!--[\s\S]*?(?:-->|\Z)", "", text).replace("'", '"')
     settings = "".join(map(_read, [file for one in above for file in one.glob("[Nn]u[Gg]et.[Cc]onfig")] + [file for one in (
         f"{os.environ.get('APPDATA') or '~'}/NuGet", "~/.nuget/NuGet", "~/.nuget/config") for file in Path(one).expanduser().rglob("*.[Cc]onfig")]))
     if os.environ.get("NUGET_FALLBACK_PACKAGES") or re.search("(?i)fallbackPackageFolders" + "|globalPackagesFolder" * (not kept), settings):

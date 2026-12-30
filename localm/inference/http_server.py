@@ -67,6 +67,7 @@ from localm.inference.inference_gate import InferenceGate, exclusively, set_capa
 from localm.inference.routing_latch import RoutingLatch
 from localm.inference.stop_sequences import StopFilter, apply_stop_matched
 from localm.inference.tool_calling import RunWatch, ToolCallStream
+from localm.inference.tool_request import ToolRequest
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
@@ -397,6 +398,41 @@ def _loaded_gpu_index(name: Optional[str]) -> Optional[int]:
     return idx if isinstance(idx, int) and not isinstance(idx, bool) else None
 
 
+def loaded_card(name: Optional[str]) -> Optional[dict]:
+    """``{"index", "name"}`` of the one card loaded model *name* lies on, on a computer with
+    several; None on one card, also beside graphics inside the processor, and when it is not
+    recorded. ``name`` is "" when the runtime or
+    the last reading numbers the cards its own way."""
+    from localm.discover import _native_gpu_index_space_is_opaque, _own_numbering, last_known_gpus
+    index, cards = _loaded_gpu_index(name), last_known_gpus()
+    if index is None or sum(g.get("integrated") is not True for g in cards) < 2:
+        return None
+    card = next((g for g in cards if g.get("index") == index), {})
+    other = _native_gpu_index_space_is_opaque() or any(_own_numbering(g) for g in cards)
+    return {"index": index, "name": "" if other else card.get("name") or ""}
+
+
+def _loaded_gpu_indices() -> Optional[list]:
+    """Every GPU the loaded chat models lie on, [] when all of them lie on the CPU, or
+    None when one of them does not say where it lies or none is loaded."""
+    cards: set = set()
+    loaded = [e for e in list(_engines.values()) if getattr(e, "loaded", False)]
+    for engine in loaded:
+        backend = getattr(engine, "_backend", None)
+        split = getattr(backend, "applied_gpu_split", None)
+        alone = getattr(backend, "load_gpu_index", None)
+        placement = getattr(engine, "gpu_placement", None)
+        if isinstance(placement, dict) and placement.get("gpu_layers_offloaded") == 0:
+            continue
+        if isinstance(split, dict):
+            cards.update(d["index"] for d in split["devices"])
+        elif type(alone) is int:
+            cards.add(alone)
+        else:
+            return None
+    return sorted(cards) if loaded else None
+
+
 def _loaded_model_identities() -> list:
     """Every loaded chat model as ``{"name", "path", "size", "sha256"}`` for this
     instance's GPU status (``models``, see _gpu_status). ``path`` is the resolved model file or
@@ -419,7 +455,10 @@ def _gpu_status() -> Optional[dict]:
     """This instance's live coordination status, served to sibling instances on
     ``GET /v1/instances/status`` and read by the in-process VRAM-holder hint:
     ``{instance_id, pid, port, host, scheme, root_dir, model, models,
-    vram_estimate_bytes, gpu_index, media}``. None when this instance does not
+    vram_estimate_bytes, gpu_index, gpu_indices, media}``: ``gpu_index`` the card of the
+    active model or the main one, ``gpu_indices`` every card the loaded models lie on (all this
+    instance may load on when a model does not say where it lies, ``gpu_index`` alone when they
+    lie on the CPU). None when this instance does not
     coordinate (``_gpu_coord`` unset: a plain test app or an ``--isolated`` run).
 
     Blocking: sizes the loaded model files and may probe the GPU driver for the
@@ -439,6 +478,9 @@ def _gpu_status() -> Optional[dict]:
         gpu_index = _loaded_gpu_index(model)
         if gpu_index is None:
             gpu_index = _current_gpu_index()
+        cards = _loaded_gpu_indices()
+        if cards is None:
+            cards = sorted(_load_gpu_indices(gpus=[]))
         return {
             "instance_id": coord["instance_id"],
             "pid": _os.getpid(),
@@ -450,6 +492,7 @@ def _gpu_status() -> Optional[dict]:
             "models": _loaded_model_identities(),
             "vram_estimate_bytes": vram_bytes,
             "gpu_index": gpu_index,
+            "gpu_indices": cards or [gpu_index],
             "media": loaded_native_media_runtimes(),
         }
     except Exception as e:
@@ -458,13 +501,14 @@ def _gpu_status() -> Optional[dict]:
         return None
 
 
-def _load_gpu_indices() -> set:
+def _load_gpu_indices(gpus: Optional[list] = None) -> set:
     """Every device whose free VRAM this instance's next model load can actually
     USE - the whole configured split when one resolves to 2+ devices, else the
     GPUs llama.cpp's default split spreads a GGUF load over
     (``discover.implicit_split_gpus`` on the last reading, the devices
     ``_switch_probe_vram`` sums), else the one device ``_current_gpu_index``
-    names. Never probes beyond ``resolve_gpu_split``'s own reading.
+    names. Never probes beyond ``resolve_gpu_split``'s own reading, which *gpus* replaces
+    ([]: the configured numbers are taken unchecked, without a probe).
 
     NOT ``{_current_gpu_index()}``: that is an IDENTITY answer ("which one device
     is primary"), and resolve_main_gpu_index(None) returns 0 for an unconfigured
@@ -474,23 +518,15 @@ def _load_gpu_indices() -> set:
     this instance's own second split device, turning a cooperative unload into a
     503. This is the capacity-vs-identity distinction the raw-accessor guard in
     scripts/check_hygiene.py enforces.
-
-    Known limitation: a registry entry
-    advertises ONE ``gpu_index`` per instance (see _gpu_status), so a
-    SPLIT peer is represented only by its main device. A split peer whose main
-    device is outside our set is therefore still skipped even though it may hold
-    VRAM on a device we do use. Widening the entry to a device LIST is a registry
-    schema change, out of scope here; the effect is a missed cooperation
-    opportunity (the pre-existing 503), never a wrong yank."""
+    """
     try:
         from localm.config import load_config
-        from localm.discover import llama_settings, resolve_gpu_split
+        from localm.discover import implicit_split_gpus, llama_settings, resolve_gpu_split
         cfg = llama_settings(load_config())
         pairs = resolve_gpu_split(cfg.get("gpu_split_indices"),
-                                  cfg.get("gpu_split_ratios"))
+                                  cfg.get("gpu_split_ratios"), gpus=gpus)
         if len(pairs) >= 2:
             return {idx for idx, _ratio in pairs}
-        from localm.discover import implicit_split_gpus
         kept = implicit_split_gpus(cfg)
         if kept is not None:
             return {d.get("index") for d in kept}
@@ -563,8 +599,7 @@ def _attempt_cooperative_unload(*, needed_bytes: Optional[int] = None,
     if asked is not None:
         holders = [p for p in holders if p.get("instance_id") not in asked]
     my_gpus = _load_gpu_indices()
-    holders = [p for p in holders
-               if p.get("gpu_index") is None or p.get("gpu_index") in my_gpus]
+    holders = [p for p in holders if gpu_registry.lies_on(p, my_gpus)]
     if not holders:
         return False
 
@@ -2296,8 +2331,7 @@ def _peer_model_names() -> list:
         return []
     my_gpus = _load_gpu_indices()
     return [f"'{peer.get('model')}' (port {peer.get('port')})" for peer in peers
-            if peer.get("model") and (peer.get("gpu_index") is None
-                                      or peer.get("gpu_index") in my_gpus)]
+            if peer.get("model") and gpu_registry.lies_on(peer, my_gpus)]
 
 
 def _same_model_peer_names(name: str) -> list:
@@ -2743,7 +2777,7 @@ def _peer_vram_holds() -> Optional[list]:
     for peer in peers:
         if not peer.get("model"):
             continue
-        if peer.get("gpu_index") is not None and peer.get("gpu_index") not in my_gpus:
+        if not gpu_registry.lies_on(peer, my_gpus):
             continue
         estimate = peer.get("vram_estimate_bytes")
         out.append(estimate if type(estimate) is int and estimate > 0 else 0)
@@ -3191,8 +3225,15 @@ def _describe_load_placement(name: str, engine, evictions=()) -> str:
     parts = [f"loaded '{name}': {where}"]
     if sizing:
         detail = f"n_ctx {sizing.get('n_ctx')}"
-        if sizing.get("mode") == "auto" and sizing.get("free_bytes") is not None:
-            mb = 1024 ** 2
+        mb = 1024 ** 2
+        if sizing.get("devices"):
+            detail += ", planned " + ", ".join(
+                f"GPU {d['index']} ({d['name']}): {d['layers']} layers"
+                f"{' and the output' if d['output'] else ''}, ~{d['need_bytes'] // mb} of "
+                f"{d['free_bytes'] // mb} MB free" for d in sizing["devices"])
+            if sizing.get("cause"):
+                detail += f" - {sizing['cause']}"
+        elif sizing.get("mode") == "auto" and sizing.get("free_bytes") is not None:
             need = (sizing.get("model_bytes", 0) + sizing.get("kv_bytes", 0)
                     + sizing.get("overhead_bytes", 0))
             detail += (f", sized against {sizing['free_bytes'] // mb} MB free VRAM"
@@ -5368,7 +5409,11 @@ def start_session(request, response, *, key_hash: Optional[str], **snapshot) -> 
     mint a session (``sessions.create`` with *key_hash* and *snapshot*), set its
     cookie on *response* and delete the cookies of the ended ones. Returns the
     session id. Raises a 503 ``HTTPException``, with no session made, when the
-    presented sessions could not be ended or the new one not stored. Blocking."""
+    presented sessions could not be ended or the new one not stored, and a 401
+    one, with the new session ended and no cookie set, when the key is no longer
+    accepted after the session was stored: with *owner_key_minted*, *key_hash*
+    is not that of the owner key in effect, else *key_hash* names a key that
+    :func:`_valid_session` would refuse. Reads no session store. Blocking."""
     from localm import sessions
     presented = _presented_session_cookies(request)
     _own, other = _session_cookie_names(request)
@@ -5387,6 +5432,23 @@ def start_session(request, response, *, key_hash: Optional[str], **snapshot) -> 
         _dbg.warning("could not store a browser login (%s)", e)
         raise HTTPException(503, "The login could not be stored, so this browser was "
                                  "not signed in. Try again.") from e
+    # The key is read again after the session is stored. A session stamped as
+    # the owner key's passes _valid_session without a look at the key, so its
+    # key is compared here.
+    if snapshot.get("owner_key_minted"):
+        from localm.auth import _hash_key, ct_equal, get_api_key
+        owner = get_api_key()
+        refused = not (owner and key_hash and ct_equal(key_hash, _hash_key(owner)))
+    else:
+        from localm.auth import grant_for_key_hash
+        rec = {"scopes": list(snapshot.get("scopes") or ()), "key_hash": key_hash}
+        refused = (not _session_exempt_from_key_recheck(rec)
+                   and grant_for_key_hash(key_hash) is None)
+    if refused:
+        sessions.revoke(sid)
+        from localm.debuglog import logger as _dbg
+        _dbg.warning("a browser login was not kept: its key was replaced or removed meanwhile")
+        raise HTTPException(401, "Invalid API key")
     _set_session_cookie(request, response, sid,
                         [n for n, v in presented.items() if v in ended])
     return sid
@@ -6808,6 +6870,7 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     # The teardown lets loads run again when it does not end the process; this
     # one does, so nothing may start one from before the teardown to the exit.
     PROCESS_ENDING.set()
+    _say_step("stopping")
     # A restart that has written its record does not start the server again.
     try:
         from localm import bugreport, restart_record
@@ -6819,6 +6882,7 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
         end_process(0)
     finally:
         PROCESS_ENDING.clear()  # reached only when a test stubs the exit
+        _say_step(None)
 
 
 def _request_shutdown(delay: float = 0.25, *,
@@ -7061,6 +7125,29 @@ _RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0)
 _stops_at_restart: Optional[int] = None
 #: Held while a restart is under way: a second one returns at once.
 _restart_running = threading.Lock()
+#: What the restart or stop under way is doing, said by /api/live and /whoami: "unloading",
+#: "card", "repair", "parts", "rollback", "restart", "update" or "stopping"; None outside one.
+restart_step: Optional[str] = None
+#: Set in the process a restart starts after a refused or died start: how many it took.
+_RESTART_TRIES_ENV = "LOCALM_RESTART_TRIES"
+
+
+def _say_step(step: Optional[str]) -> None:
+    """Set :data:`restart_step` to *step* and wake the open live streams. A step other than
+    "stopping" and None counts only while a restart is under way; "stopping" stays until
+    None. Never waits and never raises."""
+    global restart_step
+    if step == restart_step:
+        return
+    if step not in (None, "stopping") and (restart_step == "stopping"
+                                           or not _restart_running.locked()):
+        return
+    restart_step = step
+    try:
+        from localm import livefeed
+        livefeed.poke()
+    except Exception:
+        _dbg_swallow("the open pages could not be woken for a restart step (non-fatal)")
 
 
 def _do_restart(*, port: Optional[int] = None,
@@ -7080,6 +7167,8 @@ def _do_restart(*, port: Optional[int] = None,
     finally:
         _stops_at_restart = None
         _restart_running.release()
+        if restart_step != "stopping":
+            _say_step(None)
     return True
 
 
@@ -7122,6 +7211,7 @@ def _restart_once(*, port: Optional[int] = None,
         from localm.debuglog import logger as _dbg
         _dbg.info("already restarting, with the setup for another graphics card")
         return
+    _say_step("unloading")
     from localm import bugreport as _guard_state
     armed = instance_id is not None and _guard_state.armed_instance_id() == instance_id
     _note_loaded_model(frozen)
@@ -7303,6 +7393,9 @@ def _restart_once(*, port: Optional[int] = None,
     deferred = _updater.newer_version_installed()
     if not deferred:
         _finish_pending_runtime_update(**({"card": True} if card else {}))
+    # The last word: nothing waits for a page to get it.
+    if update is None:
+        _say_step("restart")
 
     # A plain restart of the same version leaves the crash watchdog watching over it;
     # an update is guarded by the program that carries it out.
@@ -7354,6 +7447,8 @@ def _restart_once(*, port: Optional[int] = None,
 
     if update is not None:
         _hand_off_update(update, port)
+        # An update that was not started restarts this version.
+        _say_step("update" if os.environ.get("LOCALM_UPDATE_PRIMARY") else "restart")
     _execv_restart(port, instance_id, update_steps_done=not deferred, watched=watched,
                    armed=armed)
 
@@ -7404,6 +7499,7 @@ def _finish_pending_runtime_update(card: bool = False) -> bool:
         from localm.inference.backends.llamacpp._loader import probe_daemon_held
         with discover.torch_probes_held(), probe_daemon_held():
             if card:
+                _say_step("card")
                 card_setup.finish()
             return _finish_pending_update_steps()
     except Exception:
@@ -7430,6 +7526,7 @@ def _finish_pending_update_steps() -> bool:
         _dbg.info("runtime update during restart: this version pins another runtime build "
                   "than the installed one; installing it")
     if pending is not None:
+        _say_step("repair" if pending.get("repair") else "parts")
         status = updater_runtime.finish_pending(
             say=lambda m: _dbg.info("runtime update during restart: %s", m))
         if updater_runtime.failed(status):
@@ -7450,6 +7547,7 @@ def _finish_pending_update_steps() -> bool:
                   "versions than the installed ones; installing them")
     if comp_pending is None:
         return False
+    _say_step("repair" if comp_pending.get("repair") else "parts")
     status = updater_components.finish_pending(
         say=lambda m: _dbg.info("component update during restart: %s", m))
     if status is None:
@@ -7473,6 +7571,7 @@ def _roll_back_during_restart() -> bool:
     from localm import _version, updater
     from localm.bugreport import LocalmError
     from localm.debuglog import logger as _dbg
+    _say_step("rollback")
     try:
         updater.rollback_last(say=lambda m: _dbg.info("rollback during restart: %s", m))
         _dbg.info("rollback during restart: localm %s and its parts were put back",
@@ -7615,6 +7714,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 armed = armed and bugreport.armed_instance_id() == instance_id
         procs.ended(os.getpid())
         delays = itertools.chain(_RETRY_DELAYS, itertools.repeat(_RETRY_DELAYS[-1]))
+        tries = 0
         while True:
             # A stop sets its flag before it deletes a record, and the record is written
             # before the flags are read: a stop is seen here, or takes the record with it.
@@ -7631,6 +7731,8 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 # os.execv, not os.execve: on Windows the C runtime's execve crashes this
                 # process when its environment has no "=X:" drive entry.
                 # See test_a_restart_without_drive_entries_starts_the_server_again.
+                tries += 1
+                _set_restart_var(_RESTART_TRIES_ENV, str(tries) if tries > 1 else None)
                 os.execv(sys.executable, _execv_argv(_restart_argv(port)))
                 break  # reached only when the re-exec is stubbed
             except Exception as e:
@@ -7645,6 +7747,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 say = _dbg.warning if reason != restart_waiting else _dbg.debug
                 say("the restart could not start: %s; trying again in %.0f s", e, wait)
                 restart_waiting = reason
+                _say_step(None)
                 # `localm ps` and `localm stop` find the waiting server.
                 try:
                     instances.restore_own(removed)
@@ -10624,7 +10727,8 @@ _MAX_CALLS = 64
 
 class _ReplyRouter:
     """Splits one reply into reasoning, visible text and tool calls, and applies
-    the stop sequences to the visible text only.
+    the stop sequences to the visible text only. *tool_names* is the request's
+    ``ToolRequest``, or the names of functions called in JSON.
 
     A broken call (``ParsedCall.broken``), the call that reaches
     ``max_tool_calls``, the ``_MAX_SAME_CALL``-th call of one tool with the same
@@ -10637,8 +10741,8 @@ class _ReplyRouter:
     ``feed`` takes a generated piece and ``flush`` ends the reply; both return
     ``("reasoning" | "text" | "call", value)`` events (a call's value is a
     ``ParsedCall``). After a stop sequence matches, nothing more is returned.
-    ``content`` holds the visible text and the calls (as the model wrote them) in
-    order, ``reasoning`` the reasoning, ``calls`` the calls. ``text_spans`` holds,
+    ``content`` holds the visible text and the calls (as ``ParsedCall.block`` writes
+    them) in order, ``reasoning`` the reasoning, ``calls`` the calls. ``text_spans`` holds,
     for the visible text returned so far, the ``(start, end)`` ranges of the
     pieces fed that it was cut from, in order, and ``event_spans`` the same
     ranges split per ``"text"`` event returned."""
@@ -10649,7 +10753,8 @@ class _ReplyRouter:
         from localm.textnorm import ThinkSplitter
         self._think = ThinkSplitter(exit_marker=think_exit_marker(
             gen_kwargs.get("grammar_lazy"), gen_kwargs.get("grammar_triggers")))
-        self._tools = ToolCallStream(tool_names) if tool_names else None
+        self._tools = (tool_names.reader() if isinstance(tool_names, ToolRequest)
+                       else ToolCallStream(tool_names) if tool_names else None)
         self._stop = StopFilter(stops) if stops else None
         self._max_calls = gen_kwargs.get("max_tool_calls")
         self._same: collections.Counter = collections.Counter()
@@ -11580,6 +11685,11 @@ def run_advertised(app, host: str, port: int, *, mode: str,
     # watchdog inherits os.environ. See
     # test_run_advertised_removes_the_gui_mount_flag_before_serving.
     remount_gui = os.environ.pop(_GUI_MOUNTED_ENV, None) == "1"
+    tries = os.environ.pop(_RESTART_TRIES_ENV, "")
+    if tries.isdigit() and int(tries) > 1:
+        from localm import startnotes
+        startnotes.note("restart_tries", f"the restart took {tries} attempts to start",
+                        count=int(tries))
     app.state.host_header_guard = True
     app.state.tls_certfile = ssl_certfile
     if _is_loopback_host(host):

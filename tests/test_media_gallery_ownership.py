@@ -92,6 +92,47 @@ def _job_events(client, job_id, headers, timeout=30):
     return events
 
 
+def _settings_of(name):
+    """The settings file of the picture *name*, written beside it."""
+    from localm.config import home_dir
+    path = home_dir() / "gui_images" / f"{name}.json"
+    path.write_text('{"prompt": "a fox"}', encoding="utf-8")
+    return path
+
+
+def test_a_settings_file_belongs_to_the_owner_of_its_picture(tmp_path, monkeypatch):
+    app = _gallery_app(tmp_path, monkeypatch, "image")
+    a, b = _mk_keys(["image"], ["image"])
+    with TestClient(app) as c:
+        name = TestImageGalleryOwnership._generate(c, monkeypatch, a)
+        settings = _settings_of(name).name
+        assert c.get(f"/api/imagine/file/{settings}", headers=_h(b)).status_code == 404
+        assert c.delete(f"/api/imagine/file/{settings}", headers=_h(b)).status_code == 404
+        assert c.post(f"/api/imagine/file/{settings}/move", headers=_h(b),
+                      json={"dest": str(tmp_path / "out")}).status_code == 404
+        assert c.post(f"/api/imagine/file/{settings}/rename", headers=_h(b),
+                      json={"new_name": "mine"}).status_code == 404
+
+        read = c.get(f"/api/imagine/file/{settings}", headers=_h(a))
+        assert read.status_code == 200 and "a fox" in read.text
+
+
+def test_a_settings_file_moved_on_its_own_keeps_its_owner(tmp_path, monkeypatch):
+    app = _gallery_app(tmp_path, monkeypatch, "image")
+    (a,) = _mk_keys(["image"])
+    with TestClient(app) as c:
+        name = TestImageGalleryOwnership._generate(c, monkeypatch, a)
+        settings = _settings_of(name).name
+        from localm.auth import _hash_key
+        from localm.config import home_dir
+        from localm.media import gallery
+
+        moved = c.post(f"/api/imagine/file/{settings}/move", headers=_h(a), json={"dest": str(home_dir() / "gui_video")})
+
+        assert moved.status_code == 200, moved.text
+        assert gallery.owner_of("video", settings) == _hash_key(a)
+
+
 class TestImageGalleryOwnership:
     @staticmethod
     def _generate(client, monkeypatch, key):

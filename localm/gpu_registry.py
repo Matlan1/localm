@@ -321,7 +321,7 @@ def list_gpu_peers(*, exclude_self_id: Optional[str] = None,
     instance. Excludes *exclude_self_id* and, unconditionally, THIS process.
 
     Each peer is the status object (``instance_id``, ``pid``, ``model``,
-    ``models``, ``vram_estimate_bytes``, ``gpu_index``) plus ``host`` (the loopback
+    ``models``, ``vram_estimate_bytes``, ``gpu_index``, ``gpu_indices``) plus ``host`` (the loopback
     address dialled), ``scheme``, ``port``, ``root_dir`` (from the full status,
     which only a verified sibling or a credential reads, else from an older
     peer's ``/whoami``; None when neither carries it) and the ``mode`` /
@@ -347,6 +347,16 @@ def list_gpu_peers(*, exclude_self_id: Optional[str] = None,
         peers = [p for p in ex.map(_one, endpoints) if p is not None]
     peers.sort(key=lambda p: str(p.get("instance_id") or ""))
     return peers
+
+
+def lies_on(status: dict, gpus: set) -> bool:
+    """Whether the models of an instance with this *status* (a peer's, or
+    :func:`own_status`) may lie on one of *gpus*. A status without a ``gpu_indices``
+    list is judged by its ``gpu_index``, one with neither may."""
+    cards = status.get("gpu_indices")
+    if isinstance(cards, list):
+        return not gpus.isdisjoint(c for c in cards if type(c) is int)
+    return status.get("gpu_index") is None or status.get("gpu_index") in gpus
 
 
 # ------------------------------------------------------------------ #

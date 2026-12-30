@@ -381,7 +381,7 @@ class TestHFWorkerChatStreamCallsOnStatus:
             "localm.inference.backends._hf_worker._grammar_processor",
             lambda *a, **k: None)
         monkeypatch.setattr(
-            "localm.inference.media.decode_image_url", lambda url, budget=None: object())
+            "localm.inference.media.decode_image_url", lambda url, budget=None, **kwargs: object())
 
         model, tokenizer = _fake_model_and_tokenizer()
         processor = MagicMock()
@@ -428,7 +428,7 @@ class TestHFWorkerChatStreamCallsOnStatus:
         decoded: list = []
         real_decode = media.decode_image_url
 
-        def recording_decode(url, budget=None):
+        def recording_decode(url, budget=None, **kwargs):
             decoded.append(budget)
             return real_decode(url, budget=budget)
 

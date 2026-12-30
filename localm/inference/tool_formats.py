@@ -44,6 +44,7 @@ import bisect
 import contextlib
 import contextvars
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Optional, Sequence
@@ -791,6 +792,70 @@ def _schema_types(schema: Any) -> list[str]:
     if isinstance(declared, list):
         return [t for t in declared if isinstance(t, str)]
     return []
+
+
+_JSON_TYPE_NAMES = {str: "string", bool: "boolean", int: "integer", float: "number",
+                    list: "array", dict: "object", type(None): "null"}
+# How many $ref in a row, and how many nested parts of a schema, are followed.
+MAX_SCHEMA_STEPS = 32
+MAX_SCHEMA_PARTS = 200
+
+
+def resolved_schema(schema: Any, root: Any) -> Any:
+    """*schema* with a local ``$ref`` (``#/...`` into *root*) followed to what it
+    names; None when it names nothing or only leads to further ones."""
+    for _ in range(MAX_SCHEMA_STEPS):
+        ref = schema.get("$ref") if isinstance(schema, dict) else None
+        if ref is None:
+            return schema
+        if not isinstance(ref, str) or not ref.startswith("#"):
+            return None
+        node = root
+        for part in filter(None, ref[1:].split("/")):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if isinstance(node, dict):
+                node = node.get(key)
+            elif isinstance(node, list) and key.isdigit() and int(key) < len(node):
+                node = node[int(key)]
+            else:
+                return None
+        schema = node
+    return None
+
+
+def value_types(schema: Any, root: Any = None) -> list[str]:
+    """The JSON types a value of *schema* may have, in the order the schema names
+    them: its ``type``, those of its fixed values (``enum``, ``const``), or those of
+    its alternatives (``anyOf``, ``oneOf``, the first of ``allOf`` that names any), a
+    ``$ref`` followed in *root*. An alternative that leads back to itself adds none.
+    Empty when any type may stand there. Each part of the schema is read once."""
+    known: dict[int, Optional[list[str]]] = {}
+
+    def types_of(node: Any) -> Optional[list[str]]:
+        node = resolved_schema(node, root)
+        if not isinstance(node, dict):
+            return []
+        if id(node) not in known:
+            known[id(node)] = None
+            known[id(node)] = read(node) if len(known) <= MAX_SCHEMA_PARTS else []
+        return known[id(node)]
+
+    def read(node: dict) -> list[str]:
+        declared = _schema_types(node)
+        if declared:
+            return declared
+        fixed = [node["const"]] if "const" in node else node.get("enum")
+        if isinstance(fixed, list):
+            return list(dict.fromkeys(_JSON_TYPE_NAMES.get(type(v), "string") for v in fixed))
+        for key in ("anyOf", "oneOf"):
+            if isinstance(node.get(key), list):
+                each = [found for found in map(types_of, node[key]) if found is not None]
+                return list(dict.fromkeys(t for types in each for t in types)) if all(each) else []
+        if isinstance(node.get("allOf"), list):
+            return next(filter(None, map(types_of, node["allOf"])), [])
+        return []
+
+    return types_of(schema) or []
 
 
 def _param_schemas(parameters: Any) -> tuple[dict[str, Any], list[str]]:
@@ -2185,8 +2250,9 @@ class _Parser:
     def _json_typed(self, name: str, key: str) -> bool:
         """Whether the schema of tool *name* gives parameter *key* only types
         other than string, so its value is JSON."""
-        props, _req = _param_schemas(self.schemas.get(name))
-        types = _schema_types(props.get(key))
+        root = self.schemas.get(name)
+        props, _req = _param_schemas(root)
+        types = value_types(props.get(key), root)
         return bool(types) and "string" not in types
 
     def _value_ends(self, vs: int, typed: bool = False) -> Iterator[tuple[int, int, int]]:
@@ -2359,13 +2425,13 @@ class _Parser:
 _JSON_DECODER = json.JSONDecoder()
 
 
-def _typed_value(value: str, schema: Any) -> Any:
-    """*value* converted to the type its *schema* declares. A string schema, or
-    none, keeps the text. Integer, number and boolean values are read from the
+def _typed_value(value: str, schema: Any, root: Any = None) -> Any:
+    """*value* converted to the type its *schema* declares (:func:`value_types`,
+    with *root* for its ``$ref``). A string schema, or none, keeps the text. Integer, number and boolean values are read from the
     trimmed text, arrays and objects as JSON and then as a Python literal,
     ``null`` and ``None`` as None. A value that converts to no declared type
     stays the text."""
-    types = _schema_types(schema)
+    types = value_types(schema, root)
     if not types or types == ["string"]:
         return value
     t = value.strip()
@@ -2377,7 +2443,8 @@ def _typed_value(value: str, schema: Any) -> Any:
                 num = json.loads(t)
             except (ValueError, RecursionError):
                 num = None
-            if isinstance(num, (int, float)) and not isinstance(num, bool):
+            if (isinstance(num, (int, float)) and not isinstance(num, bool)
+                    and (isinstance(num, int) or math.isfinite(num))):
                 return num
         if kind == "boolean" and t.lower() in ("true", "false"):
             return t.lower() == "true"
@@ -2410,11 +2477,10 @@ def _structured(t: str) -> Any:
 
 
 def _reading(text: str, split: _Split, schemas: Optional[dict]) -> NativeReading:
-    props: dict[str, Any] = {}
-    if schemas is not None:
-        props, _req = _param_schemas(schemas.get(split.name))
+    root = schemas.get(split.name) if schemas is not None else None
+    props, _req = _param_schemas(root)
     params = tuple(NativeParam(k, text[a:b], a, b) for k, a, b in split.params)
-    args = {p.key: _typed_value(p.value, props.get(p.key)) for p in params}
+    args = {p.key: _typed_value(p.value, props.get(p.key), root) for p in params}
     return NativeReading(args, params, split.end, text[split.start:split.end])
 
 
@@ -2582,10 +2648,11 @@ def typed_json_open(call: NativeCall, text: str, schemas: Optional[dict]) -> boo
     inside of: more text may make that JSON whole, and a ``</parameter>`` read
     as its end then stands inside one of its strings (the stream may not end
     the call there)."""
-    props, _req = _param_schemas((schemas or {}).get(call.name))
+    root = (schemas or {}).get(call.name)
+    props, _req = _param_schemas(root)
     alt = call.alternative.params if call.alternative is not None else ()
     for p in (*call.params, *alt):
-        types = _schema_types(props.get(p.key))
+        types = value_types(props.get(p.key), root)
         if not types or "string" in types:
             continue
         s = _skip_ws(text, p.start)

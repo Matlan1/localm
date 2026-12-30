@@ -31,6 +31,10 @@ from typing import NoReturn, Optional
 import click
 
 
+#: Said beside the result of a chat job whose key may not use the web.
+NO_WEB_RIGHT = "answered without the web: the key of this job may not use it"
+
+
 def _safe_echo(message: object = "", **kwargs) -> None:
     """``click.echo`` of text localm did not author, without terminal control characters."""
     from localm.console import strip_controls
@@ -553,6 +557,8 @@ def _echo_routing(result: dict) -> None:
         _safe_echo(f"(model routing: {result['routing']})", err=True)
     if result.get("web_search"):
         _safe_echo(f"(web search: {result['web_search']})", err=True)
+    if result.get("no_web"):
+        _safe_echo(f"({NO_WEB_RIGHT})", err=True)
 
 
 @main.command("results")
@@ -589,15 +595,24 @@ def job_results(job_id, limit, offset):
             _safe_echo(f"    (model routing: {r['routing']})")
         if r.get("web_search"):
             _safe_echo(f"    (web search: {r['web_search']})")
+        if r.get("no_web"):
+            _safe_echo(f"    ({NO_WEB_RIGHT})")
         click.echo()
 
 
 @main.command("remove")
 @click.argument("job_id")
 def job_remove(job_id):
-    """Remove a job (and its stored results)."""
+    """Remove a job (and its stored results). A job whose results cannot be
+    deleted stays, and the exit code is 1."""
     _stop_the_coder()
-    if _store().remove(job_id):
+    from localm.plugins.builtin.jobs.store import ResultsKept
+    try:
+        removed = _store().remove(job_id)
+    except ResultsKept as e:
+        _safe_echo(str(e), err=True)
+        sys.exit(1)
+    if removed:
         click.echo(f"Removed job {job_id}.")
     else:
         click.echo(f"No such job: {job_id}", err=True)
