@@ -10,7 +10,7 @@ import json
 import string
 import threading
 from pathlib import Path
-from typing import Callable, Optional, Sequence, TypeGuard
+from typing import Callable, Collection, Optional, Sequence, TypeGuard
 
 from localm.bugreport.attachments import (
     REPORT_MAX_CHARS, Attachment, AttachmentRefused, load_files, file_line, file_lines,
@@ -348,7 +348,7 @@ def save_user_report(description: str = "", *, summary: str = "",
                      scrub: Optional[Callable[[str], str]] = None,
                      log_pid: Optional[int] = None,
                      attachments: Sequence[Attachment] = (),
-                     left_out_settings: Sequence[str] = ()) -> Optional[Path]:
+                     left_out_settings: Collection[str] = ()) -> Optional[Path]:
     """Build and save a USER-initiated bug report and return its path.
 
     The shared backend for the GUI "Report a bug" control and the
