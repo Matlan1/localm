@@ -698,18 +698,16 @@ class Engine:
             load_lease.release(keys)
 
     def _unload_for_the_move(self) -> None:
-        """:meth:`unload`, then wait until the cards this model lay on have its memory again when one of
-        them is among those chosen now (``localm.vram.wait_for_vram_release``)."""
+        """:meth:`unload`, then wait until the cards this model lay on that are among those chosen now
+        have its memory again (``localm.vram.unload_and_wait``)."""
         from localm import card_use
-        from localm.vram import cards_of, free_on, live_free_on, wait_for_vram_release
-        cards = None if getattr(self, "cpu_only_load", False) is True else cards_of(self)
+        from localm.vram import cards_in, cards_of, unload_and_wait
+        cards = (None if getattr(self, "cpu_only_load", False) is True
+                 else cards_of(self, among=cards_in(card_use.choice())))
         if cards is None or card_use.apart(self.loaded_choice):
             self.unload()
-            return
-        before, fresh, _scope = free_on(cards)
-        self.unload()
-        if fresh:
-            wait_for_vram_release(live_free_on(cards), before_bytes=before)
+        else:
+            unload_and_wait(self.unload, cards)
 
     def _kept_load(self, body: Callable[[], None]) -> None:
         """Run *body*, a load of this model made under the load guard, and keep its

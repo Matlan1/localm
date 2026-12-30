@@ -2121,14 +2121,16 @@ class _ReleaseWatch(NamedTuple):
 
 
 async def _watch_release(loop, probe: switch_admission.VramProbe, *models) -> _ReleaseWatch:
-    """The ``_ReleaseWatch`` of *models*, taken before they are unloaded: the cards they lie on
-    (``localm.vram.cards_of``) where those are known and answer, else what *probe* read."""
+    """The ``_ReleaseWatch`` of *models*, taken before they are unloaded: the cards they lie on, of
+    those the ones the next load needs (``localm.vram.cards_of``), where these are known and answer,
+    else what *probe* read."""
     from localm.vram import cards_of, free_on, live_free_on
-    cards = cards_of(*models)
-    if cards is not None:
+    if cards_of(*models) is not None:
+        wanted = await loop.run_in_executor(None, _load_gpu_indices)
+        cards = cards_of(*models, among=wanted)
         free, fresh, scope = await loop.run_in_executor(None, free_on, cards)
-        if free is not None and fresh:
-            serves = bool(cards & await loop.run_in_executor(None, _load_gpu_indices))
+        if cards is not None and free is not None and fresh:
+            serves = bool(cards & wanted)
             return _ReleaseWatch(live_free_on(cards), free,
                                  scope == _discover_module().FREE_SCOPE_PROCESS, serves, False)
     return _ReleaseWatch(_probe_free_reader(probe), probe.free, probe.process_scoped)
@@ -3998,6 +4000,20 @@ def _side_models() -> list:
                         getattr(speech, "_ENGINE", None)) if m is not None]
 
 
+def _release_reader_of_all() -> Callable[[], Optional[int]]:
+    """What reads the free bytes of the cards every loaded model lies on now
+    (``localm.vram.cards_of``), of the cards chosen now where those are not known."""
+    from localm.vram import cards_of, live_free_on
+    loaded = [e for e in (*_engines.values(), _engine) if getattr(e, "loaded", False) and not _holds_no_vram(e)]
+    cards = cards_of(*loaded, *_side_models())
+    return _free_of_the_choice if cards is None else live_free_on(cards)
+
+
+def _free_of_the_choice() -> Optional[int]:
+    """The free bytes of the cards chosen now, as the last probe or a new one gives them."""
+    return _discover_module().vram_capacity().get("free")
+
+
 async def unload_all_models(*, force: bool = False, media: bool = False,
                             keep: frozenset = frozenset()) -> dict:
     """Release every currently-loaded model from GPU/CPU memory and wait until
@@ -4506,7 +4522,6 @@ async def unload_one_model(name: str, *, force: bool = False) -> dict:
             return {"status": "confirm_required", "model": name,
                     "detail": _unload_busy_confirm_detail(name, engine)}
 
-    cards = cards_of(engine)
     sem = _inference_sems.setdefault(name, InferenceGate())
     # Flag BEFORE acquiring the semaphore so no request that arrives after the pin
     # check above can fast-path-pin this engine while we free it (the pin-arrives-
@@ -4517,6 +4532,7 @@ async def unload_one_model(name: str, *, force: bool = False) -> dict:
     engine.unloading = True
     try:
         async with exclusively(sem):
+            cards = cards_of(engine)
             if _holds_no_vram(engine):
                 before_reading = (None, True, None)
             else:
@@ -7450,11 +7466,11 @@ def _restart_once(*, port: Optional[int] = None,
 
     # A subprocess-isolated GPU probe when torch is not resident. See
     # test_do_restart_skips_vram_wait_when_nothing_was_loaded.
-    free_before = None
+    free_before = read_free = None
     if had_engines or embedder_had_something:
         try:
-            from localm.discover import vram_capacity
-            free_before = vram_capacity().get("free")
+            read_free = _release_reader_of_all()
+            free_before = read_free()
         except Exception:
             _dbg_swallow("free-VRAM read before restart failed (non-fatal)")
 
@@ -7512,12 +7528,10 @@ def _restart_once(*, port: Optional[int] = None,
     # same way switch_engine's in-process model swap already waits before
     # constructing its replacement. Skipped when nothing was actually unloaded
     # (a model-less restart), so the common case pays no delay.
-    if (had_engines or released_embedder) and free_before is not None:
+    if (had_engines or released_embedder) and read_free is not None and free_before is not None:
         try:
-            from localm.discover import vram_capacity
             from localm.vram import wait_for_vram_release
-            wait_for_vram_release(lambda: vram_capacity().get("free"),
-                                  before_bytes=free_before)
+            wait_for_vram_release(read_free, before_bytes=free_before)
         except Exception:
             _dbg_swallow("VRAM-release wait before restart failed (non-fatal)")
 

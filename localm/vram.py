@@ -14,7 +14,7 @@ import contextlib
 import functools
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Collection, Optional
 
 _VALID_POLICIES = ("auto", "always", "never")
 
@@ -536,7 +536,7 @@ def _discover():
     return discover
 
 
-def _vram_free_reading() -> tuple:
+def _vram_free_reading() -> FreeReading:
     """``(free_bytes, fresh, scope)`` as a :class:`FreeReading`: a free-VRAM
     reading, whether the probe behind it was fresh (list_gpus() completed inside
     its deadline) rather than a timed-out, busy or inconclusive fallback to a
@@ -612,10 +612,19 @@ def _live_free_vram_bytes():
     return free if fresh else None
 
 
-def cards_of(*models) -> Optional[frozenset]:
+def cards_in(choice: object) -> frozenset:
+    """The card numbers in a ``card_use.choice()``; empty for none."""
+    if not isinstance(choice, tuple) or not choice:
+        return frozenset()
+    cards = choice[1] if choice[0] == "split" else (choice[1],)
+    return frozenset(c[0] if isinstance(c, tuple) else c for c in cards)
+
+
+def cards_of(*models, among: Optional[Collection] = None) -> Optional[frozenset]:
     """The ``discover.list_gpus`` numbers of the graphics cards the loaded *models* (a chat engine, the
     embedding, rerank or speech model) lie on: by what a GGUF load applied, else by the cards that
-    were chosen when it was loaded (``loaded_choice``); every card where a model does not say. None on a
+    were chosen when it was loaded (``loaded_choice``); every card where a model does not say. Where each
+    says it, only those that are also in *among*, the cards of the next load, if there are any. None on a
     computer with one card and when the last reading numbers the cards its own way. Never probes."""
     discover = _discover()
     gpus = [g for g in discover.last_known_gpus() if g.get("integrated") is not True]
@@ -631,12 +640,13 @@ def cards_of(*models) -> Optional[frozenset]:
             found.update(d["index"] for d in split["devices"])
         elif type(alone) is int:
             found.add(alone)
-        elif isinstance(chosen, tuple) and chosen and getattr(model, "placed_by_choice", True) is True:
-            cards = chosen[1] if chosen[0] == "split" else (chosen[1],)
-            found.update(c[0] if isinstance(c, tuple) else c for c in cards)
+        elif cards_in(chosen) and getattr(model, "placed_by_choice", True) is True:
+            found.update(cards_in(chosen))
         else:
             return every
-    return frozenset(found) if found and found <= every else every
+    if not found or not found <= every:
+        return every
+    return frozenset(found.intersection(among or ()) or found)
 
 
 def free_on(cards: Optional[frozenset]) -> FreeReading:
@@ -663,6 +673,15 @@ def live_free_on(cards: Optional[frozenset]) -> Callable[[], Optional[int]]:
         free, fresh, _scope = free_on(cards)
         return free if fresh else None
     return read
+
+
+def unload_and_wait(unload: Callable[[], None], cards: Optional[frozenset]) -> None:
+    """Run *unload*, then wait until the graphics cards *cards* have its memory again
+    (:func:`wait_for_vram_release`). Without a fresh reading of the whole cards, only *unload*."""
+    before, fresh, scope = free_on(cards)
+    unload()
+    if fresh and scope == _discover().FREE_SCOPE_DEVICE:
+        wait_for_vram_release(live_free_on(cards), before_bytes=before)
 
 
 def wait_for_vram_release(

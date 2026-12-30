@@ -18,10 +18,12 @@ GB = 1024 ** 3
 
 class Computer:
     """Three cards with *free* GB each; *chosen*: the number of the card the next load goes on. ``models`` lie on
-    their cards with 6 GB; ``readings`` are the cards each free figure was read of."""
+    their cards with 6 GB; ``readings`` are the cards each free figure was read of. ``later``: a card's memory comes back
+    only after so many seconds of waiting."""
 
     def __init__(self, free=(2, 15, 15), chosen=2, cards=3, scope=discover.FREE_SCOPE_DEVICE):
         self.free, self.chosen, self.scope, self.readings, self.waited = [f * GB for f in free][:cards], chosen, scope, [], 0.0
+        self.later: dict = {}
 
     def gpus(self):
         return [{"index": i, "name": "A100", "total": 80 * GB, "free": f, "free_scope": self.scope, "pci_bus_id": i + 1,
@@ -32,7 +34,8 @@ class Computer:
         def unload():
             engine.loaded = False
             for card in cards if comes_back else ():
-                self.free[card] += 6 * GB
+                if card not in self.later:
+                    self.free[card] += 6 * GB
         engine = SimpleNamespace(display_name=name, loaded=True, active_requests=0, model_path=None, cpu_only_load=False,
                                  unload=unload, unloading=False, **about)
         return engine
@@ -54,6 +57,9 @@ def computer(monkeypatch):
 
         def slept(seconds):
             pc.waited += seconds
+            for card in [c for c, when in pc.later.items() if when <= pc.waited]:
+                pc.free[card] += 6 * GB
+                del pc.later[card]
         monkeypatch.setattr(discover, "last_known_gpus", pc.gpus)
         monkeypatch.setattr(discover, "_list_gpus_reading", listed)
         monkeypatch.setattr(discover, "vram_capacity", of_the_choice)
@@ -119,6 +125,14 @@ def test_the_chosen_cards_are_read_where_the_numbers_do_not_tell(computer, monke
     assert vram.live_free_on(None) is vram._live_free_vram_bytes
 
 
+def test_of_several_cards_only_those_of_the_next_load_count_where_the_model_says_its_own(computer):
+    computer()
+    split = SimpleNamespace(loaded_choice=("split", (0, 1), ()))
+    assert vram.cards_of(split, among={1, 2}) == {1}
+    assert vram.cards_of(split, among={2}) == vram.cards_of(split, among=()) == {0, 1}
+    assert vram.cards_of(split, SimpleNamespace(), among={1}) == vram.cards_of(SimpleNamespace(), among={1}) == {0, 1, 2}
+
+
 def test_the_free_memory_of_several_cards_is_added_up(computer, monkeypatch):
     pc = computer()
     assert tuple(vram.free_on(frozenset({0, 1}))) == (17 * GB, True, discover.FREE_SCOPE_DEVICE)
@@ -147,6 +161,15 @@ def test_a_model_that_lay_on_another_card_is_seen_to_be_gone_at_once(computer, a
     release = _freed(pc, pc.model("m", 0, **about), needed=50 * GB)
     assert release.released is True and pc.waited == 0
     assert release.after - release.before == 6 * GB
+
+
+@pytest.mark.parametrize("seconds", [1, 12])
+def test_a_card_the_next_load_needs_is_waited_for_although_another_one_is_free_already(computer, seconds):
+    pc = computer(free=(2, 2, 15), chosen=1)
+    pc.later = {1: seconds}
+    release = _freed(pc, pc.model("m", 0, 1, loaded_choice=("split", (0, 1), ())), needed=7 * GB)
+    assert release.released is True and release.after == pc.free[1] == 8 * GB
+    assert pc.waited == pytest.approx(seconds, abs=0.2) and release.extended is (seconds > 5)
 
 
 def test_memory_that_does_not_come_back_on_the_old_card_is_said(computer):
@@ -232,6 +255,35 @@ def test_unloading_a_search_or_speech_model_watches_its_card(computer, monkeypat
     assert result["vram_freed"] is True and pc.waited == 0 and result["vram_before_bytes"] == 2 * GB
 
 
+def test_a_restart_waits_for_the_cards_everything_loaded_lies_on(computer, monkeypatch):
+    pc = computer()
+    monkeypatch.setattr(speech, "_ENGINE", pc.model("speech", 1, loaded_choice=("main", 1)))
+    hs._engines["m"], hs._engines["idle"] = pc.model("m", 0, _backend=_on(0)), pc.model("idle", 2)
+    hs._engines["idle"].loaded = False
+    read = hs._release_reader_of_all()
+    assert read() == 17 * GB and pc.readings == ["cards"]
+    hs._engines["m"].unload()
+    assert read() == 23 * GB
+
+
+def test_a_restart_on_one_card_reads_it_as_before(computer):
+    pc = computer(cards=1, chosen=0)
+    hs._engines["m"] = pc.model("m", 0, _backend=_on(0))
+    assert hs._release_reader_of_all()() == pc.free[0] and pc.readings == ["choice"]
+
+
+def test_the_cards_are_looked_up_once_nothing_can_move_the_model_any_more(computer, monkeypatch):
+    pc = computer()
+    engine = hs._engines["m"] = pc.model("m", 2, _backend=_on(0))
+    entered = hs.exclusively
+
+    def moved_first(gate):
+        engine._backend = _on(2)
+        return entered(gate)
+    monkeypatch.setattr(hs, "exclusively", moved_first)
+    assert asyncio.run(hs.unload_one_model("m"))["vram_freed"] is True and pc.waited == 0
+
+
 def test_a_model_the_mcp_server_makes_room_with_is_watched_on_its_card(computer, monkeypatch):
     pc = computer()
     said = []
@@ -270,3 +322,11 @@ def test_a_model_that_stays_on_a_card_is_waited_for_before_it_loads_again(comput
     engine = pc.model("m", 0, comes_back=False, loaded_choice=("split", (0, 1), ()))
     Engine._unload_for_the_move(engine)
     assert not engine.loaded and pc.waited == pytest.approx(5, abs=0.2)
+
+
+def test_a_reading_of_this_process_alone_is_not_waited_for_in_the_terminal(computer, monkeypatch):
+    pc = computer(scope=discover.FREE_SCOPE_PROCESS)
+    monkeypatch.setattr(card_use, "choice", lambda: ("main", 0))
+    engine = pc.model("m", 0, comes_back=False, loaded_choice=("split", (0, 1), ()))
+    Engine._unload_for_the_move(engine)
+    assert not engine.loaded and pc.waited == 0

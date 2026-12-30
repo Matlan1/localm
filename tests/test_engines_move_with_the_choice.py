@@ -109,7 +109,7 @@ class _Moving(_FakeEngine):
         super().__init__(name)
         self.done, self.active_requests, self.loaded_choice, self.refused = [], 0, card_use.choice(), False
 
-    cards_moved, move_refused = Engine.cards_moved, None
+    cards_moved, move_refused, _unload_for_the_move = Engine.cards_moved, None, Engine._unload_for_the_move
 
     def may_move(self):
         if self.refused:
