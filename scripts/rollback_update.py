@@ -148,6 +148,32 @@ def _left_note(left: list) -> str:
             "start of localm with an internet connection returns them to this version's pins")
 
 
+def _replace_json(path: Path, obj) -> None:
+    """Write *obj* as JSON to *path*: it holds all of it, or what it held before. A
+    swap another program refuses for a moment is tried again for one second.
+    Raises OSError."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(obj))
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(20):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            # Gone after the swap; else left behind, and written over next time.
+            pass
+
+
 def _record_rollback(updates_dir: Path, install_root: Path, left: list,
                      why: Optional[str] = None) -> None:
     """Record the rollback as the last runtime and component update result, the way
@@ -171,7 +197,7 @@ def _record_rollback(updates_dir: Path, install_root: Path, left: list,
                          (_COMPONENTS_STATUS, {"components": [],
                                                "root": str(install_root.resolve())})):
         try:
-            (updates_dir / name).write_text(json.dumps({**common, **fields}), encoding="utf-8")
+            _replace_json(updates_dir / name, {**common, **fields})
         except OSError as e:
             print(f"Warning: could not record the rollback in {updates_dir / name}: {e}; "
                   "Settings > Updates may still show what the update did.", file=sys.stderr)

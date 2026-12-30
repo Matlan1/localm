@@ -292,7 +292,9 @@ def _load_trusted() -> dict:
 
 
 def _write_json_atomic(path: Path, obj) -> None:
-    """Atomically write *obj* as JSON to *path*. Raises OSError."""
+    """Atomically write *obj* as JSON to *path*: it holds all of it, or what it
+    held before. A swap another program refuses for a moment (a virus scanner on
+    Windows) is tried again for one second. Raises OSError."""
     import os
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -300,7 +302,14 @@ def _write_json_atomic(path: Path, obj) -> None:
             f.write(_json.dumps(obj, indent=2, sort_keys=True) + "\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        for attempt in range(20):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
     except OSError:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -1683,9 +1692,8 @@ def _record_rollback(target: Path, backup_dir: Path, *, keep_failures: bool = Fa
                          (updater_components.STATUS_FILE, comp_last)):
             if st and failed_now(st):
                 try:
-                    (_updates_dir() / name).write_text(_json.dumps(
-                        {**st, "version": version, "note": f"{st['note']}; {note}"}),
-                        encoding="utf-8")
+                    _write_json_atomic(_updates_dir() / name,
+                                       {**st, "version": version, "note": f"{st['note']}; {note}"})
                 except OSError as e:
                     _apply_warn("could not record the version of the kept update result: %s", e)
     why = [str((st or {}).get("why") or (st or {}).get("note"))
@@ -1709,10 +1717,10 @@ def _record_rollback(target: Path, backup_dir: Path, *, keep_failures: bool = Fa
     if not write_comp:
         return
     try:
-        (_updates_dir() / updater_components.STATUS_FILE).write_text(_json.dumps(
+        _write_json_atomic(
+            _updates_dir() / updater_components.STATUS_FILE,
             {"state": "rolled_back", "components": [], "note": note, "error": None,
-             "root": str(Path(target).resolve()), "version": version, "at": time.time()}),
-            encoding="utf-8")
+             "root": str(Path(target).resolve()), "version": version, "at": time.time()})
     except OSError as e:
         _apply_warn("could not record the rollback as the last component update: %s", e)
 
