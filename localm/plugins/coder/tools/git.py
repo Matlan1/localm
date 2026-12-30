@@ -63,7 +63,7 @@ def _stops_lazy_fetch() -> bool:
     """Whether the installed git honours :data:`NO_LAZY_FETCH`. False when its version cannot be read."""
     if not _git_numbers:
         said = run_subprocess(["git", "--version"], Path(__file__).parent, timeout=10)
-        found = re.search(r"(\d+)\.(\d+)", str(said.stdout or ""))
+        found = re.search(r"(?<!\d)(\d++)\.(\d++)", str(said.stdout or ""))
         if found is None:
             return False
         _git_numbers.append((int(found[1]), int(found[2])))

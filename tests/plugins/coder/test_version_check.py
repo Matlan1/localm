@@ -300,6 +300,7 @@ def test_a_deeply_nested_compile_commands_file_is_ignored(tmp_path):
     '#pragma GCC dependency "//host/share/x"\n',
     '_Pragma("GCC dependency \\"x\\"")\n',
     'const char *a = R"(/*)";\n#include "//host/share/x.h"\n/**/\n',
+    'const char *a = R"(no end\n',
 ])
 def test_a_source_that_leads_to_another_computer_is_told_apart(tmp_path, source):
     (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")

@@ -361,25 +361,27 @@ def _gcc_errors(output: str) -> list[tuple[int, str]]:
 # comments, outside raw strings, character and string literals and numbers.
 _TRIGRAPHS = {"??=": "#", "??/": "\\", "??'": "^", "??(": "[", "??)": "]", "??!": "|", "??<": "{", "??>": "}", "??-": "~"}
 _LINE_SPLICE = re.compile(r"\\[ \t\f\v]*\r?\n")
-_PIECE = re.compile(
-    r"""(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"""
-    r"""|(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\(.*?\)(?P=mark)")"""
-    r"""|(?P<quoted>"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)"""
-    r"""|(?P<number>(?<![\w.])\.?\d(?:[eEpP][+-]|'?[\w.])*)"""
-    r"""|(?P<angle><[^<>\n]*>)""", re.DOTALL)
-_PLAIN_PIECE = re.compile(_PIECE.pattern.replace(r"""(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\(.*?\)(?P=mark)")|""", ""), re.DOTALL)
+_COMMENT = r"""(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"""
+# A raw string without its end takes the rest of the text (the group "open").
+_RAW = r"""|(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\((?:.*?\)(?P=mark)"|(?P<open>.*)))"""
+_OTHERS = (r"""|(?P<quoted>"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)"""
+           r"""|(?P<number>(?<![\w.])\.?\d(?:[eEpP][+-]|'?[\w.])*)"""
+           r"""|(?P<angle><[^<>\n]*>)""")
+_PIECE = re.compile(_COMMENT + _RAW + _OTHERS, re.DOTALL)
+_PLAIN_PIECE = re.compile(_COMMENT + _OTHERS, re.DOTALL)
 # The end of a line after which "<...>" is a file name.
 _BEFORE_A_NAME = re.compile(r"(?:^[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:include(?:_next)?|import|embed)|__has_(?:include(?:_next)?|embed)[ \t]*\()[ \t\f\v]*\Z")
-_DIRECTIVE = re.compile(r"^[ \t\f\v\r]*(?:#|%:)[ \t\f\v]*(\w*)(.*)$")
+_DIRECTIVE = re.compile(r"^[ \t\f\v\r]*+(?:#|%:)[ \t\f\v]*+(\w*+)(.*+)$")
 _HAS_FILE = re.compile(r"__has_(?:include(?:_next)?|embed)\s*\(\s*(.*)")
-_FILE_NAME = re.compile(r'"([^"]*)"|<([^>]*)>')
+_FILE_NAME = re.compile(r'"([^"]*+)"|<([^<>]*+)>')
 # Two slashes and a host, quoted or in angle brackets.
 _NAMES_SHARE = re.compile(r'["<][ \t]*[\\/]{2}[^\\/\s"<>]+[\\/]')
 
 
-def _code_lines(text: str, cpp: bool) -> list[str]:
+def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
     """The logical lines of *text* as a compiler sees them: trigraphs replaced, continued
-    lines joined, each comment a space. With *cpp* a raw string is one piece."""
+    lines joined, each comment a space. With *cpp* a raw string is one piece, and None
+    when one has no end."""
     text = re.sub(r"\?\?[=/'()!<>-]", lambda m: _TRIGRAPHS[m.group()], text.lstrip("\ufeff"))
     text = _LINE_SPLICE.sub("", text.replace("\r\n", "\n"))
     pieces = _PIECE if cpp else _PLAIN_PIECE
@@ -394,6 +396,8 @@ def _code_lines(text: str, cpp: bool) -> list[str]:
         if found is None:
             break
         at = found.end()
+        if found.groupdict().get("open") is not None:
+            return None
         if found.lastgroup == "comment":
             line += " "
         elif found.lastgroup == "angle" and not _BEFORE_A_NAME.search(line):
@@ -410,6 +414,8 @@ def _included(text: str, cpp: bool) -> Optional[list[str]]:
     """The files *text* has a compiler open or look for, or None when one of them is on
     another computer or cannot be told from the text (a macro names it)."""
     lines = _code_lines(text, cpp)
+    if lines is None:
+        return None
     if any("_Pragma" in line for line in lines) and any("dependency" in line for line in lines):
         return None
     names: list[str] = []
