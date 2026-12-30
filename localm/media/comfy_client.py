@@ -1458,6 +1458,11 @@ def func_shim_enabled(cfg: Optional[dict] = None) -> bool:
 COMFY_MIOPEN_FIND_MODE = "FAST"
 
 
+def _discover():
+    from localm import discover
+    return discover
+
+
 def comfy_child_env(cfg: Optional[dict] = None) -> dict:
     """The environment for a ComfyUI process localm SPAWNS. Starts from the AMD/ROCm
     launch env (or the inherited env), and layers on three things when they apply:
@@ -1479,8 +1484,7 @@ def comfy_child_env(cfg: Optional[dict] = None) -> dict:
 
     shown = None
     try:
-        from localm.discover import comfy_env
-        shown = comfy_env(cfg)
+        shown = _discover().comfy_env(cfg)
     except Exception as e:
         # Do NOT silently spawn with no device: the swap gate reads combined free
         # VRAM while the model lands on one card. The launch is not failed over it -
@@ -2722,6 +2726,10 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         argv = f'cmd /d /s /c "{line}"' if cmdline.is_batch(cmdline.first_word(line)) else line
     else:
         argv = shlex.split(launch_cmd)
+    refused = _discover().missing_cards_refusal()
+    if refused:
+        return False, refused
+    cfg = load_config()     # with the numbers the chosen cards have now
     # Redirect the launcher's own stdout+stderr to a log file instead of
     # discarding them, so a ComfyUI that fails to start leaves its reason on
     # disk for the user (and for --debug-discoverable). Best-effort: fall back

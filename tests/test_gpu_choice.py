@@ -5,27 +5,31 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm import config, discover, gpu_choice, settings_schema
+from localm import card_code, config, discover, gpu_choice, settings_schema
 from localm.inference import load_lease
+from localm.inference.backends.base import ChosenCardMissingError
 
 A, B, C = "RTX 4090", "RTX 3060", "RTX 5070"
 
 
 @pytest.fixture
 def pc(tmp_path, monkeypatch):
-    """A PC with ``.cards`` (None: they cannot be told). ``.save()`` writes settings; ``.start()``
+    """A PC with ``.cards`` (None: they cannot be told) and their ``.ids``. ``.save()`` writes settings; ``.start()``
     is a new localm that compares them: (main GPU, split, news)."""
     monkeypatch.setattr(config, "HOME_DIR", tmp_path)
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
     for name in gpu_choice._VISIBILITY:
         monkeypatch.delenv(name, raising=False)
-    out = SimpleNamespace(cards={0: A, 1: B}, asked=0, runtime=["ggml-cuda.dll"])
+    out = SimpleNamespace(cards={0: A, 1: B}, asked=0, runtime=["ggml-cuda.dll"], ids={})
 
     def cards():
         out.asked += 1
         return out.cards
     monkeypatch.setattr(discover, "_cards_by_number", cards)
     monkeypatch.setattr(gpu_choice, "_settled", None)
+    monkeypatch.setattr(discover, "_last_card_ids", None)
+    monkeypatch.setattr(card_code, "nvidia_ids", lambda: dict(out.ids))
+    monkeypatch.setattr(discover, "_ids_by_number", lambda ids: ids)
     monkeypatch.setattr(discover, "_native_backend_ggml_names", lambda: out.runtime)
 
     def start():
@@ -73,16 +77,17 @@ def test_with_number_the_number_stays_and_its_card_is_said_once(pc):
     assert pc.save(gpu_choice_follows="card") == (1, None, [])
 
 
-def test_a_card_that_is_gone_changes_nothing_and_comes_back_quietly(pc):
+def test_a_card_that_is_gone_is_said_until_it_is_back(pc):
     pc.save(main_gpu_index=1)
     pc.cards = {0: A, 1: C}
-    assert pc.start() == (1, None, [{"number": 1, "card": C, "was": B}])
+    gone = (2, None, [{"number": 2, "card": B, "missing": 1}])      # number 1 is another card now
+    assert pc.start() == gone == pc.start()
     gpu_choice.answer()
-    assert pc.start() == (1, None, [])
+    assert pc.start() == gone
     pc.cards = {0: A, 1: C, 2: B}
     assert pc.start() == (2, None, [{"number": 2, "card": B, "before": 1}])
     pc.cards = {0: A}
-    assert pc.start() == (2, None, [])
+    assert pc.start() == (2, None, [{"number": 2, "card": B, "missing": 2}])
     pc.cards = {0: A, 1: C, 2: B}
     assert pc.start() == (2, None, [])
 
@@ -96,7 +101,7 @@ def test_the_card_that_is_back_at_its_number_ends_the_news(pc):
 
 
 @pytest.mark.parametrize("before, after, chosen, news", [
-    ({0: A, 1: B}, {0: C, 1: A, 2: A}, 0, [{"number": 0, "card": C, "was": A}]),
+    ({0: A, 1: B}, {0: C, 1: A, 2: A}, 0, [{"number": 3, "card": A, "missing": 0}]),
     ({0: B, 1: B}, {0: B, 1: B}, 1, []),
     ({0: A, 1: B}, {0: B}, 1, [{"number": 0, "card": B, "before": 1}])])
 def test_equal_cards_and_a_single_one(pc, before, after, chosen, news):
@@ -110,11 +115,11 @@ def test_equal_cards_and_a_single_one(pc, before, after, chosen, news):
 def test_two_chosen_cards_never_become_one_number(pc):
     pc.save(gpu_split_indices=[0, 1])
     pc.cards = {0: B}
-    assert pc.start() == (None, [0, 1], [{"number": 0, "card": B, "was": A}])
+    assert pc.start() == (None, [2, 0], [{"number": 2, "card": A, "missing": 0}, {"number": 0, "card": B, "before": 1}])
 
 
 def test_a_number_without_a_card_is_learned_when_it_has_one(pc):
-    assert pc.save(main_gpu_index=2) == (2, None, [])
+    assert pc.save(main_gpu_index=2) == (2, None, [{"number": 2, "card": "", "missing": 2}])
     pc.cards = {0: A, 1: B, 2: C}
     assert pc.start() == (2, None, [])
     pc.cards = {0: C, 1: B, 2: A}
@@ -203,8 +208,8 @@ def test_the_terminal_says_it_once_and_the_page_until_it_is_read(pc):
     assert discover.gpu_choice_lines() == [] and len(gpu_choice.unseen()) == 1
     pc.cards = {0: C, 1: A}
     gpu_choice._settled = None
-    assert discover.gpu_choice_lines() == [f"Your graphics cards have other numbers now. GPU 0 is your {C} now and "
-                                 f"was your {B}. Main GPU and Split across GPUs choose the card."]
+    assert discover.gpu_choice_lines() == [
+        f"Your chosen graphics card is missing: {B} (GPU 0). When it is back, LocaLM uses it again."]
 
 
 def test_a_load_uses_the_number_the_card_has_now(pc):
@@ -214,6 +219,143 @@ def test_a_load_uses_the_number_the_card_has_now(pc):
     assert load_lease.lease_keys(n_gpu_layers=0) == () and pc.asked == 1
     load_lease.lease_keys()
     assert config.load_config()["gpu_split_indices"] == [0]
+
+
+# --- a chosen card is not there -----------------------------------------------------------------
+
+def test_equal_cards_are_told_apart_by_their_ids(pc):
+    pc.cards, pc.ids = {0: A, 1: A, 2: A}, {0: "GPU-a", 1: "GPU-b", 2: "GPU-c"}
+    pc.save(main_gpu_index=1)
+    pc.cards, pc.ids = {0: A, 1: A}, {0: "GPU-b", 1: "GPU-c"}
+    assert pc.start() == (0, None, [{"number": 0, "card": A, "before": 1}])
+    pc.ids = {0: "GPU-a", 1: "GPU-c"}
+    assert pc.start() == (2, None, [{"number": 2, "card": A, "missing": 0}])
+    pc.cards, pc.ids = {0: A, 1: A, 2: A}, {0: "GPU-a", 1: "GPU-c", 2: "GPU-b"}
+    assert pc.start()[0] == 2 and gpu_choice.missing() == ([], False)
+
+
+@pytest.mark.parametrize("settings, said", [
+    (dict(main_gpu_index=1), f"Your chosen graphics card is missing: {B} (GPU 1)."),
+    (dict(gpu_split_indices=[1]), f"Your chosen graphics card is missing: {B} (GPU 1)."),
+    (dict(gpu_split_indices=[1, 2]), f"Your chosen graphics cards are missing: {B} (GPU 1), {C} (GPU 2)."),
+    (dict(gpu_split_indices=[1], main_gpu_index=0), f"Your chosen graphics card is missing: {B} (GPU 1).")])
+def test_without_any_chosen_card_nothing_is_loaded_on_another(pc, settings, said):
+    pc.cards = {0: A, 1: B, 2: C}
+    pc.save(**settings)
+    pc.cards, pc.runtime = {0: A}, ["another"]
+    for _ in range(2):
+        with pytest.raises(ChosenCardMissingError) as refused:
+            load_lease.lease_keys()
+        assert str(refused.value) == f"{said} Nothing was started on another card."
+    assert load_lease.lease_keys(n_gpu_layers=0) == load_lease.lease_keys(device="cpu") == ()
+    pc.cards, pc.runtime = {0: A, 1: B, 2: C}, ["again"]
+    assert load_lease.lease_keys()
+
+
+def test_the_other_chosen_cards_go_on_without_the_missing_one(pc):
+    pc.cards = {0: A, 1: B, 2: C}
+    pc.save(gpu_split_indices=[1, 2], main_gpu_index=0)
+    pc.cards = {0: A, 1: B}
+    gpu_choice._settled = None
+    assert discover.missing_cards_refusal() is None
+    assert gpu_choice.unseen() == [{"number": 2, "card": C, "missing": 2}] and gpu_choice.others() == [1]
+    assert discover.gpu_choice_lines() == [
+        f"Your chosen graphics card is missing: {C} (GPU 2). When it is back, LocaLM uses it again."]
+    gpu_choice.answer()
+    assert gpu_choice.unseen() == []
+
+
+def test_a_number_from_outside_without_a_card_is_refused_too(pc, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    pc.save(main_gpu_index=3)
+    assert discover.missing_cards_refusal() == (
+        "Your chosen graphics card is missing: GPU 3. Nothing was started on another card.")
+    pc.save(main_gpu_index=1)
+    assert discover.missing_cards_refusal() is None
+    pc.cards = None
+    pc.save(main_gpu_index=3)
+    assert discover.missing_cards_refusal() is None
+
+
+@pytest.mark.parametrize("settings, number, main, split", [
+    (dict(main_gpu_index=1), 0, 0, None), (dict(main_gpu_index=1), None, None, None),
+    (dict(gpu_split_indices=[1], gpu_split_ratios=[1]), 0, None, [0]),
+    (dict(gpu_split_indices=[1], main_gpu_index=1), None, None, None)])
+def test_another_card_or_every_card_in_place_of_the_missing_ones(pc, settings, number, main, split):
+    pc.save(**settings)
+    pc.cards = {0: A}
+    pc.start()
+    gpu_choice.choose(number)
+    assert pc.start() == (main, split, []) and config.load_config()["gpu_split_ratios"] is None
+    assert discover.missing_cards_refusal() is None
+
+
+@pytest.mark.parametrize("settings, key", [
+    (dict(main_gpu_index=1), "main_gpu_index"), (dict(gpu_split_indices=[1], main_gpu_index=0), "gpu_split_indices")])
+def test_the_terminal_names_the_commands_that_choose_another_card(pc, settings, key):
+    from localm.cli import missing_cards
+    pc.save(**settings)
+    assert missing_cards.lines() == [] and missing_cards.commands() == ""
+    pc.cards, pc.runtime = {0: A}, ["another"]
+    said = (f"Use another card: localm config {key} <number> (localm gpus lists them). "
+            f'Use all cards: localm config {key} ""')
+    assert missing_cards.lines() == [
+        f"Your chosen graphics card is missing: {B} (GPU 1). When it is back, LocaLM uses it again.", said]
+    assert missing_cards.lines() == [] and missing_cards.commands() == said
+    assert settings_schema.validate_update({key: ""}) == {key: None}
+
+
+@pytest.mark.parametrize("path, said", [("/v1/chat/completions", "error"), ("/api/models/load", "detail")])
+def test_a_refused_load_is_answered_with_its_sentence(path, said):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from localm.inference.app_assembly.errors import register_exception_handlers
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    @app.post(path)
+    def load():
+        raise ChosenCardMissingError("Your chosen graphics card is missing: GPU 3.")
+    answer = TestClient(app, raise_server_exceptions=False).post(path)
+    assert answer.status_code == 409 and "is missing: GPU 3." in str(answer.json()[said])
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/messages", "/v1/responses", "/api/chat"])
+def test_every_chat_route_says_which_card_is_missing(pc, tmp_path, monkeypatch, path):
+    from fastapi.testclient import TestClient
+
+    from localm.inference import http_server as hs
+    pc.save(main_gpu_index=1)
+    pc.cards, pc.runtime = {0: A}, ["another"]
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    config.save_registry({"m": {"path": str(model), "source": "local", "model_type": "chat"}})
+    monkeypatch.setattr(hs, "_enforce_request", lambda request, scope: None)
+
+    async def ready(name, *args, **kw):
+        return None, None
+    monkeypatch.setattr(hs, "_switch_preflight_first", ready)
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "input": "hi", "max_tokens": 4, "stream": False}
+    if path == "/v1/responses":
+        body = {"model": "m", "input": "hi"}
+    answer = TestClient(hs.create_app(None), raise_server_exceptions=False).post(path, json=body)
+    assert (answer.status_code, f"is missing: {B} (GPU 1)." in answer.text) == (409, True), answer.text
+
+
+def test_a_built_in_media_engine_starts_nothing_without_a_chosen_card(monkeypatch):
+    from localm.plugins import media_config
+    asked = []
+
+    def engine(needs_comfy):
+        return SimpleNamespace(NEEDS_COMFY_SERVER=needs_comfy,
+                               ensure_available=lambda s, **kw: (asked.append(needs_comfy), (True, "ok"))[1])
+    monkeypatch.setattr(media_config, "load_backend", lambda package, name: engine(False))
+    monkeypatch.setattr(discover, "missing_cards_refusal", lambda: "Your chosen graphics card is missing: GPU 3.")
+    facade = media_config.make_backend_facade("package", engine(True), "image")
+    assert facade.ensure_available({"backend": "native"}) == (False, "Your chosen graphics card is missing: GPU 3.")
+    assert asked == []
+    assert facade.ensure_available({"backend": "comfy"}) == (True, "ok") and asked == [True]
 
 
 @pytest.mark.parametrize("native, listed, status, cards", [

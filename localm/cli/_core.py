@@ -549,9 +549,11 @@ class _GracefulGroup(click.Group):
             self._report_failure(ctx, e)
             raise SystemExit(1) from e
         except Exception as e:
-            from localm.inference.backends.base import ModelRefusedError
+            from localm.inference.backends.base import ChosenCardMissingError, ModelRefusedError
             if isinstance(e, ModelRefusedError):
-                raise click.ClickException(str(e)) from e
+                from .missing_cards import commands
+                more = commands() if isinstance(e, ChosenCardMissingError) else ""
+                raise click.ClickException(f"{e} {more}".strip()) from e
             if getattr(ctx, "invoked_subcommand", None) in _SERVER_COMMANDS:
                 _repair_start(e)
             self._report_failure(ctx, e)

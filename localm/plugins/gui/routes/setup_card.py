@@ -7,6 +7,8 @@
                          ``{"restart": true}`` exchanges them during a restart;
                          ``{"later": true}`` is "Not now"
                          ``{"moved": true}``: the news of ``localm.gpu_choice`` was read
+                         ``{"card": n}`` and ``{"all_cards": true}``: use this card, or every one,
+                         in place of the chosen cards
 
 Everything stays usable while the parts are made ready (``localm.card_setup``). Only the
 restart asked for here exchanges them.
@@ -35,6 +37,8 @@ class _Body(BaseModel):
     restart: bool = False
     later: bool = False
     moved: bool = False
+    card: int | None = None
+    all_cards: bool = False
 
 
 def _command(*args: str) -> str:
@@ -140,7 +144,9 @@ def register(app: FastAPI, ctx) -> None:
     @app.get("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.MODELS_READ))])
     async def setup_card_state(request: Request):
         """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last, moved,
-        comparing}``. While ``comparing``, ``moved`` may still get news.
+        comparing, choose, others}``. While ``comparing``, ``moved`` may still get news. ``choose`` (owner only)
+        has the cards that are there (``discover.cards_to_choose``) while every chosen one is missing,
+        else it is null. ``others``: the numbers of the ticked cards that are there.
         ``judged`` is False until the cards and parts were looked at, in the background;
         ``ends`` (what a restart would end) is the owner's only."""
         def answer() -> dict:
@@ -152,7 +158,9 @@ def register(app: FastAPI, ctx) -> None:
             if last and last.get("detail"):
                 last = {**last, "detail": show(last["detail"])}
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
-            return {"owner": owner, "judged": found is not None, "comparing": comparing,
+            gone = owner and gpu_choice.missing()[1]
+            return {"choose": discover.cards_to_choose() if gone else None, "others": gpu_choice.others(),
+                    "owner": owner, "judged": found is not None, "comparing": comparing,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
                     "driver": seen.get("driver", ""), "moved": gpu_choice.unseen() if owner else [],
                     "running": {**{k: progress.get(k) for k in ("part", "number", "of")},
@@ -174,6 +182,12 @@ def register(app: FastAPI, ctx) -> None:
         def go() -> dict:
             if body.moved:
                 gpu_choice.answer()
+                return {"status": "saved"}
+            if body.all_cards or body.card is not None:
+                if not body.all_cards and body.card not in {c["number"] for c in discover.cards_to_choose()}:
+                    raise HTTPException(409, f"GPU {body.card} is not there.")
+                gpu_choice.choose(None if body.all_cards else body.card)
+                discover.settle_gpu_choice()
                 return {"status": "saved"}
             state["later"] = body.later
             if body.later:

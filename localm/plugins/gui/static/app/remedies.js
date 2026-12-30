@@ -50,6 +50,10 @@ export const REMEDIES = {
   "list": [
     { "to": "said.noRoomForPackages", "says": [
       "The disk of localm's data folder needs {need} of free space and has {free}. Nothing was downloaded"] },
+    { "to": "said.cardMissing", "says": [
+      "Your chosen graphics card is missing: {any}. Nothing was started on another card"] },
+    { "to": "said.cardsMissing", "says": [
+      "Your chosen graphics cards are missing: {any}. Nothing was started on another card"] },
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
       "Re-provision a backend that fits: localm setup-llama --backend vulkan --force (any GPU, no vendor toolkit) localm setup-llama --backend cpu --force (no GPU) localm setup-llama --backend cuda --force (NVIDIA) localm setup-llama --backend amd-rocm --force (AMD gfx103X, Windows)"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
@@ -1683,7 +1687,7 @@ export function pageText(text) {
   const out = String(text ?? "");
   const answer = out.includes("\n") ? undefined : _whole(out, _ANSWERS, "", _ANSWER_PARTS);
   if (answer !== undefined) return answer;
-  return /localm|LocaLM c|graphics card had no |ComfyUI|ExLlama plugin needs |neither a tokenizer.json|built from this folder|has only a tokenizer.model, |of this model folder cannot be read|holds no chat template, |LocaLM cannot run it in EXL|does not fit the model, so |EXL2 models run here |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|graphics card had no |Your chosen graphics card|ComfyUI|ExLlama plugin needs |neither a tokenizer.json|built from this folder|has only a tokenizer.model, |of this model folder cannot be read|holds no chat template, |LocaLM cannot run it in EXL|does not fit the model, so |EXL2 models run here |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
