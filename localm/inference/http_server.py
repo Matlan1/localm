@@ -2123,14 +2123,14 @@ class _ReleaseWatch(NamedTuple):
 async def _watch_release(loop, probe: switch_admission.VramProbe, *models) -> _ReleaseWatch:
     """The ``_ReleaseWatch`` of *models*, taken before they are unloaded: the cards they lie on
     (``localm.vram.cards_of``) where those are known and answer, else what *probe* read."""
-    from localm import discover
     from localm.vram import cards_of, free_on, live_free_on
     cards = cards_of(*models)
     if cards is not None:
         free, fresh, scope = await loop.run_in_executor(None, free_on, cards)
         if free is not None and fresh:
             serves = bool(cards & await loop.run_in_executor(None, _load_gpu_indices))
-            return _ReleaseWatch(live_free_on(cards), free, scope == discover.FREE_SCOPE_PROCESS, serves, False)
+            return _ReleaseWatch(live_free_on(cards), free,
+                                 scope == _discover_module().FREE_SCOPE_PROCESS, serves, False)
     return _ReleaseWatch(_probe_free_reader(probe), probe.free, probe.process_scoped)
 
 

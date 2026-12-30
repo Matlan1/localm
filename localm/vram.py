@@ -530,6 +530,12 @@ def free_reading_status(reading) -> str | None:
     return getattr(reading, "status", None)
 
 
+def _discover():
+    """The ``localm.discover`` module."""
+    from localm import discover
+    return discover
+
+
 def _vram_free_reading() -> tuple:
     """``(free_bytes, fresh, scope)`` as a :class:`FreeReading`: a free-VRAM
     reading, whether the probe behind it was fresh (list_gpus() completed inside
@@ -562,9 +568,9 @@ def _vram_free_reading() -> tuple:
     (neither accepts nor implements return_status): such a double is treated as
     "status unknown, assume fresh" rather than raising on a rejected kwarg or an
     unexpected shape - only a REAL probe chain needs to prove itself stale."""
-    from localm.discover import GPU_PROBE_OK, vram_capacity_joined
-    info, probe_status = vram_capacity_joined()
-    return FreeReading(info.get("free"), probe_status == GPU_PROBE_OK,
+    discover = _discover()
+    info, probe_status = discover.vram_capacity_joined()
+    return FreeReading(info.get("free"), probe_status == discover.GPU_PROBE_OK,
                        info.get("free_scope"), probe_status)
 
 
@@ -611,7 +617,7 @@ def cards_of(*models) -> Optional[frozenset]:
     embedding, rerank or speech model) lie on: by what a GGUF load applied, else by the cards that
     were chosen when it was loaded (``loaded_choice``); every card where a model does not say. None on a
     computer with one card and when the last reading numbers the cards its own way. Never probes."""
-    from localm import discover
+    discover = _discover()
     gpus = [g for g in discover.last_known_gpus() if g.get("integrated") is not True]
     if len(gpus) < 2 or discover._index_space_unmatched(gpus) or any(map(discover._own_numbering, gpus)):
         return None
@@ -638,7 +644,7 @@ def free_on(cards: Optional[frozenset]) -> FreeReading:
     of the cards chosen now."""
     if cards is None:
         return _vram_free_reading()
-    from localm import discover
+    discover = _discover()
     gpus, status = discover._list_gpus_reading(wait_for_inflight=True)
     free = [g.get("free") for g in gpus if g.get("index") in cards]
     whole = len(free) == len(cards) and all(isinstance(f, int) for f in free)
