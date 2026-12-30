@@ -34,13 +34,16 @@ def _bus(card):
 
 
 @contextlib.contextmanager
-def _computer(free=(15, 15, 15), cfg=None, runtime="ggml-cuda.so", order=None):
-    """A computer with one card per entry of *free* (GiB); *order*: the cards in the runtime's order."""
+def _computer(free=(15, 15, 15), cfg=None, runtime="ggml-cuda.so", order=None, inside=False):
+    """A computer with one card per entry of *free* (GiB); *order*: the cards in the runtime's order;
+    *inside*: graphics inside the processor too, with the number after the last card."""
     readings = [{"index": i, "name": "RTX A4000", "total": 16 * GIB, "free": int(f * GIB), "integrated": False,
                  "free_scope": discover.FREE_SCOPE_DEVICE, "pci_bus_id": 0x41 + i} for i, f in enumerate(free)]
     registry = [{"index": k, "name": f"CUDA{k}", "description": "RTX A4000", "type": _loader.GGML_DEV_TYPE_GPU,
                  "total": 16 * GIB, "free": readings[c]["free"], "device_id": _bus(c)}
                 for k, c in enumerate(order or range(len(free)))]
+    if inside:
+        readings.append({**readings[0], "index": len(free), "name": "Radeon Graphics", "integrated": True, "pci_bus_id": 0x0b})
     settings = {"gpu_split_indices": None, "gpu_split_ratios": None, "main_gpu_index": None, **(cfg or {})}
 
     def cards(*a, return_status=False, **k):
@@ -216,6 +219,21 @@ def test_without_a_choice_the_engine_divides_over_every_card(cfg, free):
         assert discover.chosen_cards(main_alone=True) is None
 
 
+def test_main_gpu_inside_the_processor_leaves_the_cards_to_the_engine():
+    with _computer(cfg={"main_gpu_index": 3}, inside=True):
+        assert discover.chosen_cards(main_alone=True) is None
+    with _computer(cfg={"gpu_split_indices": [3]}, inside=True), pytest.raises(discover.GpuSplitConfigError):
+        discover.chosen_cards(main_alone=True)
+
+
+@pytest.mark.parametrize("cfg, free", [({"main_gpu_index": 1}, 5), ({}, 26)])
+def test_the_search_model_is_measured_against_the_cards_it_goes_on(monkeypatch, cfg, free):
+    from localm.inference.embedder import IsolatedEmbedder
+    monkeypatch.setattr(IsolatedEmbedder, "_idle_vram_cap", classmethod(lambda cls, total: None))
+    with _computer((9, 5, 12), cfg), mock.patch.object(_loader, "native_lib_loaded", return_value=False):
+        assert IsolatedEmbedder._split_free_total_bytes()[0] == free * GIB
+
+
 def test_main_gpu_beside_other_choices_does_not_count_alone_for_a_chat_model():
     with _computer(cfg={"main_gpu_index": 1}):
         assert discover.chosen_cards() is None
@@ -319,6 +337,24 @@ def test_the_process_gives_llama_cpp_exactly_the_cards_of_the_list(monkeypatch, 
     assert _api is not None
 
 
+@pytest.mark.parametrize("main_gpu, card", [(1, 1), (None, 0)])
+def test_the_second_file_of_speech_goes_on_the_card_it_is_given(monkeypatch, main_gpu, card):
+    from localm.inference.backends.llamacpp import mtmd, mtmd_gen
+    api = mock.MagicMock()
+    api.llama_model_default_params.return_value = SimpleNamespace(n_gpu_layers=0, main_gpu=0, use_mmap=True)
+    monkeypatch.setattr(mtmd_gen, "api", api)
+    monkeypatch.setattr(mtmd_gen, "bind_generation_api", mock.MagicMock())
+    monkeypatch.setattr(mtmd, "_load_lib", mock.MagicMock())
+    monkeypatch.setattr(_loader, "runtime_binary_dir", lambda: None)
+    monkeypatch.setattr(discover, "apply_gpu_devices", lambda mp, d: None)
+    opened = mock.MagicMock(side_effect=RuntimeError("opened"))
+    monkeypatch.setattr(mtmd, "MtmdContext", opened)
+    with pytest.raises(RuntimeError, match="opened"):
+        mtmd_gen.SpeechSynthesizer("m.gguf", "p.gguf", n_gpu_layers=99, main_gpu=main_gpu,
+                                   gpu_devices=[_device(0), _device(1)])
+    assert opened.call_args.kwargs["gpu_index"] == card
+
+
 # --- a chat model on one of several cards ------------------------------------------------------
 
 def _chat(tmp_path, computer, **settings):
@@ -363,6 +399,13 @@ def test_a_model_whose_layers_cannot_be_read_stays_on_the_chosen_cards(tmp_path,
     assert got["cards"] == {CUDA: "2,0"}
     assert [(d["device_id"], d["units"]) for d in got["gpu_devices"]] == [(_bus(2), units[0]), (_bus(0), units[1])]
     assert got["main_gpu"] == 0
+
+
+def test_a_model_whose_layers_cannot_be_read_is_loaded_as_before_without_a_choice(tmp_path, monkeypatch):
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    monkeypatch.setattr(VramSizingMixin, "_placement_units", lambda self, kv_tokens=None: None)
+    _, got = _chat(tmp_path, {"free": (9, 15, 15)})
+    assert "cards" not in got and "gpu_devices" not in got
 
 
 def test_a_chat_model_on_a_computer_with_one_card_is_loaded_as_before(tmp_path):

@@ -5441,8 +5441,8 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
         if chosen:
             unknown = [i for i in chosen if i not in by_index]
             if unknown:
-                logger.warning("gpu_split_indices: GPU(s) %s are not present; "
-                               "splitting over the others", unknown)
+                logger.warning("the chosen GPU(s) %s are not present; "
+                               "the others are used", unknown)
             seen, picked = set(), []
             for pos, i in enumerate(chosen):
                 if i in by_index and i not in seen:
@@ -5527,16 +5527,22 @@ def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None,
     """The cards the person chose for a llama.cpp load, as ``gguf_split_devices`` entries with their
     ``units`` (:func:`by_share`): those of gpu_split_indices that are present, in that order; with
     *main_alone*, main_gpu_index where no others are chosen. None when nothing is chosen, on a computer
-    with one card and when the cards cannot be matched. Raises GpuSplitConfigError for graphics
-    inside the processor. Blocks."""
+    with one card, when the cards cannot be matched and when main_gpu_index names graphics inside the
+    processor. Raises GpuSplitConfigError when gpu_split_indices names such graphics. Blocks."""
     from localm.config import load_config
     cfg = llama_settings(config if config is not None else load_config(), gpus)
     main = cfg.get("main_gpu_index")
-    if not cfg.get("gpu_split_indices"):
+    ticked = bool(cfg.get("gpu_split_indices"))
+    if not ticked:
         if not main_alone or main is None:
             return None
         cfg = dict(cfg, gpu_split_indices=[main], gpu_split_ratios=None)
-    devices, reason = gguf_split_devices(cfg, gpus=gpus, wait_for_inflight=True, least=1)
+    try:
+        devices, reason = gguf_split_devices(cfg, gpus=gpus, wait_for_inflight=True, least=1)
+    except GpuSplitConfigError:
+        if ticked:
+            raise
+        devices, reason = None, "Main GPU is graphics inside the processor, which llama.cpp does not use"
     if not devices:
         logger.info("the chosen cards %r are not matched: %s", cfg.get("gpu_split_indices"), reason)
         return None

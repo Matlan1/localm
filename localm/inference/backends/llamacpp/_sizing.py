@@ -1376,7 +1376,8 @@ class VramSizingMixin:
         the worker process. ``self._gpu_placement_unmatched`` is True when the
         GPUs or the layer sizes could not be matched, else False; the load then keeps
         llama.cpp's default split over every GPU, or over ``self._gpu_placement_cards``
-        (``discover.gguf_split_devices``) when only the layer sizes are missing.
+        (``discover.gguf_split_devices``) when gpu_split_indices is set and only the
+        layer sizes are missing.
 
         The GPUs are :func:`localm.discover.gguf_split_devices`, read from
         ``self._sizing_gpus`` when the caller already holds a fresh reading. With
@@ -1421,7 +1422,9 @@ class VramSizingMixin:
                          "llama.cpp splits it by free memory%s",
                          Path(self.model_path).name, unordered)
             self._gpu_placement_unmatched = True
-            self._gpu_placement_cards = devices
+            from localm.config import load_config
+            if load_config().get("gpu_split_indices"):
+                self._gpu_placement_cards = devices
             return None
         from localm.inference.backends.llamacpp._gpu_plan import PlanDevice, plan_placement
         plan_devices = [PlanDevice(slot=d["slot"], index=d["index"], name=d["name"],
