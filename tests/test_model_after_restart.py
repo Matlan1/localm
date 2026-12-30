@@ -10,7 +10,7 @@ import pytest
 import localm.inference.http_server as hs
 from localm import _version, startnotes
 from localm.config import load_registry, update_config
-from tests.test_gui_cli_startup_characterization import gui  # noqa: F401
+from tests.test_gui_cli_startup_characterization import _FakeEngine, gui  # noqa: F401
 
 
 @pytest.fixture
@@ -93,20 +93,12 @@ def _restarted(gui, model, loaded, *args):  # noqa: F811
     gui.restarting("browser")
     gui.mp.setenv(hs.RESTART_MODEL_ENV, json.dumps({"model": model, "loaded": loaded}))
     seen = {}
-
-    def look(app):
-        from fastapi.testclient import TestClient
-        with TestClient(app, base_url="http://127.0.0.1") as client:
-            health = client.get("/health")
-        seen.update(answers=hs._resolve_unnamed_model_name(), active=hs._active_model_name,
-                    health=health.json().get("model"), said=health.text)
-    gui.during_serve = look
+    gui.during_serve = lambda app: seen.update(answers=hs._resolve_unnamed_model_name(), active=hs._active_model_name)
     done = gui.invoke(*args, "--no-browser")
     assert done.exit_code == 0, done.output
     assert hs.RESTART_MODEL_ENV not in os.environ, "nothing started later inherits it"
     came = [e.display_name for e in gui.engines if e.load_calls]
     assert seen["active"] == (came[0] if came else None)
-    assert seen["health"] == seen["answers"], seen["said"]
     return came, seen["answers"]
 
 
@@ -117,6 +109,17 @@ def test_the_model_that_was_loaded_comes_back_and_no_other(gui, args, model, loa
         gui.register_model(name)
     update_config(lambda c: c.update(start_model="gamma"))
     assert _restarted(gui, model, loaded, *args) == (comes, model or None)
+
+
+def test_health_names_the_unloaded_model_that_a_request_would_load():
+    from fastapi.testclient import TestClient
+    _listed("alpha")
+    app = hs.create_app(_FakeEngine("alpha.gguf", display_name="alpha"))
+    hs.set_active_model_aside()
+    with TestClient(app) as client:
+        answer = client.get("/health")
+    assert answer.json() == {"status": "ok", "model": "alpha", "loaded": False}
+    assert hs._resolve_unnamed_model_name() == "alpha"
 
 
 def test_an_unloaded_model_file_outside_the_list_stays_the_one_a_request_loads(gui, tmp_path):  # noqa: F811
