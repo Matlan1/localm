@@ -16,6 +16,9 @@ import time
 from pathlib import Path
 from typing import Optional
 
+# filelock picks its lock class by sys.platform at its first import.
+import filelock  # noqa: F401
+
 from localm import config, hwdetect, pyinstall, runtime_location, selfcmd, storekit, uv_tool
 from localm.debuglog import logger
 from localm.setup_llama._common import _net_allowed, console

@@ -36,6 +36,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+# filelock picks its lock class by sys.platform at its first import.
+import filelock  # noqa: F401
+
 from localm import config as localm_config
 from localm import storekit
 from localm.debuglog import logger
