@@ -11,6 +11,7 @@ import traceback
 from unittest.mock import MagicMock, patch
 
 import pytest
+from localm import pathsafe
 from localm.audit import SessionMode
 from localm.plugins.coder import data_guard, display, hook_trust
 from localm.plugins.coder.agent import Agent
@@ -113,7 +114,7 @@ class _Trace:
             if self.behind(path, follows):
                 frames = [f for f in traceback.extract_stack()[:-2] if f"{os.sep}localm{os.sep}" in f.filename
                           and f"{os.sep}tests{os.sep}" not in f.filename and "site-packages" not in f.filename]
-                site = " < ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in reversed(frames[-4:]))
+                site = "<".join(f"{os.path.basename(f.filename)[:-3]}:{f.lineno}" for f in reversed(frames[-7:]))
                 self.hits.setdefault((kind, site), os.fsdecode(os.fspath(path)))
         finally:
             self.busy.on = False
@@ -199,7 +200,10 @@ class _Trace:
         monkeypatch.setattr(subprocess.Popen, "__init__", init)
 
     def found(self) -> str:
-        return "\n".join(f"{kind} {os.path.relpath(path, self.proj)}  <- {site}" for (kind, site), path in sorted(self.hits.items()))
+        """Print one line for each place that reached behind a link and return how many there are."""
+        for (kind, site), path in sorted(self.hits.items()):
+            print(f"ERROR {kind} {os.path.basename(path)[:24]} <{site}")
+        return f"{len(self.hits)} places reached behind a link"
 
 
 @pytest.mark.parametrize("typed", [False, True])
@@ -232,12 +236,16 @@ def test_run_the_tests_now_is_not_ended_by_a_stop_left_from_before(tmp_path):
 @pytest.fixture()
 def traced(tmp_path, far, monkeypatch):  # noqa: F811
     proj = _project(tmp_path)
+    away, mapped = os.path.normcase(str(tmp_path / "elsewhere")), pathsafe.is_mapped_network_drive
+    monkeypatch.setattr(pathsafe, "is_mapped_network_drive",
+                        lambda raw: os.path.normcase(os.path.abspath(raw)).startswith(away) or mapped(raw))
     monkeypatch.setattr(data_guard, "_ALLOWED", {})
     monkeypatch.setattr(hook_trust, "_SESSION", {})
     hook_trust.answer_links(proj, False, False)
     trace = _Trace(proj, tmp_path / "elsewhere")
     trace.start(monkeypatch)
     yield proj, trace
+    monkeypatch.undo()
 
 
 def _agent(cwd, **kwargs):
