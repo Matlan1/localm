@@ -12,6 +12,7 @@ import { $, SHELL_TOKEN, authHeaders, confirmDangerAsync, el, instanceCacheTrust
 import { onLanguageReload, setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
 import { keyCannotText, mayDo } from "./remedies.js";
 import { syncLogoStyleFromConfig } from "./logo.js";
+import { reloadKeeping, restoreHandover } from "./handover.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
 import { capsLoaded, capsReady, keyLacks, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
 import { CORE_VIEWS, VIEWS, showView } from "./tabs.js";
@@ -689,13 +690,16 @@ export function onServerUnreachable(opts) {
   _knownOfRestart = _knownSentences(opts && opts.wait);
   _restartStep = (opts && opts.step) || null;
   _onlyHeard = !!(opts && opts.heard);
+  const priorVersion = opts && opts.version;
+  let newVersion = null;
   let silentSince = 0;
   _sayNote(_restartStep ? _runningSentence() : "");
   const done = () => {
     clearInterval(_reconnectTimer);
     _reconnectTimer = null;
-    if (_onlyHeard) _showPageAgain();
-    else _serverBack();                        // back up -> clean boot handles 200/401
+    if (!_onlyHeard) _serverBack();            // back up -> clean boot handles 200/401
+    else if (priorVersion && newVersion && newVersion !== priorVersion) _loadNewVersion();
+    else _showPageAgain();
   };
   // Asked for by this page, the server answered just now: no headline until a probe says.
   const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
@@ -744,6 +748,7 @@ export function onServerUnreachable(opts) {
           return;
         }
         // a different instance_id: this IS the new process
+        newVersion = who.version;
       } else if (++upPolls < _UP_POLLS_WITHOUT_DOWN) {
         return;                                             // no id to compare - bounded fallback
       }
@@ -764,12 +769,13 @@ function _runningSentence() {
   return t(_STEP_SENTENCES[_restartStep] || "reconnect.stillRunning");
 }
 
-/** A `restart` frame of the live channel: {step, instance_id}. A page that
+/** A `restart` frame of the live channel: {step, instance_id, version}. A page that
  *  asked for a restart itself (window.__localmAskedRestart) takes it only once its
  *  own overlay is up. */
 export function onRestartStep(ev) {
   if (window.__localmAskedRestart && !_reconnectTimer) return;
-  onServerUnreachable({ priorInstanceId: ev.instance_id, step: ev.step, heard: true });
+  onServerUnreachable({ priorInstanceId: ev.instance_id, step: ev.step, heard: true,
+    version: ev.version });
 }
 window.onRestartStep = onRestartStep;
 
@@ -783,11 +789,18 @@ async function _showPageAgain() {
   refreshModels();
 }
 
+// A page that only heard of a restart into another version loads that version, or
+// stays as it is when that would lose something.
+async function _loadNewVersion() {
+  if (!(await reloadKeeping())) await _showPageAgain();
+}
+
 /** The server answers again after the reconnect overlay: reload through
- *  reloadApp. When the person chooses to stay (unsaved Settings edits), the
+ *  reloadKeeping. When the page stays (something it holds cannot be kept, or
+ *  unsaved Settings edits), the
  *  page is shown again, with a renewed shell token in open mode. */
 async function _serverBack() {
-  if (await reloadApp()) return;
+  if (await reloadKeeping()) return;
   _shutdownRequested = false;
   window.__localmAskedRestart = false;
   if (SHELL_TOKEN) await renewShellToken(SHELL_TOKEN);
@@ -943,6 +956,7 @@ window.bootAuthProbe = bootAuthProbe;
   window.__localmModelsReady = modelsReady;   // tests await the startup model refresh
   // Server persistence depends on knowing the privacy state first.
   const convReady = refreshCtxLimit().then(connectStore);
+  convReady.then(restoreHandover);
   // AUD-INSTANCEID (see helpers.js reconcileInstanceId): the startup overlay is
   // position:fixed/inset:0/opaque, fully covering #app and the conversation
   // sidebar. A browser confirmed for a DIFFERENT prior backend (instanceCacheTrusted

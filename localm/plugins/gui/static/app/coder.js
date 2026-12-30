@@ -8,7 +8,7 @@
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
-import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
+import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast, pageHolds } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
 import { keepFolderAnswer, scheduleQuestion, showFolderAnswer } from "./schedule-answers.js";
 import { TOOLS, argRow, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords, warnStep } from "./coder-steps.js";
@@ -31,6 +31,9 @@ export const coder = {
   lastActiveId: null,    // session to return to when leaving setup mode
   docs: [],              // file attachments: {name, text, chars, truncated}
 };
+// Attached files are only in this tab (app/handover.js).
+pageHolds.push(() => coder.docs.length > 0 ||
+  [...coder.sessions.values()].some((s) => s.docs && s.docs.length > 0));
 
 export function activeSession() {
   return coder.activeId ? coder.sessions.get(coder.activeId) : null;

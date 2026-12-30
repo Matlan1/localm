@@ -87,8 +87,8 @@ def register(app: FastAPI, ctx) -> None:
         the list has a row (running or recently finished) so the ages the client
         shows, computed against the ``now`` of the latest frame, stay current.
 
-        A ``restart`` frame carries ``step`` (``http_server.restart_step``) and
-        this server's ``instance_id``, on connect while a step is set and at each
+        A ``restart`` frame carries ``step`` (``http_server.restart_step``), this
+        server's ``instance_id`` and the ``version`` it runs, on connect while a step is set and at each
         new one.
 
         The stream ends when the server is asked to stop, after a ``restart``
@@ -115,7 +115,8 @@ def register(app: FastAPI, ctx) -> None:
                             last_sent = loop.time()
                             yield _frame({
                                 "type": "restart", "step": step,
-                                "instance_id": getattr(request.app.state, "instance_id", None)})
+                                "instance_id": getattr(request.app.state, "instance_id", None),
+                                "version": http_server._LOCALM_VERSION})
                     if stopping:
                         return
                     if loop.time() - last_auth >= AUTH_RECHECK_S:

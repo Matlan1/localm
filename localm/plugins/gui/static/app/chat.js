@@ -3036,6 +3036,58 @@ function saveDraftsNow() {
   _flushPendingWrites();
 }
 
+/** Write what is typed, attached and queued to the draft store now. Resolves
+ *  true once it is written, false when it could not be. */
+export async function flushDrafts() {
+  settlePendingScopedWrites();
+  saveDraftsNow();
+  for (let i = 0; i < 200 && _pendingDraftSave; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await _draftChain;
+  return !_pendingDraftSave && !_draftWarned;
+}
+
+/** What of the chat only this tab holds: the chats no store keeps, the drafts
+ *  and queued messages the draft store does not keep, and which chat is open.
+ *  null when there is nothing. */
+export function tabChatState() {
+  const stored = (id) => !chat.privacy && convPersistable(chat.conversations.find((c) => c.id === id));
+  const conversations = chat.conversations.filter((c) => !c._meta && (chat.privacy || c.tabOnly) &&
+    ((c.messages || []).length || (c.branches || []).length || c.params || c.title !== "New chat"));
+  const drafts = [];
+  const add = (id, d) => { if (!draftIsEmpty(d) && (d.held || !stored(id))) drafts.push([id, d]); };
+  add(_composerOwner, liveDraft());
+  for (const [id, d] of _drafts) add(id, d);
+  const queue = chat.queue.filter((q) => q.held || !stored(q.convId));
+  if (!conversations.length && !drafts.length && !queue.length) return null;
+  return { conversations, drafts, queue, activeId: chat.activeId };
+}
+
+/** Put back what tabChatState() gave. The chats stay in this tab: they are never
+ *  written to this browser or the server store. Queued messages wait. */
+export function restoreTabChatState(state) {
+  const back = state.conversations.map((conv) => {
+    conv.tabOnly = true;
+    delete conv.rev; delete conv.sync; delete conv.unsaved;
+    return conv;
+  });
+  const ids = new Set(back.map((conv) => conv.id));
+  chat.conversations = [...back, ...chat.conversations.filter((conv) => !ids.has(conv.id))];
+  if (chat.conversations.some((conv) => conv.id === state.activeId)) chat.activeId = state.activeId;
+  for (const [id, d] of state.drafts) {
+    const draft = { ...d, held: true };
+    if (id === null || id === _composerOwner) showDraft(joinDrafts(draft, liveDraft()));
+    else _drafts.set(id, _drafts.has(id) ? joinDrafts(draft, _drafts.get(id)) : draft);
+  }
+  for (const q of state.queue) {
+    if (!chat.queue.some((x) => x.id && x.id === q.id)) chat.queue.push({ ...q, held: true });
+  }
+  renderConvList();
+  renderChat();
+  renderQueuedIndicator();
+}
+
 /** What this page's rows should hold, by the same names as _rows, each as
  *  { print, value }. */
 function draftRows() {

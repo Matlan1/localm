@@ -95,6 +95,9 @@ A change does not move anything:
 - Chats and logs saved earlier stay on disk when you switch to `privacy`. The sidebar says how many saved chats there are.
 - Chats held under `privacy` are not saved when you switch to `log` or `full`. They stay in that page, and messages you add to them
   are still handled in privacy mode. With a [limited key](#which-mode-applies-to-a-request), the server records them by `mode`.
+- When the page reloads itself after LocaLM restarted into another version, it first hands what only that tab holds (chats held under
+  `privacy` and typed text) to the restarted server, which keeps it in memory only, never on disk, until the reloaded page has it back, at
+  most five minutes.
 - A coding session keeps the mode it started with.
 
 ### What privacy mode does not cover
