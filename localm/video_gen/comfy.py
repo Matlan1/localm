@@ -42,6 +42,7 @@ from localm.media.comfy_client import (
     _localm_unload,
     _upload_image,
     _with_warning,
+    submit_unreachable,
     apply_model_overrides,
     comfy_console_tail_start,
     comfy_console_warnings_since,
@@ -600,7 +601,7 @@ def generate_video(
                 "ComfyUI v0.3.46+)."
             )
         elif kind == SUBMIT_URL_ERROR:
-            return False, f"Could not connect to ComfyUI at {api_url}: {value}"
+            return False, submit_unreachable(f"Could not connect to ComfyUI at {api_url}: {value}")
         elif kind == SUBMIT_ERROR:
             return False, f"Error queuing prompt in ComfyUI: {value}"
         prompt_id = value

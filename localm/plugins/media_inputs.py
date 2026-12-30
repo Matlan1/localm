@@ -58,7 +58,9 @@ def make_inputs_router(media: str, prefix: str, backend, host):
                                   owner=owner, media=media)
             text = json.dumps(workflow, sort_keys=True).encode("utf-8", "surrogatepass")
             out.update(workflow=name, revision=hashlib.sha256(text).hexdigest(),
-                       reachable=info is not None, api_url=s.get("api_url"))
+                       reachable=info is not None)
+            if owner:
+                out["api_url"] = s.get("api_url")
             return out
         try:
             return await run_in_threadpool_bounded(_do, timeout=20.0)

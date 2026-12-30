@@ -43,7 +43,7 @@ from localm.media.comfy_inputs import (
     sampler_text_nodes,
 )
 from localm.pathsafe import confined_under, is_unc_or_device_path
-from localm.pathscrub import OwnerFields, OwnerText
+from localm.pathscrub import OwnerFields, OwnerText, scoped_path_scrubber
 
 
 # ---------------------------------------------------------------------------
@@ -3823,8 +3823,18 @@ def cancel_comfy_prompt(api_url: str, prompt_id: str) -> bool:
     return done
 
 
+def submit_unreachable(text: str) -> OwnerText:
+    """*text*, the failure of a submission that did not reach ComfyUI, for the owner;
+    anyone else is told only that ComfyUI could not be reached."""
+    return OwnerText(text, "Could not connect to ComfyUI. Make sure ComfyUI is running.")
+
+
 def _with_warning(message: str, warning: str) -> str:
-    """Append a containment warning to a message when present."""
+    """Append a containment warning to a message when present. An ``OwnerText`` stays
+    one: the warning, without paths, is added to its words for others too."""
+    if warning and isinstance(message, OwnerText):
+        return OwnerText(f"{message}\n{warning}",
+                         f"{message.public}\n{scoped_path_scrubber()(warning)}")
     if warning and isinstance(message, ComfyModelsMissing):
         return ComfyModelsMissing(f"{message}\n{warning}", message.files)
     return f"{message}\n{warning}" if warning else message
