@@ -736,7 +736,22 @@ test("RESTART: with nothing known about the work the line stays", async () => {
     await p.poll();
 
     assert.equal(unreachableLine(window).hidden, false);
+    assert.equal(resetButton(window).hidden, false, "the key button stays too");
   }
+});
+
+test("RESTART: no key button with named work, and it is back after 2 minutes of silence", async () => {
+  const { window, p } = await nothingAnswers();
+  let now = 1000;
+  window.Date.now = () => now;
+  window.onServerUnreachable({ wait: { work: "repair", address: null } });
+  assert.equal(resetButton(window).hidden, true, "before the first poll");
+  await p.poll();
+  assert.equal(resetButton(window).hidden, true);
+  now += 130000;
+  await p.poll();
+
+  assert.equal(resetButton(window).hidden, false);
 });
 
 // ---- a restart this page only heard of ------------------------------------

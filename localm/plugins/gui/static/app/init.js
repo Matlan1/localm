@@ -603,9 +603,10 @@ function _sayNote(first) {
   const workSaid = _STEPS_SAY_WORK.has(_restartStep) && first === t(_STEP_SENTENCES[_restartStep]);
   const text = [first, workSaid ? "" : work, address].filter(Boolean).join("\n");
   if (note && note.textContent !== text) note.textContent = text;
-  // While LocaLM says its step, the key is not the reason for the wait.
+  // While LocaLM says its step or what it does is known, the key is not the reason
+  // for the wait.
   const reset = document.querySelector("#reconnect-overlay .reconnect-reset:not(.reconnect-reload)");
-  if (reset) reset.hidden = !!_restartStep && first !== t("reconnect.notBack");
+  if (reset) reset.hidden = (!!_restartStep || _doingKnown()) && first !== t("reconnect.notBack");
 }
 
 // The sentences for what the restart route said is known (its `wait`).
