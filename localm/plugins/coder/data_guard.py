@@ -311,16 +311,6 @@ def far_links(root: str) -> list[tuple[str, str]]:
     return sorted(found.items())
 
 
-class _Entries(list):
-    """A folder's listing, usable where ``os.scandir`` is."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return None
-
-
 def _listed_entry(entry: os.DirEntry, root: str) -> bool:
     """Whether *entry* of a folder of the project at *root* is looked at: not a link that leads
     to another computer."""
@@ -360,14 +350,6 @@ class _NearPath(type(Path())):
     def iterdir(self):
         self._near()
         return super().iterdir()
-
-    def _scandir(self):
-        """What ``glob``, ``rglob`` and ``walk`` list: the entries of this folder, without the links
-        that lead to another computer."""
-        if not self._is_near():
-            return _Entries()
-        with os.scandir(self) as listing:
-            return _Entries(entry for entry in listing if _listed_entry(entry, str(self)))
 
     def glob(self, pattern: str, **kwargs):
         if not self._is_near():
