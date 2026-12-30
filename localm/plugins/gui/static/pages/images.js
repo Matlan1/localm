@@ -7,7 +7,7 @@
 "use strict";
 
 import { chat, renderAttachChips } from "../app/chat.js";
-import { $, authHeaders, cancelJob, checkModelsBeforeGenerate, createJobPreview, copyImageBlob, createMissingModelOffer, dismissErrorToast, el, fetchImageURL, jobStatusWord, revealFilledAdvanced, streamJob, toast } from "../app/helpers.js";
+import { $, authHeaders, cancelJob, checkModelsBeforeGenerate, createJobPreview, copyImageBlob, createMissingModelOffer, dismissErrorToast, el, fetchImageURL, jobStatusWord, revealFilledAdvanced, streamJob, toast, keepPage } from "../app/helpers.js";
 import { t } from "../app/i18n.js";
 import { createImageInputs } from "../app/image-inputs.js";
 import { bindReloadToggle, createGallery, createJobFollower, imagePreview, refreshReloadToggle } from "../app/media-gallery.js";
@@ -59,6 +59,7 @@ const imageGallery = createGallery({
     useInput.title = t("images.useAsInputTitle");
     useInput.onclick = () => {
       $("img-input").value = item.path || item.name;
+      keepPage();
       ctx.closeModal();
       toast(t("images.setAsInputToast"));
     };

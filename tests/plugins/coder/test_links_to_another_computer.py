@@ -8,6 +8,7 @@ run on every system.
 """
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -346,3 +347,18 @@ def test_a_link_through_this_computers_own_share(tmp_path):
     hooks.trust_for_session()
     assert project_config.find_project_config(proj) is None
     assert langdetect.package_manager(proj) == "pnpm"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a drive has a share path on Windows only")
+def test_a_project_on_a_share_is_detected_as_on_its_drive(tmp_path):
+    drive, rest = os.path.splitdrive(str(tmp_path))
+    shared = Path(f"\\\\localhost\\{drive[0]}$" + rest)
+    if not shared.is_dir():
+        pytest.skip("the drive has no share here")
+    (tmp_path / "pyproject.toml").write_text("[project]\nrequires-python = '>=3.11'\n", encoding="utf-8")
+    langdetect._cache.clear()
+
+    on_drive = [(lang.name, lang.version) for lang in langdetect.detect_languages(tmp_path)]
+    on_share = [(lang.name, lang.version) for lang in langdetect.detect_languages(shared)]
+
+    assert on_drive and on_share == on_drive

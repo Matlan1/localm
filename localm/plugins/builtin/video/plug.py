@@ -263,8 +263,7 @@ async def video(req: VideoRequest, request: Request):
             return False
         swap = decide_media_swap(s)
         # The gate reads COMBINED free VRAM across a configured GPU split, but
-        # each media model component loads WHOLE onto ONE card (localm ORDERS the cards
-        # via --default-device, never masks - the model still lands on one), so a job that
+        # each media model component loads WHOLE onto ONE of the chosen cards, so a job that
         # "fits" in 2x4 GB combined can still OOM on one 4 GB card. When the chosen card
         # cannot hold it, swap anyway: unloading the chat model frees VRAM on every split
         # card, including that one.

@@ -71,6 +71,11 @@ def applies(backend: str, platform: Optional[str] = None) -> bool:
     return (platform or _platform()) == "win32" and backend in PROCESS_SCOPED_BACKENDS
 
 
+def _discover():
+    from localm import discover
+    return discover
+
+
 def _norm_name(name) -> str:
     return " ".join(str(name or "").split()).casefold()
 
@@ -115,8 +120,9 @@ def _per_device_setting(usable: list, runtime_gpus: Optional[list]):
 
 def vram_budget(backend: str, *, gpus: Optional[list] = None, status: Optional[str] = None,
                 platform: Optional[str] = None,
-                devices: Optional[list] = None) -> Optional[Budget]:
-    """The budget for a *backend* runtime load. None when the runtime's own
+                devices: Optional[list] = None, card=None) -> Optional[Budget]:
+    """The budget for a *backend* runtime load, on *card* alone when that names one
+    (``discover.MediaCard``). None when the runtime's own
     reading is used (``applies`` is False). A ``Budget`` without a setting, with
     the reason, when the GPU probe fails or does not complete, a reading is not
     device-global or is incomplete, there are several GPUs on Vulkan, or
@@ -132,7 +138,7 @@ def vram_budget(backend: str, *, gpus: Optional[list] = None, status: Optional[s
     replaces ``sys.platform``. Never raises."""
     if not applies(backend, platform):
         return None
-    from localm import discover
+    discover = _discover()
     if gpus is None:
         try:
             gpus, status = discover.list_gpus(return_status=True, wait_for_inflight=True)
@@ -140,6 +146,10 @@ def vram_budget(backend: str, *, gpus: Optional[list] = None, status: Optional[s
             return Budget(None, reason=f"the GPU probe failed: {type(e).__name__}: {e}")
     if status != discover.GPU_PROBE_OK:
         return Budget(None, reason=f"the GPU probe did not complete ({status})")
+    if card is not None and card.env:
+        gpus = card.of(gpus)
+        if not gpus:
+            return Budget(None, reason="the chosen GPU is not among those measured")
     if not gpus:
         return Budget(None, reason="the GPU probe found no GPU")
     usable = [g for g in gpus if isinstance(g, dict) and _is_int(g.get("free"))
@@ -161,14 +171,14 @@ def vram_budget(backend: str, *, gpus: Optional[list] = None, status: Optional[s
 
 
 def with_budget(ctx: dict, backend: str, say: Callable[[str], None],
-                b: Optional[Budget] = None, *, devices: Optional[list] = None) -> dict:
+                b: Optional[Budget] = None, *, devices: Optional[list] = None, card=None) -> dict:
     """*ctx* with ``max_vram`` set from *b* (default: a fresh :func:`vram_budget`
-    for the runtime's *devices*), saying the free VRAM through *say*. *ctx*
+    for the runtime's *devices* or the one *card*), saying the free VRAM through *say*. *ctx*
     unchanged (the same object) without a setting; when the reading failed,
     *say* and the debug log get the reason. Call it with no worker of this
     process holding VRAM."""
     if b is None:
-        b = vram_budget(backend, devices=devices)
+        b = vram_budget(backend, devices=devices, card=card)
     if b is None:
         return ctx
     from localm.debuglog import logger
@@ -186,10 +196,11 @@ def with_budget(ctx: dict, backend: str, say: Callable[[str], None],
 
 def reload_ctx(runner, ctx: dict, backend: str, say: Callable[[str], None],
                cancel_check: Optional[Callable[[], bool]] = None, *,
-               devices: Optional[list] = None) -> dict:
-    """Stop *runner*'s worker and return *ctx* for the next load, with its
-    budget (:func:`with_budget`) for the runtime's *devices*. When the stopped worker held a model and the
-    budget applies, the free VRAM is read before the stop, and the budget is
+               devices: Optional[list] = None, runtime_dir=None) -> dict:
+    """Stop *runner*'s worker, choose its next card for the runtime in *runtime_dir*
+    (``SdRunner.choose``) and return *ctx* for the next load, with its
+    budget (:func:`with_budget`) for the runtime's *devices*. When the stopped worker held a model on
+    the card of the next load and the budget applies, the free VRAM is read before the stop, and the budget is
     the first reading after it that has risen (``vram.wait_for_vram_release``,
     polling for ``RELEASE_TIMEOUT_S``); when none rises, the last successful
     reading after the stop. Raises ``SdCancelled`` when *cancel_check* returns
@@ -200,21 +211,32 @@ def reload_ctx(runner, ctx: dict, backend: str, say: Callable[[str], None],
         if cancel_check is not None and cancel_check():
             raise SdCancelled("Generation cancelled.")
 
-    before = None
+    reading, was = None, runner.card
     if applies(backend) and runner.is_alive() and runner.loaded_key is not None:
         check_cancel()
-        b = vram_budget(backend, devices=devices)
-        before = b.free if b is not None and b.setting is not None else None
-    runner.shutdown()
+        try:
+            reading = _discover().list_gpus(return_status=True, wait_for_inflight=True)
+        except Exception as e:  # noqa: BLE001
+            from localm.debuglog import logger
+            logger.debug("native media VRAM budget: no reading before the stop: %s", e)
+    card = None
+    if runtime_dir is None:
+        runner.shutdown()
+    else:
+        card = runner.choose(runtime_dir)
     check_cancel()
+    before = None
+    if reading is not None and (was is None or card is None or card.index in (None, was)):
+        b = vram_budget(backend, gpus=reading[0], status=reading[1], devices=devices, card=card)
+        before = b.free if b is not None and b.setting is not None else None
     if before is None:
-        return with_budget(ctx, backend, say, devices=devices)
+        return with_budget(ctx, backend, say, devices=devices, card=card)
     last: list = [None]
     good: list = [None]
 
     def read_free() -> Optional[int]:
         check_cancel()
-        b = vram_budget(backend, devices=devices)
+        b = vram_budget(backend, devices=devices, card=card)
         last[0] = b
         if b is None or b.setting is None:
             return None
@@ -228,7 +250,7 @@ def reload_ctx(runner, ctx: dict, backend: str, say: Callable[[str], None],
         from localm.debuglog import logger
         logger.warning("native media VRAM budget: free VRAM did not rise within %.0f s "
                        "of stopping the previous model", RELEASE_TIMEOUT_S)
-    return with_budget(ctx, backend, say, good[0] or last[0], devices=devices)
+    return with_budget(ctx, backend, say, good[0] or last[0], devices=devices, card=card)
 
 
 def call_within_budget(runner, call: Callable[[], T], reload: Callable[[dict], object],
@@ -262,7 +284,7 @@ def call_within_budget(runner, call: Callable[[], T], reload: Callable[[dict], o
         on_retry()
     say(UNBUDGETED_RETRY)
     loaded.pop("max_vram", None)
-    runner.shutdown()
+    runner.stop_for_reload()
     check_cancel()
     reload(loaded)
     return call()

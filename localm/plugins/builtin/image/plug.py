@@ -293,8 +293,7 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
             return False
         swap = decide_media_swap(s)
         # The gate above reads COMBINED free VRAM across a configured GPU split,
-        # but each media model component loads WHOLE onto ONE card (localm ORDERS the
-        # cards via --default-device, never masks - the model still lands on one). When
+        # but each media model component loads WHOLE onto ONE of the chosen cards. When
         # the card actually chosen cannot hold it, swap anyway: unloading the chat model
         # frees VRAM on every split card, including that one.
         shortfall = media_single_device_shortfall(s)

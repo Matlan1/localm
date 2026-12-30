@@ -55,7 +55,7 @@ The mode decides what LocaLM writes on its own. Folders are inside the [data fol
 | Mode | What is saved |
 |---|---|
 | **Keep nothing** (`privacy`) | Nothing from your conversations: no chat history, no log, no transcript, no new [memory](memory.md). See the [exceptions](#what-privacy-mode-does-not-cover). |
-| **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; a message or a reply is cut at 2,000 characters, a text of a tool step at 200. Generated images, music and video, each with a `.json` file that holds the prompt. |
+| **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; a message or a reply is cut at 2,000 characters, a text of a tool step at 200, and the log says how long such a text was. Generated images, music and video, each with a `.json` file that holds the prompt. |
 | **Keep everything** (`full`) | The same as `log`, plus a readable Markdown transcript of each session. |
 
 A reply that breaks off, for example when you press Stop, is in the log and the transcript as far as it came, marked `stopped`.
@@ -95,6 +95,9 @@ A change does not move anything:
 - Chats and logs saved earlier stay on disk when you switch to `privacy`. The sidebar says how many saved chats there are.
 - Chats held under `privacy` are not saved when you switch to `log` or `full`. They stay in that page, and messages you add to them
   are still handled in privacy mode. With a [limited key](#which-mode-applies-to-a-request), the server records them by `mode`.
+- When the page reloads itself after LocaLM restarted into another version, it first hands what only that tab holds (chats held under
+  `privacy` and typed text) to the restarted server, which keeps it in memory only, never on disk, until the reloaded page has it back, at
+  most five minutes.
 - A coding session keeps the mode it started with.
 
 ### What privacy mode does not cover
@@ -138,6 +141,10 @@ when, and with which models.
 | `app-window/` | The [app window's](native-app.md) sign-in, page storage and web cache |
 | `updates/`; `.localm-update/` in the LocaLM folder | State of an update or repair. Error messages in it can name folders on your computer. |
 | `.localm-run/` and the runtime folder in the LocaLM folder | Which LocaLM processes run, and which graphics cards you have |
+| `.localm-setup-failure.log` in the LocaLM folder | The output of a setup step that failed, which can name folders on your computer. `report-issue` puts it in its report. A setup that succeeds deletes it. |
+| `found-scan.json` | While a model found in a folder is being checked, its path and the process that checks it |
+| `models-folder.json` | Whether the models folder is shared, your answer for deleting its files, the models you took off the list, and notes on LocaLM's own model files |
+| `envs/` | A plugin's own Python packages, and tokenizer files built for ExLlama models |
 
 LocaLM does not control what ComfyUI and its custom nodes print, so `comfy-launch-*.log` can contain parts of a prompt. In privacy
 mode LocaLM therefore keeps no such file, unless **Keep diagnostics** is on: the output goes to a file without a name, and the system
@@ -175,6 +182,8 @@ In privacy mode none of these are written, and:
   `localm coder` and `python -m localm coder`, also with a path, an ending such as `.bat` or `.sh`, and with `sudo` or `NAME=value` in
   front. A file that cannot be cleaned is reported. An open bash or zsh writes its list when it closes. This session's command then
   goes with the next privacy session.
+- A command that ends before LocaLM has read the session mode, such as one refused for its options, `localm coder doctor` or
+  `--episodes`, stays there until the next private session.
 - When a task you typed on the command line may still stand in one of these files, LocaLM names the file. Examples are an alias, and
   a task of several lines from an earlier session: bash without `HISTTIMEFORMAT` does not mark where such a command ends. It also looks into the history of fish, and of PowerShell on Linux and macOS, but changes nothing there. Remove it yourself.
 - What you type is also kept out of Python's own input history. `localm run` does the same.
@@ -228,8 +237,8 @@ In privacy mode a result is not kept unless you save it.
 Warning: the files are deleted, not overwritten. Recovery tools may find them on the disk.
 
 To keep a result, download it, move it into a History folder, or name a file with `-o`. Without `-o`, `localm image`, `music` and
-`video` ask whether to save. If nobody can answer, they stop before generating. `POST /v1/images/generations` returns the image and
-keeps none.
+`video` ask whether to save. If nobody can answer, they stop before generating. In privacy mode `POST /v1/images/generations` returns
+the image and keeps none, also with **Keep in privacy mode** on.
 
 To keep all generated media in privacy mode, tick **Keep in privacy mode** in **Settings > Privacy & data**, or run:
 
@@ -289,9 +298,13 @@ Diagnostics are technical logs that help to find the cause of a crash or freeze.
 
 Saving a report does not send it. See [bug reports](#3-bug-reports-and-feedback).
 
-If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded keeps
-the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own unless
-**Keep diagnostics** is on. The freeze trace follows the mode the server started with.
+If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded
+keeps the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own
+unless **Keep diagnostics** is on.
+
+The freeze trace stops as soon as you switch to privacy mode, and what is already in the file stays. After you switch back it is
+written again if the server started in `log` or `full` mode, else from the next start. With `LOCALM_HANG_WATCHDOG=1` it is written
+in every mode.
 
 ### Keep diagnostics in privacy mode
 
@@ -303,7 +316,8 @@ localm gui --keep-diagnostics
 ```
 
 For `serve` and `run`, set the environment variable `LOCALM_KEEP_DIAGNOSTICS=1`. `localm run --no-server` writes a debug log only with
-`--debug`. The debug log, crash trace and freeze trace change at the next server start, the rest at once.
+`--debug`. The debug log and crash trace change at the next server start. The freeze trace
+starts at the next server start and stops at once. The rest changes at once.
 
 ### What is in these files
 
@@ -364,10 +378,10 @@ A report you send becomes a **public GitHub issue**. What is removed from it is 
 ### When it is sent
 
 - **On the page:** you see the whole report and can change or empty each part. Nothing is sent before you press **Send this report**.
-- **`localm bug-report`:** saves the report, prints its path so that you can edit it, and asks. `--send` sends at once without asking.
-- **`report-issue`:** shows the report and asks. Only `y` sends it; with Enter it stays on your computer. `--yes` sends without asking.
-  Without a terminal and without `--yes`, nothing is sent. On Linux and macOS without Python it always asks, and it needs `perl` to
-  clean the report.
+- **`localm bug-report`:** saves the report, prints its path so that you can edit it, and asks. `--send` and `--send-anyway` send at once without asking.
+- **`report-issue`:** shows the report and asks. Only `y` sends it; with Enter it stays on your computer. `--yes` and `--send-anyway`
+  send without asking. Without a terminal and without one of them, nothing is sent. On Linux and macOS without Python it asks unless
+  you give `--send-anyway`, and it needs `perl` to clean the report.
 
 If Network access is off, nothing is sent unless you choose to send this one report anyway: **Send anyway** on the page (owner only),
 the question in the terminal (default: no), or `--send-anyway`. The setting stays off. If `report-issue` cannot read the setting, it
@@ -385,14 +399,14 @@ asks first, and the default is no.
 - The debug log, if there is one, up to 4 million characters.
 
 The issue text holds up to 60,000 characters. The rest, the freeze lists and the log go with it as public files. If the server cannot
-take files, the whole report goes into the issue when it fits. Otherwise nothing is sent.
+take or store files, the whole report goes into the issue when it fits. Otherwise nothing is sent.
 
 ### What is removed
 
 | Removed | Not removed |
 |---|---|
 | Your home folder and the account name in it, such as `C:\Users\NAME` | The same name elsewhere, for example in `D:\NAME\localm` |
-| Passwords and tokens in addresses, in the lines `Authorization`, `X-Api-Key` and `Auth-Token`, and in settings written as `name=value` or JSON; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence, or written as `password: x`, `Cookie: x` or `--api-key x`; a saved key shorter than 8 characters |
+| Passwords and tokens in addresses, in the lines `Authorization`, `X-Api-Key`, `Auth-Token`, `password:`, `Cookie:`, `X-Subscription-Token` and `Ocp-Apim-Subscription-Key`, after `--api-key`, and in settings written as `name=value` or JSON; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence; a saved key shorter than 8 characters |
 | Email addresses | The maintainer's address |
 | Machine names in network paths, in `.local`, `.lan` and similar names, and this computer's name | A computer name made of letters only, such as `server`, where it stands in a sentence |
 | Chat text in the log | In a log from an older version, chat text is recognised by its wording only |
@@ -489,8 +503,9 @@ LocaLM does not delete session logs, transcripts or job results on its own.
 | Session logs and transcripts | Delete the files in `sessions/`. The coding agent's transcripts are in `.localcoder/sessions/` of each project. |
 | A coding session | The delete button in its entry on the Coder page. The log in `sessions/` and the transcript in the project stay. |
 | Lessons of the coding agent | `localm coder --forget-episodes` in the project folder. This also deletes the unfinished ones in `coder/pending_lessons/`. Only the time of the deletion is kept. |
-| Memory | `localm memory clear` |
+| Your memory | `localm memory clear`. The memory of other API keys stays, see [Delete everything](memory.md#delete-everything). |
 | Images, music, video | **Delete** in the History of their page |
+| Images made through [MCP](mcp.md) | Delete the files in `mcp-images/` |
 | A job and its results | `localm job remove JOB` |
 | A Knowledge collection | `localm rag rm COLLECTION`. Your own files stay. |
 | An uploaded file | **Settings > System > Upload files > Remove** |

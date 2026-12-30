@@ -1,24 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Media generation names a PREFERRED GPU without MASKING the others away.
+"""A ComfyUI that localm starts sees the chosen GPUs and no other one.
 
 ComfyUI core ships per-component GPU PLACEMENT - `SelectModelDevice` /
-`SelectCLIPDevice` / `SelectVAEDevice` (`comfy_extras/nodes_multigpu.py`, registered at
-`nodes.py:2440`), which call `deepclone_multigpu` to rehome a component onto another
-card with its own independent weights. So a second GPU CAN carry real work.
-
-Masking destroys that capability. ComfyUI has two flags that both read as "use
-this card", and they are NOT interchangeable:
-
-  --cuda-device N    -> CUDA_VISIBLE_DEVICES = "N"        (main.py:78-81)  DELETES the
-                        other cards from torch's view, so every gpu:1 placement node
-                        silently becomes a no-op.
-  --default-device N -> CUDA_VISIBLE_DEVICES = "N,0,1,.." (main.py:69-76)  REORDERS so
-                        N leads and the rest stay usable.
+`SelectCLIPDevice` / `SelectVAEDevice` (`comfy_extras/nodes_multigpu.py`) - over the
+cards it sees, so of several chosen cards all stay visible, the preferred one first.
 
 The swap gate (`vram.decide_media_swap`) reads COMBINED free VRAM across the split; the
 loader must agree about which card leads, or a 4 GB job "fits" in 2x4 GB combined, the
-chat model is kept, and the media model OOMs on one 4 GB card. Naming the preferred card
-makes them agree WITHOUT amputating the box.
+chat model is kept, and the media model OOMs on one 4 GB card.
 """
 
 from __future__ import annotations
@@ -77,67 +66,38 @@ def _flag(cmd: str, name: str):
     return None
 
 
-# --------------------------------------------------------------------------- #
-#  Never mask.                                                                 #
-# --------------------------------------------------------------------------- #
+def _visible(monkeypatch):
+    """CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES of the ComfyUI process."""
+    from localm.media import comfy_client
+    for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("localm.card_code.nvidia_ids", lambda: {})
+    env = comfy_client.comfy_child_env()
+    return env.get("CUDA_VISIBLE_DEVICES"), env.get("HIP_VISIBLE_DEVICES")
 
-def test_never_emits_cuda_device_which_would_mask_the_other_cards(home, monkeypatch):
-    """--cuda-device must NEVER be emitted.
 
-    It sets CUDA_VISIBLE_DEVICES to a single id (main.py:78-81), which deletes every
-    other card from torch's view and turns ComfyUI core's SelectModelDevice /
-    SelectCLIPDevice / SelectVAEDevice nodes into silent no-ops - a gpu:1 that does not
-    exist does nothing.
-    """
+@pytest.mark.parametrize("config, visible", [
+    # Card 1 has more free VRAM, so of the chosen two it leads.
+    ({"gpu_split_indices": [0, 1], "gpu_split_ratios": [0.5, 0.5]}, "1,0"),
+    ({"main_gpu_index": 1}, "1"),
+    ({"gpu_split_indices": [2]}, "2"),
+    ({}, None),
+])
+@pytest.mark.parametrize("target", ["own", "external"])
+def test_comfyui_sees_the_chosen_cards_the_preferred_one_first(home, monkeypatch, config, visible, target):
+    _fake_gpus(monkeypatch, (0, 2 * GB), (1, 7 * GB), (2, 5 * GB))
+    cfg.save_config({**config, "comfy_target": target})
+    assert _visible(monkeypatch) == (visible, visible)
+
+
+@pytest.mark.parametrize("config", [{}, {"gpu_split_indices": [0, 1]}, {"main_gpu_index": 1}])
+def test_the_launch_command_names_no_card(home, monkeypatch, config):
+    """ComfyUI rewrites CUDA_VISIBLE_DEVICES for --default-device and --cuda-device, which
+    would undo the environment."""
     _fake_gpus(monkeypatch, (0, 2 * GB), (1, 7 * GB))
-    cfg.save_config({"gpu_split_indices": [0, 1], "gpu_split_ratios": [0.5, 0.5]})
-
+    cfg.save_config(config)
     cmd = mc.managed_comfy_launch_cmd()
-
-    assert _flag(cmd, "cuda-device") is None, (
-        "--cuda-device masks the other GPUs out of existence and disables ComfyUI's "
-        "own per-component placement nodes. Use --default-device, which reorders.")
-
-
-def test_split_box_prefers_the_card_with_most_free_vram(home, monkeypatch):
-    """Split [0,1]; card 1 has MORE free VRAM -> ComfyUI defaults to card 1.
-
-    resolve_main_gpu_index(None) returns 0 (discover.py:528-540), so an unset
-    main_gpu_index does NOT mean "no split", it means "device 0". Choosing via that
-    identity default would silently pick card 0 and ignore the split. Which card
-    leads is a CAPACITY question.
-    """
-    _fake_gpus(monkeypatch, (0, 2 * GB), (1, 7 * GB))
-    cfg.save_config({"gpu_split_indices": [0, 1], "gpu_split_ratios": [0.5, 0.5]})
-
-    got = _flag(mc.managed_comfy_launch_cmd(), "default-device")
-
-    assert got == "1", (
-        f"expected --default-device 1 (card 1 has 7 GB free vs card 0's 2 GB), got "
-        f"{got!r}. Picking 0 is the resolve_main_gpu_index(None) -> 0 trap: an identity "
-        "default answering a capacity question.")
-
-
-def test_single_gpu_box_with_main_gpu_index_names_that_card(home, monkeypatch):
-    """No split configured, main_gpu_index = 1 -> honour the user's explicit choice."""
-    _fake_gpus(monkeypatch, (0, 4 * GB), (1, 4 * GB))
-    cfg.save_config({"main_gpu_index": 1})
-
-    assert _flag(mc.managed_comfy_launch_cmd(), "default-device") == "1"
-
-
-def test_unconfigured_box_emits_no_device_flag(home, monkeypatch):
-    """NEGATIVE-TEST: nothing configured -> do NOT invent a device.
-
-    Naming a device here would invent a choice the user never made, and would mask
-    any second card they later add.
-    """
-    _fake_gpus(monkeypatch, (0, 8 * GB))
-    cfg.save_config({})
-
-    cmd = mc.managed_comfy_launch_cmd()
-    assert _flag(cmd, "default-device") is None
-    assert _flag(cmd, "cuda-device") is None
+    assert _flag(cmd, "default-device") is None and _flag(cmd, "cuda-device") is None
 
 
 def test_launch_cmd_still_targets_the_managed_venv_and_port(home, monkeypatch):
@@ -164,44 +124,6 @@ def test_launch_cmd_always_disables_comfy_metadata_embedding(home, monkeypatch, 
 
 
 # --------------------------------------------------------------------------- #
-#  A user's OWN ComfyUI: the child env must ORDER, not MASK.                   #
-# --------------------------------------------------------------------------- #
-
-def test_own_comfy_child_env_keeps_every_card_visible(home, monkeypatch):
-    """The env route must ORDER the devices, not pin one.
-
-    localm cannot pass argv to a user's own launcher, so the child env is the only
-    lever. Setting CUDA_VISIBLE_DEVICES="1" would mask exactly as --cuda-device does.
-    We must emit the full order ("1,0"), which is what --default-device itself writes.
-    """
-    from localm.media.comfy_client import comfy_child_env
-    _fake_gpus(monkeypatch, (0, 2 * GB), (1, 7 * GB))
-    cfg.save_config({"gpu_split_indices": [0, 1], "gpu_split_ratios": [0.5, 0.5],
-                     "comfy_target": "external"})
-
-    env = comfy_child_env() or {}
-
-    assert env.get("CUDA_VISIBLE_DEVICES") == "1,0", (
-        f"expected the full ordered list '1,0' (preferred card leads, other card still "
-        f"visible), got {env.get('CUDA_VISIBLE_DEVICES')!r}. A single id is a MASK.")
-    assert env.get("HIP_VISIBLE_DEVICES") == "1,0", (
-        "HIP must match CUDA: on the ZLUDA/ROCm path CUDA is emulated over HIP, and "
-        "ComfyUI's own main.py sets both.")
-
-
-def test_own_comfy_child_env_unset_when_nothing_configured(home, monkeypatch):
-    """NEGATIVE-TEST: a plain box spawns exactly as today, no vars injected."""
-    from localm.media.comfy_client import comfy_child_env
-    _fake_gpus(monkeypatch, (0, 8 * GB))
-    cfg.save_config({"comfy_target": "external"})
-
-    env = comfy_child_env() or {}
-
-    assert env.get("CUDA_VISIBLE_DEVICES") is None
-    assert env.get("HIP_VISIBLE_DEVICES") is None
-
-
-# --------------------------------------------------------------------------- #
 #  INDEX SPACE: never leak a Vulkan-space index into a torch decision.         #
 # --------------------------------------------------------------------------- #
 
@@ -225,7 +147,7 @@ def test_split_with_no_torch_visible_device_names_nothing(home, monkeypatch):
 
     assert disc.resolve_preferred_device() is None, (
         "a Vulkan-space index must never be emitted as a torch/CUDA device id")
-    assert _flag(mc.managed_comfy_launch_cmd(), "default-device") is None
+    assert _visible(monkeypatch) == (None, None)
 
 
 # --------------------------------------------------------------------------- #

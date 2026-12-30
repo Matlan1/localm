@@ -2571,16 +2571,28 @@ export function chooseAsync(title, message, choices, opts = {}) {
   });
 }
 
+/** What modules hold that a reload would lose: each function answers true while
+ *  it holds something (app/handover.js). */
+export const pageHolds = [];
+/** A media page filled its fields from a gallery item: they are only in this tab. */
+export function keepPage() { pageHolds.push(() => true); }
+
 /** Reload the page. When Settings holds unsaved edits, first ask in the
  *  in-page dialog: save them and reload, discard them and reload, or stay
  *  (no reload). A save that leaves any edit unsaved keeps the page and says
  *  so. The reconnect and stale page overlays are hidden while the dialog is
  *  open and shown again when the page stays. Resolves true when the reload
  *  was started, false when the page stays. Never opens a native browser
- *  dialog. Every reload the GUI starts itself goes through here. */
-export async function reloadApp() {
+ *  dialog. Every reload the GUI starts itself goes through here. With *keep*,
+ *  the reload starts only when keep() then resolves true. *go* starts it in
+ *  place of location.reload(). */
+export async function reloadApp(keep, go) {
+  const hidden = [];
+  const stay = () => {
+    for (const [ov, display] of hidden) ov.style.display = display;
+    return false;
+  };
   if (window.settingsDirty && window.settingsDirty()) {
-    const hidden = [];
     for (const id of ["reconnect-overlay", "shell-stale-overlay"]) {
       const ov = $(id);
       if (ov && ov.style.display !== "none") {
@@ -2588,10 +2600,6 @@ export async function reloadApp() {
         ov.style.display = "none";
       }
     }
-    const stay = () => {
-      for (const [ov, display] of hidden) ov.style.display = display;
-      return false;
-    };
     const pick = await chooseAsync(t("nav.leaveSettings.title"), t("settings.unsaved.reloadBody"), [
       { key: "discard", label: t("settings.unsaved.discard"), danger: true },
       { key: "save", label: t("settings.unsaved.save") },
@@ -2607,7 +2615,9 @@ export async function reloadApp() {
       window.discardSettingsDraft();
     }
   }
-  location.reload();
+  if (keep && !(await keep())) return stay();
+  if (go) go();
+  else location.reload();
   return true;
 }
 

@@ -60,7 +60,7 @@ Two settings of the owner make exceptions. Both are off by default.
 
 | Setting | Still allowed |
 |---|---|
-| **Allow model downloads while network access is off** (`net_allow_model_downloads`) | Downloads you start: models, Hugging Face search, voice and embedding models, the browser, llama.cpp and media programs, the Visual C++ runtime, Python packages of plugins |
+| **Allow model downloads while network access is off** (`net_allow_model_downloads`) | Downloads you start: models, Hugging Face search, voice and embedding models, the browser, llama.cpp and media programs, the Visual C++ runtime, Python packages of plugins, and a Python version the coding agent offers to install |
 | **Check for updates even when network access is off** (`update_ignore_net_policy`) | The update check and the update itself |
 
 If you send a bug report while the mode is `off`, you can choose to send that one report anyway.
@@ -81,8 +81,10 @@ LocaLM downloads something by itself only in these cases:
   - the missing vision part of a model you downloaded from Hugging Face, when LocaLM starts or lists models
   - a compute kernel that a few Transformers models need for their format, when such a model loads
   - some of LocaLM's own files or Python packages, if a start finds them damaged or missing
-- **In `off` mode:** the media program and the vision part, if you turned on `net_allow_model_downloads`. The repair of LocaLM's own
-  files, if you turned on `update_ignore_net_policy`.
+  - newer versions of llama.cpp, the media programs, ComfyUI, PyTorch and uv, when the installed ones are not the ones your LocaLM
+    is made for, for example at the first start after an update
+- **In `off` mode:** the media program, the vision part and those newer versions, if you turned on `net_allow_model_downloads`. The
+  repair of LocaLM's own files and a newer uv, if you turned on `update_ignore_net_policy`.
 
 ## Allow or block sites
 
@@ -112,9 +114,12 @@ A download can lead to one more host. The message that refuses it names the host
 
 ## Addresses in your own network
 
-Searches and page reads cannot reach this computer or your home network. `localhost`, private addresses such as `192.168.x.x`, and
-link-local addresses are refused. LocaLM looks a name up once, checks the addresses and connects only to those. It also checks every
-redirect of a page. This keeps a web page from sending the model to your router or to LocaLM itself.
+Searches and page reads are refused for `localhost`, private addresses such as `192.168.x.x`, link-local addresses and other
+addresses that are not public. A public address is not refused, also when it belongs to this computer or to a device in your home
+network, as IPv6 addresses often do.
+
+LocaLM looks a name up once, checks the addresses and connects only to those. It also checks every redirect of a page. This keeps
+a web page from sending the model to `localhost` or to a private address such as your router's.
 
 Searches, page reads and model downloads from a web address go straight to the site. They do not use a proxy set in `HTTP_PROXY` or
 `HTTPS_PROXY`.
@@ -294,6 +299,10 @@ refuse it too. Pages the model reads and models you download from a web address 
   your approval of the command.
 - **ComfyUI.** LocaLM connects to the ComfyUI address you set in every mode, on this computer, in your network or outside. It does not
   use a link-local or cloud metadata address, and it follows no redirect.
+- **MCP servers** of the coding agent. They are programs that connect by themselves. What controls them is your trust in the project
+  and, unless a server is marked `trusted`, the question before each tool call.
+- **A LocaLM server that you name** with `LOCALM_URL` or `localm rag --url`. LocaLM connects to it in every mode and sends it your
+  API key. `localm rag` also sends it the text it indexes or searches for.
 - **Bug-report and feedback upload.** Only `off` applies, not the domain lists. It is sent only when you confirm it. See
   [privacy](privacy.md).
 - **The update check** and the list of known issues. Only `off` applies.
@@ -322,5 +331,6 @@ until your next message. Read such questions with care.
 
 - With `--yes` it does not ask again for file changes and commands. In `ask` mode it still asks before it goes online, unless you
   allowed that tool, or for reading a page that site, earlier in the session.
-- A run nobody watches refuses these steps, unless it was started with `--yes`. Going online also needs the
+- A run nobody watches refuses these steps, unless it was started with `--yes` or is a [scheduled job](jobs.md#coding-jobs) made
+  with `--allow-web`. Going online also needs the
   [permission for such runs](#who-is-asked-in-ask-mode).

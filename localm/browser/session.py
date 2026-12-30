@@ -114,6 +114,9 @@ _DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 #: Attempts, 0.2 s apart, to remove a closed browser's profile folder.
 _PROFILE_REMOVE_TRIES = 25
 
+#: Seconds a server stop or restart waits, in all, for the browsers to close.
+EXIT_CLOSE_SECONDS = 5.0
+
 
 def _host_only(url: str) -> str:
     """The host of *url* (with its port, if any) for a log line; ``"(no host)"``
@@ -1329,6 +1332,34 @@ def close_all() -> None:
     for entry in entries:
         if not isinstance(entry, Claim):
             entry.stop()
+
+
+def close_all_for_exit() -> None:
+    """close_all for a server stop or restart: the sessions are closed all at once,
+    and the call returns after EXIT_CLOSE_SECONDS at the latest. A browser that has
+    not closed by then is logged, and its process is not ended here."""
+    with _LOCK:
+        entries = list(_SESSIONS.values())
+        _SESSIONS.clear()
+
+    def stop(session) -> None:
+        try:
+            session.stop()
+        except Exception as exc:                     # noqa: BLE001
+            logger.warning("a browser did not close cleanly; its profile folder "
+                           "may stay: %s", exc)
+
+    closers = [threading.Thread(target=stop, args=(entry,), name="browser-close", daemon=True)
+               for entry in entries if not isinstance(entry, Claim)]
+    for closer in closers:
+        closer.start()
+    deadline = time.monotonic() + EXIT_CLOSE_SECONDS
+    for closer in closers:
+        closer.join(max(0.0, deadline - time.monotonic()))
+    left = sum(closer.is_alive() for closer in closers)
+    if left:
+        logger.warning("%d browser(s) did not close within %gs; a profile folder may stay",
+                       left, EXIT_CLOSE_SECONDS)
 
 
 def active_ids() -> list:
