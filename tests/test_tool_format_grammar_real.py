@@ -290,6 +290,25 @@ def test_the_json_grammar_shuts_a_string_at_a_bare_quote(check):
     assert got["valid"] and not got["accepted"]
 
 
+def test_the_way_out_of_a_tool_grammar_takes_text_after_a_bare_quote(check):
+    from localm.inference.tool_calling import ToolChoice, tool_grammar
+    tools = [Tool("run", "", {"type": "object", "required": ["cmd"], "properties": {
+        "cmd": {"type": "string"}, "n": {"type": "integer"}, "o": {"type": "object"}}})]
+    head = '<tool_call>\n{"name": "run", "arguments": {"cmd": "'
+    broken = ['python3 -c "\n    import csv', 'python3 -c "\n\nimport csv', 'print("hi")',
+              'x.split(",")', '"<div>"', 'a", "o": {"k": ",".join(x)']
+    whole = ['ls"}}', 'python3 -c \\"a\\nb\\"", "n": 3}}', 'a", "o": {"k": "v", "z": [1, "b"]}}}']
+    for kind in ("auto", "required"):
+        strict = tool_grammar(tools, ToolChoice(kind))[0]
+        out = tool_grammar(tools, ToolChoice(kind), way_out=True)[0]
+        got = check([(g, head + t) for t in broken for g in (strict, out)])
+        assert all(r["valid"] for r in got), got
+        assert not any(r["accepted"] for r in got[::2]), got
+        assert all(r["accepted"] for r in got[1::2]), got
+        got = check([(g, head + t + "\n</tool_call>") for t in whole for g in (strict, out)])
+        assert all(r["accepted"] and r["can_end"] for r in got), got
+
+
 def test_the_forced_native_grammar_from_the_real_registry(check):
     tools = _registry_tools()
     forced = Q.forced_grammar(tools)

@@ -3289,7 +3289,7 @@ export const I18N_EN = {
   "settings.field.codingRepeatPenalty.help": "Like \"Repeat penalty\", for the coder, requests with tools and code models, unless they send their own. 1 is off. More than 1 can damage code, like the dot in self.name.",
   "settings.field.codingRepeatPenalty.short": "Less repetition in code; too high can damage the code.",
   "settings.field.maxTokens.label": "Max tokens per reply",
-  "settings.field.maxTokens.help": "The longest reply, in tokens. Thinking counts too, so models that think need plenty of room. It stops runaway replies and is not a target. 0 is no limit.",
+  "settings.field.maxTokens.help": "The longest reply, in tokens. Thinking counts too, so models that think need plenty of room. It stops runaway replies and is not a target. 0 is no limit. Programs that use tools: only when changed.",
   "settings.field.maxTokens.short": "Longest reply, in tokens; 0 = no limit.",
   "settings.field.chatToolGrammar.label": "Keep tool calls in the chat correctly formatted",
   "settings.field.chatToolGrammar.help": "Makes sure the web requests of a model in the chat have the right format. Other text and thinking are not affected. Only for local models that can do this.",

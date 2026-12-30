@@ -30,10 +30,9 @@ EXTRACT_DOCS = pytest.mark.parametrize("doc", [
 # ------------------------------------------------------------ tool_calling
 
 @HOSTILE
-def test_call_text_keeps_hostile_string_arguments_as_input(doc):
+def test_call_text_writes_hostile_string_arguments_as_they_are(doc):
     out = TC._call_text({"function": {"name": "f", "arguments": doc}})
-    payload = json.loads(out.split("\n")[1])
-    assert payload == {"name": "f", "arguments": {"input": doc}}
+    assert out == TC.OPEN_TAG + '\n{"name": "f", "arguments": ' + doc + "}\n" + TC.CLOSE_TAG
 
 
 @HOSTILE
@@ -63,11 +62,10 @@ def test_stream_returns_a_hostile_bare_value_as_text(doc):
 # --------------------------------------------------------- ollama_protocol
 
 @HOSTILE
-def test_tool_calls_to_ollama_replaces_hostile_arguments_with_empty(doc):
-    out = P.tool_calls_to_ollama(
-        [{"id": "c1", "function": {"name": "f", "arguments": doc}}])
-    assert out[0]["function"]["arguments"] == {}
-    assert out[0]["function"]["name"] == "f"
+def test_tool_calls_to_ollama_leaves_a_call_with_hostile_arguments_out(doc):
+    calls = [{"id": "c1", "function": {"name": "f", "arguments": doc}}]
+    assert P.tool_calls_to_ollama(calls) == []
+    assert "'f'" in P.broken_call_in(calls)
 
 
 @HOSTILE

@@ -3636,7 +3636,7 @@
   "settings.field.listPlaceholder": "separados por comas",
   "settings.field.livePort.knownValue": "Ahora en el puerto {port}. El valor guardado ({value}) solo se aplica cuando detengas LocaLM del todo y lo inicies de nuevo; «Reiniciar servidor» mantiene el puerto actual.",
   "settings.field.livePort.unknownValue": "Ahora en el puerto {port}. El valor guardado solo se aplica cuando detengas LocaLM del todo y lo inicies de nuevo; «Reiniciar servidor» mantiene el puerto actual.",
-  "settings.field.maxTokens.help": "Límite superior de tokens por respuesta, una protección contra respuestas desbocadas, no un objetivo. Los modelos de razonamiento necesitan bastante margen. 0 = ilimitado.",
+  "settings.field.maxTokens.help": "Límite superior de tokens por respuesta, una protección contra respuestas desbocadas, no un objetivo. Los modelos de razonamiento necesitan bastante margen. 0 = ilimitado. Para los programas que usan herramientas solo cuenta si se ha cambiado.",
   "settings.field.maxTokens.short": "Longitud máxima de una respuesta, en tokens; 0 = sin límite.",
   "settings.field.maxTokens.label": "Tokens máx. por respuesta",
   "settings.field.mdnsEnabled.help": "Si LocaLM es accesible en la red, los dispositivos lo hallan como <name>.local. Desactivado: solo por dirección IP o nombre de Tailscale, sin <name>.local. Vale desde el próximo inicio.",

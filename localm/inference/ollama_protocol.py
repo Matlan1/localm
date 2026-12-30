@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from localm.inference import samplers
 from localm.inference.json_schema_grammar import SchemaGrammarError, schema_to_grammar
+from localm.inference.tool_calling import broken_call_text, whole_arguments
 
 INFERENCE_POST_PATHS = frozenset(
     {"/api/chat", "/api/generate", "/api/embed", "/api/embeddings"})
@@ -264,27 +265,35 @@ def tool_call_to_openai(call: Any, position: int) -> dict[str, Any]:
 
 def tool_calls_to_ollama(calls: Any) -> list[dict[str, Any]]:
     """An OpenAI ``tool_calls`` list (a reply's, or a stream delta's) as Ollama's:
-    arguments as an object, each call carrying its ``id`` and ``index``."""
+    arguments as an object, each call carrying its ``id`` and ``index``. A broken
+    call is left out (see :func:`broken_call_in`)."""
     out: list[dict[str, Any]] = []
     for position, call in enumerate(calls if isinstance(calls, list) else []):
         fn = call.get("function") if isinstance(call, dict) else None
         if not isinstance(fn, dict):
             continue
-        args = fn.get("arguments")
-        if isinstance(args, str):
-            try:
-                args = json.loads(args) if args.strip() else {}
-            except (ValueError, RecursionError):
-                args = {}
+        args = whole_arguments(fn.get("arguments"))
+        if args is None:
+            continue
         index = call.get("index")
         out.append({
             "id": call.get("id") or "",
             "function": {
                 "index": index if isinstance(index, int) else position,
                 "name": fn.get("name") or "",
-                "arguments": args if isinstance(args, dict) else {},
+                "arguments": args,
             }})
     return out
+
+
+def broken_call_in(calls: Any) -> Optional[str]:
+    """What the client is told when an OpenAI ``tool_calls`` list holds a broken call
+    (``tool_calling.broken_call_text``), else None."""
+    for call in calls if isinstance(calls, list) else []:
+        fn = call.get("function") if isinstance(call, dict) else None
+        if isinstance(fn, dict) and whole_arguments(fn.get("arguments")) is None:
+            return broken_call_text(str(fn.get("name") or ""))
+    return None
 
 
 def message_to_openai(msg: OllamaMessage) -> dict[str, Any]:
@@ -505,7 +514,8 @@ def completion_to_reply(kind: str, data: dict[str, Any], model: str, *,
     ``text``), as an Ollama reply.
 
     Raises a 500 :class:`OllamaError` when the generation failed (the chat path
-    reports that as ``finish_reason: "error"`` with the error text as content)."""
+    reports that as ``finish_reason: "error"`` with the error text as content) or a
+    tool call is broken; a call the token limit cut is left out."""
     choices = data.get("choices") or [{}]
     choice = choices[0] if isinstance(choices[0], dict) else {}
     message = choice.get("message") or {}
@@ -514,6 +524,9 @@ def completion_to_reply(kind: str, data: dict[str, Any], model: str, *,
     finish = choice.get("finish_reason")
     if finish == "error":
         raise OllamaError(500, text.strip() or "generation failed")
+    broken = broken_call_in(message.get("tool_calls"))
+    if broken is not None and finish != "length":
+        raise OllamaError(500, broken)
     thinking = (message.get("reasoning_content") or "") if want_thinking else ""
     return reply_object(
         kind, model, content=text, thinking=thinking, done=True,
@@ -574,13 +587,15 @@ async def ndjson_stream(events: AsyncIterator[dict[str, Any]], *, kind: str,
     choice's ``text``), into Ollama NDJSON lines.
 
     Status chunks and the role chunk produce nothing. Reasoning deltas become
-    ``thinking`` lines when *want_thinking*. A failed generation ends with one
-    ``{"error": ...}`` line. The last line carries ``localm_samplers`` when the
-    chunks brought a sampler report (``samplers.report_in``)."""
+    ``thinking`` lines when *want_thinking*. A failed generation, and a broken tool
+    call the token limit did not cut, end with one ``{"error": ...}`` line. The last
+    line carries ``localm_samplers`` when the chunks brought a sampler report
+    (``samplers.report_in``)."""
     finish: Optional[str] = None
     usage: Optional[dict[str, Any]] = None
     failure: Optional[str] = None
     held: Optional[str] = None
+    broken: Optional[str] = None
     report: Optional[dict[str, Any]] = None
     try:
         async for ev in events:
@@ -607,6 +622,7 @@ async def ndjson_stream(events: AsyncIterator[dict[str, Any]], *, kind: str,
                     held = text
                 else:
                     yield encode_line(reply_object(kind, model, content=text))
+            broken = broken_call_in(delta.get("tool_calls")) or broken
             calls = tool_calls_to_ollama(delta.get("tool_calls"))
             if calls:
                 if held is not None:
@@ -621,6 +637,8 @@ async def ndjson_stream(events: AsyncIterator[dict[str, Any]], *, kind: str,
         close = getattr(events, "aclose", None)
         if close is not None:
             await close()
+    if broken is not None and finish != "length":
+        failure = failure or broken
     if failure is not None or finish == "error":
         yield encode_line({"error": failure or (held or "").strip() or "generation failed"})
         return

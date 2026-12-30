@@ -3410,7 +3410,7 @@
   "settings.field.listPlaceholder": "kommagetrennt",
   "settings.field.livePort.knownValue": "Läuft gerade auf Port {port}. Der gespeicherte Wert ({value}) gilt erst, wenn Sie LocaLM ganz beenden und neu starten; „Server neu starten“ behält den jetzigen Port.",
   "settings.field.livePort.unknownValue": "Läuft gerade auf Port {port}. Der gespeicherte Wert gilt erst, wenn Sie LocaLM ganz beenden und neu starten; „Server neu starten“ behält den jetzigen Port.",
-  "settings.field.maxTokens.help": "Schneidet zu lange Antworten ab; es ist kein Zielwert. Modelle, die nachdenken, brauchen viel Platz. 0 = ohne Grenze.",
+  "settings.field.maxTokens.help": "Schneidet zu lange Antworten ab; es ist kein Zielwert. Modelle, die nachdenken, brauchen viel Platz. 0 = ohne Grenze. Für Programme, die Werkzeuge benutzen, gilt der Wert nur, wenn er geändert wurde.",
   "settings.field.maxTokens.short": "Längste Antwort in Tokens; 0 = ohne Grenze.",
   "settings.field.maxTokens.label": "Max. Tokens pro Antwort",
   "settings.field.mdnsEnabled.help": "Ist LocaLM im Netzwerk erreichbar, finden es Geräte unter <name>.local. Aus: nur über die IP-Adresse oder einen Tailscale-Namen, ohne <name>.local. Gilt ab dem nächsten Start.",

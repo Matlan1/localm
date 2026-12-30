@@ -502,8 +502,8 @@ def test_tool_call_translation_round_trips():
     assert back == {"id": openai["id"], "function": {"index": 3, "name": "f",
                                                       "arguments": {"a": [1, "é"]}}}
     assert P.tool_calls_to_ollama(None) == [] and P.tool_calls_to_ollama([{"x": 1}]) == []
-    [bad_args] = P.tool_calls_to_ollama([{"id": "c", "function": {"name": "f", "arguments": "{oops"}}])
-    assert bad_args["function"]["arguments"] == {}
+    bad_args = [{"id": "c", "function": {"name": "f", "arguments": "{oops"}}]
+    assert P.tool_calls_to_ollama(bad_args) == [] and "'f'" in P.broken_call_in(bad_args)
 
 
 def test_chat_think_false_disables_thinking(client, engine):

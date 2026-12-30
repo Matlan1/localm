@@ -81,7 +81,7 @@ These `options` are applied:
 | `temperature`, `top_p`, `top_k`, `min_p`, `seed` | Sampling |
 | `typical_p`, `mirostat`, `mirostat_tau`, `mirostat_eta` | [Optional samplers](server-api.md#optional-samplers) |
 | `repeat_penalty` | Without it the setting applies: 1.1, or 1.0 for a request with tools or a code model |
-| `num_predict` | The most tokens to write. With -1 or -2 there is no limit: the reply ends when the model stops or its context is full. Without it, the setting `max_tokens` applies (4096; 0 is no limit). |
+| `num_predict` | The most tokens to write. With -1 or -2 there is no limit: the reply ends when the model stops or its context is full. Without it, the setting `max_tokens` applies (4096; 0 is no limit). With `tools` it applies only when it was changed. |
 | `stop` | A string or a list. The reply is cut before the first match. |
 
 Every other option is ignored, `num_ctx` included. LocaLM sizes the context window itself, see
@@ -112,6 +112,8 @@ whether to call one.
 
 - Calls come back in `message.tool_calls`, with `function.name`, `function.arguments` (an object), `function.index` and `id`.
 - A streamed call is a line of its own before the `done` line. `done_reason` is `stop`.
+- A call the model broke is never sent: the request ends with an `error` that names the tool. One that `num_predict` cut is
+  left out, with `done_reason` `length`.
 - Send earlier calls and their `tool` messages back in order. `tool_name` is accepted and not needed.
 
 ### JSON output
