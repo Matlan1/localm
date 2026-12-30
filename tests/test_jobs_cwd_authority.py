@@ -124,12 +124,11 @@ def test_a_jobs_only_keys_directory_is_confined_to_the_project_root(jobs_app,
     r = _post_job(jobs_app, scoped["key"], victim)
 
     assert r.status_code == 200, r.text
-    # Not silent: the EFFECTIVE cwd is in the response the caller gets back.
-    assert Path(r.json()["cwd"]).resolve() == Path(resolve_root_dir()).resolve()
-    assert Path(r.json()["cwd"]).resolve() != victim.resolve()
-    # And it is what actually persisted, not merely what was echoed.
     from localm.plugins.builtin.jobs.store import JobStore
-    assert Path(JobStore().get(r.json()["id"]).cwd).resolve() != victim.resolve()
+    stored = Path(JobStore().get(r.json()["id"]).cwd).resolve()
+    assert stored == Path(resolve_root_dir()).resolve() and stored != victim.resolve()
+    # Not silent: the EFFECTIVE cwd is in the response, with no full path of it.
+    assert r.json()["cwd"].endswith(stored.name) and r.json()["cwd"] != str(stored)
 
 
 def test_the_owner_key_may_still_choose_one(jobs_app, tmp_path):
@@ -205,7 +204,8 @@ def test_the_update_route_is_gated_too(jobs_app, tmp_path):
                   headers=_h(scoped["key"]))
 
     assert r.status_code == 200, r.text
-    assert Path(r.json()["cwd"]).resolve() != victim.resolve()
+    from localm.plugins.builtin.jobs.store import JobStore
+    assert Path(JobStore().get(r.json()["id"]).cwd).resolve() != victim.resolve()
 
 
 # --------------------------------------------------------------------------- #
@@ -402,3 +402,26 @@ def test_scopes_for_key_hash_answers_none_for_an_expired_key(home):
     assert auth.scopes_for_key_hash(kh) is None
     assert auth.scopes_for_key_hash("deadbeef" * 8) is None
     assert auth.scopes_for_key_hash(None) is None
+
+
+def test_the_folder_is_answered_whole_only_to_one_who_may_choose_it(jobs_app, tmp_path):
+    from localm import auth
+    from localm.instances import resolve_root_dir
+    auth.set_api_key(KEY_ONE)
+    plain = auth.create_key("bot", [JOBS, S.CODER], allow_privileged=False)
+    full = auth.create_key("dev", [JOBS, "coder:full"], allow_privileged=True)
+    root = str(Path(resolve_root_dir()))
+
+    with TestClient(jobs_app) as c:
+        body = {"name": "n", "task_kind": "coder", "prompt": "p", "cwd": str(tmp_path),
+                "schedule_kind": "interval", "schedule": 3600}
+        made = c.post("/api/jobs", json=body, headers=_h(plain["key"])).json()
+        answers = [made["cwd"],
+                   c.get(f"/api/jobs/{made['id']}", headers=_h(plain["key"])).json()["cwd"],
+                   c.get("/api/jobs", headers=_h(plain["key"])).json()["jobs"][0]["cwd"],
+                   c.put(f"/api/jobs/{made['id']}", json={"name": "m"}, headers=_h(plain["key"])).json()["cwd"]]
+        assert all(a.endswith(Path(root).name) and a != root for a in answers), answers
+        owner = c.get(f"/api/jobs/{made['id']}", headers=_h(KEY_ONE)).json()["cwd"]
+        assert Path(owner) == Path(root)
+        theirs = c.post("/api/jobs", json=body, headers=_h(full["key"])).json()["cwd"]
+        assert Path(theirs) == tmp_path
