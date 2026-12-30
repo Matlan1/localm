@@ -213,6 +213,12 @@ def card_text(news: dict) -> str:
     return f"{news['card']} (GPU {news['missing']})" if news["card"] else f"GPU {news['missing']}"
 
 
+def named(numbers: list) -> str:
+    """The chosen *numbers*, a missing card as :func:`card_text` names it."""
+    gone = {x["number"]: x for x in _state(config.load_config()).get("news", []) if "missing" in x}
+    return ", ".join(card_text(gone[n]) if n in gone else f"GPU {n}" for n in numbers)
+
+
 def refusal(news: list) -> str:
     """What stands in place of a load when the cards of *news* are missing and no other was chosen."""
     cards = ", ".join(map(card_text, news))

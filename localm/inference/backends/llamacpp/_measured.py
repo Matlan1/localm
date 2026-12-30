@@ -39,6 +39,16 @@ FAILURE_KEPT_SECONDS = 60.0
 # Video memory the GPU runtime itself holds beside the buffers of a load: its
 # device context and the kernels it loads. Charged once per load.
 RUNTIME_CONTEXT_BYTES = 300 * 1024 ** 2
+# The same with the CUDA runtime where no opened card was measured yet.
+CUDA_CONTEXT_BYTES = 450 * 1024 ** 2
+# Added to what an opened card was measured to take.
+OPENED_CARD_SLACK_BYTES = 32 * 1024 ** 2
+# What each opened card took (:func:`note_opened_card`), the last three measurements per runtime.
+_OPENED: dict = {}
+_OPENED_KEY = "opened:"
+
+# Why nothing is measured while another thread loads a model.
+LOAD_RUNS = "a model is being loaded"
 
 # Reads that went to the probe daemon since the process started: how many and
 # the seconds they took.
@@ -119,7 +129,9 @@ def _read_disk() -> None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         for key, values in data.items():
-            if key not in _KEPT and isinstance(values, list) and len(values) == 4:
+            if key.startswith(_OPENED_KEY) and isinstance(values, list):
+                _OPENED.setdefault(key, [int(v) for v in values[-3:]])
+            elif key not in _KEPT and isinstance(values, list) and len(values) == 4:
                 _KEPT[key] = Measured(*[int(v) for v in values])
     except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         from localm.debuglog import logger
@@ -134,11 +146,43 @@ def _write_disk() -> None:
     try:
         recent = list(_KEPT.items())[-MAX_KEPT:]
         temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(json.dumps({k: list(v) for k, v in recent}), encoding="utf-8")
+        temporary.write_text(json.dumps({**_OPENED, **{k: list(v) for k, v in recent}}), encoding="utf-8")
         os.replace(temporary, path)
     except OSError as exc:
         from localm.debuglog import logger
         logger.debug("runtime breakdowns: not written to %s (%s)", path.name, exc)
+
+
+def _opened_key() -> str:
+    from . import _loader
+    return _OPENED_KEY + hashlib.sha256(_loader.runtime_identity().encode("utf-8")).hexdigest()
+
+
+def note_opened_card(before: dict, after: dict) -> None:
+    """Keep what the runtime takes of a card by opening it, from the free bytes of each card
+    *before* it opened one and *after* (``discover.driver_free``). Not kept when more than one card
+    changed or the difference is none an opened card has: another program moved then."""
+    moved = {i: free - after[i] for i, free in before.items() if i in after and abs(free - after[i]) > 16 * 1024 ** 2}
+    if len(moved) != 1 or not 64 * 1024 ** 2 <= (took := next(iter(moved.values()))) <= 1024 ** 3:
+        return
+    with _LOCK:
+        _read_disk()
+        _OPENED[_opened_key()] = [*_OPENED.get(_opened_key(), []), took][-3:]
+        _write_disk()
+
+
+def opened_card_bytes() -> int:
+    """Video memory to keep for the runtime's own opened card: the middle one of its last
+    measurements with :data:`OPENED_CARD_SLACK_BYTES`, at least :data:`RUNTIME_CONTEXT_BYTES`; without a
+    measurement :data:`CUDA_CONTEXT_BYTES` for a CUDA runtime, else :data:`RUNTIME_CONTEXT_BYTES`."""
+    with _LOCK:
+        _read_disk()
+        found = sorted(_OPENED.get(_opened_key(), []))
+    if found:
+        return max(RUNTIME_CONTEXT_BYTES, found[(len(found) - 1) // 2] + OPENED_CARD_SLACK_BYTES)
+    from localm import discover
+    cuda = any("cuda" in n for n in discover._native_backend_ggml_names())
+    return CUDA_CONTEXT_BYTES if cuda else RUNTIME_CONTEXT_BYTES
 
 
 def cached(params: dict, n_ctx: int) -> Optional[Measured]:
@@ -157,7 +201,8 @@ def read(params: dict, n_ctx: int, *, fetch: Optional[Callable] = None
     ``GgufBackend._load_native`` builds) with a context of *n_ctx* cells, from
     what is kept or else from the probe daemon (*fetch*, default
     ``_loader.breakdown_isolated``). ``(None, reason)`` when the runtime cannot
-    answer; the reason names the check that failed or that no answer came.
+    answer; the reason names the check that failed or that no answer came
+    (:data:`LOAD_RUNS`: another thread loads a model, whose plan a measurement would disturb).
     Blocks for the duration of a model handle load, so not for an event loop
     thread."""
     key = _key(params, n_ctx)
@@ -176,8 +221,12 @@ def read(params: dict, n_ctx: int, *, fetch: Optional[Callable] = None
     if default:
         from . import _loader
         fetch = _loader.breakdown_isolated
+    from . import _loader
     started = time.monotonic()
-    answer = fetch(dict(params, n_ctx=int(n_ctx), n_ctx_max=int(n_ctx)), [int(n_ctx)])
+    with _loader.measuring() as allowed:
+        if not allowed:
+            return None, LOAD_RUNS
+        answer = fetch(dict(params, n_ctx=int(n_ctx), n_ctx_max=int(n_ctx)), [int(n_ctx)])
     with _LOCK:
         STATS["reads"] += 1
         STATS["seconds"] += time.monotonic() - started
@@ -248,6 +297,16 @@ def estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, 
     the user set. *n_ubatch* is the micro batch of a running load (0: as large
     as n_batch); a planned load of every layer that does not fit *free* with a
     large one is given with the small one."""
+    if not measure:
+        return _estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, measure, free, total, n_ubatch)
+    from . import _loader
+    with _loader.measuring():
+        return _estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, measure, free, total, n_ubatch)
+
+
+def _estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, measure: bool,
+                       free: Optional[int], total: Optional[int], n_ubatch: int) -> Optional[dict]:
+    """:func:`estimate_for_file` inside its measuring block."""
     from localm.config import load_config
     from localm.inference.engine import create_backend
     layers = 99 if n_gpu_layers is None or n_gpu_layers < 0 else min(int(n_gpu_layers), 99)
@@ -276,7 +335,7 @@ def estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, 
         return None
     if measure:
         figures, why = read(params, int(n_ctx))
-        if figures is None and why not in _warned_reasons:
+        if figures is None and why not in _warned_reasons and why != LOAD_RUNS:
             _warned_reasons.add(why)
             from localm.debuglog import logger
             logger.warning("the video memory a load needs is not read from the runtime, "
@@ -296,6 +355,7 @@ def forget() -> None:
     global _disk_read
     with _LOCK:
         _KEPT.clear()
+        _OPENED.clear()
         _FAILED.clear()
         _disk_read = True
         try:

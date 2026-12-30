@@ -325,29 +325,30 @@ def set_idle_cap_handoff(cap: Optional[int]) -> None:
     _idle_cap_handoff = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else None
 
 
-# ``(PCI bus, total video memory)`` of the one GPU this model process loads on,
-# handed over by the parent (:func:`set_driver_card_handoff`); None reads free
-# video memory through torch or the probe daemon.
-_driver_card: Optional[tuple] = None
+# The ``discover.list_gpus`` entries of the GPUs this model process loads on, in the
+# order it counts them, handed over by the parent (:func:`set_driver_cards_handoff`);
+# [] reads free video memory through torch or the probe daemon.
+_driver_cards: list = []
 
 
-def set_driver_card_handoff(card: Optional[tuple]) -> None:
-    """Make every free-memory reading in this process the driver's figure for
-    the card *card*, ``(PCI bus number, total bytes)``; None reads it as the
-    sizing otherwise does."""
-    global _driver_card
-    _driver_card = (int(card[0]), int(card[1])) if card else None
+def set_driver_cards_handoff(cards: Optional[list]) -> None:
+    """Make every free-memory reading in this process the drivers' figures for
+    *cards*; None or [] reads it as the sizing otherwise does."""
+    global _driver_cards
+    _driver_cards = [dict(c) for c in cards or []]
+
+
+def _driver_cards_now() -> list:
+    """The handed-over cards with what each has free now, as its driver counts
+    every process; [] with none handed over or when the drivers do not answer."""
+    return (_discover_module().fresh_device_readings(_driver_cards) or []) if _driver_cards else []
 
 
 def _driver_card_reading() -> Optional[tuple[int, int]]:
-    """``(free, total)`` bytes of the handed-over card as its driver counts
-    every process, which is what a process holding a context on it reads; None
-    with no card handed over or no answer from the driver."""
-    if _driver_card is None:
-        return None
-    bus, total = _driver_card
-    found = _discover_module().nvidia_smi_used_by_bus().get(bus)
-    return None if found is None else (max(0, found[0] - found[1]), total)
+    """``(free, total)`` bytes of the one handed-over card (:func:`_driver_cards_now`);
+    None with none or several handed over, or no answer from the driver."""
+    now = _driver_cards_now() if len(_driver_cards) == 1 else []
+    return (int(now[0]["free"]), int(now[0]["total"])) if now else None
 
 
 def vram_margin_cap(total: Optional[int]) -> Optional[int]:
@@ -657,7 +658,9 @@ class VramSizingMixin:
         """Free VRAM in bytes on the GPU the model runs on, or None when not
         measurable.
 
-        Prefers torch.cuda on the configured main GPU (honours main_gpu_index
+        Asks the driver of the card first (``_card_reading``, in the model process
+        ``_driver_card_reading``), which opens no card and counts every process.
+        Without its answer: torch.cuda on the configured main GPU (honours main_gpu_index
         for a multi-GPU split) when torch is available, bounded by
         _free_total_vram_bytes. Falls back to loader.gpu_memory_isolated() when
         torch cannot answer, which includes "did not answer in time", and on a
@@ -674,7 +677,7 @@ class VramSizingMixin:
         ``_free_total_vram_bytes`` on itself is honoured here too: the internal
         cross-reference dispatches through ``cls``.
 
-        Both reads above report ``total - THIS process's own allocations`` on
+        The last two reads report ``total - THIS process's own allocations`` on
         Windows plus an AMD ROCm/HIP build and are blind to every other process,
         so the free reading is corrected to a device-global figure where the raw
         one is known blind (see _device_global_free_bytes); on every other
@@ -684,10 +687,13 @@ class VramSizingMixin:
         # One debug line per read, stating raw/source/corrected.
         from localm.debuglog import logger as _dbg
         cls._no_room_thread.seen = False
+        card = cls._card_reading()
+        told = (card["free"], card["total"]) if card is not None else _driver_card_reading()
+        if told is not None:
+            _dbg.debug("free-vram read: free=%d total=%d source=driver", *told)
+            return cls._within_idle_cap(*told)
         free_raw, total = cls._free_total_vram_bytes()
         src = "torch"
-        if free_raw is None and (card := _driver_card_reading()) is not None:
-            (free_raw, total), src = card, "driver"
         if free_raw is None:
             from localm.inference.backends.llamacpp import _loader
             mem = _loader.gpu_memory_isolated()
@@ -868,24 +874,34 @@ class VramSizingMixin:
         return raw_reading_is_process_scoped()
 
     @staticmethod
-    def _start_probe_helper() -> None:
-        """Have the runtime probe daemon hold its context on the card now, so
-        every free figure read afterwards already counts it: the daemon starts
-        during a sizing and stays. Does nothing in a process that has loaded the
-        native runtime. Never raises."""
+    def _card_reading() -> Optional[dict]:
+        """``discover.load_card_reading``: the one card of the load as its driver
+        reports it, the same answer for a whole ``_loader.measuring`` block."""
         from localm.inference.backends.llamacpp import _loader
-        if not _loader.native_lib_loaded():
+        return _loader.reading_of_block(_discover_module().load_card_reading)
+
+    @classmethod
+    def _start_probe_helper(cls) -> None:
+        """Take the free memory this load is sized with now. Where only the runtime
+        itself can tell it, that is the runtime probe daemon, which then holds its
+        context on the card, so every free figure read afterwards already counts it.
+        Does nothing in a process that has loaded the native runtime. Never raises."""
+        from localm.inference.backends.llamacpp import _loader
+        if not _loader.native_lib_loaded() and cls._card_reading() is None:
             _loader.gpu_memory_isolated()
 
     @classmethod
     def _total_vram_bytes(cls) -> Optional[int]:
         """Total VRAM in bytes on the configured main GPU device, or None when
-        not measurable by ANY path - same torch-then-isolated-probe fallbacks
-        as _free_vram_bytes, so a caller that already has a real free reading
+        not measurable by ANY path - same driver-then-torch-then-isolated-probe
+        order as _free_vram_bytes, so a caller that already has a real free reading
         via the isolated probe (torch unavailable/broken/wedged) is not left
         holding a None total purely because torch specifically could not
         answer. The hard physical ceiling: nothing can be freed to raise it,
         so a load that needs more than this can never fit on this device."""
+        card = cls._card_reading()
+        if card is not None:
+            return card["total"]
         total = cls._free_total_vram_bytes()[1]
         if total is not None:
             return total
@@ -904,9 +920,9 @@ class VramSizingMixin:
         """``(free, total, devices)`` summed across the 2+ devices this load
         will actually spread over, or ``(None, None, 0)`` when no combined
         budget applies and the caller must fall back to the single-device
-        readings above. With no ``gpu_split_indices``, ``devices`` is 1 when
+        readings above. ``devices`` is 1 when
         ``discover.implicit_split_capacity`` answers for the one discrete GPU
-        left beside integrated ones, or for main_gpu_index as the only choice.
+        left beside integrated ones, or for the one chosen GPU.
 
         BOTH SPLITS COUNT. A CONFIGURED ``gpu_split_indices`` writes an
         explicit ``tensor_split`` (``discover.apply_gpu_split``). An UNSET one
@@ -930,10 +946,8 @@ class VramSizingMixin:
           ``discover.list_gpus``'s probe does ``import torch``, the
           DLL-identity conflict ``_free_total_vram_bytes`` guards against.
         - Fewer than 2 GPU devices are detected, whether or not a split is
-          configured. With no ``gpu_split_indices`` this is answered by
-          ``discover.implicit_split_capacity``, which short-circuits from
-          config alone (no hardware probe) only when a split IS configured; on
-          a genuine single-GPU box it costs one ``list_gpus`` call.
+          configured (``discover.implicit_split_capacity``); it costs one
+          ``list_gpus`` call.
         - The probe did not complete fresh this call (non-``GPU_PROBE_OK``),
           so the served figure may be a frozen last-known-good value.
           ``wait_for_inflight=True`` is passed with the default
@@ -954,7 +968,7 @@ class VramSizingMixin:
         A 2+-GPU load with no combined reading is therefore unmeasurable rather
         than sized against one of its devices.
 
-        With ``devices`` 1 (the one discrete GPU beside integrated ones) *free*
+        With ``devices`` 1 (the one chosen GPU, or the one discrete GPU beside integrated ones) *free*
         is lowered by the idle video memory budget (:meth:`_within_idle_cap`);
         on 2+ devices it is the summed driver reading.
 
@@ -966,16 +980,16 @@ class VramSizingMixin:
         try:
             from localm.config import load_config
             cfg = load_config()
-            if not cfg.get("gpu_split_indices"):
-                from localm.discover import implicit_split_capacity
-                info = implicit_split_capacity(cfg, wait_for_inflight=True)
-                free, total = info.get("free"), info.get("total")
-                devices = info.get("devices") or 0
-                if devices < 1 or free is None or total is None:
-                    return None, None, 0
+            from localm.discover import implicit_split_capacity
+            info = implicit_split_capacity(cfg, wait_for_inflight=True)
+            free, total = info.get("free"), info.get("total")
+            devices = info.get("devices") or 0
+            if devices >= 1 and free is not None and total is not None:
                 if devices == 1:
                     free = cls._within_idle_cap(int(free), int(total))
                 return int(free), int(total), int(devices)
+            if not cfg.get("gpu_split_indices"):
+                return None, None, 0
             from localm.discover import GPU_PROBE_OK, vram_capacity
             try:
                 result = vram_capacity(cfg, return_status=True,
@@ -2800,6 +2814,9 @@ class VramSizingMixin:
         process's own figure, at most too high. None when any named card is
         missing from the reading or cannot be read. Never raises."""
         try:
+            told = cls._driver_split_reading(names)
+            if told is not None:
+                return told
             from localm.inference.backends.llamacpp import _loader
             inventory = _loader.gpu_devices_isolated()
             if not inventory:
@@ -2843,6 +2860,21 @@ class VramSizingMixin:
             from localm.debuglog import logger as _dbg
             _dbg.debug("per-card free video memory not read (%s)", type(exc).__name__)
             return None
+
+    @classmethod
+    def _driver_split_reading(cls, names: list) -> Optional[tuple[dict[str, int], dict[str, str], list]]:
+        """:meth:`_split_card_reading` of the CUDA or HIP devices *names* from the drivers of the
+        handed-over cards (:func:`_driver_cards_now`), which opens none of them; None when
+        they were not handed over with their PCI ids or do not answer."""
+        places = [re.fullmatch(r"(?:CUDA|ROCm|HIP)(\d+)", n) for n in names]
+        if len(_driver_cards) < 2 or not all(p and int(p[1]) < len(_driver_cards) for p in places):
+            return None
+        now = _driver_cards_now()
+        cards = {n: now[int(p[1])] for n, p in zip(names, places, strict=True) if p} if now else {}
+        if not cards or not all(c.get("device_id") for c in cards.values()):
+            return None
+        return ({n: max(0, int(c["free"]) - cls._split_budget_held(int(c["total"]))) for n, c in cards.items()},
+                {n: str(c["device_id"]) for n, c in cards.items()}, [])
 
     @staticmethod
     def _pci_address(device_id: str) -> Optional[tuple[int, int, int]]:
@@ -3813,6 +3845,8 @@ class VramSizingMixin:
             return None
         from . import _measured
         figures, why = _measured.read(params, int(n_ctx))
+        if why == _measured.LOAD_RUNS:
+            return None
         if figures is None and self._repair_for_reading(why):
             params = build(int(gpu_layers), int(n_cpu_moe), int(n_ctx), **batch)
             figures, why = _measured.read(params, int(n_ctx))
@@ -3833,16 +3867,16 @@ class VramSizingMixin:
         *compute* bytes: the draft source (:meth:`_spec_extra_vram_bytes`), the
         projector (:meth:`_projector_vram_bytes`), LoRA adapters and the
         reserve for the GPU runtime. The reserve is
-        ``_measured.runtime_context_bytes`` where that is not 0; else whatever
+        ``_measured.runtime_context_bytes`` where that is not 0, else whatever
         brings *compute* up to ``_VRAM_OVERHEAD_BYTES``, and at least
-        ``_measured.RUNTIME_CONTEXT_BYTES``; with the Vulkan runtime on Linux at
+        ``_measured.opened_card_bytes``; with the Vulkan runtime on Linux at
         least its margin, and its copy (:meth:`_planned_copy_bytes`) on top."""
         from . import _measured
-        least = _measured.RUNTIME_CONTEXT_BYTES
+        least = _measured.opened_card_bytes()
         if self._vulkan_grows():
             least = max(least, grow_margin(True))
-        reserve = (_measured.runtime_context_bytes()
-                   or max(int(self._VRAM_OVERHEAD_BYTES) - int(compute), least))
+        own = _measured.runtime_context_bytes()
+        reserve = max(own, least) if own else max(int(self._VRAM_OVERHEAD_BYTES) - int(compute), least)
         return (self._spec_extra_vram_bytes() + self._projector_vram_bytes()
                 + self._adapter_bytes() + reserve + self._planned_copy_bytes())
 
@@ -3905,6 +3939,12 @@ class VramSizingMixin:
         loop thread."""
         if self.n_gpu_layers < self._DEFAULT_GPU_LAYERS or self._model_bytes() <= 0:
             return None
+        from localm.inference.backends.llamacpp import _loader
+        with _loader.measuring():
+            return self._gpu_offload_needs()
+
+    def _gpu_offload_needs(self) -> Optional[tuple[int, int]]:
+        """:meth:`gpu_offload_needs` of a load on the GPU, inside its measuring block."""
         self._start_probe_helper()
         trades = self._trades_experts_for_context()
         all_layers = (max(self._moe_expert_bytes_by_layer()) + 1) if trades else 0
@@ -4526,7 +4566,7 @@ class VramSizingMixin:
     def _devices_read_lazily() -> bool:
         """Whether every device llama.cpp will place layers on keeps its
         file-mapped tensors mapped: the runtime's own registry
-        (``_loader.gpu_devices_isolated``, crash-isolated) lists at least one
+        (``discover.runtime_devices``, crash-isolated) lists at least one
         discrete GPU (``GGML_DEV_TYPE_GPU``; integrated GPUs are dropped beside
         a discrete one) and each is a CUDA, ROCm, Vulkan or SYCL device, the
         backends whose discrete devices report mmap support. False when the
@@ -4534,8 +4574,7 @@ class VramSizingMixin:
         Never raises."""
         try:
             from localm.inference.backends.llamacpp import _loader
-            inventory = _loader.gpu_devices_isolated()
-            visible = [d for d in inventory or []
+            visible = [d for d in _discover_module().runtime_devices()
                        if d.get("type") == _loader.GGML_DEV_TYPE_GPU]
             return bool(visible) and all(
                 re.fullmatch(r"(CUDA|ROCm|HIP|Vulkan|SYCL)\d*", str(d.get("name", "")))

@@ -25,6 +25,7 @@ import ctypes
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -1398,10 +1399,124 @@ _PROBE_PROC = None
 _PROBE_LOCK = _threading.Lock()
 # How many probe_daemon_held() blocks are active (no daemon is spawned above 0).
 _PROBE_HOLDS = 0
+# The environment that shows the running daemon its cards (discover.shown_cards), None for all.
+_PROBE_CARDS: Optional[dict] = None
+# Whether a request opened a card in the running daemon, and what each card had free
+# before the first one did (discover.driver_free; {}: not known).
+_PROBE_ON_CARD = False
+_PROBE_FREE_BEFORE: dict = {}
+# For a request that every running daemon can answer, whichever cards it sees.
+_ANY_CARDS: dict = {}
 
 
-def _spawn_probe_daemon():
-    """Start the long-lived VRAM-probe daemon. Caller holds _PROBE_LOCK.
+class _MeasuringBlock:
+    """The open :func:`measuring` block: its thread, how deep it is nested, whether a
+    load runs in it, and the answers of :func:`reading_of_block`."""
+
+    def __init__(self, owner: int) -> None:
+        self.owner, self.depth, self.loads = owner, 0, False
+        self.readings: dict = {}
+
+
+_BLOCK_CHANGED = _threading.Condition()
+_block: Optional[_MeasuringBlock] = None
+
+
+class measuring:
+    """Context manager around everything that reads or measures for one load: the probe daemon
+    stays for all of it and is ended after it (:func:`leave_cards`). Entered value: whether this
+    thread may measure. One thread at a time has the block, others wait for it; while a load
+    runs in it (*load*) they do not wait and get False. Nests. Lock order:
+    ``engine._LOAD_LOCK``, this block, ``_PROBE_LOCK``."""
+
+    def __init__(self, *, load: bool = False) -> None:
+        self._load, self._entered = load, False
+
+    def __enter__(self) -> bool:
+        global _block
+        me = _threading.get_ident()
+        with _BLOCK_CHANGED:
+            while _block is not None and _block.owner != me:
+                if _block.loads and not self._load:
+                    return False
+                _BLOCK_CHANGED.wait()
+            _block = _block or _MeasuringBlock(me)
+            _block.depth += 1
+            _block.loads = _block.loads or self._load
+            _BLOCK_CHANGED.notify_all()
+        self._entered = True
+        return True
+
+    def __exit__(self, *exc) -> bool:
+        global _block
+        if not self._entered or _block is None:
+            return False
+        try:
+            if _block.depth == 1:
+                leave_cards(now=True)
+        finally:
+            with _BLOCK_CHANGED:
+                _block.depth -= 1
+                if not _block.depth:
+                    _block = None
+                _BLOCK_CHANGED.notify_all()
+        return False
+
+
+def reading_of_block(read):
+    """``read()``, taken once in this thread's :func:`measuring` block and the same for the rest
+    of it (:func:`forget_readings`); outside one it is taken anew."""
+    block = _block
+    if block is None or block.owner != _threading.get_ident():
+        return read()
+    key = getattr(read, "__name__", read)
+    if key not in block.readings:
+        block.readings[key] = read()
+    return block.readings[key]
+
+
+def forget_readings() -> None:
+    """Make :func:`reading_of_block` read anew in this thread's block."""
+    if _block is not None and _block.owner == _threading.get_ident():
+        _block.readings.clear()
+
+
+# How long the memory of an ended daemon is waited for, how often it is looked at, and
+# how much may be missing of what was free before.
+_LEAVE_WAIT_S = 3.0
+_LEAVE_POLL_S = 0.1
+_LEAVE_SLACK_BYTES = 64 * 1024 ** 2
+
+
+def leave_cards(*, now: bool = False) -> bool:
+    """End the probe daemon where a request opened a card in it, and wait until the cards have
+    the memory again they had before. False when that did not happen within
+    :data:`_LEAVE_WAIT_S`. Nothing is done where the runtime itself bounds its cards
+    (``discover.reads_from_driver``), in a process that has loaded the runtime, and, without
+    *now*, while a :func:`measuring` block is open, which does it at its end."""
+    if not _PROBE_ON_CARD or _loaded_lib is not None or (_block is not None and not now):
+        return True
+    from localm import discover
+    if not discover.reads_from_driver():
+        return True
+    before = dict(_PROBE_FREE_BEFORE)
+    stop_probe_daemon()
+    until = time.monotonic() + _LEAVE_WAIT_S
+    while before:
+        found = discover.driver_free()
+        if not found or all(found.get(i, free) >= free - _LEAVE_SLACK_BYTES for i, free in before.items()):
+            return True
+        if time.monotonic() >= until:
+            logger.debug("vram-probe: %.1fs after the daemon ended the cards have %s bytes free, "
+                         "before it was asked %s", _LEAVE_WAIT_S, found, before)
+            return False
+        time.sleep(_LEAVE_POLL_S)
+    return True
+
+
+def _spawn_probe_daemon(cards: Optional[dict] = None):
+    """Start the long-lived VRAM-probe daemon, with the environment *cards* (None as a value:
+    the variable is removed) on top of this process's own. Caller holds _PROBE_LOCK.
     Line-buffered stdin/stdout text pipes (bufsize=1) so a single print()/
     readline() on either side is exactly one protocol message - see
     _vram_probe.py for the request/response contract. stderr is discarded; a
@@ -1417,12 +1532,15 @@ def _spawn_probe_daemon():
     import subprocess
     from localm import comgr_temp, selfcmd
     from localm._mp_spawn import interpreter_for_localm_children
+    global _PROBE_CARDS
     comgr_temp.watch()
+    _PROBE_CARDS = dict(cards) if cards else None
+    env = {k: v for k, v in {**os.environ, **(cards or {})}.items() if v is not None}
     return subprocess.Popen(
         selfcmd.module_argv("localm.inference.backends.llamacpp._vram_probe",
                             python=interpreter_for_localm_children(), flags=("-u",)),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        text=True, bufsize=1)
+        text=True, bufsize=1, **({"env": env} if cards else {}))
 
 
 def _readline_with_timeout(stream, timeout: float) -> Optional[str]:
@@ -1474,7 +1592,10 @@ def gpu_memory_isolated() -> Optional[tuple]:
     def _parse(line: str):
         free_s, total_s = line.split()
         return int(free_s), int(total_s)
-    return _probe_roundtrip("q\n", _parse)
+    try:
+        return _probe_roundtrip("q\n", _parse, opens=True)
+    finally:
+        leave_cards()
 
 
 def gpu_devices_isolated() -> Optional[list]:
@@ -1493,7 +1614,10 @@ def gpu_devices_isolated() -> Optional[list]:
                 for d in devs):
             raise ValueError("device inventory reply has the wrong shape")
         return devs
-    return _probe_roundtrip("devices\n", _parse)
+    try:
+        return _probe_roundtrip("devices\n", _parse, opens=True)
+    finally:
+        leave_cards()
 
 
 def adapter_budgets_isolated() -> Optional[list]:
@@ -1512,7 +1636,7 @@ def adapter_budgets_isolated() -> Optional[list]:
                 and isinstance(r[4], str) for r in rows):
             raise ValueError("budgets reply has the wrong shape")
         return [tuple(r) for r in rows]
-    answer = _probe_roundtrip("budgets\n", _parse)
+    answer = _probe_roundtrip("budgets\n", _parse, cards=_ANY_CARDS)
     return answer if isinstance(answer, list) else None
 
 
@@ -1540,7 +1664,7 @@ def grammar_opaque_tokens_isolated() -> Optional[tuple]:
     def _parse(line: str):
         verdict, _, identity = line.partition(" ")
         return {"0": False, "1": True}[verdict], identity
-    answer = _probe_roundtrip("opaque\n", _parse)
+    answer = _probe_roundtrip("opaque\n", _parse, cards=_ANY_CARDS)
     return answer if isinstance(answer, tuple) else None
 
 
@@ -1562,12 +1686,14 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
     """``{"read": {n_ctx: {buffer type: [model, context, compute]}}, "why": str}``:
     the memory a main context of each of *n_ctxs* cells would hold for the load
     described by *params* (the worker parameters ``GgufBackend._load_native``
-    builds), read by the probe daemon from a handle of the model loaded without
+    builds; ``cards`` is the environment that shows the daemon the cards of the load,
+    ``discover.shown_cards``), read by the probe daemon from a handle of the model loaded without
     allocating (the "breakdown" request, ``GgufWorker.measure_breakdowns``).
     ``read`` holds the contexts that were read, ``why`` the first reason one
     was not. ``None`` when the daemon cannot answer this call (no daemon, no
-    reply within :data:`_BREAKDOWN_TIMEOUT`, the model does not load). Never
-    raises."""
+    reply within :data:`_BREAKDOWN_TIMEOUT`, the model does not load), and with
+    :data:`NO_ROOM_REASON` when no card has room for the opened one it needs. Notes how
+    much an opened card takes (``_measured.note_opened_card``). Never raises."""
     import json
 
     def _parse(line: str):
@@ -1580,6 +1706,8 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
                          for k, v in read.items()},
                 "why": answer["why"]}
     from ._measured import _identity
+    params = dict(params)
+    cards = params.pop("cards", None)
     try:
         request = "breakdown " + json.dumps({"params": params,
                                              "n_ctxs": [int(n) for n in n_ctxs],
@@ -1587,16 +1715,32 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
     except (TypeError, ValueError) as e:
         logger.debug("vram-probe: breakdown request not sent (%s)", e)
         return None
-    answer = _probe_roundtrip(request, _parse, timeout=_BREAKDOWN_TIMEOUT)
+    from localm import discover
+    from . import _measured
+    global _PROBE_LAST_ERROR
+    card = reading_of_block(discover.load_card_reading)
+    if card is not None and not _PROBE_ON_CARD and card["free"] < _measured.opened_card_bytes():
+        _PROBE_LAST_ERROR = NO_ROOM_REASON
+        return None
+    early = discover.driver_free() if discover.reads_from_driver() and not _PROBE_ON_CARD else {}
+    answer = _probe_roundtrip(request, _parse, timeout=_BREAKDOWN_TIMEOUT, cards=cards, opens=True)
+    if early and isinstance(answer, dict) and early.keys() == _PROBE_FREE_BEFORE.keys() and all(
+            abs(free - _PROBE_FREE_BEFORE[i]) <= 16 * 1024 ** 2 for i, free in early.items()):
+        _measured.note_opened_card(_PROBE_FREE_BEFORE, discover.driver_free())
     return answer if isinstance(answer, dict) else None
 
 
-def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None) -> Optional[object]:
+def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None, *,
+                     cards: Optional[dict] = None, opens: bool = False) -> Optional[object]:
     """One request/reply round-trip against the long-lived probe daemon
     (spawning or respawning it as needed), entirely under ``_PROBE_LOCK`` so
     concurrent callers cannot interleave writes/reads on the shared pipe.
     Shared by ``gpu_memory_isolated`` and ``gpu_devices_isolated`` so both
     queries keep the identical daemon lifecycle, lock, and timeout discipline.
+
+    The daemon that answers sees the cards of the environment *cards* (None: all of them); one
+    that sees others is ended first, unless *cards* is :data:`_ANY_CARDS`. *opens* says that
+    the request may open a card, which :func:`leave_cards` then ends the daemon for.
 
     *parse* maps a non-ERR reply line to the caller's result; a *parse* raise
     means protocol DESYNC - the daemon is killed and cleared so the NEXT call
@@ -1605,11 +1749,23 @@ def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None) -> Op
     (daemon crashed/exited), an "ERR" reply (the daemon is alive and answered
     "genuinely unmeasurable" - it is NOT killed), desync, or while
     :class:`probe_daemon_held` is active (nothing is spawned)."""
-    global _PROBE_PROC, _PROBE_LAST_ERROR
+    global _PROBE_PROC, _PROBE_LAST_ERROR, _PROBE_ON_CARD, _PROBE_FREE_BEFORE
+
+    def sees_others() -> bool:
+        return (cards is not _ANY_CARDS and _PROBE_PROC is not None
+                and (cards or None) != (_PROBE_CARDS or None))
+    if sees_others():
+        stop_probe_daemon()
+    before: dict = {}
+    if opens and not _PROBE_ON_CARD and _loaded_lib is None:
+        from localm import discover
+        before = discover.driver_free() if discover.reads_from_driver() else {}
     with _PROBE_LOCK:
         _PROBE_LAST_ERROR = ""
         if _PROBE_HOLDS > 0:
             return None
+        if sees_others():
+            _kill_and_clear_probe()
         first_spawn = False
         if _PROBE_PROC is None or _PROBE_PROC.poll() is not None:
             try:
@@ -1618,7 +1774,8 @@ def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None) -> Op
             except Exception:
                 pass
             try:
-                _PROBE_PROC = _spawn_probe_daemon()
+                _PROBE_ON_CARD = False
+                _PROBE_PROC = _spawn_probe_daemon(cards) if cards else _spawn_probe_daemon()
                 first_spawn = True
             except Exception as e:
                 # Logged, not swallowed: a silent None here is
@@ -1627,6 +1784,8 @@ def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None) -> Op
                 _PROBE_PROC = None
                 return None
         proc = _PROBE_PROC
+        if opens and not _PROBE_ON_CARD:
+            _PROBE_ON_CARD, _PROBE_FREE_BEFORE = True, before
         try:
             proc.stdin.write(request)
             proc.stdin.flush()
@@ -1742,7 +1901,8 @@ class probe_daemon_held:
 def _kill_and_clear_probe() -> None:
     """Caller holds _PROBE_LOCK. Best-effort kill of a dead/hung/desynced daemon
     so the NEXT gpu_memory_isolated() call spawns a fresh one."""
-    global _PROBE_PROC
+    global _PROBE_PROC, _PROBE_ON_CARD
+    _PROBE_ON_CARD = False
     if _PROBE_PROC is not None:
         try:
             _PROBE_PROC.kill()
