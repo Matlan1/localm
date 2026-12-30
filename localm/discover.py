@@ -5972,11 +5972,9 @@ def _device_choice_configured(cfg: dict) -> bool:
 
 
 def resolve_preferred_device(config: Optional[dict] = None, *,
-                            gpus: Optional[list] = None,
-                            keep: Optional[int] = None) -> Optional[int]:
+                            gpus: Optional[list] = None) -> Optional[int]:
     """The one card a media workload runs on: the only ``gpu_split_indices`` entry; of
-    several, *keep* (the card its model lies on now) when it is one of them, else the one
-    with the MOST live free VRAM; without a split, ``main_gpu_index``. ``None`` when
+    several, the one with the MOST live free VRAM; without a split, ``main_gpu_index``. ``None`` when
     nothing is configured, or when no torch-visible device can be named honestly. The
     cards a ComfyUI sees beside it: :func:`visible_device_order`.
 
@@ -6002,6 +6000,8 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
     devices = gpus if gpus is not None else list_gpus()
     if _driver_numbered(devices):
         return None                 # the Linux driver files' numbers are not torch's
+    cfg = _in_torch_numbers(cfg, devices)
+    split, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
     by_index = {g.get("index"): g for g in devices}
     if not by_index:
         # No torch-visible device at all, so any index we named would be a guess in an
@@ -6011,8 +6011,6 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
         pairs = resolve_gpu_split(split, cfg.get("gpu_split_ratios"), gpus=devices)
         if len(pairs) >= 2:
             visible = [idx for idx, _ in pairs if idx in by_index]
-            if keep in visible:
-                return keep
             measured = [(idx, by_index[idx]["free"]) for idx in visible
                         if by_index[idx].get("free") is not None]
             if measured:
@@ -6140,7 +6138,7 @@ def visible_device_order(config: Optional[dict] = None, *,
     if chosen is None:
         return None
     listed = {g.get("index") for g in devices}
-    ticked = [i for i in cfg.get("gpu_split_indices") or () if i in listed]
+    ticked = [i for i in _in_torch_numbers(cfg, devices).get("gpu_split_indices") or () if i in listed]
     return list(dict.fromkeys([chosen, *ticked]))
 
 
@@ -6187,40 +6185,87 @@ def comfy_env(config: Optional[dict] = None) -> Optional[dict]:
 
 
 class MediaCard(NamedTuple):
-    """The card of a media engine: its ``index`` in the reading *listed*, None for the engine's own
-    choice; ``env`` shows the engine that card alone (:func:`cards_env`). ``kept``: the engine's
-    process lies on it already and nothing was read."""
+    """The card of a media engine: its number *index* in the settings, None for the engine's own
+    choice, and its PCI *bus*. ``env`` shows the engine that card alone (:func:`cards_env`), ``number``
+    is its number in torch's order, ``listed`` what the choice was made among. ``kept``: the engine's
+    process lies on the card already and nothing was read."""
     index: Optional[int] = None
     env: Optional[dict] = None
     listed: tuple = ()
     kept: bool = False
+    bus: Optional[int] = None
+    number: Optional[int] = None
+
+
+def _bus_of(gpu: dict) -> Optional[int]:
+    """The PCI bus number of a ``list_gpus`` or ``native_gpu_devices`` entry, or None."""
+    bus = gpu.get("pci_bus_id")
+    return bus if isinstance(bus, int) else _pci_bus_number(gpu.get("device_id"))
+
+
+def _same_card(gpu: dict, gpus: list) -> Optional[dict]:
+    """The entry of *gpus* that is the card *gpu* of another reading: by PCI bus, by its name when the
+    bus is not known. None when none or several are."""
+    bus = _bus_of(gpu)
+    same = [g for g in gpus if (_bus_of(g) == bus if bus is not None else
+                                gpu.get("name") and g.get("name") == gpu["name"])]
+    return same[0] if len(same) == 1 else None
+
+
+def _in_torch_numbers(cfg: dict, gpus: list) -> dict:
+    """*cfg* with its GPU numbers in those of the reading *gpus*. They differ where the llama.cpp
+    runtime numbers the cards itself (Vulkan, SYCL); a number whose card is not in *gpus* is
+    left out there."""
+    if not _native_gpu_index_space_is_opaque():
+        return cfg
+    natives = {d["index"]: d for d in native_gpu_devices() or []}
+
+    def number(i) -> Optional[int]:
+        found = _same_card(natives[i], gpus) if i in natives else None
+        return None if found is None else found["index"]
+    ticked = [n for n in map(number, cfg.get("gpu_split_indices") or ()) if n is not None]
+    return dict(cfg, gpu_split_indices=ticked or None, gpu_split_ratios=None,
+                main_gpu_index=number(cfg.get("main_gpu_index")))
 
 
 def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaCard:
-    """The card the person chose for a media engine of *maker* (``"cuda"``, ``"rocm"``,
-    ``"vulkan"``), never one *engine* (``card_code.Engine``) cannot compute on. *keep*: the card its
-    running process lies on, which stays while it is one of the chosen cards. A Vulkan engine
-    gets no ``env``: it numbers and shows its cards itself. Blocks."""
+    """The card the person chose for a media engine of *maker* (``"cuda"``, ``"rocm"``, ``"torch"`` for
+    either, ``"vulkan"``): of several ticked ones the one with the most free memory, never one *engine*
+    (``card_code.Engine``) cannot compute on. *keep*: the card its running process lies on, which stays
+    while it is one of the chosen cards. A Vulkan engine gets no ``env`` here
+    (``media.vulkan_cards.environment``). Blocks."""
     from localm.config import load_config
     cfg = load_config()
     chosen = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
-    if chosen == [None] or maker not in ("cuda", "rocm", "vulkan"):
+    if chosen == [None] or maker not in ("cuda", "rocm", "torch", "vulkan"):
         return MediaCard()
     if keep is not None and keep in chosen:
         return MediaCard(keep, kept=True)
-    gpus = list_gpus()
-    if engine is not None:
+    listed = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else list_gpus()
+    if _driver_numbered(listed):
+        return MediaCard()
+    found = [g for i in dict.fromkeys(chosen) for g in listed if g.get("index") == i]
+    if engine is not None and found:
         from localm.card_code import unfit_cards
         out = {c.bus for c in unfit_cards(engine, ask=True)}
-        gpus = [g for g in gpus if g.get("pci_bus_id") not in out] or gpus
-    index = resolve_preferred_device(cfg, gpus=gpus)
+        found = [g for g in found if _bus_of(g) not in out]
+    if not found:
+        logger.warning("%s media engine: none of the chosen cards %r is there for it; it takes a card of "
+                       "its own", maker, chosen)
+        return MediaCard()
+    card = max(found, key=lambda g: g.get("free") or 0)
+    logger.info("%s media engine: GPU %s (%s)", maker, card["index"], card.get("name"))
+    result = MediaCard(card["index"], listed=tuple(listed), bus=_bus_of(card))
     if maker == "vulkan":
-        return MediaCard(chosen[0] if index is None else index, listed=tuple(gpus))
-    if index is None:
-        return MediaCard(listed=tuple(gpus))
-    logger.info("%s media engine: GPU %d (%s)", maker, index,
-                next((g.get("name") for g in gpus if g.get("index") == index), "?"))
-    return MediaCard(index, cards_env([index], gpus, maker), tuple(gpus))
+        return result
+    gpus = listed if not _native_gpu_index_space_is_opaque() else list_gpus()
+    seen = _same_card(card, gpus) if gpus is not listed else card
+    if seen is None:
+        logger.warning("GPU %s (%s) could not be told apart among the cards PyTorch lists; the media engine "
+                       "takes a card of its own", card["index"], card.get("name"))
+        return MediaCard()
+    return result._replace(listed=tuple(gpus), number=seen["index"],
+                           env=cards_env([seen["index"]], gpus, None if maker == "torch" else maker))
 
 
 def comfy_gpu_option(device_index: int, config: Optional[dict] = None, *,

@@ -99,14 +99,17 @@ class SdRunner:
         return None if proc is None else proc.pid
 
     def _chosen(self, runtime_dir):
-        """The ``discover.MediaCard`` for the runtime in *runtime_dir*. The card of the running
-        worker stays while it is one of the chosen ones."""
+        """The ``discover.MediaCard`` for the runtime in *runtime_dir*, with the ``env`` that shows
+        it alone. The card of the running worker stays while it is one of the chosen ones."""
         from localm.discover import media_card
         from .runtime import card_engine
         folder = Path(runtime_dir)
-        engine = card_engine(folder)
-        return media_card("" if engine is None else folder.name.rpartition("-")[2],
-                          self.card if self.is_alive() else None, engine=engine)
+        maker = folder.name.rpartition("-")[2]
+        chosen = media_card(maker, self.card if self.is_alive() else None, engine=card_engine(folder))
+        if maker == "vulkan" and chosen.index is not None and not chosen.kept:
+            from localm.media.vulkan_cards import environment
+            return chosen._replace(env=environment(chosen))
+        return chosen
 
     def _spawn(self) -> None:
         from localm._mp_spawn import ensure_spawn_uses_venv_python

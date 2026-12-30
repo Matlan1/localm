@@ -195,7 +195,8 @@ def cpu_reason(s: dict) -> Optional[str]:
     if isinstance(capacity, dict) and capacity.get("total") == 0:
         return "no GPU was detected on this machine"
     from localm.media.acestep_v1 import shared as v1_shared
-    return v1_shared.runtime_cpu_reason()
+    from localm.discover import media_card
+    return v1_shared.runtime_cpu_reason(media_card)
 
 
 def vram_estimate_bytes(s: dict) -> int:
@@ -404,8 +405,7 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
                  acestep_v1: Optional[dict], write_sidecar: bool, on_progress,
                  cancel_check) -> tuple[bool, str]:
     """Generate one track with the ACE-Step v1 torch worker into *out_path*."""
-    from localm.config import load_config
-    from localm.discover import resolve_preferred_device
+    from localm.discover import media_card
     from localm.media.acestep_v1 import V1BudgetRefused, V1Cancelled, V1Error, shared
     from localm.media.acestep_v1.options import SamplerOptions
     from localm.media.acestep_v1 import parts as v1_parts
@@ -450,7 +450,6 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
 
     t0 = time.monotonic()
     try:
-        device_index = resolve_preferred_device(load_config(), keep=shared.runner.card)
         from localm.sysstats import commit_available
         commit_bytes = commit_available()
         with shared.lock:
@@ -458,7 +457,7 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
             try:
                 info = shared.runner.generate(
                     found.source, request, str(out_path), on_event=on_event,
-                    cancel_check=cancel_check, device_index=device_index,
+                    cancel_check=cancel_check, choose_card=media_card,
                     commit_bytes=commit_bytes)
             except V1Cancelled:
                 cancelled = True

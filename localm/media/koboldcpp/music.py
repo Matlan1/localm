@@ -193,19 +193,24 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
 
 
 def _place(backend: str, choose_card: Optional[Callable]) -> dict:
-    """The ``device``, ``card`` and ``env`` arguments of :func:`server.run` for *backend*. A CUDA
-    card is shown alone by its UUID, which holds in the PCI order KoboldCpp sets; without a UUID
-    and on Vulkan it is named by its number (:func:`server.device_for`)."""
+    """The ``device``, ``card`` and ``env`` arguments of :func:`server.run` for *backend*. The card is
+    shown alone: on Vulkan by ``vulkan_cards.environment``, on CUDA by its UUID, which holds in the PCI
+    order KoboldCpp sets; without a UUID it is named by its number (:func:`server.device_for`)."""
     if choose_card is None or backend == "cpu":
         return {}
     card, device = server.running_on(backend)
     chosen = choose_card(backend, card)
     if chosen.kept:
         return {"device": device, "card": card}
-    if backend == "cuda" and "GPU-" in ((chosen.env or {}).get("CUDA_VISIBLE_DEVICES") or ""):
+    if chosen.index is None:
+        return {}
+    if backend == "vulkan":
+        from localm.media.vulkan_cards import environment
+        return {"card": chosen.index, "env": environment(chosen)}
+    if "GPU-" in ((chosen.env or {}).get("CUDA_VISIBLE_DEVICES") or ""):
         return {"card": chosen.index, "env": chosen.env}
     return {"card": chosen.index,
-            "device": server.device_for(backend, chosen.index, lambda: list(chosen.listed))}
+            "device": server.device_for(backend, chosen.number, lambda: list(chosen.listed))}
 
 
 def broken_reason(data: bytes) -> Optional[str]:
