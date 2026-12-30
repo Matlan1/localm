@@ -6852,7 +6852,6 @@ def model_for_restart() -> str:
     return json.dumps({"model": name, "loaded": loaded, "by": _version.AT_START})
 
 
-<<<<<<< HEAD
 async def _follow_loaded_model() -> None:
     """Tell the crash watchdog what model_for_restart says, at the start and within a
     second of each change. Runs as a lifespan background task."""
@@ -6869,7 +6868,8 @@ async def _follow_loaded_model() -> None:
                 _dbg_swallow("the crash watchdog could not be told the loaded model",
                              level="debug")
         await asyncio.sleep(1.0)
-=======
+
+
 #: model_for_restart as the restart that is under way began, or None when it failed.
 _model_at_restart: Optional[str] = None
 
@@ -6884,7 +6884,6 @@ def _note_loaded_model() -> None:
         _model_at_restart = None
         _dbg_swallow("the loaded model could not be told to the next process; it starts as "
                      "Model at start says", level="warning")
->>>>>>> claude/loaded-model-after-restart
 
 
 def set_active_model_aside() -> None:
