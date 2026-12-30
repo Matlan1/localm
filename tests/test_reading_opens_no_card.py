@@ -324,7 +324,7 @@ def test_a_vulkan_load_goes_on_the_chosen_card_although_the_list_has_no_free_fig
     monkeypatch.setattr(b, "_load_in_worker", start)
     monkeypatch.setattr(b, "_report_vram_after_load", lambda *a: None)
 
-    assert discover.vram_capacity(llama=True)["free"] == 8000 * MIB, "what a load is planned with"
+    assert b._free_vram_bytes() == 8000 * MIB - OPENED, "what a load is planned with: the runtime's figure of that card"
     b.load()
 
     [params] = sent
