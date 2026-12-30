@@ -117,9 +117,12 @@ def telling(monkeypatch):
     for pipe, thread in started:
         pipe.go.set()
         pipe.fails = OSError("over")
-        while thread.is_alive():
-            portmux.tell_watchdog(f"end {time.monotonic()}")
+        for n in range(200):
+            portmux.tell_watchdog(f"end {n}")
             thread.join(0.05)
+            if not thread.is_alive():
+                break
+        assert not thread.is_alive(), "it writes to a watchdog that is gone"
 
 
 def test_a_watchdog_that_does_not_read_holds_nothing_up_and_gets_the_newest(telling):

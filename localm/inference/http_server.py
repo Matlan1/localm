@@ -6852,6 +6852,7 @@ def model_for_restart() -> str:
     return json.dumps({"model": name, "loaded": loaded, "by": _version.AT_START})
 
 
+<<<<<<< HEAD
 async def _follow_loaded_model() -> None:
     """Tell the crash watchdog what model_for_restart says, at the start and within a
     second of each change. Runs as a lifespan background task."""
@@ -6868,6 +6869,22 @@ async def _follow_loaded_model() -> None:
                 _dbg_swallow("the crash watchdog could not be told the loaded model",
                              level="debug")
         await asyncio.sleep(1.0)
+=======
+#: model_for_restart as the restart that is under way began, or None when it failed.
+_model_at_restart: Optional[str] = None
+
+
+def _note_loaded_model() -> None:
+    """Keep what model_for_restart says now for _set_restart_env. A restart calls this
+    before it stops or unloads anything."""
+    global _model_at_restart
+    try:
+        _model_at_restart = model_for_restart()
+    except Exception:
+        _model_at_restart = None
+        _dbg_swallow("the loaded model could not be told to the next process; it starts as "
+                     "Model at start says", level="warning")
+>>>>>>> claude/loaded-model-after-restart
 
 
 def set_active_model_aside() -> None:
@@ -6917,16 +6934,10 @@ def _set_restart_env() -> None:
     LOCALM_RESTART_IN_PROGRESS to the surface recorded by set_restart_ui, or to
     "1" when none is recorded, LOCALM_RESTART_GUI_MOUNTED to "1" when the
     GUI was mounted live onto this process's API-only app (removed otherwise),
-    LOCALM_RESTART_MODEL to model_for_restart (removed when that fails)."""
+    LOCALM_RESTART_MODEL to what _note_loaded_model kept (removed when it is None)."""
     _set_restart_var("LOCALM_RESTART_IN_PROGRESS", _restart_ui or "1")
     _set_restart_var(_GUI_MOUNTED_ENV, "1" if _gui_mounted_live else None)
-    try:
-        model = model_for_restart()
-    except Exception:
-        _dbg_swallow("the loaded model could not be told to the next process; it starts as "
-                     "Model at start says", level="warning")
-        model = None
-    _set_restart_var(RESTART_MODEL_ENV, model)
+    _set_restart_var(RESTART_MODEL_ENV, _model_at_restart)
 
 
 def _remount_gui(app) -> None:
@@ -7062,6 +7073,7 @@ def _restart_once(*, port: Optional[int] = None,
         return
     from localm import bugreport as _guard_state
     armed = instance_id is not None and _guard_state.armed_instance_id() == instance_id
+    _note_loaded_model()
     _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
