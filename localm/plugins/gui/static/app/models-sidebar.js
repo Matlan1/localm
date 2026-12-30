@@ -399,6 +399,10 @@ export function loadNoticeCard(n) {
   const card = el("div", "load-notice");
   card.dataset.model = n.model;
   card.dataset.code = n.code;
+  if (n.code === "again") {
+    card.appendChild(el("p", "load-notice-reason", t("loadNotice.text.again", { model: n.model })));
+    return card;
+  }
   card.appendChild(el("h4", "", t("loadNotice.title", { model: n.model })));
   const customCode = n.code === "custom_code";
   if (customCode) {

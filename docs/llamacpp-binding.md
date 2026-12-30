@@ -72,6 +72,7 @@ A driver fault in a llama.cpp call can end the process. Only the child process h
 | `_gpu_plan.py` | Which GPU gets which layers |
 | `_vulkan_copy.py` | How much video memory the Vulkan runtime's copy of one layer of the context takes |
 | `_measured.py` | The video memory a load needs, read from the runtime and kept for the next load |
+| `_disturbed.py` | Whether something took graphics memory while a model was loading, and what of LocaLM was on the cards beside it |
 | `_breakdown.py` | Reads the memory use of a context per device |
 | `_alloc_guard.py` | Refuses a context that would not fit in the video memory left |
 | `_budget_drop.py` | Notices when Windows moved a loaded model out of video memory |
