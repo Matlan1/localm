@@ -2429,7 +2429,7 @@ _NOT_RUNNING_PUBLIC = {
 }
 
 #: The keys of a ``COMFY_MISSING_EVENT`` that only the owner gets.
-_OWNER_FACTS = ("command", "detail", "folder", "holder", "pid")
+_OWNER_FACTS = ("api_url", "command", "detail", "folder", "holder", "pid")
 
 
 class ComfyNotRunning(OwnerText):

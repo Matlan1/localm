@@ -143,8 +143,10 @@ export function createComfyCard(media, log, again = null) {
     const offers = OFFERS[found.reason];
     const own = offers.includes("own") && mayDo("settings") ? await _own() : null;
     const noStart = found.reason === "noStart";
-    // Without the owner's facts the event has no command to show.
-    const why = !noStart ? (found.reason === "cannotStart" && !found.command ? "cannotStartHidden" : found.reason)
+    // Without the owner's facts the event has no command and no address to show.
+    const hidden = found.reason === "cannotStart" ? !found.command
+      : (found.reason === "held" || found.reason === "redirect") && !found.api_url;
+    const why = !noStart ? (hidden ? `${found.reason}Hidden` : found.reason)
       : found.folder ? "noFile" : found.no_file ? "noFileHidden" : mayDo("settings") ? "noStart" : "noStartHere";
     begin(`comfyCard.title.${media}`);
     say(`comfyCard.why.${why}`, { ...found, url: found.api_url, count: found.seconds });
@@ -170,8 +172,8 @@ export function createComfyCard(media, log, again = null) {
     if (allowed.length < offers.length && allowed.every((offer) => offer === "again")) say("loadNotice.askOwner");
     card.append(warning, actions);
     const lines = !noStart ? [[found.holder, found.pid && `PID ${found.pid}`].filter(Boolean).join(", "), pageText(found.detail)].filter(Boolean)
-      : [t("comfyCard.asked", { url: found.api_url }), ...(mayDo("owner")
-        ? [t("comfyCard.files", { files: found.starters.join(", ") }), t("comfyCard.elsewhere")] : [])];
+      : [found.api_url && t("comfyCard.asked", { url: found.api_url }), ...(mayDo("owner")
+        ? [t("comfyCard.files", { files: found.starters.join(", ") }), t("comfyCard.elsewhere")] : [])].filter(Boolean);
     if (!lines.length) return;
     const box = el("details", "think-block");
     box.style.marginTop = "10px";

@@ -314,3 +314,13 @@ test("the three pages hand the reason to the card and start the same job again",
     assert.deepEqual(made[1], made[0]);
   }
 });
+
+test("without the address no sentence shows one", async () => {
+  const p = await page({ may: { ...ALL, owner: false, settings: false } });
+  for (const [reason, key] of [["held", "comfyCard.why.heldHidden"], ["redirect", "comfyCard.why.redirectHidden"]]) {
+    await p.show({ reason, api_url: undefined, starters: [] });
+    assert.ok(p.says().includes(DE[key]), p.says().join(" | "));
+  }
+  await p.show({ ...NO_START, api_url: undefined });
+  assert.ok(!/\{url\}|undefined/.test(p.card().textContent), p.card().textContent);
+});
