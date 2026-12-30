@@ -990,6 +990,7 @@ _MAY_READ_SAVED = {
     "discover.py::resolve_preferred_device": "ComfyUI",
     "discover.py::visible_device_order": "ComfyUI",
     "discover.py::media_card": "the media engines, whose own cards without code it takes out",
+    "discover.py::in_torch_numbers": "is given the settings",
     "discover.py::listed_gpu_order": "PyTorch, and the wording of a warning",
     "discover.py::split_device_count": "a label",
     "discover.py::applied_split_device_count": "counts the settings it is given",
