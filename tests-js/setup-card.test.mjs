@@ -450,10 +450,13 @@ test("without any chosen card the page offers another one or all, and starts not
     assert.deepEqual(buttons(p.box(id)), ["Use this card", "Use all cards"]);
   }
   assert.deepEqual(p.posts, []);
+  let shown = 0;
+  p.w.document.addEventListener("cardschosen", () => { shown += 1; });
   p.box().querySelector("select").value = "3";
   await p.press("Use this card");
   await p.press("Use all cards");
   assert.deepEqual(p.posts, [{ card: 3 }, { all_cards: true }]);
+  assert.equal(shown, 2, "the settings page is told");
 });
 
 test("a single card that is there is offered by its name, none leaves the way to all", async () => {
