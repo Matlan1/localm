@@ -158,7 +158,7 @@ def test_scoped_scrubber_drops_a_registry_folder_outside_the_known_roots(home, s
 #  POST /api/bug-report with include_log                                       #
 # --------------------------------------------------------------------------- #
 
-def test_bug_report_log_tail_holds_no_host_path_for_a_scoped_key(home, tmp_path, spaced):
+def test_bug_report_of_a_scoped_key_holds_no_log_and_no_host_path(home, tmp_path, spaced):
     from localm.inference.http_server import create_app
     model = spaced / "bge-small-en-v1.5-q4_k_m.gguf"
     _register(home, {"bge": {"path": str(model), "source": "local",
@@ -177,17 +177,16 @@ def test_bug_report_log_tail_holds_no_host_path_for_a_scoped_key(home, tmp_path,
     app = create_app(engine)
     with TestClient(app) as c:
         mine = c.post("/api/bug-report", headers=_h(scoped),
-                      json={"message": "embedder", "include_log": True}).json()
+                      json={"message": f"embedder {model}", "include_log": True}).json()
         saved = (home / "bug-reports" / mine["filename"]).read_text(encoding="utf-8")
         full = c.post("/api/bug-report", headers=_h(admin),
                       json={"message": "embedder", "include_log": True}).json()
     text = mine["report_markdown"]
     assert saved == text
-    assert "embedding model ready:" in text, "the log tail was not attached"
+    assert "embedding model ready:" not in text and mine["log_left_out"] in text, text
     _assert_no_folder(text, spaced)
     _assert_no_folder(text, other)
-    assert f"embedding model ready: {PATH_LABEL}{os.sep}{model.name}" in text
-    assert f"{PATH_LABEL}{os.sep}thing.bin" in text
+    assert f"embedder {PATH_LABEL}{os.sep}{model.name}" in text
     # The owner's report keeps the folders; only a home or user-account prefix
     # (when tmp_path sits under one, as on a CI runner) is replaced.
     owner_form = pathscrub.scrub_user_paths(str(model))
