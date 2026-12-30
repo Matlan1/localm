@@ -86,7 +86,7 @@ class _Moving(_FakeEngine):
         super().__init__(name)
         self.done, self.active_requests, self.loaded_choice, self.refused = [], 0, card_use.choice(), False
 
-    cards_moved = Engine.cards_moved
+    cards_moved, move_refused = Engine.cards_moved, None
 
     def require_card(self):
         self.done.append("card")
@@ -164,6 +164,11 @@ def test_a_model_that_cannot_be_loaded_anew_is_used_as_it_is(choose, monkeypatch
     choose(main_gpu_index=2)
     ask()
     assert len(engine.done) > asked and set(engine.done) == {"card"}
+    assert card_use.moved(engine.loaded_choice), "it still counts as lying on its old cards"
+    asked = len(engine.done)
+    choose(main_gpu_index=0)
+    ask()
+    assert len(engine.done) == asked, "it lies there"
 
 
 def test_only_a_model_on_a_card_the_new_one_needs_is_unloaded(choose, monkeypatch):
@@ -215,7 +220,99 @@ def test_a_model_on_other_cards_still_goes_for_the_number_of_models(choose):
         assert sa.decide_admission(probe, budget, ["elsewhere"], engines).action == said
 
 
-def test_a_model_of_the_mcp_server_moves_too(choose):
+@pytest.mark.parametrize("cap, free, order, said", [
+    (1, 1, ["elsewhere"], "elsewhere"),                 # too many models, and no VRAM either
+    (2, 1, ["elsewhere", "here"], "here"),              # one that gives both goes first
+    (None, 1, ["elsewhere", "here"], "here"), (2, 100, ["elsewhere", "here"], "elsewhere")])
+def test_the_number_of_models_and_the_vram_together(choose, cap, free, order, said):
+    from localm.inference import switch_admission as sa
+    engines = {n: _Moving(n) for n in order}
+    for engine in engines.values():
+        engine._loaded = True
+    budget = sa.LoadBudget(name="new", vram_required=50, headroom=0, resident_cap=cap, pinned=frozenset(),
+                           check_split_fit=False, elsewhere=frozenset({"elsewhere"}))
+    probe = sa.VramProbe(free=free, probe_ok=True, process_scoped=False, shortfall=(), shares_adaptive=False)
+    decision = sa.decide_admission(probe, budget, order, engines)
+    assert (decision.action, decision.victim) == (sa.EVICT_IDLE, said)
+
+
+def test_a_model_whose_cards_are_not_known_makes_room(choose):
+    from localm.inference import residency
+    choose(gpu_split_indices=[0, 1])
+    engine = Engine.__new__(Engine)
+    engine._backend, engine._backend_args = SimpleNamespace(loaded=True, n_gpu_layers=99), {}
+    engine.display_name = "m"
+    engine._kept_load(lambda: None)
+    choose(gpu_split_indices=[2, 3])
+    assert residency.on_other_cards({"m": engine}) == {"m"}
+    choose(gpu_split_indices=[0, 1])
+    engine._backend._gpu_placement_unmatched = True
+    engine._kept_load(lambda: None)
+    choose(gpu_split_indices=[2, 3])
+    assert residency.on_other_cards({"m": engine}) == frozenset()
+
+
+def test_the_search_model_unloads_only_what_lies_on_its_cards(choose, monkeypatch):
+    from localm.plugins.mcpserver.server import EngineCache
+    engines = {n: _Moving(n) for n in ("elsewhere", "here")}
+    choose(gpu_split_indices=[2, 3])
+    for name, engine in engines.items():
+        engine._loaded, engine.loaded_choice = True, ("split", (0, 1) if name == "elsewhere" else (2, 3), ())
+    cache = EngineCache("here", engine_factory=engines.get)
+    cache._engines, cache._lru = dict(engines), list(engines)
+    monkeypatch.setattr(vram, "wait_for_vram_release", lambda *a, **k: (True, 1))
+    assert cache.evict_for_embedder(5) == "unloaded" and list(cache._engines) == ["elsewhere"]
+    assert cache.evict_for_embedder(5) == "already_unloaded" and engines["elsewhere"].loaded
+
+    _install(monkeypatch, dict(engines))
+    engines["here"]._loaded, engines["here"].unloading = True, False
+    for name, engine in engines.items():
+        _seat(name, engine, active=name == "elsewhere")
+    from localm.inference import residency
+    result = asyncio.run(hs.unload_all_models(keep=residency.on_other_cards(engines)))
+    assert result["unloaded_models"] == ["here"] and "skipped_in_use" not in result
+    assert engines["elsewhere"].loaded and hs._active_model_name == "elsewhere"
+
+
+@pytest.fixture
+def lease(monkeypatch):
+    """The GPU load lease: ``.busy`` while another process loads, ``.held`` what this one holds."""
+    from localm.inference import load_lease
+    out = SimpleNamespace(busy=False, held=[])
+
+    def acquire(keys, *, timeout=None, **kw):
+        if out.busy:
+            assert timeout == 0, "it waits for the other load"
+            raise load_lease.LoadBusyError("another model is being loaded")
+        out.held.append(keys)
+        return keys
+    monkeypatch.setattr(load_lease, "acquire", acquire)
+    monkeypatch.setattr(load_lease, "release", out.held.remove)
+    return out
+
+
+def test_a_model_of_the_terminal_moves_once_the_gpu_is_free(choose, lease):
+    engine = _Moving("m")
+    engine.display_name, engine._lease_keys, engine._loaded = "m", lambda: ("all",), True
+    Engine.follow_choice(engine)
+    choose(main_gpu_index=1)
+    lease.busy = True
+    Engine.follow_choice(engine)
+    assert set(engine.done) <= {"card"} and engine.loaded
+    lease.busy, engine.done = False, []
+    Engine.follow_choice(engine)
+    assert engine.done == ["card", "unload", ("load", ("main", 1))] and lease.held == []
+
+
+def test_the_terminal_lets_the_model_follow_before_it_answers():
+    import inspect
+
+    from localm.cli import chat
+    source = inspect.getsource(chat)
+    assert source.index("follow()") < source.index("in router.chat_stream(engine, messages, **interactive_opts)")
+
+
+def test_a_model_of_the_mcp_server_moves_too(choose, lease):
     from localm.plugins.mcpserver.server import EngineCache
     engine = _Moving("m")
     cache = EngineCache("m", engine_factory=lambda name: engine)
@@ -223,6 +320,9 @@ def test_a_model_of_the_mcp_server_moves_too(choose):
     engine._loaded, engine.loaded_choice = True, card_use.choice()
     assert cache.get("m") is engine and engine.done == []
     choose(main_gpu_index=1)
+    lease.busy = True
+    assert cache.get("m") is engine and engine.done == ["card"] and engine.loaded and engine.unloading is False
+    lease.busy, engine.done = False, []
     assert cache.get("m") is engine and engine.done == ["card", "unload"] and engine.unloading is False
 
 
@@ -418,6 +518,35 @@ def test_only_the_job_of_another_thread_counts():
         t.join()
     vram.media_handover_job(beside)(job)
     assert seen == [0, 1] and vram.other_media_jobs() == 0
+
+
+def test_a_picture_made_without_a_page_counts_as_a_job(tmp_path):
+    from localm.plugins import media_config
+    seen = []
+
+    def look(*a, **k):
+        seen.append(vram.other_media_jobs())
+        t = threading.Thread(target=lambda: seen.append(vram.other_media_jobs()))
+        t.start()
+        t.join()
+        return True, "ok"
+    backend = SimpleNamespace(_impl=lambda s: SimpleNamespace(), ensure_available=look, generate=look,
+                              free_vram=lambda s: None)
+    assert media_config.generate_media(backend, {}, "a fox", tmp_path / "f.png")[0] is True
+    assert seen == [0, 1, 0, 1] and vram.other_media_jobs() == 0
+    job = SimpleNamespace(push=lambda line: None, cancel_requested=False)
+    vram.media_handover_job(lambda j: media_config.generate_media(backend, {}, "a fox", tmp_path / "f.png"))(job)
+    assert seen[4:] == [0, 1, 0, 1] and vram.other_media_jobs() == 0
+
+
+@pytest.mark.parametrize("command, script, names", [
+    ("python main.py", "", False), ("python main.py --cuda-device 1", "", True),
+    ("start.sh --listen", "python main.py", False), ("start.sh", "python main.py --default-device 1", True),
+    ("start.bat", "set CUDA_VISIBLE_DEVICES=1", True), ("missing.sh", None, False)])
+def test_a_card_named_in_the_start_script_is_seen(tmp_path, command, script, names):
+    if script is not None:
+        (tmp_path / command.split()[0]).write_text(script, encoding="utf-8")
+    assert comfy_client._names_a_card(command, str(tmp_path)) is names
 
 
 @pytest.mark.parametrize("queue, lists", [

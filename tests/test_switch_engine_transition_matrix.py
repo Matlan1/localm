@@ -2762,6 +2762,16 @@ class TestUnloadPolicy:
         assert res["free_mb"] == (10 * GB - NEED) // MB
         assert a.loaded and not b.loaded
 
+    @pytest.mark.parametrize("policy, cap, asks", [("never", None, False), ("ask", None, False), ("ask", 1, True)])
+    def test_a_model_on_other_cards_is_named_only_for_the_number_of_models(self, monkeypatch, policy, cap, asks):
+        a, b, env = self._setup(monkeypatch, policy)
+        monkeypatch.setattr(hs.residency, "on_other_cards", lambda engines: frozenset({"model-a"}))
+        monkeypatch.setattr(hs.residency, "resident_cap", lambda cfg=None: cap)
+
+        res = self._switch(env)
+
+        assert (res.get("unloaded") == ["model-a"]) is asks and a.loaded and a.unload_calls == 0
+
     def test_never_with_keep_others_loads_beside(self, monkeypatch):
         a, b, env = self._setup(monkeypatch, "never")
 

@@ -44,6 +44,7 @@ def _state(cfg: dict) -> dict:
     """``gpu_choice`` of *cfg*, {} when it is not what localm writes there."""
     state = cfg.get("gpu_choice")
     if (isinstance(state, dict) and isinstance(state.get("names"), dict) and isinstance(state.get("ids", {}), dict)
+            and isinstance(state.get("slots", {}), dict)
             and all(isinstance(x, dict) and {"number", "card"} < x.keys() for x in state.get("news", []))):
         return dict(state)
     return {}
@@ -53,8 +54,8 @@ def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool, namer
     """The number the chosen card *number* has among *cards* now, None when it is not there or cannot
     be told from another. By its id where one was kept and the ids are known: a UUID is the card, a slot
     (``pci:``) is it with the same name, or with any name when another *namer* wrote the kept one. Else
-    by its name: from another namer the number stays, and an equal card that stood in its slot before is
-    another card."""
+    by its name, where a card that stood in its slot with that name before is another one. A name another
+    namer wrote and no card has leaves the number, unless the id of the card there is another."""
     name, ident = state["names"].get(str(number)), state["ids"].get(str(number))
     if not follow or (name is None and ident is None):
         return number if number in cards else None
@@ -63,13 +64,13 @@ def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool, namer
         at = next((n for n, i in ids.items() if i == ident), None)
         if not ident.startswith("pci:"):
             return at
-        if at is not None:
-            return at if renamed or name is None or cards[at] == name else None
-    if renamed:
-        return number if number in cards else None
-    stood = state.get("slots") or []
-    same = [n for n, card in cards.items() if card == name and (ident is None or ids.get(n) not in stood)]
-    return number if number in same else same[0] if len(same) == 1 else None
+        if at is not None and (renamed or name is None or cards[at] == name):
+            return at
+    stood = state["slots"]
+    same = [n for n, card in cards.items() if card == name and (ident is None or stood.get(ids.get(n)) != name)]
+    if same:
+        return number if number in same else same[0] if len(same) == 1 else None
+    return number if renamed and number in cards and (ident is None or number not in ids) else None
 
 
 def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = "") -> None:
@@ -78,7 +79,7 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
     other card has it, else it becomes one that no card has; its last number is the ``missing`` of its
     news. Two chosen numbers never become one."""
     ids = ids or {}
-    state = {"ids": {}, "names": {}, "news": [], **_state(cfg)}
+    state = {"ids": {}, "names": {}, "news": [], "slots": {}, **_state(cfg)}
     follow, chosen = cfg.get("gpu_choice_follows") != "number", _chosen(cfg)
     last = {x["number"]: x["missing"] for x in state["news"] if "missing" in x}
     places: dict = {}
@@ -113,7 +114,7 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
         news += [x for x in state["news"] if "missing" not in x and x["number"] not in said
                  and x["number"] in moved.values() and cards.get(x["number"]) == x["card"]]
     cfg["gpu_choice"] = {**state, "news": news, "names": names, "ids": kept_ids, "namer": namer,
-                         "slots": sorted(i for i in ids.values() if i.startswith("pci:"))}
+                         "slots": {i: cards[n] for n, i in ids.items() if i.startswith("pci:")}}
 
 
 def settle(cards_now: Callable[[], Optional[dict]], runtime: object, ids_now: Callable[[], dict] = dict,

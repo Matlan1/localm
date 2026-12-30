@@ -562,14 +562,16 @@ def generate_media(backend, s: dict, prompt: str, out_path: Path, *,
     if refused:
         return False, refused, path
     progress = {} if on_progress is None else {"on_progress": on_progress}
-    ok, message = backend.ensure_available(s, **progress)
-    if not ok:
-        return False, message, path
-    say(message)
-    try:
-        if before_generate is not None:
-            before_generate()
-        ok, message = backend.generate(s, prompt, path, **progress, **kwargs)
-        return ok, message, path
-    finally:
-        backend.free_vram(s)
+    from localm.vram import direct_media_job
+    with direct_media_job():
+        ok, message = backend.ensure_available(s, **progress)
+        if not ok:
+            return False, message, path
+        say(message)
+        try:
+            if before_generate is not None:
+                before_generate()
+            ok, message = backend.generate(s, prompt, path, **progress, **kwargs)
+            return ok, message, path
+        finally:
+            backend.free_vram(s)

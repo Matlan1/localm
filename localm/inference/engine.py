@@ -291,6 +291,13 @@ def held_to_training(n_ctx: int, model_path: str) -> int:
     return min([int(n_ctx)] + [w for w in (meta["context_length"], limit[0]) if w])
 
 
+def _wanted_gpu_layers(given: Optional[int], device: Optional[str], cfg: dict) -> int:
+    """The GPU layers of a GGUF load: *given*, else none on ``device`` "cpu", else those of *cfg*."""
+    if given is not None:
+        return given
+    return 0 if (device or "").strip().lower() == "cpu" else cfg["n_gpu_layers"]
+
+
 def create_backend(
     model_path: str,
     *,
@@ -360,8 +367,6 @@ def create_backend(
         from localm import cpu_threads
         from localm.inference.backends.gguf import GgufBackend
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
-        if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
-            n_gpu_layers = 0   # --device cpu: nothing is offloaded to a GPU
         saved_ctx = config_key_stored("n_ctx")
         window = n_ctx or cfg["n_ctx"]
         if not n_ctx and saved_ctx:
@@ -370,7 +375,7 @@ def create_backend(
             model_path,
             mmproj_path=mmproj_path,
             n_ctx=window,
-            n_gpu_layers=n_gpu_layers if n_gpu_layers is not None else cfg["n_gpu_layers"],
+            n_gpu_layers=_wanted_gpu_layers(n_gpu_layers, device, cfg),
             n_ctx_max=cfg.get("n_ctx_max", 16384),
             n_ctx_grow=cfg.get("n_ctx_grow", 4096),
             ctx_auto=bool(cfg.get("ctx_auto", False)),
@@ -493,12 +498,10 @@ def describe_gpu_placement(placement: dict) -> str:
     return text
 
 
-def _uses_choice(engine) -> bool:
-    """Whether *engine* goes on the graphics cards the person chose: not on the CPU, by its arguments or
-    by the layers its backend puts on a GPU, and not on a card its arguments name."""
-    device = (getattr(engine, "_backend_args", None) or {}).get("device")
-    return (getattr(getattr(engine, "_backend", None), "n_gpu_layers", None) != 0
-            and str(device or "").strip().lower() in ("", "auto", "cuda"))
+def _uses_choice(device: Optional[str], layers: Optional[int]) -> bool:
+    """Whether a load goes on the graphics cards the person chose: not on the CPU, by *device* or with
+    no *layers* on a GPU (None: not known), and not on a card *device* names."""
+    return layers != 0 and str(device or "").strip().lower() in ("", "auto", "cuda")
 
 
 class Engine:
@@ -518,6 +521,10 @@ class Engine:
     context_grow_failed: Optional[int] = None
     # The cards chosen when the model was loaded (card_use.choice), None where it uses none of them.
     loaded_choice: Optional[tuple] = None
+    # False when the chosen cards could not be matched for the load, so that it may lie on others too.
+    placed_by_choice = True
+    # The choice this model was not moved for, though it is not the one it was loaded for.
+    move_refused: Optional[tuple] = None
 
     def __init__(
         self,
@@ -608,18 +615,25 @@ class Engine:
         return load_lease.lease_keys(device=args.get("device"),
                                      n_gpu_layers=args.get("n_gpu_layers"))
 
-    def require_card(self) -> None:
-        """``load_lease.require_card`` for this engine's next load, when it goes on the chosen cards."""
+    def require_card(self, *, as_it_is: bool = False) -> None:
+        """``load_lease.require_card`` for the next :meth:`load`, when it goes on the chosen cards
+        (:func:`_uses_choice`). A backend that was loaded before is built anew
+        for that load, with the layers the settings have now; with *as_it_is* the backend is loaded
+        as it is."""
         from localm.inference import load_lease
-        load_lease.require_card(on_cpu=not _uses_choice(self),
-                                llama=isinstance(getattr(self._backend, "n_gpu_layers", None), int))
+        args = getattr(self, "_backend_args", None) or {}
+        device = args.get("device")
+        layers = getattr(self._backend, "n_gpu_layers", None)
+        if isinstance(layers, int) and args and not (as_it_is or getattr(self, "_backend_fresh", True)):
+            layers = _wanted_gpu_layers(args.get("n_gpu_layers"), device, load_config())
+        load_lease.require_card(on_cpu=not _uses_choice(device, layers), llama=isinstance(layers, int))
 
-    def _load_guard(self):
+    def _load_guard(self, *, as_it_is: bool = False):
         """The GPU load lease, then the load lock, each waited for at most
         ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it, and first
-        ``ChosenCardMissingError`` (:meth:`require_card`)."""
+        ``ChosenCardMissingError`` (:meth:`require_card`, which *as_it_is* is for)."""
         from localm.inference import load_lease
-        self.require_card()
+        self.require_card(as_it_is=as_it_is)
         if not hasattr(self, "_load_lock"):
             self._load_lock = _LOAD_LOCK
         return load_lease.load_guard(self._load_lock, self._lease_keys(),
@@ -642,7 +656,27 @@ class Engine:
         *own* holds it, so that its next use loads it there. Reads the settings only."""
         from localm import card_use
         return (self.loaded and card_use.moved(self.loaded_choice)
+                and (self.move_refused is None or card_use.moved(self.move_refused))
                 and getattr(self, "active_requests", 0) <= own)
+
+    def follow_choice(self) -> None:
+        """Load this model anew on the cards chosen now when it lies on others (:meth:`cards_moved`).
+        It stays where it is while another load holds the GPU. Raises ``ChosenCardMissingError`` before
+        anything is unloaded, and what :meth:`load` raises."""
+        if not self.cards_moved():
+            return
+        from localm.inference import load_lease
+        self.require_card()
+        try:
+            keys = load_lease.acquire(self._lease_keys(), timeout=0, purpose=f"loading {self.display_name}")
+        except load_lease.LoadBusyError as exc:
+            logger.info("%s stays on its graphics cards for now: %s", self.display_name, exc)
+            return
+        try:
+            self.unload()
+            self.load()
+        finally:
+            load_lease.release(keys)
 
     def _kept_load(self, body: Callable[[], None]) -> None:
         """Run *body*, a load of this model made under the load guard, and keep its
@@ -661,7 +695,11 @@ class Engine:
             self._note_failed_load(exc, self._failed_load_fingerprint(before))
             raise
         else:
-            self.loaded_choice = chosen if _uses_choice(self) else None
+            device = (getattr(self, "_backend_args", None) or {}).get("device")
+            self.loaded_choice = (chosen if _uses_choice(device, getattr(self._backend, "n_gpu_layers", None))
+                                  else None)
+            self.move_refused = None
+            self.placed_by_choice = not getattr(self._backend, "_gpu_placement_unmatched", False)
             load_notices.loaded(self.display_name)
         finally:
             self.loading = False
@@ -726,6 +764,7 @@ class Engine:
             else:
                 args.pop("vram_margin", None)
             self._backend = create_backend(self.model_path, **args)
+            self.require_card(as_it_is=True)
             if getattr(self, "_load_cancel", None) is not None:
                 self._backend.set_load_cancel(self._load_cancel)
         self._backend_fresh = False
@@ -1336,7 +1375,7 @@ class Engine:
         if getattr(self._backend, "can_embed", True) is False:
             return self._embed_via_dedicated(texts)
         if not self._backend.loaded:
-            with self._load_guard():
+            with self._load_guard(as_it_is=True):
                 if not self._backend.loaded:
                     self._kept_load(self._load_backend)
         if getattr(self._backend, "can_embed", True) is False:
@@ -1446,7 +1485,7 @@ class Engine:
         # Auto-reload if the model was unloaded, under the GPU load lease and
         # the load lock, re-checking inside them.
         if not self._backend.loaded:
-            with self._load_guard():
+            with self._load_guard(as_it_is=True):
                 if not self._backend.loaded:
                     if on_status is not None:
                         on_status(LOADING_MODEL_STATUS)

@@ -276,6 +276,36 @@ def test_only_a_model_that_needs_a_card_is_refused(pc, args, layers, refused):
         engine.require_card()
 
 
+@pytest.mark.parametrize("loaded_with, now, given, refused", [
+    (0, 99, None, True), (99, 0, None, False), (0, 99, 0, False), (99, 0, 99, True)])
+def test_a_model_loaded_before_is_judged_by_the_layers_of_its_next_load(pc, monkeypatch, loaded_with, now, given, refused):
+    from localm.inference import engine as engine_module
+    pc.save(main_gpu_index=1, n_gpu_layers=now)
+    pc.cards, pc.runtime = {0: A}, ["another"]
+    made = []
+
+    def create(path, **args):
+        made.append(SimpleNamespace(n_gpu_layers=now if given is None else given, set_load_cancel=lambda e: None))
+        return made[-1]
+    monkeypatch.setattr(engine_module, "create_backend", create)
+    engine = engine_module.Engine.__new__(engine_module.Engine)
+    engine._backend_args, engine._backend_fresh = {"n_gpu_layers": given}, False
+    engine._backend, engine.model_path = SimpleNamespace(n_gpu_layers=loaded_with), "m.gguf"
+    if refused:
+        for ask in (engine.require_card, engine._load_guard, engine._load_locked):
+            with pytest.raises(ChosenCardMissingError):
+                ask()
+        assert len(made) == 1
+    else:
+        engine.require_card()
+    if loaded_with:
+        with pytest.raises(ChosenCardMissingError):
+            engine._load_guard(as_it_is=True)
+    else:
+        engine._backend = SimpleNamespace(n_gpu_layers=0)
+        engine.require_card(as_it_is=True)
+
+
 # --- cards without an id ------------------------------------------------------------------------
 
 SLOTS = {0: "pci:03", 1: "pci:0a"}
@@ -301,6 +331,17 @@ def test_a_card_that_moved_to_another_slot_is_followed(pc):
     assert pc.start()[2] == [{"number": 2, "card": B, "missing": 0}], "another card in its slot"
 
 
+@pytest.mark.parametrize("before, after", [
+    ({0: A, 1: B}, ({0: B, 1: A}, {0: "pci:03", 1: "pci:0a"})),
+    ({0: A, 1: B}, ({0: C, 1: A, 2: B}, {0: "pci:03", 1: "pci:0a", 2: "pci:0c"}))])
+def test_a_card_that_took_the_slot_of_another_one_is_followed(pc, before, after):
+    pc.cards, pc.slots = dict(before), dict(SLOTS)
+    pc.save(main_gpu_index=0)
+    pc.cards, pc.slots = after
+    assert pc.start() == (1, None, [{"number": 1, "card": A, "before": 0}])
+    assert discover.missing_cards_refusal() is None
+
+
 @pytest.mark.parametrize("slots", [{0: "pci:03"}, {}])
 def test_another_name_from_another_runtime_is_no_missing_card(pc, slots):
     pc.cards, pc.slots = {0: "RX 6900 XT"}, slots
@@ -308,6 +349,35 @@ def test_another_name_from_another_runtime_is_no_missing_card(pc, slots):
     pc.cards, pc.vulkan, pc.runtime = {0: "RX 6900 XT (RADV NAVI21)"}, True, ["ggml-vulkan.dll"]
     assert pc.start() == (0, None, [])
     assert discover.missing_cards_refusal() is None
+
+
+@pytest.mark.parametrize("kept, cards, ids", [
+    ({"slots": {0: "pci:03"}}, {0: "RTX 4090"}, {"ids": {0: "GPU-n"}}),
+    ({"slots": {0: "pci:03"}}, {0: "Radeon 780M"}, {"slots": {0: "pci:c5"}}),
+    ({"ids": {0: "GPU-n"}}, {0: "RX 9070 XT"}, {"slots": {0: "pci:03"}})])
+def test_another_card_under_another_runtime_is_not_the_chosen_one(pc, kept, cards, ids):
+    pc.cards, pc.vulkan, pc.runtime = {0: A}, True, ["ggml-vulkan.dll"]
+    for name, value in kept.items():
+        setattr(pc, name, value)
+    pc.save(main_gpu_index=0)
+    pc.cards, pc.vulkan, pc.runtime, pc.slots, pc.ids = cards, False, ["ggml-cuda.dll"], {}, {}
+    for name, value in ids.items():
+        setattr(pc, name, value)
+    assert pc.start()[2] == [{"number": 1, "card": A, "missing": 0}]
+    assert discover.missing_cards_refusal()
+
+
+def test_a_new_order_under_another_runtime_is_followed_by_the_name(pc):
+    pc.save(main_gpu_index=0)
+    pc.cards, pc.vulkan, pc.runtime = {0: B, 1: A}, True, ["ggml-vulkan.dll"]
+    assert pc.start()[0] == 1
+
+
+def test_two_runtimes_that_number_the_cards_themselves_name_them_differently(pc):
+    pc.cards, pc.slots, pc.vulkan, pc.runtime = {0: "Arc A770"}, {0: "pci:03"}, True, ["ggml-sycl.dll"]
+    pc.save(main_gpu_index=0)
+    pc.cards, pc.runtime = {0: "Arc A770 (DG2)"}, ["ggml-vulkan.dll"]
+    assert pc.start() == (0, None, [])
 
 
 def test_an_order_from_outside_hides_no_card(pc, monkeypatch):
@@ -330,7 +400,7 @@ def test_the_page_and_the_terminal_offer_a_way_out_with_cards_hidden_from_outsid
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
     pc.save(main_gpu_index=3)
     assert discover.missing_cards() == [{"number": 3, "card": "", "missing": 3}]
-    assert missing_cards.commands().startswith("Use another card: localm config main_gpu_index <number>")
+    assert missing_cards.commands().startswith("LocaLM uses another card only if you choose it. Use another card: localm config main_gpu_index <number>")
 
 
 def test_the_other_chosen_cards_go_on_without_the_missing_one(pc):
@@ -379,7 +449,8 @@ def test_the_terminal_names_the_commands_that_choose_another_card(pc, settings, 
     assert missing_cards.lines() == [] and missing_cards.commands() == ""
     pc.cards, pc.runtime = {0: A}, ["another"]
     both = 'localm config gpu_split_indices "" and localm config main_gpu_index ""'
-    said = (f"Use another card: localm config {key} <number> (localm gpus lists them). "
+    said = (f"LocaLM uses another card only if you choose it. Use another card: localm config {key} <number> "
+            "(localm gpus lists them). "
             f"Use all cards: {both if len(settings) == 2 else f'localm config {key} {chr(34) * 2}'}")
     assert missing_cards.lines() == [
         f"Your chosen graphics card is missing: {B} (GPU 1). When it is back, LocaLM uses it again.", said]

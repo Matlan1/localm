@@ -268,7 +268,7 @@ def decide_admission(probe: VramProbe, budget: LoadBudget, lru: Iterable[str],
     residents (``residency.fits_alongside_residents``) and the load stays
     within the resident cap.
     Otherwise the least-recently-used safe victim
-    (``residency.pick_eviction_victim``) is EVICT_IDLE; with no victim it is
+    (``residency.pick_victim_for_room``) is EVICT_IDLE; with no victim it is
     ADMIT_OVER_CAP when VRAM fits and only the cap wanted room, and EXHAUSTED
     when VRAM does not fit. The victim is only looked up when admission fails.
     """
@@ -279,9 +279,9 @@ def decide_admission(probe: VramProbe, budget: LoadBudget, lru: Iterable[str],
         shortfall=probe.shortfall, is_process_scoped=probe.process_scoped)
     if vram_ok and not over_cap:
         return AdmissionDecision(ADMIT, vram_ok, over_cap)
-    victim = residency.pick_eviction_victim(
-        lru, engines, requested=budget.name,
-        pinned=budget.pinned if vram_ok else budget.pinned | budget.elsewhere)
+    victim = residency.pick_victim_for_room(
+        lru, engines, requested=budget.name, pinned=budget.pinned, elsewhere=budget.elsewhere,
+        short=not vram_ok, over_cap=over_cap)
     if victim is None and vram_ok:
         return AdmissionDecision(ADMIT_OVER_CAP, vram_ok, over_cap)
     if victim is None:

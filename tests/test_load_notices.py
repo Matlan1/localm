@@ -45,7 +45,7 @@ class _FakeBackend:
 
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
-    monkeypatch.setattr(Engine, "_load_guard", lambda self: contextlib.nullcontext())
+    monkeypatch.setattr(Engine, "_load_guard", lambda self, **kw: contextlib.nullcontext())
     monkeypatch.setattr(Engine, "_load_locked", lambda self: self._backend.load())
     eng = Engine(str(_gguf(tmp_path / "m.gguf", "llama")), display_name="m")
     eng._backend = _FakeBackend()
@@ -152,7 +152,7 @@ def _bare_engine(backend):
     engine.model_path = "/fake/model.gguf"
     engine.display_name = "m"
     engine._backend = backend
-    engine._load_guard = lambda: contextlib.nullcontext()
+    engine._load_guard = lambda **kw: contextlib.nullcontext()
     engine._attach_registered_adapters = lambda *a, **k: None
     return engine
 
