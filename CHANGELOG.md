@@ -27,7 +27,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **Coder: a session with a shared key stays out of LocaLM's own files** also where it could reach them before. This matters when LocaLM's data folder lies inside the project.
 - A coder session without shell rights, and a scheduled job without them, no longer sees or changes anything in LocaLM's data folder; a job's result says when it was left out.
 - git's output in a coder session with a shared key no longer names the folders above the project; its diff has no summary and shows a conflicted file against this side of the merge.
-- The Hugging Face token is sent only to the hub's own address, also when the hub forwards the size check before a download.
+- If Hugging Face itself ever forwarded the size check before a download to an unencrypted address or another port of its own, your token would have gone along. It no longer does.
 - A shared key no longer sees the ComfyUI start command, folders or console output; it gets a plain sentence instead.
 - A server key that cannot be sent (a line break, another control character, a character outside Latin-1) is refused without being shown.
 - A coder session without shell rights is no longer told full paths of the computer in errors, events, the audit log or its session answers.
