@@ -1060,7 +1060,7 @@ class Agent(
         """Lower the session to the mode that the current folder's project pins, when the
         project has links to another computer and that mode records less. What is written
         already stays."""
-        from localm.audit import NullAuditLog, mode_at_least_as_private, project_mode
+        from localm.audit import NullAuditLog, mode_at_least_as_private, project_mode, unregister_coder_session_mode
 
         from ..data_guard import far_links
         if not far_links(str(self.cwd)):
