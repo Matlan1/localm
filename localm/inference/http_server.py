@@ -8344,6 +8344,12 @@ class _GenerationMeter:
         self.parts: Optional[list] = None
         self.producer: Optional[threading.Thread] = None
         self.recorded = False
+        # Whether the exchange is in the session log, or belongs in none.
+        self.logged = False
+        # The error text a failed reply ends with.
+        self.error_text = ""
+        # The reply so far, when it is not all of ``parts``.
+        self.shown: Optional[str] = None
 
     def begin(self, engine, prompt_tokens, gen_start: float, parts: list,
               producer: threading.Thread) -> None:
@@ -8404,19 +8410,29 @@ class _GenerationMeter:
         task.add_done_callback(_abandoned_metric_tasks.discard)
 
 
-async def _metered_stream(stream: AsyncGenerator[str, None],
-                          meter: _GenerationMeter) -> AsyncIterator[str]:
+async def _metered_stream(stream: AsyncGenerator[str, None], meter: _GenerationMeter,
+                          messages: list, audit) -> AsyncIterator[str]:
     """Yield *stream*'s chunks. When it ends, fails or is closed early, close
     it, then let *meter* record a generation that started but was never
-    recorded."""
+    recorded. A reply to *messages* that is closed early before the stream
+    recorded it (``meter.logged``) goes to *audit* as far as it came, as
+    "stopped", or as "error" with its error text when it had failed."""
+    stopped = False
     try:
         async for chunk in stream:
             yield chunk
+    except (GeneratorExit, asyncio.CancelledError):
+        stopped = True
+        raise
     finally:
         try:
             await stream.aclose()
         finally:
             meter.abandon()
+            if stopped and not meter.logged:
+                said = "".join(meter.parts or ()) if meter.shown is None else meter.shown
+                _audit_exchange(audit, None, messages, said + meter.error_text,
+                                outcome="error" if meter.error_text else "stopped")
 
 
 def _ttft_ms(gen_start: float, first_token_at: Optional[float]) -> Optional[float]:
@@ -8883,11 +8899,12 @@ class PrepProgress:
             waiter.cancel()
 
 
-def release_prepared_on_done(task: asyncio.Future, engine_of) -> None:
+def release_prepared_on_done(task: asyncio.Future, engine_of,
+                             on_stop: Callable[[Any], None] = lambda prepared: None) -> None:
     """Unpin the engine a preparation *task* pinned, once it finishes, for a
-    caller that will never stream it. ``engine_of(result)`` returns that
-    engine, or None when the result holds no pin. A failed or cancelled task
-    holds no pin."""
+    caller that will never stream it, after ``on_stop(result)``.
+    ``engine_of(result)`` returns that engine, or None when the result holds no
+    pin. A failed or cancelled task holds no pin and calls nothing."""
     def _release(t: asyncio.Future) -> None:
         if t.cancelled():
             return
@@ -8898,9 +8915,12 @@ def release_prepared_on_done(task: asyncio.Future, engine_of) -> None:
                 _dbg.error("chat request preparation failed after its client left",
                            exc_info=exc)
             return
-        engine = engine_of(t.result())
-        if engine is not None:
-            _unpin(engine)
+        try:
+            on_stop(t.result())
+        finally:
+            engine = engine_of(t.result())
+            if engine is not None:
+                _unpin(engine)
     if task.done():
         _release(task)
     else:
@@ -8946,6 +8966,7 @@ async def stream_after_prep(
     engine_of: Callable[[object], Optional[Engine]],
     headers_of: Callable[[object], dict],
     show_path: Callable[[object], str] = str,
+    on_stop: Callable[[Any], None] = lambda prepared: None,
 ) -> AsyncIterator[str]:
     """SSE body for a chat request whose preparation outlasted
     ``PREP_STATUS_GRACE_S``: a role chunk, a status chunk for every change of
@@ -8962,7 +8983,8 @@ async def stream_after_prep(
     exception's message is rendered by ``inference_error_text`` with
     *show_path* (``path_formatter`` for the caller). A client
     that disconnects before the reply starts leaves the preparation running and
-    sets ``progress.gone``; the pin is released when it finishes."""
+    sets ``progress.gone``; when it finishes, ``on_stop(prepared)`` is called
+    and the pin is released."""
     chunk_id = make_chunk_id()
     ts = int(time.time())
     handed = False
@@ -9024,7 +9046,7 @@ async def stream_after_prep(
     finally:
         if not handed:
             progress.gone.set()
-            release_prepared_on_done(task, engine_of)
+            release_prepared_on_done(task, engine_of, on_stop)
 
 
 def _prep_error_lines(detail: str, status: int, model_id: str, chunk_id: str,
@@ -9054,11 +9076,19 @@ def _prep_error_lines(detail: str, status: int, model_id: str, chunk_id: str,
             "data: [DONE]\n\n"]
 
 
-def _stream_sse(*args, **kwargs) -> AsyncIterator[str]:
-    """:func:`_stream_sse_body`, with its generation metrics recorded even when
-    the client leaves mid-stream."""
+def _stream_sse(engine, messages: list, *args, audit=None, **kwargs) -> AsyncIterator[str]:
+    """:func:`_stream_sse_body`, with its generation metrics and the exchange
+    recorded even when the client leaves mid-stream."""
     meter = _GenerationMeter()
-    return _metered_stream(_stream_sse_body(*args, meter=meter, **kwargs), meter)
+    return _metered_stream(
+        _stream_sse_body(engine, messages, *args, audit=audit, meter=meter, **kwargs),
+        meter, messages, audit)
+
+
+def _shown_text(router: _ReplyRouter) -> str:
+    """The reply *router* has let through, its reasoning in a ``<think>`` block."""
+    reasoning = "".join(router.reasoning)
+    return (f"<think>{reasoning}</think>" if reasoning else "") + "".join(router.content)
 
 
 async def _stream_sse_body(
@@ -9167,6 +9197,7 @@ async def _stream_sse_body(
                 reply_reserve=_engine_reply_reserve(engine),
                 limit=context_limit_reason(engine, capacity))
         if refusal:
+            meter.logged = True
             if ctx is not None:
                 ctx.outcome = "error"
             err_chunk = ChatChunk.token(refusal, model_id, chunk_id, ts).model_dump(mode="json")
@@ -9330,6 +9361,8 @@ async def _stream_sse_body(
                         events, lp = lp_stream.route(token)
                     else:
                         events, lp = router.feed(token), None
+                    if router.stopped:
+                        meter.shown = _shown_text(router)
                     for data in _events_sse(events, model_id, chunk_id, ts, lp):
                         yield data
                     if router.stopped:
@@ -9379,7 +9412,7 @@ async def _stream_sse_body(
 
     error_text = ""
     if gen_error is not None:
-        error_text = inference_error_text(gen_error, show_path)
+        error_text = meter.error_text = inference_error_text(gen_error, show_path)
         err_chunk = ChatChunk.token(error_text, model_id, chunk_id, ts)
         err_status = backend_error_status(gen_error)
         if err_status is not None and not completion_parts:
@@ -9396,9 +9429,7 @@ async def _stream_sse_body(
 
     streamed = "".join(completion_parts)
     if router.stopped:
-        reasoning_text = "".join(router.reasoning)
-        streamed = (f"<think>{reasoning_text}</think>" if reasoning_text else "") \
-            + "".join(router.content)
+        streamed = _shown_text(router)
     # finish_reason is fixed before the outlet phase; ctx.outcome, the audit
     # record and the terminal frame all carry the same value. A mid-stream
     # error reports "error", never a clean "stop".
@@ -9420,6 +9451,7 @@ async def _stream_sse_body(
             and pipeline.has("outlet")):
         reply = await pipeline.run_outlet(streamed, messages, ctx)
 
+    meter.logged = True
     _audit_exchange(audit, transcript, messages, reply, outcome=outcome)
     _log_chat_reply(reply, finish_reason=finish_reason)
 
@@ -9463,12 +9495,13 @@ def _final_chunks(model_id: str, chunk_id: str, ts: int, finish_reason: str,
     return lines
 
 
-def _stream_sse_completion(*args, **kwargs) -> AsyncIterator[str]:
-    """:func:`_stream_sse_completion_body`, with its generation metrics recorded
-    even when the client leaves mid-stream."""
+def _stream_sse_completion(engine, messages: list, *args, audit=None, **kwargs) -> AsyncIterator[str]:
+    """:func:`_stream_sse_completion_body`, with its generation metrics and the
+    exchange recorded even when the client leaves mid-stream."""
     meter = _GenerationMeter()
     return _metered_stream(
-        _stream_sse_completion_body(*args, meter=meter, **kwargs), meter)
+        _stream_sse_completion_body(engine, messages, *args, audit=audit, meter=meter, **kwargs),
+        meter, messages, audit)
 
 
 async def _stream_sse_completion_body(
@@ -9661,6 +9694,7 @@ async def _stream_sse_completion_body(
                         piece = stopper.feed(token)
                         stopped = stopper.hit
                         emitted.append(piece)
+                        meter.shown = "".join(emitted) if stopped else None
                     completion_parts.append(token)
                     if piece or stopper is None:
                         choice: dict[str, Any] = {"text": piece, "index": 0,
@@ -9704,7 +9738,7 @@ async def _stream_sse_completion_body(
 
     error_text = ""
     if gen_error is not None:
-        error_text = inference_error_text(gen_error, show_path)
+        error_text = meter.error_text = inference_error_text(gen_error, show_path)
         err = {
             "id": chunk_id, "object": "text_completion.chunk",
             "created": ts, "model": model_id,
@@ -9723,6 +9757,7 @@ async def _stream_sse_completion_body(
     if (gen_error is None and pipeline is not None and ctx is not None
             and pipeline.has("outlet")):
         reply = await pipeline.run_outlet(streamed, messages, ctx)
+    meter.logged = True
     _audit_exchange(audit, transcript, messages, reply, outcome=outcome)
     _log_chat_reply(reply, finish_reason=("error" if gen_error is not None else "stop"))
 

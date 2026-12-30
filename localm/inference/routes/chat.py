@@ -678,6 +678,10 @@ def register(app: FastAPI, ctx) -> None:
     def _prepared_engine(prepared) -> object:
         return prepared.engine
 
+    def _record_stopped(prepared) -> None:
+        """Record the exchange of *prepared*, whose client left before its reply began."""
+        _audit_exchange(prepared.recorder, None, prepared.messages, "", outcome="stopped")
+
     def _prepared_headers(prepared) -> dict:
         """The response headers that report how *prepared* was answered."""
         return {
@@ -820,7 +824,7 @@ def register(app: FastAPI, ctx) -> None:
             done, _pending = await asyncio.wait({task}, timeout=_hs.PREP_STATUS_GRACE_S)
         except BaseException:
             progress.gone.set()
-            _hs.release_prepared_on_done(task, _prepared_engine)
+            _hs.release_prepared_on_done(task, _prepared_engine, _record_stopped)
             raise
         sse_headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         if not done:
@@ -831,7 +835,8 @@ def register(app: FastAPI, ctx) -> None:
                      else req.model or route.resolved or "localm"),
                     _start_stream, engine_of=_prepared_engine,
                     headers_of=_prepared_headers,
-                    show_path=_hs.path_formatter(request)),
+                    show_path=_hs.path_formatter(request),
+                    on_stop=_record_stopped),
                 media_type="text/event-stream", headers=sse_headers)
         prepared = task.result()
         return StreamingResponse(
