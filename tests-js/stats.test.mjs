@@ -203,7 +203,7 @@ test("hw-stats: the rule does not truncate", () => {
 test("hw-stats: the rule lays the metrics out as a grid instead", () => {
   const css = hwStatsCss();
   assert.match(css, /display:\s*grid/, "metrics must be allowed onto a second line");
-  assert.match(css, /grid-template-columns:\s*auto auto/,
+  assert.match(css, /grid-template-columns:\s*minmax\(0, auto\) max-content/,
     "two columns: load on the left, memory on the right");
 });
 

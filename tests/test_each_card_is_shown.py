@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm import discover, sysprog, sysstats
+from localm import discover, linux_gpus, sysprog, sysstats
 from localm.inference import http_server as hs
 from tests.test_linux_gpus import GB, amd, amd_apu
 from tests.test_linux_stats import _probe_load, drm, linux  # noqa: F401
@@ -49,6 +49,7 @@ def test_two_cards_with_one_bus_number_get_no_load_of_their_own():
 
 def test_a_card_of_another_maker_is_shown_beside_the_nvidia_card(linux, drm, monkeypatch):  # noqa: F811
     amd(drm, 1, "0000:03:00.0", busy=90, total=8 * GB, used=1 * GB)
+    monkeypatch.setattr(linux_gpus, "_amd_is_apu", lambda *a: False)
     _smi_says(monkeypatch, "00000000:41:00.0, 7\n")
     _probe_load()
     assert sysstats._gpu_util() == {"gpu": {"percent": 90.0}}
@@ -58,8 +59,10 @@ def test_a_card_of_another_maker_is_shown_beside_the_nvidia_card(linux, drm, mon
     assert other["name"]
 
 
-def test_the_load_of_graphics_inside_the_processor_does_not_replace_the_card_s(linux, drm, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("told", [True, None])
+def test_the_load_of_graphics_inside_the_processor_does_not_replace_the_card_s(linux, drm, monkeypatch, told):  # noqa: F811
     amd_apu(drm, 1, "0000:05:00.0", busy=73)
+    monkeypatch.setattr(linux_gpus, "_amd_is_apu", lambda *a: told)
     _probe_load()
     assert sysstats._gpu_util() == {"gpu": {"percent": 73.0}}, "the only graphics of the computer"
     _smi_says(monkeypatch, "00000000:41:00.0, 5\n")

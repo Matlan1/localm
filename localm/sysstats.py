@@ -1183,7 +1183,7 @@ def _linux_gpu_load(inside: bool) -> tuple:
     inside the processor are left out of the first part. Never raises."""
     try:
         from localm import discover, linux_gpus
-        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), memory=False)
+        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), memory=False, kind=not inside)
         return linux_gpus.whole_machine_load(cards, inside=inside), linux_gpus.card_loads(cards)
     except Exception as e:
         from localm.debuglog import logger

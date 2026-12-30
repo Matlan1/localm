@@ -385,7 +385,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
      `justify-content: start` + `auto` tracks keep the pair tight against the
      left rather than stretching across the sidebar. */
   display: grid;
-  grid-template-columns: auto auto;
+  grid-template-columns: minmax(0, auto) max-content;
   justify-content: start;
   column-gap: 10px;
   row-gap: 2px;
@@ -408,6 +408,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
    with an orphan "· VRAM ...". A gap cannot be orphaned because it collapses at
    a line break. */
 .hw-stats > span { white-space: nowrap; }
+/* The name of a card wraps when the column is too narrow for it. */
+.hw-stats > [data-metric="gpu"] { white-space: normal; }
 #sidebar-unload-btn { width: 100%; margin-top: 6px; padding: 5px 8px; font-size: 12px; }
 #media-runtimes button { width: 100%; margin-top: 4px; padding: 4px 8px; font-size: 12px; }
 /* Subtle VRAM-fullness tint, shown ONLY when a trustworthy used/total is known
