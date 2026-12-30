@@ -75,8 +75,7 @@ def note_kept_record(root, previous: Optional[str], version: str) -> None:
         return
     data[str(version)] = record
     try:
-        (updater._updates_dir() / KEPT_RECORD_FILE).write_text(json.dumps(data),
-                                                               encoding="utf-8")
+        updater._write_json_atomic(updater._updates_dir() / KEPT_RECORD_FILE, data)
     except OSError as e:
         updater._apply_warn("could not record the kept install record: %s", e)
 
@@ -649,9 +648,9 @@ def _swap_deps(root: Path, cmd: list, uc, *, runner: Optional[Callable], say: Ca
                     say(f"The files the repair replaced could not be deleted: {line}")
                 if different:
                     say(different)
-                    (snap.parent / REPAIR_STATUS).write_text(json.dumps({
+                    updater._write_json_atomic(snap.parent / REPAIR_STATUS, {
                         "state": "updated", "note": different, "at": time.time(), "root": str(root),
-                        "version": _version.read_version()}), encoding="utf-8")
+                        "version": _version.read_version()})
                 return f"reinstalled {what}"
             errors = uc.replay_aside(venv, discard_snapshot=False)
             try:

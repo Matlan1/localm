@@ -240,8 +240,8 @@ def write_record(folder: Path, repo: str, commit: str, files: list[str],
     data = {"repo": repo, "commit": commit, "files": sorted(files)}
     if git_head is not None:
         data["git_head"] = git_head
-    (Path(folder) / SOURCE_RECORD).write_text(json.dumps(data, indent=1) + "\n",
-                                              encoding="utf-8")
+    from localm.updater import _write_json_atomic
+    _write_json_atomic(Path(folder) / SOURCE_RECORD, data)
 
 
 def read_record(folder: Path) -> Optional[dict]:

@@ -58,8 +58,6 @@ JSON_MARKS = {
         (2, 'failed_before reads a broken marker as no recorded failure, so the build is load-tested again and the marker is written again if it fails. Writes the marker into a temporary staging folder that is moved into place afterwards.'),
     'localm/media/sdcpp/runtime.py _require_vc_runtime':
         (1, 'Records the missing Visual C++ files; _vc_known_missing treats an unreadable record as none, so the next install checks again and writes it again.'),
-    'localm/media/source_archive.py write_record':
-        (1, 'Also used by updates of localm: still written in place.'),
     'localm/model_manager/pull.py _start_part':
         (1, 'The old record and partial are removed first, and a torn new record never matches, so the new download just starts from the beginning.'),
     'localm/model_manager/pull.py _write_partial_owner':
@@ -108,24 +106,12 @@ JSON_MARKS = {
         (1, 'Written to a .tmp file, which write_json then puts in place.'),
     'localm/updater.py _install_trust_bridge':
         (1, "Adds the bridge module to an extracted release in the update's work folder, not to the installed one."),
-    'localm/updater.py _record_rollback':
-        (2, 'A record of the update mechanism: still written in place.'),
     'localm/updater_components.py _journal_write':
         (1, 'Appends a line: nothing written before is written over.'),
     'localm/updater_components.py _mark_checked':
         (1, '_is_checked reads a cut file as not checked, so the components are checked and recorded again.'),
-    'localm/updater_components.py _write_status':
-        (1, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
     'localm/updater_handoff.py _list_anew':
         (1, "Rewrites the file list inside the release just extracted into this update's own work folder, which is not yet installed."),
-    'localm/updater_old_clients.py _tell_old_version':
-        (2, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
-    'localm/updater_parts.py _swap_deps':
-        (1, 'A record of the update mechanism: still written in place.'),
-    'localm/updater_parts.py note_kept_record':
-        (1, 'A record of the update mechanism: still written in place.'),
-    'localm/updater_runtime.py _write_status':
-        (1, 'A record of the update mechanism: still written in place.'),
     'localm/video_gen/comfy.py _write_video_sidecar':
         (1, 'The settings file belongs to the clip that was just saved, and a torn one is listed without settings.'),
     'scripts/bump_tts_bundle.py build_bundle':
@@ -174,8 +160,6 @@ JSON_MARKS = {
         (1, 'Rewrites the config of a test install this run has just made inside its own new work folder.'),
     'scripts/real_update.py sign':
         (1, "Writes the signature of the release zip just built in the run's throwaway work folder."),
-    'scripts/rollback_update.py _record_rollback':
-        (1, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
     'scripts/run_affected_tests.py run_shard':
         (2, "Writes this shard's result into the job's own output folder, and the verifying step reports an unreadable one. Writes the shard's skip list from the plan before pytest reads it, and every run writes it again."),
     'scripts/run_affected_tests.py write_plan':
