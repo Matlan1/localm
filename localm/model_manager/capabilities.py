@@ -385,6 +385,27 @@ def path_template_signals(path: Path) -> _Signals:
     return _NO_SIGNALS
 
 
+def engine_tool_format(engine) -> tuple[Optional[str], Optional[bool]]:
+    """``(tool_format, reasoning)`` of the loaded *engine*'s model, read from its
+    chat template: the format is one of ``TOOL_FORMATS``, json when
+    the template names none or cannot be read; reasoning is the template's
+    tri-state reasoning signal. ``(None, None)`` when no model is loaded. Reads
+    the model file's header (kept per file), so it runs off the event loop."""
+    if engine is None:
+        return None, None
+    model_path = getattr(engine, "model_path", None)
+    if not isinstance(model_path, str) or not model_path:
+        return TOOL_FORMAT_JSON, None
+    try:
+        _tool_use, reasoning, tool_format = path_template_signals(Path(model_path))
+    except (OSError, ValueError) as e:
+        from localm.debuglog import logger
+        logger.debug("tool format: the chat template of %s could not be read (%s: %s); "
+                     "json is reported", model_path, type(e).__name__, e)
+        return TOOL_FORMAT_JSON, None
+    return tool_format or TOOL_FORMAT_JSON, reasoning
+
+
 # The opening of a call in localm's own json format, which its grammar already
 # takes; never reported as a model's own opener.
 _JSON_CALL_OPENER = "<tool_call>"

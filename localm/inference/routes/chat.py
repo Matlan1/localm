@@ -53,9 +53,9 @@ from localm.inference.response_format import (
 )
 from localm.inference.stop_sequences import apply_stop
 from localm.inference.tool_calling import (
-    ToolChoice, ToolsError, has_tool_history, parse_tool_choice, render_messages,
-    tool_grammar, validate_tools,
+    ToolChoice, ToolsError, has_tool_history, parse_tool_choice, validate_tools,
 )
+from localm.inference.tool_request import engine_tool_request
 from localm.inference.protocol import (
     CHECKING_GRAMMAR_STATUS, LOADING_MODEL_STATUS, PROCESSING_PROMPT_STATUS,
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
@@ -368,8 +368,12 @@ def register(app: FastAPI, ctx) -> None:
                     say(RUNNING_CHAT_HOOKS_STATUS)
                     messages = await pipeline.run_inlet(messages, ctx)
 
+            offered = None
             if tools or has_tool_history(messages):
-                messages = render_messages(messages, list(tools), choice)
+                offered = await asyncio.get_running_loop().run_in_executor(
+                    None, engine_tool_request, engine, list(tools), choice,
+                    req.parallel_tool_calls is not False)
+                messages = offered.render(messages)
 
             if (_hs._engine_is_encoder_decoder(engine)
                     and request.headers.get("x-client-id", "") == "chat"):
@@ -449,14 +453,11 @@ def register(app: FastAPI, ctx) -> None:
                 req.grammar, req.grammar_lazy, req.grammar_triggers)
             grammar_dropped = False
             from_tools = bool(tools) and choice.kind != "none"
-            tool_names = None
-            if from_tools:
-                tool_names = ({choice.name} if choice.kind == "function"
-                              else {t.name for t in tools})
+            if not from_tools:
+                offered = None
+            if offered is not None:
                 try:
-                    grammar, grammar_lazy, grammar_triggers = tool_grammar(
-                        list(tools), choice, parallel=req.parallel_tool_calls is not False,
-                        way_out=True)
+                    grammar, grammar_lazy, grammar_triggers = offered.grammar()
                 except ToolsError as e:
                     raise HTTPException(400, str(e)) from e
             thinking = asked_thinking
@@ -495,8 +496,8 @@ def register(app: FastAPI, ctx) -> None:
                 thinking=thinking,
                 cache_prompt=False if req.cache_prompt is False else None,
                 samplers=resolved_samplers.values or None,
-                tool_names=tool_names,
-                max_tool_calls=1 if tool_names and req.parallel_tool_calls is False else None,
+                tool_names=offered,
+                max_tool_calls=1 if offered and req.parallel_tool_calls is False else None,
                 logprobs=logprobs,
                 **sampling,
             )
