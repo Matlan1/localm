@@ -34,7 +34,8 @@ BROKEN = {
     "code after a quote and a new line": (REAL, '{"cmd": "python3 -c "\n    i'),
     "a blank line after the quote": (HEAD + 'python3 -c "\n\nimport csv', '{"cmd": "python3 -c "\n\ni'),
     "a word after the quote": (HEAD + 'echo "hello"', '{"cmd": "echo "h'),
-    "a bracket after the quote": (HEAD + 'print("")', '{"cmd": "print(""'),
+    "a bracket after the quote": (HEAD + 'print(")")', '{"cmd": "print(")'),
+    "a quote after a space": (HEAD + 'echo " "a"', '{"cmd": "echo " "'),
     "a comma that no key follows": (HEAD + 'x.split(",")', '{"cmd": "x.split(",")'),
     "a tag after the quote": (HEAD + '"<div>"', '{"cmd": ""<'),
     "in a list": (HEAD + 'a", "l": ["say "hi"', '{"cmd": "a", "l": ["say "h'),
@@ -81,6 +82,19 @@ def test_the_way_out_admits_what_the_strict_grammar_refuses(case):
     upto = text[:text.index(written) + len(written)]
     assert not begins(strict, upto)
     assert begins(out, upto)
+
+
+@pytest.mark.parametrize("text", [
+    '""Orders of the shop', 'a""', 'x = ""', 'a", "l": ["""', 'a", "x": {"q": """', 'a", "o": {"q": "b""'])
+def test_a_quote_right_after_the_closing_one_is_refused(text):
+    for grammar in grammars():
+        assert not begins(grammar, HEAD + text)
+    assert grammars()[1].accepts(HEAD + '\\"\\"\\"Orders' + END)
+
+
+def test_quotes_right_after_each_other_are_still_a_broken_call_for_the_reader():
+    [(_, call)] = read(HEAD + '""Orders of the shop')
+    assert call.broken and call.arguments_json() == '{"cmd": """'
 
 
 @pytest.mark.parametrize("case", WHOLE)

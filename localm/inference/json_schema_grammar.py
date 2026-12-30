@@ -105,7 +105,9 @@ _FORMATS: dict[str, str] = {
 
 # The primitives of a grammar compiled with ``way_out``. ``tail-*`` stands after the
 # closing quote of a text: white space, then nothing or free text that begins with
-# what cannot follow the text there, so the whole is no JSON any more. ``tail-k`` is
+# what cannot follow the text there, so the whole is no JSON any more. A second quote
+# begins it only after white space (``out-gap``), not right after the closing one, so
+# a token of several quotes is never taken for the end of a text. ``tail-k`` is
 # for a text of an object with fixed keys, ``tail-o`` with open keys, ``tail-a`` for
 # one of a list. A quote after a comma goes on as free text only when no colon stands
 # after the text it opens (``out-rest``), and with fixed keys only before a mark
@@ -115,14 +117,16 @@ _OUT_PRIMITIVES: dict[str, str] = {
     "out-ws": "[ \\t\\n\\r]{0,40}",
     "out-any": "[^\\x00]*",
     "out-tag": '"<" ([^/\\x00] | "/" [^t\\x00])',
-    "out-o": "[^,}< \\t\\n\\r\\x00] | out-tag",
+    "out-gap": '[ \\t\\n\\r]{1,40} "\\""',
+    "out-o": '[^,}"< \\t\\n\\r\\x00] | out-tag',
     "out-key": '[^" \\t\\n\\r\\x00]',
     "out-mark": "[" + "".join(f"\\x{ord(c):02X}" for c in _OUT_MARKS) + "]",
     "out-rest": '([^"\\\\\\x00] | "\\\\" [^\\x00])* "\\"" out-ws [^: \\t\\n\\r\\x00]',
     "tail-k": ('out-ws ((out-o | "," out-ws (out-key | "\\"" out-mark out-rest)) '
-               'out-any)?'),
-    "tail-o": 'out-ws ((out-o | "," out-ws (out-key | "\\"" out-rest)) out-any)?',
-    "tail-a": 'out-ws (([^,\\]< \\t\\n\\r\\x00] | out-tag) out-any)?',
+               'out-any)? | out-gap out-any'),
+    "tail-o": ('out-ws ((out-o | "," out-ws (out-key | "\\"" out-rest)) out-any)? '
+               '| out-gap out-any'),
+    "tail-a": 'out-ws (([^,\\]"< \\t\\n\\r\\x00] | out-tag) out-any)? | out-gap out-any',
     "value-o": "object-out | array-out | string tail-o | number | boolean | null",
     "value-a": "object-out | array-out | string tail-a | number | boolean | null",
     "object-out": ('"{" ws (string ws ":" ws value-o ws '
@@ -133,9 +137,9 @@ _OUT_PRIMITIVES: dict[str, str] = {
 _OUT_DEPS: dict[str, tuple[str, ...]] = {
     "out-o": ("out-tag",),
     "out-rest": ("out-ws",),
-    "tail-k": ("out-ws", "out-any", "out-o", "out-key", "out-mark", "out-rest"),
-    "tail-o": ("out-ws", "out-any", "out-o", "out-key", "out-rest"),
-    "tail-a": ("out-ws", "out-any", "out-tag"),
+    "tail-k": ("out-ws", "out-any", "out-gap", "out-o", "out-key", "out-mark", "out-rest"),
+    "tail-o": ("out-ws", "out-any", "out-gap", "out-o", "out-key", "out-rest"),
+    "tail-a": ("out-ws", "out-any", "out-gap", "out-tag"),
     "value-o": ("object-out", "array-out", "string", "tail-o", "number", "boolean", "null"),
     "value-a": ("object-out", "array-out", "string", "tail-a", "number", "boolean", "null"),
     "object-out": ("string", "value-o", "ws"),
