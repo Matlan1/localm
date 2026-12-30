@@ -9,6 +9,11 @@ text until the model opens a ``<tool_call>``), a forced one for ``"required"``
 or a named function. Earlier calls and their results in the conversation are
 rendered in the same format.
 
+A call the model leaves unfinished, or whose JSON it breaks, is a *broken* call: it
+keeps its arguments as far as they were written, and ends the reply. The grammar of a
+request (``tool_grammar`` with *way_out*) lets the model break it instead of
+closing it early.
+
 Pure Python: no engine, no web framework."""
 
 from __future__ import annotations
@@ -56,8 +61,19 @@ class ParsedCall:
     arguments: dict[str, Any]
     id: str = field(default_factory=lambda: "call_" + uuid.uuid4().hex[:24])
     index: int = 0
+    # A broken call: its arguments as written, which are no JSON object, and the text
+    # after its opening tag. None for a whole call.
+    raw: Optional[str] = None
+    body: str = ""
+
+    @property
+    def broken(self) -> bool:
+        return self.raw is not None
 
     def arguments_json(self) -> str:
+        """The arguments as JSON; those of a broken call as far as written."""
+        if self.raw is not None:
+            return self.raw
         return json.dumps(self.arguments, ensure_ascii=False, separators=(",", ":"))
 
     def as_openai(self, with_index: bool = False) -> dict[str, Any]:
@@ -69,7 +85,10 @@ class ParsedCall:
         return out
 
     def block(self) -> str:
-        """The call written the way the model writes it."""
+        """The call written the way the model writes it; a broken one as the model
+        wrote it, without a closing tag."""
+        if self.broken:
+            return OPEN_TAG + self.body
         return _call_text({"name": self.name, "arguments": self.arguments})
 
 
@@ -177,7 +196,9 @@ def _call_text(call: dict[str, Any]) -> str:
         try:
             args = json.loads(args) if args.strip() else {}
         except (ValueError, RecursionError):
-            args = {"input": args}
+            # A broken call: its arguments stand as they were sent.
+            return (OPEN_TAG + '\n{"name": ' + json.dumps(name, ensure_ascii=False)
+                    + ', "arguments": ' + args + "}\n" + CLOSE_TAG)
     return OPEN_TAG + "\n" + json.dumps(
         {"name": name, "arguments": args}, ensure_ascii=False) + "\n" + CLOSE_TAG
 
@@ -236,13 +257,16 @@ def render_messages(messages: list[dict], tools: list[Tool], choice: ToolChoice)
 # ------------------------------------------------------------------ grammar
 
 
-def tool_grammar(tools: list[Tool], choice: ToolChoice,
-                 parallel: bool = True) -> tuple[str, bool, Optional[list[str]]]:
+def tool_grammar(tools: list[Tool], choice: ToolChoice, parallel: bool = True, *,
+                 way_out: bool = False) -> tuple[str, bool, Optional[list[str]]]:
     """``(grammar, lazy, triggers)`` that makes the model's calls well formed.
 
     ``auto``: a lazy grammar, unconstrained until the model writes ``<tool_call>``.
     ``required`` or a named function: the grammar applies from the first token.
-    With *parallel* false the grammar admits one call.
+    With *parallel* false the grammar admits one call. With *way_out* a text argument
+    may go on after its closing quote with what JSON does not allow there, which
+    :class:`ToolCallStream` reads as a broken call; tools too large for that keep
+    their schemas and go without it.
 
     A parameter schema keyword the compiler cannot enforce (``pattern``, number
     bounds, ...) is left out of that tool's schema and everything else in it is
@@ -254,15 +278,20 @@ def tool_grammar(tools: list[Tool], choice: ToolChoice,
     chosen = [t for t in tools if choice.kind != "function" or t.name == choice.name]
     grammar: Optional[str] = None
     failure: Exception = ToolsError("no tools")
-    for generic in (False, True):
+    outs = (True, False) if way_out else (False,)
+    for generic, out in [(g, o) for g in (False, True) for o in outs]:
         notes: list[str] = []
         try:
             candidate = _wrap_calls(
-                schema_to_grammar(_calls_schema(chosen, generic, notes)), parallel)
+                schema_to_grammar(_calls_schema(chosen, generic, notes), way_out=out),
+                parallel)
             check_grammar_structure(candidate)
         except (SchemaGrammarError, InvalidGrammarError) as exc:
             failure = exc
-            if not generic:
+            if out:
+                _log_info("tools: the grammar is too large with a way out (%s); it is tried "
+                          "without", exc)
+            elif not generic:
                 _log_info("tools: the argument schemas gave an unusable grammar (%s); "
                           "arguments are not constrained to the schemas", exc)
             continue
@@ -347,6 +376,8 @@ def _as_call(obj: Any, names: Optional[set[str]]) -> Optional[ParsedCall]:
             args = json.loads(args) if args.strip() else {}
         except (ValueError, RecursionError):
             return None
+    if args is None:
+        args = {}
     if not isinstance(name, str) or not isinstance(args, dict):
         return None
     if names is not None and name not in names:
@@ -402,43 +433,105 @@ class _ValueEnd:
         return None
 
 
-class _CloseFinder:
-    """Finds, a chunk at a time, the ``</tool_call>`` that ends a call whose body
-    is a JSON object: a tag inside a JSON string is part of the argument, not
-    the end. A body that does not start with ``{`` is searched as plain text."""
+class _JsonBody:
+    """Reads the JSON object of a call a chunk at a time. After ``scan``, one of
+    these is set once it is known: ``end``, the index just past the object;
+    ``close``, the index of a closing tag that stands inside the open object but in
+    no text of it; ``bad``, the index of the first character JSON does not allow
+    where it stands. ``values`` maps each key of the object itself to the
+    ``[start, end]`` of its value, the end None while the value is being written.
+    Literals are not checked."""
+
+    _LITERAL = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-.")
 
     def __init__(self) -> None:
         self._pos = 0
-        self._in_string = False
+        self._stack: list[str] = []
+        self._want = "value"        # value, first, key, colon or next
+        self._string = False
         self._escaped = False
+        self._literal = False
+        self._key_at = 0
+        self._key = ""
+        self._top_key = ""
+        self.values: dict[str, list[Optional[int]]] = {}
+        self.end: Optional[int] = None
+        self.close: Optional[int] = None
+        self.bad: Optional[int] = None
 
-    def find(self, text: str) -> int:
-        lead = text.lstrip()
-        if not lead:
-            return -1
-        if lead[0] != "{":
-            return text.find(CLOSE_TAG)
+    def scan(self, text: str) -> None:
         i, n = self._pos, len(text)
-        while i < n:
+        while i < n and self.end is None and self.bad is None and self.close is None:
             ch = text[i]
-            if self._in_string:
+            if self._string:
                 if self._escaped:
                     self._escaped = False
                 elif ch == "\\":
                     self._escaped = True
                 elif ch == '"':
-                    self._in_string = False
-            elif ch == '"':
-                self._in_string = True
-            elif ch == "<":
-                if text.startswith(CLOSE_TAG, i):
-                    return i
-                if CLOSE_TAG.startswith(text[i:]):
-                    self._pos = i
-                    return -1
+                    self._string = False
+                    if self._want in ("first", "key"):
+                        self._want = "colon"
+                        self._key = text[self._key_at:i]
+                    else:
+                        self._want = "next"
+                elif ch == "\n" and self._want in ("first", "key"):
+                    self.bad = i
+            elif self._literal and ch in self._LITERAL:
+                pass
+            elif text.startswith(CLOSE_TAG, i):
+                self.close = i
+            elif ch == "<" and CLOSE_TAG.startswith(text[i:]):
+                break
+            else:
+                self._literal = False
+                self._outside(ch, i)
             i += 1
-        self._pos = n
-        return -1
+        self._pos = i
+
+    @property
+    def empty(self) -> bool:
+        """Whether the innermost open object holds nothing yet."""
+        return self._want == "first"
+
+    def _outside(self, ch: str, i: int) -> None:
+        want, top = self._want, len(self._stack) == 1
+        if ch in " \t\r\n" or not self._stack and ch.isspace():
+            return
+        if ch == '"' and want in ("value", "first", "key"):
+            self._string = True
+            self._key_at = i + 1
+        elif ch in "{[" and want == "value":
+            self._stack.append(ch)
+            self._want = "first" if ch == "{" else "value"
+        elif ch == ":" and want == "colon":
+            self._want = "value"
+            if top:
+                self._top_key = self._key
+                self.values[self._key] = [i + 1, None]
+        elif ch == "," and want == "next":
+            self._want = "key" if self._stack[-1] == "{" else "value"
+            if top:
+                self.values[self._top_key][1] = i
+        elif (ch == "}" and self._stack[-1:] == ["{"] and want in ("first", "next")
+              or ch == "]" and self._stack[-1:] == ["["] and want in ("value", "next")):
+            self._stack.pop()
+            self._want = "next"
+            if not self._stack:
+                self.end = i + 1
+                if self._top_key in self.values:
+                    self.values[self._top_key][1] = i
+        elif ch in self._LITERAL and want == "value" and self._stack:
+            self._literal = True
+            self._want = "next"
+        else:
+            self.bad = i
+
+
+_AFTER_CALL = re.compile(r"^[\s}]+")
+_CALL_NAME = re.compile(r'\s*"([A-Za-z0-9_.-]{1,64})"')
+_ARGUMENTS = ("arguments", "parameters", "args")
+_ELLIPSIS = "..."
 
 
 class ToolCallStream:
@@ -446,12 +539,16 @@ class ToolCallStream:
 
     ``feed`` and ``finish`` return lists of events: ``("text", str)`` and
     ``("call", ParsedCall)``. Text before a ``<tool_call>`` is released at once
-    (minus a possible partial tag); a block is released when its closing tag
-    arrives; one left open at the end is a call if its body is valid JSON, and
-    text otherwise. A JSON object or list of objects that opens the reply or
-    follows a call, the way some models answer without the tags, is a call when
-    each object is one; otherwise it is text, released when its closing bracket
-    arrives. Calls to a function not in *names* stay text.
+    (minus a possible partial tag); a call is released when its JSON object ends,
+    with its closing tag left out. A call whose JSON breaks inside its arguments, or
+    that is still open at the closing tag or the end of the reply once its name is
+    written, is a broken call (``ParsedCall.broken``) unless its arguments are whole;
+    ``broken`` is then true: the reply ends there and nothing more is read. Any other
+    block, one with ``{...}`` for its arguments too, is text, released when its closing
+    tag arrives. A JSON object or list of objects that opens the reply or follows a
+    call, the way some models answer without the tags, is a call when each object is
+    one; otherwise it is text, released when its closing bracket arrives. Calls to a
+    function not in *names* stay text.
 
     After each ``feed`` or ``finish``, ``spans`` holds one ``(start, end)`` per
     text event that call returned, in order: the offsets, in the whole stream
@@ -465,9 +562,12 @@ class ToolCallStream:
         self._in_call = False
         self._seen_text = False
         self._skip_ws = False
+        self._skip_tag = False
         self._bare_checked = False
         self._value_end = _ValueEnd()
-        self._close = _CloseFinder()
+        self._body = _JsonBody()
+        self._no_call_to = 0
+        self.broken = False
         self.spans: list[tuple[int, int]] = []
 
     def _new_segment(self) -> None:
@@ -485,24 +585,40 @@ class ToolCallStream:
     def feed(self, text: str) -> list[tuple[str, Any]]:
         events: list[tuple[str, Any]] = []
         self.spans = []
+        if self.broken:
+            return events
         self._buf += text
         while True:
             if self._in_call:
-                end = self._close.find(self._buf)
+                call, end = self._next_call()
                 if end < 0:
                     return events
                 body = self._buf[:end]
-                self._skip(end + len(CLOSE_TAG))
+                self._skip(end)
                 self._in_call = False
-                call = self._parse_body(body)
                 if call is None:
-                    self._text(events, self._call_at, self._pos, OPEN_TAG + body + CLOSE_TAG)
+                    self._text(events, self._call_at, self._pos, OPEN_TAG + body)
                     self._seen_text = True
                 else:
                     events.append(("call", call))
-                    self._skip_ws = True
+                    if call.broken:
+                        self._skip(len(self._buf))
+                        self.broken = True
+                        return events
+                    self._skip_tag = True
                 self._new_segment()
                 continue
+            if self._skip_tag:
+                rest = _AFTER_CALL.sub("", self._buf, count=1)
+                if rest and not rest.startswith(CLOSE_TAG) and CLOSE_TAG.startswith(rest):
+                    return events
+                self._skip(len(self._buf) - len(rest))
+                if not rest:
+                    return events
+                if rest.startswith(CLOSE_TAG):
+                    self._skip(len(CLOSE_TAG))
+                self._skip_tag = False
+                self._skip_ws = True
             if self._skip_ws:
                 self._skip(len(self._buf) - len(self._buf.lstrip()))
                 if not self._buf:
@@ -530,7 +646,7 @@ class ToolCallStream:
                     calls = self._parse_bare(raw)
                     if calls:
                         events.extend(("call", c) for c in calls)
-                        self._skip_ws = True
+                        self._skip_tag = True
                         self._new_segment()
                     else:
                         self._text(events, raw_at, raw_at + end, raw)
@@ -547,7 +663,8 @@ class ToolCallStream:
                 self._call_at = self._pos + start
                 self._skip(start + len(OPEN_TAG))
                 self._in_call = True
-                self._close = _CloseFinder()
+                self._body = _JsonBody()
+                self._no_call_to = 0
                 continue
             hold = _held_prefix(self._buf, OPEN_TAG)
             release = self._buf[:len(self._buf) - hold]
@@ -557,26 +674,96 @@ class ToolCallStream:
             self._skip(len(release))
             return events
 
-    def finish(self) -> list[tuple[str, Any]]:
+    def finish(self, cut: bool = False) -> list[tuple[str, Any]]:
+        """The events of what is still held at the end of the reply. *cut* says the
+        token limit ended it: a call cut before its name was written is left out."""
         events: list[tuple[str, Any]] = []
         self.spans = []
+        if self.broken:
+            return events
         rest, rest_at = self._buf, self._pos
         self._skip(len(rest))
         if self._in_call:
-            call = self._parse_body(rest)
+            state = self._body
+            call = (self._call_to(rest, len(rest)) if state.end is None and state.bad is None
+                    else None)
             if call is not None:
+                self.broken = call.broken
                 return [("call", call)]
-            self._text(events, self._call_at, self._pos, OPEN_TAG + rest)
+            if not cut or self._name_in(rest):
+                self._text(events, self._call_at, self._pos, OPEN_TAG + rest)
             return events
-        if rest and not (self._skip_ws and not rest.strip()):
+        if rest and not self._skip_tag and not (self._skip_ws and not rest.strip()):
             self._text(events, rest_at, self._pos, rest)
         return events
 
-    def _parse_body(self, body: str) -> Optional[ParsedCall]:
+    def _next_call(self) -> tuple[Optional[ParsedCall], int]:
+        """``(call, end)`` of the open block: the call and the index its text ends at,
+        or None and the index just past its closing tag when the block is no call.
+        The index is -1 while more text is needed."""
+        text, state = self._buf, self._body
+        lead = text.lstrip()
+        if not lead:
+            return None, -1
+        past = self._no_call_to
+        if lead[0] == "{" and not past:
+            state.scan(text)
+            past = next((i for i in (state.end, state.close, state.bad) if i is not None), -1)
+            if past < 0:
+                return None, -1
+            if state.end is not None:
+                call = self._whole(text[:past]) or self._call_to(text, past)
+            elif state.close is not None:
+                call = self._call_to(text, past)
+            elif self._args_at() is None:
+                call = None
+            else:
+                if state.empty and _ELLIPSIS.startswith(text[past:past + 3]):
+                    if len(text) < past + 3:
+                        return None, -1
+                    call = None
+                else:
+                    call = self._call_to(text, past + 1)
+                past += 1
+            if call is not None:
+                return call, past
+            self._no_call_to = past
+        close = text.find(CLOSE_TAG, past)
+        return None, -1 if close < 0 else close + len(CLOSE_TAG)
+
+    def _whole(self, text: str) -> Optional[ParsedCall]:
         try:
-            return _as_call(json.loads(body.strip()), self.names)
+            return _as_call(json.loads(text.strip()), self.names)
         except (ValueError, RecursionError):
             return None
+
+    def _name_in(self, text: str) -> str:
+        """The name the open call has in *text*, or "" while it is not written."""
+        at = self._body.values.get("name")
+        found = _CALL_NAME.match(text, at[0] or 0) if at else None
+        return found.group(1) if found else ""
+
+    def _args_at(self) -> Optional[list[Optional[int]]]:
+        return next((self._body.values[k] for k in _ARGUMENTS if k in self._body.values), None)
+
+    def _call_to(self, text: str, end: int) -> Optional[ParsedCall]:
+        """The call the open block has written up to *end*: whole when its arguments
+        are, else broken with its arguments as far as written. None when its name
+        is not written or not offered."""
+        name = self._name_in(text)
+        if not name or (self.names is not None and name not in self.names):
+            return None
+        at = self._args_at()
+        raw = text[at[0]:end if at[1] is None else at[1]].strip() if at is not None else ""
+        try:
+            args = json.loads(raw)
+            if isinstance(args, str):
+                args = json.loads(args)
+        except (ValueError, RecursionError):
+            args = None
+        if isinstance(args, dict):
+            return ParsedCall(name, args)
+        return ParsedCall(name, {}, raw=raw or "{", body=text[:end])
 
     def _parse_bare(self, text: str) -> list[ParsedCall]:
         try:
@@ -586,6 +773,64 @@ class ToolCallStream:
         items = data if isinstance(data, list) else [data]
         calls = [_as_call(item, self.names) for item in items]
         return [c for c in calls if c is not None] if all(calls) else []
+
+
+# A reply whose last RUN characters are blank or one short unit over and over.
+RUN = 4096
+_RUN_UNIT = 16
+_RUN_STEP = 256
+_RUN_PROBE = 64
+
+
+class RunWatch:
+    """Finds the place where a stream has written ``RUN`` characters of white space or
+    of one unit of at most ``_RUN_UNIT`` characters repeated, whatever the pieces it
+    arrives in."""
+
+    def __init__(self) -> None:
+        self._tail = ""
+
+    def feed(self, text: str) -> int:
+        """The index in *text* just past the character that makes the run full, or -1."""
+        for at in range(0, len(text), _RUN_STEP):
+            end = self._full(text[at:at + _RUN_STEP])
+            if end >= 0:
+                return at + end
+        return -1
+
+    def _full(self, piece: str) -> int:
+        before, seen = self._tail, self._tail + piece
+        self._tail = seen[-(RUN - 1):]
+        if len(seen) < RUN:
+            return -1
+        probe = before[-_RUN_PROBE:]
+        units = [p for p in range(1, _RUN_UNIT + 1) if probe[p:] == probe[:-p]]
+        blank = not probe.strip()
+        if not units and not blank:
+            return -1
+        for end in range(max(RUN, len(before) + 1), len(seen) + 1):
+            run = seen[end - RUN:end]
+            if blank and not run.strip() or any(run[p:] == run[:-p] for p in units):
+                return end - len(before)
+        return -1
+
+
+def whole_arguments(arguments: Any) -> Optional[dict[str, Any]]:
+    """The arguments of an OpenAI ``tool_calls`` entry as an object, or None when the
+    call is broken. Missing or blank arguments are ``{}``."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        except (ValueError, RecursionError):
+            return None
+    return {} if arguments is None else arguments if isinstance(arguments, dict) else None
+
+
+def broken_call_text(name: str) -> str:
+    """What a program is told in place of a broken call of the tool *name*, where its
+    protocol can only carry whole arguments."""
+    return (f"The model did not write its call of the tool {name!r} to the end, or broke "
+            "its arguments. The call was not passed on.")
 
 
 def extract_calls(text: str, names: Optional[set[str]] = None) -> tuple[str, list[ParsedCall]]:

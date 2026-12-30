@@ -117,11 +117,23 @@ def test_every_short_answer_field_by_field(server):
     config = _json(server.get("/v1/config", headers=h))
     assert set(config) == {
         "limited", "instance_id", "effective_mode", "effective_chat_mode", "memory_enabled", "thinking",
-        "chat_tool_grammar", "effective_ctx_max", "effective_ctx_model",
+        "chat_tool_grammar", "language", "chat_system_prompt", "effective_ctx_max", "effective_ctx_model",
         "effective_ctx_model_key", "sampler_start", "tool_format", "chat_template_reasoning",
         "tool_call_markers"}
     assert (config["limited"], config["effective_ctx_max"], config["effective_ctx_model"]) == (
         True, 8192, "in-use")
+    assert (config["language"], config["chat_system_prompt"]) == ("en", "")
+
+
+def test_the_owner_lets_other_keys_have_the_system_prompt(server):
+    import localm.config as cfg
+    h = _headers("chat")
+    for on, told in ((True, "Call me Captain"), (False, ""), ("yes", "")):
+        cfg.save_config({**cfg.load_config(), "chat_system_prompt_for_keys": on, "language": "de"})
+        config = server.get("/v1/config", headers=h).json()
+        assert (config["chat_system_prompt"], config["language"]) == (told, "de"), on
+    r = server.patch("/v1/config", headers=h, json={"chat_system_prompt_for_keys": True})
+    assert r.status_code == 403
 
 
 @pytest.mark.parametrize("mode,chat_mode,told", [

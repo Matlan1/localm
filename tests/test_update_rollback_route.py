@@ -295,7 +295,9 @@ def test_scoped_config_write_key_cannot_repair_but_the_owner_can(protected, monk
     assert calls == [] and restarts == []
     r = c.post("/api/update/repair", headers={"Authorization": f"Bearer {OWNER_KEY}"})
     assert r.status_code == 200, r.text
-    assert r.json() == {"repaired": True, "notes": ["reinstalled"], "restarting": True}
+    said = r.json()
+    assert said.pop("wait")["work"] is None
+    assert said == {"repaired": True, "notes": ["reinstalled"], "restarting": True}
     assert calls == [({"defer": True}, 1)], "deferred, with the GPU probes held"
     assert len(restarts) == 1
 

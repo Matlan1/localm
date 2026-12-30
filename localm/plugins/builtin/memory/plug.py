@@ -40,16 +40,26 @@ import weakref as _weakref
 import time as _time
 from collections import Counter
 from collections.abc import Callable, Set as AbstractSet
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Literal, NamedTuple
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from localm import textfile
 from localm.cancellation import Cancelled
 
-_router = APIRouter()
+#: Whether what is answered now may name files on this computer; only the owner's request.
+_MAY_NAME_FILES: ContextVar[bool] = ContextVar("memory_may_name_files", default=False)
+
+
+async def _note_caller(request: Request) -> None:
+    import localm.inference.http_server as _hs
+    _MAY_NAME_FILES.set(_hs.caller_is_operator(request))
+
+
+_router = APIRouter(dependencies=[Depends(_note_caller)])
 
 _OWNER = "owner"
 
@@ -367,7 +377,7 @@ async def _off_loop(fn, *, embedder_bound: bool = True):
     *fn* runs inside the caller's ``audit.request_privacy`` scope, if any.
     """
     from localm.audit import carry_request_privacy
-    from localm.rag.collection_lock import CollectionLockedError
+    from localm.rag.collection_lock import CollectionLockedError, without_lock_file
     loop = asyncio.get_running_loop()
     fn = carry_request_privacy(fn)
     try:
@@ -377,7 +387,7 @@ async def _off_loop(fn, *, embedder_bound: bool = True):
                 return await loop.run_in_executor(None, fn)
         return await loop.run_in_executor(None, fn)
     except CollectionLockedError as e:
-        raise HTTPException(409, str(e)) from e
+        raise HTTPException(409, str(e) if _MAY_NAME_FILES.get() else without_lock_file(str(e))) from e
 
 
 def _legacy_memory_file() -> Path:

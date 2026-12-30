@@ -4,6 +4,7 @@
 
 import { authHeaders, confirmDangerAsync, el, fmtBytes, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
+import { NOT_ASKED, mayDo } from "./remedies.js";
 
 // The last successful read of GET /api/models/pulls/interrupted (dismissed
 // downloads included; the views filter them). known is false until then.
@@ -35,7 +36,7 @@ function _changed() {
  *  sees none; any other failure keeps the last known list. */
 export async function loadInterrupted() {
   try {
-    const r = await fetch("/api/models/pulls/interrupted?include_dismissed=true",
+    const r = !mayDo("models") ? NOT_ASKED : await fetch("/api/models/pulls/interrupted?include_dismissed=true",
       { headers: authHeaders() });
     if (r.status === 401 || r.status === 403) {
       _state = { downloads: [], orphans: [], known: true };

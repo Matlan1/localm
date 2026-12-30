@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from localm.inference import samplers
 from localm.inference.stop_sequences import normalize_stop
+from localm.inference.tool_calling import broken_call_text, whole_arguments
 
 _ERROR_TYPES = {
     400: "invalid_request_error",
@@ -402,21 +403,25 @@ def _usage(usage: Any) -> dict[str, int]:
             "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
 
 
-def _tool_use_block(call: dict[str, Any]) -> dict[str, Any]:
+def _tool_use_block(call: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The ``tool_use`` block of an OpenAI call, or None when the call is broken."""
     fn = call.get("function") or {}
-    args = fn.get("arguments")
-    try:
-        parsed = json.loads(args) if isinstance(args, str) and args.strip() else {}
-    except (ValueError, RecursionError):
-        parsed = {}
+    args = whole_arguments(fn.get("arguments"))
+    if args is None:
+        return None
     return {"type": "tool_use", "id": call.get("id") or "toolu_" + uuid.uuid4().hex[:24],
-            "name": fn.get("name") or "", "input": parsed if isinstance(parsed, dict) else {}}
+            "name": fn.get("name") or "", "input": args}
+
+
+def _call_name(call: dict[str, Any]) -> str:
+    return str((call.get("function") or {}).get("name") or "")
 
 
 def message_from_completion(data: dict[str, Any], model: str,
                             want_thinking: bool) -> dict[str, Any]:
     """A non-streaming OpenAI chat completion as a Messages reply. Raises a 500
-    :class:`AnthropicError` when the generation failed."""
+    :class:`AnthropicError` when the generation failed or a tool call is broken; a
+    call the token limit cut is left out."""
     choices = data.get("choices") or [{}]
     choice = choices[0] if isinstance(choices[0], dict) else {}
     message = choice.get("message") or {}
@@ -431,8 +436,13 @@ def message_from_completion(data: dict[str, Any], model: str,
     if text:
         content.append({"type": "text", "text": text})
     for call in message.get("tool_calls") or []:
-        if isinstance(call, dict):
-            content.append(_tool_use_block(call))
+        if not isinstance(call, dict):
+            continue
+        block = _tool_use_block(call)
+        if block is not None:
+            content.append(block)
+        elif finish != "length":
+            raise AnthropicError(500, broken_call_text(_call_name(call)))
     stop_sequence = choice.get("stop_sequence") or None
     reason = stop_reason(finish, stop_sequence)
     return {
@@ -491,8 +501,8 @@ async def message_stream(events: AsyncIterator[dict[str, Any]], *, model: str,
     """Translate OpenAI chat-completion chunks into the Messages event stream:
     ``message_start``, ``ping``, the content blocks (text, thinking, tool_use with
     its input as one ``input_json_delta``), ``message_delta`` with the stop reason
-    and usage, ``message_stop``. A failed generation ends with an ``error``
-    event. ``message_delta`` carries ``localm_samplers`` when the chunks brought a
+    and usage, ``message_stop``. A failed generation, and a broken tool call, end
+    with an ``error`` event; a call the token limit cut is left out. ``message_delta`` carries ``localm_samplers`` when the chunks brought a
     sampler report (``samplers.report_in``)."""
     def opening(name: str) -> list[bytes]:
         return [sse_event("message_start", {"type": "message_start", "message": {
@@ -510,6 +520,7 @@ async def message_stream(events: AsyncIterator[dict[str, Any]], *, model: str,
     usage: Optional[dict[str, Any]] = None
     failure: Optional[str] = None
     held: Optional[str] = None
+    broken: Optional[str] = None
     report: Optional[dict[str, Any]] = None
     try:
         async for ev in events:
@@ -549,6 +560,9 @@ async def message_stream(events: AsyncIterator[dict[str, Any]], *, model: str,
                 if not isinstance(call, dict):
                     continue
                 block = _tool_use_block(call)
+                if block is None:
+                    broken = broken_call_text(_call_name(call))
+                    continue
                 for line in blocks.start("tool_use", {**block, "input": {}}):
                     yield line
                 yield blocks.delta({"type": "input_json_delta",
@@ -567,6 +581,8 @@ async def message_stream(events: AsyncIterator[dict[str, Any]], *, model: str,
     if not started:
         for line in opening(model):
             yield line
+    if broken is not None and finish != "length":
+        failure = failure or broken
     if failure is not None or finish == "error":
         for line in blocks.close():
             yield line

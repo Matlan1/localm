@@ -886,6 +886,19 @@ def _log_progress(text: str) -> None:
         logger.debug("rag index progress (document identity withheld)")
 
 
+def _tell_a_key(job, said) -> None:
+    """Send every text line of *job*, the job manager's own too, through *said*
+    (``told_for``): *job* belongs to a key other than the owner's."""
+    push = job.push
+
+    def push_told(event: dict) -> None:
+        if isinstance(event.get("text"), str):
+            event = {**event, "text": said(event["text"])}
+        push(event)
+
+    job.push = push_told
+
+
 def _job_progress(job, coll):
     """``on_progress`` for an indexing job: each non-empty line goes to the job's
     event stream AND to the log, and any call that also carries done/total
@@ -935,7 +948,7 @@ _KEY_FILES_OWNER_ONLY = ("Files that look like keys, passwords or certificates "
                          "are never added with this key.")
 
 
-def _push_index_summary(job, result: dict, owner: bool = True) -> None:
+def _push_index_summary(job, result: dict, owner: bool = True, name_of: Callable = str) -> None:
     """Push the closing lines of an add or upload job: the counts, then the
     files skipped for holding no text (by reason), the number of key files left
     out, that removed documents stay out, then up to ten failures. When the job is not
@@ -949,7 +962,7 @@ def _push_index_summary(job, result: dict, owner: bool = True) -> None:
         f"{len(not_indexed)} skipped, "
         f"{len(result['failed'])} failed"
         + (f" - {_counted(result['chunks'], 'chunk')} total" if owner else ""))})
-    _push_not_indexed(job, not_indexed)
+    _push_not_indexed(job, [{**i, "path": name_of(i["path"])} for i in not_indexed])
     _push_left_out_keys(job, result)
     for f in result.get("saved_as") or []:
         job.push({"type": "saved_as", **f})
@@ -959,7 +972,7 @@ def _push_index_summary(job, result: dict, owner: bool = True) -> None:
             if owner else "Files removed from this collection earlier stay out.")})
     for f in result["failed"][:10]:
         job.push({"type": "line",
-                  "text": f"  failed: {f['path']}: {f['error']}"})
+                  "text": f"  failed: {name_of(f['path'])}: {f['error']}"})
     if len(result["failed"]) > 10:
         job.push({"type": "line",
                   "text": f"  ... and {len(result['failed']) - 10} more failed"})
@@ -972,7 +985,7 @@ def _push_index_summary(job, result: dict, owner: bool = True) -> None:
             parts = t.get("parts") or []
             more = f" and {len(parts) - 5} more" if len(parts) > 5 else ""
             job.push({"type": "line",
-                      "text": f"    {t['path']}: {', '.join(parts[:5])}{more}"})
+                      "text": f"    {name_of(t['path'])}: {', '.join(parts[:5])}{more}"})
         if len(truncated) > 10:
             job.push({"type": "line",
                       "text": f"    ... and {len(truncated) - 10} more cut short"})
@@ -990,7 +1003,7 @@ def _push_left_out_keys(job, result: dict) -> None:
         job.push({"type": "left_out", "keys": left})
 
 
-async def _write_off_loop(call):
+async def _write_off_loop(call, request: Optional[Request] = None):
     """Run a blocking collection WRITE on the plugin pool and map a lock refusal
     to 409.
 
@@ -1000,15 +1013,21 @@ async def _write_off_loop(call):
     these calls go to the same pool /extract and the headless index path use. 409
     (not 500) because "someone else is writing this collection, try again shortly"
     is exactly a conflict, and the message names the holder. 404 when the collection
-    is not there for the caller any more."""
+    is not there for the caller any more. Only the owner's *request* is told where the lock
+    file is; without one the caller counts as not the owner."""
     from localm.rag import CollectionLockedError, NotThere
+    from localm.rag.collection_lock import without_lock_file
     loop = asyncio.get_running_loop()
     try:
         return await loop.run_in_executor(get_plugin_executor(), call)
     except NotThere as e:
         raise HTTPException(404, str(e)) from e
     except CollectionLockedError as e:
-        raise HTTPException(409, str(e)) from e
+        import localm.inference.http_server as _hs
+        said = str(e)
+        if request is None or not _hs.caller_is_operator(request):
+            said = without_lock_file(said)
+        raise HTTPException(409, said) from e
 
 
 @_search_router.get("/api/rag/collections")
@@ -1098,7 +1117,7 @@ async def rag_create(req: RagCreateRequest, request: Request):
     # Off the loop like every other write: create() takes the collection write
     # lock (it can race a delete of the same name), so it can block.
     try:
-        await _write_off_loop(lambda: coll.create(sender))
+        await _write_off_loop(lambda: coll.create(sender), request)
     except NameTaken as e:
         raise HTTPException(409, str(e)) from e
     return coll.stats() if sender is None else {
@@ -1181,7 +1200,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
         raise HTTPException(400, f"No key with Knowledge has this id: {', '.join(sorted(unknown))}")
     only = None if req.who == "all" else [h for h, k in keys.items() if req.who == "keys" and k["id"] in req.keys]
     try:
-        await _write_off_loop(lambda: set_access(name, only))
+        await _write_off_loop(lambda: set_access(name, only), request)
     except OSError as e:
         raise HTTPException(409, f"Nothing was changed for '{name}': the choice could not be saved ({e.strerror or e}).") from e
     return _access(only_keys(name), keys)
@@ -1205,7 +1224,7 @@ async def rag_delete(name: str, request: Request):
     _require_rag_confinement(name, request)
     try:
         who = _caller(request)
-        if not await _write_off_loop(lambda: delete_collection(name, **who)):
+        if not await _write_off_loop(lambda: delete_collection(name, **who), request):
             raise HTTPException(404, f"No such collection: {name}")
     except NotYours as e:
         raise HTTPException(403, str(e)) from e
@@ -1246,6 +1265,7 @@ async def _unconfirmed_vector_loss(name: str, req, embed_fn, request: Request):
 @_add_router.post("/api/rag/collections/{name}/add")
 async def rag_add(name: str, req: RagAddRequest, request: Request):
     from localm.rag import CollectionLockedError
+    from localm.rag._store.shown import namer, plain_name, told_a_key
     coll = _get_collection_unloaded(name)
     _require_rag_confinement(name, request, coll)
     import localm.inference.http_server as _hs
@@ -1305,7 +1325,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
 
     await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), _check)
     if blocked:
-        raise HTTPException(400, "; ".join(blocked[:5]))
+        raise HTTPException(400, "; ".join(blocked[:5] if owner else [told_a_key(b, {}) for b in blocked[:5]]))
     if addable:
         if owner:
             from fastapi.responses import JSONResponse
@@ -1318,13 +1338,14 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         raise HTTPException(
             403, "These folders are outside the allowed indexing folders, and "
             "only the owner can widen the list: "
-            + ", ".join(sorted(set(addable))[:5]))
+            + ", ".join(sorted({plain_name(p, [p]) for p in addable})[:5]))
     # Everything below acts on the confined, resolved paths the check returned,
     # never on the caller's original strings. The store's own confinement re-runs
     # under the collection lock and resolves identically.
     paths = confined
     if missing:
-        raise HTTPException(400, f"Not found: {', '.join(missing[:5])}")
+        said = missing if owner else [plain_name(p, [p]) for p in missing]
+        raise HTTPException(400, f"Not found: {', '.join(said[:5])}")
     embed = req.embed
     self_embed, self_classify, self_describe = _self_services(request)
     self_transcribe = _self_transcriber(request)
@@ -1338,6 +1359,12 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     jobs = _require_jobs(request)
 
     def _index(job):
+        name_of = str
+        if who["sender"] is not None:
+            # Another key is told names from the folders it sent, which all these files lie in.
+            sent = [str(p) for p in paths]
+            names, name_of = {p: plain_name(p, [p]) for p in sent}, namer(sent)
+            _tell_a_key(job, lambda text: told_a_key(text, names))
         try:
             result = coll.add_paths(
                 paths, embed_fn=embed_fn, classify_fn=self_classify,
@@ -1354,7 +1381,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         # The indexing work itself is done: mark the outcome before the reporting
         # tail below, so a failure there cannot misreport a completed index.
         job.mark_outcome("done")
-        _push_index_summary(job, result, owner)
+        _push_index_summary(job, result, owner, name_of)
         if not owner:
             job.push({"type": "line", "text": _KEY_FILES_OWNER_ONLY})
         return True
@@ -1457,6 +1484,8 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     jobs = _require_jobs(request)
 
     def _index(job):
+        if who["sender"] is not None:
+            _tell_a_key(job, coll.told_for(who["sender"])[1])
         job.progress(phase="uploading", done=0, total=len(uploads), unit="files",
                      total_bytes=upload_bytes_total)
         try:
@@ -1544,6 +1573,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         hits = coll.query(req.query, k=k, embed_fn=self_embed,
                           relevant_only=req.relevant_only, **plan.query_kwargs(),
                           context=(req.context or "")[:_QUERY_CONTEXT_CHARS])
+        hits = coll.as_shown(hits, None if owner else sender)
         reranked = any("rerank_score" in h for h in hits)
         return (_neutralise_hits(hits), plan.model if reranked else None,
                 coll.rerank_degrade_reason or note, coll.context_applied)
@@ -1620,6 +1650,8 @@ async def rag_reembed(name: str, request: Request):
     from localm.rag import CollectionLockedError
 
     def _run(job):
+        if not owner:
+            _tell_a_key(job, coll.told_for(sender)[1])
         try:
             result = coll.reembed(
                 embed_fn=self_embed,
@@ -1721,9 +1753,12 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         }
 
     jobs = _require_jobs(request)
+    name_of, said = coll.told_for(_caller(request)["sender"])
 
     def _run(job):
         from localm.rag import CollectionLockedError
+        if not owner:
+            _tell_a_key(job, said)
         if upload_only:
             job.push({"type": "line", "text": (
                 f"{upload_only} document(s) here were added via upload and "
@@ -1745,7 +1780,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                     reason = str(e)
             if reason:
                 if told(src):
-                    job.push({"type": "line", "text": f"skipping {src}: {reason}"})
+                    job.push({"type": "line", "text": f"skipping {name_of(src)}: {said(reason)}"})
             else:
                 sources.append(src)
         if not sources:
@@ -1778,15 +1813,15 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 f"'{name}'. Remove a document you no longer want from the "
                 "collection's document list.")})
             for g in gone[:10]:
-                job.push({"type": "line", "text": f"  gone: {g}"})
+                job.push({"type": "line", "text": f"  gone: {name_of(g)}"})
             if len(gone) > 10:
                 job.push({"type": "line", "text": f"  ... and {len(gone) - 10} more"})
-        _push_not_indexed(job, (result.get("not_indexed") or [])
-                          + (result.get("refused") or []))
+        _push_not_indexed(job, [{**i, "path": name_of(i["path"])} for i in
+                                (result.get("not_indexed") or []) + (result.get("refused") or [])])
         _push_left_out_keys(job, result)
         for f in [f for f in result["failed"] if told(f["path"])][:10]:
             job.push({"type": "line",
-                      "text": f"  failed: {f['path']}: {f['error']}"})
+                      "text": f"  failed: {name_of(f['path'])}: {said(f['error'])}"})
         return True
 
     from localm.inference.http_server import principal_id
@@ -2177,7 +2212,7 @@ async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
     from localm.rag import NotYours
     who = _caller(request)
     try:
-        if not await _write_off_loop(lambda: coll.remove_doc(req.path, **who)):
+        if not await _write_off_loop(lambda: coll.remove_doc(req.path, **who), request):
             raise HTTPException(404, f"Not in this collection: {req.path}")
     except NotYours as e:
         raise HTTPException(403, str(e)) from e
@@ -2241,8 +2276,32 @@ async def rag_gone(name: str, request: Request):
         entry = empty.setdefault(at, {"folder": at, "docs": [], "folders": []})
         entry["folders"] += [p] if p in folders and p != at else []
         entry["docs"] += folders.pop(p, [p])
-    return {"folders": [{"folder": f, "docs": d} for f, d in folders.items()], "empty": list(empty.values()),
-            "docs": [d for d in flagged if states[d] and d not in near], "drives": list(drives), "unsure": unsure if owner else []}
+    result = {"folders": [{"folder": f, "docs": d} for f, d in folders.items()], "empty": list(empty.values()),
+              "docs": [d for d in flagged if states[d] and d not in near], "drives": list(drives), "unsure": unsure if owner else []}
+    return result if owner else _gone_by_name(result, coll, _hs.principal_id(request))
+
+
+def _gone_by_name(result: dict, coll, sender: Optional[str]) -> dict:
+    """The gone list *result* for the key *sender*: documents and folders by name, no drives.
+    An emptied folder above the indexed ones goes by the first of them in it; without one, what
+    was in it is listed with the single documents."""
+    from localm.rag._store.shown import is_within
+    named, roots = coll.told_for(sender)[0], coll.roots()
+
+    def entry(e: dict) -> dict:
+        return {key: named(value) if key == "folder" else [named(p) for p in value] for key, value in e.items()}
+
+    empty, loose = [], []
+    for e in result["empty"]:
+        said = entry(e)
+        if any(is_within(e["folder"], root) for root in roots):
+            empty.append(said)
+        elif said["folders"]:
+            empty.append({**said, "folder": said["folders"][0]})
+        else:
+            loose += said["docs"]
+    return {**result, "folders": [entry(e) for e in result["folders"]], "empty": empty,
+            "docs": [named(p) for p in result["docs"]] + loose, "drives": []}
 
 
 @_add_router.post("/api/rag/collections/{name}/remove-gone")
@@ -2253,7 +2312,7 @@ async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request
     _require_rag_confinement(name, request, coll)
     owner, who = _hs.caller_is_operator(request), _caller(request)
     return await _write_off_loop(
-        lambda: coll.remove_gone(req.docs, req.folders if owner else [], **who))
+        lambda: coll.remove_gone(req.docs, req.folders if owner else [], **who), request)
 
 
 @_search_router.post("/api/rag/extract")

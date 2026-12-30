@@ -17,9 +17,9 @@ import { addSimpleForms } from "../app/settings-simple.js";
 import { showView } from "../app/tabs.js";
 import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
-import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, pluginReadable, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
+import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, keyLacks, refreshBackendInfo, refreshPerfEstimate, pluginReadable, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
-import { checkText, pageText, failureText } from "../app/remedies.js";
+import { NOT_ASKED, keyCannotText, mayDo, checkText, pageText, failureText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -906,7 +906,7 @@ export async function refreshPairingQR() {
   const wrap = $("pairing"), box = $("pairing-qr");
   if (!wrap || !box) return;
   try {
-    const r = await fetch("/api/pairing/qr", { headers: authHeaders() });
+    const r = mayDo("owner") ? await fetch("/api/pairing/qr", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) { wrap.style.display = "none"; return; }
     const svg = await r.text();   // server-rendered (qrcode) SVG, same-origin
     // Sanitize even though it is our own endpoint (defense in depth, SVG profile).
@@ -1400,7 +1400,7 @@ export async function refreshKeysPanel() {
   };
   let keys, isOwner, presets, mayGrantOwnerKeys;
   try {
-    const r = await fetch("/v1/keys", { headers: authHeaders() });
+    const r = mayDo("keys") ? await fetch("/v1/keys", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) { setHidden(true); return; }   // 401/403 -> not a key minter
     setHidden(false);
     const data = await r.json();
@@ -1628,7 +1628,7 @@ export async function refreshOwnerKeyPanel() {
   // Same probe the keys card uses. /v1/keys reports is_owner, and a non-ok answer
   // means this caller is not even a key minter.
   try {
-    const r = await fetch("/v1/keys", { headers: authHeaders() });
+    const r = mayDo("keys") ? await fetch("/v1/keys", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) { setHidden(true); setWarnHidden(true); return; }
     const data = await r.json();
     // Independent of is_owner: the downgrade this reports can put the server
@@ -2124,6 +2124,7 @@ export function buildSettingsNav() {
 // The nav labels are built from the catalog, so they are redrawn when the
 // interface language changes.
 onLanguageReload(() => {
+  if (!mayDo("readSettings")) return;
   buildSettingsNav();
   if ($("key-scopes")) buildKeyBoxes();
   // The schema-driven fields (CORE_FIELDS label/help, section headings) are
@@ -2741,9 +2742,9 @@ export async function refreshSettingsPage() {
 
       const updateSttStatus = async () => {
         try {
-          const r = await fetch("/api/voice/status", { headers: authHeaders() });
+          const r = keyLacks("voice") ? NOT_ASKED : await fetch("/api/voice/status", { headers: authHeaders() });
           if (!r.ok) {
-            sttStatus.textContent = t("settings.voice.inactive");
+            sttStatus.textContent = keyLacks("voice") ? keyCannotText(t("voice.dictation")) : t("settings.voice.inactive");
             sttBtn.style.display = "none";
             return;
           }

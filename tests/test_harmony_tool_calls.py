@@ -166,11 +166,11 @@ class TestReplyRouter:
         assert not [v for k, v in events if k == "call"]
         assert "get_weather" in "".join(v for k, v in events if k == "text")
 
-    def test_a_call_cut_short_is_visible_text_not_a_call(self):
+    def test_a_call_cut_short_is_a_broken_call_with_what_was_written(self):
         router = _ReplyRouter(None, {"get_weather"}, {})
-        events = router.feed(scrub_text(HEADER + '{"location": "San')) + router.flush()
-        assert not [v for k, v in events if k == "call"]
-        assert '"San' in "".join(v for k, v in events if k == "text")
+        [(kind, call)] = router.feed(scrub_text(HEADER + '{"location": "San')) + router.flush()
+        assert kind == "call" and call.broken and call.name == "get_weather"
+        assert call.arguments_json() == '{"location": "San'
 
 
 def test_scrub_map_keeps_the_close_when_it_settles_exactly_at_the_arguments_end():

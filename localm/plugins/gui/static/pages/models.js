@@ -2053,7 +2053,8 @@ if ($("server-restart")) {
         try {
           const r = await fetch("/v1/server/restart",
                                 { method: "POST", headers: authHeaders() });
-          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+          const said = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(said.detail || r.statusText);
           toast(t("settings.server.restartingToast"));
           // The reconnect overlay polls /whoami's instance_id until a NEW
           // process answers, rather than reloading on a bounded count of
@@ -2061,7 +2062,7 @@ if ($("server-restart")) {
           // satisfy on its own.
           if (window.onServerUnreachable) {
             setTimeout(() => onServerUnreachable({
-              priorInstanceId: before && before.instance_id
+              priorInstanceId: before && before.instance_id, wait: said.wait
             }), 800);
           }
         } catch (e) { toast(t("settings.server.restartFailed", { message: e.message }), true); }
@@ -2802,8 +2803,8 @@ function _updateExtras(d) {
  *  for a process with a different instance id. */
 function _overlayAfterUpdate(d, before) {
   if (!d.restarting || !window.onServerUnreachable) return;
-  setTimeout(() => onServerUnreachable({ priorInstanceId: before && before.instance_id }),
-    d.data_backup ? 6000 : 800);
+  setTimeout(() => onServerUnreachable({ priorInstanceId: before && before.instance_id,
+    wait: d.wait }), d.data_backup ? 6000 : 800);
 }
 
 // The server names the other processes of LocaLM an update restarts or ends; the same
@@ -3047,6 +3048,7 @@ export async function updateRollback() {
       if (btn) btn.disabled = true;
       if (!(await okToQuit())) { if (btn) btn.disabled = false; return; }
       if (out) { out.hidden = false; out.textContent = t("settings.rollback.rollingBack"); }
+      const before = window.fetchWhoami ? await window.fetchWhoami() : null;
       try {
         const d = await _postRollback(out, {});
         if (!d) { if (btn) btn.disabled = false; return; }
@@ -3060,7 +3062,10 @@ export async function updateRollback() {
         // Not re-enabled: the server is re-execing and the reconnect overlay
         // takes over from here.
         if (btn) btn.hidden = true;
-        if (window.onServerUnreachable) setTimeout(() => onServerUnreachable(), 800);
+        if (window.onServerUnreachable) {
+          setTimeout(() => onServerUnreachable({
+            priorInstanceId: before && before.instance_id, wait: d.wait }), 800);
+        }
       } catch (e) {
         showInlineError(out, t("settings.rollback.failed", { message: updateText(e.message) }));
         if (btn) btn.disabled = false;
@@ -3174,6 +3179,7 @@ export async function updateRepair() {
   if (btn) btn.disabled = true;
   if (!(await okToQuit())) { if (btn) btn.disabled = false; return; }
   if (out) { out.hidden = false; out.textContent = t("settings.parts.repairing"); }
+  const before = window.fetchWhoami ? await window.fetchWhoami() : null;
   try {
     const r = await fetch("/api/update/repair", { method: "POST", headers: authHeaders() });
     const d = await r.json().catch(() => ({}));
@@ -3182,7 +3188,10 @@ export async function updateRepair() {
     if (d.restarting) {
       if (out) out.textContent = t("settings.parts.repaired");
       if (btn) btn.hidden = true;
-      if (window.onServerUnreachable) setTimeout(() => onServerUnreachable(), 800);
+      if (window.onServerUnreachable) {
+        setTimeout(() => onServerUnreachable({
+          priorInstanceId: before && before.instance_id, wait: d.wait }), 800);
+      }
     } else {
       if (out) out.textContent = t("settings.parts.repairedNoRestart");
       if (btn) btn.disabled = false;
@@ -5091,8 +5100,11 @@ if (unloadAllBtn) {
 // applyDiscSource() re-derives the search placeholder. The three Settings
 // lists redrawn alongside it are fetched the same way (onViewShown, dispatch.js).
 onLanguageReload(() => {
-  refreshModelsPage();
-  applyDiscSource();
+  if (mayDo("readModels")) {
+    refreshModelsPage();
+    applyDiscSource();
+  }
+  if (!mayDo("readSettings")) return;
   refreshInstancesCard();
   refreshUploadsList();
   runtimeUpdateCheck();

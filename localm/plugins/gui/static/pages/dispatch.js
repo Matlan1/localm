@@ -8,7 +8,8 @@
 import { showFolderAnswer } from "../app/schedule-answers.js";
 import { foldShownRuns, populateSetupModels, readScheduleCards, refreshDormant, revealOldestPending } from "../app/coder.js";
 import { $, authHeaders } from "../app/helpers.js";
-import { refreshPerfEstimate, refreshPluginCommands } from "../app/settings-perf.js";
+import { mayDo } from "../app/remedies.js";
+import { capsReady, refreshPerfEstimate, refreshPluginCommands } from "../app/settings-perf.js";
 import { refreshImageHistory } from "./images.js";
 import { refreshKnowledgePage } from "./knowledge.js";
 import { refreshInstancesCard, refreshModelsPage, refreshUploadsList, runtimeUpdateCheck, updatePartsCheck } from "./models.js";
@@ -21,7 +22,7 @@ import { refreshWorkflowPanel } from "./workflow.js";
 /** Fire-and-forget prime of the backend ComfyUI readiness cache on media-module
  *  open. The result is not read here. */
 function warmComfyStatus() {
-  fetch("/v1/comfy/status", { headers: authHeaders() }).catch(() => {});
+  if (mayDo("readSettings")) fetch("/v1/comfy/status", { headers: authHeaders() }).catch(() => {});
 }
 
 window.onViewShown = (name) => {
@@ -44,7 +45,7 @@ window.onViewShown = (name) => {
     // flight, including one started in another tab or before a reload.
     refreshDiagnosticsCard();
     // Re-fetch the VRAM estimate so it reflects the currently active model.
-    refreshPerfEstimate();
+    capsReady.then(() => refreshPerfEstimate());
     // Report the provisioned inference runtime without waiting for "Check for
     // runtime update". check_runtime_update() answers from the on-disk marker
     // and only reaches the network on an install that tracks upstream.

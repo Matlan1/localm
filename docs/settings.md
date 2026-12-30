@@ -143,13 +143,14 @@ Values for every new chat. You can change most of them for a single chat in its 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
 | **Default system prompt**<br>`chat_system_prompt` | Instructions every new chat starts with. The "System prompt" of a chat replaces them; leave that blank to use these. Empty means none. | none | at once |
+| **System prompt also for other keys**<br>`chat_system_prompt_for_keys` | On: chats on the page with a key that cannot open Settings start with this prompt too, and whoever has the key can read it. Other programs send their own. | `off` | at once |
 | **Thinking**<br>`thinking` | Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coder. Choices: As each model does by itself (`auto`), On (`on`), Off (`off`). | `auto` | at once |
 | **Temperature**<br>`temperature` | Randomness of replies. Lower is more focused; higher is more varied and creative. | `0.8` (0 to 2) | at once |
 | **Top-p (nucleus sampling)**<br>`top_p` | Picks only from the most likely tokens whose probabilities add up to this share. 1 turns it off. | `0.95` (0 to 1) | at once |
 | **Top-k**<br>`top_k` | Picks only from this many of the most likely tokens at each step. 0 turns it off. | `40` | at once |
 | **Repeat penalty**<br>`repeat_penalty` | Higher values mean less repetition. 1 turns it off. Requests that write code use "Coding repeat penalty". | `1.1` | at once |
 | **Coding repeat penalty**<br>`coding_repeat_penalty` | Like "Repeat penalty", for the coder, requests with tools and code models, unless they send their own. 1 is off. More than 1 can damage code, like the dot in self.name. | `1.0` | at once |
-| **Max tokens per reply**<br>`max_tokens` | The longest reply, in tokens. Thinking counts too, so models that think need plenty of room. It stops runaway replies and is not a target. 0 is no limit. | `4096` | at once |
+| **Max tokens per reply**<br>`max_tokens` | The longest reply, in tokens. Thinking counts too, so models that think need plenty of room. It stops runaway replies and is not a target. 0 is no limit. Programs that use tools: only when changed. | `4096` | at once |
 | **Keep tool calls in the chat correctly formatted**<br>`chat_tool_grammar` | Makes sure the web requests of a model in the chat have the right format. Other text and thinking are not affected. Only for local models that can do this. | `on` | at once |
 | **Web lookups per message**<br>`chat_web_max_lookups` | The most web searches and page reads for one message or one run of a job. They also stop on repeats or two rounds with nothing new. 0 is no limit, but a job ends after 100 rounds. | `20` (0 to 100) | at once |
 | **Add the chat style note**<br>`chat_style_note` | Asks the model to answer directly and to call itself "I", in LocaLM's chat and the terminal chat. Requests from other programs are not changed. | `off` | at once |

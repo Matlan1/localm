@@ -1598,17 +1598,28 @@ export const REMEDIES = {
 };
 
 /** What this person may do from the page. Until the server has answered, everything. */
-const _rights = { owner: true, settings: true, models: true, packages: true, web: true };
+const _rights = { owner: true, settings: true, models: true, packages: true, web: true, keys: true,
+  readSettings: true, readModels: true, readPlugins: true };
 
-/** Take the rights over from the /api/capabilities answer *data*: `may` names them,
- *  and packages are installed from the page only while no other device can reach it. */
+/** Take the rights over from the /api/capabilities answer *data*: `may` names them, `core`
+ *  what may be read, and packages are installed from the page only while no other device
+ *  can reach it. */
 export function setRights(data) {
-  Object.assign(_rights, data.may || {});
+  const { settings, models, plugins } = data.core || {};
+  Object.assign(_rights, data.may || {}, { readSettings: settings !== false,
+    readModels: models !== false, readPlugins: plugins !== false });
   _rights.packages = !!_rights.plugins && data.network_bind !== true;
 }
 
 /** Whether this person has the *right* ("settings", see REMEDIES). */
 export const mayDo = (right) => !!_rights[right];
+
+/** Stands for the server's refusal of a request that is not sent for lack of the right. */
+export const NOT_ASKED = Object.freeze({ ok: false, status: 403 });
+
+/** What this key cannot do: *what* (a command, dictation), who can allow it, and where. */
+export const keyCannotText = (what) => t("key.cannot", { what, settings: t("nav.settings"),
+  security: t("settings.group.security"), keys: t("settings.keys.title") });
 
 /** The pattern of the ending *says*: a gap becomes a named group (a gap used twice is
  *  named once), white space any run of it. A full stop behind the ending belongs to it.

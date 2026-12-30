@@ -71,6 +71,7 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
+from ._store.shown import namer, shared_names
 from ._store.leftout import (_BY, _MADE_BY, _OPENED, KeyRun, NameTaken,
                              NotThere, NotYours, _below,
                              _CollectionLeftOut, maybe_archive, opened_block)
@@ -874,6 +875,15 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 return key
         return None
 
+    def _sent_doc_keys(self, sources: list, sender: str) -> dict:
+        """``{source: stored key or None}`` for what the key *sender* sent: one of the names
+        it can use (``sendable_names``), or the path of a document it added, which may differ
+        in separators and (on Windows) case. No *source* is looked up on the disk."""
+        names, docs = self.sendable_names(sender), self._meta.get("docs", {})
+        own = {os.path.normcase(os.path.normpath(d)): d for d, entry in docs.items() if entry.get(_BY) == sender}
+        return {source: names.get(source) or own.get(os.path.normcase(os.path.normpath(source)))
+                for source in sources}
+
     def remove_doc(self, source: str, *, sender: Optional[str] = None,
                    limited: bool = False) -> bool:
         """Take the document *source* out; whether it was in. Its file stays out of every
@@ -885,7 +895,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         # cross-process lock.
         with _collection_lock(self.name), self._write_lock("a document removal"):
             self._load(use_cache=False)
-            key = self._stored_doc_key(source)
+            key = self._stored_doc_key(source) if sender is None else self._sent_doc_keys([source], sender)[source]
             if key is None or key in self.hidden_from(sender):
                 return False
             if limited and self._meta["docs"][key].get(_BY) != sender:
@@ -945,6 +955,13 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         the locks. Returns ``{"removed": number of documents, "kept": the others}``; the record of a folder
         with something kept in it stays. *sender*, *limited*: see ``remove_doc``; what a limited key did
         not add is kept. Raises :class:`CollectionLockedError` after _GONE_WAIT_S."""
+        unknown = []
+        if sender is not None:
+            found = self._sent_doc_keys(docs, sender)
+            docs = [key for key in found.values() if key is not None]
+            # A name that two documents now have is reported as kept; one that names none is not.
+            alike = shared_names(map(namer(self.roots()), self._paths_shown(self._meta, sender)))
+            unknown = [source for source, key in found.items() if key is None and source in alike]
         gone = self._gone_now([*docs, *folders])
         lock = _collection_lock(self.name)
         if not lock.acquire(timeout=_GONE_WAIT_S):
@@ -959,6 +976,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 away = [f for f in dict.fromkeys(folders) if f in self.roots()]
                 gone = self._gone_now([p for p in [*here, *away] if p in gone])
                 kept = [p for p in [*here, *away] if p not in gone]
+                name = self.told_for(sender)[0]
                 self._drop_docs(gone.intersection(here))
                 inside = [r for r in self.roots() if any(_under(r, f) for f in away)
                           and not any(_under(k, r) for k in kept)]
@@ -967,7 +985,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     self._forget_removed(root)
                 if gone:
                     self._save()
-                return {"removed": len(gone.intersection(here)), "kept": kept}
+                return {"removed": len(gone.intersection(here)), "kept": [*map(name, kept), *unknown]}
         finally:
             lock.release()
 

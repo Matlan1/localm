@@ -503,6 +503,10 @@ CORE_FIELDS: list = [
                  "Instructions every new chat starts with. The \"System prompt\" of a chat "
                  "replaces them; leave that blank to use these. Empty means none.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("chat_system_prompt_for_keys", Widget.TOGGLE, "System prompt also for other keys",
+                 "On: chats on the page with a key that cannot open Settings start with this "
+                 "prompt too, and whoever has the key can read it. Other programs send their own.",
+                 group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("thinking", Widget.SELECT, "Thinking",
                  "Whether a model thinks before it answers. Off is faster, on helps with hard "
                  "questions. Only for models that can do it. Counts in chats, not in the coder.",
@@ -596,7 +600,8 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("max_tokens", Widget.NUMBER, "Max tokens per reply",
                  "The longest reply, in tokens. Thinking counts too, so models that think need "
-                 "plenty of room. It stops runaway replies and is not a target. 0 is no limit.",
+                 "plenty of room. It stops runaway replies and is not a target. 0 is no limit. "
+                 "Programs that use tools: only when changed.",
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("chat_tool_grammar", Widget.TOGGLE,
                  "Keep tool calls in the chat correctly formatted",

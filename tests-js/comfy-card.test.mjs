@@ -13,6 +13,7 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const URL_ = "http://127.0.0.1:8188";
 const NO_START = { reason: "noStart", starters: ["comfyui.bat", "run.bat"] };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (holds) => { for (let i = 0; i < 1000 && !holds(); i++) await wait(5); };
 
 function sse(events) {
   let sent = false;
@@ -153,9 +154,16 @@ test("a setup that runs already is followed, not started a second time", async (
   const p = await page({ answers: { "/api/comfy/setup": (json) => {
     p.installing();
     return json({ detail: "A ComfyUI setup is already running." }, 409);
+  },
+  // The sidebar reads the lines too; the setup goes on until the card follows it.
+  "/api/jobs/s1/events": async () => {
+    await until(() => p.says().includes(DE["comfyCard.download"]) && !p.buttons().length);
+    p.finished();
+    return sse([{ type: "line", seq: 1, text: "Installing PyTorch" }, { type: "end", seq: 2, status: "done" }]);
   } } });
   await p.show(NO_START);
   await p.press(DE["settings.comfy.setup"]);
+  await until(() => p.jobs.length);
   assert.match(p.log.textContent, /Installing PyTorch/);
   assert.deepEqual(p.jobs, ["again"]);
 });

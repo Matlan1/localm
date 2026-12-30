@@ -66,7 +66,7 @@ from localm.inference.engine import Engine
 from localm.inference.inference_gate import InferenceGate, exclusively, set_capacity
 from localm.inference.routing_latch import RoutingLatch
 from localm.inference.stop_sequences import StopFilter, apply_stop_matched
-from localm.inference.tool_calling import ToolCallStream
+from localm.inference.tool_calling import RunWatch, ToolCallStream
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
@@ -7667,6 +7667,87 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
 card_restart = threading.Event()
 
 
+def _can_bind(host: str) -> bool:
+    """Whether a socket can be bound to *host* on this computer now."""
+    import socket
+    try:
+        family, kind, proto, _name, address = socket.getaddrinfo(
+            host, 0, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)[0]
+        with socket.socket(family, kind, proto) as probe:
+            probe.bind(address)
+        return True
+    except OSError:
+        return False
+
+
+def _next_address(app) -> Optional[dict]:
+    """Where a restarted server is reached, when that differs from now: ``{"scheme",
+    "host" (None: every address), "local_only"}``. None when it stays, or cannot be
+    told. A restart keeps the command line and the port; the address and the
+    encryption the command line does not name come from the settings."""
+    import sys
+
+    from localm.auth import MIN_KEY_LEN, any_key_configured, get_api_key
+    from localm.bindhost import is_loopback_host, is_valid_bind_host
+    from localm.config import load_config
+    args = sys.argv[1:]
+
+    def given(*names: str) -> bool:
+        return any(a == n or a.startswith(n + "=") for a in args for n in names)
+
+    now_host = getattr(app.state, "bind_host", None)
+    now_scheme = getattr(app.state, "instance_scheme", None)
+    if not now_host or not now_scheme:
+        return None
+    cfg = load_config()
+    host = now_host
+    if not (given("--host") or any(a.startswith("-H") for a in args)):
+        host = str(cfg.get("bind_host") or "127.0.0.1")
+        # As at start: an address past this computer needs a strong key and has to bind.
+        strong = "--insecure" in args or (
+            any_key_configured() and len(get_api_key() or "") >= MIN_KEY_LEN)
+        if not is_valid_bind_host(host) or not (
+                is_loopback_host(host) or (strong and _can_bind(host))):
+            host = "127.0.0.1"
+    elif getattr(app.state, "bind_fallback", None):
+        return None     # the command line's address was not taken: not known what comes
+    scheme = now_scheme
+    if not given("--no-tls", "--tls-cert"):
+        if cfg.get("tls_enabled", True) is False or is_loopback_host(host):
+            scheme = "http"
+        else:
+            scheme = "https"
+    every = host in ("0.0.0.0", "::")
+    moved = host != now_host and not every and not (
+        is_loopback_host(host) and is_loopback_host(now_host))
+    if scheme == now_scheme and not moved:
+        return None
+    return {"scheme": scheme, "host": None if every else host,
+            "local_only": is_loopback_host(host)}
+
+
+def _restart_notice(app, *, owner: bool, card: bool = False, update: bool = False) -> dict:
+    """What is known as a restart is asked, for the page to say while it waits:
+    ``work`` is "card" (set up for another graphics card), "update", "repair" or None,
+    and ``address`` is :func:`_next_address`, for the owner only. Never raises."""
+    notice: dict = {"work": "update" if update else "card" if card else None,
+                    "address": None}
+    try:
+        from localm import updater_components, updater_runtime
+        if notice["work"] is None:
+            pending = [p for p in (updater_runtime.read_pending(),
+                                   updater_components.read_pending()) if p]
+            if pending:
+                notice["work"] = ("repair" if all(p.get("repair") for p in pending)
+                                  else "update")
+        if owner:
+            notice["address"] = _next_address(app)
+    except Exception:
+        _dbg_swallow("what this restart changes could not be told to the page",
+                     level="warning")
+    return notice
+
+
 def _request_restart(delay: float = 0.25, *, port: Optional[int] = None,
                      instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
     """Run _do_restart shortly after returning, so the 200 response flushes to the
@@ -9395,6 +9476,8 @@ async def _stream_sse_body(
         gen_end = meter.gen_end = time.perf_counter()
         # Release any tail held back while disambiguating a partial <think> tag,
         # a partial tool call or a partial stop sequence.
+        router.cut = (not router.stopped
+                      and _outcome(call_outcome, "finish_reason", engine) == "length")
         if lp_stream is not None:
             events, lp = lp_stream.flush()
         else:
@@ -9431,17 +9514,15 @@ async def _stream_sse_body(
         else:
             yield f"data: {err_chunk.model_dump_json()}\n\n"
 
+    _log_calls_ended(router)
     streamed = "".join(completion_parts)
     if router.stopped:
         streamed = _shown_text(router)
     # finish_reason is fixed before the outlet phase; ctx.outcome, the audit
     # record and the terminal frame all carry the same value. A mid-stream
     # error reports "error", never a clean "stop".
-    finish_reason = ("error" if gen_error is not None
-                     else "stop" if router.stopped
-                     else _outcome(call_outcome, "finish_reason", engine))
-    if router.calls and finish_reason == "stop":
-        finish_reason = "tool_calls"
+    finish_reason = ("error" if gen_error is not None else router.finish_reason(
+        _outcome(call_outcome, "finish_reason", engine)))
     outcome = _turn_outcome(gen_error, finish_reason)
     if ctx is not None:
         ctx.outcome = outcome
@@ -10515,8 +10596,8 @@ async def _compact_for_capacity(engine, messages: list, request=None
 class _StopDetector:
     """Watches a non-streamed generation for the end of the reply: a stop
     sequence in the visible text (reasoning inside ``<think>`` and tool calls are
-    not searched), or the call that reaches ``max_tool_calls``. The generation
-    can then end at the token that completes it."""
+    not searched), or a call that ends it (see :class:`_ReplyRouter`). The
+    generation can then end at the token that completes it."""
 
     def __init__(self, stops, tool_names, gen_kwargs: dict) -> None:
         self._router = _ReplyRouter(stops, tool_names, gen_kwargs)
@@ -10526,9 +10607,22 @@ class _StopDetector:
         return self._router.stopped
 
 
+# The same call this often in one reply, or this many calls, end the reply.
+_MAX_SAME_CALL = 8
+_MAX_CALLS = 64
+
+
 class _ReplyRouter:
     """Splits one reply into reasoning, visible text and tool calls, and applies
     the stop sequences to the visible text only.
+
+    A broken call (``ParsedCall.broken``), the call that reaches
+    ``max_tool_calls``, the ``_MAX_SAME_CALL``-th call of one tool with the same
+    arguments, the ``_MAX_CALLS``-th call and, with tools, one short piece written
+    over and over (``tool_calling.RunWatch``, wherever in the reply) end the reply:
+    ``stopped`` is then true, and ``calls_ended`` says why unless it was
+    ``max_tool_calls``. Set ``cut`` before ``flush`` when the token limit ended the
+    reply; ``finish_reason`` gives the reason to report.
 
     ``feed`` takes a generated piece and ``flush`` ends the reply; both return
     ``("reasoning" | "text" | "call", value)`` events (a call's value is a
@@ -10548,6 +10642,11 @@ class _ReplyRouter:
         self._tools = ToolCallStream(tool_names) if tool_names else None
         self._stop = StopFilter(stops) if stops else None
         self._max_calls = gen_kwargs.get("max_tool_calls")
+        self._same: collections.Counter = collections.Counter()
+        self.calls_ended = ""
+        self.cut = False
+        self._run_on = False
+        self._runs = RunWatch() if tool_names else None
         self.calls: list = []
         self.content: list[str] = []
         self.reasoning: list[str] = []
@@ -10561,6 +10660,8 @@ class _ReplyRouter:
     def stopped(self) -> bool:
         if self._max_calls is not None and len(self.calls) >= self._max_calls:
             return True
+        if self.calls_ended:
+            return True
         return self._stop is not None and self._stop.hit
 
     @property
@@ -10569,9 +10670,21 @@ class _ReplyRouter:
         return self._stop.matched if self._stop is not None else None
 
     def feed(self, token: str) -> list:
-        content, reasoning = self._think.feed(token)
+        full = self._runs.feed(token) if self._runs is not None and not self.stopped else -1
+        content, reasoning = self._think.feed(token if full < 0 else token[:full])
         self._note_answer()
-        return self._route(content, reasoning, final=False)
+        out = self._route(content, reasoning, final=False)
+        if full >= 0 and not self.stopped:
+            out += self.flush()
+            self._run_on = True
+            self.calls_ended = self.calls_ended or "one piece over and over"
+        return out
+
+    def finish_reason(self, reason: str) -> str:
+        """The finish reason of the reply, *reason* being the backend's."""
+        if self.stopped and not (self.cut and self.calls_ended):
+            reason = "length" if self._run_on and not self.calls else "stop"
+        return "tool_calls" if self.calls and reason == "stop" else reason
 
     def flush(self) -> list:
         if self.stopped:
@@ -10579,6 +10692,16 @@ class _ReplyRouter:
         content, reasoning = self._think.flush()
         self._note_answer()
         return self._route(content, reasoning, final=True)
+
+    def _count(self, call) -> None:
+        key = (call.name, call.arguments_json())
+        self._same[key] += 1
+        if call.broken:
+            self.calls_ended = f"a call of {call.name} that is not whole"
+        elif self._same[key] >= _MAX_SAME_CALL:
+            self.calls_ended = f"the same {call.name} call {self._same[key]} times"
+        elif len(self.calls) >= _MAX_CALLS:
+            self.calls_ended = f"{len(self.calls)} calls"
 
     def _note_answer(self) -> None:
         for start, end in self._think.spans:
@@ -10618,7 +10741,7 @@ class _ReplyRouter:
             events = self._tools.feed(content)
             spans = list(self._tools.spans)
             if final:
-                events += self._tools.finish()
+                events += self._tools.finish(self.cut)
                 spans += self._tools.spans
         text_spans = iter(spans)
         for kind, value in events:
@@ -10634,9 +10757,17 @@ class _ReplyRouter:
             self.calls.append(value)
             self.content.append(value.block())
             out.append(("call", value))
+            self._count(value)
         if final and not self.stopped:
             out += self._text(self._release())
         return out
+
+
+def _log_calls_ended(router: _ReplyRouter) -> None:
+    """One log line when *router*'s calls ended the reply."""
+    if router.calls_ended:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("tools: the reply ended with %s", router.calls_ended)
 
 
 async def _generate_full(engine, messages: list, request=None, *,
@@ -10679,8 +10810,8 @@ async def _generate_full(engine, messages: list, request=None, *,
     poll = _resolve_disconnect_poll(request)
     stop = gen_kwargs.pop("stop", None)
     tool_names = gen_kwargs.pop("tool_names", None)
-    ends_early = bool(stop) or bool(tool_names and gen_kwargs.get("max_tool_calls"))
-    stop_detector = _StopDetector(stop, tool_names, gen_kwargs) if ends_early else None
+    stop_detector = (_StopDetector(stop, tool_names, gen_kwargs)
+                     if stop or tool_names else None)
     gen_kwargs.pop("max_tool_calls", None)
 
     def _run() -> str:
@@ -11186,14 +11317,17 @@ async def _complete(
     tool_names = gen_kwargs.get("tool_names")
     stopped = False
     stop_sequence: Optional[str] = None
-    has_calls = False
+    reason = _outcome(timing.get("outcome", {}), "finish_reason", engine)
+    cut = reason == "length"
     if tool_names and gen_error is None:
         routed = _ReplyRouter(stop, tool_names, gen_kwargs)
         routed.feed(text)
+        routed.cut = cut = cut and not routed.stopped
         routed.flush()
+        reason = routed.finish_reason(reason)
+        _log_calls_ended(routed)
         stopped = routed.stopped
         stop_sequence = routed.stop_sequence
-        has_calls = bool(routed.calls)
         if stopped:
             reasoning_text = "".join(routed.reasoning)
             text = (f"<think>{reasoning_text}</think>" if reasoning_text else "") \
@@ -11206,13 +11340,10 @@ async def _complete(
         visible, stop_sequence = apply_stop_matched(visible, stop)
         stopped = stop_sequence is not None
         if stopped:
+            reason = "stop"
             text = (f"<think>{reasoning_text}</think>" if reasoning_text else "") + visible
 
-    finish_reason = ("error" if gen_error is not None
-                     else "stop" if stopped
-                     else _outcome(timing.get("outcome", {}), "finish_reason", engine))
-    if has_calls and finish_reason == "stop":
-        finish_reason = "tool_calls"
+    finish_reason = "error" if gen_error is not None else reason
     outcome = _turn_outcome(gen_error, finish_reason)
     if ctx is not None:
         ctx.outcome = outcome
@@ -11231,6 +11362,7 @@ async def _complete(
     tool_calls = None
     if tool_names and gen_error is None:
         final = _ReplyRouter(None, tool_names, gen_kwargs)
+        final.cut = cut
         events = final.feed(text) + final.flush()
         answer = "".join(value for kind, value in events if kind == "text")
         reasoning = "".join(final.reasoning)
@@ -11250,7 +11382,7 @@ async def _complete(
     if n_logprobs is not None and gen_error is None:
         logprobs = _reply_logprobs(generated, lp_records, n_logprobs, answer,
                                    changed=text != before_outlet, stop=stop,
-                                   tool_names=tool_names, gen_kwargs=gen_kwargs)
+                                   tool_names=tool_names, gen_kwargs=gen_kwargs, cut=cut)
 
     completion_tokens = await _count_streamed_tokens(engine, text)
     usage = _build_usage(
@@ -11310,7 +11442,8 @@ def completion_text_logprobs(generated: str, records: list, top_n: int, visible:
 
 
 def _reply_logprobs(generated: str, records: list, top_n: int, answer: str, *,
-                    changed: bool, stop, tool_names, gen_kwargs: dict) -> Optional[dict]:
+                    changed: bool, stop, tool_names, gen_kwargs: dict,
+                    cut: bool = False) -> Optional[dict]:
     """``choices[0].logprobs`` for a non-streamed chat reply: the tokens of the
     visible *answer* within the *generated* text, from the backend's
     *records*. None, logged at WARNING, when an outlet hook *changed* the reply
@@ -11323,6 +11456,7 @@ def _reply_logprobs(generated: str, records: list, top_n: int, answer: str, *,
                      "log probabilities are not returned")
         return None
     router = _ReplyRouter(stop, tool_names, gen_kwargs)
+    router.cut = cut
     visible = "".join(value for kind, value in router.feed(generated) + router.flush()
                       if kind == "text")
     if not answer:

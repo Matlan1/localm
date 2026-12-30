@@ -549,7 +549,8 @@ def test_the_restart_needs_something_ready(page, pc):
     _prepare(pc, torch=False)
     assert page.post().json() == {"status": "ready"} and page.started == []
     assert page.judged()["ready"] == ["runtime"]
-    assert page.post({"restart": True}).json() == {"status": "restarting"}
+    said = page.post({"restart": True}).json()
+    assert said["status"] == "restarting" and said["wait"]["work"] == "card"
     assert [r["card"] for r in page.restarts] == [True]
     hs.card_restart.set()
     assert page.post().json() == {"status": "restarting"} and page.started == []
