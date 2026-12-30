@@ -4,6 +4,7 @@ Desktop folder whose name is outside the console's code page, then recorded and 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -149,6 +150,8 @@ def test_setup_bats_call_journals_makes_and_records_the_shortcut(tmp_path, monke
     assert winshortcut.main(["launcher", "--root", "."]) == 0
 
     assert "Shortcut created: Desktop\\LocaLM.lnk  (opens the launcher)" in capsys.readouterr().out
+    assert json.loads((root / ".localm-install.json").read_text(encoding="utf-8"))["shortcut"] == str(
+        desktop / "LocaLM.lnk")
     install_manifest.uninstall(root)
     assert not (desktop / "LocaLM.lnk").exists()
 

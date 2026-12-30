@@ -325,7 +325,7 @@ class TestTheScriptItself:
 
     def test_an_artifact_outside_the_folder_is_announced_before_it_is_created(self):
         shortcut = self.text.index("call :intend_shortcut")
-        assert shortcut < self.text.index("CreateShortcut")
+        assert shortcut < self.text.index("-m localm.winshortcut")
         command = self.text.index("call :intend_command")
         assert command < self.text.index("-m localm.globalcmd install")
 

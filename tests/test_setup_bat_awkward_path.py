@@ -128,7 +128,10 @@ subprocess.run = run
 
 
 def _with_python(folder: Path) -> None:
-    """A .venv in *folder* whose Python imports this checkout's localm."""
+    """A .venv in *folder* whose Python imports this checkout's localm, and the icon an
+    install has."""
+    (folder / "assets").mkdir(exist_ok=True)
+    (folder / "assets" / "localm.ico").write_bytes(b"")
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder / ".venv")], check=True,
                    timeout=120)
     packages = folder / ".venv" / "Lib" / "site-packages"
