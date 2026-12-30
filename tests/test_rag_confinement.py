@@ -1870,14 +1870,15 @@ class TestRagRepairRouteFolderPolicy:
         docs_dir = home / "docs"
         docs_dir.mkdir()
         with TestClient(app) as client:
-            doc = _index_via(client, app, owner_hdr, "kb", docs_dir)
+            _index_via(client, app, owner_hdr, "kb", docs_dir)
             self._deny(docs_dir)
             r = client.post("/api/rag/collections/kb/repair", json={},
                             headers=hdr)
             assert r.status_code == 200, r.text
             job = _await_job(app, r.json()["job_id"])
             texts = [e.get("text", "") for e in job._history]
-            assert any(t.startswith(f"skipping {doc}:") for t in texts), texts
+            assert any(t.startswith("skipping ") and "doc.md:" in t for t in texts), texts
+            assert not any(str(docs_dir) in t for t in texts), texts
             assert not any(t.startswith("repaired:") for t in texts), texts
 
     def test_repair_reindexes_a_source_the_policy_allows(
