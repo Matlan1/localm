@@ -52,7 +52,7 @@ def pci_bus_flag(torch, index: int):
 def unopened(torch) -> Optional[list]:
     """The entries of a CUDA build of *torch* from ``nvidia_look.cards``, which opens no card; None on
     another build, or when that does not answer for every device torch counts."""
-    if not getattr(torch.version, "cuda", None):
+    if not getattr(getattr(torch, "version", None), "cuda", None):
         return None
     from localm import nvidia_look
     found = nvidia_look.cards()
