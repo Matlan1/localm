@@ -4966,6 +4966,25 @@ async def _hang_heartbeat_loop() -> None:
         await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
 
 
+def _trace_gate(ask):
+    """A callable giving *ask*'s answer, asked again only when config.json was
+    written since the last call. Between two writes a call reads no config, so a
+    thread that holds the config does not hold up the caller."""
+    seen: list = []
+
+    def _allowed() -> bool:
+        from localm import config
+        try:
+            st = os.stat(config.CONFIG_FILE)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            stamp = None
+        if not seen or seen[0][0] != stamp:
+            seen[:] = [(stamp, ask())]
+        return seen[0][1]
+    return _allowed
+
+
 def _stall_trace_writer(path_fn, may_write=None):
     """A ``StallWatch`` trace sink appending each stall record to one hang trace
     file, ``path_fn()`` called once, on the first record written. *may_write*,
@@ -8078,9 +8097,8 @@ def _make_lifespan():
             hang_watchdog_threshold as _hw_secs,
             hang_trace_path as _hw_path,
         )
-        def _may_trace() -> bool:
-            """Whether the freeze trace may be written now, asked again at each write."""
-            return _hw_verbose() or _diagnostics_allowed()
+        # Whether the freeze trace may be written now, asked again at each write.
+        _may_trace = _trace_gate(lambda: _hw_verbose() or _diagnostics_allowed())
 
         if _hw_active() and _may_trace() and "pytest" not in sys.modules:
             try:

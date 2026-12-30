@@ -718,3 +718,19 @@ def test_a_stall_record_is_written_only_while_writing_is_allowed(tmp_path):
 
     text = trace.read_text(encoding="utf-8")
     assert "second" in text and "first" not in text and "third" not in text
+
+
+def test_the_trace_gate_asks_again_only_after_the_config_was_written(tmp_path, monkeypatch):
+    from localm import config
+    from localm.inference import http_server as hs
+    path = tmp_path / "config.json"
+    path.write_text("{}")
+    monkeypatch.setattr(config, "CONFIG_FILE", path)
+    answers, asked = [True, False], []
+    gate = hs._trace_gate(lambda: asked.append(1) or answers[len(asked) - 1])
+
+    assert gate() is True and gate() is True
+    assert len(asked) == 1
+    path.write_text('{"mode": "privacy"}')
+    assert gate() is False and gate() is False
+    assert len(asked) == 2

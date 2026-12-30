@@ -136,8 +136,8 @@ _HEADER_SECRET_RE = re.compile(
 # A ``password:`` or subscription-key header line and an ``--api-key`` argument, whose
 # one value is dropped, and a ``Cookie:`` line, dropped to its end.
 _LINE_SECRET_RE = re.compile(
-    r"(?i)((?<![A-Za-z0-9])(?:(?:password|passwd|x-subscription-token|ocp-apim-subscription-key)[ \t]*:[ \t]*"
-    r"|--api-key[ \t]+)(?!<redacted>)(?=[^\s-]))"
+    r"(?i)((?<![A-Za-z0-9])(?:(?:password|passwd|x-subscription-token|ocp-apim-subscription-key)[ \t]*:[ \t]*(?=\S)"
+    r"|--api-key[ \t]+(?!--[a-z]|-[a-z](?!\S))(?=\S))(?!<redacted>))"
     r"(?:\"[^\"\r\n]*\"?|'[^'\r\n]*'?|\S+)"
 )
 _COOKIE_SECRET_RE = re.compile(r"(?i)((?<![A-Za-z0-9])(?:set-)?cookie[ \t]*:[ \t]*)(?!<redacted>)(?=\S)[^\r\n]+")

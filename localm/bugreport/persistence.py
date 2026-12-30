@@ -98,7 +98,8 @@ def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequ
         try:
             return _send(issue_text, files + parts)
         except LocalmError as e:
-            if not (e.stage == "attachments_unsupported" or e.stage == "attachment_rejected" and not files):
+            if not (e.stage == "attachments_unsupported"
+                    or e.stage in ("attachment_rejected", "attachments_full") and not files):
                 raise
     if layout.utf16_len(_strip_report_footer(text)) <= layout.ISSUE_CHARS:
         sent = _send(text, files)

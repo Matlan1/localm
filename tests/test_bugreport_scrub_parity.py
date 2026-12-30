@@ -139,6 +139,10 @@ _CORPUS = [
     "localm serve --api-key " + SECRET + " --port 8642",
     "localm serve --api-key='" + SECRET + "'",
     "localm serve --api-key --insecure",
+    "password: -" + SECRET,
+    "X-Subscription-Token: -" + SECRET,
+    "localm serve --api-key -" + SECRET,
+    "localm serve --api-key -p 8642",
 ]
 
 _IDS = [f"case{i}" for i in range(len(_CORPUS))]

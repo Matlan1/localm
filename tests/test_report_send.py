@@ -289,8 +289,9 @@ def test_a_report_sent_with_its_files_does_not_say_it_went_into_the_issue(server
     assert "inline" not in _send(path, text)
 
 
-def test_a_server_that_does_not_store_the_log_gets_the_report_whole_in_the_issue(server):
-    fake = server(file_status=500)
+@pytest.mark.parametrize("status", [500, 507])
+def test_a_server_that_does_not_store_the_log_gets_the_report_whole_in_the_issue(server, status):
+    fake = server(caps=None, file_status=status)
     path, text = _saved()
     _send(path, text)
     assert ERROR_LINE in fake.reports[0]["body"]

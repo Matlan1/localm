@@ -387,7 +387,7 @@ asks first, and the default is no.
 - The debug log, if there is one, up to 4 million characters.
 
 The issue text holds up to 60,000 characters. The rest, the freeze lists and the log go with it as public files. If the server cannot
-take files, the whole report goes into the issue when it fits. Otherwise nothing is sent.
+take or store files, the whole report goes into the issue when it fits. Otherwise nothing is sent.
 
 ### What is removed
 
