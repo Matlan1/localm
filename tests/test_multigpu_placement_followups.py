@@ -200,6 +200,29 @@ class TestAChosenGpuThatCannotBeUsed:
                 "localm.config.load_config", return_value=_config(gpu_split_indices=None, main_gpu_index=1)):
             assert [(c["index"], c["slot"]) for c in discover.chosen_cards()] == [(1, 1)]
 
+    @pytest.mark.parametrize("numbering, ids, chosen, slots", [
+        ("driver", {}, [1], [1]), ("driver", {}, [1, 0], [1, 0]), ("driver", {"1": "pci:0a"}, [1], [0]),
+        ("driver", {"1": "pci:33"}, [1], None), ("nvidia-smi", {"1": "GPU-x"}, [1], None),
+        ("nvidia-smi", {"1": "GPU-n"}, [1], [2]), ("driver", {}, [5], None)])
+    def test_without_pytorchs_numbers_the_runtime_tells(self, monkeypatch, numbering, ids, chosen, slots):
+        from localm import card_code
+        gpus = [dict(g, numbering=numbering) for g in _torch_readings((20.0, False), (20.0, False), (20.0, False))]
+        registry = [dict(d, device_id=f"0000:{b}:00.0") for d, b in zip(_registry(gpus), ("0a", "0b", "0c"), strict=True)]
+        monkeypatch.setattr(card_code, "nvidia_ids", lambda: {0x0c: "GPU-n"})
+        cfg = _config(gpu_split_indices=chosen, main_gpu_index=None, gpu_choice={"names": {}, "news": [], "ids": ids})
+        with _box(gpus, registry), mock.patch("localm.config.load_config", return_value=cfg), \
+                mock.patch.object(discover, "left_out_note", lambda: ""):
+            cards, refused = discover.chosen_cards(), discover.unusable_choice_refusal()
+        assert [c["slot"] for c in cards or []] == (slots or [])
+        assert (refused is None) is bool(slots)
+
+    def test_a_chosen_gpu_that_tells_no_free_memory_is_used(self):
+        gpus = [dict(g, free=None) for g in _torch_readings((20.0, False), (20.0, False))]
+        with _box(gpus, _registry(gpus)), mock.patch(
+                "localm.config.load_config", return_value=_config(gpu_split_indices=[1, 0], main_gpu_index=None)):
+            assert [(c["index"], c["units"]) for c in discover.chosen_cards()] == [(1, 1), (0, 1)]
+            assert discover.gguf_split_devices(gpus=gpus)[0] is None, "no plan by free memory"
+
     @pytest.mark.parametrize("own_numbers, split", [(True, [1]), (False, None)])
     def test_one_gpu_of_pytorch_is_not_all_of_vulkan(self, own_numbers, split):
         gpus, cfg = _torch_readings((20.0, False)), _config(gpu_split_indices=None, main_gpu_index=1)

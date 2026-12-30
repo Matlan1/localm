@@ -376,7 +376,7 @@ CORE_FIELDS: list = [
     # /v1/config (and `localm config main_gpu_index N`) like any other field.
     SettingField("main_gpu_index", Widget.HIDDEN, "Main GPU",
                  "The only GPU used for models, pictures, video and music, unless "
-                 "Split across GPUs names some. Blank uses every GPU.",
+                 "Split across GPUs names some. Blank spreads models over every GPU.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0,
                  max=MAX_GPU_SPLIT_INDEX, tier=Tier.CONFIG_WRITE),
     # HIDDEN: rendered by a "Split across GPUs" checkbox row next to the Main

@@ -518,6 +518,7 @@ export function setupMainGpuSelector() {
       toast(t(main ? "settings.toast.saved" : "settings.perf.savedNextLoad"));
     } catch (e) { toast(t("settings.perf.saveFailedToast", { message: e.message }), true); }
   };
+  document.addEventListener("cardschosen", () => { refreshMainGpuSelector(); refreshGpuSplitCheckboxes(); });
   refreshMainGpuSelector();
 }
 

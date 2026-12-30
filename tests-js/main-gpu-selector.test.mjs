@@ -119,6 +119,16 @@ test("no main GPU is shown as Automatic, and Automatic takes the choice back", a
   assert.deepEqual(sent(), [{ main_gpu_index: 0 }, { main_gpu_index: null }]);
 });
 
+test("cards chosen in the notice about a missing card are shown here", async () => {
+  const calls = [], gpus = [{ index: 0, name: "GPU A" }, { index: 1, name: "GPU B" }];
+  const { window } = loadApp({ fetchImpl: makeFetch(calls, { gpus, mainGpuIndex: 1 }) });
+  const sel = window.document.getElementById("perf-main-gpu"), asked = () => calls.filter((c) => c.u.includes("/api/gpus")).length;
+  assert.ok(await waitFor(() => sel.options.length === 3));
+  const before = asked();
+  window.document.dispatchEvent(new window.Event("cardschosen"));
+  assert.ok(await waitFor(() => asked() >= before + 2), "the list and the ticks");
+});
+
 test("a main GPU that is not there has an entry of its own", async () => {
   const gpus = [{ index: 0, name: "GPU A" }, { index: 1, name: "GPU B" }];
   const { window } = loadApp({ fetchImpl: makeFetch([], { gpus, mainGpuIndex: 2 }) });

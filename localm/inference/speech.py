@@ -290,7 +290,7 @@ class SpeechEngine:
                  n_ctx: Optional[int] = None, n_threads: Optional[int] = None) -> None:
         from localm import cpu_threads
         from localm.config import load_config
-        from localm.discover import card_names, chosen_cards, leading_card, shown_cards
+        from localm.discover import card_names, chosen_cards, leading_card, shown_cards, single_gpu_placement
         from localm.inference._speech_runner import SpeechRunner
         from localm.inference.backends.llamacpp.mtmd_gen import DEFAULT_N_CTX
         self.model = model
@@ -311,6 +311,9 @@ class SpeechEngine:
                 logger.info("speech: %s goes on %s", Path(model.path).name, card_names(chosen))
                 params["gpu_devices"], params["cards"] = shown_cards(chosen)
                 params["main_gpu"] = params["gpu_devices"][chosen.index(leading_card(chosen))]["slot"]
+            elif one := single_gpu_placement(wait_for_inflight=True):
+                (slot,) = one.mapping
+                params["gpu_devices"], params["main_gpu"] = [{"slot": slot, "units": 1}], slot
         threads = cpu_threads.from_config(load_config())
         if threads:
             params[cpu_threads.SETTING] = threads

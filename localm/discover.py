@@ -3285,7 +3285,9 @@ def unusable_choice_refusal() -> Optional[str]:
         devices, reason = gguf_split_devices(alone, gpus=last_gpu_reading() or None, wait_for_inflight=True, least=1)
         if devices or any(known in reason for known in _CHOICE_IS_CLEAR):
             return None
-        if len(chosen) == 1 and single_gpu_placement(alone, wait_for_inflight=True) is not None:
+        readings = last_gpu_reading() or []
+        gone = any(map(_own_numbering, readings)) and _on_the_runtimes_list(chosen, readings) == []
+        if not gone and len(chosen) == 1 and single_gpu_placement(alone, wait_for_inflight=True) is not None:
             return None
     except GpuSplitConfigError as e:
         return f"{e.card} is an integrated GPU. llama.cpp does not use it while a discrete GPU is present. {nothing}"
@@ -3975,9 +3977,11 @@ def single_gpu_placement(config: Optional[dict] = None, *,
                 if idx is None:
                     return None
                 slot_of, reason = _torch_llama_numbering(readings)
-                if slot_of is not None and idx not in slot_of:
-                    raise _integrated_gpu_refusal(
-                        idx, next((g for g in readings if g.get("index") == idx), None))
+                entry = next((g for g in readings if g.get("index") == idx), None)
+                if slot_of is not None and idx not in slot_of and entry is not None:
+                    raise _integrated_gpu_refusal(idx, entry)
+                if slot_of is not None and entry is None:
+                    slot_of, reason = None, f"no GPU has the number {idx}"
                 if slot_of is not None:
                     pos = slot_of[idx]
                     logger.info("gpu_split_indices=%r: loading on GPU %d only "
@@ -5468,6 +5472,41 @@ def _llama_slots_uncached(kept: list) -> tuple[Optional[dict], str]:
             for pos, d in enumerate(kept)}, ""
 
 
+def _on_the_runtimes_list(chosen: list, readings: list) -> Optional[list]:
+    """The entries of :func:`gguf_split_devices` for the GPU numbers *chosen* where *readings* have
+    numbers of their own (:func:`_own_numbering`), from the runtime's list: each by the id
+    ``gpu_choice`` keeps of it, or, with the Linux drivers' numbers, by its place in that list when no
+    integrated GPU is in it. None when that does not tell every one, [] when a GPU with such an id is
+    not in the list."""
+    from localm.card_code import nvidia_ids
+    from localm.config import load_config
+    from localm.inference.backends.llamacpp._loader import GGML_DEV_TYPE_GPU
+    every = [d for d in _runtime_device_registry() or [] if isinstance(d, dict)]
+    gpus = [d for d in every if d.get("type") == GGML_DEV_TYPE_GPU]
+    if len(gpus) < 2:
+        return None
+    kept = (load_config().get("gpu_choice") or {}).get("ids") or {}
+    buses = [_bus_of(d) for d in gpus]
+    slot_of = {b: s for s, b in enumerate(buses) if b is not None and buses.count(b) == 1}
+    for bus, ident in nvidia_ids().items():
+        if bus in slot_of:
+            slot_of[ident] = slot_of[bus]
+    found = {}
+    for n in dict.fromkeys(chosen):
+        ident = str(kept.get(str(n)) or "")
+        slot = slot_of.get(int(ident[4:], 16) if ident.startswith("pci:") else ident)
+        if not ident and _driver_numbered(readings) and len(gpus) == len(every) and 0 <= n < len(gpus):
+            slot = n
+        if slot is None and ident:
+            return []
+        found[n] = slot
+    if None in found.values() or len(set(found.values())) < len(found):
+        return None
+    return [{"slot": s, "index": n, "name": str(gpus[s].get("description") or gpus[s].get("name") or f"GPU {n}"),
+             "free": gpus[s].get("free"), "total": gpus[s].get("total"), "device_id": gpus[s].get("device_id"),
+             "own_number": True} for n, s in found.items()]
+
+
 # Parts of the reasons of gguf_split_devices that leave no doubt which card a chosen number is.
 _CHOICE_IS_CLEAR = ("fewer than two discrete GPUs", "is not present", "did not report its free memory")
 
@@ -5475,7 +5514,8 @@ _CHOICE_IS_CLEAR = ("fewer than two discrete GPUs", "is not present", "did not r
 def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = None,
                        wait_for_inflight: bool = False, least: int = 2) -> tuple[Optional[list], str]:
     """``(devices, "")`` for a GGUF load that spreads over two or more GPUs,
-    else ``(None, reason)``. With *least* 1 also for one chosen GPU beside others.
+    else ``(None, reason)``. With *least* 1 also for one chosen GPU beside others, and with 0 as the
+    free and total memory of a chosen one that does not report it.
 
     The GPUs are the ``gpu_split_indices`` ones when *least* or more are set
     (in GPU numbering, the one ``localm gpus`` and the GUI show), in that
@@ -5492,8 +5532,8 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
     none: nothing else numbers them then. Otherwise the reading is matched to the
     runtime's device list (:func:`_llama_slots`); a reading in nvidia-smi's own
     numbering on a box where torch numbers the GPUs
-    (:func:`_nvidia_smi_numbering`) answers None when ``gpu_split_indices`` or
-    ``main_gpu_index`` is set. Raises
+    (:func:`_nvidia_smi_numbering`) or in the Linux drivers' answers None when ``gpu_split_indices`` or
+    ``main_gpu_index`` is set and :func:`_on_the_runtimes_list` does not tell which GPUs they are. Raises
     :class:`GpuSplitConfigError` when a configured index names an integrated
     GPU the runtime leaves out. Never raises otherwise."""
     try:
@@ -5529,24 +5569,25 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
         else:
             if status != GPU_PROBE_OK or not readings:
                 return None, f"no fresh GPU reading (probe status {status})"
-            if ((chosen or cfg.get("main_gpu_index") is not None)
-                    and any(_own_numbering(g) for g in readings)):
+            unnumbered = any(_own_numbering(g) for g in readings)
+            told = _on_the_runtimes_list(chosen, readings) if chosen and unnumbered else None
+            if unnumbered and not told and (chosen or cfg.get("main_gpu_index") is not None):
                 return None, ("the GPU numbers in the settings cannot be matched to "
                               "the cards right now: torch did not answer, and "
                               + _own_numbering_text(readings))
             kept = _engine_devices(readings)
-            if chosen:
+            if chosen and not told:
                 by_index = {g.get("index"): g for g in readings}
                 kept_ids = {g.get("index") for g in kept}
                 for i in chosen:
                     if i in by_index and i not in kept_ids and i not in left_out_cards(readings):
                         raise _integrated_gpu_refusal(i, by_index[i])
-            if len(kept) < 2:
+            if len(kept) < 2 and not told:
                 return None, "fewer than two discrete GPUs"
-            slots, reason = _llama_slots(kept, readings)
-            if slots is None:
+            slots, reason = (None, "") if told else _llama_slots(kept, readings)
+            if slots is None and not told:
                 return None, reason
-            candidates = [
+            candidates = told or [
                 {"slot": slots[g["index"]][0], "index": g["index"],
                  "name": str(g.get("name") or f"GPU {g['index']}"),
                  "free": g.get("free"), "total": g.get("total"),
@@ -5585,7 +5626,9 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
                           "the chosen GPU is not present")
         for e in picked:
             if not (isinstance(e["free"], int) and isinstance(e["total"], int)):
-                return None, f"GPU {e['index']} did not report its free memory"
+                if not chosen or least > 1:
+                    return None, f"GPU {e['index']} did not report its free memory"
+                e.update(free=0, total=0)
         return picked, ""
     except GpuSplitConfigError:
         raise

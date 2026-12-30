@@ -185,9 +185,12 @@ async function _restart() {
   window.onServerUnreachable?.({ priorInstanceId: before?.instance_id, wait: said.wait });
 }
 
+/** The settings page shows the cards chosen here ("cardschosen"). */
+const _cardsChosen = () => document.dispatchEvent(new Event("cardschosen"));
+
 const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }),
-  read: () => _postSetup({ moved: true }), useCard: (card) => _postSetup({ card }),
-  allCards: () => _postSetup({ all_cards: true }) };
+  read: () => _postSetup({ moved: true }), useCard: (card) => _postSetup({ card }).then(_cardsChosen),
+  allCards: () => _postSetup({ all_cards: true }).then(_cardsChosen) };
 
 function _button(action, label, cls, value = () => undefined) {
   const b = el("button", cls, label);
