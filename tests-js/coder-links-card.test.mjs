@@ -42,7 +42,7 @@ test("the card asks with the files, the share on a line of its own and the box",
   assert.equal(card.querySelector("p.ask-share").textContent, SHARE);
   assert.deepEqual([...card.querySelectorAll(".buttons button")].map((b) => b.textContent), ["Read", "Don't read"]);
   assert.match(card.textContent, /don't ask again for this folder/);
-  assert.equal(card.querySelector("input[type=checkbox]").checked, true);
+  assert.equal(card.querySelector("input[type=checkbox]").checked, false);
 });
 
 test("one file, one more file and an include each have their first sentence", () => {
@@ -63,7 +63,7 @@ test("the answer posts the box and leaves a line that says it", async () => {
   const [, dont] = card.querySelectorAll(".buttons button");
   dont.click();
   await tick(); await tick();
-  assert.deepEqual(posts, [{ confirm_id: "c1", approved: false, remember: true }]);
+  assert.deepEqual(posts, [{ confirm_id: "c1", approved: false, remember: false }]);
   assert.match(feed.querySelector(".answer > summary").textContent, /Read files from another computer\?/);
   assert.match(feed.querySelector(".answer > summary").textContent, /you said no/);
 });

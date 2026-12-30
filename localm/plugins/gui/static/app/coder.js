@@ -1407,10 +1407,10 @@ export function buildChecksCard(s, ev) {
 /** The question whether files may be read from another computer: links of the
  *  project (args.first, and args.more others) or, with args.include, an include
  *  in the file args.first, leading to args.shares. The box that keeps the answer
- *  is offered only where it can be kept (args.can_remember). */
+ *  is offered only where it can be kept (args.can_remember) and starts unticked. */
 export function buildLinksCard(s, ev) {
   const args = ev.args || {};
-  const [keep, keepLine] = askBox(t("coder.checks.remember"), !!args.can_remember);
+  const [keep, keepLine] = askBox(t("coder.checks.remember"), false);
   const answer = (approved) => giveAnswer(s, ev, { approved, remember: keep.checked });
   const buttons = el("div", "buttons");
   buttons.append(askButton("btn-primary", t("coder.links.read"), () => answer(true)),
