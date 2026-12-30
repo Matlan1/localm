@@ -13,8 +13,8 @@ import pytest
 from localm.inference import http_server
 from localm.inference.json_schema_grammar import schema_to_grammar
 from localm.inference.tool_calling import (
-    CLOSE_TAG, OPEN_TAG, ToolCallStream, ToolChoice, render_messages, tool_grammar,
-    validate_tools,
+    CLOSE_TAG, OPEN_TAG, RUN as RUN_LENGTH, ToolCallStream, ToolChoice, render_messages, runs_on,
+    tool_grammar, validate_tools,
 )
 from tests._gbnf_matcher import Grammar
 from tests.test_chat_tools import Served, deltas, finish_of, home, pieces, sse  # noqa: F401
@@ -91,8 +91,31 @@ def test_whole_calls_fit_both_grammars(case):
 
 def test_the_way_out_keeps_keys_numbers_and_choices():
     _strict, out = grammars()
-    for bad in ('a", "zz": 1', 'a", "n": x', 'a", "mode": "maybe"', 'a", "mode": "on"x'):
+    for bad in ('a", "zz": 1', 'a", "$x": 1', 'a", " cmd": 1', 'a", "\u00e9": 1', 'a", "-x": 1',
+                'a", "n": x', 'a", "mode": "maybe"', 'a", "mode": "on"x'):
         assert not begins(out, HEAD + bad), bad
+
+
+def test_a_key_that_begins_with_a_mark_still_fits():
+    tool = {"type": "function", "function": {"name": "run", "parameters": {
+        "type": "object", "properties": {"cmd": {"type": "string"}, "-x": {"type": "string"},
+                                         "]y": {"type": "string"}}}}}
+    _strict, out = grammars([tool])
+    assert out.accepts(HEAD + 'a", "-x": "b", "]y": "c' + END)
+    assert begins(out, HEAD + 'x.split(",")') and not begins(out, HEAD + 'a", "-z": 1')
+
+
+@pytest.mark.parametrize("count", [20, 23, 40])
+def test_many_tools_keep_their_schemas(count):
+    """Tools the strict grammar can hold are held with the way out too, or without it."""
+    props = {f"p{i}": s for i, s in enumerate([
+        {"type": "string"}, {"type": "integer"}, {"enum": ["a", "b"]},
+        {"type": "array", "items": {"type": "string"}}, {"type": "boolean"}])}
+    tools = validate_tools([{"type": "function", "function": {
+        "name": f"tool_{n}", "parameters": {"type": "object", "properties": props}}}
+        for n in range(count)])
+    strict, out = (tool_grammar(tools, ToolChoice("auto"), way_out=w)[0] for w in (False, True))
+    assert ("p2" in strict) == ("p2" in out)
 
 
 def test_a_tool_with_one_parameter_lets_a_comma_after_the_quote_out():
@@ -119,9 +142,9 @@ def test_without_way_out_the_compiled_grammar_is_the_same_as_before():
 @pytest.mark.parametrize("case", BROKEN)
 def test_a_broken_call_keeps_its_arguments_as_written(case, step):
     text, written = BROKEN[case]
-    [(kind, call)] = read(text + " and much more text", step)
+    [(kind, call)] = read(text + '" and" much more text', step)
     assert kind == "call" and call.broken and call.name == "run"
-    assert call.arguments_json() == written
+    assert call.arguments_json().startswith(written) and "much" not in call.arguments_json()
     with pytest.raises(ValueError):
         json.loads(call.arguments_json())
 
@@ -168,12 +191,46 @@ def test_a_broken_call_of_a_tool_that_was_not_offered_stays_text():
     assert "".join(v for _, v in read(text)) == text
 
 
-@pytest.mark.parametrize("unit", ["0", " ", "\\n", "ab-"])
-def test_one_short_piece_over_and_over_breaks_the_call(unit):
-    fine = HEAD + (unit * 4096)[:4000]
-    assert [c.broken for _, c in read(fine + END, 50)] == [False]
-    [(_, call)] = read(HEAD + unit * 6000, 50)
-    assert call.broken and len(call.body) < 5400
+@pytest.mark.parametrize(("text", "names"), [
+    (HEAD + 'a"}}\n' + HEAD + 'b"}}' + CLOSE_TAG, ["a", "b"]),
+    (HEAD + 'a"}}\n{"name": "run", "arguments": {"cmd": "b"}}' + CLOSE_TAG, ["a", "b"]),
+    (HEAD + 'a"}} and some text', ["a"])])
+@pytest.mark.parametrize("step", [None, 1])
+def test_what_follows_a_call_without_its_closing_tag_is_read(text, names, step):
+    events = read(text, step)
+    assert [c.arguments["cmd"] for k, c in events if k == "call"] == names
+    rest = "".join(v for k, v in events if k == "text")
+    assert rest.strip() == ("and some text" if "some text" in text else "")
+
+
+@pytest.mark.parametrize("body", [
+    '{"arguments": {"cmd": "ls"}, "name": "run"}', '{"name": "run", "id": "1", "arguments": {"cmd": "ls"}',
+    '{"name": "run", "arguments": {"cmd": "ls"}, "id": "1"'])
+def test_the_order_of_the_keys_does_not_matter(body):
+    [(kind, call)] = read(OPEN_TAG + body + CLOSE_TAG)
+    assert kind == "call" and not call.broken and call.arguments == {"cmd": "ls"}
+
+
+def test_arguments_of_null_are_none():
+    [(_, call)] = read(OPEN_TAG + '{"name": "run", "arguments": null}' + CLOSE_TAG)
+    assert not call.broken and call.arguments == {}
+
+
+def test_an_invalid_value_in_closed_json_is_told_without_the_outer_brace():
+    [(_, call)] = read(OPEN_TAG + '{"name": "run", "arguments": {"n": tru}}' + CLOSE_TAG)
+    assert call.broken and call.arguments_json() == '{"n": tru}'
+
+
+def test_a_reply_that_describes_the_form_stays_text():
+    text = f'Write {OPEN_TAG}{{"name": "run", ...}}{CLOSE_TAG} to call. More text.'
+    assert "".join(v for k, v in read(text)) == text
+
+
+def test_what_counts_as_one_piece_over_and_over():
+    for unit in ("0", " ", "\\n", "ab-", "0123456789abcdef"):
+        assert runs_on("x" + unit * RUN_LENGTH) and not runs_on((unit * RUN_LENGTH)[:RUN_LENGTH - 1])
+    assert runs_on(" \n\t  \n" * 1000 + " " * 50)
+    assert not runs_on("0123456789abcdefg" * 500)
 
 
 # ------------------------------------------------------------------ history
@@ -307,6 +364,56 @@ def test_repeated_calls_end_the_reply(home, stream, make, sent):  # noqa: F811
     assert len(calls) == sent and finish == "tool_calls"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("start", "finish", "calls"), [
+    ("Hello ", "length", []), (HEAD + "ls" + END, "tool_calls", ['{"cmd":"ls"}']),
+    (HEAD + 'ls"}}', "tool_calls", ['{"cmd":"ls"}']), ("<think>so ", "length", []),
+    (HEAD, "tool_calls", None)])
+@pytest.mark.parametrize("unit", ["0", "\n"])
+def test_one_piece_over_and_over_ends_the_reply_wherever_it_is(home, stream, start, finish, calls, unit):  # noqa: F811
+    served = Served([start, *[unit * 50] * 2000])
+    r = served.chat(tools=[RUN], stream=stream)
+    if stream:
+        got = [c["function"]["arguments"] for d in deltas(r) for c in d.get("tool_calls") or []]
+        assert finish_of(r) == finish
+    else:
+        choice = r.json()["choices"][0]
+        got = [c["function"]["arguments"] for c in choice["message"].get("tool_calls") or []]
+        assert choice["finish_reason"] == finish
+    if calls is None:
+        assert len(got) == 1 and got[0].startswith('{"cmd": "') and len(got[0]) < 5000
+    else:
+        assert got == calls
+    assert served.produced < 120 or stream
+
+
+def test_without_tools_one_piece_over_and_over_is_left_alone(home):  # noqa: F811
+    served = Served(["0" * 50] * 200)
+    assert len(served.chat().json()["choices"][0]["message"]["content"]) == 10000
+
+
+def test_repeated_calls_stop_a_whole_reply_at_once(home):  # noqa: F811
+    served = Served(many(200))
+    served.chat(tools=[RUN])
+    assert served.produced < 40
+
+
+def test_a_stop_sequence_before_a_broken_call_still_ends_the_reply(home):  # noqa: F811
+    choice = Served(pieces("On it. STOP " + REAL)).chat(tools=[RUN], stop="STOP").json()["choices"][0]
+    assert choice["finish_reason"] == "stop" and not choice["message"].get("tool_calls")
+
+
+def test_one_call_only_and_that_one_broken(home):  # noqa: F811
+    choice = Served(pieces(REAL)).chat(tools=[RUN], parallel_tool_calls=False).json()["choices"][0]
+    assert len(choice["message"]["tool_calls"]) == 1 and choice["finish_reason"] == "tool_calls"
+
+
+def test_the_limit_after_a_broken_call_does_not_change_the_reason():
+    router = http_server._ReplyRouter(None, {"run"}, {})
+    router.feed(REAL)
+    assert router.stopped and router.finish_reason("length") == "tool_calls"
+
+
 def test_calls_under_the_bounds_all_pass(home):  # noqa: F811
     r = Served(many(7)).chat(tools=[RUN])
     assert len(r.json()["choices"][0]["message"]["tool_calls"]) == 7
@@ -336,3 +443,11 @@ def test_a_limit_the_person_set_counts_with_tools(home):  # noqa: F811
     assert limit_of(served, tools=[RUN]) is None
     update_config(lambda cfg: cfg.update(max_tokens=4096))
     assert limit_of(served, tools=[RUN]) == 0
+    update_config(lambda cfg: cfg.update(max_tokens=0))
+    assert limit_of(served, tools=[RUN]) is None
+
+
+def test_a_model_with_a_fixed_reply_size_keeps_the_setting(home):  # noqa: F811
+    served = Served(["ok"])
+    served.engine.reply_reserve = 1024
+    assert limit_of(served, tools=[RUN]) is None

@@ -105,16 +105,22 @@ _FORMATS: dict[str, str] = {
 
 # The primitives of a grammar compiled with ``way_out``. ``tail-*`` stands after the
 # closing quote of a text: white space, then nothing or free text that begins with
-# what cannot follow the text there, so the whole is no JSON any more. ``tail-o`` is
-# for a text of an object with open keys, ``tail-a`` for one of a list.
+# what cannot follow the text there, so the whole is no JSON any more. ``tail-k`` is
+# for a text of an object with fixed keys, ``tail-o`` with open keys, ``tail-a`` for
+# one of a list. ``out-mark`` is a character no key begins with, ``out-rest`` what
+# follows an opening quote that begins no key: a text no colon stands after.
+_OUT_MARKS = "!#%&'()*+,-./:;<=>?[\\]^`{|}~"
 _OUT_PRIMITIVES: dict[str, str] = {
     "out-ws": "[ \\t\\n\\r]{0,40}",
     "out-any": "[^\\x00]*",
     "out-tag": '"<" ([^/\\x00] | "/" [^t\\x00])',
     "out-o": "[^,}< \\t\\n\\r\\x00] | out-tag",
     "out-key": '[^" \\t\\n\\r\\x00]',
-    "tail-o": ('out-ws ((out-o | "," out-ws '
-               '(out-key | string out-ws [^: \\t\\n\\r\\x00])) out-any)?'),
+    "out-mark": "[" + "".join(f"\\x{ord(c):02X}" for c in _OUT_MARKS) + "]",
+    "out-rest": '[^"\\x00]* "\\"" out-ws [^: \\t\\n\\r\\x00]',
+    "tail-k": ('out-ws ((out-o | "," out-ws (out-key | "\\"" out-mark out-rest)) '
+               'out-any)?'),
+    "tail-o": 'out-ws ((out-o | "," out-ws (out-key | "\\"" out-rest)) out-any)?',
     "tail-a": 'out-ws (([^,\\]< \\t\\n\\r\\x00] | out-tag) out-any)?',
     "value-o": "object-out | array-out | string tail-o | number | boolean | null",
     "value-a": "object-out | array-out | string tail-a | number | boolean | null",
@@ -125,7 +131,9 @@ _OUT_PRIMITIVES: dict[str, str] = {
 
 _OUT_DEPS: dict[str, tuple[str, ...]] = {
     "out-o": ("out-tag",),
-    "tail-o": ("string", "out-ws", "out-any", "out-o", "out-key"),
+    "out-rest": ("out-ws",),
+    "tail-k": ("out-ws", "out-any", "out-o", "out-key", "out-mark", "out-rest"),
+    "tail-o": ("out-ws", "out-any", "out-o", "out-key", "out-rest"),
     "tail-a": ("out-ws", "out-any", "out-tag"),
     "value-o": ("object-out", "array-out", "string", "tail-o", "number", "boolean", "null"),
     "value-a": ("object-out", "array-out", "string", "tail-a", "number", "boolean", "null"),
@@ -224,7 +232,8 @@ class _Compiler:
         base = _slug(hint)
         if self.markers and (base == "sx" or base.startswith("sx-")):
             base = "r-" + base
-        if base in self.rules or base in _PRIMITIVES or base in _OUT_PRIMITIVES:
+        if (base in self.rules or base in _PRIMITIVES
+                or self.way_out and base in _OUT_PRIMITIVES):
             n = 2
             while f"{base}-{n}" in self.rules:
                 n += 1
@@ -598,16 +607,16 @@ class _Compiler:
 
     def _tail_before_keys(self, props: dict, hint: str) -> str:
         """The ``tail-*`` rule for a text of an object with the keys *props* and no
-        others: only ``}``, or a comma and the first character of a key, go on as
-        JSON. Empty without ``way_out``."""
-        if not self.way_out:
-            return ""
-        for name in ("out-ws", "out-any", "out-o", "out-key"):
+        others: ``tail-k``, or a rule of its own when a key begins with one of
+        ``_OUT_MARKS``."""
+        firsts = {json.dumps(k, ensure_ascii=False)[1] for k in props}
+        if not self.way_out or not firsts & set(_OUT_MARKS):
+            return "tail-k"
+        for name in ("out-ws", "out-any", "out-o", "out-key", "out-rest"):
             self.prim(name)
-        firsts = "".join(sorted({json.dumps(k, ensure_ascii=False)[1] for k in props}))
-        chars = "".join(f"\\x{ord(c):02X}" if ord(c) < 0x80 else c for c in firsts)
+        marks = "".join(f"\\x{ord(c):02X}" for c in _OUT_MARKS if c not in firsts)
         return self.add(f"{hint}-tail", (
-            f'out-ws ((out-o | "," out-ws (out-key | "\\"" [^{chars}\\x00])) out-any)?'))
+            f'out-ws ((out-o | "," out-ws (out-key | "\\"" [{marks}] out-rest)) out-any)?'))
 
     def _object(self, schema: dict, hint: str) -> str:
         self.prim("ws")

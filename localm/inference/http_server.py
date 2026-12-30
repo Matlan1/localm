@@ -66,7 +66,7 @@ from localm.inference.engine import Engine
 from localm.inference.inference_gate import InferenceGate, exclusively, set_capacity
 from localm.inference.routing_latch import RoutingLatch
 from localm.inference.stop_sequences import StopFilter, apply_stop_matched
-from localm.inference.tool_calling import ToolCallStream
+from localm.inference.tool_calling import RUN, ToolCallStream, runs_on
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
@@ -9256,7 +9256,8 @@ async def _stream_sse_body(
         gen_end = meter.gen_end = time.perf_counter()
         # Release any tail held back while disambiguating a partial <think> tag,
         # a partial tool call or a partial stop sequence.
-        router.cut = _outcome(call_outcome, "finish_reason", engine) == "length"
+        router.cut = (not router.stopped
+                      and _outcome(call_outcome, "finish_reason", engine) == "length")
         if lp_stream is not None:
             events, lp = lp_stream.flush()
         else:
@@ -9302,11 +9303,8 @@ async def _stream_sse_body(
     # finish_reason is fixed before the outlet phase; ctx.outcome, the audit
     # record and the terminal frame all carry the same value. A mid-stream
     # error reports "error", never a clean "stop".
-    finish_reason = ("error" if gen_error is not None
-                     else "stop" if router.stopped and not (router.cut and router.calls_ended)
-                     else _outcome(call_outcome, "finish_reason", engine))
-    if router.calls and finish_reason == "stop":
-        finish_reason = "tool_calls"
+    finish_reason = ("error" if gen_error is not None else router.finish_reason(
+        _outcome(call_outcome, "finish_reason", engine)))
     outcome = _turn_outcome(gen_error, finish_reason)
     if ctx is not None:
         ctx.outcome = outcome
@@ -10398,9 +10396,11 @@ class _ReplyRouter:
 
     A broken call (``ParsedCall.broken``), the call that reaches
     ``max_tool_calls``, the ``_MAX_SAME_CALL``-th call of one tool with the same
-    arguments and the ``_MAX_CALLS``-th call end the reply: ``stopped`` is then
-    true, and ``calls_ended`` says why unless it was ``max_tool_calls``. Set ``cut``
-    before ``flush`` when the token limit ended the reply.
+    arguments, the ``_MAX_CALLS``-th call and, with tools, one short piece written
+    over and over (``tool_calling.runs_on``, wherever in the reply) end the reply:
+    ``stopped`` is then true, and ``calls_ended`` says why unless it was
+    ``max_tool_calls``. Set ``cut`` before ``flush`` when the token limit ended the
+    reply; ``finish_reason`` gives the reason to report.
 
     ``feed`` takes a generated piece and ``flush`` ends the reply; both return
     ``("reasoning" | "text" | "call", value)`` events (a call's value is a
@@ -10423,6 +10423,10 @@ class _ReplyRouter:
         self._same: collections.Counter = collections.Counter()
         self.calls_ended = ""
         self.cut = False
+        self._run_on = False
+        self._tail = ""
+        self._fed = 0
+        self._next_look = RUN
         self.calls: list = []
         self.content: list[str] = []
         self.reasoning: list[str] = []
@@ -10448,7 +10452,26 @@ class _ReplyRouter:
     def feed(self, token: str) -> list:
         content, reasoning = self._think.feed(token)
         self._note_answer()
-        return self._route(content, reasoning, final=False)
+        out = self._route(content, reasoning, final=False)
+        if self._tools is not None and not self.stopped and self._runs_on(token):
+            out += self.flush()
+            self._run_on = True
+            self.calls_ended = self.calls_ended or "one piece over and over"
+        return out
+
+    def _runs_on(self, token: str) -> bool:
+        self._tail = (self._tail + token)[-RUN:]
+        self._fed += len(token)
+        if self._fed < self._next_look:
+            return False
+        self._next_look = self._fed + RUN // 8
+        return runs_on(self._tail)
+
+    def finish_reason(self, reason: str) -> str:
+        """The finish reason of the reply, *reason* being the backend's."""
+        if self.stopped and not (self.cut and self.calls_ended):
+            reason = "length" if self._run_on and not self.calls else "stop"
+        return "tool_calls" if self.calls and reason == "stop" else reason
 
     def flush(self) -> list:
         if self.stopped:
@@ -11081,19 +11104,17 @@ async def _complete(
     tool_names = gen_kwargs.get("tool_names")
     stopped = False
     stop_sequence: Optional[str] = None
-    has_calls = False
-    by_limit = False
-    cut = _outcome(timing.get("outcome", {}), "finish_reason", engine) == "length"
+    reason = _outcome(timing.get("outcome", {}), "finish_reason", engine)
+    cut = reason == "length"
     if tool_names and gen_error is None:
         routed = _ReplyRouter(stop, tool_names, gen_kwargs)
-        routed.cut = cut
         routed.feed(text)
+        routed.cut = cut = cut and not routed.stopped
         routed.flush()
+        reason = routed.finish_reason(reason)
         _log_calls_ended(routed)
         stopped = routed.stopped
-        by_limit = cut and bool(routed.calls_ended)
         stop_sequence = routed.stop_sequence
-        has_calls = bool(routed.calls)
         if stopped:
             reasoning_text = "".join(routed.reasoning)
             text = (f"<think>{reasoning_text}</think>" if reasoning_text else "") \
@@ -11106,13 +11127,10 @@ async def _complete(
         visible, stop_sequence = apply_stop_matched(visible, stop)
         stopped = stop_sequence is not None
         if stopped:
+            reason = "stop"
             text = (f"<think>{reasoning_text}</think>" if reasoning_text else "") + visible
 
-    finish_reason = ("error" if gen_error is not None
-                     else "stop" if stopped and not by_limit
-                     else _outcome(timing.get("outcome", {}), "finish_reason", engine))
-    if has_calls and finish_reason == "stop":
-        finish_reason = "tool_calls"
+    finish_reason = "error" if gen_error is not None else reason
     outcome = _turn_outcome(gen_error, finish_reason)
     if ctx is not None:
         ctx.outcome = outcome

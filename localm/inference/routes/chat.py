@@ -474,7 +474,8 @@ def register(app: FastAPI, ctx) -> None:
                     format_text = after_think(format_text)
                 grammar = format_text
             max_tokens = max_tokens_of(req)
-            if max_tokens is None and from_tools:
+            if (max_tokens is None and from_tools
+                    and _hs._engine_reply_reserve(engine) is None):
                 chosen = await asyncio.get_running_loop().run_in_executor(
                     None, reply_limit_chosen)
                 max_tokens = None if chosen else 0

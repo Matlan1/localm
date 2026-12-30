@@ -334,7 +334,8 @@ def test_argument_spellings():
     body = '{"name": "f"}'
     assert calls_of(stream([f"{OPEN_TAG}{body}{CLOSE_TAG}"])) == [("f", {})]
     body = '{"name": "f", "arguments": [1]}'
-    assert calls_of(stream([f"{OPEN_TAG}{body}{CLOSE_TAG}"])) == []
+    [(_, call)] = stream([f"{OPEN_TAG}{body}{CLOSE_TAG}"])
+    assert call.broken and call.arguments_json() == "[1]"
 
 
 def test_a_reply_that_is_only_a_json_call_object_is_a_call():

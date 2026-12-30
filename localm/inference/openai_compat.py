@@ -107,11 +107,10 @@ def max_tokens_of(req: ChatRequest | CompletionRequest) -> Optional[int]:
 
 
 def reply_limit_chosen() -> bool:
-    """Whether somebody set the reply limit (the ``max_tokens`` setting). At its default
-    value it counts as set only while config.json holds it. Reads the config file."""
-    from localm.config import DEFAULT_CONFIG, config_key_stored, load_config
-    return (load_config()["max_tokens"] != DEFAULT_CONFIG["max_tokens"]
-            or config_key_stored("max_tokens"))
+    """Whether the reply limit (the ``max_tokens`` setting) is another than its default.
+    Reads the config file."""
+    from localm.config import DEFAULT_CONFIG, load_config
+    return load_config()["max_tokens"] != DEFAULT_CONFIG["max_tokens"]
 
 
 def logprobs_of(req: ChatRequest | CompletionRequest) -> Optional[int]:

@@ -500,10 +500,11 @@ Send the assistant message with its `tool_calls` back, followed by one `tool` me
 - At most 64 tools, with parameter schemas of 64 KB together. Names have 1 to 64 letters, digits, `_`, `-` or `.`.
 - The arguments follow the `parameters` schema. A keyword that cannot be enforced is left out.
 - **Unfinished arguments.** A model can break a call, for example with a quote it did not escape, or reach the limit inside
-  one. The call then comes with `arguments` as far as they were written, which is no valid JSON, and the reply ends with it
-  (`finish_reason` `"tool_calls"`, or `"length"` at the limit). Do not run it: check that `arguments` parses, and answer with a
-  `tool` message that says it did not. The model can then write the call again.
-- A reply ends at the 8th identical call, and at 64 calls. The calls up to there are sent.
+  one. The call then comes with `arguments` as far as they were written, which do not parse as a JSON object, and the reply
+  ends with it (`finish_reason` `"tool_calls"`, or `"length"` at the limit). A program that sees this can answer with a `tool`
+  message that says so; the model then writes the call again.
+- A reply ends at the 8th identical call, at 64 calls, and when it writes one short piece over and over for 4096 characters.
+  The calls up to there are sent.
 - With a forced call the model does not reason first.
 - `stop` applies to the text, not to calls. A call after a stop sequence is dropped.
 - A call to a function you did not offer stays in the text.
