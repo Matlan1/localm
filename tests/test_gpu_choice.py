@@ -387,6 +387,14 @@ def test_two_runtimes_that_number_the_cards_themselves_name_them_differently(pc)
     assert pc.start() == (0, None, [])
 
 
+@pytest.mark.parametrize("listed, told", [(2, None), (1, {0: A}), (None, {0: A})])
+def test_a_reading_with_one_card_where_the_runtime_lists_more_tells_nothing(monkeypatch, listed, told):
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
+    monkeypatch.setattr(discover, "list_gpus", lambda **k: ([{"index": 0, "name": A}], discover.GPU_PROBE_OK))
+    monkeypatch.setattr(discover, "native_gpu_devices", lambda: listed and [{"index": i} for i in range(listed)])
+    assert discover._cards_by_number() == told
+
+
 def test_an_order_from_outside_hides_no_card(pc, monkeypatch):
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     pc.save(main_gpu_index=1)
