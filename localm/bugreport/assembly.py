@@ -254,9 +254,10 @@ LOG_NOT_INCLUDED = "The server's log is not included: only the owner's report ca
 def build_sections(summary: str, reason: str = "",
                    error: Optional[BaseException] = None,
                    context: Optional[dict] = None) -> list:
-    """The sections (``layout.Section``) of a report, scrubbed. With ``for_owner`` False in
-    *context*, the owner-only settings are left out, and in place of the server's log
-    (recent activity, log tail, stall record) stands ``LOG_NOT_INCLUDED``."""
+    """The sections (``layout.Section``) of a report, scrubbed. With ``left_out_settings`` in
+    *context* (a collection of config keys, for a report made by somebody else than the
+    owner), those settings are left out, and in place of the server's log (recent activity,
+    log tail, stall record) stands ``LOG_NOT_INCLUDED``."""
     # The user-typed summary/reason are the only report fields not otherwise
     # scrubbed; a home path (username) or pasted credential in them would ship
     # in the uploaded body - and, via the derived title, into a PUBLIC issue.
@@ -279,11 +280,8 @@ def build_sections(summary: str, reason: str = "",
     diag = collect_diagnostics(context)
     err = _format_error(error)
 
-    others = ctx.get("for_owner") is False
-    left_out: set = set()
-    if others:
-        from localm.settings_schema import admin_only_keys
-        left_out = admin_only_keys()
+    others = ctx.get("left_out_settings") is not None
+    left_out = ctx.get("left_out_settings") or ()
     if "llama_runtime_pin" in left_out:
         diag.pop("native_runtime_pin", None)
     env_lines = _environment_lines(diag)

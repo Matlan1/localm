@@ -18,6 +18,7 @@ import localm.inference.http_server as _hs
 from localm import scopes
 from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
 from localm.inference.errors import format_localm_error
+from localm.settings_schema import admin_only_keys
 
 
 def _watchdog_probe_host(bind_host) -> str:
@@ -242,7 +243,7 @@ def register(app: FastAPI, ctx) -> None:
                 include_log=bool(body.get("include_log")), client=client,
                 stall_stacks=recent_stall_stacks(),
                 scrub=None if show is str else show, attachments=attached,
-                for_owner=_hs.caller_is_operator(request))
+                left_out_settings=None if _hs.caller_is_operator(request) else admin_only_keys())
 
         try:
             result = await _saved_report_response(_save, show, "bug report",
