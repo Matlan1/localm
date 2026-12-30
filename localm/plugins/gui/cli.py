@@ -866,10 +866,31 @@ def _model_from_settings(console, registry) -> str | None:
     return ""
 
 
+def _model_before_restart() -> dict | None:
+    """What the server this one replaces had loaded (http_server.model_for_restart), or
+    None for any other start. Removes the variable from the environment."""
+    import json
+    import os
+    from localm.inference.http_server import RESTART_MODEL_ENV
+    told = os.environ.pop(RESTART_MODEL_ENV, None)
+    if told is None:
+        return None
+    try:
+        before = json.loads(told)
+        return {"model": str(before["model"]), "loaded": before["loaded"] is True}
+    except (ValueError, TypeError, KeyError, RecursionError) as e:
+        from localm.debuglog import logger
+        logger.warning("%s cannot be read (%s); starting as set", RESTART_MODEL_ENV, e)
+        return None
+
+
 def _select_startup_model(console, model, *, no_model: bool, pull_spec,
-                          api_mode: bool):
+                          api_mode: bool, before: dict | None = None):
     """Choose the model this server starts with. Returns
     ``(registry, model, model_less)``.
+
+    *before* (_model_before_restart) comes first: the model it names as loaded, or no
+    model, also when that one cannot be loaded any more (_start_model_if_usable).
 
     --no-model: model "" and model_less True. No MODEL argument and an empty
     registry: model unchanged and model_less True. No MODEL argument otherwise:
@@ -882,7 +903,11 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
     from localm.config import load_registry
     registry = load_registry()
     model_less = False
-    if no_model:
+    if before is not None:
+        model = before["model"] if before["loaded"] else ""
+        model = model and _start_model_if_usable(model, registry, or_set=False)
+        model_less = not model
+    elif no_model:
         model_less = True
         model = ""
         console.print(_no_model_flag_hint(api_mode))
@@ -910,10 +935,10 @@ _WAIT_STEP_S = 1.0
 _PORT_UNCHOSEN_ENV = "LOCALM_PORT_UNCHOSEN"
 
 
-def _start_model_if_usable(model: str, registry) -> str:
+def _start_model_if_usable(model: str, registry, *, or_set: bool = True) -> str:
     """*model*, named on a start nobody typed, when it resolves and chat can load it.
-    Otherwise the model set to load at the start when that one can, else "" (no
-    model), with a start note."""
+    Otherwise the model set to load at the start when that one can (with *or_set*), else
+    "" (no model), with a start note."""
     from localm import startnotes
     from localm.config import load_config
     from localm.model_manager.registry import chat_load_refusal, get_operator_model_info
@@ -922,8 +947,8 @@ def _start_model_if_usable(model: str, registry) -> str:
     if (get_operator_model_info(model) is not None
             and chat_load_refusal(model, registry) is None):
         return model
-    wanted = chosen(load_config())
-    stand_in = "" if start_problem(wanted, registry) else wanted
+    wanted = chosen(load_config()) if or_set else ""
+    stand_in = "" if not wanted or start_problem(wanted, registry) else wanted
     from pathlib import Path
     model = model if model in registry else Path(model).name
     startnotes.note(
@@ -1260,6 +1285,18 @@ def _engine_factories(model, *, ctx, gpu_layers, mmproj, device):
     return _engine_for, _make_engine
 
 
+def _model_of_mmproj(named, model, registry, before: dict | None):
+    """The model --mmproj belongs to: the startup *model*, or after a restart (*before*)
+    the one *named* on the command line, which can be another one by then."""
+    if before is None or not named:
+        return model
+    import os
+    from localm.model_manager.registry import get_operator_model_info, operator_model_name
+    named = operator_model_name(named, reg=registry)
+    info = None if named in registry else get_operator_model_info(named)
+    return model if info and os.path.abspath(info[0]) == model else named
+
+
 def _apply_context_reserve(engine, tokens) -> None:
     """Make *engine*'s first load keep *tokens* of context usable, so a client
     that needs that window finds it already loaded. No effect when *engine* is
@@ -1287,6 +1324,24 @@ def _build_startup_engine(console, engine_for, model, info, *, mmproj,
         console.print(f"[yellow]Could not load model '{model}': {e}[/yellow]")
         console.print(_engine_load_failed_hint(api_mode))
         return None, True
+
+
+def _unloaded_engine(engine_for, before: dict | None, registry, own, mmproj):
+    """The unloaded Engine of the model that the server before a restart had unloaded
+    (*before*, _model_before_restart), with --mmproj when it is the model *own*. None for
+    any other start and when that model cannot be loaded any more."""
+    model = before["model"] if before and not before["loaded"] else ""
+    from localm.model_manager.registry import (chat_load_refusal, get_operator_model_info,
+                                               get_operator_model_mmproj)
+    info = get_operator_model_info(model) if model else None
+    if info is None or chat_load_refusal(model, registry) is not None:
+        return None
+    try:
+        return engine_for(model, info, (mmproj if model == own else None) or get_operator_model_mmproj(model))
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("the model %s that was unloaded before the restart is not kept: %s", model, e)
+        return None
 
 
 def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
@@ -1908,8 +1963,9 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
 
     _sync_models_folder(console)
     _record_data_folder()
+    before, named = _model_before_restart(), model
     registry, model, model_less = _select_startup_model(
-        console, model, no_model=no_model, pull_spec=pull_spec, api_mode=api_mode)
+        console, model, no_model=no_model, pull_spec=pull_spec, api_mode=api_mode, before=before)
     plan = _resolve_gui_bind(console, host, insecure=insecure)
     if model and not model_less and not startnotes.typed():
         model = _start_model_if_usable(model, registry)
@@ -1920,14 +1976,20 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     _pick_gui_port(console, plan, port)
 
     # Engine creation and app construction.
+    own = _model_of_mmproj(named, model, registry, before)
     engine_for, make_engine = _engine_factories(
-        model, ctx=ctx, gpu_layers=gpu_layers, mmproj=mmproj, device=device)
+        own, ctx=ctx, gpu_layers=gpu_layers, mmproj=mmproj, device=device)
     engine = None
     if not model_less:
         engine, model_less = _build_startup_engine(
-            console, engine_for, model, info, mmproj=mmproj, api_mode=api_mode)
+            console, engine_for, model, info, mmproj=mmproj if model == own else None,
+            api_mode=api_mode)
         _apply_context_reserve(engine, context_reserve)
-    app = _build_app(engine, make_engine, plan, api_mode=api_mode)
+    unloaded = _unloaded_engine(engine_for, before, registry, own, mmproj)
+    app = _build_app(engine or unloaded, make_engine, plan, api_mode=api_mode)
+    if unloaded is not None:
+        from localm.inference.http_server import set_active_model_aside
+        set_active_model_aside()
     installed = not model_less or bool(auto_chat_candidates(registry))
     open_url = _launch_url(app, plan.base_url, pull_spec=pull_spec, no_chat_model=not installed)
 
