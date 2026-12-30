@@ -75,7 +75,8 @@ def _llama_counts(placement):
     ([10, 20, 14], None, 1),            # the most room is left where the most is free
     ([20, 20, 20], 2, 2),               # the main card, where it is no worse
     ([20, 20, 20], 7, None),            # a main card that is not one of them says nothing
-    ([6, 20, 20], 0, "other"),          # the main card would cost layers
+    ([5.5, 20, 20], 0, "other"),        # the main card has no room for it
+    ([6, 20, 20], 0, 0),                # there it lies alone and costs no layer
 ])
 def test_the_projector_goes_on_the_card_that_leaves_the_best_placement(free, named, on):
     units = replace(_dense(n_layer=30, layer=1000 * MiB, kv=0, output=MiB, logits=MiB, reserve=GiB),

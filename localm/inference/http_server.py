@@ -2246,6 +2246,15 @@ def _switch_inconclusive_failure(name: str,
 _KEEP_FREEING: dict = {}
 
 
+def _unloaded_for_the_number(budget: switch_admission.LoadBudget) -> list:
+    """The idle models on other graphics cards that a load may unload because more than
+    ``max_resident_models`` would be loaded; [] while the number is kept."""
+    if not residency.exceeds_resident_cap(_engines_lru, budget.name, budget.resident_cap):
+        return []
+    return [n for n in _engines_lru if n in budget.elsewhere - budget.pinned
+            and _is_reusable(_engines.get(n)) and not _has_requests_in_flight(_engines[n])]
+
+
 async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
                                      budget: switch_admission.LoadBudget,
                                      decision: switch_admission.AdmissionDecision,
@@ -2300,8 +2309,7 @@ async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
         return await _switch_wait_busy_before_asking(loop, probe, budget, ask)
     models = [n for n in switch_admission.evictable_residents(budget, _engines_lru, _engines)
               if n in _engines]
-    for_number = [n for n in _engines_lru if n in budget.elsewhere - budget.pinned and _is_reusable(_engines.get(n))
-                  and _engines[n].active_requests == 0] if decision.over_cap else []
+    for_number = _unloaded_for_the_number(budget)
     busy = [n for n in models if getattr(_engines[n], "active_requests", 0) != 0]
     shared = await loop.run_in_executor(None, _shared_vram_holds)
     peers = await loop.run_in_executor(None, _peer_model_names)
@@ -2865,7 +2873,7 @@ async def _switch_confirm_before_eviction(loop, probe: switch_admission.VramProb
     if shared.busy_media:
         return switch_admission.busy_media_confirm(budget.name, list(shared.busy_media))
     return switch_admission.degraded_load_confirm(
-        budget.name, budget, after, names,
+        budget.name, budget, after, names + _unloaded_for_the_number(budget),
         shared=any(h > 0 for h in shared.holds), peers=bool(peers))
 
 

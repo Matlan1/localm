@@ -352,7 +352,7 @@ def test_another_name_from_another_runtime_is_no_missing_card(pc, slots):
 
 
 @pytest.mark.parametrize("kept, cards, ids", [
-    ({"slots": {0: "pci:03"}}, {0: "RTX 4090"}, {"ids": {0: "GPU-n"}}),
+    ({"slots": {0: "pci:03"}}, {0: "RTX 5090"}, {"ids": {0: "GPU-n"}}),
     ({"slots": {0: "pci:03"}}, {0: "Radeon 780M"}, {"slots": {0: "pci:c5"}}),
     ({"ids": {0: "GPU-n"}}, {0: "RX 9070 XT"}, {"slots": {0: "pci:03"}})])
 def test_another_card_under_another_runtime_is_not_the_chosen_one(pc, kept, cards, ids):
