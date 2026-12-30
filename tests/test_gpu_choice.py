@@ -402,6 +402,19 @@ def test_an_order_from_outside_hides_no_card(pc, monkeypatch):
     assert pc.start()[0] == 0
 
 
+def test_the_same_card_chosen_again_is_learned_again(pc):
+    pc.save(main_gpu_index=1)
+    gpu_choice.choose(1)
+    discover.settle_gpu_choice()
+    assert config.load_config()["gpu_choice"]["names"] == {"1": B}
+
+
+def test_a_card_kept_by_its_slot_alone_gets_its_name_later(pc):
+    pc.cards, pc.slots = {0: A, 1: B}, dict(SLOTS)
+    gpu_choice.choose(1, "", SLOTS[1])
+    assert pc.start() == (1, None, []) and config.load_config()["gpu_choice"]["names"] == {"1": B}
+
+
 def test_the_news_ends_with_the_choice(pc):
     pc.save(gpu_split_indices=[0, 1])
     pc.cards = {0: A}

@@ -3277,15 +3277,18 @@ def cards_to_choose() -> list:
 
 def choose_card(number: Optional[int]) -> None:
     """:func:`localm.gpu_choice.choose` for a card of :func:`cards_to_choose`, None for every card. Where
-    the numbers of the settings cannot be told now, the card is kept by its id."""
+    the numbers of the settings cannot be told now, the card is kept by its id, by a slot without the
+    name the runtime gives it."""
+    global _unclear_choice
+    _unclear_choice = None
     if number is None or _cards_by_number():
         return gpu_choice.choose(number)
     from localm.card_code import nvidia_ids
     from localm.runtime_choice import short_card
     card = next((g for g in native_gpu_devices() or [] if g["index"] == number), {})
     bus = _bus_of(card)
-    gpu_choice.choose(number, short_card(str(card.get("name") or "")),
-                      "" if bus is None else nvidia_ids().get(bus) or f"pci:{bus:02x}")
+    ident = "" if bus is None else nvidia_ids().get(bus) or f"pci:{bus:02x}"
+    gpu_choice.choose(number, "" if ident.startswith("pci:") else short_card(str(card.get("name") or "")), ident)
 
 
 def missing_cards_refusal() -> Optional[str]:

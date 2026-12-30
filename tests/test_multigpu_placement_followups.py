@@ -194,9 +194,11 @@ class TestAChosenGpuThatCannotBeUsed:
         monkeypatch.setattr(card_code, "nvidia_ids", lambda: {0x0b: "GPU-n"})
         monkeypatch.setattr(discover, "native_gpu_devices", lambda: [
             {"index": i, "name": "AMD Radeon RX 9070 XT", "device_id": f"0000:{b}:00.0"} for i, b in enumerate(("0a", "0b"))])
+        monkeypatch.setattr(discover, "_unclear_choice", [1])
         for number in (0, 1, None):
             discover.choose_card(number)
-        assert kept == [(0, "RX 9070 XT", "pci:0a"), (1, "RX 9070 XT", "GPU-n"), (None,)]
+        assert discover._unclear_choice is None
+        assert kept == [(0, "", "pci:0a"), (1, "RX 9070 XT", "GPU-n"), (None,)]
 
     @pytest.mark.parametrize("saved, planned, main", [
         (dict(main_gpu_index=1), dict(main_gpu_index=1, gpu_split_indices=[1]), 1),
