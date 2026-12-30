@@ -5200,7 +5200,7 @@ def _hang_restart_action(app) -> None:
 
     def _graceful() -> None:
         try:
-            ran.append(_do_restart(port=port, instance_id=instance_id))
+            ran.append(_do_restart(port=port, instance_id=instance_id, frozen=True))
         except Exception:
             _dbg_swallow("graceful restart during hang recovery failed; "
                          "forcing re-exec", level="warning")
@@ -6829,12 +6829,22 @@ _GUI_MOUNTED_ENV = "LOCALM_RESTART_GUI_MOUNTED"
 RESTART_MODEL_ENV = "LOCALM_RESTART_MODEL"
 
 
-def model_for_restart() -> str:
+def _load_under_way(name: Optional[str]) -> bool:
+    """Whether the model *name* is being loaded right now."""
+    return bool(name) and (name in _loads_in_flight
+                           or getattr(_engines.get(name), "loading", False) is True)
+
+
+def model_for_restart(*, failing: bool = False) -> str:
     """The chat model the server that replaces this one starts with, as JSON:
-    ``{"model": <name, "" for none>, "loaded": <bool>, "by": <this version>}``. ``loaded``
+    ``{"model": <name, "" for none>, "loaded": <bool>, "ended": <bool>, "by": <this
+    version>}``. ``loaded``
     is True for the model in use, also one whose load failed, and for one still being
     loaded; False for one that was unloaded and that a request naming no model loads again.
-    A model that is not in the registry goes by the full path of its file."""
+    A model that is not in the registry goes by the full path of its file.
+
+    With *failing* (this server crashed or froze), a model whose load was under way has
+    ``ended`` True and ``loaded`` False: the next server does not load it by itself."""
     from localm import _version
     from localm.config import load_registry
     from localm.model_manager.registry import chat_load_refusal
@@ -6844,12 +6854,13 @@ def model_for_restart() -> str:
         name = loading_model_name()
         if name and chat_load_refusal(name, registry) is not None:
             name = None
-    loaded = bool(name)
+    ended = failing and _load_under_way(name)
+    loaded = bool(name) and not ended
     name = name or _last_active_model_name or _default_model_name or ""
     if name and name not in registry:
         path = getattr(_engines.get(name), "model_path", None)
         name = os.path.abspath(path) if path else name
-    return json.dumps({"model": name, "loaded": loaded, "by": _version.AT_START})
+    return json.dumps({"model": name, "loaded": loaded, "ended": ended, "by": _version.AT_START})
 
 
 async def _follow_loaded_model() -> None:
@@ -6858,11 +6869,12 @@ async def _follow_loaded_model() -> None:
     from localm import portmux
     told = None
     while True:
-        names = (_active_model_name, loading_model_name(), _last_active_model_name, _default_model_name)
+        names = (_active_model_name, loading_model_name(), _last_active_model_name, _default_model_name,
+                 _load_under_way(_active_model_name))
         if names != told:
             try:
                 portmux.tell_watchdog(await asyncio.get_running_loop().run_in_executor(
-                    None, model_for_restart))
+                    None, functools.partial(model_for_restart, failing=True)))
                 told = names
             except Exception:
                 _dbg_swallow("the crash watchdog could not be told the loaded model",
@@ -6874,12 +6886,12 @@ async def _follow_loaded_model() -> None:
 _model_at_restart: Optional[str] = None
 
 
-def _note_loaded_model() -> None:
-    """Keep what model_for_restart says now for _set_restart_env. A restart calls this
-    before it stops or unloads anything."""
+def _note_loaded_model(frozen: bool = False) -> None:
+    """Keep what model_for_restart says now, of a server that is *frozen* or not, for
+    _set_restart_env. A restart calls this before it stops or unloads anything."""
     global _model_at_restart
     try:
-        _model_at_restart = model_for_restart()
+        _model_at_restart = model_for_restart(failing=frozen)
     except Exception:
         _model_at_restart = None
         _dbg_swallow("the loaded model could not be told to the next process; it starts as "
@@ -7020,7 +7032,8 @@ _restart_running = threading.Lock()
 
 
 def _do_restart(*, port: Optional[int] = None,
-                instance_id: Optional[str] = None, update=None, card: bool = False) -> bool:
+                instance_id: Optional[str] = None, update=None, card: bool = False,
+                frozen: bool = False) -> bool:
     """:func:`_restart_once`, one at a time. Returns False when another restart is under
     way and this one did nothing."""
     if not _restart_running.acquire(blocking=False):
@@ -7028,7 +7041,7 @@ def _do_restart(*, port: Optional[int] = None,
         _dbg.info("already restarting")
         return False
     try:
-        _restart_once(port=port, instance_id=instance_id, update=update, card=card)
+        _restart_once(port=port, instance_id=instance_id, update=update, card=card, frozen=frozen)
     finally:
         _restart_running.release()
     return True
@@ -7036,7 +7049,8 @@ def _do_restart(*, port: Optional[int] = None,
 
 @_media_runs_again()
 def _restart_once(*, port: Optional[int] = None,
-                  instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
+                  instance_id: Optional[str] = None, update=None, card: bool = False,
+                  frozen: bool = False) -> None:
     """Restart this server IN PLACE. Unload the model FIRST (clean native
     teardown, like _do_shutdown - a hard re-exec while it is loaded can segfault),
     clear the crash marker so this intentional restart is not reported as a crash,
@@ -7061,6 +7075,8 @@ def _restart_once(*, port: Optional[int] = None,
     *card* exchanges what ``card_setup`` prepared, which can take minutes; no other restart
     begins meanwhile.
 
+    *frozen*: the hang alarm restarts it (:func:`model_for_restart`, *failing*).
+
     Free VRAM is captured BEFORE the teardown below so the wait after it (once
     every native free has been issued) can confirm the releases actually landed
     before re-exec spawns a fresh worker into them. Best-effort: an
@@ -7072,7 +7088,7 @@ def _restart_once(*, port: Optional[int] = None,
         return
     from localm import bugreport as _guard_state
     armed = instance_id is not None and _guard_state.armed_instance_id() == instance_id
-    _note_loaded_model()
+    _note_loaded_model(frozen)
     _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime

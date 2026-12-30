@@ -56,7 +56,7 @@ def test_the_next_server_is_told_what_was_loaded(server, names, told):
     hs._note_loaded_model()
     hs._set_restart_env()
     assert json.loads(os.environ[hs.RESTART_MODEL_ENV]) == {
-        "model": told[0], "loaded": told[1], "by": _version.AT_START}
+        "model": told[0], "loaded": told[1], "ended": False, "by": _version.AT_START}
     hs._put_restart_env_back()
     assert {name: os.environ.get(name) for name in before} == before
 

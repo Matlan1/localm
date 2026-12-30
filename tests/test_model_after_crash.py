@@ -14,7 +14,9 @@ from types import SimpleNamespace
 import pytest
 
 import localm.inference.http_server as hs
-from localm import portmux
+from localm import portmux, startnotes
+from localm.config import save_registry, update_config
+from tests.test_gui_cli_startup_characterization import gui  # noqa: F401
 
 WATCHDOG = Path(__file__).resolve().parents[1] / "scripts" / "crash_recovery_watchdog.py"
 ALPHA = json.dumps({"model": "alpha", "loaded": True})
@@ -156,6 +158,7 @@ def test_the_server_tells_each_change_once(monkeypatch):
     monkeypatch.setattr(hs, "_engines", {})
     real = asyncio.sleep
     changes = [{}, {"_loads_in_flight": {"alpha": 1}}, {"_loads_in_flight": {}, "_active_model_name": "alpha"}, {},
+               {"_engines": {"alpha": SimpleNamespace(loading=True)}}, {"_engines": {}},
                {"_active_model_name": None, "_last_active_model_name": "alpha"}, None]
 
     async def tick(seconds):
@@ -168,6 +171,48 @@ def test_the_server_tells_each_change_once(monkeypatch):
     monkeypatch.setattr(hs.asyncio, "sleep", tick)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(hs._follow_loaded_model())
-    assert [tuple(json.loads(line).values())[:2] for line in told] == [
-        ("", False), ("alpha", True), ("alpha", True), ("alpha", False)]
+    assert [tuple(json.loads(line).values())[:3] for line in told] == [
+        ("", False, False), ("alpha", False, True), ("alpha", True, False), ("alpha", False, True),
+        ("alpha", True, False), ("alpha", False, False)]
     assert all("\n" not in line and line.isascii() for line in told)
+
+
+@pytest.mark.parametrize("failing, active, loads, engine, told", [
+    (True, None, ["alpha"], False, ("alpha", False, True)), (True, "alpha", [], True, ("alpha", False, True)),
+    (True, "alpha", ["beta"], False, ("alpha", True, False)), (True, "alpha", [], False, ("alpha", True, False)),
+    (False, None, ["alpha"], False, ("alpha", True, False)), (False, "alpha", [], True, ("alpha", True, False))])
+def test_a_load_that_was_under_way_is_told_apart(monkeypatch, failing, active, loads, engine, told):
+    save_registry({name: {"path": f"{name}.gguf", "model_type": "llm"} for name in ("alpha", "beta")})
+    monkeypatch.setattr(hs, "_active_model_name", active)
+    monkeypatch.setattr(hs, "_last_active_model_name", None)
+    monkeypatch.setattr(hs, "_loads_in_flight", dict.fromkeys(loads, 1))
+    monkeypatch.setattr(hs, "_engines", {active: SimpleNamespace(loading=engine)} if active else {})
+    assert tuple(json.loads(hs.model_for_restart(failing=failing)).values())[:3] == told
+
+
+@pytest.mark.parametrize("args", [(), ("alpha",)])
+def test_a_model_whose_load_ended_the_server_is_not_loaded_again_and_it_is_said(gui, monkeypatch, args):  # noqa: F811
+    monkeypatch.setattr(startnotes, "_notes", [])
+    for name in ("alpha", "beta"):
+        gui.register_model(name)
+    update_config(lambda c: c.update(start_model="beta"))
+    gui.mp.setenv("LOCALM_CRASH_WATCHDOG_HISTORY", "1")
+    gui.mp.setenv(hs.RESTART_MODEL_ENV, json.dumps({"model": "alpha", "loaded": False, "ended": True, "by": "1"}))
+    answers = []
+    gui.during_serve = lambda app: answers.append(hs._resolve_unnamed_model_name())
+    assert gui.invoke(*args, "--no-browser").exit_code == 0
+    assert gui.engines == [] and answers == [None], "no request that names none loads it either"
+    assert startnotes.notes() == [{"kind": "start_model_ended", "params": {"model": "alpha"}}]
+
+
+def test_a_frozen_server_restarts_as_one_that_failed(monkeypatch):
+    asked, restart = [], hs._do_restart
+    monkeypatch.setattr(hs, "_do_restart", lambda **k: asked.append(k) or False)
+    hs._hang_restart_action(SimpleNamespace(state=SimpleNamespace(instance_port=1, instance_id=None)))
+    assert [k["frozen"] for k in asked] == [True]
+    noted = []
+    monkeypatch.setattr(hs, "_note_loaded_model", lambda frozen: noted.append(frozen) or (_ for _ in ()).throw(SystemExit))
+    for frozen in (True, False):
+        with pytest.raises(SystemExit):
+            restart(frozen=frozen)
+    assert noted == [True, False]

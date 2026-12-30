@@ -877,11 +877,24 @@ def _model_before_restart() -> dict | None:
         return None
     try:
         before = json.loads(told)
-        return {"model": str(before["model"]), "loaded": before["loaded"] is True}
+        return {"model": str(before["model"]), "loaded": before["loaded"] is True,
+                "ended": before.get("ended") is True}
     except (ValueError, TypeError, KeyError) as e:
         from localm.debuglog import logger
         logger.warning("%s cannot be read (%s); starting as set", RESTART_MODEL_ENV, e)
         return None
+
+
+def _note_ended_load(model: str, registry) -> None:
+    """Say with a start note that *model* is not loaded because the server before crashed
+    or froze while it loaded it."""
+    from pathlib import Path
+
+    from localm import startnotes
+    name = model if model in registry else Path(model).name
+    startnotes.note("start_model_ended",
+                    f"localm stopped working while it loaded the model {name}; it is not loaded again",
+                    model=name)
 
 
 def _select_startup_model(console, model, *, no_model: bool, pull_spec,
@@ -890,7 +903,8 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
     ``(registry, model, model_less)``.
 
     *before* (_model_before_restart) comes first: the model it names as loaded, or no
-    model, also when that one cannot be loaded any more (_start_model_if_usable).
+    model, also when that one cannot be loaded any more (_start_model_if_usable) or when
+    the server before went down while it loaded it (_note_ended_load).
 
     --no-model: model "" and model_less True. No MODEL argument and an empty
     registry: model unchanged and model_less True. No MODEL argument otherwise:
@@ -905,6 +919,8 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
     model_less = False
     if before is not None:
         model = before["model"] if before["loaded"] else ""
+        if before["ended"]:
+            _note_ended_load(before["model"], registry)
         model = model and _start_model_if_usable(model, registry, or_set=False)
         model_less = not model
     elif no_model:
@@ -1330,7 +1346,7 @@ def _unloaded_engine(engine_for, before: dict | None, registry, own, mmproj):
     """The unloaded Engine of the model that the server before a restart had unloaded
     (*before*, _model_before_restart), with --mmproj when it is the model *own*. None for
     any other start and when that model cannot be loaded any more."""
-    model = before["model"] if before and not before["loaded"] else ""
+    model = before["model"] if before and not (before["loaded"] or before["ended"]) else ""
     from localm.model_manager.registry import (chat_load_refusal, get_operator_model_info,
                                                get_operator_model_mmproj)
     info = get_operator_model_info(model) if model else None

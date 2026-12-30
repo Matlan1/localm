@@ -9,6 +9,7 @@ import { loadAppWithPages } from "./harness.mjs";
 const NOTES = [
   { kind: "port_moved", params: { port: 8642, instead: 8643 } },
   { kind: "start_model_gone", params: { model: "old", instead: "" } },
+  { kind: "start_model_ended", params: { model: "big" } },
   { kind: "plugin_off", params: { name: "alpha" } },
 ];
 
@@ -34,10 +35,11 @@ test("each note is a card with its own words, and a plugin left off can be turne
   assert.deepEqual(cards.map((c) => c.querySelector("p").textContent), [
     "Port 8642 was taken. LocaLM is on port 8643.",
     "The model old cannot be loaded. LocaLM runs without a model.",
+    "LocaLM stopped working while it loaded the model big. The model was not loaded again.",
     "The plugin alpha ended the start and is turned off.",
   ]);
-  assert.deepEqual(cards.map(buttons), [["Dismiss"], ["Dismiss"], ["Turn on", "Dismiss"]]);
-  cards[2].querySelector("button").click();
+  assert.deepEqual(cards.map(buttons), [["Dismiss"], ["Dismiss"], ["Dismiss"], ["Turn on", "Dismiss"]]);
+  cards[3].querySelector("button").click();
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1));
   assert.deepEqual(p.sent.filter((u) => u.includes("alpha")), ["/api/plugins/alpha/enable"]);
 });
