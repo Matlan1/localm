@@ -2913,12 +2913,18 @@ _runtime_total_kept: tuple = (None, 0)
 _runtime_devices_kept: tuple = (None, [])
 
 
+def _runtime_loader():
+    """The module that loads the llama.cpp runtime and asks its probe daemon."""
+    from localm.inference.backends.llamacpp import _loader
+    return _loader
+
+
 def runtime_devices() -> list:
     """The installed llama.cpp runtime's own devices (``_loader.gpu_devices_isolated``) for what
     does not change about them. Asked once where asking opens a card (:func:`reads_from_driver`),
     then without ``free``; [] when it does not answer. Blocks."""
     global _runtime_devices_kept
-    from localm.inference.backends.llamacpp import _loader
+    _loader = _runtime_loader()
     if not reads_from_driver():
         return list(_loader.gpu_devices_isolated() or [])
     key = (_loader.runtime_identity(), _device_visibility_env())
@@ -2934,7 +2940,7 @@ def _runtime_total() -> Optional[int]:
     """The memory of the one card of the installed llama.cpp runtime as it counts it, asked
     of it once; None when it has not exactly one or does not answer. Blocks."""
     global _runtime_total_kept
-    from localm.inference.backends.llamacpp import _loader
+    _loader = _runtime_loader()
     key = (_loader.runtime_identity(), _device_visibility_env())
     if _runtime_total_kept[0] != key:
         found = _loader.gpu_memory_isolated()
@@ -2952,7 +2958,7 @@ def load_card_reading() -> Optional[dict]:
     fresh reading of the whole card is there, and in a process that has loaded the runtime. Blocks."""
     from localm import gpu_usage
     from localm.config import load_config
-    from localm.inference.backends.llamacpp import _loader
+    _loader = _runtime_loader()
     if _loader.native_lib_loaded() or not reads_from_driver():
         return None
     try:
@@ -3579,8 +3585,7 @@ def native_gpu_devices() -> Optional[list]:
     XT...") over the backend's terse name ("Vulkan0"). ``total``/``free`` are
     included only when the registry reported positive bytes - the GUI drops
     its size suffix for an absent key rather than showing "0.0 GB"."""
-    from localm.inference.backends.llamacpp import _loader
-    raw = _loader.gpu_devices_isolated()
+    raw = _runtime_loader().gpu_devices_isolated()
     if raw is None:
         return None
     out = []

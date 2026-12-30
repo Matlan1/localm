@@ -916,11 +916,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.preflight()
         self._reading_failed = False
         self._use_repaired_copy()
-        from localm.discover import left_out_note
         if self.n_gpu_layers == 0:
             self._sized_load()
             return
-        if note := left_out_note():
+        from .llamacpp._sizing import _discover_module
+        if note := _discover_module().left_out_note():
             console.print(f"[yellow]  gpu:[/yellow] {note}", highlight=False)
         from localm.inference.backends.llamacpp import _loader
         with _loader.measuring(load=True):
@@ -931,12 +931,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         layers and the checks before the model process starts. The GPUs are read once for
         all of it, before anything measures the model (``start_shared_gpu_reading``, which
         _load_native ends before it starts the model process); with *again* they are read anew."""
-        from localm.discover import end_shared_gpu_reading, start_shared_gpu_reading
         from localm.inference.backends.llamacpp import _loader
+        from .llamacpp._sizing import _discover_module
         if again:
             _loader.forget_readings()
-            end_shared_gpu_reading()
-        start_shared_gpu_reading()
+            _discover_module().end_shared_gpu_reading()
+        _discover_module().start_shared_gpu_reading()
         if self.n_gpu_layers != 0:
             self._start_probe_helper()
         # Place the draft model before the target's GPU layers are sized.

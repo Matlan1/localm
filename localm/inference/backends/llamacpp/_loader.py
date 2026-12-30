@@ -1481,6 +1481,12 @@ def forget_readings() -> None:
         _block.readings.clear()
 
 
+def _discover():
+    """The ``localm.discover`` module."""
+    from localm import discover
+    return discover
+
+
 # How long the memory of an ended daemon is waited for, how often it is looked at, and
 # how much may be missing of what was free before.
 _LEAVE_WAIT_S = 3.0
@@ -1496,7 +1502,7 @@ def leave_cards(*, now: bool = False) -> bool:
     *now*, while a :func:`measuring` block is open, which does it at its end."""
     if not _PROBE_ON_CARD or _loaded_lib is not None or (_block is not None and not now):
         return True
-    from localm import discover
+    discover = _discover()
     if not discover.reads_from_driver():
         return True
     before = dict(_PROBE_FREE_BEFORE)
@@ -1715,8 +1721,8 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
     except (TypeError, ValueError) as e:
         logger.debug("vram-probe: breakdown request not sent (%s)", e)
         return None
-    from localm import discover
     from . import _measured
+    discover = _discover()
     global _PROBE_LAST_ERROR
     card = reading_of_block(discover.load_card_reading)
     if card is not None and not _PROBE_ON_CARD and card["free"] < _measured.opened_card_bytes():
@@ -1758,7 +1764,7 @@ def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None, *,
         stop_probe_daemon()
     before: dict = {}
     if opens and not _PROBE_ON_CARD and _loaded_lib is None:
-        from localm import discover
+        discover = _discover()
         before = discover.driver_free() if discover.reads_from_driver() else {}
     with _PROBE_LOCK:
         _PROBE_LAST_ERROR = ""
