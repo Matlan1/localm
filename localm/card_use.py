@@ -44,6 +44,34 @@ def entered() -> bool:
     return _entered
 
 
+def choice() -> tuple:
+    """The cards the person chose, as the settings have them now, to compare a running engine with:
+    ``("split", cards, shares)``, without ticked cards ``("main", card)``, () for none. A card is its id
+    where ``gpu_choice`` keeps one, else its number."""
+    from localm.config import load_config
+    cfg = load_config()
+    kept = cfg.get("gpu_choice")
+    ids = kept.get("ids") if isinstance(kept, dict) else None
+    ids = ids if isinstance(ids, dict) else {}
+    split, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
+    if isinstance(split, list) and split:
+        return ("split", tuple(ids.get(str(n), n) for n in split), tuple(cfg.get("gpu_split_ratios") or ()))
+    return () if main is None else ("main", ids.get(str(main), main))
+
+
+def moved(since: object) -> bool:
+    """Whether other cards were chosen since *since*, the :func:`choice` an engine was started with;
+    False for anything else (an engine that uses no chosen card) and while the settings cannot be read."""
+    if not isinstance(since, tuple):
+        return False
+    from localm.config import ConfigReadSlow
+    try:
+        return choice() != since
+    except (ConfigReadSlow, OSError) as e:
+        logger.debug("the chosen graphics cards could not be read: %s", e)
+        return False
+
+
 def divide(need: int, free: list, shares: Optional[list], spare: int,
            layer: Optional[int] = None) -> Optional[list]:
     """How many bytes of a model of *need* bytes each card may take when an engine fills them one after

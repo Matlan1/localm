@@ -781,6 +781,14 @@ class EngineCache:
         with self._lock:
             engine = self._engines.get(name)
             if engine is not None:
+                moved = getattr(engine, "cards_moved", None)
+                if callable(moved) and moved() is True:
+                    report_progress(LOADING_MODEL_STATUS)
+                    with self._admission_lease(name):
+                        engine.unload()
+                        self._make_room_for(name)
+                    self._touch(name)
+                    return engine
                 if (getattr(engine, "loaded", True)
                         and getattr(engine, "unloading", False) is not True):
                     self._touch(name)      # already resident: never evict to reuse

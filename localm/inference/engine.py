@@ -619,6 +619,22 @@ class Engine:
                 return
             self._kept_load(self._load_locked)
 
+    def _card_choice(self) -> Optional[tuple]:
+        """``card_use.choice()``, None for an engine on the CPU or on a card of its own arguments."""
+        from localm import card_use
+        args = getattr(self, "_backend_args", None) or {}
+        device = args.get("device")
+        if args.get("n_gpu_layers") == 0 or (isinstance(device, str) and device.strip().lower() not in ("", "auto", "cuda")):
+            return None
+        return card_use.choice()
+
+    def cards_moved(self, own: int = 0) -> bool:
+        """Whether the person chose other cards since this model was loaded and no request beyond
+        *own* holds it, so that its next use loads it there. Reads the settings only."""
+        from localm import card_use
+        return (self.loaded and getattr(self, "active_requests", 0) <= own
+                and card_use.moved(getattr(self, "loaded_choice", None)))
+
     def _kept_load(self, body: Callable[[], None]) -> None:
         """Run *body*, a load of this model made under the load guard, and keep its
         outcome: a failure other than a cancel becomes this model's load notice, a
@@ -626,6 +642,7 @@ class Engine:
         live feed."""
         self.loading = True
         before = self._notice_parts()
+        chosen = self._card_choice()
         try:
             body()
         except ModelLoadCancelled:
@@ -634,6 +651,7 @@ class Engine:
             self._note_failed_load(exc, self._failed_load_fingerprint(before))
             raise
         else:
+            self.loaded_choice = chosen
             load_notices.loaded(self.display_name)
         finally:
             self.loading = False

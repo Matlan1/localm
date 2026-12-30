@@ -442,10 +442,18 @@ class SpeechEngine:
                 return False
 
 
+def _resident_is(key: tuple) -> bool:
+    """Whether the resident engine runs, is the one of *key* and is used as it is: no other graphics
+    cards were chosen since it was loaded (``card_use.moved``), or a request holds it. Call with _LOCK held."""
+    from localm import card_use
+    return (_ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive
+            and (_ENGINE.active_requests > 0 or not card_use.moved(getattr(_ENGINE, "loaded_choice", None))))
+
+
 def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
                claim: bool = False) -> SpeechEngine:
     """The resident engine for *model*, loading it first (and releasing a
-    different resident one). With *claim*, one request is counted against the
+    different resident one, or an idle one once other graphics cards were chosen). With *claim*, one request is counted against the
     engine under the module lock, so no release can close it in between; the
     caller then calls ``release()``.
 
@@ -461,7 +469,7 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
     from localm.inference.backends.llamacpp.mtmd_gen import SpeechUnavailable
     key = _file_key(model)
     with _LOCK:
-        if _ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive:
+        if _resident_is(key):
             if claim:
                 _ENGINE.claim()
             return _ENGINE
@@ -476,13 +484,15 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
         purpose="loading a speech model")
     try:
         from localm.inference.backends.llamacpp.mtmd_gen import DEFAULT_N_CTX
+        from localm import card_use
+        chosen = None if configured == 0 else card_use.choice()
         ngl, reason = _choose_gpu_layers(model, DEFAULT_N_CTX)
         if reason is not None:
             logger.warning("speech placement: %s", reason)
         from localm.inference.engine import _LOAD_LOCK
         with load_lease.bounded(_LOAD_LOCK, what="loading a speech model"):
             with _LOCK:
-                if _ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive:
+                if _resident_is(key):
                     if claim:
                         _ENGINE.claim()
                     return _ENGINE
@@ -506,6 +516,7 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
                         raise SpeechUnavailable(reason_text) from e
                     raise SpeechUnavailableError(reason_text) from e
                 _ENGINE_KEY = key
+                _ENGINE.loaded_choice = chosen
                 _livefeed.kick("speech model loaded")
                 logger.info("speech model ready: %s (%d Hz, projector on %s)", model.name,
                             _ENGINE.sample_rate, "GPU" if _ENGINE.projector_on_gpu else "CPU")

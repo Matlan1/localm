@@ -1140,6 +1140,12 @@ def _handover_exit(job: Any) -> None:
             _handover_cv.notify_all()
 
 
+def media_jobs_in_flight() -> int:
+    """How many media jobs of this process are running (:func:`media_handover_job`)."""
+    with _handover_cv:
+        return _handover_jobs
+
+
 def media_handover_job(fn: Callable[[Any], Any]) -> Callable[[Any], Any]:
     """Wrap a media job body ``fn(job)`` (image, video, music, upscale) in the
     handover accounting described above. Returns False without running *fn* when

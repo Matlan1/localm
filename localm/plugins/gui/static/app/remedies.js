@@ -530,6 +530,8 @@ export const REMEDIES = {
       "Resumed {any} (saved {path}). Continue where you left off"] },
     { "to": "said.comfyWaits", "says": [
       "Waiting for ComfyUI… ({count}s)"] },
+    { "to": "said.comfyMoves", "says": [
+      "Other graphics cards were chosen, so ComfyUI starts again on them"] },
     { "to": "said.comfyLaunch", "says": [
       "ComfyUI not running - launching: {any}"] },
     { "to": "said.comfyFolder", "says": [

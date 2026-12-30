@@ -2438,6 +2438,19 @@ def push_not_running(job, said: str) -> None:
                              owner_only=_OWNER_FACTS))
 
 
+# api_url -> the choice of cards (card_use.choice) the ComfyUI launched there by this process has.
+_launched_choice: dict[str, tuple] = {}
+
+
+def _cards_moved(api_url: str) -> bool:
+    """Whether the ComfyUI this process launched at *api_url* has other cards than the ones chosen now and
+    is idle: no other media job of this process runs and its queue is empty."""
+    from localm import card_use
+    from localm.vram import media_jobs_in_flight
+    return (card_use.moved(_launched_choice.get(api_url)) and spawned_pid(api_url) is not None
+            and media_jobs_in_flight() <= 1 and _comfy_queue_lists(api_url) == (False, False))
+
+
 def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
                  wait_seconds: Optional[int] = None,
                  launch_cmd: Optional[str] = None,
@@ -2453,6 +2466,9 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
     *launch_cmd* / *workdir* let a caller pass per-plugin config; when not given
     they fall back to the global ``comfy_launch_cmd`` / ``comfy_workdir`` config
     keys (kept for callers not yet migrated to per-plugin config).
+
+    A ComfyUI localm launched that is idle is started again once other graphics cards
+    were chosen (``_cards_moved``).
 
     Returns (ok, message); the message explains what to configure when
     nothing could be launched, and is a ``ComfyNotRunning`` whenever ok is False.
@@ -2470,7 +2486,7 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
                 pass
 
     api_url = (api_url or default_api_url()).rstrip("/")
-    if comfy_device_error(api_url) is None:
+    if comfy_device_error(api_url) is None and not _cards_moved(api_url):
         if is_comfy_confirmed(api_url):
             return True, _running_note(api_url)
         if _comfy_alive(api_url):
@@ -2488,7 +2504,8 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
         if device_error is not None and spawned_pid(api_url) is None:
             clear_comfy_device_error(api_url)
             device_error = None
-        if device_error is None and (is_comfy_confirmed(api_url) or _comfy_alive(api_url)):
+        moved = _cards_moved(api_url)
+        if device_error is None and not moved and (is_comfy_confirmed(api_url) or _comfy_alive(api_url)):
             mark_comfy_alive(api_url)
             return True, "ComfyUI is running."
         spent = 0.0
@@ -2496,13 +2513,18 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
             recovery_started = time.monotonic()
             if device_error is not None:
                 reason = f"a job hit a GPU error: {device_error}"
+            elif moved:
+                reason = ""
             else:
                 reason = comfy_failure_detail(api_url, timeout=_RECOVERY_PROBE_S)
                 if reason is None:
                     mark_comfy_alive(api_url)
                     return True, "ComfyUI is running."
-            _say(OwnerText(f"The ComfyUI localm launched stopped working ({reason}); "
-                           "restarting it.", "ComfyUI stopped working; restarting it."))
+            if moved and not reason:
+                _say("Other graphics cards were chosen, so ComfyUI starts again on them.")
+            else:
+                _say(OwnerText(f"The ComfyUI localm launched stopped working ({reason}); "
+                               "restarting it.", "ComfyUI stopped working; restarting it."))
             stopped, message = _stop_own_comfy_for_relaunch(api_url)
             if not stopped:
                 return False, message
@@ -2735,7 +2757,9 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     else:
         _popen_kw["start_new_session"] = True
     began = _t.time()
+    from localm import card_use
     try:
+        _launched_choice[api_url] = card_use.choice()
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
                          env=comfy_child_env(cfg),
                          stdout=launch_out,
@@ -3716,9 +3740,9 @@ def interrupt_comfy(api_url: str) -> bool:
     return ok
 
 
-def _comfy_queue_lists(api_url: str, prompt_id: str) -> Optional[tuple[bool, bool]]:
-    """``(running, pending)``: whether ``GET /queue`` lists *prompt_id* as
-    running and as pending, or None when the queue cannot be read."""
+def _comfy_queue_lists(api_url: str, prompt_id: Optional[str] = None) -> Optional[tuple[bool, bool]]:
+    """``(running, pending)``: whether ``GET /queue`` lists *prompt_id* (None: any
+    job) as running and as pending, or None when the queue cannot be read."""
     try:
         req = urllib.request.Request(_comfy_route(api_url, "/queue"))
         with _comfy_urlopen(req, timeout=10) as response:
@@ -3729,7 +3753,7 @@ def _comfy_queue_lists(api_url: str, prompt_id: str) -> Optional[tuple[bool, boo
         return None
 
     def _listed(key: str) -> bool:
-        return any(len(item) > 1 and item[1] == prompt_id
+        return any(prompt_id is None or len(item) > 1 and item[1] == prompt_id
                    for item in (queue.get(key) or []))
 
     return _listed("queue_running"), _listed("queue_pending")

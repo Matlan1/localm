@@ -2282,7 +2282,9 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
     and the failure is reported (``last_error()``, a WARNING); a failed load is
     latched for that ``embedding_model`` value. An unreadable config.json, or a
     config read that is slow on the event loop (``ConfigReadSlow``), keeps the
-    loaded embedder; with none loaded, ``ConfigReadSlow`` propagates.
+    loaded embedder; with none loaded, ``ConfigReadSlow`` propagates. A loaded
+    embedder no request holds is replaced the same way once other graphics cards
+    were chosen (``card_use.moved``).
 
     *on_progress*, if given, receives coarse human-readable stage announcements
     (resolving/downloading/evicting/loading/ready). A cold first load can span
@@ -2320,9 +2322,11 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                     logger.debug("embedder: the config read was slow (%s); keeping "
                                  "the loaded embedding model", slow)
                 return _EMBEDDER
-            if configured == getattr(_EMBEDDER, "loaded_spec", None):
+            from localm import card_use
+            moving = card_use.moved(getattr(_EMBEDDER, "loaded_choice", None)) and not _in_flight(_EMBEDDER)
+            if not moving and configured == getattr(_EMBEDDER, "loaded_spec", None):
                 return _EMBEDDER
-            if _loaded_embedder_is(configured):
+            if _loaded_embedder_is(configured) and not moving:
                 return _EMBEDDER
             if _LOAD_FAILED_SPEC == configured:
                 return _EMBEDDER
@@ -2378,6 +2382,8 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
         lease = load_lease.acquire(load_lease.lease_keys(n_gpu_layers=intent_ngl),
                                    purpose="loading the embedding model")
         try:
+            from localm import card_use
+            chosen = card_use.choice()
             # OUTSIDE _LOCK: this blocks on the cross-thread eviction round trip.
             # Another thread may reach the same window and run its own swap check;
             # evict_chat_for_embedder() and decide_embedder_swap() are idempotent,
@@ -2435,6 +2441,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                                 "pairs (POST /v1/rerank). Choose an embedding model "
                                 "for embedding_model.")
                         new.loaded_spec = cur_spec
+                        new.loaded_choice = chosen if intent_ngl else None
                         retired, _EMBEDDER = _EMBEDDER, new
                         # getattr, not attribute access: this line runs inside the
                         # try, so anything it raised would be caught as a LOAD
@@ -2443,9 +2450,12 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                                     path, new.dim,
                                     pooling_name(getattr(new, "effective_pooling", None)))
                         if retired is not None:
-                            logger.info("embedding_model changed from %s to %s: "
-                                        "switched the embedding model",
-                                        getattr(retired, "loaded_spec", None), cur_spec)
+                            if getattr(retired, "loaded_spec", None) == cur_spec:
+                                logger.info("other graphics cards were chosen: the embedding model runs there now")
+                            else:
+                                logger.info("embedding_model changed from %s to %s: "
+                                            "switched the embedding model",
+                                            getattr(retired, "loaded_spec", None), cur_spec)
                         _LAST_ERROR = None
                         load_notices.loaded(str(cur_spec))
                         _emit_stage(on_progress, f"Ready ({new.dim}-dim).")
