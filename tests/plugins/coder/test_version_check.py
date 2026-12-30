@@ -357,3 +357,19 @@ def test_no_compiler_is_started_on_a_source_that_names_a_share(tmp_path, monkeyp
     assert bool(calls) is runs
     assert (note is None) if runs else (
         "was not run on a.cpp" in note and "(\\\\localhost\\no-such-share)" in note)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
+def test_a_macro_of_the_compile_command_that_names_a_share_stops_the_check(tmp_path, monkeypatch):
+    ctx = _cpp_project(tmp_path, "17")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([{
+        "directory": str(tmp_path), "file": "a.cpp",
+        "arguments": ["g++", '-DH="//localhost/no-such-share/x.h"', "-c", "a.cpp"]}]), encoding="utf-8")
+    monkeypatch.setattr(LanguageContext, "tool",
+                        lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
+    calls = []
+    monkeypatch.setattr(versioncheck, "_run", lambda argv, **kwargs: calls.append(argv) or (0, ""))
+
+    note = versioncheck.version_note("cpp", tmp_path / "a.cpp", "#include H\n", ctx)
+
+    assert not calls and "(\\\\localhost\\no-such-share)" in note, note

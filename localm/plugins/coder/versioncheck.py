@@ -498,8 +498,10 @@ def _c_family_note(language: str, path: Path, text: str,
     if entry is not None:
         extra += _entry_flags(entry, ctx.cwd)
     if os.name == "nt":
+        # A macro the compile command defines can name a share for an include.
+        defined = "".join(f"#define {flag[2:]}\n" for flag in extra if flag.startswith("-D"))
         shares = _shares_reached(
-            [text, *([before] if before else [])], path.parent,
+            [text, defined, *([before] if before else [])], path.parent,
             [Path(flag[len(prefix):]) for flag in extra
              for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)],
             ctx.cwd, language == "cpp", allowed_shares(str(path)))
