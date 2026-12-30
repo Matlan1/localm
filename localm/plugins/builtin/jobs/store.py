@@ -560,15 +560,12 @@ class JobStore:
             import shutil
             try:
                 folder = self._result_dir(job_id)
-            except ValueError:
-                folder = None        # an id that names no folder has no results
-            if folder is not None and folder.is_dir():
-                try:
+                if folder.is_dir():
                     shutil.rmtree(folder)
-                except OSError as e:
-                    raise ResultsKept(
-                        f"The job was not removed: its saved results could not be deleted "
-                        f"({e.filename or folder}: {e.strerror or e}).") from e
+            except (OSError, ValueError) as e:
+                raise ResultsKept(
+                    f"The job was not removed: its saved results could not be deleted "
+                    f"({getattr(e, 'filename', None) or job_id}: {getattr(e, 'strerror', None) or e}).") from e
             del jobs[job_id]
             self._write_all(jobs, extras)
         return True

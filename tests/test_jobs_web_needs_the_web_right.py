@@ -97,3 +97,20 @@ def test_job_run_and_job_results_say_that_there_was_no_web(home, monkeypatch):
     assert ran.exit_code == 0 and shown.exit_code == 0, ran.output + shown.output
     assert cli.NO_WEB_RIGHT in ran.output
     assert cli.NO_WEB_RIGHT in shown.output
+
+
+def test_a_running_server_does_not_ask_for_tools_for_a_key_without_web(web, monkeypatch):
+    from types import SimpleNamespace
+
+    from localm.inference import http_server as hs
+    asked = []
+    monkeypatch.setattr(hs, "_server_loop", SimpleNamespace(is_running=lambda: True))
+    monkeypatch.setattr(hs, "plan_capability_route",
+                        lambda model, messages, required, **kw: asked.append(list(required)) or SimpleNamespace(
+                            resolved=None, suggested=None, routed=False))
+    live = object()
+
+    assert runner._served_engine(_job(_key("jobs", "chat")), live) is live
+    assert runner._served_engine(_job(_key("jobs", "chat", "web")), live) is live
+
+    assert asked == [[], ["tool_use"]]

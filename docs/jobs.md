@@ -79,8 +79,8 @@ If LocaLM was not running when a job was due, the job runs once after the next s
 ## Chat jobs and the web
 
 A chat job may search the web and read pages without asking, also when **Network access** is set to **Ask first**. It cannot when
-network access is off, or when the key that created the job lacks `web`; its result then says so. The limit is **Web lookups
-per message**, 20 by default.
+network access is off. It cannot either when the key that created the job lacks `web`, and its result then says so. The limit is
+**Web lookups per message**, 20 by default.
 
 Its search words go to the services you chose, or only to Wikipedia if you have not chosen any. Each result says who
 answered. See [search services](network.md#the-search-services).

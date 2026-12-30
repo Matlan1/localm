@@ -5,6 +5,7 @@ in the store, on the command line and over HTTP."""
 from __future__ import annotations
 
 import shutil
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -71,3 +72,28 @@ def test_delete_over_http_answers_409_and_keeps_the_job(jobs_app, monkeypatch): 
         assert gone.status_code == 409, gone.text
         assert "was not removed" in gone.json()["detail"]
         assert client.get(f"/api/jobs/{jid}").status_code == 200
+
+
+def test_a_key_is_told_no_folder_when_the_coder_cannot_remove_a_job(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from localm.inference import http_server as hs
+    from localm.plugins.builtin.coder import plug
+    from localm.plugins.coder import schedules as coder_schedules
+
+    monkeypatch.setattr(hs, "caller_grants", lambda request, scope: True)
+    monkeypatch.setattr(hs, "caller_is_operator", lambda request: False)
+    monkeypatch.setattr(coder_schedules, "jobs_active", lambda: True)
+    request = SimpleNamespace(state=SimpleNamespace(coder_session=SimpleNamespace(schedules=object())))
+    held = str(Path.home() / "localm-data" / "jobs" / "results" / "abc")
+
+    def refuse(_schedules):
+        raise ResultsKept(f"The job was not removed: its saved results could not be deleted ({held}: in use).")
+
+    with pytest.raises(plug.HTTPException) as said:
+        asyncio.run(plug._on_schedules(request, refuse))
+
+    assert said.value.status_code == 500
+    assert "was not removed" in said.value.detail
+    assert str(Path.home()) not in said.value.detail

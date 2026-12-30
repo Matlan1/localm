@@ -106,11 +106,17 @@ def is_data_entry(name: str) -> bool:
 
 def is_secret_entry(rel: str) -> bool:
     """Whether *rel*, a path below a data folder with either slash, is an entry of
-    SECRET_ENTRIES, lies in one, is a copy localm writes beside such a file
-    (.bak, .tmp), or lies in the data copy made before a downgrade."""
+    SECRET_ENTRIES, lies in one, or is a copy localm writes beside such a file
+    (.bak, .tmp)."""
     low = rel.replace("\\", "/").lower()
-    return low.startswith(_DATA_COPIES) or any(low == name or low.startswith(name + "/")
+    return any(low == name or low.startswith(name + "/")
                or "." in name and low.startswith(name + ".") for name, _ in SECRET_ENTRIES)
+
+
+def in_data_copy(rel: str) -> bool:
+    """Whether *rel*, a path below a data folder with either slash, lies in a copy of the
+    data folder made before a downgrade."""
+    return rel.replace("\\", "/").lower().startswith(_DATA_COPIES)
 
 
 def secret_entries_in(names) -> set:

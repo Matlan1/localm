@@ -4,10 +4,12 @@ Knowledge by the owner only."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from localm import runtime_location, updater
-from localm.rag.store import ConfinementError, confine_index_path, indexing_policy
+from localm.rag.store import Collection, ConfinementError, confine_index_path, indexing_policy
 from localm.update_mechanism import mover
 
 
@@ -73,3 +75,26 @@ def test_another_file_of_the_data_folder_stays_addable(home):
     note.write_text("x", encoding="utf-8")
 
     assert confine_index_path(note, _policy(home.parent)) == note.resolve()
+
+
+def _added(name, folder, policy, **who):
+    collection = Collection(name)
+    collection.add_paths([str(folder)], policy=policy, **who)
+    return sorted(Path(doc["path"]).name for doc in collection.detail()["docs"])
+
+
+def test_the_owner_s_folder_add_takes_the_copy_in(home):
+    copy = _copy_before_a_downgrade(home)
+
+    names = _added("mine-all", copy, _policy(home.parent, owner=True))
+
+    assert {"note.md", "chunks.jsonl", "config.json", "jobs.json"} <= set(names), names
+
+
+def test_another_key_s_search_shows_nothing_of_a_copy_the_owner_added(home):
+    copy = _copy_before_a_downgrade(home)
+    collection = Collection("shared")
+    collection.add_paths([str(copy / "memory" / "note.md")], policy=_policy(home.parent, owner=True))
+    assert collection.query("note", k=5)
+
+    assert Collection("shared").open_view("a" * 64).query("note", k=5) == []
