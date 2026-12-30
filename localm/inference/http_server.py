@@ -4005,13 +4005,7 @@ def _release_reader_of_all() -> Callable[[], Optional[int]]:
     (``localm.vram.cards_of``), of the cards chosen now where those are not known."""
     from localm.vram import cards_of, live_free_on
     loaded = [e for e in (*_engines.values(), _engine) if getattr(e, "loaded", False) and not _holds_no_vram(e)]
-    cards = cards_of(*loaded, *_side_models())
-    return _free_of_the_choice if cards is None else live_free_on(cards)
-
-
-def _free_of_the_choice() -> Optional[int]:
-    """The free bytes of the cards chosen now, as the last probe or a new one gives them."""
-    return _discover_module().vram_capacity().get("free")
+    return live_free_on(cards_of(*loaded, *_side_models()))
 
 
 async def unload_all_models(*, force: bool = False, media: bool = False,

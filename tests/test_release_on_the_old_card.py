@@ -307,6 +307,15 @@ def test_a_model_that_follows_the_choice_waits_only_for_a_card_it_goes_on_again(
     assert not engine.loaded and pc.waited == 0 and bool(pc.readings) is reads
 
 
+def test_the_card_a_model_goes_on_again_is_waited_for_although_another_one_is_free_already(computer, monkeypatch):
+    pc = computer()
+    pc.later = {1: 1}
+    monkeypatch.setattr(card_use, "choice", lambda: ("main", 1))
+    split = SimpleNamespace(load_gpu_index=None, applied_gpu_split={"devices": [{"index": 0}, {"index": 1}]})
+    Engine._unload_for_the_move(pc.model("m", 0, 1, _backend=split, loaded_choice=("split", (0, 1), ())))
+    assert pc.waited == pytest.approx(1, abs=0.2)
+
+
 def test_a_model_on_the_processor_moves_without_a_reading(computer, monkeypatch):
     pc = computer()
     monkeypatch.setattr(card_use, "choice", lambda: ("main", 1))

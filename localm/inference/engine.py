@@ -698,12 +698,14 @@ class Engine:
             load_lease.release(keys)
 
     def _unload_for_the_move(self) -> None:
-        """:meth:`unload`, then wait until the cards this model lay on that are among those chosen now
-        have its memory again (``localm.vram.unload_and_wait``)."""
+        """:meth:`unload`, then wait until the cards this model lay on have its memory again
+        (``localm.vram.unload_and_wait``) when one of them is among those chosen now; of a load that says
+        what it put on each card, only those that are."""
         from localm import card_use
         from localm.vram import cards_in, cards_of, unload_and_wait
+        exact = getattr(getattr(self, "_backend", None), "applied_gpu_split", None)
         cards = (None if getattr(self, "cpu_only_load", False) is True
-                 else cards_of(self, among=cards_in(card_use.choice())))
+                 else cards_of(self, among=cards_in(card_use.choice()) if exact else None))
         if cards is None or card_use.apart(self.loaded_choice):
             self.unload()
         else:
