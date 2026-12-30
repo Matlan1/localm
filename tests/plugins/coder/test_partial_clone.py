@@ -149,3 +149,40 @@ def test_a_git_that_cannot_be_kept_from_downloading_asks(clone, monkeypatch):
     assert len(prompts) == 1
     assert _missing(clone) == 1
     assert not refused.ok and "asks first" in refused.output
+
+
+def test_a_piped_command_that_was_left_without_objects_asks_the_next_time(clone, monkeypatch):
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    agent = _agent(clone)
+    prompts = _answer(monkeypatch, "n")
+
+    _run(agent, "git log -p | sort")
+    assert prompts == []
+    _run(agent, "git log -p | sort")
+
+    assert len(prompts) == 1
+    assert _missing(clone) == 1
+
+
+def test_a_command_that_hides_its_errors_asks_at_once(clone, monkeypatch):
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    agent = _agent(clone)
+    prompts = _answer(monkeypatch, "n")
+
+    _run(agent, "git log -p 2>nul" if os.name == "nt" else "git log -p 2>/dev/null")
+
+    assert len(prompts) == 1
+    assert _missing(clone) == 1
+
+
+def test_git_status_does_not_download_with_an_older_git(clone, monkeypatch):
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    monkeypatch.setattr(git_tools, "_stops_lazy_fetch", lambda: False)
+    monkeypatch.setattr(git_tools, "_read_env", lambda: None)
+    _git(clone, "reset", "-q", "--soft", "HEAD~1")
+    _git(clone, "mv", "a.txt", "b.txt")
+
+    result = git_tools.tool_git_status(clone)
+
+    assert result.ok, result.output
+    assert _missing(clone) == 1

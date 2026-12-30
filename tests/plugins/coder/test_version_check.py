@@ -281,29 +281,45 @@ def test_a_deeply_nested_compile_commands_file_is_ignored(tmp_path):
 @pytest.mark.parametrize("source", [
     '#include "\\\\host\\share\\x.h"\n',
     "#include <//host/share/x.h>\n",
+    "#include/**/<//host/share/x.h>\n",
     "  # include \\\n\"//host/share/x.h\"\n",
     "%:include \"//host/share/x.h\"\n",
-    "#define H \\\\host\\share\\x.h\n#include H\n",
-    '#if __has_include("//host/share/x.h")\n#endif\n',
-    '_Pragma("GCC dependency \\"//host/share/x\\"")\n#pragma GCC dependency "//host/share/x"\n',
+    '??=include "??/??/host??/share??/x.h"\n',
     '#include "near.h"\n',
+    '#include/**/"near.h"\n',
+    '/**/#include "near.h"\n',
+    '#/**/include "near.h"\n',
+    '\f#include "near.h"\n',
+    '#include /* a\n comment */ "near.h"\n',
     "#include <far.h>\n",
+    '#include "marked.h"\n',
+    "#define H \"near.h\"\n#include H\n",
+    "#include HEADER\n",
+    '#if __has_include(<//host/share/x.h>)\n#endif\n',
+    '#if __has_include(PATH)\n#endif\n',
+    '#pragma GCC dependency "//host/share/x"\n',
+    '_Pragma("GCC dependency \\"x\\"")\n',
+    'const char *a = R"(/*)";\n#include "//host/share/x.h"\n/**/\n',
 ])
 def test_a_source_that_leads_to_another_computer_is_told_apart(tmp_path, source):
     (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    (tmp_path / "marked.h").write_text('\ufeff#include "near.h"\n', encoding="utf-8")
     (tmp_path / "inc").mkdir()
     (tmp_path / "inc" / "far.h").write_text('#include <\\\\host\\share\\x.h>\n', encoding="utf-8")
 
-    assert versioncheck._reaches_another_computer(source, tmp_path, [tmp_path / "inc"], tmp_path)
+    assert versioncheck._reaches_another_computer([source], tmp_path, [tmp_path / "inc"], tmp_path, True)
 
 
 def test_an_ordinary_source_does_not_lead_to_another_computer(tmp_path):
     (tmp_path / "a.h").write_text('#include "b.h"\n// see docs/x\n', encoding="utf-8")
     (tmp_path / "b.h").write_text('#include "a.h"\n#endif //A_H\n', encoding="utf-8")
-    source = ('#include <stdio.h>\n#include "a.h"\n// TODO/FIXME\nconst char *u = "http://host/x";\n'
-              'const char *c = "//";\nconst char *d = "// a/b";\n')
+    source = ('#include <stddef.h> // https://example.com/docs/\n#include "a.h"\n'
+              '#define HOMEPAGE "https://example.com/"\n#define MARK "//"\n// TODO/FIXME\n'
+              'int n = 1\'000\'000; /* #include "//host/share/x.h" */\n// #include "//host/share/x.h"\n'
+              'const char *u = "#include //host/share/x";\n#if a < b && c > 0\n#endif\n'
+              'const char *r = R"(\n#include "//host/share/x.h"\n)";\n')
 
-    assert not versioncheck._reaches_another_computer(source, tmp_path, [], tmp_path)
+    assert not versioncheck._reaches_another_computer([source], tmp_path, [], tmp_path, True)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")

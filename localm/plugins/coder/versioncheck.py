@@ -357,25 +357,96 @@ def _gcc_errors(output: str) -> list[tuple[int, str]]:
     return [(int(m.group("line")), m.group("msg").strip()) for m in _GCC_ERROR.finditer(output)]
 
 
-# A quoted or angle-bracket name that starts with two slashes and a host, and the same
-# anywhere on a preprocessor line.
-_NAMES_SHARE = re.compile(r'["<][\\/]{2}[^\\/\s"<>]+[\\/]|^[ \t]*(?:#|%:|\?\?=)[^\n]*?[\\/]{2}[^\\/\s"<>]+[\\/]', re.MULTILINE)
-_INCLUDED = re.compile(r'^[ \t]*(?:#|%:|\?\?=)[ \t]*(?:include(?:_next)?|embed|import)\b[ \t]*["<]([^">\n]+)[">]', re.MULTILINE)
-_LINE_SPLICE = re.compile(r"(?:\\|\?\?/)[ \t]*\r?\n")
+# What a compiler reads before it looks for directives: trigraphs, joined lines, then
+# comments, outside raw strings, character and string literals and numbers.
+_TRIGRAPHS = {"??=": "#", "??/": "\\", "??'": "^", "??(": "[", "??)": "]", "??!": "|", "??<": "{", "??>": "}", "??-": "~"}
+_LINE_SPLICE = re.compile(r"\\[ \t\f\v]*\r?\n")
+_PIECE = re.compile(
+    r"""(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"""
+    r"""|(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\(.*?\)(?P=mark)")"""
+    r"""|(?P<quoted>"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)"""
+    r"""|(?P<number>(?<![\w.])\.?\d(?:[eEpP][+-]|'?[\w.])*)"""
+    r"""|(?P<angle><[^<>\n]*>)""", re.DOTALL)
+_PLAIN_PIECE = re.compile(_PIECE.pattern.replace(r"""(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\(.*?\)(?P=mark)")|""", ""), re.DOTALL)
+# The end of a line after which "<...>" is a file name.
+_BEFORE_A_NAME = re.compile(r"(?:^[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:include(?:_next)?|import|embed)|__has_(?:include(?:_next)?|embed)[ \t]*\()[ \t\f\v]*\Z")
+_DIRECTIVE = re.compile(r"^[ \t\f\v\r]*(?:#|%:)[ \t\f\v]*(\w*)(.*)$")
+_HAS_FILE = re.compile(r"__has_(?:include(?:_next)?|embed)\s*\(\s*(.*)")
+_FILE_NAME = re.compile(r'"([^"]*)"|<([^>]*)>')
+# Two slashes and a host, quoted or in angle brackets.
+_NAMES_SHARE = re.compile(r'["<][ \t]*[\\/]{2}[^\\/\s"<>]+[\\/]')
 
 
-def _reaches_another_computer(text: str, folder: Path, includes: list[Path], root: Path) -> bool:
-    """Whether a compiler given *text* in *folder* with the include folders *includes*
-    would open a path on another computer: *text*, or a file it includes from these
-    folders, names one, or such a file is a link that leads there."""
-    pending = [(text, folder)]
+def _code_lines(text: str, cpp: bool) -> list[str]:
+    """The logical lines of *text* as a compiler sees them: trigraphs replaced, continued
+    lines joined, each comment a space. With *cpp* a raw string is one piece."""
+    text = re.sub(r"\?\?[=/'()!<>-]", lambda m: _TRIGRAPHS[m.group()], text.lstrip("\ufeff"))
+    text = _LINE_SPLICE.sub("", text.replace("\r\n", "\n"))
+    pieces = _PIECE if cpp else _PLAIN_PIECE
+    done: list[str] = []
+    line = ""
+    at = 0
+    while at < len(text):
+        found = pieces.search(text, at)
+        plain = text[at:found.start() if found else len(text)]
+        *whole, line = (line + plain).split("\n")
+        done += whole
+        if found is None:
+            break
+        at = found.end()
+        if found.lastgroup == "comment":
+            line += " "
+        elif found.lastgroup == "angle" and not _BEFORE_A_NAME.search(line):
+            line += "<"
+            at = found.start() + 1
+        elif found.lastgroup == "raw":
+            line += '""'
+        else:
+            line += found.group()
+    return [*done, line]
+
+
+def _included(text: str, cpp: bool) -> Optional[list[str]]:
+    """The files *text* has a compiler open or look for, or None when one of them is on
+    another computer or cannot be told from the text (a macro names it)."""
+    lines = _code_lines(text, cpp)
+    if any("_Pragma" in line for line in lines) and any("dependency" in line for line in lines):
+        return None
+    names: list[str] = []
+    for line in lines:
+        directive = _DIRECTIVE.match(line)
+        if directive is None:
+            continue
+        word, rest = directive.group(1), directive.group(2).strip()
+        if _NAMES_SHARE.search(rest):
+            return None
+        asked = [rest] if word in ("include", "include_next", "import", "embed") else _HAS_FILE.findall(rest)
+        if word == "pragma" and "dependency" in rest:
+            asked = [rest.split("dependency", 1)[1].strip()]
+        for one in asked:
+            name = _FILE_NAME.match(one)
+            if name is None:
+                return None
+            named = name.group(1) if name.group(1) is not None else name.group(2)
+            if re.match(r"[ \t]*[\\/]{2}", named):
+                return None
+            names.append(named)
+    return names
+
+
+def _reaches_another_computer(texts: list[str], folder: Path, includes: list[Path], root: Path, cpp: bool) -> bool:
+    """Whether a compiler given one of *texts* in *folder* with the include folders
+    *includes* would open a path on another computer, or might: a text, or a file it
+    includes from these folders, names one, has a macro name the file, or such a file is
+    a link that leads there."""
+    pending = [(text, folder) for text in texts]
     seen: set[str] = set()
     while pending:
         source, here = pending.pop()
-        joined = _LINE_SPLICE.sub("", source)
-        if _NAMES_SHARE.search(joined):
+        names = _included(source, cpp)
+        if names is None:
             return True
-        for name in _INCLUDED.findall(joined):
+        for name in names:
             for base in (here, *includes):
                 target = os.path.join(base, name)
                 if target in seen:
@@ -386,7 +457,7 @@ def _reaches_another_computer(text: str, folder: Path, includes: list[Path], roo
                     return True
                 try:
                     if os.path.isfile(real):
-                        pending.append((Path(real).read_text(encoding="utf-8", errors="replace"),
+                        pending.append((Path(real).read_text(encoding="utf-8-sig", errors="replace"),
                                         Path(real).parent))
                 except OSError as e:
                     # The compiler cannot read it either.
@@ -411,10 +482,13 @@ def _c_family_note(language: str, path: Path, text: str,
     if entry is not None:
         extra += _entry_flags(entry, ctx.cwd)
     if os.name == "nt" and _reaches_another_computer(
-            text, path.parent, [Path(flag[len(prefix):]) for flag in extra
-                                for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)], ctx.cwd):
-        return (f"[syntax check] {Path(exe).stem} was not run on {path.name}: it, or a file it includes, "
-                "names a path on another computer, which the compiler would open.")
+            [text, *([before] if before else [])], path.parent,
+            [Path(flag[len(prefix):]) for flag in extra
+             for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)],
+            ctx.cwd, language == "cpp"):
+        return (f"[syntax check] {Path(exe).stem} was not run on {path.name}: an include in it, or in a "
+                "file it includes, names a path on another computer or a macro, and the compiler would "
+                "open what it names.")
     lang_flag = "c++" if language == "cpp" else "c"
 
     def compile_for(standard: str, source: str = text) -> tuple[list[tuple[int, str]], bool]:

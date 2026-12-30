@@ -2251,7 +2251,7 @@ class _ExecutionMixin:
         except Exception as e:
             result = ToolResult.error(f"Tool error: {e}")
         duration_s = time.monotonic() - t_start
-        if args.get("_offline_git") and not result.ok:
+        if args.get("_offline_git") and "git" in str(args.get("command", "")).lower():
             result = self._with_objects_left_out(call, result)
         if finds_nothing and result.changes:
             result = ToolResult.error(
@@ -3733,9 +3733,13 @@ class _ExecutionMixin:
             return False
         if command in getattr(self, "_needs_git_objects", ()):
             return False
-        if "git" in command:
-            from ..tools.git import downloads_unasked
+        if "git" in command.lower():
+            from localm.netpolicy import network_mode
+            from ..tools.git import downloads_unasked, partial_clone
             if downloads_unasked(self.cwd):
+                return False
+            # A redirected error output would hide that git left objects out.
+            if re.search(r"2>|&>|\|&|\*>", command) and network_mode() != "allow" and partial_clone(self.cwd):
                 return False
         from ..project_config import load_project_config
         try:

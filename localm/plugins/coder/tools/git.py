@@ -429,6 +429,9 @@ def tool_git_status(cwd: Path, _restricted: bool = False) -> ToolResult:
     if refused is not None:
         return refused
     args = ["status", "--short", "--branch"]
+    # Finding renames reads file contents.
+    if downloads_unasked(cwd):
+        args.append("--no-renames")
     extra: dict = {}
     if _restricted:
         words = _restricted_words(_project_prefix(cwd))
