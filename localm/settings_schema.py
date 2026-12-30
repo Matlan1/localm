@@ -597,7 +597,7 @@ CORE_FIELDS: list = [
     SettingField("max_tokens", Widget.NUMBER, "Max tokens per reply",
                  "The longest reply, in tokens. Thinking counts too, so models that think need "
                  "plenty of room. It stops runaway replies and is not a target. 0 is no limit. "
-                 "For programs that use tools it counts only when it is changed.",
+                 "Programs that use tools: only when changed.",
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("chat_tool_grammar", Widget.TOGGLE,
                  "Keep tool calls in the chat correctly formatted",
