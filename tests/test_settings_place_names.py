@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Every "Settings > Page > Place" a text names exists on the GUI Settings page.
 
-Scans the string literals and comments of every tracked ``localm/**/*.py`` file,
+Scans the string literals and comments of every tracked ``localm/**/*.py`` and
+``scripts/*.py`` file, the texts of the plugins' page scripts and of
+app/remedies.js,
 every string of each tracked ``localm/**/*.example.json`` file, the paragraphs
 of README.md and every tracked docs/*.md, the English catalog
 (app/i18n-en.js) and the text of index.html for
@@ -23,6 +25,8 @@ import re
 import subprocess
 import tokenize
 from pathlib import Path
+
+import pytest
 
 from localm.settings_schema import (CORE_FIELDS, MEDIA_PLUGIN_FIELDS,
                                     MEDIA_PLUGIN_LABELS, MEDIA_PLUGINS, Widget,
@@ -53,12 +57,42 @@ OTHER_APP_PLACES = (
 #  JavaScript reading                                                          #
 # --------------------------------------------------------------------------- #
 
+# A "/" after one of these characters or words starts a regular expression.
+_REGEX_AFTER = set("(,=:[!&|?{};+-*%<>~^")
+_REGEX_WORDS = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw",
+                "yield", "await"}
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+_ESCAPE = re.compile(r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r?\n)|(.))", re.S)
+
+
+def _js_text(raw: str) -> str:
+    """The text of the inside of a JavaScript string or template literal."""
+    def one(m):
+        if m.group(4):
+            return ""
+        if m.group(5):
+            return _ESCAPES.get(m.group(5), m.group(5))
+        return chr(int(m.group(1) or m.group(2) or m.group(3), 16))
+
+    text = _ESCAPE.sub(one, raw)
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _js_tokens(src: str) -> list:
-    """Tokens of a JS source as (kind, value): kind "str" (decoded string
-    literal), or "op" (any other single non-space character). Comments are
-    dropped; identifiers come out one character at a time."""
-    out = []
-    i, n = 0, len(src)
+    """Tokens of a JS source as (kind, value): kind "str" (the text of a string or
+    template literal, each ``${...}`` of a template read as ``{}``; the tokens of
+    those substitutions follow it), or "op" (any other single non-space
+    character). Comments and regular expressions are dropped; identifiers come
+    out one character at a time."""
+    out: list = []
+    _js_scan(src, 0, out, substitution=False)
+    return out
+
+
+def _js_scan(src: str, i: int, out: list, substitution: bool) -> int:
+    """Append the tokens of *src* from *i* to *out*. With *substitution*, stop
+    after the ``}`` that closes a template's ``${``. Returns where it stopped."""
+    n, depth, prev = len(src), 0, ""
     while i < n:
         c = src[i]
         if src.startswith("//", i):
@@ -71,16 +105,66 @@ def _js_tokens(src: str) -> list:
             j = i + 1
             while src[j] != c:
                 j += 2 if src[j] == "\\" else 1
-            raw = src[i + 1:j]
-            if c == "'":
-                raw = raw.replace("\\'", "'").replace('"', '\\"')
-            out.append(("str", json.loads('"' + raw + '"')))
-            i = j + 1
+            out.append(("str", _js_text(src[i + 1:j])))
+            i, prev = j + 1, ")"
+        elif c == "`":
+            i, prev = _js_template(src, i + 1, out), ")"
+        elif c == "/" and (not prev or prev in _REGEX_AFTER or prev in _REGEX_WORDS):
+            j, in_class = i + 1, False
+            while src[j] != "/" or in_class:
+                if src[j] == "\\":
+                    j += 1
+                elif src[j] in "[]":
+                    in_class = src[j] == "["
+                j += 1
+            i, prev = j + 1, ")"
         elif c.isspace():
             i += 1
+        elif c.isalnum() or c in "_$":
+            word = re.compile(r"[\w$]+").match(src, i).group(0)
+            out.extend(("op", ch) for ch in word)
+            i, prev = i + len(word), word
         else:
+            if substitution and c == "{":
+                depth += 1
+            elif substitution and c == "}":
+                if not depth:
+                    return i + 1
+                depth -= 1
             out.append(("op", c))
+            i, prev = i + 1, c
+    return n
+
+
+def _js_template(src: str, i: int, out: list) -> int:
+    """Append the template literal whose text starts at *i*; return where it ends."""
+    parts, inner, start = [], [], i
+    while src[i] != "`":
+        if src[i] == "\\":
+            i += 2
+        elif src.startswith("${", i):
+            parts.append(_js_text(src[start:i]) + "{}")
+            i = start = _js_scan(src, i + 2, inner, substitution=True)
+        else:
             i += 1
+    out.append(("str", "".join(parts) + _js_text(src[start:i])))
+    out.extend(inner)
+    return i + 1
+
+
+def _js_strings(src: str) -> list:
+    """Every text of a JS source, texts joined with ``+`` read as one."""
+    toks, out, i = _js_tokens(src), [], 0
+    while i < len(toks):
+        if toks[i][0] != "str":
+            i += 1
+            continue
+        parts = [toks[i][1]]
+        i += 1
+        while i < len(toks) - 1 and toks[i] == ("op", "+") and toks[i + 1][0] == "str":
+            parts.append(toks[i + 1][1])
+            i += 2
+        out.append("".join(parts))
     return out
 
 
@@ -233,6 +317,13 @@ def _py_texts(path: Path) -> list:
     return out
 
 
+def _page_scripts() -> list:
+    """The plugins' page scripts, without vendored ones, and app/remedies.js."""
+    found = [p for p in sorted((ROOT / "localm" / "plugins" / "builtin").glob("*/static/**/*.js"))
+             if "vendor" not in p.parts]
+    return [*found, STATIC / "app" / "remedies.js"]
+
+
 def _catalog_texts() -> list:
     return [(key, html.unescape(value)) for key, value in _catalog_entries(I18N_EN_JS)]
 
@@ -323,6 +414,12 @@ def all_texts() -> list:
     for path in _tracked_docs():
         rel = path.relative_to(ROOT).as_posix()
         out += [(f"{rel}:{line}", text) for line, text in _md_texts(path)]
+    for path in sorted((ROOT / "scripts").glob("*.py")):
+        rel = path.relative_to(ROOT).as_posix()
+        out += [(f"{rel}:{line}", text) for line, text in _py_texts(path)]
+    for path in _page_scripts():
+        rel = path.relative_to(ROOT).as_posix()
+        out += [(rel, html.unescape(text)) for text in _js_strings(path.read_text(encoding="utf-8"))]
     rel = (STATIC / "app" / "i18n-en.js").relative_to(ROOT).as_posix()
     out += [(f"{rel} {key}", text) for key, text in _catalog_texts()]
     rel = (STATIC / "index.html").relative_to(ROOT).as_posix()
@@ -394,6 +491,9 @@ def test_the_check_reads_every_kind_of_text():
     assert any(w.startswith("docs/phone.md:") for w in wheres)
     assert any(w.startswith("localm/plugins/builtin/tts/tts.example.json:/_comment")
                for w in wheres)
+    assert any(w.startswith("scripts/rollback_update.py:") for w in wheres)
+    assert "localm/plugins/builtin/tts/static/tts.js" in wheres
+    assert "localm/plugins/gui/static/app/remedies.js" in wheres
 
 
 def test_a_markdown_mention_is_read_through_its_emphasis_and_links(tmp_path):
@@ -421,3 +521,16 @@ def test_the_check_rejects_missing_places_and_accepts_real_ones():
     assert not check_text("in Settings > Privacy & data.", places)
     assert check_text("later in Settings › Knowledge.", places)
     assert not check_text("in Settings › Plugins › Knowledge (RAG) › Allowed folders.", places)
+
+
+@pytest.mark.parametrize("source, texts", [
+    ('a = s.replace(/["\']/g, ""); t("x")', ["", "x"]),
+    ('if (/\\/[/"]s/.test(a)) f("y")', ["y"]),
+    ('n = a / 2; b = "it\'s" / c; f(\'d\')', ["it's", "d"]),
+    ('t(`Open ${page("p")} in "Settings" \\` now`)', ['Open {} in "Settings" ` now', "p"]),
+    ('t(`a ${ {k: `b ${c}`}.k } d`)', ["a {} d", "b {}"]),
+    ('f("Settings \\u2192 " + "System") // "not this"\n/* nor "this" */', ["Settings \u2192 System"]),
+])
+def test_the_script_reader_finds_the_texts(source, texts):
+    assert _js_strings(source) == texts
+

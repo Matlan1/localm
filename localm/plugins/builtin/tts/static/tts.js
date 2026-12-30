@@ -504,7 +504,7 @@ export async function register(ctx) {
             ctx.toast(
               "Kokoro's WebGPU voice produced corrupted audio on this GPU (a " +
               "known issue) - stopped. Switch Compute device to wasm in " +
-              "Settings → Text-to-speech.", true);
+              "Settings → Plugins → Text-to-speech.", true);
           }
           stop();
           return;
