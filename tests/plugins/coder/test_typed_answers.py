@@ -222,7 +222,8 @@ def test_a_question_that_was_refused_does_not_stand_as_asked(tmp_path, monkeypat
     _typing(monkeypatch, "red")
     agent = _made(tmp_path / "p", [_ask("Which colour?", **({} if options is None else {"options": options})), "Noted."])
     agent.chat("Paint it.")
-    refused = "ask_user 'options' must be" in str(agent._messages) or "ask_user takes at most" in str(agent._messages)
+    told = str(agent._messages[2]["content"])
+    refused = "ask_user 'options' must be" in told or "ask_user takes at most" in told
     assert refused != asked
     assert ("Which colour?" in str(recap_rows(agent._messages, set()))) is asked
     [line] = [ln for ln in _transcript(agent, tmp_path).splitlines() if "`ask_user`" in ln]
