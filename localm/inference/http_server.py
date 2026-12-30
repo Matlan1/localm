@@ -1025,6 +1025,19 @@ def _in_routed_scope(routed: bool, fn):
     return run
 
 
+async def _switch_require_card(loop, engine) -> None:
+    """Raise HTTPException 409 when *engine* needs a chosen graphics card and none is there
+    (``Engine.require_card``). An engine without that method is skipped."""
+    from localm.inference.backends.base import ChosenCardMissingError
+    require = getattr(engine, "require_card", None)
+    if not callable(require):
+        return
+    try:
+        await loop.run_in_executor(None, require)
+    except ChosenCardMissingError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
                             routed: bool = False) -> None:
     """Run ``engine.preflight()`` on an executor thread: the refusals decided from
@@ -1035,15 +1048,7 @@ async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
     skipped. A chosen graphics card that is missing (``Engine.require_card``) is
     refused first with a 409 and recorded nowhere. Reads no VRAM and takes no lease,
     so nothing is evicted, cancelled or held for a refused model."""
-    from localm.inference.backends.base import ChosenCardMissingError
-    require = getattr(engine, "require_card", None)
-    if callable(require):
-        try:
-            await loop.run_in_executor(None, require)
-        except ChosenCardMissingError as exc:
-            from localm import livefeed
-            livefeed.kick("load notice")
-            raise HTTPException(409, str(exc)) from exc
+    await _switch_require_card(loop, engine)
     run = getattr(engine, "preflight", None)
     if not callable(run):
         return
@@ -1190,13 +1195,25 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
         heal_budget = heal_probe = None
         resident = _engines.get(name)
         moving = _is_reusable(resident) and _cards_moved(resident, own_pins)
+        if resident is not None and moving:
+            await _switch_require_card(loop, resident)
         if resident is not None and moving and await lease.try_take(loop):
-            heal_budget = await loop.run_in_executor(None, _switch_load_budget, name)
-            if heal_budget is not None:
+            allowed = await _switch_reload_allowed(loop, name, resident)
+            try:
+                heal_budget = await loop.run_in_executor(None, _switch_load_budget, name)
+            except HTTPException as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.info("switch_engine: not moving '%s' to the chosen graphics cards, it is used as "
+                          "loaded: %s", name, exc.detail)
+                allowed = False
+            if not allowed:
+                from localm import card_use
+                resident.loaded_choice = card_use.choice()      # not tried again for this choice
+            elif heal_budget is not None:
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)
-            if (await _switch_reload_allowed(loop, name, resident) and _engines.get(name) is resident
-                    and _is_reusable(resident) and _cards_moved(resident, own_pins)):
+            if (allowed and _engines.get(name) is resident and _is_reusable(resident)
+                    and _cards_moved(resident, own_pins) and (own_pins or residency.begin_unload(resident))):
                 if reserve_ctx is not None and _context_grow_due(resident, reserve_ctx, own_pins):
                     resident.reserve_context(reserve_ctx)
                 healing = resident
@@ -1332,9 +1349,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     else "other graphics cards were chosen" if moving else None)
                 attempt.release_wait_extended = release.extended
                 evictions.append(release)
-            if healing is None and budget is not None:
+            if (healing is None or moving) and budget is not None:
                 ask = await _switch_ram_gate(
-                    loop, name, _engines.get(name) or built, budget, preempt=preempt,
+                    loop, name, healing or _engines.get(name) or built, budget, preempt=preempt,
                     force=force, keep_others=keep_others, ram_ok=ram_ok, reading=reading)
                 if ask is not None:
                     if preempt and _switch_desired != name:

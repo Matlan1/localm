@@ -2442,17 +2442,18 @@ def push_not_running(job, said: str) -> None:
                              owner_only=_OWNER_FACTS))
 
 
-# api_url -> the choice of cards (card_use.choice) the ComfyUI launched there by this process has.
-_launched_choice: dict[str, tuple] = {}
+# api_url -> the choice of cards (card_use.choice) the ComfyUI launched there by this process has, None
+# when its start command names a card itself.
+_launched_choice: dict[str, Optional[tuple]] = {}
 
 
 def _cards_moved(api_url: str) -> bool:
     """Whether the ComfyUI this process launched at *api_url* has other cards than the ones chosen now and
     is idle: no other media job of this process runs and its queue is empty."""
     from localm import card_use
-    from localm.vram import media_jobs_in_flight
+    from localm.vram import other_media_jobs
     return (card_use.moved(_launched_choice.get(api_url)) and spawned_pid(api_url) is not None
-            and media_jobs_in_flight() <= 1 and _comfy_queue_lists(api_url) == (False, False))
+            and other_media_jobs() == 0 and _comfy_queue_lists(api_url) == (False, False))
 
 
 def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
@@ -2525,6 +2526,9 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
                     mark_comfy_alive(api_url)
                     return True, "ComfyUI is running."
             if moved and not reason:
+                refused = _discover().missing_cards_refusal()
+                if refused:
+                    return False, refused
                 _say("Other graphics cards were chosen, so ComfyUI starts again on them.")
             else:
                 _say(OwnerText(f"The ComfyUI localm launched stopped working ({reason}); "
@@ -2767,7 +2771,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     began = _t.time()
     from localm import card_use
     try:
-        _launched_choice[api_url] = card_use.choice()
+        _launched_choice[api_url] = (None if "--cuda-device" in launch_cmd or "--default-device" in launch_cmd
+                                     else card_use.choice())
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
                          env=comfy_child_env(cfg),
                          stdout=launch_out,

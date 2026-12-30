@@ -540,9 +540,16 @@ def _get_resident(path: str, purpose: str):
             return kept
     from localm.inference import load_lease
     load_lease.require_card(on_cpu=emb._explicit_embedder_gpu_layers(load_config()) == 0, llama=not hf_folder)
-    lease = load_lease.acquire(
-        load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
-        purpose="loading a reranker")
+    with _LOCK:
+        moving = _RERANKER if _RERANKER_KEY == key else None
+    try:
+        lease = load_lease.acquire(
+            load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
+            purpose="loading a reranker", timeout=0 if moving is not None else None)
+    except load_lease.LoadBusyError:
+        if moving is not None:
+            return moving       # it moves with a later call
+        raise
     try:
         from localm import card_use
         chosen = None if emb._explicit_embedder_gpu_layers(load_config()) == 0 else card_use.choice()
