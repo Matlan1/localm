@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from localm import auth
 from localm.config import update_config
 from localm.rag.store import Collection, indexing_policy
 from localm.rag._store.shown import names_in, namer, plain_name, sendable, shown_names, told_a_key
@@ -304,10 +305,11 @@ def test_a_job_that_breaks_tells_a_key_no_path(shared, monkeypatch):
 def test_a_scheduled_re_sync_that_breaks_tells_a_key_no_path(shared, monkeypatch):
     from localm.plugins.builtin.jobs import runner
     from localm.plugins.builtin.jobs.store import Job
-    kb, root = shared
+    _kb, root = shared
     monkeypatch.setattr(Collection, "resync", _refused_by_the_disk(str((root / "old.md").resolve())))
+    scheduler = auth.create_key("scheduler", ["rag", "jobs"])["key"]
     job = Job(name="j", task_kind="rag", collection="shared", schedule_kind="interval", schedule=60,
-              owner=kb.hash_of("full"))
+              owner=auth._hash_key(scheduler))
 
     record = runner.run_job(job)
 
