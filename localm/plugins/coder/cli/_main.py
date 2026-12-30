@@ -466,7 +466,7 @@ def main(
             work_dir, model, max_turns, max_tokens, temperature, seed, yes,
             interactive_confirm, mode, ci, provider))
     _warn_if_url_leaves_machine(session_mode, provider, url)
-    # However the run ends, an early exit included.
+    # Every exit from here on cleans the history.
     if session_mode == SessionMode.PRIVACY:
         click.get_current_context().call_on_close(
             lambda: clear_shell_history_traces(task=task or ""))
