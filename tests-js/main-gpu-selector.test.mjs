@@ -108,16 +108,15 @@ test("no main GPU is shown as Automatic, and Automatic takes the choice back", a
   const sel = window.document.getElementById("perf-main-gpu");
   assert.ok(await waitFor(() => sel.options.length === 3));
   assert.equal(sel.value, "");
-  const sent = () => calls.filter((c) => c.method === "PATCH" || (c.method === "POST" && c.u === "/api/setup-card"))
-    .map((c) => JSON.parse(c.body));
+  const sent = () => calls.filter((c) => c.method === "PATCH").map((c) => JSON.parse(c.body));
   const choose = async (value, count) => {
     sel.value = value;
     sel.dispatchEvent(new window.Event("change", { bubbles: true }));
     assert.ok(await waitFor(() => sent().length === count));
   };
-  await choose("0", 2);
-  await choose("", 3);
-  assert.deepEqual(sent(), [{ main_gpu_index: 0 }, { alone: true }, { main_gpu_index: null }]);
+  await choose("0", 1);
+  await choose("", 2);
+  assert.deepEqual(sent(), [{ main_gpu_index: 0 }, { main_gpu_index: null }]);
 });
 
 test("a main GPU that is not there has an entry of its own", async () => {

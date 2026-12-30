@@ -481,19 +481,6 @@ test("one of several chosen cards is missing: said once, with OK", async () => {
   assert.deepEqual(p.posts, [{ moved: true }]);
 });
 
-test("that the main GPU is the only card used now is said once, with a way back to all", async () => {
-  const p = await page(quiet({ alone: { number: 1, card: "RTX 4090" } }));
-  assert.match(p.box().textContent, /^LocaLM now uses only your main graphics card.*Your RTX 4090 \(GPU 1\) is set as Main GPU\./);
-  assert.deepEqual(buttons(p.box()), ["OK", "Use all cards"]);
-  await p.press("Use all cards");
-  p.onPost = () => { p.s = quiet({ alone: null }); };
-  await p.press("OK");
-  assert.deepEqual(p.posts, [{ all_cards: true }, { alone: true }]);
-  assert.equal(p.box().hidden, true);
-  const both = await page(quiet({ alone: { number: 1, card: "" }, moved: GONE, choose: THERE }));
-  assert.equal(both.box().firstElementChild.dataset.setup, "missing");
-});
-
 test("the notice about a missing card goes before the setup for another card", async () => {
   assert.equal((await page(state({ moved: GONE, choose: THERE }))).box().firstElementChild.dataset.setup, "missing");
 });

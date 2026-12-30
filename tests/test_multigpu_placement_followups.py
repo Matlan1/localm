@@ -99,26 +99,20 @@ class TestMainGpuOnEveryRenumberedPath:
         with caplog.at_level("WARNING", logger="localm"):
             params = _load(_fit_backend(tmp_path), gpus, _registry(gpus), cfg)
             writes = _worker_writes(params, cfg, gpus)
-        assert params["gpu_split_ratios"] == {0: 1.0}
         assert writes == (discover._LLAMA_SPLIT_MODE_NONE, 0, None)
         assert _warnings(caplog) == []
 
-    def test_a_fit_split_keeps_the_configured_main_gpu(self, tmp_path, caplog):
+    def test_a_model_larger_than_the_main_gpu_uses_no_other_one(self, tmp_path, caplog):
         gpus = _mb_readings((2_000_000_000, True), (50_000_000, False),
                             (50_000_000, False), (30_000_000, False))
         cfg = _config(gpu_split_indices=None, main_gpu_index=2)
         with caplog.at_level("WARNING", logger="localm"):
             params = _load(_fit_backend(tmp_path), gpus, _registry(gpus), cfg)
             writes = _worker_writes(params, cfg, gpus)
-        assert sorted(params["gpu_split_ratios"]) == [0, 1]
-        assert writes[0] == discover._LLAMA_SPLIT_MODE_LAYER
-        assert writes[1] == 1, "main_gpu_index=2 is llama.cpp device 1"
+        assert writes == (discover._LLAMA_SPLIT_MODE_NONE, 1, None), "main_gpu_index=2 is llama.cpp device 1"
         assert _warnings(caplog) == []
 
-    def test_a_fit_onto_another_gpu_says_so_in_torch_numbering(
-            self, tmp_path, caplog, capsys):
-        # GPU 1 has room for nothing; the default split still gives it the
-        # first layer, so the fit loads on GPU 2 alone.
+    def test_a_full_main_gpu_sends_the_load_to_no_other_one(self, tmp_path, caplog):
         gpus = _mb_readings((2_000_000_000, True), (2_000, False),
                             (60_000_000, False))
         cfg = _config(gpu_split_indices=None, main_gpu_index=1)
@@ -126,30 +120,91 @@ class TestMainGpuOnEveryRenumberedPath:
         with caplog.at_level("WARNING", logger="localm"):
             params = _load(b, gpus, _registry(gpus), cfg)
             writes = _worker_writes(params, cfg, gpus)
-        assert params["gpu_split_ratios"] == {1: 1.0}
-        assert writes == (discover._LLAMA_SPLIT_MODE_NONE, 1, None)
-        assert b.load_gpu_index == 2
-        assert _warnings(caplog) == ["main_gpu_index=1 is not one of the GPUs this "
-                                     "load uses (2); GPU 2 is the primary instead"]
-        assert "loading on device 2 only" in " ".join(capsys.readouterr().out.split())
+        assert writes == (discover._LLAMA_SPLIT_MODE_NONE, 0, None)
+        assert b.load_gpu_index == 1
+        assert _warnings(caplog) == []
 
-    def test_the_default_split_carries_the_main_gpu_too(self, tmp_path):
+    def test_the_main_gpu_is_renumbered(self, tmp_path):
         gpus = _torch_readings((0.45, True), (23.0, False), (23.0, False))
         cfg = _config(gpu_split_indices=None, main_gpu_index=2)
         params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg)
-        assert params["gpu_split_ratios"] is None
-        assert params["main_gpu"] == 1
         assert _worker_writes(params, cfg, gpus) == (
-            discover._LLAMA_SPLIT_MODE_LAYER, 1, None)
+            discover._LLAMA_SPLIT_MODE_NONE, 1, None)
 
-    def test_without_an_integrated_gpu_main_gpu_is_left_to_the_worker(self, tmp_path):
+    def test_without_an_integrated_gpu_too(self, tmp_path):
         gpus = _torch_readings((23.0, False), (23.0, False))
         cfg = _config(gpu_split_indices=None, main_gpu_index=1)
-        reads = []
-        params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg,
-                       registry_reads=reads)
-        assert "main_gpu" not in params and reads == [0]
-        assert _worker_writes(params, cfg, gpus)[1] == 1
+        params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg)
+        assert _worker_writes(params, cfg, gpus) == (discover._LLAMA_SPLIT_MODE_NONE, 1, None)
+
+
+class TestAChosenGpuThatCannotBeUsed:
+    """No load moves to another GPU by itself: it is refused with one sentence."""
+
+    @staticmethod
+    def _refused(gpus, registry, cfg, **box):
+        with _box(gpus, registry, **box), mock.patch("localm.config.load_config", return_value=_config(**cfg)), \
+                mock.patch.object(discover, "left_out_note", lambda: ""):
+            return discover.unusable_choice_refusal()
+
+    @pytest.mark.parametrize("cfg", [dict(gpu_split_indices=None, main_gpu_index=0),
+                                     dict(gpu_split_indices=[0], main_gpu_index=None)])
+    def test_an_integrated_one(self, cfg):
+        gpus = _torch_readings((2.0, True), (20.0, False), (20.0, False))
+        assert self._refused(gpus, _registry(gpus), cfg) == (
+            "GPU 0 (gpu0) is an integrated GPU. llama.cpp does not use it while a discrete GPU is present. "
+            "Nothing was started on another card.")
+
+    @pytest.mark.parametrize("cfg, said", [
+        (dict(gpu_split_indices=None, main_gpu_index=1), "which graphics card is GPU 1"),
+        (dict(gpu_split_indices=[0, 1], main_gpu_index=None), "which graphics cards are GPU 0 and GPU 1"),
+        (dict(gpu_split_indices=[0, 1, 2], main_gpu_index=None), None),
+        (dict(gpu_split_indices=None, main_gpu_index=None), None)])
+    def test_one_that_cannot_be_told_from_the_others(self, cfg, said):
+        gpus = _torch_readings((20.0, False), (10.0, False), (10.0, False))
+        refused = self._refused(gpus, None, cfg)
+        assert refused == (said and f"LocaLM cannot tell right now {said}. Nothing was started on another card.")
+
+    @pytest.mark.parametrize("main", [1, 2])
+    def test_a_known_one_is_used(self, main):
+        gpus = _torch_readings((2.0, True), (20.0, False), (20.0, False))
+        assert self._refused(gpus, _registry(gpus), dict(gpu_split_indices=None, main_gpu_index=main)) is None
+
+    @pytest.mark.parametrize("chosen, refused", [(dict(gpu_split_indices=None, main_gpu_index=1), True),
+                                                 (dict(gpu_split_indices=[1], main_gpu_index=0), True),
+                                                 (dict(gpu_split_indices=[0, 1], main_gpu_index=None), False)])
+    def test_one_llama_cpp_cannot_compute_on(self, monkeypatch, chosen, refused):
+        from localm.card_code import Unfit
+        gpus = _torch_readings((20.0, False), (20.0, False))
+        monkeypatch.setattr(discover, "left_out_cards", lambda readings: {1: Unfit("GTX 980", "5.2", 2, "none", "chat")})
+        monkeypatch.setattr(Unfit, "sentence", lambda self: f"{self.name} is not used for {self.use}.")
+        with _box(gpus, _registry(gpus)), mock.patch("localm.config.load_config", return_value=_config(**chosen)), \
+                mock.patch.object(discover, "left_out_note", lambda: "said"):
+            said = discover.unusable_choice_refusal()
+        assert said == ("GTX 980 is not used for chat. Nothing was started on another card." if refused else None)
+
+    def test_a_load_asks_first(self, monkeypatch):
+        from localm.inference import load_lease
+        from localm.inference.backends.base import ChosenCardMissingError
+        monkeypatch.setattr(discover, "missing_cards_refusal", lambda: None)
+        monkeypatch.setattr(discover, "native_backend_has_gpu", lambda: True)
+        monkeypatch.setattr(discover, "unusable_choice_refusal", lambda: "GPU 1 is not used.")
+        with pytest.raises(ChosenCardMissingError, match="GPU 1 is not used"):
+            load_lease.require_card()
+        load_lease.require_card(llama=False)
+        load_lease.require_card(on_cpu=True)
+
+    def test_where_only_llama_cpp_lists_the_gpus_its_numbers_count(self):
+        registry = _registry(_torch_readings((20.0, False), (20.0, False)))
+        with _box([], registry, last=False), mock.patch(
+                "localm.config.load_config", return_value=_config(gpu_split_indices=None, main_gpu_index=1)):
+            assert [(c["index"], c["slot"]) for c in discover.chosen_cards()] == [(1, 1)]
+
+    @pytest.mark.parametrize("own_numbers, split", [(True, [1]), (False, None)])
+    def test_one_gpu_of_pytorch_is_not_all_of_vulkan(self, own_numbers, split):
+        gpus, cfg = _torch_readings((20.0, False)), _config(gpu_split_indices=None, main_gpu_index=1)
+        with _box(gpus, []), mock.patch.object(discover, "_native_gpu_index_space_is_opaque", return_value=own_numbers):
+            assert discover.llama_settings(cfg)["gpu_split_indices"] == split
 
 
 class TestARuntimeThatKeepsTheIntegratedGpu:
@@ -203,16 +258,11 @@ class TestATrailingIntegratedGpu:
         with pytest.raises(discover.GpuSplitConfigError, match="GPU 2"):
             _load(_backend(tmp_path), gpus, _registry(gpus), cfg)
 
-    def test_a_main_gpu_naming_a_trailing_integrated_gpu_is_warned(
-            self, tmp_path, caplog):
+    def test_a_main_gpu_naming_a_trailing_integrated_gpu_is_refused(self, tmp_path):
         gpus = _torch_readings((20.0, False), (20.0, False), (2.0, True))
         cfg = _config(gpu_split_indices=None, main_gpu_index=2)
-        with caplog.at_level("WARNING", logger="localm"):
-            params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg)
-        assert params["main_gpu"] == 0
-        assert _warnings(caplog) == ["main_gpu_index=2 is an integrated GPU, which "
-                                     "llama.cpp does not use beside a discrete GPU; "
-                                     "GPU 0 is the primary instead"]
+        with pytest.raises(discover.GpuSplitConfigError, match="GPU 2"):
+            _load(_backend(tmp_path), gpus, _registry(gpus), cfg)
 
 
 class TestAProbeThatDidNotFinish:
@@ -362,9 +412,8 @@ class TestHfLoadsHonourOneChosenGpu:
 
 
 class TestAnExplicitMainGpuBesideTheOnlyDiscreteGpu:
-    """main_gpu_index naming an integrated GPU beside one discrete GPU: an HF
-    load runs on that GPU and is judged by it, while a GGUF load (which
-    llama.cpp places on the discrete GPU) is judged by the discrete GPU."""
+    """main_gpu_index naming an integrated GPU beside one discrete GPU: every
+    load is judged by the GPU that was chosen."""
 
     @staticmethod
     def _gpus():
@@ -373,7 +422,7 @@ class TestAnExplicitMainGpuBesideTheOnlyDiscreteGpu:
                 {"index": 1, "name": "dgpu", "free": 20 * GiB, "total": 24 * GiB,
                  "free_scope": discover.FREE_SCOPE_DEVICE, "integrated": False}]
 
-    @pytest.mark.parametrize("gguf,free", [(False, 6 * GiB), (True, 20 * GiB)])
+    @pytest.mark.parametrize("gguf,free", [(False, 6 * GiB), (True, 6 * GiB)])
     def test_each_load_is_judged_by_the_gpu_it_uses(self, monkeypatch, gguf, free):
         from localm.inference import http_server, switch_admission
         gpus = self._gpus()

@@ -7,7 +7,6 @@
                          ``{"restart": true}`` exchanges them during a restart;
                          ``{"later": true}`` is "Not now"
                          ``{"moved": true}``: the news of ``localm.gpu_choice`` was read
-                         ``{"alone": true}``: that the main GPU is the only card used is known
                          ``{"card": n}`` and ``{"all_cards": true}``: use this card, or every one,
                          in place of the chosen cards
 
@@ -40,7 +39,6 @@ class _Body(BaseModel):
     moved: bool = False
     card: int | None = None
     all_cards: bool = False
-    alone: bool = False
 
 
 def _command(*args: str) -> str:
@@ -146,10 +144,9 @@ def register(app: FastAPI, ctx) -> None:
     @app.get("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.MODELS_READ))])
     async def setup_card_state(request: Request):
         """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last, moved,
-        comparing, choose, others, alone}``. While ``comparing``, ``moved`` may still get news. ``choose`` (owner only)
+        comparing, choose, others}``. While ``comparing``, ``moved`` may still get news. ``choose`` (owner only)
         has the cards that are there (``discover.cards_to_choose``) while every chosen one is missing,
         else it is null. ``others``: the numbers of the ticked cards that are there.
-        ``alone`` (owner only): ``discover.main_card_alone()``.
         ``judged`` is False until the cards and parts were looked at, in the background;
         ``ends`` (what a restart would end) is the owner's only."""
         def answer() -> dict:
@@ -163,7 +160,6 @@ def register(app: FastAPI, ctx) -> None:
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
             gone = discover.missing_cards() if owner else []
             return {"choose": discover.cards_to_choose() if gone else None, "others": gpu_choice.others(),
-                    "alone": discover.main_card_alone() if owner and not comparing else None,
                     "owner": owner, "judged": found is not None, "comparing": comparing,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
                     "driver": seen.get("driver", ""), "moved": (gpu_choice.unseen() or gone) if owner else [],
@@ -184,8 +180,8 @@ def register(app: FastAPI, ctx) -> None:
         owner = hs.principal_id(request)
 
         def go() -> dict:
-            if body.moved or body.alone:
-                gpu_choice.answer() if body.moved else gpu_choice.answer_alone()
+            if body.moved:
+                gpu_choice.answer()
                 return {"status": "saved"}
             if body.all_cards or body.card is not None:
                 if not body.all_cards and body.card not in {c["number"] for c in discover.cards_to_choose()}:

@@ -55,8 +55,7 @@ export async function pollSetupCard() {
 export function setupCardKey() {
   const kind = setupCardKind();
   return (kind && JSON.stringify([kind, _setup.later, _setup.owner, _words(kind)]))
-    + (_setup?.moved?.length ? JSON.stringify([_setup.moved, _setup.choose, _setup.others]) : "")
-    + (_setup?.alone ? JSON.stringify(_setup.alone) : "");
+    + (_setup?.moved?.length ? JSON.stringify([_setup.moved, _setup.choose, _setup.others]) : "");
 }
 
 function _sayDone() {
@@ -187,7 +186,7 @@ async function _restart() {
 
 const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }),
   read: () => _postSetup({ moved: true }), useCard: (card) => _postSetup({ card }),
-  allCards: () => _postSetup({ all_cards: true }), readAlone: () => _postSetup({ alone: true }) };
+  allCards: () => _postSetup({ all_cards: true }) };
 
 function _button(action, label, cls, value = () => undefined) {
   const b = el("button", cls, label);
@@ -235,19 +234,6 @@ function _movedNode() {
   return card;
 }
 
-/** The card that says once that the main GPU is the only one used now, with a way back to all;
- *  null when it was read or does not apply. */
-function _aloneNode() {
-  if (!_setup?.alone) return null;
-  const card = el("div", "load-notice"), actions = el("div", "actions"), { number, card: name } = _setup.alone;
-  card.dataset.setup = "alone";
-  actions.append(_button("readAlone", t("common.modal.ok"), "btn-primary"),
-    _button("allCards", t("gpuMissing.all"), "btn-secondary"));
-  card.append(el("h4", "", t("gpuAlone.title")), el("p", "load-notice-reason",
-    t("gpuAlone.text", { card: name ? `${name} (GPU ${number})` : `GPU ${number}` })), actions);
-  return card;
-}
-
 const _goneCard = (x) => (x.card ? `${x.card} (GPU ${x.missing})` : `GPU ${x.missing}`);
 const _thereCard = (c) => `GPU ${c.number}${c.name ? `: ${c.name}` : ""}${c.total
   ? ` (${Math.round(c.total / 2 ** 30)} GB)` : ""}`;
@@ -283,7 +269,7 @@ export function setupCardNode() {
   const missing = _missingNode();
   if (missing) return missing;
   const kind = setupCardKind();
-  if (!kind || (_setup.later && kind !== "running")) return _movedNode() || _aloneNode();
+  if (!kind || (_setup.later && kind !== "running")) return _movedNode();
   const card = el("div", "load-notice");
   card.dataset.setup = kind;
   const [title, text, small] = _words(kind);

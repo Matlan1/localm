@@ -544,25 +544,6 @@ def test_only_the_owner_reads_the_news_about_gpu_numbers(page, monkeypatch):
     assert page.get()["moved"] == [] and load_config()["main_gpu_index"] == 0
 
 
-def test_only_the_owner_reads_and_answers_that_the_main_card_is_alone(page, monkeypatch):
-    from localm import discover, gpu_choice
-    monkeypatch.setattr(gpu_choice, "_settled", None)
-    monkeypatch.setattr(discover, "_cards_by_number", lambda: {0: "RTX 4090", 1: "RTX 3060"})
-    monkeypatch.setattr(gpu_choice, "_VISIBILITY", ())
-    page.answer.update(needed=None)
-    update_config(lambda cfg: cfg.update(main_gpu_index=1))
-    for _ in range(200):
-        if page.judged()["alone"]:
-            break
-        threading.Event().wait(0.02)
-    assert page.get()["alone"] == {"number": 1, "card": "RTX 3060"}
-    page.owner = False
-    assert page.get()["alone"] is None and page.post({"alone": True}).status_code == 403
-    page.owner = True
-    assert page.post({"alone": True}).json() == {"status": "saved"} and page.get()["alone"] is None
-    assert load_config()["main_gpu_index"] == 1
-
-
 @pytest.mark.parametrize("body, main", [({"card": 0}, 0), ({"all_cards": True}, None)])
 def test_another_card_is_taken_with_one_click(page, monkeypatch, body, main):
     from localm import card_code, discover, gpu_choice

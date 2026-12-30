@@ -474,23 +474,6 @@ def test_a_refused_load_is_answered_with_its_sentence(path, said):
     assert answer.status_code == 409 and "is missing: GPU 3." in str(answer.json()[said])
 
 
-def test_the_main_card_as_the_only_one_is_said_until_it_is_known(pc):
-    pc.save(main_gpu_index=1)
-    assert discover.main_card_alone() == {"number": 1, "card": B}
-    pc.save(gpu_split_indices=[0, 1])
-    assert discover.main_card_alone() is None
-    pc.save(gpu_split_indices=None)
-    gpu_choice.answer_alone()
-    assert discover.main_card_alone() is None and pc.start() == (1, None, [])
-    assert config.load_config()["gpu_choice"]["names"] == {"1": B}
-    pc.save(gpu_choice=None)
-    pc.cards = {1: B}
-    assert discover.main_card_alone() is None, "with one card there is nothing to say"
-    pc.cards = {0: A, 1: B}
-    gpu_choice.choose(0)
-    assert discover.main_card_alone() is None, "just chosen in the notice about a missing card"
-
-
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/messages", "/v1/responses", "/api/chat"])
 def test_every_chat_route_says_which_card_is_missing(pc, tmp_path, monkeypatch, path):
     from fastapi.testclient import TestClient

@@ -502,8 +502,7 @@ export async function refreshMainGpuSelector() {
 
 /** Wire the Main GPU selector's onchange to PATCH /v1/config (main_gpu_index,
  *  null for "Automatic", saves on its own instead of waiting for the shared
- *  Apply button), then populate it. A card chosen here is not explained again
- *  by the notice about the main GPU. */
+ *  Apply button), then populate it. */
 export function setupMainGpuSelector() {
   const sel = $("perf-main-gpu"), follows = $("perf-gpu-follows");
   if (!sel) return;
@@ -516,10 +515,7 @@ export function setupMainGpuSelector() {
         body: JSON.stringify(main ? { main_gpu_index: idx } : { gpu_choice_follows: follows.value }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-      toast(t(main ? "settings.perf.savedNextAnswer" : "settings.perf.savedNextLoad"));
-      if (main && idx !== null) {
-        await fetch("/api/setup-card", { method: "POST", headers: authHeaders(), body: JSON.stringify({ alone: true }) });
-      }
+      toast(t(main ? "settings.toast.saved" : "settings.perf.savedNextLoad"));
     } catch (e) { toast(t("settings.perf.saveFailedToast", { message: e.message }), true); }
   };
   refreshMainGpuSelector();

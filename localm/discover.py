@@ -3252,16 +3252,6 @@ def cards_to_choose() -> list:
             for g in gpus if g.get("index") in names]
 
 
-def main_card_alone() -> Optional[dict]:
-    """:func:`localm.gpu_choice.alone` where llama.cpp can use two or more cards, else None. Asks the
-    driver or the runtime."""
-    found = gpu_choice.alone()
-    if not found:
-        return None
-    used = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else _engine_devices(listed_gpus())
-    return found if len(used) >= 2 else None
-
-
 def missing_cards_refusal() -> Optional[str]:
     """The sentence a load is refused with when every card the person chose is missing
     (``gpu_choice.refusal`` of :func:`missing_cards`), else None. Brings the choice up to the cards
@@ -5495,7 +5485,8 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
 
     The reading is *gpus*, else a probe (*wait_for_inflight* joins one in
     flight). On a vulkan or sycl build the devices are the runtime's own
-    (:func:`native_gpu_devices`). Otherwise the reading is matched to the
+    (:func:`native_gpu_devices`), as they are for chosen GPUs when a probe that completed lists
+    none: nothing else numbers them then. Otherwise the reading is matched to the
     runtime's device list (:func:`_llama_slots`); a reading in nvidia-smi's own
     numbering on a box where torch numbers the GPUs
     (:func:`_nvidia_smi_numbering`) answers None when ``gpu_split_indices`` or
@@ -5514,7 +5505,11 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
             if len(chosen) < least:
                 return None, "one GPU is chosen"
         ratios = cfg.get("gpu_split_ratios") if chosen else None
-        if _native_gpu_index_space_is_opaque():
+        own, readings, status = _native_gpu_index_space_is_opaque(), list(gpus or ()), GPU_PROBE_OK
+        if not own and not readings:
+            readings, status = _list_gpus_kw(return_status=True, wait_for_inflight=wait_for_inflight)
+            own = bool(chosen) and status == GPU_PROBE_OK and not readings
+        if own:
             native = native_gpu_devices()
             if native is None:
                 return None, "no fresh GPU reading (the runtime's device list could not be read)"
@@ -5529,11 +5524,6 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
             if len(candidates) < 2:
                 return None, "fewer than two discrete GPUs"
         else:
-            if gpus:
-                readings, status = list(gpus), GPU_PROBE_OK
-            else:
-                readings, status = _list_gpus_kw(return_status=True,
-                                                 wait_for_inflight=wait_for_inflight)
             if status != GPU_PROBE_OK or not readings:
                 return None, f"no fresh GPU reading (probe status {status})"
             if ((chosen or cfg.get("main_gpu_index") is not None)
