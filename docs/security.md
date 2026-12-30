@@ -375,7 +375,10 @@ gh attestation verify localm-VERSION.zip --repo Matlan1/localm --signer-workflow
 ```
 
 This works for the zip, the `.tar.gz`, the `.whl` and the list of components (SBOM, `localm-VERSION-sbom.cdx.json`). It fails if the file was
-changed or built elsewhere. To check without a connection, download `localm-VERSION.intoto.jsonl` too and add `--bundle` with its path.
+changed or built elsewhere. To check on a computer without a connection, download `localm-VERSION.intoto.jsonl` too, and on a connected computer run
+`gh attestation trusted-root > trusted_root.jsonl` (in Windows PowerShell 5:
+`gh attestation trusted-root | Out-File -Encoding ascii trusted_root.jsonl`). On the other computer add
+`--bundle localm-VERSION.intoto.jsonl --custom-trusted-root trusted_root.jsonl`.
 
 For the package on PyPI:
 
