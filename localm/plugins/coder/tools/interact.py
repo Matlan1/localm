@@ -97,11 +97,20 @@ def _options(options: Any) -> list[str]:
     return [o for o in said if o]
 
 
+def _refused(options: Any) -> str:
+    """Why ask_user does not ask with its argument *options*, "" when it does."""
+    if options is not None and not isinstance(options, str) and (not isinstance(options, list) or not all(
+            isinstance(o, (str, int, float)) for o in options)):
+        return "ask_user 'options' must be a list of short answer strings."
+    return "" if (n := len(_options(options))) <= MAX_OPTIONS else f"ask_user takes at most {MAX_OPTIONS} options, got {n}."
+
+
 def question_of(call: Any) -> str:
-    """The question of the ask_user *call* with its numbered options, "" for any other call."""
+    """The question of the ask_user *call* with its numbered options, "" for any other call
+    and for one that is refused for its options (:func:`_refused`)."""
     question = call.args.get("question") if call.name == "ask_user" else None
     options = call.args.get("options")
-    return "\n".join([question.strip()[:MAX_QUESTION], *(f"{i}. {o}" for i, o in enumerate(
+    return "" if _refused(options) else "\n".join([question.strip()[:MAX_QUESTION], *(f"{i}. {o}" for i, o in enumerate(
         _options(options if isinstance(options, (str, list)) else None), 1))]) if isinstance(question, str) else ""
 
 
@@ -116,18 +125,9 @@ def tool_ask_user(cwd: Path, question=None, options=None,
         return ToolResult.error(
             "ask_user needs a non-empty 'question' string.")
     question = question.strip()[:MAX_QUESTION]
-    opts: list[str] = []
-    if options is not None:
-        if isinstance(options, str):
-            options = [line for line in options.splitlines() if line.strip()]
-        if not isinstance(options, list) or not all(
-                isinstance(o, (str, int, float)) for o in options):
-            return ToolResult.error(
-                "ask_user 'options' must be a list of short answer strings.")
-        opts = _options(options)
-        if len(opts) > MAX_OPTIONS:
-            return ToolResult.error(
-                f"ask_user takes at most {MAX_OPTIONS} options, got {len(opts)}.")
+    if refused := _refused(options):
+        return ToolResult.error(refused)
+    opts = _options(options)
 
     channel = _channel(_session, _interactive)
     if channel == "handler":

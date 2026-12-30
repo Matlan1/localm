@@ -5,6 +5,7 @@ wait for a child, and the coder's HTTP calls and stream reads."""
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -179,3 +180,134 @@ def test_ctrl_c_during_a_loopback_call_tells_the_server_the_client_left():
         timer.cancel()
         signal.signal(signal.SIGINT, previous)
     assert left.wait(10), "the server never saw the client leave"
+
+
+_CHUNK = b'data: {"choices": [{"index": 0, "delta": {"content": "Hello, "}}]}\n\n'
+
+
+@pytest.fixture
+def silent_server():
+    """A server that sends the first part of a streamed reply and then nothing: its address, an
+    event for that moment and one for the client that left."""
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    silent, left = threading.Event(), threading.Event()
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=answer, args=(conn,), daemon=True).start()
+
+    def answer(conn) -> None:
+        with conn:
+            head = conn.recv(65536)
+            if not head.startswith(b"POST") or b"chat/completions" not in head.split(b"\r\n")[0]:
+                conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + _CHUNK)
+            silent.set()
+            try:
+                while conn.recv(65536):
+                    pass
+            except OSError:
+                pass
+            left.set()
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"http://127.0.0.1:{listener.getsockname()[1]}/v1", silent, left
+    listener.close()
+
+
+def test_ctrl_c_ends_a_reply_of_a_server_that_fell_silent(silent_server):
+    import _thread
+    import signal
+
+    url, silent, left = silent_server
+    backend = http_mod.HTTPBackend(url, "m")
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    pieces: list = []
+
+    def interrupt() -> None:
+        silent.wait(30)
+        time.sleep(0.5)
+        _thread.interrupt_main()
+
+    threading.Thread(target=interrupt, daemon=True).start()
+    began = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            for piece in backend.chat_stream([{"role": "user", "content": "hi"}]):
+                pieces.append(piece)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert pieces == ["Hello, "] and time.monotonic() - began < 25
+    assert left.wait(10), "the server never saw the client leave"
+
+
+def test_a_reply_read_to_its_end_is_closed_at_once():
+    class Reply:
+        _content_consumed = True
+        closed_on = None
+
+        def close(self):
+            self.closed_on = threading.current_thread()
+
+    reply = Reply()
+    http_mod._cut_when_closed(reply, [])
+    reply.close()
+    assert reply.closed_on is threading.current_thread()
+
+
+_CHILD = """
+import sys, time
+from pathlib import Path
+from localm.audit import SessionMode
+from localm.plugins.coder.agent import Agent
+from localm.plugins.coder.backends.http import HTTPBackend
+agent = Agent(cwd=Path(sys.argv[2]), backend=HTTPBackend(sys.argv[1], "m"), mode=SessionMode.PRIVACY, auto_approve=True)
+print("READY", flush=True)
+try:
+    agent.chat("Say hello.")
+    print("ENDED returned", flush=True)
+except KeyboardInterrupt:
+    print("ENDED interrupted", flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo terminal of a Unix system")
+def test_the_key_ctrl_c_ends_it_in_a_real_terminal(silent_server, tmp_path):
+    import os
+    import pty
+    import select
+
+    url, silent, left = silent_server
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execve(sys.executable, [sys.executable, "-c", _CHILD, url, str(tmp_path)], {**os.environ, "TERM": "dumb"})
+    seen, typed, end = b"", False, time.monotonic() + 90
+    try:
+        while b"ENDED" not in seen and time.monotonic() < end:
+            if silent.is_set() and not typed:
+                typed = True
+                time.sleep(0.5)
+                os.write(terminal, b"\x03")
+            if select.select([terminal], [], [], 0.2)[0]:
+                try:
+                    seen += os.read(terminal, 65536)
+                except OSError:
+                    break
+        assert b"ENDED interrupted" in seen, seen.decode("utf-8", "replace")
+        assert left.wait(10)
+    finally:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+        os.close(terminal)

@@ -3110,7 +3110,9 @@ class _ExecutionMixin:
                 return prompt_end_phrase(ended)
             if consume_unanswered():
                 return "nobody answered the approval request before it timed out"
-            return "the user declined to run it"
+            if said := consume_reject_reason():
+                self.note_answer(said)
+            return "the user declined to run it" + (f": {said}" if said else "")
         return _permit
 
     def _stopped_by_switch(self, call: ToolCall, tool_def, interactive: bool) -> Optional[ToolResult]:

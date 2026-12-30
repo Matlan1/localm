@@ -192,3 +192,37 @@ def test_a_note_on_the_page_is_kept_as_the_persons_and_is_no_new_task():
         {"type": "user", "text": "Plan it."}, {"type": "user", "text": "keep the name", "answer": True}]
     short = kept_page.kept(events, limit=430)
     assert [e.get("text") for e in short if e["type"] == "user"][0] == "Plan it."
+
+
+@pytest.mark.parametrize("typed,said", [("n: the formatter breaks my tables", ["the formatter breaks my tables"]), ("n", []), ("y", [])])
+def test_a_reason_at_the_question_about_a_hook(tmp_path, logs, monkeypatch, typed, said):  # noqa: F811
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.tools import ToolResult
+    _typing(monkeypatch, typed)
+    agent = _made(tmp_path / "p", [_xml("read_file", path="a.txt"), "Noted."])
+    (tmp_path / "p" / "a.txt").write_text("a", encoding="utf-8")
+    spec = SimpleNamespace(label="format", command_text=lambda limit=None: "python fmt.py")
+    monkeypatch.setattr(agent, "_hook_run_gate", lambda *_a, **_k: "ask")
+
+    def hooks(_call, interactive):
+        why = agent._hook_permit(interactive)(spec)
+        return ToolResult.error(f"blocked: {why}") if why else None
+    monkeypatch.setattr(agent, "_run_pre_tool_hooks", hooks)
+    agent.chat("Read a.txt.")
+    assert _logged(logs, "user") == ["Read a.txt.", *said] == _recap(agent._messages)
+    told = str(agent._messages[2]["content"])
+    assert ("declined to run it: the formatter breaks my tables" in told) == bool(said) and ("declined" in told) == (typed != "y")
+    assert display.consume_reject_reason() == ""
+
+
+@pytest.mark.parametrize("options,asked", [([str(n) for n in range(10)], False), ([{"label": "no"}], False), (7, False),
+                                           (["red", "blue"], True), ("red\nblue", True), (None, True)])
+def test_a_question_that_was_refused_does_not_stand_as_asked(tmp_path, monkeypatch, options, asked):
+    _typing(monkeypatch, "red")
+    agent = _made(tmp_path / "p", [_ask("Which colour?", **({} if options is None else {"options": options})), "Noted."])
+    agent.chat("Paint it.")
+    refused = "ask_user 'options' must be" in str(agent._messages) or "ask_user takes at most" in str(agent._messages)
+    assert refused != asked
+    assert ("Which colour?" in str(recap_rows(agent._messages, set()))) is asked
+    assert ("Which colour?" in _transcript(agent, tmp_path)) is asked
