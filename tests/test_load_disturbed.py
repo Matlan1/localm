@@ -242,12 +242,10 @@ def test_memory_that_never_stands_still_is_taken_as_it_is_in_the_end(monkeypatch
 
 
 def test_a_load_given_up_in_the_last_wait_is_not_judged(monkeypatch):
-    monkeypatch.setattr(_disturbed, "STILL_S", 0)
-    asked = iter([False, True])
-    turns = iter([1000, 3000, 3000])
+    given_up = threading.Event()
+    monkeypatch.setattr(_disturbed, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda s: given_up.set()))
     with pytest.raises(ModelLoadCancelled):
-        _disturbed.at_rest(lambda: {0: next(turns) * MIB}, lambda: next(asked))
-    assert next(turns) == 3000
+        _disturbed.at_rest(lambda: {0: 1000 * MIB}, given_up.is_set)
 
 
 def test_cards_that_do_not_answer_are_not_waited_for():
