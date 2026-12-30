@@ -127,7 +127,7 @@ def test_off_windows_there_is_no_idle_budget(monkeypatch):
 def test_the_remote_reader_is_the_probe_daemons_budgets_request(monkeypatch):
     sent = []
 
-    def fake(request, parse):
+    def fake(request, parse, **kw):
         sent.append(request)
         return parse('[[15419, 151, 16191, "Card", "0x00000000_0x0000a001"]]')
     monkeypatch.setattr(_loader, "_probe_roundtrip", fake)
@@ -135,7 +135,7 @@ def test_the_remote_reader_is_the_probe_daemons_budgets_request(monkeypatch):
         (15419, 151, 16191, "Card", "0x00000000_0x0000a001")]
     assert sent == ["budgets\n"]
     monkeypatch.setattr(_loader, "_probe_roundtrip",
-                        lambda request, parse: parse('{"x": 1}'))
+                        lambda request, parse, **kw: parse('{"x": 1}'))
     with pytest.raises(ValueError):
         _loader.adapter_budgets_isolated()
 

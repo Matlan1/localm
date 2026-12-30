@@ -2957,13 +2957,11 @@ def load_card_reading() -> Optional[dict]:
     processor, when the runtime bounds its cards itself (:func:`reads_from_driver`), when no
     fresh reading of the whole card is there, and in a process that has loaded the runtime. Blocks."""
     from localm import gpu_usage
-    from localm.config import load_config
-    _loader = _runtime_loader()
-    if _loader.native_lib_loaded() or not reads_from_driver():
+    if _runtime_loader().native_lib_loaded() or not reads_from_driver():
         return None
     try:
         gpus, status = _list_gpus_kw(return_status=True, wait_for_inflight=True)
-        cfg = load_config()
+        cfg = llama_settings()
         if status != GPU_PROBE_OK or load_spans_several_gpus(cfg, len(gpus or [])):
             return None
         if gpus:

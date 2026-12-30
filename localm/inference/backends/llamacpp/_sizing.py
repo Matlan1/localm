@@ -884,10 +884,14 @@ class VramSizingMixin:
     def _start_probe_helper(cls) -> None:
         """Take the free memory this load is sized with now. Where only the runtime
         itself can tell it, that is the runtime probe daemon, which then holds its
-        context on the card, so every free figure read afterwards already counts it.
-        Does nothing in a process that has loaded the native runtime. Never raises."""
+        context on the card, so every free figure read afterwards already counts it; it
+        has no answer for several cards. Does nothing in a process that has loaded the
+        native runtime. Never raises."""
         from localm.inference.backends.llamacpp import _loader
-        if not _loader.native_lib_loaded() and cls._card_reading() is None:
+        if _loader.native_lib_loaded() or cls._card_reading() is not None:
+            return
+        discover = _discover_module()
+        if not discover.reads_from_driver() or len(discover.last_gpu_reading() or []) < 2:
             _loader.gpu_memory_isolated()
 
     @classmethod

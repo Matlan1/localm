@@ -1185,7 +1185,7 @@ def test_a_load_never_reserves_less_than_the_flat_overhead_where_nothing_was_mea
         # The Vulkan runtime's margin and its copy of one layer of 4096 tokens.
         assert overhead == max(flat, compute + 512 * MIB) + 16 * MIB
     else:
-        assert overhead == max(flat, compute + 300 * MIB)
+        assert overhead == max(flat, compute + (450 if "cuda" in library else 300) * MIB)
 
 
 @pytest.mark.parametrize("compute_mib", [500, 3000])

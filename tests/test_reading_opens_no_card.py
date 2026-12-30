@@ -19,6 +19,7 @@ from tests.test_gguf_worker import _worker
 
 MIB = 1024 ** 2
 OPENED = 422 * MIB
+_REAL_MEASURED_READ = _sizing.VramSizingMixin._measured_read
 
 
 class _Daemon:
@@ -113,8 +114,10 @@ class _Box:
 
 
 @pytest.fixture
-def computer(monkeypatch):
+def computer(monkeypatch, tmp_path):
     """Puts a made-up computer in place: ``computer(free, platform=..., cfg={...}, ...)``."""
+    monkeypatch.setattr("localm.config.HOME_DIR", tmp_path)
+    monkeypatch.setattr(_sizing.VramSizingMixin, "_measured_read", _REAL_MEASURED_READ)
     def put(free, platform="linux", cfg=None, **more):
         box = _Box(free, **more)
         lib = {"cuda": "ggml-cuda", "hip": "ggml-hip", "vulkan": "ggml-vulkan"}[box.kind]
@@ -510,7 +513,7 @@ def test_the_cards_reach_the_model_process_in_its_own_order(computer):
 
 def test_a_missing_card_is_named_as_the_person_chose_it(computer, caplog):
     news = [{"number": 2, "card": "RTX A4000", "missing": 1}]
-    computer([9000, 8000], cfg={"gpu_split_indices": [0, 2], "gpu_choice": {"news": news}})
+    computer([9000, 8000], cfg={"gpu_split_indices": [0, 2], "gpu_choice": {"names": {}, "news": news}})
     with caplog.at_level("WARNING", logger="localm"):
         discover.resolve_gpu_split([0, 2])
         discover.gguf_split_devices()
