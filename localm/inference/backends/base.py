@@ -226,7 +226,8 @@ class ModelRefusedError(RuntimeError):
 
 
 class ChosenCardMissingError(ModelRefusedError):
-    """Every graphics card the person chose is missing (``discover.missing_cards_refusal``)."""
+    """No graphics card the person chose can take the load: every one is missing
+    (``discover.missing_cards_refusal``) or llama.cpp can use none (``discover.unusable_choice_refusal``)."""
 
     notice_code = "card_missing"
 

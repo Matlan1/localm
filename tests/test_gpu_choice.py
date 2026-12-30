@@ -28,6 +28,7 @@ def pc(tmp_path, monkeypatch):
         return out.cards
     monkeypatch.setattr(discover, "_cards_by_number", cards)
     monkeypatch.setattr(gpu_choice, "_settled", None)
+    monkeypatch.setattr(gpu_choice, "_untold", [])
     monkeypatch.setattr(discover, "_last_card_ids", None)
     monkeypatch.setattr(card_code, "nvidia_ids", lambda: dict(out.ids))
     monkeypatch.setattr(discover, "_ids_by_number", lambda ids: {**out.slots, **ids})
@@ -400,6 +401,132 @@ def test_an_order_from_outside_hides_no_card(pc, monkeypatch):
     pc.save(main_gpu_index=1)
     pc.cards = {0: B, 1: A}
     assert pc.start()[0] == 0
+
+
+def test_the_same_card_chosen_again_is_learned_again(pc):
+    pc.save(main_gpu_index=1)
+    gpu_choice.choose(1)
+    discover.settle_gpu_choice()
+    assert config.load_config()["gpu_choice"]["names"] == {"1": B}
+
+
+@pytest.mark.parametrize("cards, slots, main, word, twin", [
+    ({0: A, 1: B}, {}, 1, "", False), ({0: B, 1: A}, {}, 0, "", False),
+    ({0: "gfx1", 1: "gfx2"}, dict(SLOTS), 1, "", False), ({0: "gfx1", 1: "gfx2"}, {0: SLOTS[1], 1: SLOTS[0]}, 0, "", False),
+    ({0: "gfx1", 1: "gfx2"}, {}, 1, "cannot tell", False), ({0: B, 1: B}, {}, 1, "cannot tell", True),
+    ({0: B, 1: C}, {}, 1, "cannot tell", True), ({0: B, 1: C}, {0: SLOTS[0], 1: "pci:09"}, 2, "is missing", True),
+    ({0: A, 1: C}, {0: SLOTS[0]}, 1, "cannot tell", False), ({0: A, 2: C}, {}, 1, "cannot tell", False),
+    ({0: A, 2: C}, {0: SLOTS[0], 2: "pci:09"}, 1, "is missing", False), ({0: "gfx1"}, {}, 1, "is missing", False)])
+def test_a_card_from_the_runtimes_list_is_used_only_where_it_is_told(pc, monkeypatch, cards, slots, main, word, twin):
+    monkeypatch.setattr(discover, "request_gpu_reenumeration", lambda: None)
+    monkeypatch.setattr(discover, "list_gpus", lambda **kw: [])
+    pc.cards, pc.slots = cards, slots
+    gpu_choice.choose(1, B, SLOTS[1], {SLOTS[0]: B if twin else A, SLOTS[1]: B})
+    refused = discover.missing_cards_refusal() or ""
+    assert (word in refused) if word else refused == ""
+    assert config.load_config()["main_gpu_index"] == main
+    assert [(c["number"], c["card"]) for c in discover.unclear_cards()] == ([(1, B)] if word == "cannot tell" else [])
+
+
+def test_a_card_that_cannot_be_told_ends_with_a_reading_that_tells_or_another_choice(pc, monkeypatch):
+    asked = []
+
+    def again(**kw):
+        asked.append(pc.slots.update(SLOTS) if pc.cured else None)
+        return []
+    pc.cured = False
+    monkeypatch.setattr(discover, "request_gpu_reenumeration", lambda: None)
+    monkeypatch.setattr(discover, "list_gpus", again)
+    pc.cards = {0: "gfx1", 1: "gfx2"}
+    gpu_choice.choose(1, B, SLOTS[1])
+    assert "cannot tell" in discover.missing_cards_refusal() and len(asked) == 1
+    kept = config.load_config()
+    gpu_choice._settled = ([1], "card", (pc.runtime, {}))
+    discover.settle_gpu_choice()
+    assert config.load_config() == kept and discover.unclear_cards()[0]["unclear"] is True, "after a start too"
+    pc.cured = True
+    assert discover.missing_cards_refusal() is None and len(asked) == 2 and discover.unclear_cards() == []
+    pc.cured, pc.slots = False, {}
+    gpu_choice.choose(1, B, SLOTS[1])
+    assert discover.missing_cards_refusal()
+    config.update_config(lambda cfg: cfg.update(gpu_choice_follows="number"))
+    assert discover.missing_cards_refusal() is None, "the number counts, whatever card has it"
+    config.update_config(lambda cfg: cfg.update(gpu_choice_follows="card"))
+    gpu_choice.choose(1, B, SLOTS[1])
+    assert discover.missing_cards_refusal()
+    from click.testing import CliRunner
+
+    from localm.cli.models import config_cmd
+    assert CliRunner().invoke(config_cmd, ["main_gpu_index", "1"]).exit_code == 0
+    assert discover.missing_cards_refusal() is None, "the person gave the number"
+    pc.save(main_gpu_index=1)
+    assert CliRunner().invoke(config_cmd, ["main_gpu_index", "1"]).exit_code == 0
+    assert (config.load_config()["gpu_choice"] or {}).get("names", {}) == {}, "learned anew from the number"
+    gpu_choice.choose(1, B, SLOTS[1])
+    assert discover.missing_cards_refusal()
+    gpu_choice.choose(0)
+    assert discover.missing_cards_refusal() is None and discover.unclear_cards() == []
+
+
+def test_equal_cards_without_slots_are_asked_about_once_for_each_way_they_are_read(pc, monkeypatch):
+    monkeypatch.setattr(discover, "request_gpu_reenumeration", lambda: None)
+    monkeypatch.setattr(discover, "list_gpus", lambda **kw: [])
+    both = {i: B for i in SLOTS.values()}
+    pc.cards = {0: B, 1: B}
+
+    def asked():
+        gpu_choice._settled, gpu_choice._untold = None, []
+        return bool(discover.missing_cards_refusal())
+
+    def kept():
+        return {n: ident for n, (ident, _name) in config.load_config()["gpu_choice"]["listed"].items()}
+    pc.save(main_gpu_index=1)
+    assert not asked() and not asked() and kept() == {}
+    gpu_choice.choose(1, B, SLOTS[1], both)
+    assert not asked() and not asked() and kept() == {"1": SLOTS[1]}, "the number and the slot are known"
+    config.update_config(lambda cfg: cfg.update(main_gpu_index=None, gpu_choice=None))
+    gpu_choice.choose(1, B, SLOTS[1], both)
+    assert asked() and asked(), "until the person answers"
+    gpu_choice.choose(1)
+    assert not asked() and not asked() and kept() == {"1": SLOTS[1]}
+    gpu_choice.choose(1)
+    assert not asked() and kept() == {"1": SLOTS[1]}, "the same answer again"
+    pc.slots = {0: SLOTS[1], 1: SLOTS[0]}
+    assert not asked() and config.load_config()["main_gpu_index"] == 1 and kept() == {}, "the last word counts"
+    pc.slots = {}
+    config.update_config(lambda cfg: cfg.update(main_gpu_index=None, gpu_choice=None))
+    gpu_choice.choose(1, B, SLOTS[1], both)
+    assert asked()
+    gpu_choice.choose(0)
+    assert config.load_config()["gpu_choice"] is None, "another card was chosen"
+    assert not asked() and kept() == {}
+
+
+def test_a_number_given_again_keeps_the_uuid_and_a_number_that_stays_drops_the_old_card(pc):
+    pc.ids = {0: "GPU-a", 1: "GPU-b"}
+    pc.save(main_gpu_index=1)
+    config.update_config(gpu_choice.given)
+    assert config.load_config()["gpu_choice"]["listed"] == {"1": ["GPU-b", B]}
+    assert pc.start() == (1, None, []) and config.load_config()["gpu_choice"]["ids"] == {"1": "GPU-b"}
+    pc.ids, pc.slots = {}, dict(SLOTS)
+    config.update_config(lambda cfg: cfg.update(gpu_choice=None))
+    pc.start()
+    config.update_config(gpu_choice.given)
+    assert config.load_config()["gpu_choice"] is None, "a slot of the cards' own numbers is learned anew"
+    pc.slots = {}
+    pc.save(main_gpu_index=1, gpu_choice_follows="number", gpu_choice=None)
+    gpu_choice.choose(1, B, SLOTS[1])
+    assert pc.start()[0] == 1 and config.load_config()["gpu_choice"]["listed"] == {"1": [SLOTS[1], B]}
+    pc.cards = {0: B, 1: A}
+    assert pc.start()[0] == 1 and config.load_config()["gpu_choice"]["listed"] == {}
+
+
+def test_a_reading_that_fails_does_not_end_what_could_not_be_told(pc, monkeypatch):
+    pc.cards = {0: B, 1: B}
+    gpu_choice.choose(1, B, SLOTS[1], {i: B for i in SLOTS.values()})
+    monkeypatch.setattr(discover, "request_gpu_reenumeration", lambda: None)
+    monkeypatch.setattr(discover, "list_gpus", lambda **kw: setattr(pc, "cards", None))
+    assert "cannot tell" in discover.missing_cards_refusal() and discover.unclear_cards()
 
 
 def test_the_news_ends_with_the_choice(pc):

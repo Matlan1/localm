@@ -375,9 +375,8 @@ CORE_FIELDS: list = [
     # number box would not show device names/VRAM. Still accepted by PATCH
     # /v1/config (and `localm config main_gpu_index N`) like any other field.
     SettingField("main_gpu_index", Widget.HIDDEN, "Main GPU",
-                 "GPU for HuggingFace models, the embedder, the vision projector, "
-                 "LocaLM's own ComfyUI and native music. A GGUF chat model uses every "
-                 "GPU unless Split across GPUs names some. Blank lets each choose.",
+                 "The only GPU used for models, pictures, video and music, unless "
+                 "Split across GPUs names some. Blank spreads models over every GPU.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0,
                  max=MAX_GPU_SPLIT_INDEX, tier=Tier.CONFIG_WRITE),
     # HIDDEN: rendered by a "Split across GPUs" checkbox row next to the Main

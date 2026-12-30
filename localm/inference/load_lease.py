@@ -140,14 +140,15 @@ def lease_keys(cfg: Optional[dict] = None, *, device: Optional[str] = None,
 
 def require_card(*, on_cpu: bool = False, llama: bool = True) -> None:
     """Raise ``ChosenCardMissingError`` when every card the person chose is missing
-    (``discover.missing_cards_refusal``), unless the load goes *on_cpu* or, with *llama*, the installed
-    llama.cpp runtime uses no GPU. Can take seconds."""
+    (``discover.missing_cards_refusal``) or, with *llama*, llama.cpp can use none of them
+    (``discover.unusable_choice_refusal``), unless the load goes *on_cpu* or, with *llama*, the
+    installed llama.cpp runtime uses no GPU. Can take seconds."""
     if on_cpu:
         return
     discover = _discover()
     if llama and discover.native_backend_has_gpu() is False:
         return
-    refused = discover.missing_cards_refusal()
+    refused = discover.missing_cards_refusal() or (discover.unusable_choice_refusal() if llama else None)
     if refused:
         from localm.inference.backends.base import ChosenCardMissingError
         raise ChosenCardMissingError(refused)

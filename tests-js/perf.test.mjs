@@ -428,8 +428,8 @@ test("a card the installed engine cannot use says so beside its name, in both pl
   const { window } = loadApp({ fetchImpl: makeFetch([], { gpus, gpuSplitIndices: [0, 1] }) });
   const list = window.document.getElementById("perf-gpu-split-list");
   const select = window.document.getElementById("perf-main-gpu");
-  assert.ok(await waitFor(() => list.children.length === 3 && select.options.length === 3));
-  for (const rows of [[...list.children], [...select.options]]) {
+  assert.ok(await waitFor(() => list.children.length === 3 && select.options.length === 4));
+  for (const rows of [[...list.children], [...select.options].slice(1)]) {
     assert.deepEqual(rows.map((r) => r.textContent.trim()), [
       "0: New (12.0 GB)",
       "1: Old (8.0 GB): not used for GGUF models, the installed engine does not support it",

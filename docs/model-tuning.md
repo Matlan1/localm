@@ -208,14 +208,14 @@ localm config gpu_split_ratios ""
 The search model, a reranker and the speech model use the cards you listed too, else the main card below, else every card.
 
 Some things run on a single card: the part of a chat model that reads images, pictures, video and music. With several cards listed, LocaLM takes
-the one of them with the most free memory. A ComfyUI that LocaLM starts sees only the cards you chose. To choose one card:
+the one of them with the most free memory. A ComfyUI that LocaLM starts sees only the cards you chose. To use a single card for everything:
 
 ```bash
 localm config main_gpu_index 1
 ```
 
-Hugging Face models then use this card too, and the processor for what does not fit; EXL2 and EXL3 models use this card only.
-Without a choice both are spread over all cards by what each has free.
+Every model then uses this card only, and the processor for what does not fit; EXL2 and EXL3 models need all of their room on it.
+Without a choice chat models are spread over all cards by what each has free.
 
 In the page, both are under **Settings > Model > Live tuning (apply now)** (Advanced view) as **Main GPU** and **Split across
 GPUs**. They appear when the computer has more than one card.
@@ -224,7 +224,8 @@ GPUs**. They appear when the computer has more than one card.
 - Cards can get other numbers when you move or replace one. LocaLM keeps the card you chose, changes its number and tells you. To
   keep the number instead: `localm config gpu_choice_follows number`, or **When graphics cards change places** on the page.
 - `gpu_split_indices` and `gpu_split_ratios` count for Hugging Face, EXL2 and EXL3 models too, and go before `main_gpu_index`. A layer is never cut in two, so the parts of a small model can lie further from the ratios.
-- The page changes the main GPU to another card. `localm config main_gpu_index ""` sets it back to automatic.
+- **Automatic** in the page, or `localm config main_gpu_index ""`, takes the choice back.
+- A changed choice counts from the next answer, search or picture on. What runs is not cut.
 - If one of several chosen cards is missing, LocaLM goes on with the others and tells you. If every chosen card is missing, nothing starts
   on another card: the page offers another one or all.
 

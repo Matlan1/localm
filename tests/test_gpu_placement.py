@@ -570,7 +570,7 @@ class TestSelectorNumbering:
         with _box(readings, _llama_cards()):
             for cfg in ({"gpu_split_indices": [1, 2]},
                         {"gpu_split_indices": None, "main_gpu_index": 1}):
-                devices, reason = discover.gguf_split_devices(cfg, gpus=readings)
+                devices, reason = discover.gguf_split_devices(cfg, gpus=readings, least=1)
                 assert devices is None and "cannot be matched" in reason, cfg
             devices, reason = discover.gguf_split_devices(
                 {"gpu_split_indices": None}, gpus=readings)
@@ -790,8 +790,7 @@ class TestBackendLoad:
         cfg = dict(load_config(), gpu_split_indices=None, gpu_split_ratios=None,
                    main_gpu_index=1, ctx_auto=False)
         params = self._load(self._backend(tmp_path), readings, _llama_cards(), cfg)
-        assert len(params["gpu_devices"]) == 3
-        assert params["main_gpu"] == _LLAMA_BUSES.index(0x10)
+        assert [d["device_id"] for d in params["gpu_devices"]] == ["0000:10:00.0"]
         cfg = dict(cfg, gpu_split_indices=[1, 2], main_gpu_index=None)
         params = self._load(self._backend(tmp_path), readings, _llama_cards(), cfg)
         assert {d["device_id"] for d in params["gpu_devices"]} == \

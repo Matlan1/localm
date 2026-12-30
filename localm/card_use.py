@@ -91,10 +91,12 @@ def moved(since: object) -> bool:
 
 
 def apart(since: object) -> bool:
-    """Whether an engine started with the :func:`choice` *since* lies on none of the cards ticked now."""
+    """Whether an engine started with the :func:`choice` *since* lies on none of the cards chosen now."""
+    def cards(chosen: tuple) -> tuple:
+        return chosen[1] if chosen[0] == "split" else (chosen[1],)
     now = choice()
-    return (isinstance(since, tuple) and since[:1] == now[:1] == ("split",)
-            and not any(_same_card(a, b) for a in since[1] for b in now[1]))
+    return bool(isinstance(since, tuple) and since and now
+                and not any(_same_card(a, b) for a in cards(since) for b in cards(now)))
 
 
 def divide(need: int, free: list, shares: Optional[list], spare: int,
