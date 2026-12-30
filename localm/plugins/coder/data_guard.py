@@ -33,8 +33,10 @@ the shell half.
 from __future__ import annotations
 
 import errno
+import fnmatch
 import ntpath
 import os
+import re
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
@@ -123,6 +125,9 @@ def _match(norm_path: Optional[str], targets: Targets, *, tree: bool) -> Optiona
 
 
 _MAX_LINK_HOPS = 32
+
+
+_WILD = re.compile(r"[*?\[]")
 
 
 def _is_link(path: str) -> bool:
@@ -306,6 +311,23 @@ def far_links(root: str) -> list[tuple[str, str]]:
     return sorted(found.items())
 
 
+class _Entries(list):
+    """A folder's listing, usable where ``os.scandir`` is."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+def _listed_entry(entry: os.DirEntry, root: str) -> bool:
+    """Whether *entry* of a folder of the project at *root* is looked at: not a link that leads
+    to another computer."""
+    return (not (entry.is_symlink() or entry.is_junction())
+            or follow_links(entry.path, root, allowed_shares(entry.path))[0] is not None)
+
+
 class _NearPath(type(Path())):
     """A path through which nothing reaches another computer by a link, but for the shares
     allowed for it (:func:`allowed_shares`). Where :func:`follow_links` gives no real path for
@@ -338,6 +360,14 @@ class _NearPath(type(Path())):
         self._near()
         return super().iterdir()
 
+    def _scandir(self):
+        """What ``glob``, ``rglob`` and ``walk`` list: the entries of this folder, without the links
+        that lead to another computer."""
+        if not self._is_near():
+            return _Entries()
+        with os.scandir(self) as listing:
+            return _Entries(entry for entry in listing if _listed_entry(entry, str(self)))
+
     def glob(self, pattern: str, **kwargs):
         if not self._is_near():
             return
@@ -353,9 +383,10 @@ class _NearPath(type(Path())):
         return super().resolve(strict) if self._is_near() else self.absolute()
 
 
-def walk_near(top) -> Iterator[tuple[str, list[str], list[str]]]:
+def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:
     """``os.walk`` of *top*, top down, that looks through no link to another computer: such a link
-    is in neither list. A folder that cannot be listed is left out."""
+    is in neither list. A folder that cannot be listed is left out. A folder that is a symlink is
+    entered only with *followlinks*."""
     folders = [os.fspath(top)]
     while folders:
         folder = folders.pop()
@@ -364,14 +395,46 @@ def walk_near(top) -> Iterator[tuple[str, list[str], list[str]]]:
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
-                    if ((entry.is_symlink() or entry.is_junction())
-                            and follow_links(entry.path, os.fspath(top), allowed_shares(entry.path))[0] is None):
-                        continue
-                    (dirs if entry.is_dir() else names).append(entry.name)
+                    if _listed_entry(entry, os.fspath(top)):
+                        (dirs if entry.is_dir() else names).append(entry.name)
         except OSError:
             continue
         yield folder, dirs, names
-        folders.extend(path for name in reversed(dirs) if not os.path.islink(path := os.path.join(folder, name)))
+        folders.extend(path for name in reversed(dirs)
+                       if followlinks or not os.path.islink(path := os.path.join(folder, name)))
+
+
+def _fits(names: tuple, wanted: tuple) -> bool:
+    """Whether the path parts *names* match the pattern parts *wanted*, as ``glob`` matches them:
+    ``**`` for any number of folders, and no hidden name for a wildcard."""
+    if not wanted:
+        return not names
+    head, rest = wanted[0], wanted[1:]
+    if head == "**":
+        return any(_fits(names[at:], rest) for at in range(len(names) + 1)
+                   if not any(name.startswith(".") for name in names[:at]))
+    if not names or names[0].startswith(".") and not head.startswith("."):
+        return False
+    return fnmatch.fnmatch(names[0], head) and _fits(names[1:], rest)
+
+
+def glob_near(pattern: str) -> list[str]:
+    """``glob.glob(pattern, recursive=True)`` that looks through no link to another computer."""
+    parts = Path(pattern).parts
+    magic = next((at for at, part in enumerate(parts) if _WILD.search(part)), None)
+    if magic is None:
+        return [pattern] if near_path(pattern).exists() else []
+    base = os.path.join(*parts[:magic]) if magic else os.curdir
+    wanted = parts[magic:]
+    if not near_path(base).is_dir():
+        return []
+    found = [os.path.join(base, "")] if wanted[0] == "**" and _fits((), wanted) else []
+    for folder, dirs, names in walk_near(base, followlinks=True):
+        inside = Path(os.path.relpath(folder, base)).parts
+        found += [os.path.join(folder, name) for name in (*dirs, *names) if _fits((*inside, name), wanted)]
+        if "**" not in wanted and len(inside) + 1 >= len(wanted):
+            dirs.clear()
+    return found
 
 
 def near_path(path) -> Path:
