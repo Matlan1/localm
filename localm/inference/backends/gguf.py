@@ -526,7 +526,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # GPU list, or None and [] for a load on one GPU or the CPU.
         self._gpu_placement = None
         self._gpu_placement_devices: list = []
-        self._gpu_placement_cards: list = []
         # The isolated worker process holding the real model. None until load()
         # succeeds.
         self._runner = None
@@ -1293,7 +1292,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # function-scoped imports so the resolvers stay patchable.
         # wait_for_inflight=True requires running off the event loop.
         from localm.config import load_config
-        from localm.discover import (by_share, chosen_cards, configured_split_placement,
+        from localm.discover import (chosen_cards, configured_split_placement,
                                      default_split_main_gpu, fit_main_gpu, leading_card,
                                      llama_settings, native_backend_has_gpu, shown_cards,
                                      resolve_auto_split_ratios, resolve_gpu_split,
@@ -1325,7 +1324,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         elif gpu_layers != 0 and gpu_placement is None:
             # One chosen card, or a model whose layer sizes are not known: the cards themselves,
             # divided by their shares or free memory.
-            gpu_devices = by_share(getattr(self, "_gpu_placement_cards", [])) or chosen_cards(
+            gpu_devices = chosen_cards(
                 gpus=vram_before if vram_before_status == GPU_PROBE_OK else None)
             if gpu_devices:
                 main_slot = leading_card(gpu_devices)["slot"]

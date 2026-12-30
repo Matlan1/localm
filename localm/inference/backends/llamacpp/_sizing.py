@@ -1374,10 +1374,9 @@ class VramSizingMixin:
         over 2+ GPUs (one GPU, a CPU-only load, no fresh reading, devices that
         cannot be matched to llama.cpp's, an unreadable model header) or this is
         the worker process. ``self._gpu_placement_unmatched`` is True when the
-        GPUs or the layer sizes could not be matched, else False; the load then keeps
-        llama.cpp's default split over every GPU, or over ``self._gpu_placement_cards``
-        (``discover.gguf_split_devices``) when gpu_split_indices is set and only the
-        layer sizes are missing.
+        GPUs or the layer sizes could not be matched and the load keeps
+        llama.cpp's default split, over the cards of gpu_split_indices when they
+        are matched (``discover.chosen_cards``), else False.
 
         The GPUs are :func:`localm.discover.gguf_split_devices`, read from
         ``self._sizing_gpus`` when the caller already holds a fresh reading. With
@@ -1392,7 +1391,6 @@ class VramSizingMixin:
         configured split naming an integrated GPU llama.cpp leaves out."""
         self._gpu_placement = None
         self._gpu_placement_devices = []
-        self._gpu_placement_cards = []
         self._gpu_placement_unmatched = False
         if self.n_gpu_layers == 0:
             return None
@@ -1422,9 +1420,6 @@ class VramSizingMixin:
                          "llama.cpp splits it by free memory%s",
                          Path(self.model_path).name, unordered)
             self._gpu_placement_unmatched = True
-            from localm.config import load_config
-            if load_config().get("gpu_split_indices"):
-                self._gpu_placement_cards = devices
             return None
         from localm.inference.backends.llamacpp._gpu_plan import PlanDevice, plan_placement
         plan_devices = [PlanDevice(slot=d["slot"], index=d["index"], name=d["name"],
