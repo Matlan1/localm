@@ -242,14 +242,13 @@ def test_equal_cards_are_told_apart_by_their_ids(pc):
 def test_without_any_chosen_card_nothing_is_loaded_on_another(pc, settings, said):
     pc.cards = {0: A, 1: B, 2: C}
     pc.save(**settings)
-    pc.cards = {0: A}
+    pc.cards, pc.runtime = {0: A}, ["another"]
     for _ in range(2):
         with pytest.raises(ChosenCardMissingError) as refused:
             load_lease.lease_keys()
         assert str(refused.value) == f"{said} Nothing was started on another card."
     assert load_lease.lease_keys(n_gpu_layers=0) == load_lease.lease_keys(device="cpu") == ()
-    pc.cards = {0: A, 1: B, 2: C}
-    pc.runtime = ["again"]
+    pc.cards, pc.runtime = {0: A, 1: B, 2: C}, ["again"]
     assert load_lease.lease_keys()
 
 

@@ -54,7 +54,7 @@ for (const lang of Object.keys(LANGS)) {
       const text = `Your chosen graphics ${cards.includes(",") ? "cards are" : "card is"} missing: ${cards}. Nothing was started on another card.`;
       const said = lang === "en" ? text : LANGS[lang][key].replace("{any}", cards);
       assert.equal(p.pageText(text), said);
-      assert.equal(p.pageInferenceError(`\n[inference error: ${text}]`), said);
+      assert.equal(p.pageInferenceError(`\n[inference error: ${text}]`), `\n[inference error: ${said}]`);
     }
   });
 }

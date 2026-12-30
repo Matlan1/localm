@@ -147,8 +147,10 @@ def card_text(news: dict) -> str:
 
 def refusal(news: list) -> str:
     """What stands in place of a load when the cards of *news* are missing and no other was chosen."""
-    cards = "graphics card is" if len(news) == 1 else "graphics cards are"
-    return f"Your chosen {cards} missing: {', '.join(map(card_text, news))}. Nothing was started on another card."
+    cards = ", ".join(map(card_text, news))
+    if len(news) == 1:
+        return f"Your chosen graphics card is missing: {cards}. Nothing was started on another card."
+    return f"Your chosen graphics cards are missing: {cards}. Nothing was started on another card."
 
 
 def sentence(news: dict) -> str:
