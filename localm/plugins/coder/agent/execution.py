@@ -2199,10 +2199,8 @@ class _ExecutionMixin:
         # A command run without asking downloads nothing through git unless the
         # network mode is "allow".
         if call.name == "run_shell":
-            args.pop("_offline_git", None)
-            if waived == "read_only":
-                from localm.netpolicy import network_mode
-                args["_offline_git"] = network_mode() != "allow"
+            from localm.netpolicy import network_mode
+            args["_offline_git"] = waived == "read_only" and network_mode() != "allow"
         # Which session a background job belongs to. Injected after the copy, so a
         # model-supplied "_owner" cannot attribute a job to another session. The
         # sibling spawn_agent_background needs no injection - it already receives
