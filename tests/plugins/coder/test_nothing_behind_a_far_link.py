@@ -250,11 +250,13 @@ def test_run_the_tests_now_is_not_ended_by_a_stop_left_from_before(tmp_path):
     with patch.object(agent, "_call_llm", return_value="Done."):
         agent.run_tests_now()
 
-    assert not agent._user_stopped
+    assert not agent.stop_pending and not agent._user_stopped
 
 
 @pytest.fixture()
 def traced(tmp_path, far, monkeypatch):  # noqa: F811
+    if os.name != "nt":
+        pytest.skip("only Windows signs in to another computer through a link")
     proj = _project(tmp_path)
     away, mapped = os.path.normcase(str(tmp_path / "elsewhere")), pathsafe.is_mapped_network_drive
     monkeypatch.setattr(pathsafe, "is_mapped_network_drive",
@@ -326,16 +328,17 @@ def test_a_refused_link_is_still_seen_as_a_link_and_the_rest_is_searched(traced)
     assert (near / ".venv").is_symlink() and not (near / ".venv").exists()
     assert sorted(os.path.basename(found) for found in data_guard.glob_near(str(near / "**" / "*.py"))) == [
         "plain.py", "test_new.py"]
+    for found in (near.glob("*/*.py"), near.rglob("*.py")):
+        assert sorted(path.name for path in found) == ["plain.py", "test_new.py"]
     assert not trace.hits, trace.found()
 
 
 def test_a_command_that_names_a_link_to_another_computer_is_asked_about(traced):
     proj, trace = traced
-    root = str(proj)
 
-    for operand in ("package.json", "*.json"):
-        assert not shell_guard._operand_ok(operand, root, root, os.path.normcase(root))
-    assert shell_guard._operand_ok("sub/plain.py", root, root, os.path.normcase(os.path.realpath(root)))
+    for command in ("cat package.json", "cat *.json", "cat */a.py"):
+        assert not shell_guard.is_read_only(command, proj), command
+    assert shell_guard.is_read_only("cat sub/plain.py", proj)
     assert not trace.hits, trace.found()
 
 
