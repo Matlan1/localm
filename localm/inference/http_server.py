@@ -236,7 +236,7 @@ _gpu_coord: Optional[dict] = None
 # threaded through it. None until attach_gui() has added the GUI (a bare
 # create_app() test app or an API-only instance never does, so this stays None
 # on those). The same object as app.state.coder_sessions.
-_coder_session_manager = None
+_coder_session_manager: Any = None
 
 # The running server's HangAlarm instance (see localm.inference._hang_alarm),
 # None until lifespan startup constructs one, None again once that lifespan
