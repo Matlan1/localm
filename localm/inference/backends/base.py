@@ -225,6 +225,12 @@ class ModelRefusedError(RuntimeError):
         self.notice_detail = detail
 
 
+class ChosenCardMissingError(ModelRefusedError):
+    """Every graphics card the person chose is missing (``discover.missing_cards_refusal``)."""
+
+    notice_code = "card_missing"
+
+
 class CustomCodeRefusedError(ModelRefusedError):
     """A model folder asks to run Python bundled inside it (``auto_map``) while
     ``hf_trust_remote_code`` is off. ``code`` names the refusal for a caller that

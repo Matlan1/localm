@@ -191,15 +191,17 @@ async def _read_request(request: Request) -> tuple[dict, Optional[bytes]]:
 
 def _error_status(e: BaseException) -> tuple[int, str]:
     """HTTP status for a synthesis failure: a bad input is a 400, a runtime or
-    model that cannot synthesize a 501, a model that failed to load a 503, a
+    model that cannot synthesize a 501, a missing chosen graphics card a 409, a model that failed to load a 503, a
     hung worker (stopped) a 504, a runaway or failed generation or a worker
     crash a 502."""
     from localm.inference import speech
     from localm.inference._speech_runner import SpeechWorkerHung
-    from localm.inference.backends.base import PretokenizerUnsafeInputError
+    from localm.inference.backends.base import ChosenCardMissingError, PretokenizerUnsafeInputError
     from localm.inference.backends.llamacpp import mtmd_gen as g
     if isinstance(e, speech.SpeechModelError):
         return e.status, str(e)
+    if isinstance(e, ChosenCardMissingError):
+        return 409, str(e)
     if isinstance(e, (g.SpeechInputError, PretokenizerUnsafeInputError)):
         return 400, str(e)
     if isinstance(e, g.SpeechUnavailable):

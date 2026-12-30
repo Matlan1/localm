@@ -2712,9 +2712,10 @@ def gpus_cmd():
     """
     from rich.markup import escape
 
+    from . import missing_cards
     from .. import discover, gpu_usage
 
-    for line in discover.gpu_choice_lines():
+    for line in missing_cards.lines():
         console.print(f"[yellow]![/yellow]  {escape(line)}")
     cfg = load_config()
     # main_gpu_index/gpu_split_indices are schema-validated to an int / list of

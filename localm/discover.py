@@ -3214,13 +3214,72 @@ def _cards_by_number() -> Optional[dict]:
     return {g["index"]: short_card(str(g.get("name") or "")) for g in gpus} if gpus else None
 
 
+_last_card_ids: Optional[dict] = None    # the NVIDIA cards settle_gpu_choice last saw
+
+
+def _ids_by_number(ids: dict) -> dict:
+    """What tells each card from an equal one, in the numbers of :func:`_cards_by_number`: its UUID from
+    *ids* (``card_code.nvidia_ids``), else its slot as ``pci:<bus>``. A card whose bus is not known or is
+    shared has none."""
+    gpus = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else listed_gpus()
+    buses = [_bus_of(g) for g in gpus]
+    return {g["index"]: ids.get(bus) or f"pci:{bus:02x}" for g, bus in zip(gpus, buses, strict=True)
+            if bus is not None and buses.count(bus) == 1}
+
+
 def settle_gpu_choice() -> None:
-    """:func:`localm.gpu_choice.settle` with this PC's cards and runtime. Can take seconds."""
-    gpu_choice.settle(_cards_by_number, _native_backend_ggml_names())
+    """:func:`localm.gpu_choice.settle` with this PC's cards and runtime. A change of the NVIDIA cards
+    since the last call has the cards listed anew. Can take seconds."""
+    global _last_card_ids
+    if not gpu_choice.is_made():
+        return
+    from localm.card_code import nvidia_ids
+    ids = nvidia_ids()
+    if _last_card_ids is not None and ids != _last_card_ids:
+        request_gpu_reenumeration()
+    _last_card_ids = ids
+    gpu_choice.settle(_cards_by_number, (_native_backend_ggml_names(), ids), lambda: _ids_by_number(ids),
+                      "runtime" if _native_gpu_index_space_is_opaque() else "driver")
+
+
+def cards_to_choose() -> list:
+    """``[{"number", "name", "total"?}]`` of the cards that are there, in the numbers of the settings; []
+    when they cannot be told now. Asks the driver or the runtime."""
+    names = _cards_by_number() or {}
+    gpus = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else listed_gpus()
+    return [{"number": g["index"], "name": names[g["index"]], **({"total": g["total"]} if g.get("total") else {})}
+            for g in gpus if g.get("index") in names]
+
+
+def missing_cards_refusal() -> Optional[str]:
+    """The sentence a load is refused with when every card the person chose is missing
+    (``gpu_choice.refusal`` of :func:`missing_cards`), else None. Brings the choice up to the cards
+    first. Can take seconds."""
+    settle_gpu_choice()
+    gone = missing_cards()
+    return gpu_choice.refusal(gone) if gone else None
+
+
+def missing_cards() -> list:
+    """The news of the chosen cards (``gpu_choice.missing``) when every one that counts is missing, []
+    when one is there, none was chosen or the cards cannot be told now. Where the environment hides
+    cards, the chosen numbers are looked up among those it shows. Can take seconds."""
+    if not gpu_choice.is_made():
+        return []
+    if not gpu_choice.hidden_from_outside():
+        gone, every = gpu_choice.missing()
+        return gone if every else []
+    from localm.config import load_config
+    cfg = load_config()
+    chosen = list(dict.fromkeys(cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]))
+    cards = _cards_by_number()
+    if not cards or any(n in cards for n in chosen):
+        return []
+    return [{"number": n, "card": "", "missing": n} for n in chosen]
 
 
 def gpu_choice_lines() -> list:
-    """What a terminal says about GPU numbers that changed, once (:func:`settle_gpu_choice`)."""
+    """What a terminal says about chosen GPUs that changed or are missing, once (:func:`settle_gpu_choice`)."""
     settle_gpu_choice()
     return gpu_choice.lines()
 

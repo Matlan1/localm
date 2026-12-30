@@ -224,8 +224,9 @@ GPUs**. They appear when the computer has more than one card.
 - Cards can get other numbers when you move or replace one. LocaLM keeps the card you chose, changes its number and tells you. To
   keep the number instead: `localm config gpu_choice_follows number`, or **When graphics cards change places** on the page.
 - `gpu_split_indices` and `gpu_split_ratios` count for Hugging Face, EXL2 and EXL3 models too, and go before `main_gpu_index`. A layer is never cut in two, so the parts of a small model can lie further from the ratios.
-- A main GPU can be changed to another card, but neither the page nor `localm config` sets it back to automatic.
-- If a card in the list is gone, LocaLM leaves it out and writes a warning to the log.
+- The page changes the main GPU to another card. `localm config main_gpu_index ""` sets it back to automatic.
+- If one of several chosen cards is missing, LocaLM goes on with the others and tells you. If every chosen card is missing, nothing starts
+  on another card: the page offers another one or all.
 
 ## Keep several models loaded
 

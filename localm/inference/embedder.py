@@ -1896,6 +1896,7 @@ class IsolatedEmbedder(VramSizingMixin):
         from localm.inference import load_lease
         from localm.inference.engine import _LOAD_LOCK
         cpu = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
+        load_lease.require_card(on_cpu=cpu)
         with load_lease.held(load_lease.lease_keys(n_gpu_layers=0 if cpu else None),
                              purpose="restarting the embedding model"), \
                 load_lease.bounded(_LOAD_LOCK, what="restarting the embedding model"):
@@ -2381,6 +2382,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
             intent_ngl = explicit if explicit is not None else 99
 
         from localm.inference import load_lease
+        load_lease.require_card(on_cpu=intent_ngl == 0)
         lease = load_lease.acquire(load_lease.lease_keys(n_gpu_layers=intent_ngl),
                                    purpose="loading the embedding model")
         try:

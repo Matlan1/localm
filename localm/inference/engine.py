@@ -610,10 +610,21 @@ class Engine:
         return load_lease.lease_keys(device=args.get("device"),
                                      n_gpu_layers=args.get("n_gpu_layers"))
 
+    def require_card(self) -> None:
+        """``load_lease.require_card`` for this engine's next load: not on the CPU, by its arguments
+        or by the layers its backend puts on a GPU."""
+        from localm.inference import load_lease
+        device = (getattr(self, "_backend_args", None) or {}).get("device")
+        layers = getattr(self._backend, "n_gpu_layers", None)
+        load_lease.require_card(on_cpu=layers == 0 or str(device or "").strip().lower() == "cpu",
+                                llama=isinstance(layers, int))
+
     def _load_guard(self):
         """The GPU load lease, then the load lock, each waited for at most
-        ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it."""
+        ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it, and first
+        ``ChosenCardMissingError`` (:meth:`require_card`)."""
         from localm.inference import load_lease
+        self.require_card()
         if not hasattr(self, "_load_lock"):
             self._load_lock = _LOAD_LOCK
         return load_lease.load_guard(self._load_lock, self._lease_keys(),
