@@ -12,7 +12,7 @@ def commands() -> str:
         return ""
     cfg = load_config()
     keys = [k for k in ("gpu_split_indices", "main_gpu_index") if cfg.get(k) not in (None, [])]
-    return (f"Use another card: localm config {keys[0]} <number> (localm gpus lists them). "
+    return (f"LocaLM uses another card only if you choose it. Use another card: localm config {keys[0]} <number> (localm gpus lists them). "
             "Use all cards: " + " and ".join(f'localm config {k} ""' for k in keys))
 
 

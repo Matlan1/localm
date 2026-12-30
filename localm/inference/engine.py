@@ -291,6 +291,13 @@ def held_to_training(n_ctx: int, model_path: str) -> int:
     return min([int(n_ctx)] + [w for w in (meta["context_length"], limit[0]) if w])
 
 
+def _wanted_gpu_layers(given: Optional[int], device: Optional[str], cfg: dict) -> int:
+    """The GPU layers of a GGUF load: *given*, else none on ``device`` "cpu", else those of *cfg*."""
+    if given is not None:
+        return given
+    return 0 if (device or "").strip().lower() == "cpu" else cfg["n_gpu_layers"]
+
+
 def create_backend(
     model_path: str,
     *,
@@ -360,8 +367,6 @@ def create_backend(
         from localm import cpu_threads
         from localm.inference.backends.gguf import GgufBackend
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
-        if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
-            n_gpu_layers = 0   # --device cpu: nothing is offloaded to a GPU
         saved_ctx = config_key_stored("n_ctx")
         window = n_ctx or cfg["n_ctx"]
         if not n_ctx and saved_ctx:
@@ -370,7 +375,7 @@ def create_backend(
             model_path,
             mmproj_path=mmproj_path,
             n_ctx=window,
-            n_gpu_layers=n_gpu_layers if n_gpu_layers is not None else cfg["n_gpu_layers"],
+            n_gpu_layers=_wanted_gpu_layers(n_gpu_layers, device, cfg),
             n_ctx_max=cfg.get("n_ctx_max", 16384),
             n_ctx_grow=cfg.get("n_ctx_grow", 4096),
             ctx_auto=bool(cfg.get("ctx_auto", False)),
@@ -598,21 +603,26 @@ class Engine:
         return load_lease.lease_keys(device=args.get("device"),
                                      n_gpu_layers=args.get("n_gpu_layers"))
 
-    def require_card(self) -> None:
-        """``load_lease.require_card`` for this engine's next load: not on the CPU, by its arguments
-        or by the layers its backend puts on a GPU."""
+    def require_card(self, *, as_it_is: bool = False) -> None:
+        """``load_lease.require_card`` for the next :meth:`load`: not on the CPU, by its arguments
+        or by the layers its backend puts on a GPU. A backend that was loaded before is built anew
+        for that load, with the layers the settings have now; with *as_it_is* the backend is loaded
+        as it is."""
         from localm.inference import load_lease
-        device = (getattr(self, "_backend_args", None) or {}).get("device")
+        args = getattr(self, "_backend_args", None) or {}
+        device = args.get("device")
         layers = getattr(self._backend, "n_gpu_layers", None)
+        if isinstance(layers, int) and args and not (as_it_is or getattr(self, "_backend_fresh", True)):
+            layers = _wanted_gpu_layers(args.get("n_gpu_layers"), device, load_config())
         load_lease.require_card(on_cpu=layers == 0 or str(device or "").strip().lower() == "cpu",
                                 llama=isinstance(layers, int))
 
-    def _load_guard(self):
+    def _load_guard(self, *, as_it_is: bool = False):
         """The GPU load lease, then the load lock, each waited for at most
         ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it, and first
-        ``ChosenCardMissingError`` (:meth:`require_card`)."""
+        ``ChosenCardMissingError`` (:meth:`require_card`, which *as_it_is* is for)."""
         from localm.inference import load_lease
-        self.require_card()
+        self.require_card(as_it_is=as_it_is)
         if not hasattr(self, "_load_lock"):
             self._load_lock = _LOAD_LOCK
         return load_lease.load_guard(self._load_lock, self._lease_keys(),
@@ -709,6 +719,7 @@ class Engine:
             else:
                 args.pop("vram_margin", None)
             self._backend = create_backend(self.model_path, **args)
+            self.require_card(as_it_is=True)
             if getattr(self, "_load_cancel", None) is not None:
                 self._backend.set_load_cancel(self._load_cancel)
         self._backend_fresh = False
@@ -1319,7 +1330,7 @@ class Engine:
         if getattr(self._backend, "can_embed", True) is False:
             return self._embed_via_dedicated(texts)
         if not self._backend.loaded:
-            with self._load_guard():
+            with self._load_guard(as_it_is=True):
                 if not self._backend.loaded:
                     self._kept_load(self._load_backend)
         if getattr(self._backend, "can_embed", True) is False:
@@ -1429,7 +1440,7 @@ class Engine:
         # Auto-reload if the model was unloaded, under the GPU load lease and
         # the load lock, re-checking inside them.
         if not self._backend.loaded:
-            with self._load_guard():
+            with self._load_guard(as_it_is=True):
                 if not self._backend.loaded:
                     if on_status is not None:
                         on_status(LOADING_MODEL_STATUS)
