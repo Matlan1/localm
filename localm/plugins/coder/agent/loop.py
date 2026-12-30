@@ -4899,7 +4899,7 @@ class _LoopMixin:
                 told.update((f.requirement, f.evidence) for f in advice)
                 msg = (f"{len(checked)} requirement(s) of the task are not met; "
                        f"asking for a fix (round {rounds.asked})")
-                self._emit("info", text=msg)
+                self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
                 if interactive:
                     _agent.print_warning(f"({msg})")
                 return (False, "")
