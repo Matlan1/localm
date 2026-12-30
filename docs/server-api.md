@@ -736,7 +736,7 @@ chat for long conversations, tools, choosing a model and response headers.
 | `input` | A string or a list of items: messages, `function_call`, `function_call_output`. `reasoning` items are dropped. |
 | content of a message | `input_text`, `output_text`, `input_image` with an `image_url`, `input_audio` |
 | `instructions` | A system message for this request only |
-| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools, as in [Tool calling](#tool-calling) |
+| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools, as in [Tool calling](#tool-calling), and groups of them, see below |
 | `text.format` | `text`, `json_object` or `json_schema`, as [`response_format`](#structured-output) |
 | `max_output_tokens`, `temperature`, `top_p` | Applied |
 | `reasoning.effort` | `none` turns reasoning off. Others change nothing. The reasoning comes back in full; its `summary` is empty. |
@@ -754,7 +754,16 @@ These LocaLM fields work as on chat: `top_k`, `min_p`, `repeat_penalty`, `presen
 `pin_model`, `required_capabilities`, `min_context` and `context_reserve`. Other unknown fields have no effect.
 
 These are a `400` that names the field: `background`, `conversation`, `prompt`, `text.verbosity` other than `medium`,
-`input_file` and `item_reference`, built-in tools, and any other `include`.
+`input_file` and `item_reference`, tools of another type than below, and any other `include`.
+
+**Groups of tools.** Programs such as Codex send some functions in a group: a tool with `"type": "namespace"`, a `name` and
+its functions in `tools`. The model sees each as a function named `<group>__<name>`. A call of one comes back as your program
+knows it, with the group in `namespace` and the function in `name`. A `function_call_output` that has a `name` but no
+`call_id` answers no call; the model gets it as a message.
+
+**Tools OpenAI runs.** `web_search`, `file_search`, `code_interpreter`, `image_generation`, `mcp` and `tool_search` run on
+OpenAI's servers, not in LocaLM. They are left out and the request goes on without them. `tools` in the response lists the
+ones that were offered to the model.
 
 **Stored responses.** Responses are kept in memory only, for `previous_response_id`:
 

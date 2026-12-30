@@ -263,7 +263,7 @@ def test_another_key_cannot_continue_a_stored_response(home, monkeypatch):
 
 
 @pytest.mark.parametrize("extra, needle", [
-    ({"tools": [{"type": "web_search"}]}, "web_search"),
+    ({"tools": [{"type": "computer"}]}, "computer"),
     ({"background": True}, "background"),
     ({"input": [{"type": "item_reference", "id": "x"}]}, "item_reference"),
     ({"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "f"}]}]},

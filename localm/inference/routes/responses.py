@@ -113,6 +113,10 @@ def register(app: FastAPI, ctx) -> None:
         if inner.status_code >= 400:
             raise R.ResponsesError(inner.status_code, await _error_text(inner))
         shell = R.Shell(req)
+        if shell.tools.left_out:
+            from localm.debuglog import logger as _dbg
+            _dbg.info("responses: tools LocaLM does not run are left out: %s",
+                      ", ".join(shell.tools.left_out))
 
         def remember(final: dict[str, Any]) -> None:
             if req.store is False or final.get("status") == "failed":
