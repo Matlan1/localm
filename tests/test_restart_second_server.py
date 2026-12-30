@@ -85,7 +85,14 @@ class _Servers:
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}{route}", data=b"", method="POST",
             headers={"Authorization": "Bearer " + _KEY})
-        urllib.request.urlopen(request, timeout=30).close()
+        try:
+            urllib.request.urlopen(request, timeout=30).close()
+        except OSError:
+            # What the servers said, and which of them have ended.
+            print("exit codes:", [server.poll() for server in self.started])
+            for log in sorted(self.folder.glob("console-*.log")):
+                print(f"--- {log.name}\n{log.read_text(errors='replace')[-4000:]}")
+            raise
 
     def pid_on(self, port: int) -> int:
         for marker in (self.home / "run").glob("server-crash.*.marker"):
