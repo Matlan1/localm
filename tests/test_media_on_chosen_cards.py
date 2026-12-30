@@ -100,6 +100,11 @@ def test_an_nvidia_card_is_named_by_its_id(cards, monkeypatch):
     assert discover.cards_env([2, 0], discover.list_gpus()) == {CUDA: "GPU-2,GPU-0"}
 
 
+def test_on_a_computer_with_one_card_nothing_is_set(cards):
+    cards(9, main_gpu_index=0)
+    assert discover.media_card("cuda").env is None and discover.comfy_env() is None
+
+
 def test_the_ids_of_cards_that_share_a_bus_number_are_left_out(monkeypatch):
     found = [card_code.Card("A", "8.6", 1, "GPU-a"), card_code.Card("B", "8.6", 1, "GPU-b"),
              card_code.Card("C", "8.6", 2, "GPU-c")]

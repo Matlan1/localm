@@ -6150,7 +6150,10 @@ def cards_env(cards: list, gpus: list, maker: Optional[str] = None) -> Optional[
 
     NVIDIA cards are named by their UUID, which holds in every device order. Where the driver gives
     none, and for ROCm, each card is named by its place in the value this process has. A None value
-    is a variable to remove. None, with a warning, when that value has no such place."""
+    is a variable to remove. None when *gpus* is one card, and, with a warning, when that value has no
+    such place."""
+    if len(gpus) < 2:
+        return None
     from localm.card_use import entries
     if maker != "rocm":
         from localm.card_code import nvidia_ids
