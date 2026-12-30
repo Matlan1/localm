@@ -13,6 +13,7 @@ is not a boundary between programs of one computer (an API key is).
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import logging
 import secrets
@@ -30,6 +31,8 @@ PORT_OFFSETS = (20000, 10000)
 #: Seconds one connection may take to send its request.
 REQUEST_TIMEOUT = 5.0
 _MAX_BODY = 200
+#: Most bytes of a refused request that are read before the answer goes out.
+_MAX_UNREAD = 64 * 1024
 
 
 def door_ports(main_port: int) -> tuple[int, ...]:
@@ -108,9 +111,11 @@ class LocalDoor:
         class Handler(http.server.BaseHTTPRequestHandler):
             timeout = REQUEST_TIMEOUT
             server_version, sys_version = "localm", ""
+            body_was_read = False
 
             def do_POST(self) -> None:
                 token = door._answer(self)
+                self.leave_nothing_unread()
                 body = token.encode("ascii")
                 self.send_response(200 if token else 403)
                 if token:
@@ -122,6 +127,21 @@ class LocalDoor:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def send_error(self, *args, **kw) -> None:
+                self.leave_nothing_unread()
+                super().send_error(*args, **kw)
+
+            def leave_nothing_unread(self) -> None:
+                """Read the body the request announces and nothing has read, at most ``_MAX_UNREAD``
+                bytes; a longer one stays unread. Closing a connection with unread bytes can abort it on
+                Windows before the answer is read."""
+                length = getattr(self, "headers", None) and self.headers.get("Content-Length", "")
+                if self.body_was_read or not length or not length.isdecimal() or int(length) > _MAX_UNREAD:
+                    return
+                self.body_was_read = True
+                with contextlib.suppress(OSError):
+                    self.rfile.read(int(length))
 
             def log_message(self, format, *args) -> None:
                 _log.debug("door: " + format, *args)
@@ -143,6 +163,7 @@ class LocalDoor:
         length = head.get("Content-Length", "")
         if not length.isdecimal() or int(length) > _MAX_BODY:
             return ""
+        request.body_was_read = True
         sent = request.rfile.read(int(length)).decode("latin-1")
         return self._token() if ct_equal(sent, self.value) else ""
 

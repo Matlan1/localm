@@ -149,6 +149,41 @@ def test_the_door_refuses_anything_else(door, wrong):
     assert _ask(door, **wrong) == (403, "", None)
 
 
+def _head(door, length, method="POST", **changed):
+    headers = {"Host": f"127.0.0.1:{door.port}", "Origin": PAGE, "Content-Length": length, **changed}
+    return (f"{method} / HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items() if v is not None) + "\r\n").encode()
+
+
+@pytest.mark.parametrize("wrong", [{"Host": None}, {"Origin": "null"}, {"length": 5000}, {"method": "OPTIONS"}])
+def test_a_refusal_waits_for_the_rest_of_the_request(door, wrong):
+    """An answer to a request that is still being sent closes the connection under it, and Windows can then
+    throw the answer away."""
+    request = {"length": 43, **wrong}
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, **request))
+        s.settimeout(0.3)
+        with pytest.raises(TimeoutError):
+            s.recv(1)
+        s.settimeout(10)
+        s.sendall(b"x" * request["length"])
+        assert s.recv(12) == (b"HTTP/1.0 501" if "method" in wrong else b"HTTP/1.0 403")
+
+
+def test_a_very_long_request_is_refused_unread(door):
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, local_door._MAX_UNREAD + 1))
+        assert s.recv(12) == b"HTTP/1.0 403"
+
+
+def test_a_refused_visitor_that_never_sends_the_rest_is_answered_in_the_end(app, monkeypatch):
+    monkeypatch.setattr(local_door, "REQUEST_TIMEOUT", 0.2)
+    door = app.state.local_door
+    door.open()
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, 43, Origin="null"))
+        assert s.recv(12) == b"HTTP/1.0 403"
+
+
 def test_the_door_answers_only_a_post(door):
     assert _ask(door, method="GET")[0] == _ask(door, method="OPTIONS")[0] == 501
 
