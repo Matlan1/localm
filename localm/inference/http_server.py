@@ -7526,8 +7526,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 try:
                     instances.restore_own(removed)
                 except Exception:
-                    _dbg_swallow("listing the waiting server failed; `localm ps` may not "
-                                 "show it", level="warning")
+                    _dbg_swallow("listing the waiting server failed", level="warning")
                 until = time.monotonic() + wait
                 while (time.monotonic() < until
                        and not _stopped_meanwhile(instance_id, armed, stops)):
