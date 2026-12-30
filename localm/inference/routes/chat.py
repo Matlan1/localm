@@ -45,7 +45,7 @@ from localm.inference.gbnf import check_grammar_structure, validate_trigger_patt
 from localm.inference.inference_gate import InferenceGate, exclusively
 from localm.inference.openai_compat import (
     UnsupportedFieldError, check_chat_request, check_completion_request, include_usage,
-    logprobs_of, max_tokens_of, thinking_of,
+    logprobs_of, max_tokens_of, reply_limit_chosen, thinking_of,
 )
 from localm.inference.pretokenizer_guard import count_tokens_or_estimate
 from localm.inference.response_format import (
@@ -455,7 +455,8 @@ def register(app: FastAPI, ctx) -> None:
                               else {t.name for t in tools})
                 try:
                     grammar, grammar_lazy, grammar_triggers = tool_grammar(
-                        list(tools), choice, parallel=req.parallel_tool_calls is not False)
+                        list(tools), choice, parallel=req.parallel_tool_calls is not False,
+                        way_out=True)
                 except ToolsError as e:
                     raise HTTPException(400, str(e)) from e
             thinking = asked_thinking
@@ -472,11 +473,16 @@ def register(app: FastAPI, ctx) -> None:
                 elif thinking:
                     format_text = after_think(format_text)
                 grammar = format_text
+            max_tokens = max_tokens_of(req)
+            if max_tokens is None and from_tools:
+                chosen = await asyncio.get_running_loop().run_in_executor(
+                    None, reply_limit_chosen)
+                max_tokens = None if chosen else 0
             repeat_penalty = request_repeat_penalty(
                 req.repeat_penalty, engine, tools=from_tools)
             repeat_penalty_source = coding_default_source(req.repeat_penalty, repeat_penalty)
             gen_kwargs: dict[str, Any] = dict(
-                max_tokens=max_tokens_of(req),
+                max_tokens=max_tokens,
                 temperature=req.temperature,
                 top_p=req.top_p,
                 top_k=req.top_k,

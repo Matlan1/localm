@@ -9256,6 +9256,7 @@ async def _stream_sse_body(
         gen_end = meter.gen_end = time.perf_counter()
         # Release any tail held back while disambiguating a partial <think> tag,
         # a partial tool call or a partial stop sequence.
+        router.cut = _outcome(call_outcome, "finish_reason", engine) == "length"
         if lp_stream is not None:
             events, lp = lp_stream.flush()
         else:
@@ -9292,6 +9293,7 @@ async def _stream_sse_body(
         else:
             yield f"data: {err_chunk.model_dump_json()}\n\n"
 
+    _log_calls_ended(router)
     streamed = "".join(completion_parts)
     if router.stopped:
         reasoning_text = "".join(router.reasoning)
@@ -9301,7 +9303,7 @@ async def _stream_sse_body(
     # record and the terminal frame all carry the same value. A mid-stream
     # error reports "error", never a clean "stop".
     finish_reason = ("error" if gen_error is not None
-                     else "stop" if router.stopped
+                     else "stop" if router.stopped and not (router.cut and router.calls_ended)
                      else _outcome(call_outcome, "finish_reason", engine))
     if router.calls and finish_reason == "stop":
         finish_reason = "tool_calls"
@@ -10374,8 +10376,8 @@ async def _compact_for_capacity(engine, messages: list, request=None
 class _StopDetector:
     """Watches a non-streamed generation for the end of the reply: a stop
     sequence in the visible text (reasoning inside ``<think>`` and tool calls are
-    not searched), or the call that reaches ``max_tool_calls``. The generation
-    can then end at the token that completes it."""
+    not searched), or a call that ends it (see :class:`_ReplyRouter`). The
+    generation can then end at the token that completes it."""
 
     def __init__(self, stops, tool_names, gen_kwargs: dict) -> None:
         self._router = _ReplyRouter(stops, tool_names, gen_kwargs)
@@ -10385,9 +10387,20 @@ class _StopDetector:
         return self._router.stopped
 
 
+# The same call this often in one reply, or this many calls, end the reply.
+_MAX_SAME_CALL = 8
+_MAX_CALLS = 64
+
+
 class _ReplyRouter:
     """Splits one reply into reasoning, visible text and tool calls, and applies
     the stop sequences to the visible text only.
+
+    A broken call (``ParsedCall.broken``), the call that reaches
+    ``max_tool_calls``, the ``_MAX_SAME_CALL``-th call of one tool with the same
+    arguments and the ``_MAX_CALLS``-th call end the reply: ``stopped`` is then
+    true, and ``calls_ended`` says why unless it was ``max_tool_calls``. Set ``cut``
+    before ``flush`` when the token limit ended the reply.
 
     ``feed`` takes a generated piece and ``flush`` ends the reply; both return
     ``("reasoning" | "text" | "call", value)`` events (a call's value is a
@@ -10407,6 +10420,9 @@ class _ReplyRouter:
         self._tools = ToolCallStream(tool_names) if tool_names else None
         self._stop = StopFilter(stops) if stops else None
         self._max_calls = gen_kwargs.get("max_tool_calls")
+        self._same: collections.Counter = collections.Counter()
+        self.calls_ended = ""
+        self.cut = False
         self.calls: list = []
         self.content: list[str] = []
         self.reasoning: list[str] = []
@@ -10419,6 +10435,8 @@ class _ReplyRouter:
     @property
     def stopped(self) -> bool:
         if self._max_calls is not None and len(self.calls) >= self._max_calls:
+            return True
+        if self.calls_ended:
             return True
         return self._stop is not None and self._stop.hit
 
@@ -10438,6 +10456,16 @@ class _ReplyRouter:
         content, reasoning = self._think.flush()
         self._note_answer()
         return self._route(content, reasoning, final=True)
+
+    def _count(self, call) -> None:
+        key = (call.name, call.arguments_json())
+        self._same[key] += 1
+        if call.broken:
+            self.calls_ended = f"a call of {call.name} that is not whole"
+        elif self._same[key] >= _MAX_SAME_CALL:
+            self.calls_ended = f"the same {call.name} call {self._same[key]} times"
+        elif len(self.calls) >= _MAX_CALLS:
+            self.calls_ended = f"{len(self.calls)} calls"
 
     def _note_answer(self) -> None:
         for start, end in self._think.spans:
@@ -10477,7 +10505,7 @@ class _ReplyRouter:
             events = self._tools.feed(content)
             spans = list(self._tools.spans)
             if final:
-                events += self._tools.finish()
+                events += self._tools.finish(self.cut)
                 spans += self._tools.spans
         text_spans = iter(spans)
         for kind, value in events:
@@ -10493,9 +10521,17 @@ class _ReplyRouter:
             self.calls.append(value)
             self.content.append(value.block())
             out.append(("call", value))
+            self._count(value)
         if final and not self.stopped:
             out += self._text(self._release())
         return out
+
+
+def _log_calls_ended(router: _ReplyRouter) -> None:
+    """One log line when *router*'s calls ended the reply."""
+    if router.calls_ended:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("tools: the reply ended with %s", router.calls_ended)
 
 
 async def _generate_full(engine, messages: list, request=None, *,
@@ -10538,8 +10574,8 @@ async def _generate_full(engine, messages: list, request=None, *,
     poll = _resolve_disconnect_poll(request)
     stop = gen_kwargs.pop("stop", None)
     tool_names = gen_kwargs.pop("tool_names", None)
-    ends_early = bool(stop) or bool(tool_names and gen_kwargs.get("max_tool_calls"))
-    stop_detector = _StopDetector(stop, tool_names, gen_kwargs) if ends_early else None
+    stop_detector = (_StopDetector(stop, tool_names, gen_kwargs)
+                     if stop or tool_names else None)
     gen_kwargs.pop("max_tool_calls", None)
 
     def _run() -> str:
@@ -11046,11 +11082,16 @@ async def _complete(
     stopped = False
     stop_sequence: Optional[str] = None
     has_calls = False
+    by_limit = False
+    cut = _outcome(timing.get("outcome", {}), "finish_reason", engine) == "length"
     if tool_names and gen_error is None:
         routed = _ReplyRouter(stop, tool_names, gen_kwargs)
+        routed.cut = cut
         routed.feed(text)
         routed.flush()
+        _log_calls_ended(routed)
         stopped = routed.stopped
+        by_limit = cut and bool(routed.calls_ended)
         stop_sequence = routed.stop_sequence
         has_calls = bool(routed.calls)
         if stopped:
@@ -11068,7 +11109,7 @@ async def _complete(
             text = (f"<think>{reasoning_text}</think>" if reasoning_text else "") + visible
 
     finish_reason = ("error" if gen_error is not None
-                     else "stop" if stopped
+                     else "stop" if stopped and not by_limit
                      else _outcome(timing.get("outcome", {}), "finish_reason", engine))
     if has_calls and finish_reason == "stop":
         finish_reason = "tool_calls"
@@ -11090,6 +11131,7 @@ async def _complete(
     tool_calls = None
     if tool_names and gen_error is None:
         final = _ReplyRouter(None, tool_names, gen_kwargs)
+        final.cut = cut
         events = final.feed(text) + final.flush()
         answer = "".join(value for kind, value in events if kind == "text")
         reasoning = "".join(final.reasoning)
@@ -11109,7 +11151,7 @@ async def _complete(
     if n_logprobs is not None and gen_error is None:
         logprobs = _reply_logprobs(generated, lp_records, n_logprobs, answer,
                                    changed=text != before_outlet, stop=stop,
-                                   tool_names=tool_names, gen_kwargs=gen_kwargs)
+                                   tool_names=tool_names, gen_kwargs=gen_kwargs, cut=cut)
 
     completion_tokens = await _count_streamed_tokens(engine, text)
     usage = _build_usage(
@@ -11169,7 +11211,8 @@ def completion_text_logprobs(generated: str, records: list, top_n: int, visible:
 
 
 def _reply_logprobs(generated: str, records: list, top_n: int, answer: str, *,
-                    changed: bool, stop, tool_names, gen_kwargs: dict) -> Optional[dict]:
+                    changed: bool, stop, tool_names, gen_kwargs: dict,
+                    cut: bool = False) -> Optional[dict]:
     """``choices[0].logprobs`` for a non-streamed chat reply: the tokens of the
     visible *answer* within the *generated* text, from the backend's
     *records*. None, logged at WARNING, when an outlet hook *changed* the reply
@@ -11182,6 +11225,7 @@ def _reply_logprobs(generated: str, records: list, top_n: int, answer: str, *,
                      "log probabilities are not returned")
         return None
     router = _ReplyRouter(stop, tool_names, gen_kwargs)
+    router.cut = cut
     visible = "".join(value for kind, value in router.feed(generated) + router.flush()
                       if kind == "text")
     if not answer:

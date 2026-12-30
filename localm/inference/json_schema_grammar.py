@@ -24,10 +24,11 @@ refused with a ``SchemaGrammarError`` naming it, rather than dropped."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
-from typing import Any
+from typing import Any, Iterator
 
 from localm.inference.gbnf import MAX_GRAMMAR_BYTES, marker_string_rules
 
@@ -102,6 +103,37 @@ _FORMATS: dict[str, str] = {
 }
 
 
+# The primitives of a grammar compiled with ``way_out``. ``tail-*`` stands after the
+# closing quote of a text: white space, then nothing or free text that begins with
+# what cannot follow the text there, so the whole is no JSON any more. ``tail-o`` is
+# for a text of an object with open keys, ``tail-a`` for one of a list.
+_OUT_PRIMITIVES: dict[str, str] = {
+    "out-ws": "[ \\t\\n\\r]{0,40}",
+    "out-any": "[^\\x00]*",
+    "out-tag": '"<" ([^/\\x00] | "/" [^t\\x00])',
+    "out-o": "[^,}< \\t\\n\\r\\x00] | out-tag",
+    "out-key": '[^" \\t\\n\\r\\x00]',
+    "tail-o": ('out-ws ((out-o | "," out-ws '
+               '(out-key | string out-ws [^: \\t\\n\\r\\x00])) out-any)?'),
+    "tail-a": 'out-ws (([^,\\]< \\t\\n\\r\\x00] | out-tag) out-any)?',
+    "value-o": "object-out | array-out | string tail-o | number | boolean | null",
+    "value-a": "object-out | array-out | string tail-a | number | boolean | null",
+    "object-out": ('"{" ws (string ws ":" ws value-o ws '
+                   '("," ws string ws ":" ws value-o ws)*)? "}"'),
+    "array-out": '"[" ws (value-a ws ("," ws value-a ws)*)? "]"',
+}
+
+_OUT_DEPS: dict[str, tuple[str, ...]] = {
+    "out-o": ("out-tag",),
+    "tail-o": ("string", "out-ws", "out-any", "out-o", "out-key"),
+    "tail-a": ("out-ws", "out-any", "out-tag"),
+    "value-o": ("object-out", "array-out", "string", "tail-o", "number", "boolean", "null"),
+    "value-a": ("object-out", "array-out", "string", "tail-a", "number", "boolean", "null"),
+    "object-out": ("string", "value-o", "ws"),
+    "array-out": ("value-a", "ws"),
+}
+
+
 def literal(text: str) -> str:
     """*text* as a GBNF string literal."""
     out = ['"']
@@ -148,11 +180,23 @@ class _Compiler:
     """Compiles schemas to rules. With *markers* (special-token texts), every
     string the grammar writes refuses their text (``marker_string_rules``),
     except a string with a length bound: that one is the plain bounded string,
-    and the bound keywords of such strings are in ``unrefused``."""
+    and the bound keywords of such strings are in ``unrefused``.
 
-    def __init__(self, root: Any, markers: tuple[str, ...] = ()) -> None:
+    With *way_out*, a text value inside an object or a list may go on after its
+    closing quote with what JSON does not allow there; the output is then no JSON,
+    which the reader of the output sees at that character. Texts held to a choice
+    (``enum``, ``const``) or a ``format``, and a text or an untyped value that is
+    itself the target of a ``$ref``, have no way out. Not combined with *markers*."""
+
+    def __init__(self, root: Any, markers: tuple[str, ...] = (), *,
+                 way_out: bool = False) -> None:
         self.root = root
         self.markers = markers
+        self.way_out = way_out
+        # What follows the closing quote of a text, and the rule for an untyped value,
+        # where the walk stands.
+        self.tail = ""
+        self.value_rule = "value"
         self.marker_rules = marker_string_rules(markers) if markers else ""
         self.unrefused: list[str] = []
         self.rules: dict[str, str] = {}
@@ -180,7 +224,7 @@ class _Compiler:
         base = _slug(hint)
         if self.markers and (base == "sx" or base.startswith("sx-")):
             base = "r-" + base
-        if base in self.rules or base in _PRIMITIVES:
+        if base in self.rules or base in _PRIMITIVES or base in _OUT_PRIMITIVES:
             n = 2
             while f"{base}-{n}" in self.rules:
                 n += 1
@@ -218,7 +262,7 @@ class _Compiler:
 
     def _visit(self, schema: Any, hint: str) -> str:
         if schema is True or (isinstance(schema, dict) and not schema):
-            return self.prim("value")
+            return self.prim(self.value_rule)
         if schema is False:
             raise SchemaGrammarError("a schema of false allows no value")
         if not isinstance(schema, dict):
@@ -249,7 +293,7 @@ class _Compiler:
             return self.add(hint, " | ".join(alts))
         kind = declared if declared is not None else self._infer_type(schema)
         if kind is None:
-            return self.prim("value")
+            return self.prim(self.value_rule)
         if kind not in _TYPES:
             raise SchemaGrammarError(f"unknown JSON schema type {kind!r}")
         return getattr(self, "_" + kind)(schema, hint)
@@ -355,7 +399,8 @@ class _Compiler:
         target = self._resolve(ref)
         name = self.name_for(str(ref).rsplit("/", 1)[-1] or "ref")
         self.refs[ref] = name
-        body = self.visit(target, name + "-body")
+        with self._inside("", "value"):
+            body = self.visit(target, name + "-body")
         self.charge(len(body))
         self.rules[name] = body
         return name
@@ -482,14 +527,22 @@ class _Compiler:
         if hi is not None and lo > hi:
             raise SchemaGrammarError("minLength is above maxLength")
         if lo == 0 and hi is None:
-            return self.prim("string")
+            return self.prim("string") + self._tail()
         if self.markers:
             for key, bound in (("minLength", lo > 0), ("maxLength", hi is not None)):
                 if bound and key not in self.unrefused:
                     self.unrefused.append(key)
         self.prim("char")
         count = f"{{{lo},}}" if hi is None else f"{{{lo},{hi}}}"
-        return self.add(hint, f'"\\"" char{count} "\\""')
+        return self.add(hint, f'"\\"" char{count} "\\""' + self._tail())
+
+    def _tail(self) -> str:
+        """The rule after a closing quote, with a space before it, or ""."""
+        if not self.tail:
+            return ""
+        if self.tail in _OUT_PRIMITIVES:
+            self.prim(self.tail)
+        return " " + self.tail
 
     # ------------------------------------------------------------ array
 
@@ -512,12 +565,14 @@ class _Compiler:
             if lo or hi is not None or items not in (None, False):
                 raise SchemaGrammarError(
                     "prefixItems with minItems, maxItems or items is not supported")
-            seq = ' "," ws '.join(
-                self.visit(p, f"{hint}-{i}") + " ws" for i, p in enumerate(prefix))
+            with self._inside("tail-a", "value-a"):
+                seq = ' "," ws '.join(
+                    self.visit(p, f"{hint}-{i}") + " ws" for i, p in enumerate(prefix))
             return self.add(hint, f'"[" ws {seq} "]"')
         if items is False or hi == 0:
             return self.add(hint, '"[" ws "]"')
-        item = self.visit(True if items is None else items, f"{hint}-item")
+        with self._inside("tail-a", "value-a"):
+            item = self.visit(True if items is None else items, f"{hint}-item")
         more = f'("," ws {item} ws)' + _repeat(max(lo - 1, 0), None if hi is None else hi - 1)
         if hi is not None and hi - 1 == 0:
             more = ""
@@ -527,6 +582,32 @@ class _Compiler:
         return self.add(hint, f'"[" ws {inner} "]"')
 
     # ------------------------------------------------------------ object
+
+    @contextlib.contextmanager
+    def _inside(self, tail: str, value_rule: str) -> Iterator[None]:
+        """Compile what is visited in this block as values of a container: *tail*
+        after a text, *value_rule* for an untyped value. No effect without
+        ``way_out``."""
+        before = self.tail, self.value_rule
+        if self.way_out:
+            self.tail, self.value_rule = tail, value_rule
+        try:
+            yield
+        finally:
+            self.tail, self.value_rule = before
+
+    def _tail_before_keys(self, props: dict, hint: str) -> str:
+        """The ``tail-*`` rule for a text of an object with the keys *props* and no
+        others: only ``}``, or a comma and the first character of a key, go on as
+        JSON. Empty without ``way_out``."""
+        if not self.way_out:
+            return ""
+        for name in ("out-ws", "out-any", "out-o", "out-key"):
+            self.prim(name)
+        firsts = "".join(sorted({json.dumps(k, ensure_ascii=False)[1] for k in props}))
+        chars = "".join(f"\\x{ord(c):02X}" if ord(c) < 0x80 else c for c in firsts)
+        return self.add(f"{hint}-tail", (
+            f'out-ws ((out-o | "," out-ws (out-key | "\\"" [^{chars}\\x00])) out-any)?'))
 
     def _object(self, schema: dict, hint: str) -> str:
         self.prim("ws")
@@ -543,13 +624,17 @@ class _Compiler:
         for name in required:
             props.setdefault(name, True)
         members: list[tuple[str, bool, bool]] = []
+        open_keys = extra is True or isinstance(extra, dict) or (extra is None and not props)
+        tail = "tail-o" if open_keys else self._tail_before_keys(props, hint)
         for name, sub in props.items():
-            value = self.visit(sub, f"{hint}-{name}")
+            with self._inside(tail, "value-o"):
+                value = self.visit(sub, f"{hint}-{name}")
             self._refuse_markers(name)
             kv = self.add(f"{hint}-{name}-kv", f'{literal(json.dumps(name, ensure_ascii=False))} ws ":" ws {value} ws')
             members.append((kv, name in required, False))
-        if extra is True or isinstance(extra, dict) or (extra is None and not props):
-            value = self.visit(True if extra in (None, True) else extra, f"{hint}-extra")
+        if open_keys:
+            with self._inside("tail-o", "value-o"):
+                value = self.visit(True if extra in (None, True) else extra, f"{hint}-extra")
             key = self.prim("string")
             kv = self.add(f"{hint}-extra-kv", f'{key} ws ":" ws {value} ws')
             members.append((kv, False, True))
@@ -600,6 +685,7 @@ class _Compiler:
             needed.add(name)
             if not (self.markers and name == "string"):
                 stack.extend(_PRIMITIVE_DEPS.get(name, ()))
+            stack.extend(_OUT_DEPS.get(name, ()))
         lines = [f"root ::= {self.rules['root']}"]
         lines += [f"{n} ::= {b}" for n, b in self.rules.items() if n != "root"]
         for n in _PRIMITIVES:
@@ -608,14 +694,17 @@ class _Compiler:
             if self.markers and n == "string":
                 continue
             lines.append(f"{n} ::= {_PRIMITIVES[n]}")
+        lines += [f"{n} ::= {b}" for n, b in _OUT_PRIMITIVES.items() if n in needed]
         text = "\n".join(lines) + "\n"
         if self.markers and "string" in needed:
             text += self.marker_rules
         return text
 
 
-def schema_to_grammar(schema: Any) -> str:
-    """The GBNF grammar (entry rule ``root``) for the JSON *schema*.
+def schema_to_grammar(schema: Any, *, way_out: bool = False) -> str:
+    """The GBNF grammar (entry rule ``root``) for the JSON *schema*. With *way_out*
+    a text value may go on after its closing quote with what JSON does not allow
+    there (see :class:`_Compiler`).
 
     Raises :class:`SchemaGrammarError` for a schema that is malformed, too
     large, or uses a keyword the grammar cannot enforce."""
@@ -626,7 +715,7 @@ def schema_to_grammar(schema: Any) -> str:
     if size > MAX_SCHEMA_BYTES:
         raise SchemaGrammarError(
             f"the schema is {size} bytes, over the {MAX_SCHEMA_BYTES}-byte limit")
-    comp = _Compiler(schema)
+    comp = _Compiler(schema, way_out=way_out)
     comp.rules["root"] = ""
     comp.refs["#"] = "root"
     root = comp.visit(schema, "root-body")

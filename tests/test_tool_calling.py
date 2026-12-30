@@ -155,11 +155,11 @@ def test_history_is_written_in_the_call_format():
     assert results.index("sunny") < results.index("noon")
 
 
-def test_arguments_that_are_not_json_are_kept_as_input():
+def test_arguments_that_are_not_json_are_written_as_they_were_sent():
     out = render_messages([{"role": "assistant", "tool_calls": [
-        {"function": {"name": "f", "arguments": "not json"}}]}], [], ToolChoice("none"))
-    _content, parsed = extract_calls(out[0]["content"])
-    assert parsed[0].arguments == {"input": "not json"}
+        {"function": {"name": "f", "arguments": '{"a": "b" c'}}]}], [], ToolChoice("none"))
+    assert out[0]["content"] == (
+        OPEN_TAG + '\n{"name": "f", "arguments": {"a": "b" c}\n' + CLOSE_TAG)
 
 
 def test_render_does_not_change_its_input():
@@ -307,8 +307,8 @@ def test_a_partial_open_tag_that_never_completes_is_text():
 def test_a_block_left_open_at_the_end_is_a_call_when_its_body_is_valid():
     events = stream([OPEN_TAG + '\n{"name": "get_time", "arguments": {"zone": "CET"}}'])
     assert calls_of(events) == [("get_time", {"zone": "CET"})]
-    broken = stream([OPEN_TAG + '\n{"name": "get_time", "argu'])
-    assert calls_of(broken) == [] and text_of(broken).startswith(OPEN_TAG)
+    nameless = stream([OPEN_TAG + '\n{"name": "get_ti'])
+    assert calls_of(nameless) == [] and text_of(nameless).startswith(OPEN_TAG)
 
 
 def test_an_invalid_block_stays_visible_as_text():

@@ -106,6 +106,14 @@ def max_tokens_of(req: ChatRequest | CompletionRequest) -> Optional[int]:
     return 0 if cap is None and req.no_reply_limit else cap
 
 
+def reply_limit_chosen() -> bool:
+    """Whether somebody set the reply limit (the ``max_tokens`` setting). At its default
+    value it counts as set only while config.json holds it. Reads the config file."""
+    from localm.config import DEFAULT_CONFIG, config_key_stored, load_config
+    return (load_config()["max_tokens"] != DEFAULT_CONFIG["max_tokens"]
+            or config_key_stored("max_tokens"))
+
+
 def logprobs_of(req: ChatRequest | CompletionRequest) -> Optional[int]:
     """How many alternatives per token *req* asks for with its log
     probabilities, or ``None`` when it asks for none. Call after the request's

@@ -309,7 +309,7 @@ These work as with OpenAI, with the differences given here:
 |---|---|
 | `messages` | Roles `system`, `developer` (read as `system`), `user`, `assistant`, `tool`. See [Images and audio](#images-and-audio) for other content. |
 | `stream`, `stream_options` | `{"include_usage": true}` puts the usage into a last chunk of its own. Without it, the chunk with `finish_reason` has it. |
-| `max_tokens`, `max_completion_tokens` | The longest reply. Without it, or with 0, the setting applies (4096). Two different values are a `400`. |
+| `max_tokens`, `max_completion_tokens` | The longest reply. Without it, or with 0, the setting applies (4096). With `tools` the setting counts only when it was changed: at 4096 there is no limit, and the reply ends when the model stops or the context is full. Two different values are a `400`. |
 | `no_reply_limit` | `true`: without a `max_tokens` the reply has no limit, whatever the setting |
 | `temperature`, `top_p`, `seed` | The same seed repeats the same random choices. A reply can [still differ](#behaviour-notes). |
 | `stop` | A string or up to 16, each up to 1024 characters. The reply is cut before the first match. Not applied inside reasoning. |
@@ -499,6 +499,11 @@ Send the assistant message with its `tool_calls` back, followed by one `tool` me
 - `parallel_tool_calls: false` limits the reply to one call.
 - At most 64 tools, with parameter schemas of 64 KB together. Names have 1 to 64 letters, digits, `_`, `-` or `.`.
 - The arguments follow the `parameters` schema. A keyword that cannot be enforced is left out.
+- **Unfinished arguments.** A model can break a call, for example with a quote it did not escape, or reach the limit inside
+  one. The call then comes with `arguments` as far as they were written, which is no valid JSON, and the reply ends with it
+  (`finish_reason` `"tool_calls"`, or `"length"` at the limit). Do not run it: check that `arguments` parses, and answer with a
+  `tool` message that says it did not. The model can then write the call again.
+- A reply ends at the 8th identical call, and at 64 calls. The calls up to there are sent.
 - With a forced call the model does not reason first.
 - `stop` applies to the text, not to calls. A call after a stop sequence is dropped.
 - A call to a function you did not offer stays in the text.
@@ -682,6 +687,9 @@ documents.
 A stream sends `message_start`, `ping`, the content blocks, `message_delta` and `message_stop`. `message_start` says 0 input
 tokens; `message_delta` has the real numbers. A tool call's input comes in one `input_json_delta`. A generation that fails ends
 with an `error` event.
+
+A tool call the model broke is never sent as `tool_use`: the request ends with an error that names the tool, status `500` or an
+`error` event. A call that `max_tokens` cut is left out.
 
 Errors use Anthropic's shape:
 
