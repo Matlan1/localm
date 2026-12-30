@@ -373,6 +373,13 @@ def test_a_new_order_under_another_runtime_is_followed_by_the_name(pc):
     assert pc.start()[0] == 1
 
 
+def test_a_card_in_another_slot_under_another_runtime_is_followed(pc):
+    pc.cards, pc.slots = {0: A, 1: B}, dict(SLOTS)
+    pc.save(main_gpu_index=1)
+    pc.cards, pc.vulkan, pc.runtime = {0: B, 1: A}, True, ["ggml-vulkan.dll"]
+    assert pc.start() == (0, None, [{"number": 0, "card": B, "before": 1}])
+
+
 def test_two_runtimes_that_number_the_cards_themselves_name_them_differently(pc):
     pc.cards, pc.slots, pc.vulkan, pc.runtime = {0: "Arc A770"}, {0: "pci:03"}, True, ["ggml-sycl.dll"]
     pc.save(main_gpu_index=0)

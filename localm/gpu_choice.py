@@ -53,23 +53,25 @@ def _state(cfg: dict) -> dict:
 def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool, namer: str) -> Optional[int]:
     """The number the chosen card *number* has among *cards* now, None when it is not there or cannot
     be told from another. By its id where one was kept and the ids are known: a UUID is the card, a slot
-    (``pci:``) is it with the same name, or with any name when another *namer* wrote the kept one. Else
-    by its name, where a card that stood in its slot with that name before is another one. A name another
-    namer wrote and no card has leaves the number, unless the id of the card there is another."""
+    (``pci:``) is it with the same name. Else by its name, where a card that stood in its slot with that
+    name before is another one. A name another *namer* wrote and no card has leaves the slot, without one
+    known the number, unless the id of the card there is another."""
     name, ident = state["names"].get(str(number)), state["ids"].get(str(number))
     if not follow or (name is None and ident is None):
         return number if number in cards else None
-    renamed = state.get("namer", namer) != namer
+    renamed, at = state.get("namer", namer) != namer, None
     if ident is not None and any(i[:4] == ident[:4] for i in ids.values()):
         at = next((n for n, i in ids.items() if i == ident), None)
         if not ident.startswith("pci:"):
             return at
-        if at is not None and (renamed or name is None or cards[at] == name):
+        if at is not None and (name is None or cards[at] == name):
             return at
     stood = state["slots"]
     same = [n for n, card in cards.items() if card == name and (ident is None or stood.get(ids.get(n)) != name)]
     if same:
         return number if number in same else same[0] if len(same) == 1 else None
+    if renamed and at is not None:
+        return at
     return number if renamed and number in cards and (ident is None or number not in ids) else None
 
 
