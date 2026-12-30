@@ -46,6 +46,13 @@ def as_another_job(ask) -> None:
     thread.join()
 
 
+def on_another_thread(ask) -> None:
+    """Call *ask* on a thread with no name of its own and wait for it."""
+    thread = threading.Thread(target=ask)
+    thread.start()
+    thread.join()
+
+
 def _until(ask, timeout=30.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -268,10 +275,10 @@ def test_a_label_is_found_on_what_one_that_ended_meanwhile_started(monkeypatch):
         "import subprocess, sys; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], creationflags=%d, "
         "stdin=-3, stdout=-3, stderr=-3).pid)" % QUIET)], env=env, creationflags=QUIET, capture_output=True, text=True, check=True).stdout)
     try:
-        real, asked = procs._table, []
+        real, asked, here = procs._table, [], threading.current_thread()
 
         def table():
-            if of_another_job():
+            if threading.current_thread() is not here:
                 return real()
             asked.append(1)
             rows = real()
@@ -286,7 +293,7 @@ def test_a_label_is_found_on_what_one_that_ended_meanwhile_started(monkeypatch):
         procs.find_labelled({label: key[1]}, (), above=above)
         assert pid in above
         asked.clear()
-        as_another_job(procs._table)
+        on_another_thread(procs._table)
         found, unread = procs.find_labelled({label: key[1]}, (), 0)
         assert not found and 999999996 in dict(unread), "one it had no time for is said"
     finally:
@@ -304,10 +311,10 @@ def test_one_that_has_ended_and_is_still_listed_has_the_labels_read_again(monkey
     own = procs.key_of(ended.pid) or procs.key_of(os.getpid())
     _until(lambda: not _alive(ended.pid))
     try:
-        real, asked = procs._table, []
+        real, asked, here = procs._table, [], threading.current_thread()
 
         def table():
-            if of_another_job():
+            if threading.current_thread() is not here:
                 return real()
             asked.append(1)
             rows = real()
@@ -318,7 +325,7 @@ def test_one_that_has_ended_and_is_still_listed_has_the_labels_read_again(monkey
                 rows[ended.pid] = (os.getpid(), procs._number(own[1]), "")
             return rows
         monkeypatch.setattr(procs, "_table", table)
-        as_another_job(lambda: (procs._table(), procs._table()))
+        on_another_thread(lambda: (procs._table(), procs._table()))
         procs.find_labelled({procs.new_label(): own[1]}, ())
         assert len(asked) == 2
     finally:
