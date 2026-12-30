@@ -225,8 +225,10 @@ jobs:
           echo "$MODEL_SHA256  $RUNNER_TEMP/tiny.gguf" | shasum -a 256 -c -
           .venv/bin/localm run "$RUNNER_TEMP/tiny.gguf" -p "Once upon a time" -m 12 -g 0 --no-server -t 0 | tee generate.log
           # Any text after "Model loaded" is the reply; the note about the chat template is not.
-          sed "s/this model's chat template.*//" generate.log |
-            awk '/Model loaded/ { loaded = 1; next } loaded && NF { reply = 1 } END { exit !reply }'
+          .venv/bin/python -c "
+          text = open('generate.log', encoding='utf-8').read().partition('Model loaded')[2]
+          reply = text.partition('this model\'s chat template')[0].strip()
+          assert reply, 'no reply after the model was loaded'"
 
       - name: The runtime's memory breakdown reads as the real context reports it
         run: |
