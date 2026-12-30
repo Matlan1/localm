@@ -197,9 +197,10 @@ def register(app: FastAPI, ctx) -> None:
                 there = card_setup.ready()
                 if body.restart and there:
                     card_setup.hold()
+                    wait = hs._restart_notice(app, owner=True, card=True)
                     hs._request_restart(port=getattr(app.state, "instance_port", None),
                                         instance_id=getattr(app.state, "instance_id", None), card=True)
-                    return {"status": "restarting"}
+                    return {"status": "restarting", "wait": wait}
                 needed = {p["part"] for p in ((seen or {}).get("needed") or {}).get("parts", ())}
                 if body.restart or not needed:
                     return {"status": "nothing"}

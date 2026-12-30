@@ -436,6 +436,8 @@ export let _reconnectTimer = null;
 // Set once a shut down of the server was requested from this page; the overlay
 // then stays in its "shutdown" form.
 let _shutdownRequested = false;
+// The sentences for what is known about the restart the overlay waits for.
+let _knownOfRestart = [];
 
 /** Show the full-page overlay for a server that does not answer.
  *  *mode* "reconnecting" (default): a spinner, the unreachable text and the
@@ -463,9 +465,11 @@ export function showReconnectOverlay(mode = "reconnecting") {
         else note.textContent = t("reconnect.stillDown");
       };
       panel.appendChild(again);
+      panel.appendChild(note);
     } else {
       panel.appendChild(el("div", "reconnect-spinner"));
       panel.appendChild(el("div", "reconnect-msg", t("reconnect.unreachable")));
+      panel.appendChild(note);              // what is going on stands above the button
       const reset = el("button", "reconnect-reset", t("reconnect.reset"));
       reset.type = "button";
       reset.onclick = async () => {
@@ -475,7 +479,6 @@ export function showReconnectOverlay(mode = "reconnecting") {
       };
       panel.appendChild(reset);
     }
-    panel.appendChild(note);
     ov.replaceChildren(panel);
     ov.dataset.mode = mode;
   }
@@ -544,6 +547,60 @@ window.fetchWhoami = fetchWhoami;
 const _UP_POLLS_WITHOUT_DOWN = 3;   // ~9s at the 3s poll interval
 const _RESTART_OVERDUE_MS = 120000; // without any answer: the overlay says so
 
+// What answers at the server's address: {who} is LocaLM's /whoami answer (null:
+// nothing answers, or a proxy's 5xx), {redirected} the address leads elsewhere,
+// {other} another program answers.
+async function _probeServer() {
+  try {
+    // no-store: a browser keeps a permanent redirect and would repeat it from its cache.
+    const r = await fetch("/whoami", { redirect: "manual", cache: "no-store" });
+    if (r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400)) {
+      return { redirected: true };
+    }
+    // A refusal (400, 401, 403) or a proxy's 5xx says nothing about who answers.
+    if (r.status >= 500 || [400, 401, 403].includes(r.status)) return { who: null };
+    if (!r.ok) return { other: true };
+    const who = await r.json();
+    if (!who || (who.app && who.app !== "localm")) return { other: true };
+    return { who };
+  } catch (e) {
+    return e instanceof SyntaxError ? { other: true } : { who: null };
+  }
+}
+
+// The overlay's note: *first*, then what is known about the restart, a line each.
+function _sayNote(first) {
+  const note = document.querySelector("#reconnect-overlay .reconnect-note");
+  const text = [first, ..._knownOfRestart].filter(Boolean).join("\n");
+  if (note && note.textContent !== text) note.textContent = text;
+}
+
+// The sentences for what the restart route said is known (its `wait`).
+function _knownSentences(wait) {
+  const said = [];
+  if (!wait) return said;
+  const work = { card: "reconnect.workCard", update: "reconnect.workUpdate",
+    repair: "reconnect.workRepair" }[wait.work];
+  if (work) said.push(t(work));
+  const to = wait.address;
+  if (to) {
+    const host = to.host || location.hostname;
+    const url = `${to.scheme}://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}`
+      + `:${location.port || (location.protocol === "https:" ? "443" : "80")}`;
+    said.push(t(to.local_only ? "reconnect.onlyLocal" : "reconnect.newAddress", { url }));
+  }
+  return said;
+}
+
+function _offerReload() {
+  const panel = document.querySelector("#reconnect-overlay .reconnect-panel");
+  if (!panel || panel.querySelector(".reconnect-reload")) return;
+  const again = el("button", "reconnect-reset reconnect-reload", t("reconnect.reload"));
+  again.type = "button";
+  again.onclick = () => reloadApp();
+  panel.appendChild(again);
+}
+
 async function _seeRestartWaiting(res) {
   try {
     if (!(await res.json()).restart_waiting) return;
@@ -567,6 +624,9 @@ async function _seeRestartWaiting(res) {
 // reachable" does not mean "the new process is up" - only a DIFFERENT
 // instance_id does. Passed only by the Settings "Restart server" button.
 //
+// *wait* is what the restart route said is known about this restart (its pending
+// work and a changed address); the overlay says it while it waits.
+//
 // *reason* "shutdown" says the server was shut down on request: the overlay
 // says so, offers no key reset and does not poll; every later call on this page
 // keeps that overlay.
@@ -587,34 +647,47 @@ export function onServerUnreachable(opts) {
     return;
   }
   showReconnectOverlay();
-  if (_reconnectTimer) return;
+  if (_reconnectTimer) {
+    if (opts && opts.wait) { _knownOfRestart = _knownSentences(opts.wait); _sayNote(""); }
+    return;
+  }
   let downSeen = !!(opts && opts.sawDown);
   const priorInstanceId = opts && opts.priorInstanceId;
   let upPolls = 0;
+  _knownOfRestart = _knownSentences(opts && opts.wait);
   let silentSince = 0;
-  let saysWaiting = false;
+  _sayNote("");
+  // Asked for by this page, the server answered just now: no headline until a probe says.
+  const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+  if (priorInstanceId && headline()) headline().hidden = true;
+  const silent = () => {
+    silentSince = silentSince || Date.now();
+    const overdue = Date.now() - silentSince >= _RESTART_OVERDUE_MS;
+    if (overdue && headline()) headline().hidden = true;   // the 2-minute sentence says it
+    _sayNote(overdue ? t("reconnect.notBack") : "");
+  };
   _reconnectTimer = setInterval(async () => {
+    const probe = await _probeServer();
+    // The headline says that nothing answers: not shown while something does.
+    const head = headline();
+    if (head) head.hidden = !!(probe.who || probe.redirected || probe.other);
+    if (probe.redirected) {
+      silentSince = 0;
+      _sayNote(t("reconnect.redirected"));
+      _offerReload();
+      return;
+    }
+    document.querySelector("#reconnect-overlay .reconnect-reload")?.remove();
+    if (probe.other) { silentSince = 0; _sayNote(t("reconnect.otherProgram")); return; }
     if (priorInstanceId) {
-      const who = await fetchWhoami();
-      const note = document.querySelector("#reconnect-overlay .reconnect-note");
-      if (!who) {                                          // still down - keep waiting
-        silentSince = silentSince || Date.now();
-        if (saysWaiting && note) note.textContent = "";
-        saysWaiting = false;
-        if (note && Date.now() - silentSince >= _RESTART_OVERDUE_MS) {
-          note.textContent = t("reconnect.notBack");
-        }
-        return;
-      }
-      if (silentSince && note) note.textContent = "";
+      const who = probe.who;
+      if (!who) { silent(); return; }                      // still down - keep waiting
       silentSince = 0;
       if (who.instance_id) {
         if (who.instance_id === priorInstanceId) {          // still the OLD process - keep waiting
-          if (note && (who.restart_waiting || saysWaiting)) {
-            note.textContent = who.restart_waiting
-              ? t("reconnect.restartWaiting", { reason: who.restart_waiting }) : "";
-            saysWaiting = !!who.restart_waiting;
-          }
+          _sayNote(who.restart_waiting
+            ? t("reconnect.restartWaiting", { reason: who.restart_waiting })
+            : t("reconnect.stillRunning"));
           return;
         }
         // a different instance_id: this IS the new process
@@ -626,7 +699,8 @@ export function onServerUnreachable(opts) {
       _serverBack();
       return;
     }
-    if (!(await serverReachable())) { downSeen = true; return; }   // still down - keep waiting
+    if (!(await serverReachable())) { downSeen = true; silent(); return; }   // still down
+    silentSince = 0;
     if (!downSeen && ++upPolls < _UP_POLLS_WITHOUT_DOWN) return;    // may be the OLD process
     clearInterval(_reconnectTimer);
     _reconnectTimer = null;
