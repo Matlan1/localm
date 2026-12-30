@@ -306,6 +306,21 @@ def test_a_vulkan_engine_is_asked_itself_and_keeps_its_probe(computer, tmp_path,
     assert "driver_cards" not in sent[0][0]
 
 
+def test_a_vulkan_load_goes_on_the_chosen_card_although_the_list_has_no_free_figure(computer, tmp_path, monkeypatch):
+    """The runtime itself says what its cards have free, by its own numbers; the list of cards is not needed for it."""
+    box = computer([9000, 8000, 7000], kind="vulkan", cfg={"gpu_split_indices": [1]})
+    monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes", staticmethod(lambda: (None, None)))
+    monkeypatch.setattr(discover, "_list_gpus_probe", lambda: [{k: v for k, v in g.items() if k not in ("free", "free_scope")} for g in box.list()])
+    assert [g.get("free") for g in discover.list_gpus()] == [None] * 3
+
+    b, seen, sent = _load(box, tmp_path, monkeypatch)
+
+    assert seen[0][0] == (8000 * MIB - OPENED) // MIB, "what the load is planned with: the runtime's figure of that card"
+    [(params, _opened, _leaving)] = sent
+    assert params["n_gpu_layers"] == 99 and [d["device_id"] for d in params["gpu_devices"]] == ["0000:42:00.0"]
+    assert b.load_gpu_index == 1 and "driver_cards" not in params
+
+
 # --- the need of a model switch, and the page's estimate ------------------------------------------
 
 

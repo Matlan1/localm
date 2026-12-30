@@ -40,11 +40,11 @@ def _run_daemon_main(monkeypatch, capsys, stdin_text, *, inventory, memory=(1, 2
     from localm.inference.backends.llamacpp import _loader, _vram_probe
     monkeypatch.setattr(_loader, "load_lib", lambda: None)
     if isinstance(inventory, Exception):
-        def _raise():
+        def _raise(may_open=None):
             raise inventory
         monkeypatch.setattr(_loader, "native_device_inventory", _raise)
     else:
-        monkeypatch.setattr(_loader, "native_device_inventory", lambda: inventory)
+        monkeypatch.setattr(_loader, "native_device_inventory", lambda may_open=None: inventory)
     monkeypatch.setattr(_loader, "gpu_memory", lambda: memory)
     monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_text))
     assert _vram_probe.main() == 0

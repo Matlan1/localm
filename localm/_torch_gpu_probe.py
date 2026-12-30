@@ -50,49 +50,78 @@ def pci_bus_flag(torch, index: int):
 
 
 def unopened(torch) -> Optional[list]:
-    """The entries of a CUDA build of *torch* from ``nvidia_look.cards``, which opens no card; None on
-    another build, or when that does not answer for every device torch counts."""
+    """The entries of a CUDA build of *torch* from ``nvidia_look.cards``, which opens no card, with the ``uuid`` of
+    each and without ``free`` where that is not known; None on another build, or when that does not answer for
+    every device torch counts."""
     if not getattr(getattr(torch, "version", None), "cuda", None):
         return None
     from localm import nvidia_look
     found = nvidia_look.cards()
     if found is None or len(found) != torch.cuda.device_count():
         return None
-    return [{k: c[k] for k in ("index", "name", "total", "free", "integrated", "pci_bus_id")} for c in found]
+    return [{k: c[k] for k in ("index", "name", "total", "free", "integrated", "pci_bus_id", "uuid")
+             if c[k] is not None} for c in found]
 
 
-def _enumerate() -> list:
-    """torch's CUDA/HIP device list, or [] when torch cannot answer.
+def devices(torch, may_open: Optional[dict] = None) -> list:
+    """The CUDA/HIP device list of *torch*, [] when it has none. Of several NVIDIA cards only those of
+    *may_open* (``nvidia_look.may_be_opened``; None: each) are opened for a free figure nothing else gives; such an
+    entry carries ``opened``. The others are listed without ``free``.
 
-    Mirrors the in-process branch of ``discover._list_gpus_probe`` field for
-    field, so a caller cannot tell which path produced a reading. An entry
-    carries ``integrated`` only when torch reports it (:func:`integrated_flag`)
+    An entry carries ``integrated`` only when torch reports it (:func:`integrated_flag`)
     and ``pci_bus_id`` only when torch reports it (:func:`pci_bus_flag`)."""
-    import torch
     if not torch.cuda.is_available():
         return []
-    found = unopened(torch)
-    if found is not None:
-        return found
+    from localm.nvidia_look import may_be_opened
+    nvidia, count = bool(getattr(getattr(torch, "version", None), "cuda", None)), torch.cuda.device_count()
     out = []
-    for i in range(torch.cuda.device_count()):
-        try:
-            free, total = torch.cuda.mem_get_info(i)
-        except Exception:
-            continue   # one device failing to report never hides the rest
-        try:
-            name = torch.cuda.get_device_name(i)
-        except Exception:
-            name = f"GPU {i}"
-        entry = {"index": i, "name": name, "total": int(total), "free": int(free)}
-        integrated = integrated_flag(torch, i)
-        if integrated is not None:
-            entry["integrated"] = integrated
-        bus = pci_bus_flag(torch, i)
-        if bus is not None:
-            entry["pci_bus_id"] = bus
-        out.append(entry)
+    for i, known in enumerate(unopened(torch) or [None] * count):
+        card = known.pop("uuid", None) if known is not None else None
+        if known is not None and "free" in known:
+            out.append(known)
+            continue
+        entry = known or _named(torch, i)
+        if not nvidia or count == 1 or may_be_opened(i, card, may_open):
+            try:
+                free, total = torch.cuda.mem_get_info(i)
+            except Exception:
+                if known is None:
+                    continue   # one device failing to report never hides the rest
+            else:
+                entry.update({"free": int(free), "total": int(total)}, **({"opened": True} if nvidia else {}))
+        if "total" in entry:
+            out.append(entry)
     return out
+
+
+def _named(torch, index: int) -> dict:
+    """What *torch* says of device *index* without opening it."""
+    try:
+        name = torch.cuda.get_device_name(index)
+    except Exception:
+        name = f"GPU {index}"
+    entry = {"index": index, "name": name}
+    try:
+        entry["total"] = int(torch.cuda.get_device_properties(index).total_memory)
+    except Exception:
+        pass
+    for key, value in (("integrated", integrated_flag(torch, index)), ("pci_bus_id", pci_bus_flag(torch, index))):
+        if value is not None:
+            entry[key] = value
+    return entry
+
+
+def _enumerate(may_open: Optional[dict] = None) -> list:
+    """:func:`devices` of the torch of this process."""
+    import torch
+    return devices(torch, may_open)
+
+
+def _may_open(argv: list) -> Optional[dict]:
+    """The cards of a ``--may-open=`` (``nvidia_look.as_text``) in *argv*, None without one."""
+    from localm.nvidia_look import from_text
+    given = next((a.partition("=")[2] for a in argv if a.startswith("--may-open=")), None)
+    return None if given is None else from_text(given)
 
 
 def main() -> int:
@@ -102,7 +131,7 @@ def main() -> int:
     from localm import comgr_temp
     comgr_temp.register()
     try:
-        devices = _enumerate()
+        found = _enumerate(_may_open(sys.argv[1:]))
     except BaseException as e:
         # BaseException, not Exception: a torch import can fault hard enough to
         # raise something outside the Exception tree, and a child that dies
@@ -111,7 +140,7 @@ def main() -> int:
         print(f"torch GPU probe failed: {type(e).__name__}: {e}", file=sys.stderr)
         print("[]", flush=True)
         return 0 if isinstance(e, ModuleNotFoundError) and e.name == "torch" else 1
-    print(json.dumps(devices), flush=True)
+    print(json.dumps(found), flush=True)
     return 0
 
 

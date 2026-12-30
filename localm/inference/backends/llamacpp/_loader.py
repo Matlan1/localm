@@ -27,7 +27,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 from localm.debuglog import logger
 from localm.rocm_paths import rocm_runtime_dirs
@@ -1083,7 +1083,7 @@ def _device_backends() -> Optional[list[tuple]]:
     return devices
 
 
-def native_device_inventory() -> Optional[list]:
+def native_device_inventory(may_open: Optional[dict] = None) -> Optional[list]:
     """``[{"index", "name", "description", "type", "free", "total"}, ...]`` for
     every NON-CPU compute device the ACTIVE ggml runtime registers, or ``None``
     when the core registry symbols are unavailable (an older build without
@@ -1123,8 +1123,10 @@ def native_device_inventory() -> Optional[list]:
     (``"0000:2d:00.0"``), present only when the build exports that call and
     the backend knows the id.
 
-    The devices of a CUDA build are read through ``nvidia_look.cards`` where that answers, which opens
-    no card; every other device is opened to be asked for its memory and its id.
+    The devices of a CUDA build are read through ``nvidia_look.cards``, which opens no card. Where that does
+    not say what one of several has free, only those of *may_open* (``nvidia_look.may_be_opened``; None:
+    each) are opened for it, with ``opened`` in the entry; ``free`` of the others is 0, and ``total`` too when
+    nothing told it. Every other device is opened to be asked for its memory and its id.
 
     Calls ``load_lib()`` and per-device native queries IN-PROCESS: the memory
     query shares ``gpu_memory()``'s abort risk (see its RISK docstring), so
@@ -1177,14 +1179,18 @@ def native_device_inventory() -> Optional[list]:
                     desc = raw_d.decode("utf-8", "replace") if raw_d else ""
                 except Exception:
                     desc = ""   # optional nicety - the name below still identifies it
+            opened = False
             if name.startswith("CUDA") and not os.environ.get("GGML_CUDA_DEVICES"):
+                nvidia_look = _nvidia_look()
                 if unopened is None:
-                    from localm import nvidia_look
                     unopened = {f"CUDA{c['index']}": c for c in nvidia_look.cards() or []}
-                card = unopened.get(name)
-                if card is not None:
+                card = unopened.get(name) or {}
+                opened = card.get("free") is None
+                if not opened or (_several_cuda_devices(n, get, name_fn) and not nvidia_look.may_be_opened(
+                        int(name[4:]), card.get("uuid"), may_open)):
                     out.append({"index": len(out), "name": name, "description": desc, "type": dev_type,
-                                "free": card["free"], "total": card["total"], "device_id": card["device_id"]})
+                                "free": card.get("free") or 0, "total": card.get("total", 0),
+                                **({"device_id": card["device_id"]} if card else {})})
                     continue
             free = total = 0
             if mem_fn is not None:
@@ -1200,11 +1206,24 @@ def native_device_inventory() -> Optional[list]:
             device_id = _device_pci_id(handles, dev)
             if device_id:
                 entry["device_id"] = device_id
+            if opened:
+                entry["opened"] = True
             out.append(entry)
         except Exception:
             # One unreadable device must not lose the others.
             continue
     return out
+
+
+def _nvidia_look():
+    """The ``localm.nvidia_look`` module."""
+    from localm import nvidia_look
+    return nvidia_look
+
+
+def _several_cuda_devices(count: int, get: Callable, name_of: Callable) -> bool:
+    """Whether more than one of the *count* registered devices is a CUDA one."""
+    return sum((name_of(get(i)) or b"").startswith(b"CUDA") for i in range(count)) > 1
 
 
 class _GgmlDevCaps(ctypes.Structure):
@@ -1618,9 +1637,17 @@ def gpu_devices_isolated() -> Optional[list]:
                 for d in devs):
             raise ValueError("device inventory reply has the wrong shape")
         return devs
-    answer = _probe_roundtrip("devices\n", _parse, opens=True)
+    discover = _discover()
+    allowed = discover._may_open()
+    request = "devices" if allowed is None else f"devices may-open={_nvidia_look().as_text(allowed)}"
+    answer = _probe_roundtrip(request + "\n", _parse, opens=True)
     leave_cards()
-    return answer if isinstance(answer, list) else None
+    if not isinstance(answer, list):
+        return None
+    discover._say_opened([{**d, "name": d.get("description") or d["name"]} for d in answer], "the llama.cpp probe")
+    for d in answer:
+        d.pop("opened", None)
+    return answer
 
 
 def adapter_budgets_isolated() -> Optional[list]:

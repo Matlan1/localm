@@ -1934,31 +1934,46 @@ def _torch_gpus_resident() -> list:
     COLD import here freezes every thread in the process. Same entry shape as
     :func:`localm._torch_gpu_probe._enumerate`."""
     import torch
-    from localm._torch_gpu_probe import integrated_flag, pci_bus_flag, unopened
-    if not torch.cuda.is_available():
-        return []
-    found = unopened(torch)
-    if found is not None:
-        return found
-    out = []
-    for i in range(torch.cuda.device_count()):
-        try:
-            free, total = torch.cuda.mem_get_info(i)
-        except Exception:
-            continue   # one device failing to report never hides the rest
-        try:
-            name = torch.cuda.get_device_name(i)
-        except Exception:
-            name = f"GPU {i}"
-        entry = {"index": i, "name": name, "total": int(total), "free": int(free)}
-        integrated = integrated_flag(torch, i)
-        if integrated is not None:
-            entry["integrated"] = integrated
-        bus = pci_bus_flag(torch, i)
-        if bus is not None:
-            entry["pci_bus_id"] = bus
-        out.append(entry)
+    from localm._torch_gpu_probe import devices
+    out = devices(torch, _may_open())
+    _say_opened(out, f"this process ({os.getpid()})")
     return out
+
+
+def _may_open() -> Optional[dict]:
+    """The NVIDIA cards that may be opened to ask for their free memory, for ``nvidia_look.may_be_opened``: the
+    chosen ones by their number, with the UUID kept of the card where the choice follows the card. None for each:
+    nothing is chosen, or this process sees only its own cards. Empty where the numbers of the settings are not
+    CUDA's."""
+    from localm import card_use, gpu_choice
+    from localm.config import load_config
+    cfg = load_config()
+    chosen = cfg.get("gpu_split_indices") or [i for i in [cfg.get("main_gpu_index")] if i is not None]
+    if card_use.entered() or not chosen:
+        return None
+    if _native_gpu_index_space_is_opaque():
+        return {}
+    ids = {} if cfg.get("gpu_choice_follows") == "number" else gpu_choice._state(cfg).get("ids", {})
+    kept = {i: str(ids.get(str(i))) for i in chosen if type(i) is int}
+    return {i: card if card.startswith("GPU-") else None for i, card in kept.items()}
+
+
+# The cards of the last reading of each kind of process that opened any, for :func:`_say_opened`.
+_opened_said: dict = {}
+
+
+def _say_opened(devices: list, process: str) -> None:
+    """Log which NVIDIA cards *process* opened to list *devices*, and take that mark off them: at INFO, and at DEBUG
+    while each reading of that kind of process opens the same cards."""
+    cards = [d for d in devices if d.pop("opened", False)]
+    kind, numbers = process.partition(" (")[0], tuple(d["index"] for d in cards)
+    before = _opened_said.get(kind, ())
+    _opened_said[kind] = numbers
+    if not cards:
+        return
+    (logger.debug if numbers == before else logger.info)(
+        "opened for their free memory, because neither the NVIDIA driver nor nvidia-smi told it: %s; by %s",
+        card_names(cards), process)
 
 
 def _torch_gpus_isolated() -> Optional[list]:
@@ -2003,6 +2018,13 @@ def _torch_gpus_isolated() -> Optional[list]:
         return None
 
 
+def _may_open_argument() -> tuple:
+    """:func:`_may_open` for the torch probe child."""
+    from localm.nvidia_look import as_text
+    allowed = _may_open()
+    return () if allowed is None else (f"--may-open={as_text(allowed)}",)
+
+
 def _ask_torch_probe_child(timeout: float) -> Optional[list]:
     """One run of the :mod:`localm._torch_gpu_probe` child, waited on for
     *timeout* seconds. Returns the device list, or ``None`` on a spawn failure or
@@ -2025,11 +2047,12 @@ def _ask_torch_probe_child(timeout: float) -> Optional[list]:
     comgr_temp.watch()
     started = time.monotonic()
     try:
+        may_open = _may_open_argument()
         with _gpu_probe_lock:
             if _torch_probe_holds > 0:
                 return None
             proc = subprocess.Popen(
-                selfcmd.module_argv("localm._torch_gpu_probe",
+                selfcmd.module_argv("localm._torch_gpu_probe", *may_open,
                                     python=interpreter_for_localm_children(), flags=("-u",)),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -2111,9 +2134,10 @@ def _read_torch_probe(proc, timeout: float) -> list | None:
         if not isinstance(devices, list) or not all(
                 isinstance(d, dict) and isinstance(d.get("index"), int)
                 and isinstance(d.get("total"), int)
-                and isinstance(d.get("free"), int)
+                and isinstance(d.get("free", 0), int)
                 for d in devices):
             raise ValueError("torch probe reply has the wrong shape")
+        _say_opened(devices, f"the PyTorch probe ({getattr(proc, 'pid', None)})")
     except Exception as e:
         said = _child_stderr_once(err)
         logger.debug("list_gpus: out-of-process torch probe reply unusable "
@@ -2836,31 +2860,33 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
     on the same bus number (*linux_cards*, default
     :func:`localm.linux_gpus.read_cards`; read only when a device is still
     unmatched). The re-read ``free`` is device-global and
-    tagged ``FREE_SCOPE_DEVICE``. A device without ``free`` is returned as it was."""
+    tagged ``FREE_SCOPE_DEVICE``. An NVIDIA device without ``free`` gets it where one of
+    them says it; every other device without it is returned as it was."""
     from localm import gpu_usage
     fresh = [dict(d) for d in devices]
     wanted = [d for d in fresh if d.get("free") is not None]
     if not wanted:
         return None
-    free: dict = {}
-    if any(gpu_usage.gpu_may_be_nvidia(d) for d in wanted):
+    unknown = [d for d in fresh if d.get("free") is None and gpu_usage.gpu_may_be_nvidia(d)]
+    asked, free = [*wanted, *unknown], {}
+    if any(gpu_usage.gpu_may_be_nvidia(d) for d in asked):
         boards = (nvidia_smi or nvidia_smi_memory_by_bus)()
-        for d in wanted:
+        for d in asked:
             if gpu_usage.gpu_may_be_nvidia(d) and d.get("pci_bus_id") in boards:
                 board, left = boards[d["pci_bus_id"]]
                 if board > int(d["total"]) * 1.2:
                     return None
                 free[d["index"]] = left
-    if any(d["index"] not in free for d in wanted):
+    if any(d["index"] not in free for d in asked):
         try:
             used = dict(gpu_usage.device_global_used_bytes(fresh))
         except Exception as e:
             logger.debug("device-global used VRAM reading unavailable: %s", e)
             used = {}
-        free.update({d["index"]: int(d["total"]) - int(used[d["index"]]) for d in wanted
+        free.update({d["index"]: int(d["total"]) - int(used[d["index"]]) for d in asked
                      if d["index"] not in free and d["index"] in used})
-    if any(d["index"] not in free for d in wanted) and sys.platform.startswith("linux"):
-        for d in wanted:
+    if any(d["index"] not in free for d in asked) and sys.platform.startswith("linux"):
+        for d in asked:
             if d["index"] in free:
                 continue
             u = _linux_used_by_bus(d.get("pci_bus_id"), linux_cards)
@@ -2868,7 +2894,7 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
                 free[d["index"]] = int(d["total"]) - int(u)
     if any(d["index"] not in free for d in wanted):
         return None
-    for d in wanted:
+    for d in (d for d in asked if d["index"] in free):
         d["free"] = max(0, min(int(d["total"]), int(free[d["index"]])))
         d["free_scope"] = FREE_SCOPE_DEVICE
     return fresh
