@@ -1474,7 +1474,8 @@ class VramSizingMixin:
                   "n_cpu_moe_auto": bool(auto and placement.n_cpu_moe > 0
                                          and not int(getattr(self, "n_cpu_moe", 0) or 0)),
                   "free_bytes": free, "total_bytes": total,
-                  "devices": [{"index": d.device.index, "layers": len(d.layers),
+                  "devices": [{"index": d.device.index, "name": d.device.name,
+                               "layers": len(d.layers),
                                "output": d.output, "need_bytes": d.need,
                                "free_bytes": d.device.free}
                               for d in placement.loads]}

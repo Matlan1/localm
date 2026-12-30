@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadApp, runScript } from "./harness.mjs";
 
-function makeFetch(split) {
+function makeFetch(split, one) {
   return async (url) => {
     if (String(url).startsWith("/api/models")) {
       const body = {
@@ -15,6 +15,7 @@ function makeFetch(split) {
         active: "model-a",
       };
       if (split) body.active_gpu_split = split;
+      if (one) body.active_gpu = one;
       return { ok: true, status: 200, json: async () => body, text: async () => "" };
     }
     return { ok: true, status: 200, text: async () => "",
@@ -72,4 +73,20 @@ test("a split appearing then disappearing hides the line again", async () => {
   split = null;
   await render(win);
   assert.equal(win.document.getElementById("model-split-line").hidden, true);
+});
+
+test("a model on one of several cards names that card, and the line goes with it", async () => {
+  let one = { index: 2, name: "RTX A4000" };
+  const { window: win } = loadApp({ fetchImpl: (url) => makeFetch(null, one)(url) });
+  await render(win);
+  const line = win.document.getElementById("model-split-line");
+  assert.equal(line.hidden, false);
+  assert.equal(line.textContent, "On GPU 2 (RTX A4000)");
+  one = { index: 1, name: "" };
+  await render(win);
+  assert.equal(line.textContent, "On GPU 1");
+  one = null;
+  await render(win);
+  assert.equal(line.hidden, true);
+  assert.equal(line.textContent, "");
 });

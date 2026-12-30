@@ -121,9 +121,9 @@ export function renderHwStats(data) {
     // path below is unaffected.
     if (multi) {
       v.devices.forEach((d, i) => {
-        const label = d.index == null ? `GPU ${i}` : `GPU ${d.index}`;
+        const label = d.index == null ? d.name || `GPU ${i}` : `GPU ${d.index}`;
         // Column 1 carries the card's identity, plus that card's own load when
-        // /api/stats gives one (gpu_percent, from the Linux drivers' files).
+        // /api/stats gives one (gpu_percent). A card LocaLM cannot number has its name.
         // gpu.percent is ONE system-wide figure that belongs to no single card.
         add("gpu", typeof d.gpu_percent === "number" ? `${label}: ${Math.round(d.gpu_percent)}%` : label);
         if (d.used != null) {
@@ -1738,7 +1738,7 @@ export async function refreshModels() {
       sidebarUnloadBtn.hidden = !modelCache.active || !!peerRoute || !!modelCache.limited;
     }
     modelSelect.disabled = !!modelCache.limited;
-    renderModelSplitLine(data.active_gpu_split);
+    renderModelSplitLine(data.active_gpu_split, data.active_gpu);
     refreshMediaRuntimes();
     // The active model can change from OUTSIDE this tab too - another tab,
     // another device, the CLI, an MCP client - while Settings is already open. A
@@ -1777,16 +1777,21 @@ export async function refreshModels() {
 
 /** Show the GPU split the ACTIVE model's load actually applied (auto
  *  free-VRAM-proportional, pinned ratios, or the equal fallback) under the
- *  model status - e.g. "Split: GPU 0 33% · GPU 1 67% (by free VRAM)". Hidden
- *  whenever /api/models carries no active_gpu_split (no split, no model, or
- *  a backend that does not record one), and re-hidden when a model switch
+ *  model status - e.g. "Split: GPU 0 33% · GPU 1 67% (by free VRAM)" - or,
+ *  on a computer with several cards, the one card it lies on (*one*:
+ *  active_gpu). Hidden whenever /api/models carries neither (no model, one
+ *  card, or a backend that does not record it), and re-hidden when a model switch
  *  drops it - a stale line would claim a distribution the current model does
  *  not have. */
-export function renderModelSplitLine(split) {
+export function renderModelSplitLine(split, one) {
   const line = document.getElementById("model-split-line");
   if (!line) return;
   const devices = split && Array.isArray(split.devices) ? split.devices : [];
-  if (devices.length < 2) { line.hidden = true; line.textContent = ""; return; }
+  if (devices.length < 2) {
+    line.textContent = one ? t("sidebar.split.one", { card: `GPU ${one.index}${one.name ? ` (${one.name})` : ""}` }) : "";
+    line.hidden = !one;
+    return;
+  }
   const parts = devices.map(
     (d) => `GPU ${d.index} ${Math.round((d.share || 0) * 100)}%`).join(" · ");
   const key = split.source === "auto" ? "sidebar.split.lineAuto"

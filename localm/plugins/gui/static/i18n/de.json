@@ -2595,6 +2595,7 @@
   "sidebar.hw.gbTotal": "{gb} GB gesamt",
   "sidebar.hw.vramGbTotal": "VRAM {gb} GB gesamt",
   "sidebar.split.line": "Aufteilung: {parts}",
+  "sidebar.split.one": "Auf {card}",
   "sidebar.split.lineAuto": "Aufteilung: {parts} (nach freiem Grafikspeicher)",
   "sidebar.split.linePinned": "Aufteilung: {parts} (festgelegt)",
   "sidebar.split.lineEqual": "Aufteilung: {parts} (gleichmäßig)",

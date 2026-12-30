@@ -2562,6 +2562,7 @@ export const I18N_EN = {
   "sidebar.hw.gbTotal": "{gb} GB total",
   "sidebar.hw.vramGbTotal": "VRAM {gb} GB total",
   "sidebar.split.line": "Split: {parts}",
+  "sidebar.split.one": "On {card}",
   "sidebar.split.lineAuto": "Split: {parts} (by free VRAM)",
   "sidebar.split.linePinned": "Split: {parts} (pinned)",
   "sidebar.split.lineEqual": "Split: {parts} (equal)",

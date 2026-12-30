@@ -2808,6 +2808,7 @@
   "sidebar.hw.gbTotal": "{gb} Go au total",
   "sidebar.hw.vramGbTotal": "VRAM {gb} Go au total",
   "sidebar.split.line": "Répartition : {parts}",
+  "sidebar.split.one": "Sur {card}",
   "sidebar.split.lineAuto": "Répartition : {parts} (selon la mémoire graphique libre)",
   "sidebar.split.linePinned": "Répartition : {parts} (selon vos paramètres)",
   "sidebar.split.lineEqual": "Répartition : {parts} (égale)",
