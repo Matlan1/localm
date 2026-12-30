@@ -5358,8 +5358,8 @@ def start_session(request, response, *, key_hash: Optional[str], **snapshot) -> 
     presented sessions could not be ended or the new one not stored, and a 401
     one, with the new session ended and no cookie set, when the key is no longer
     accepted after the session was stored: with *owner_key_minted*, *key_hash*
-    is not that of the owner key in effect, else the session does not pass the
-    check every request makes. Blocking."""
+    is not that of the owner key in effect, else *key_hash* names a key that
+    :func:`_valid_session` would refuse. Reads no session store. Blocking."""
     from localm import sessions
     presented = _presented_session_cookies(request)
     _own, other = _session_cookie_names(request)
@@ -5386,7 +5386,10 @@ def start_session(request, response, *, key_hash: Optional[str], **snapshot) -> 
         owner = get_api_key()
         refused = not (owner and key_hash and ct_equal(key_hash, _hash_key(owner)))
     else:
-        refused = _valid_session(sid) is None
+        from localm.auth import grant_for_key_hash
+        rec = {"scopes": list(snapshot.get("scopes") or ()), "key_hash": key_hash}
+        refused = (not _session_exempt_from_key_recheck(rec)
+                   and grant_for_key_hash(key_hash) is None)
     if refused:
         sessions.revoke(sid)
         from localm.debuglog import logger as _dbg
