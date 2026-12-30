@@ -170,16 +170,17 @@ def _quantizer(model_path: str) -> Optional[str]:
     return str(settings.get("quant_method") or "bitsandbytes").strip().lower()
 
 
-def _weight_sizes(model_path: str, native_fp8: bool = False) -> tuple[int, int]:
-    """``(all, the largest piece)`` of the bytes the weights of *model_path* take on a GPU, a piece being
-    one layer or a tensor outside the layers. Floating-point tensors count as bfloat16, those of an FP8
+def _weight_sizes(model_path: str, native_fp8: bool = False) -> tuple[int, int, int]:
+    """``(all, the largest piece, the largest layer)`` of the bytes the weights of *model_path* take on a GPU,
+    a piece being one layer or a tensor outside the layers. Floating-point tensors count as bfloat16, those of an FP8
     checkpoint that stays FP8 (*native_fp8*) and of any other quantized one as they are stored.
-    ``(0, 0)`` when they cannot be sized."""
+    ``(0, 0, 0)`` when they cannot be sized."""
     import math
     from localm.inference.backends import _hf_fp8
     method = _quantizer(model_path)
     stored = native_fp8 or method not in (None, _hf_fp8.FP8_QUANT_METHOD, "compressed-tensors")
     pieces: dict = {}
+    layers: set = set()
     try:
         for path in _hf_fp8.weight_files(model_path):
             for name, info in _hf_fp8._safetensors_header(path).items():
@@ -191,14 +192,17 @@ def _weight_sizes(model_path: str, native_fp8: bool = False) -> tuple[int, int]:
                 layer = _LAYER.match(name)
                 key = layer.group() if layer else name
                 pieces[key] = pieces.get(key, 0) + size
+                if layer:
+                    layers.add(key)
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
         logger.debug("hf load: the weights of %s could not be sized: %s", model_path, e)
-        return 0, 0
-    total = sum(pieces.values())
+        return 0, 0, 0
+    total, largest = sum(pieces.values()), max(pieces.values(), default=0)
+    one = max((pieces[key] for key in layers), default=0)
     if method == "compressed-tensors":
         whole = _hf_fp8.compressed_expanded_bytes(model_path, _hf_fp8.BF16_BYTES) or 0
-        return whole, max(pieces.values(), default=0) * whole // total if total else 0
-    return total, max(pieces.values(), default=0)
+        return (whole, largest * whole // total, one * whole // total) if total else (whole, 0, 0)
+    return total, largest, one
 
 
 def _require_torch():
@@ -625,7 +629,8 @@ def _require_transformers():
         raise
 
 
-def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[str] = None) -> dict:
+def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[str] = None,
+                     fp8_expanded: bool = False) -> dict:
     """Build the ``device_map`` (+ optional ``max_memory``) load kwargs for a
     CUDA load, honouring ``gpu_split_indices`` / ``main_gpu_index`` the same
     way the GGUF backend's native params do (see
@@ -648,6 +653,7 @@ def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[
     (``"sequential"``), each up to its share: ``gpu_split_ratios``, without them what it has free
     (``card_use.divide``). ``"auto"`` with the free memory of each stays where the weights cannot be
     sized or the shares cannot hold them, and for a quantized checkpoint without ``gpu_split_ratios``.
+    *fp8_expanded*: the weights of an FP8 checkpoint count as bf16 even where it could stay FP8.
 
     A device in a multi-device placement keeps ``vram_overhead_mb`` free (the
     per-device reserve the GGUF backend charges, for the KV cache and the
@@ -703,12 +709,13 @@ def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[
         caps, need = None, 0
         method = _quantizer(model_path) if model_path else None
         if model_path and (method is None or given):
-            native = (method == _hf_fp8.FP8_QUANT_METHOD and _hf_fp8.native_blocker(torch, "cuda", order) is None
+            native = (not fp8_expanded and method == _hf_fp8.FP8_QUANT_METHOD
+                      and _hf_fp8.native_blocker(torch, "cuda", order) is None
                       and _hf_fp8.triton_blocker() is None)
-            need, largest = _weight_sizes(model_path, native)
+            need, largest, layer = _weight_sizes(model_path, native)
             kept = 0.9 if method in _SHRINKING_QUANTIZERS else 1.0
             from localm.card_use import divide
-            caps = divide(need, [int(budgets[i] * kept) for i in order], given, 2 * largest)
+            caps = divide(need, [int(budgets[i] * kept) for i in order], given, 2 * largest, layer)
             caps = caps and [int(cap / kept) for cap in caps]
         if caps is None and given:
             logger.warning("gpu_split_ratios are not applied to this model: %s", "a GPU has not the room "
@@ -2197,6 +2204,8 @@ class HFWorker:
         if fp8 is not None and not fp8.native:
             if device != "mps":
                 dtype = torch.bfloat16
+            if device_map_kwargs["device_map"] == "sequential":
+                device_map_kwargs = _cuda_device_map(torch, model_path=self.model_path, fp8_expanded=True)
             _refuse_fp8_too_big(self.model_path, fp8, torch, device, device_map_kwargs)
         if fp8 is None and _is_compressed_tensors(self.model_path):
             _refuse_compressed_too_big(self.model_path, torch, dtype, device,
