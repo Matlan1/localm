@@ -758,12 +758,16 @@ These are a `400` that names the field: `background`, `conversation`, `prompt`, 
 
 **Groups of tools.** Programs such as Codex send some functions in a group: a tool with `"type": "namespace"`, a `name` and
 its functions in `tools`. The model sees each as a function named `<group>__<name>`. A call of one comes back as your program
-knows it, with the group in `namespace` and the function in `name`. A `function_call_output` that has a `name` but no
-`call_id` answers no call; the model gets it as a message.
+knows it, with the group in `namespace` and the function in `name`. `tool_choice` and earlier calls name them the same way.
 
-**Tools OpenAI runs.** `web_search`, `file_search`, `code_interpreter`, `image_generation`, `mcp` and `tool_search` run on
-OpenAI's servers, not in LocaLM. They are left out and the request goes on without them. `tools` in the response lists the
-ones that were offered to the model.
+- A joined name over 64 characters is shortened for the model.
+- Each function of a group counts towards the 64 tools of a request.
+- A `function_call_output` that has a `name` but no `call_id` answers no call. The model gets it as a tool result with
+  that name.
+
+**Tools that are left out.** `web_search`, `file_search`, `code_interpreter`, `image_generation` and `mcp` run on OpenAI's
+servers, not in LocaLM. They are left out and the request goes on without them, and so is `tool_search`, the search for
+further tools. `tools` in the response lists the ones that were offered to the model.
 
 **Stored responses.** Responses are kept in memory only, for `previous_response_id`:
 

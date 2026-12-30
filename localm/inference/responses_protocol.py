@@ -40,8 +40,8 @@ INCLUDE_ACCEPTED = frozenset({
     "computer_call_output.output.image_url", "code_interpreter_call.outputs",
 })
 
-# Tools OpenAI's servers run themselves. LocaLM leaves them out of a request; one with a
-# date at its end (``web_search_2025_08_26``) counts as well.
+# Tools LocaLM leaves out of a request: those OpenAI's servers run, and the search for
+# further tools. One with a date at its end (``web_search_2025_08_26``) counts as well.
 HOSTED_TOOLS = ("web_search", "web_search_preview", "file_search", "code_interpreter",
                 "image_generation", "mcp", "tool_search")
 _HOSTED_RE = re.compile(rf"(?:{'|'.join(HOSTED_TOOLS)})(?:_\d{{4}}_\d{{2}}_\d{{2}})?")
@@ -152,8 +152,8 @@ def input_to_messages(items: Union[str, list[dict[str, Any]], None]) -> list[dic
     """Responses ``input`` as OpenAI chat messages: function calls become an
     assistant message's ``tool_calls``, their outputs ``tool`` messages (images
     in an output go into one user message after the run of tool messages), and
-    reasoning items are dropped. An output that names no call but itself is a user
-    message with that name."""
+    reasoning items are dropped. An output with a name in place of a ``call_id`` is a
+    ``tool`` message that begins with that name."""
     if items is None:
         return []
     if isinstance(items, str):
@@ -194,15 +194,12 @@ def input_to_messages(items: Union[str, list[dict[str, Any]], None]) -> list[dic
             if call_id is None and isinstance(name, str) and name:
                 group = item.get("namespace")
                 label = f"{group}.{name}" if isinstance(group, str) and group else name
-                note = f"From the program ({label}):\n{text}"
-                out.append({"role": "user", "content": note if not images else [
-                    {"type": "text", "text": note}, *images]})
-            elif not isinstance(call_id, str) or not call_id:
+                call_id, text = "program", f"From the program ({label}):\n{text}"
+            if not isinstance(call_id, str) or not call_id:
                 raise ResponsesError(400, f"{where}: a function_call_output needs call_id", where)
-            else:
-                out.append({"role": "tool", "tool_call_id": call_id, "content": text})
-                pending_images.extend(images)
-                continue
+            out.append({"role": "tool", "tool_call_id": call_id, "content": text})
+            pending_images.extend(images)
+            continue
         elif kind == "reasoning":
             continue
         else:
@@ -251,7 +248,7 @@ def model_name(group: Any, name: str) -> str:
     full = f"{group}__{name}"
     if len(full) <= _MAX_NAME:
         return full
-    return full[:_MAX_NAME - 9] + "_" + hashlib.sha256(full.encode("utf-8")).hexdigest()[:8]
+    return full[:_MAX_NAME - 9] + "_" + hashlib.sha256(full.encode("utf-8", "surrogatepass")).hexdigest()[:8]
 
 
 @dataclass
@@ -271,6 +268,13 @@ def serve_tools(tools: Optional[list[dict[str, Any]]]) -> ServedTools:
     A tool the program would have to run itself in another way (``custom``,
     ``local_shell``...) and an unknown one are a 400."""
     out = ServedTools()
+    names: set[str] = set()
+
+    def described(tool: dict[str, Any], at: str) -> str:
+        text = tool.get("description") or ""
+        if not isinstance(text, str):
+            raise ResponsesError(400, f"{at}.description must be a string", f"{at}.description")
+        return text
 
     def add(tool: Any, at: str, group: str = "", about: str = "") -> None:
         kind = tool.get("type") if isinstance(tool, dict) else None
@@ -282,9 +286,16 @@ def serve_tools(tools: Optional[list[dict[str, Any]]]) -> ServedTools:
         if not isinstance(name, str) or not FUNCTION_NAME.fullmatch(name):
             raise ResponsesError(400, f"{at}.name must be 1 to 64 letters, digits, '_', '-' or "
                                       "'.'", f"{at}.name")
-        fn: dict[str, Any] = {"name": model_name(group, name),
-                              "parameters": tool.get("parameters") or {"type": "object"}}
-        said = "\n".join(str(t) for t in (tool.get("description"), about) if t)
+        params = tool.get("parameters") or {"type": "object"}
+        if not isinstance(params, dict):
+            raise ResponsesError(400, f"{at}.parameters must be a JSON schema object",
+                                 f"{at}.parameters")
+        fn: dict[str, Any] = {"name": model_name(group, name), "parameters": params}
+        if fn["name"] in names:
+            raise ResponsesError(400, f"{at}: the function name '{fn['name']}' is used twice",
+                                 f"{at}.name")
+        names.add(fn["name"])
+        said = "\n".join(t for t in (described(tool, at), about) if t)
         if said:
             fn["description"] = said
         if group:
@@ -303,7 +314,8 @@ def serve_tools(tools: Optional[list[dict[str, Any]]]) -> ServedTools:
                                           "or '.'", f"{at}.name")
             if not isinstance(members, list):
                 raise ResponsesError(400, f"{at}.tools must be a list", f"{at}.tools")
-            about = f"({group}: {tool['description']})" if tool.get("description") else ""
+            about = described(tool, at)
+            about = f"({group}: {about})" if about else ""
             for j, member in enumerate(members):
                 add(member, f"{at}.tools[{j}]", group, about if not j else "")
         else:
