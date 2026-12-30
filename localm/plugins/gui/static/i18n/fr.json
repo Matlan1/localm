@@ -4640,7 +4640,7 @@
   "settings.view.saveFailed": "La vue a changé sur cette page, mais n'a pas pu être enregistrée.",
   "settings.server.help": "Redémarrez ou arrêtez LocaLM ici au lieu de simplement fermer la fenêtre. Dans les deux cas, le modèle est d'abord déchargé. « Redémarrer le serveur » relance LocaLM automatiquement ; après « Arrêter LocaLM », lancez-le comme d'habitude.",
   "settings.server.help.short": "Redémarrer ou arrêter LocaLM ; le modèle est déchargé d'abord.",
-  "settings.server.restartBody": "LocaLM redémarre avec la même commande qu'avant. Le modèle chargé est déchargé ; LocaLM en charge ensuite un seulement s'il le fait toujours au démarrage. La page sera brièvement indisponible, puis se reconnectera toute seule.",
+  "settings.server.restartBody": "LocaLM redémarre avec la même commande qu'avant. La page sera brièvement indisponible, puis se reconnectera toute seule. Le modèle chargé en ce moment sera ensuite rechargé.",
   "settings.server.restartButton": "Redémarrer le serveur",
   "settings.server.restartConfirm": "Redémarrer",
   "settings.server.restartFailed": "Impossible de redémarrer : {message}",

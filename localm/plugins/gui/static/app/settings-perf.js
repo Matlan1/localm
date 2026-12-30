@@ -4549,10 +4549,11 @@ async function holdForModelLoad(conv, signal) {
   return null;
 }
 
-/** True, after a toast, when no chat model is loaded or resumable. */
-export function refuseWithoutModel() {
+/** True, after a toast, when no chat model is loaded or resumable. An announced
+ *  load counts as a model only for a caller that *waits* for its end. */
+export function refuseWithoutModel({ waits = true } = {}) {
   if (modelCache.active || modelCache.resumable) return false;
-  if (announcedLoadingModel()) return false;
+  if (waits && announcedLoadingModel()) return false;
   if (modelCache.loading) {
     toast(t("chat.stillLoading", { model: modelCache.loading }), true);
     return true;
