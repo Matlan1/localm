@@ -249,13 +249,13 @@ export async function resetClientState(note, button) {
     await _clearClientSession();
     return await reloadApp();
   }
-  if (out.unreachable) { say(t("reconnect.resetUnreachable")); return false; }
+  if (out.unreachable) { _sayNote(t("reconnect.resetUnreachable")); return false; }
   if (!out.cookieCleared) {
-    say(t("reconnect.resetFailed", { reason: out.detail || "HTTP " + out.status }));
+    _sayNote(t("reconnect.resetFailed", { reason: out.detail || "HTTP " + out.status }));
     return false;
   }
   await _clearClientSession();
-  say(t("reconnect.resetServerKept", { reason: out.warnings.join("; ") }));
+  _sayNote(t("reconnect.resetServerKept", { reason: out.warnings.join("; ") }));
   if (button) {
     button.textContent = t("reconnect.reload");
     button.onclick = () => reloadApp();
@@ -566,6 +566,13 @@ async function _probeServer() {
   }
 }
 
+// The overlay's note: *first*, then what is known about the restart.
+function _sayNote(first) {
+  const note = document.querySelector("#reconnect-overlay .reconnect-note");
+  const text = [first, ..._knownOfRestart].filter(Boolean).join(" ");
+  if (note && note.textContent !== text) note.textContent = text;
+}
+
 // The sentences for what the restart route said is known (its `wait`).
 function _knownSentences(wait) {
   const said = [];
@@ -638,25 +645,22 @@ export function onServerUnreachable(opts) {
     return;
   }
   showReconnectOverlay();
-  if (opts && opts.wait) _knownOfRestart = _knownSentences(opts.wait);
-  if (_reconnectTimer) return;
+  if (_reconnectTimer) {
+    if (opts && opts.wait) { _knownOfRestart = _knownSentences(opts.wait); _sayNote(""); }
+    return;
+  }
   let downSeen = !!(opts && opts.sawDown);
   const priorInstanceId = opts && opts.priorInstanceId;
   let upPolls = 0;
   _knownOfRestart = _knownSentences(opts && opts.wait);
   let silentSince = 0;
-  const say = (first) => {
-    const note = document.querySelector("#reconnect-overlay .reconnect-note");
-    const text = [first, ..._knownOfRestart].filter(Boolean).join(" ");
-    if (note && note.textContent !== text) note.textContent = text;
-  };
-  say("");
+  _sayNote("");
   // Asked for by this page, the server answered just now: no headline until a probe says.
   const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
   if (priorInstanceId && headline()) headline().hidden = true;
   const silent = () => {
     silentSince = silentSince || Date.now();
-    say(Date.now() - silentSince >= _RESTART_OVERDUE_MS ? t("reconnect.notBack") : "");
+    _sayNote(Date.now() - silentSince >= _RESTART_OVERDUE_MS ? t("reconnect.notBack") : "");
   };
   _reconnectTimer = setInterval(async () => {
     const probe = await _probeServer();
@@ -665,19 +669,19 @@ export function onServerUnreachable(opts) {
     if (head) head.hidden = !!(probe.who || probe.redirected || probe.other);
     if (probe.redirected) {
       silentSince = 0;
-      say(t("reconnect.redirected"));
+      _sayNote(t("reconnect.redirected"));
       _offerReload();
       return;
     }
     document.querySelector("#reconnect-overlay .reconnect-reload")?.remove();
-    if (probe.other) { silentSince = 0; say(t("reconnect.otherProgram")); return; }
+    if (probe.other) { silentSince = 0; _sayNote(t("reconnect.otherProgram")); return; }
     if (priorInstanceId) {
       const who = probe.who;
       if (!who) { silent(); return; }                      // still down - keep waiting
       silentSince = 0;
       if (who.instance_id) {
         if (who.instance_id === priorInstanceId) {          // still the OLD process - keep waiting
-          say(who.restart_waiting
+          _sayNote(who.restart_waiting
             ? t("reconnect.restartWaiting", { reason: who.restart_waiting })
             : t("reconnect.stillRunning"));
           return;

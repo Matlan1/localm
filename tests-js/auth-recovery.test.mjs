@@ -635,10 +635,9 @@ test("RESTART: the 2 minutes count only while nothing answers", async () => {
 });
 
 test("RESTART: what is known arrives also when the overlay is already up", async () => {
-  const { window, p, said } = await waiting(() => { throw new TypeError("failed to fetch"); });
+  const { window, said } = await waiting(() => { throw new TypeError("failed to fetch"); });
   window.onServerUnreachable({ sawDown: true });
   window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "repair", address: null } });
-  await p.poll();
 
   assert.match(said(), /repairs itself/);
 });
