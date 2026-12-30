@@ -17,6 +17,7 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
+from .shown import namer, sendable, shown_names, told_a_key
 from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
                       only_for_owner, opened_block, senders, tidy_left_out)
 
@@ -32,6 +33,8 @@ class _CollectionIntrospection:
     confinement checks."""
 
     if TYPE_CHECKING:
+        _meta: dict
+
         def exists(self) -> bool:
             """Provided by ``Collection`` (store.py)."""
             ...
@@ -140,8 +143,8 @@ class _CollectionIntrospection:
     def _for_key(cls, stats: dict, meta: dict, sender: str) -> dict:
         """``detail()`` as the key *sender* is shown it: without the documents
         ``_hidden_in`` names, which its numbers do not count either, of every other one
-        only ``_OPEN_DOC_FIELDS``, without ``left_out``, and with ``own`` for what that key
-        added or made. Empty for a collection it is not shown (``_shown_in``)."""
+        only ``_OPEN_DOC_FIELDS`` with ``path`` as its name (``_shown_names``), without
+        ``left_out``, and with ``own`` for what that key added or made. Empty for a collection it is not shown (``_shown_in``)."""
         if not _CollectionLeftOut._shown_in(meta, sender):
             return {}
         hidden = _CollectionLeftOut._hidden_in(meta, sender)
@@ -149,7 +152,8 @@ class _CollectionIntrospection:
         shown = [d for d in docs if d["path"] not in hidden]
         kept_back = [d for d in docs if d["path"] in hidden]
         opened = opened_block(meta)
-        told = {**stats, "docs": [{**{k: d[k] for k in _OPEN_DOC_FIELDS if k in d},
+        names = cls._shown_names(meta, sender, hidden)
+        told = {**stats, "docs": [{**{k: d[k] for k in _OPEN_DOC_FIELDS if k in d}, "path": names[d["path"]],
                                    "own": d.get(_BY) == sender} for d in shown],
                 "own": sender in opened.get("by", ()) or not opened and meta.get(_MADE_BY) == sender,
                 "n_docs": len(shown),
@@ -160,6 +164,48 @@ class _CollectionIntrospection:
             told.update(created=opened["at"], name=opened["name"], corrupt=False,
                         chunks_bad_lines=0, vector_degrade_reason=None)
         return told
+
+    @classmethod
+    def _shown_names(cls, meta: dict, sender: Optional[str], hidden: Optional[set] = None) -> dict:
+        """``{stored path: name}`` of the documents the key *sender* is shown and of the
+        indexed folders (``shown.shown_names``); {} for the owner (None), who is given
+        paths."""
+        if sender is None:
+            return {}
+        roots = cls._roots_from_meta(meta)
+        return {**shown_names(roots, roots), **shown_names(cls._paths_shown(meta, sender, hidden), roots)}
+
+    @classmethod
+    def _paths_shown(cls, meta: dict, sender: str, hidden: Optional[set] = None) -> list:
+        """The stored paths of the documents the key *sender* is shown."""
+        docs = meta.get("docs")
+        hidden = _CollectionLeftOut._hidden_in(meta, sender) if hidden is None else hidden
+        return [d for d in (docs if isinstance(docs, dict) else {}) if d not in hidden]
+
+    def names_for(self, sender: Optional[str]) -> dict:
+        """``_shown_names`` of this collection for the key *sender*."""
+        return self._shown_names(self._meta, sender)
+
+    def sendable_names(self, sender: str) -> dict:
+        """``{name: stored path}`` of the names by which the key *sender* can mean a
+        document it is shown (``shown.sendable``)."""
+        return sendable(self._paths_shown(self._meta, sender), self._roots_from_meta(self._meta))
+
+    def told_for(self, sender: Optional[str]) -> tuple:
+        """``(name, text)`` for what the key *sender* is told: ``name`` gives the name of a
+        stored document or folder path, ``text`` an error or progress text without any path
+        on the disk. Both give the owner (None) what they are given."""
+        if sender is None:
+            return (lambda path: path), (lambda said: said)
+        names, fallback = self.names_for(sender), namer(self._roots_from_meta(self._meta))
+        return (lambda path: names.get(path) or fallback(path)), (lambda said: told_a_key(said, names))
+
+    def as_shown(self, hits: list, sender: Optional[str]) -> list:
+        """The search *hits* as the key *sender* is given them: ``source`` as its name."""
+        if sender is None or not hits:
+            return hits
+        name = self.told_for(sender)[0]
+        return [{**hit, "source": name(str(hit.get("source")))} for hit in hits]
 
     @classmethod
     def _folders_for(cls, meta: dict, sender: Optional[str]) -> list:

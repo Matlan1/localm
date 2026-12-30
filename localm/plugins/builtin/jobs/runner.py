@@ -36,7 +36,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from localm import debuglog
 from localm.debuglog import logger
@@ -911,6 +911,8 @@ def _run_rag(job: Job) -> str:
     had_vectors = bool(coll.stats().get("has_vectors"))
     embed_fn = _rag_embed_fn()
     lines: list = []
+    # A key other than the owner's is told names, and texts without paths.
+    name_of, said = coll.told_for(sender)
 
     live = _current_live_run()
 
@@ -933,14 +935,14 @@ def _run_rag(job: Job) -> str:
         # collection. The scheduled tick waits a bounded time and then stands down,
         # recorded as an error rather than a quiet success. The next tick re-walks the
         # same folders.
-        raise JobError(f"{e} The next scheduled run will pick this up.") from e
+        raise JobError(f"{said(str(e))} The next scheduled run will pick this up.") from e
     told = coll.folders_for(sender)
     result["roots"] = told
     for kind in ("unavailable_roots", "blocked_roots"):
         result[kind] = [r for r in result[kind] if r["root"] in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
     if result["roots"] and len(skipped) >= len(result["roots"]):
-        why = "; ".join(f"{r['root']}: {r['reason']}" for r in skipped[:5])
+        why = "; ".join(f"{name_of(r['root'])}: {said(r['reason'])}" for r in skipped[:5])
         gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
                 "on the Knowledge page.") if result["unavailable_roots"] else ""
         raise JobError(
@@ -948,11 +950,12 @@ def _run_rag(job: Job) -> str:
             f"skipped, so nothing under it was indexed or flagged ({why}).{gone}")
     return _format_rag_result(name, result, lines,
                               embedded=embed_fn is not None,
-                              had_vectors=had_vectors, owner=owner)
+                              had_vectors=had_vectors, owner=owner, name_of=name_of, said=said)
 
 
 def _format_rag_result(name: str, result: dict, lines: list, *,
-                       embedded: bool, had_vectors: bool, owner: bool = False) -> str:
+                       embedded: bool, had_vectors: bool, owner: bool = False,
+                       name_of: Callable = str, said: Callable = str) -> str:
     """Render a re-sync result as the job's output.
 
     Every degrade is stated, not implied: a skipped root, a flagged-missing
@@ -963,7 +966,8 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
 
     Without *owner* the text is for another key: the documents only the owner is told of
     (``only_owner_is_told``) are neither named nor counted, nor are all chunks, and it does
-    not say that there are some."""
+    not say that there are some. *name_of* writes a document or folder path, *said* an
+    error or progress text (``Collection.told_for``)."""
     from localm.rag._store.leftout import only_owner_is_told
     from localm.rag._store.types import count_noun
     out = [f"re-synced '{name}': {result['added']} added, "
@@ -986,7 +990,7 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
                      f"this was temporary; remove them from the collection "
                      f"yourself when you are sure ('localm rag resync {name} "
                      f"--prune-missing'):")
-        out.extend(f"  missing: {p}" for p in still_gone[:10])
+        out.extend(f"  missing: {name_of(p)}" for p in still_gone[:10])
         if len(still_gone) > 10:
             out.append(f"  ... and {len(still_gone) - 10} more "
                        f"('localm rag docs {name}' lists them)")
@@ -996,27 +1000,28 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     if pruned:
         out.append(f"{len(pruned)} document(s) removed from the index "
                    f"(file gone, or under a credential folder):")
-        out.extend(f"  pruned: {p}" for p in pruned[:10])
+        out.extend(f"  pruned: {name_of(p)}" for p in pruned[:10])
     for r in result["unavailable_roots"] + result["blocked_roots"]:
-        out.append(f"skipped folder {r['root']}: {r['reason']} "
+        out.append(f"skipped folder {name_of(r['root'])}: {said(r['reason'])} "
                    f"(nothing under it was indexed or flagged)")
     not_indexed = told(result.get("not_indexed") or [], lambda i: i["path"])
     failed = told(result["failed"], lambda f: f["path"])
     if not_indexed:
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")
-        out.extend(f"  {line}" for line in not_indexed_summary(not_indexed))
+        out.extend(f"  {line}" for line in not_indexed_summary(
+            [{**i, "path": name_of(i["path"])} for i in not_indexed]))
     if result.get("new_left_out_keys"):
         # No names and no number.
         out.append("New files that look like keys, passwords or certificates were "
                    "left out. The Knowledge page lists them under Info.")
     if failed:
         out.append(f"{len(failed)} file(s) failed:")
-        out.extend(f"  {f['path']}: {f['error']}" for f in failed[:10])
+        out.extend(f"  {name_of(f['path'])}: {said(f['error'])}" for f in failed[:10])
     if result.get("vector_degrade_reason"):
         out.append(
             f"NOTE: semantic search is degraded on this collection: "
-            f"{result['vector_degrade_reason']}. The stored vector index was "
+            f"{said(result['vector_degrade_reason'])}. The stored vector index was "
             f"left in place, not deleted - rebuild it with "
             f"'localm rag repair {name} --embed'.")
     if not embedded and had_vectors and (result["added"] or result["updated"]):
@@ -1028,7 +1033,7 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     # The per-file progress lines carry store-level degrades (an embedder that raised
     # mid-run, a non-finite vector) that would otherwise be dropped.
     degrades = [t for t in lines if t.startswith("embeddings")]
-    out.extend(f"NOTE: {t}" for t in dict.fromkeys(degrades))
+    out.extend(f"NOTE: {said(t)}" for t in dict.fromkeys(degrades))
     return "\n".join(out)
 
 

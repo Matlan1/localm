@@ -1587,6 +1587,9 @@ Sometimes nothing is changed, and the answer asks you first:
   `chunks_bad_lines`, `vector_degrade_reason` and `dim_mismatch` (made with another embedding model).
 - A document: `path` and `chunks`, with `missing`, `missing_since` or `uploaded` where they apply. The owner also gets size, time,
   checksum, and `only_for_owner` for files with keys. `sent_by` is the number of other keys that uploaded the same file.
+- For the owner `path` is the path on the disk. For any other key it is a name, the indexed folder's own name and the path
+  inside it (`notes/plans/harbour.md`), with a short code in front when two documents would be named alike. Search hits
+  (`source`), the gone list and job lines name documents the same way, and `remove-doc` and `remove-gone` take that name.
 - For the owner, a collection has `left_out`: files left out as `keys` or for `other` reasons, and documents that were `removed`,
   with `at` and `recorded`.
 - For any other key, the list and its numbers leave out the owner's files with keys. The results of its own jobs do not give the
