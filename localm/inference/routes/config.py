@@ -250,6 +250,8 @@ def register(app: FastAPI, ctx) -> None:
         from localm.settings_schema import schema_json
         is_owner = _hs.caller_is_operator(request)
         config = load_config()
+        if not is_owner:
+            _scrub_media_admin_only(config)
         fields = schema_json(values=config, is_owner=is_owner)
         problem = await run_in_threadpool(_start_model_problem, config)
         next(f for f in fields if f["key"] == "start_model")["problem"] = problem

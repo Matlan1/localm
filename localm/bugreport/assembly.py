@@ -317,7 +317,8 @@ def build_sections(summary: str, reason: str = "",
             sections.append(Section(f"## {title} (when this report was made)",
                                     "\n".join(f"- {line}" for line in lines)))
 
-    config_subset = diag.get("config_subset") or {}
+    config_subset = {key: value for key, value in (diag.get("config_subset") or {}).items()
+                     if key not in ctx.get("left_out_settings", ())}
     if config_subset:
         section = []
         if diag.get("config_unreadable"):
