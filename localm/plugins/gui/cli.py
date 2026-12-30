@@ -878,7 +878,7 @@ def _model_before_restart() -> dict | None:
     try:
         before = json.loads(told)
         return {"model": str(before["model"]), "loaded": before["loaded"] is True}
-    except (ValueError, TypeError, KeyError) as e:
+    except (ValueError, TypeError, KeyError, RecursionError) as e:
         from localm.debuglog import logger
         logger.warning("%s cannot be read (%s); starting as set", RESTART_MODEL_ENV, e)
         return None

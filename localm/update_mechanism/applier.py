@@ -203,7 +203,7 @@ class Applier:
         version does not know the variable and passes on what it was started with."""
         try:
             return bool(told) and json.loads(told).get("by") != self.h.get("old")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             return True
 
     def __init__(self, root, update_id: str, handoff: dict, relaunch=()) -> None:
