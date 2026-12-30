@@ -5510,7 +5510,7 @@ def shown_cards(devices: list) -> tuple[list, Optional[dict]]:
         logger.warning("%s=%s has no entry for each card of this load (%s); the engine sees every card",
                        variable, ",".join(now), places)
         return devices, None
-    env = {variable: ",".join(now[p] if now else str(p) for p in places)}
+    env: dict = {variable: ",".join(now[p] if now else str(p) for p in places)}
     if drop:
         env[drop] = None
     return [{**d, "slot": k} for k, d in enumerate(devices)], env
