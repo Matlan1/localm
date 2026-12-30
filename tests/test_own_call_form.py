@@ -282,7 +282,8 @@ def test_parameters_the_form_cannot_carry_are_asked_for_in_json(schema):
     ({"type": ["string", "array"]}, "[ls]", "[ls]"), ({"type": ["string", "boolean"]}, "True", "True"),
     ({"anyOf": [{"enum": ["a", "b"]}, {"type": "null"}]}, "null", None), ({"enum": ["a\n", "b"]}, "a\n", "a\n")])
 def test_a_text_stays_a_text_where_the_schema_allows_one(schema, text, value):
-    _held, got = one({"properties": {"x": schema}}, x=text)
+    [(_kind, call)] = request(tool({"properties": {"x": schema}})).reader().feed(own(x=text))
+    got = call.arguments
     assert got == {"x": value} and type(got["x"]) is type(value)
     json.loads(json.dumps(got, allow_nan=False))
 
@@ -311,12 +312,14 @@ def test_a_schema_that_branches_again_and_again_is_read_once():
     assert one(schema, x="5")[1] == {"x": 5}
 
 
-def test_a_choice_that_names_itself_again_and_again_is_read_once(monkeypatch):
+def test_a_choice_that_names_itself_again_and_again_ends(monkeypatch):
     reads = []
     real = tr.resolved_schema
     monkeypatch.setattr(tr, "resolved_schema", lambda *a: reads.append(1) or real(*a))
-    schema = {"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}] * 60}}}
-    assert tr._fixed_values({"$ref": "#/$defs/a"}, schema) is None and len(reads) < 70
+    for times in (1, 60):
+        schema = {"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}] * times}}}
+        assert tr._fixed_values({"$ref": "#/$defs/a"}, schema) is None and len(reads) < 70
+        reads.clear()
     assert tr._fixed_values({"oneOf": [{"const": 1}, {"anyOf": [{"enum": ["a"]}, {"type": "null"}]}]}, {}) == [1, "a", None]
 
 

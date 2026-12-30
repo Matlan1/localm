@@ -362,18 +362,14 @@ def _may_be_head(text: str, head: str) -> bool:
 
 def _fixed_values(schema: Any, root: Any) -> Optional[list[Any]]:
     """The values *schema* allows when it names each of them (``enum``, ``const``, the
-    type ``null``, or a choice between such), else None. At most ``_MAX_FIXED`` parts of
-    it are read, each once."""
+    type ``null``, or a choice between such), else None, also when it has more than
+    ``_MAX_FIXED`` parts."""
     out: list[Any] = []
-    seen: set[int] = set()
     parts = [schema]
-    while parts:
-        part = resolved_schema(parts.pop(0), root)
+    for part in parts:
+        part = resolved_schema(part, root)
         if not isinstance(part, dict):
             return None
-        if id(part) in seen:
-            continue
-        seen.add(id(part))
         choice = next((part[k] for k in ("anyOf", "oneOf") if isinstance(part.get(k), list)), None)
         if "const" in part:
             out.append(part["const"])
@@ -381,7 +377,7 @@ def _fixed_values(schema: Any, root: Any) -> Optional[list[Any]]:
             out += part["enum"]
         elif part.get("type") == "null":
             out.append(None)
-        elif choice and len(seen) + len(parts) + len(choice) <= _MAX_FIXED:
+        elif choice and len(parts) + len(choice) <= _MAX_FIXED:
             parts += choice
         else:
             return None
