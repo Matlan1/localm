@@ -53,6 +53,29 @@ def test_other_shares_are_another_choice_and_the_main_card_does_not_count_beside
     assert card_use.moved(since)
 
 
+KEPT = [{"1": "GPU-b", "2": "GPU-c"}, {"1": "pci:0b", "2": "pci:0c"}, {}]
+
+
+@pytest.mark.parametrize("now", KEPT)
+@pytest.mark.parametrize("then", KEPT)
+def test_a_reading_that_leaves_the_ids_out_changes_no_card(choose, then, now):
+    keep = lambda ids: {"names": {}, "news": [], "ids": ids}  # noqa: E731
+    for settings in (dict(main_gpu_index=1), dict(gpu_split_indices=[1, 2])):
+        choose(**settings, gpu_choice=keep(then))
+        since = card_use.choice()
+        choose(gpu_choice=keep(now))
+        assert not card_use.moved(since) and not card_use.apart(since)
+    choose(gpu_split_indices=[2, 1])
+    assert card_use.moved(since) and not card_use.apart(since)
+    choose(gpu_split_indices=[1])
+    assert card_use.moved(since) and not card_use.apart(since), "one card less"
+    choose(gpu_split_indices=[0, 3])
+    assert card_use.moved(since) and card_use.apart(since)
+    if then and now is then:
+        choose(gpu_split_indices=[1, 2], gpu_choice=keep({n: i[:-1] + "x" for n, i in now.items()}))
+        assert card_use.moved(since) and card_use.apart(since), "other cards under the same numbers"
+
+
 def test_a_card_with_a_new_number_is_the_same_choice(choose):
     choose(gpu_choice={"names": {}, "news": [], "ids": {"0": "GPU-a"}})
     since = card_use.choice()
@@ -520,7 +543,7 @@ def test_a_comfyui_of_a_localm_that_has_ended_moves_too(comfy, choose, monkeypat
     assert comfy.done == (["stop", "start"] if moves else [])
 
 
-@pytest.mark.parametrize("cards", [("split", (0, 2), (3, 1)), ("main", "GPU-a"), (), None])
+@pytest.mark.parametrize("cards", [("split", (0, 2), (3, 1)), ("main", (1, "GPU-a")), ("split", ((0, "GPU-a"), 2), ()), (), None])
 def test_the_launch_record_keeps_the_choice(choose, cards):
     import os
 
