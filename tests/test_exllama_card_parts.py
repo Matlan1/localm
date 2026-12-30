@@ -5,12 +5,31 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import numpy as np
 import pytest
 
 from localm.plugins.builtin.exllama import card_parts, worker
 
 MIB = 1024 ** 2
+
+
+class Int64(int):
+    """A whole number like numpy's: what is reckoned with it stays 64 bits wide, and wraps."""
+
+    def _of(self, other, how):
+        if isinstance(other, float):
+            return NotImplemented
+        return Int64((how(int(self), int(other)) + 2 ** 63) % 2 ** 64 - 2 ** 63)
+
+    def __add__(self, other):
+        return self._of(other, lambda a, b: a + b)
+
+    def __sub__(self, other):
+        return self._of(other, lambda a, b: a - b)
+
+    def __mul__(self, other):
+        return self._of(other, lambda a, b: a * b)
+
+    __radd__, __rmul__ = __add__, __mul__
 
 
 class CardFull(RuntimeError):
@@ -90,7 +109,7 @@ def test_the_sizes_numpy_gives_do_not_overflow():
     model, files = _model()
     for piece in model.modules[1:-1]:
         piece.caps["kv_cache"] = True
-        piece.cache_layers = [SimpleNamespace(storage_size=lambda: np.int64(200 * MIB))]
+        piece.cache_layers = [SimpleNamespace(storage_size=lambda: Int64(200 * MIB))]
     cards, _note = card_parts.plan(model, files, [24000 * MIB] * 2, None)
     assert cards[1:-1] == [0] * 4 + [1] * 4
 
