@@ -773,13 +773,14 @@ def test_a_filter_of_the_project_stays(tmp_path, programs):
 
 
 def test_the_filter_is_told_the_project(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools.base import command_env
     told = []
     monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
-    monkeypatch.setattr(shell, "run_subprocess", lambda argv, cwd, env=None, **_: told.append(env) or SubprocessResult(
+    monkeypatch.setattr(shell, "run_subprocess", lambda argv, cwd, env=None, **_: told.append(command_env(env)) or SubprocessResult(
         ok=True, returncode=0, stdout="", stderr=""))
     app = _put(tmp_path / "app", _js("jest"))
     shell.tool_run_tests(app, extra_args="--config ../jest.config.js")
-    assert told[0]["LOCALM_JEST_PROJECT"] == str(app.resolve())
+    assert told[0]["JEST_KEPT_TO_FOLDER"] == str(app.resolve())
 
 
 def test_other_test_tools_get_no_filter(tmp_path, programs):
@@ -802,6 +803,6 @@ def test_the_filter_keeps_the_tests_of_the_folder_jest_runs_in(tmp_path):
     files = [app / "a.test.js", app / "..x" / "deep.test.js", tmp_path / "beside.test.js", tmp_path / "app2" / "b.test.js"]
     ask = "const f = require(process.argv[1]); console.log(JSON.stringify(f(process.argv.slice(2)).filtered))"
     done = subprocess.run([shutil.which("node"), "-e", ask, shell._JEST_FILTER, *map(str, (file.resolve() for file in files))],
-                          cwd=tmp_path, env={**os.environ, "LOCALM_JEST_PROJECT": str(app)}, capture_output=True, text=True, timeout=60, check=True)
+                          cwd=tmp_path, env={**os.environ, "JEST_KEPT_TO_FOLDER": str(app)}, capture_output=True, text=True, timeout=60, check=True)
     kept = [str(file.resolve()) for file in files[:2]]
     assert json.loads(done.stdout) == [*kept, *({"test": path} for path in kept)]

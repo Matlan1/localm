@@ -2062,7 +2062,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         caller_args += picks
     if program == "js" and _runner_of(cmd, cwd)[1] == "jest":
         caller_args = _jest_stays(cwd, caller_args) + caller_args
-        variables = {**(variables or {}), "LOCALM_JEST_PROJECT": str(cwd.resolve())}
+        variables = {**(variables or {}), "JEST_KEPT_TO_FOLDER": str(cwd.resolve())}
     # Appended through one place, because npm drops flag-shaped arguments that
     # do not follow its `--` separator (see _append_caller_args).
     cmd = _append_caller_args(cmd, caller_args)

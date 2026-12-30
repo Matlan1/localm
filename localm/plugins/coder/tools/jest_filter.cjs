@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A filter of jest: of the test files it found, those in the folder LOCALM_JEST_PROJECT.
+// A filter of jest: of the test files it found, those in the folder JEST_KEPT_TO_FOLDER.
 "use strict";
 const fs = require("fs");
 const path = require("path");
 
-const folder = fs.realpathSync.native(process.env.LOCALM_JEST_PROJECT);
+const folder = fs.realpathSync.native(process.env.JEST_KEPT_TO_FOLDER);
 const inside = (file) => {
   const way = path.relative(folder, fs.realpathSync.native(file));
   return way !== ".." && !way.startsWith(".." + path.sep) && !path.isAbsolute(way);
