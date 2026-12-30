@@ -49,7 +49,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm import card_use, cpu_threads
+from localm import cpu_threads
 from localm import livefeed as _livefeed
 from localm import pathscrub
 from localm.cancellation import Cancelled
@@ -1576,7 +1576,7 @@ class IsolatedEmbedder(VramSizingMixin):
     loaded_spec: Optional[str] = None
     # The installed runtime the worker was started with; None before a load.
     _runtime: Optional[list] = None
-    # The cards the next load goes on (card_use.small_model_cards), None where llama.cpp's
+    # The cards the next load goes on (discover.small_model_cards), None where llama.cpp's
     # own placement stands: one card, or cards that cannot be matched.
     _cards: Optional[list] = None
 
@@ -1644,8 +1644,8 @@ class IsolatedEmbedder(VramSizingMixin):
         be individually short while the aggregate passes. The single-GPU case
         uses _check_vram()."""
         from localm.config import load_config
-        from localm.discover import (applied_split_device_count, gpu_split_shortfall,
-                                     left_out_note, llama_settings)
+        from localm.discover import (applied_split_device_count, card_names, gpu_split_shortfall,
+                                     left_out_note, llama_settings, small_model_cards)
         self._cards = None
         if self.gpu_fallback_reason is None and self.n_gpu_layers != 0:
             left_out_note()
@@ -1653,13 +1653,13 @@ class IsolatedEmbedder(VramSizingMixin):
                 need = int(Path(self.model_path).stat().st_size * 1.2)
             except OSError:
                 need = 0
-            self._cards = card_use.small_model_cards(need)
+            self._cards = small_model_cards(need)
             if self._cards:
                 if sum(d["total"] for d in self._cards) < need:
                     raise RuntimeError(
-                        f"Not enough VRAM on {card_use.names(self._cards)} to load the embedding model "
+                        f"Not enough VRAM on {card_names(self._cards)} to load the embedding model "
                         f"(it needs ~{need // 1024 ** 2} MB).")
-                logger.info("embedder: %s goes on %s", Path(self.model_path).name, card_use.names(self._cards))
+                logger.info("embedder: %s goes on %s", Path(self.model_path).name, card_names(self._cards))
                 return
         cfg = llama_settings(load_config())
         # applied_split_device_count (loader truth), NOT split_device_count: on
@@ -1709,7 +1709,7 @@ class IsolatedEmbedder(VramSizingMixin):
         from localm.config import load_config
         from localm.discover import (SplitPlacement, configured_split_placement,
                                      default_split_main_gpu, last_gpu_reading, llama_settings,
-                                     resolve_auto_split_ratios, single_gpu_placement)
+                                     resolve_auto_split_ratios, shown_cards, single_gpu_placement)
         cpu_only = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
         auto_ratios = None
         placement = None
@@ -1744,7 +1744,7 @@ class IsolatedEmbedder(VramSizingMixin):
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
         if self._cards and not cpu_only:
-            params["gpu_devices"], params["cards"] = card_use.shown(self._cards)
+            params["gpu_devices"], params["cards"] = shown_cards(self._cards)
         threads = cpu_threads.from_config(load_config())
         if threads:
             params[cpu_threads.SETTING] = threads

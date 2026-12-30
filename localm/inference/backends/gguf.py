@@ -29,7 +29,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence
 
-from localm import card_use
 from localm.console import console
 
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
@@ -527,6 +526,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # GPU list, or None and [] for a load on one GPU or the CPU.
         self._gpu_placement = None
         self._gpu_placement_devices: list = []
+        self._gpu_placement_cards: list = []
         # The isolated worker process holding the real model. None until load()
         # succeeds.
         self._runner = None
@@ -1293,8 +1293,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # function-scoped imports so the resolvers stay patchable.
         # wait_for_inflight=True requires running off the event loop.
         from localm.config import load_config
-        from localm.discover import (configured_split_placement,
+        from localm.discover import (chosen_card, configured_split_placement,
                                      default_split_main_gpu, fit_main_gpu, llama_settings,
+                                     native_backend_has_gpu, shown_cards,
                                      resolve_auto_split_ratios, resolve_gpu_split,
                                      load_gpu_total as load_gpu_total_of,
                                      single_gpu_index, single_gpu_placement)
@@ -1321,9 +1322,14 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                               if d.device.index == chosen_main), None)
             if main_slot is None:
                 main_slot = max(placed, key=lambda d: d.device.free - d.need).device.slot
+        elif gpu_layers != 0 and gpu_placement is None and self._gpu_placement_cards:
+            # The layer sizes are not known: the same cards, by their shares or free memory.
+            gpu_devices = [{**d, "units": d["ratio"] or max(1, d["free"] >> 20)} for d in self._gpu_placement_cards]
+            main = load_config().get("main_gpu_index")
+            main_slot = max(gpu_devices, key=lambda d: (d["index"] == main, d["free"]))["slot"]
         elif gpu_layers != 0 and gpu_placement is None and not getattr(self, "_gpu_placement_unmatched", False):
             # One chosen card beside others: handed over as the list it is, like a split.
-            one = card_use.chosen_card(gpus=vram_before if vram_before_status == GPU_PROBE_OK else None)
+            one = chosen_card(gpus=vram_before if vram_before_status == GPU_PROBE_OK else None)
             if one is not None:
                 gpu_devices = [{**one, "units": 1}]
                 main_slot, self.load_gpu_index = one["slot"], one["index"]
@@ -1381,7 +1387,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # runtime with no GPU backend keeps every layer's KV cache in RAM.
         self.runtime_has_no_gpu = False
         if gpu_layers != 0:
-            from localm.discover import native_backend_has_gpu
             self.runtime_has_no_gpu = native_backend_has_gpu() is False
         if gpu_devices is not None and gpu_placement is not None:
             ctx_max = self._placement_ctx_max(gpu_placement)
@@ -1496,7 +1501,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["main_gpu"] = main_gpu
         if gpu_devices is not None:
             # The worker sees only these cards, counted from 0 in this order.
-            seen, params["cards"] = card_use.shown(gpu_devices)
+            seen, params["cards"] = shown_cards(gpu_devices)
             params["gpu_devices"] = seen
             params["main_gpu"] = next(s["slot"] for s, d in zip(seen, gpu_devices, strict=True)
                                       if d["slot"] == main_slot)

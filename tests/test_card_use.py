@@ -73,7 +73,7 @@ def test_the_cards_are_named_by_their_place_in_the_value_from_outside(monkeypatc
     if before is not None:
         monkeypatch.setenv(CUDA, before)
     with _computer((15,) * 4):
-        seen, env = card_use.shown([_device(c) for c in chosen])
+        seen, env = discover.shown_cards([_device(c) for c in chosen])
     assert env == {CUDA: after}
     assert [d["slot"] for d in seen] == list(range(len(chosen)))
     assert [d["device_id"] for d in seen] == [_bus(c) for c in chosen]
@@ -82,7 +82,7 @@ def test_the_cards_are_named_by_their_place_in_the_value_from_outside(monkeypatc
 def test_a_cuda_runtime_with_an_order_of_its_own_is_followed():
     with _computer((15,) * 3, order=[2, 0, 1]):
         devices, _ = discover.gguf_split_devices({"gpu_split_indices": [0]}, least=1)
-        seen, env = card_use.shown([{**devices[0], "units": 1}])
+        seen, env = discover.shown_cards([{**devices[0], "units": 1}])
     assert env == {CUDA: "1"}, "card 0 is the runtime's second one"
     assert seen[0]["device_id"] == _bus(0)
 
@@ -91,27 +91,27 @@ def test_a_value_from_outside_that_is_too_short_hides_nothing(monkeypatch):
     monkeypatch.setenv(CUDA, "0,1")
     with _computer((15,) * 3):
         devices = [_device(2)]
-        assert card_use.shown(devices) == (devices, None)
+        assert discover.shown_cards(devices) == (devices, None)
 
 
 def test_cards_beside_one_the_engine_has_no_code_for_count_without_it(monkeypatch):
     monkeypatch.setattr(card_code, "answer", lambda *a, **k: {"unfit": [["GTX 980"]], "show": "GPU-new1,GPU-new2"})
     with _computer((15,) * 3):
-        assert card_use.shown([_device(1)])[1] == {CUDA: "GPU-new2"}
+        assert discover.shown_cards([_device(1)])[1] == {CUDA: "GPU-new2"}
 
 
 def test_an_amd_card_goes_by_the_number_of_hip(monkeypatch):
     with _computer(runtime="ggml-hip.so"):
-        assert card_use.shown([_device(1, index=2)])[1] == {HIP: "2", CUDA: None}
+        assert discover.shown_cards([_device(1, index=2)])[1] == {HIP: "2", CUDA: None}
         monkeypatch.setenv(HIP, "1,0,2")
-        assert card_use.shown([_device(1, index=2)])[1] == {HIP: "2"}
-        assert card_use.shown([_device(1, own_number=True)])[1] is None, "the driver's own number is not HIP's"
+        assert discover.shown_cards([_device(1, index=2)])[1] == {HIP: "2"}
+        assert discover.shown_cards([_device(1, own_number=True)])[1] is None, "the driver's own number is not HIP's"
 
 
 def test_vulkan_reads_no_such_variable():
     with _computer(runtime="ggml-vulkan.so"):
         devices = [_device(2)]
-        assert card_use.shown(devices) == (devices, None)
+        assert discover.shown_cards(devices) == (devices, None)
 
 
 # --- the process narrows itself --------------------------------------------------------------
@@ -210,7 +210,7 @@ def test_each_llama_cpp_process_is_narrowed_before_its_model(monkeypatch, gpu, v
 ])
 def test_a_small_model_goes_whole_on_one_allowed_card(cfg, free, need, cards):
     with _computer(free, cfg):
-        got = card_use.small_model_cards(need * GIB)
+        got = discover.small_model_cards(need * GIB)
     assert [d["index"] for d in got] == cards
     if len(cards) > 1:
         assert [d["units"] for d in got] == [free[c] * 1024 for c in cards], "by what each has free"
@@ -219,7 +219,7 @@ def test_a_small_model_goes_whole_on_one_allowed_card(cfg, free, need, cards):
 @pytest.mark.parametrize("cfg, free", [({}, (15,)), ({"gpu_split_indices": [7]}, (15, 15, 15))])
 def test_one_card_or_one_that_is_not_there_changes_nothing(cfg, free):
     with _computer(free, cfg):
-        assert card_use.small_model_cards(GIB) is None
+        assert discover.small_model_cards(GIB) is None
 
 
 def _embedder(tmp_path, monkeypatch, **computer):
@@ -252,7 +252,7 @@ def test_the_search_model_on_a_computer_with_one_card_is_loaded_as_before(tmp_pa
 
 
 def test_chosen_cards_too_small_for_the_search_model_are_named(tmp_path, monkeypatch):
-    with mock.patch.object(card_use, "small_model_cards", return_value=[_device(1, total=100)]), \
+    with mock.patch.object(discover, "small_model_cards", return_value=[_device(1, total=100)]), \
             pytest.raises(RuntimeError, match=r"GPU 1 \(RTX A4000\)"):
         _embedder(tmp_path, monkeypatch)
 
@@ -339,6 +339,16 @@ def test_a_chat_model_over_two_of_four_cards_sees_those_two_in_order(tmp_path):
     assert got["cards"] == {CUDA: "3,0"}
     assert [(d["slot"], d["device_id"]) for d in got["gpu_devices"]] == [(0, _bus(3)), (1, _bus(0))]
     assert got["main_gpu"] == 1, "the picture reader goes on the main card, the second one here"
+
+
+@pytest.mark.parametrize("ratios, units", [(None, [15 * 1024, 9 * 1024]), ([3, 1], [3, 1])])
+def test_a_model_whose_layers_cannot_be_read_stays_on_the_chosen_cards(tmp_path, monkeypatch, ratios, units):
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    monkeypatch.setattr(VramSizingMixin, "_placement_units", lambda self, kv_tokens=None: None)
+    _, got = _chat(tmp_path, {"free": (9, 15, 15)}, gpu_split_indices=[2, 0], gpu_split_ratios=ratios)
+    assert got["cards"] == {CUDA: "2,0"}
+    assert [(d["device_id"], d["units"]) for d in got["gpu_devices"]] == [(_bus(2), units[0]), (_bus(0), units[1])]
+    assert got["main_gpu"] == 0
 
 
 def test_a_chat_model_on_a_computer_with_one_card_is_loaded_as_before(tmp_path):

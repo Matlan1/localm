@@ -5479,6 +5479,87 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
         return None, f"the GPU list could not be built ({type(e).__name__})"
 
 
+def _visibility_of(devices: list) -> Optional[tuple]:
+    """``(variable, the cards it shows now or [] for all, each device's place among them, a variable to
+    remove or None)`` for the installed llama.cpp runtime, None when it reads none (Vulkan, SYCL, Metal) or
+    a device's place is not known."""
+    from localm.card_use import entries
+    names = _native_backend_ggml_names()
+    if any("cuda" in n for n in names):
+        from localm.card_code import answer
+        found = answer(_llama_engine(), ask=True)
+        now = found["show"].split(",") if found.get("unfit") else entries("CUDA_VISIBLE_DEVICES")
+        return "CUDA_VISIBLE_DEVICES", now, [d["slot"] for d in devices], None
+    if any("hip" in n for n in names) and not any(d.get("own_number") for d in devices):
+        source = "HIP_VISIBLE_DEVICES" if entries("HIP_VISIBLE_DEVICES") else "CUDA_VISIBLE_DEVICES"
+        return ("HIP_VISIBLE_DEVICES", entries(source), [d["index"] for d in devices],
+                None if source == "HIP_VISIBLE_DEVICES" else source)
+    return None
+
+
+def shown_cards(devices: list) -> tuple[list, Optional[dict]]:
+    """*devices* (``gguf_split_devices`` entries, with their ``units``) as the engine process
+    counts them, and the environment ``card_use.enter`` gives it: each card by its place in the value this
+    process has, None as a value for a variable to remove. Where the cards cannot be named that way
+    the devices come back as they are, with None."""
+    found = _visibility_of(devices)
+    if found is None:
+        return devices, None
+    variable, now, places, drop = found
+    if now and max(places) >= len(now):
+        logger.warning("%s=%s has no entry for each card of this load (%s); the engine sees every card",
+                       variable, ",".join(now), places)
+        return devices, None
+    env = {variable: ",".join(now[p] if now else str(p) for p in places)}
+    if drop:
+        env[drop] = None
+    return [{**d, "slot": k} for k, d in enumerate(devices)], env
+
+
+def chosen_card(config: Optional[dict] = None, gpus: Optional[list] = None) -> Optional[dict]:
+    """The ``gguf_split_devices`` entry of the only card in gpu_split_indices, None when
+    another number of cards is chosen or the card cannot be matched. Raises GpuSplitConfigError for
+    graphics inside the processor. Blocks."""
+    from localm.config import load_config
+    split = llama_settings(config if config is not None else load_config(), gpus).get("gpu_split_indices")
+    if not isinstance(split, (list, tuple)) or len(split) != 1:
+        return None
+    devices, reason = gguf_split_devices(config, gpus=gpus, wait_for_inflight=True, least=1)
+    if not devices:
+        logger.info("gpu_split_indices=%r: the card is not matched (%s)", split, reason)
+        return None
+    return devices[0]
+
+
+def small_model_cards(need: int, config: Optional[dict] = None) -> Optional[list]:
+    """The cards of a model that needs *need* bytes and is not divided while one card holds it
+    (search model, reranker, speech), as ``gguf_split_devices`` entries with their ``units``:
+    main_gpu_index when it holds the model, else the card with the most free memory; every allowed card,
+    by its free memory, when none holds it alone. Allowed are the cards of gpu_split_indices, else
+    main_gpu_index, else all. None on a computer with one card and when the cards cannot be matched.
+    Raises GpuSplitConfigError for graphics inside the processor. Blocks."""
+    from localm.config import load_config
+    cfg = llama_settings(config if config is not None else load_config())
+    main = cfg.get("main_gpu_index")
+    if not cfg.get("gpu_split_indices") and main is not None:
+        cfg = dict(cfg, gpu_split_indices=[main], gpu_split_ratios=None)
+    devices, reason = gguf_split_devices(cfg, wait_for_inflight=True, least=1)
+    if not devices:
+        logger.debug("small model: the cards are not matched (%s)", reason)
+        return None
+    best = max(devices, key=lambda d: d["free"])
+    lead = next((d for d in devices if d["index"] == main), best)
+    one = lead if lead["free"] >= need else best
+    if one["free"] >= need or len(devices) == 1:
+        return [{**one, "units": 1}]
+    return [{**d, "units": max(1, d["free"] >> 20)} for d in devices]
+
+
+def card_names(devices: list) -> str:
+    """*devices* for a log line: ``GPU 1 (RTX A4000), GPU 3 (RTX A4000)``."""
+    return ", ".join(f"GPU {d['index']} ({d['name']})" for d in devices)
+
+
 def split_device_count(config: Optional[dict] = None) -> int:
     """How many DETECTED devices the configured gpu_split resolves to - the
     DETECTED/labelling signal, NOT a load-safety gate.

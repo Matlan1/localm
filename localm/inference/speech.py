@@ -286,8 +286,9 @@ class SpeechEngine:
 
     def __init__(self, model: SpeechModel, *, n_gpu_layers: int,
                  n_ctx: Optional[int] = None, n_threads: Optional[int] = None) -> None:
-        from localm import card_use, cpu_threads
+        from localm import cpu_threads
         from localm.config import load_config
+        from localm.discover import card_names, shown_cards, small_model_cards
         from localm.inference._speech_runner import SpeechRunner
         from localm.inference.backends.llamacpp.mtmd_gen import DEFAULT_N_CTX
         self.model = model
@@ -303,10 +304,10 @@ class SpeechEngine:
             "n_gpu_layers": self.n_gpu_layers, "n_ctx": self.n_ctx,
             "n_threads": n_threads, "cpu_only": self.n_gpu_layers <= 0}
         if self.n_gpu_layers > 0:
-            chosen = card_use.small_model_cards(_estimate_bytes(model, self.n_ctx))
+            chosen = small_model_cards(_estimate_bytes(model, self.n_ctx))
             if chosen:
-                logger.info("speech: %s goes on %s", Path(model.path).name, card_use.names(chosen))
-                params["gpu_devices"], params["cards"] = card_use.shown(chosen)
+                logger.info("speech: %s goes on %s", Path(model.path).name, card_names(chosen))
+                params["gpu_devices"], params["cards"] = shown_cards(chosen)
         threads = cpu_threads.from_config(load_config())
         if threads:
             params[cpu_threads.SETTING] = threads
