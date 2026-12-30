@@ -247,7 +247,7 @@ def _what_is_public(path: Optional[Path], text: str, listed: list) -> str:
     issue, in_files, _names = _lengths(path, body)
     said = f"{issue} characters in the issue"
     if in_files:
-        said += f", {in_files} as files"
+        said += f", {in_files} as files (in the issue if the server cannot store them)"
     if listed:
         said += f" and your {_file_count(listed)}: {_file_list(listed)}"
     return said

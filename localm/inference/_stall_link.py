@@ -132,11 +132,13 @@ class HelperLink:
     the helper writes its snapshots to and is None when nothing may be written."""
 
     def __init__(self, *, threshold: float, poll: float, loop_thread: Optional[int],
-                 file: Optional[Callable[[], object]] = None) -> None:
+                 file: Optional[Callable[[], object]] = None,
+                 may_write: Optional[Callable[[], bool]] = None) -> None:
         self.ready = False
         self.reason = "the freeze helper has not started yet"
         self._threshold, self._poll = threshold, poll
         self._loop, self._file_of = loop_thread, file
+        self._may_write = may_write
         self._file: Optional[str] = None
         self._proc: Optional[subprocess.Popen] = None
         self._canary: Optional[_Canary] = None
@@ -322,7 +324,10 @@ class HelperLink:
         if self._silent > _SILENT_BEATS:
             self._drop("the freeze helper does not respond")
             return
-        self._send({"t": "beat"})
+        message: dict = {"t": "beat"}
+        if self._file and self._may_write is not None and not self._may_write():
+            message["write"] = False
+        self._send(message)
 
     def busy(self) -> None:
         """No sign of life is due until the next ``beat``."""
