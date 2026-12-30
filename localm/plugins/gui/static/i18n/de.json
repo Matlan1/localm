@@ -750,6 +750,7 @@
   "coder.final.touched": "mit Änderungen in {files} nach einem fehlgeschlagenen Testlauf: prüfen Sie, ob sie das sind, was Sie wollten",
   "coder.final.noneFailed": "die Tests liefen und keiner schlug fehl",
   "coder.final.notTested": "nicht getestet: {why}",
+  "coder.final.taken": "aber in {files} wurden Prüfungen entfernt oder abgeschaltet",
   "coder.final.weaker.one": "aber {files} wurde nach dem Fehlschlag geändert",
   "coder.final.weaker.other": "aber {files} wurden nach dem Fehlschlag geändert",
   "coder.final.changed": "geändert: {files}",

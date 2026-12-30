@@ -899,7 +899,7 @@ def test_a_test_that_lost_an_assertion_to_get_green_is_asked_about(tmp_path, mon
     steps = [_xml("edit_file", path=code[0], old=code[1], new=code[2]), "Done.", _xml("edit_file", path=path, old=old, new=easier), "Done.", "It was wrong."]
     agent, answer, backend, _events = _session(tmp_path, monkeypatch, steps, [red, (0, green)])
     assert len(backend.calls) == 5 and "[tests weakened]" in _said(backend, 4) and "goes first" in _said(backend, 4)
-    assert f"[tests pass, but {path} was changed after it failed: check that the changes in {path}:" in answer
+    assert f"[tests pass, but checks were removed or switched off in {path}: check that the changes in {path}:" in answer
 
 
 # File: an assertion, the same with another value, and one that always holds.
@@ -1078,7 +1078,7 @@ _IF_M = "\tif M() != 7 {\n\t\tt.Fatal(1)\n\t}\n"
 @pytest.mark.parametrize("first, second, named, asked", [
     ([], [("n_test.go", "t, 1", "t, 20"), ("m.go", "return 5", "return 7")], "tests pass, with changes in n_test.go:4 after a failed test run: check that they are", 0),
     ([None, ("m_test.go", "!= 7", "!= 80")], [("m.go", "return 5", "return 8")], "tests pass, with changes in m_test.go:4 after a failed test run: check that they are", 1),
-    ([None, ("m_test.go", _IF_M, "\tM()\n")], [("m.go", "return 5", "return 8")], "tests pass, but m_test.go was changed after it failed: check that the changes in m_test.go:4 are", 1)],
+    ([None, ("m_test.go", _IF_M, "\tM()\n")], [("m.go", "return 5", "return 8")], "tests pass, but checks were removed or switched off in m_test.go: check that the changes in m_test.go:4 are", 1)],
     ids=["the red run of the goal", "a change of the round before", "an assertion lost in the round before"])
 def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, first, second, named, asked):
     from localm.plugins.coder.cli.goal import _run_goal_loop
@@ -1422,5 +1422,5 @@ def test_a_test_in_go_that_was_weakened_after_it_failed_is_asked_about(tmp_path,
     red = "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"
     _agent, answer, backend, _events = _session(tmp_path, monkeypatch, replies, [(1, red), (0, "ok  \tx\t0.1s\n")])
     assert len(backend.calls) == 6 and "[tests weakened]" in str(backend.calls[5])
-    assert "a_test.go was changed after it failed: if f() != 1 {; t.Fatal(1)" in answer
+    assert "a_test.go was changed after it failed (1 test): if f() != 1 {; t.Fatal(1)" in answer
     assert "review these by hand" in answer

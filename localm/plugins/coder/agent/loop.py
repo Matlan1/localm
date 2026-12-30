@@ -632,7 +632,7 @@ _CHANGE_VERBS = frozenset({
     "implement", "write", "create", "add", "build", "make", "fix", "change",
     "update", "modify", "edit", "refactor", "rewrite", "generate", "code",
     "develop", "extend", "replace", "insert", "apply", "port", "convert",
-    "finish", "complete", "rename",
+    "finish", "complete", "rename", "delete", "remove", "drop", "bump",
 })
 # Words right before a change word that make it a noun, a participle of a
 # description or part of a question ("the update", "was added", "where users
@@ -3794,7 +3794,7 @@ class _LoopMixin:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
         # A new file that no write tool wrote may be left behind by a build.
-        by_check = tuple(self._changed_by_checks[self._checks_counted_from:])
+        by_check, taken = tuple(self._changed_by_checks[self._checks_counted_from:]), [f for f in tests.taken() if f not in tests.deleted()]
         of_checks = {file for *_, files in by_check for file in files}
         delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) and f not in of_checks for f in changed))
         answer, request = getattr(st, "answer", ""), self._last_user_request or ""
@@ -3806,12 +3806,12 @@ class _LoopMixin:
         written = [f["path"] for f in self._files_changed_this_task(st)]
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
-                     tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
+                     tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()) - tests.thrown_away())),
                      cut,
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
-                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
+                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file() and f not in taken), tuple(taken),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
@@ -3983,9 +3983,13 @@ class _LoopMixin:
                     f"{file} ({why[file]})" if why.get(file) else file for file in result["unrun"]))
         if tests.uncovered:
             parts.append("no test found for: " + ", ".join(tests.uncovered))
+        own = tests.thrown_away()
         for rel, removed in tests.weakened().items():
-            gone = "" if (self.cwd / rel).is_file() else f"{rel} failed and is no longer there"
-            parts.append(f"{gone or changed_after_failing([rel])}: {'; '.join(removed[:3])}")
+            there, n = (self.cwd / rel).is_file(), tests.failures.get(rel, 0)
+            count = f" ({n} test{'s'[:n != 1]})" if n else ""
+            if there or rel in tests.deleted():
+                parts.append(f"{rel} was made in this task, failed{count} and is no longer there" if rel in own else
+                             f"{changed_after_failing([rel]) if there else rel + ' failed'}{count}{'' if there else ' and is no longer there'}: {'; '.join(removed[:3])}")
         return parts
 
     def untested_files(self) -> list[str]:
@@ -4414,7 +4418,8 @@ class _LoopMixin:
             return None
         if self._session_tests.baseline:
             self._session_tests.look()
-        weakened = self._session_tests.weakened()
+        own = self._session_tests.thrown_away()
+        weakened = {rel: lost for rel, lost in self._session_tests.weakened().items() if rel not in own}
         if not weakened or weakened == self._session_tests.asked:
             return None
         st.weakened_refused, self._session_tests.asked = True, weakened
@@ -4896,7 +4901,7 @@ class _LoopMixin:
             self._add_gate_feedback(response, requirements_feedback(advice))
             msg = (f"{len(advice)} requirement(s) of the task may not be met; "
                    "the model was told once")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")

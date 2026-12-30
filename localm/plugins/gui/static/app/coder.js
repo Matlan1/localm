@@ -911,7 +911,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [] } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], taken = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [] } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -927,8 +927,9 @@ export function finalLine(ev) {
     parts.push(passed ? t(unnamed ? "coder.final.noneFailed" : "coder.final.testsPass") : t("coder.final.notTested", {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
-  if (ev.ok && parts.length && weaker.length) {
-    const said = `${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`;
+  if (ev.ok && parts.length && (weaker.length || taken.length)) {
+    const said = [parts.pop(), ...(taken.length ? [t("coder.final.taken", { files: fewNames(taken) })] : []), ...(weaker.length ? [
+      tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })] : [])].join(", ");
     parts.push(touched.length ? t("coder.final.checkChanges", { said, files: fewNames(touched) }) : said);
   } else if (ev.ok && parts.length && touched.length) parts.push(t("coder.final.touched", { files: fewNames(touched) }));
   if (notBuilt) parts.push(t("coder.final.notBuilt"));
@@ -943,7 +944,7 @@ export function finalLine(ev) {
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
   if (unneeded.length) details.splice(-1, 0, t("coder.final.unneeded", { files: fewNames(unneeded) }));
-  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || byCheck.length || gone.length || weaker.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || byCheck.length || gone.length || weaker.length || taken.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }

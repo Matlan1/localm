@@ -67,6 +67,11 @@ def changed_after_failing(files) -> str:
     return f"{' and '.join(shown)} {'was changed after it' if len(files) == 1 else 'were changed after they'} failed"
 
 
+def checks_taken(files) -> str:
+    """The sentence about the test *files* that have fewer checks than before the task, or a test switched off."""
+    return f"checks were removed or switched off in {', '.join(files[:3])}" + (f" and {len(files) - 3} more" if len(files) > 3 else "")
+
+
 def changed_by_check(name: str, build: bool, files) -> str:
     """The sentences about the *files* that changed while the check *name* ran, which goes through the *build* of the
     project or not."""
@@ -87,7 +92,7 @@ class Facts:
     """What a run recorded. *broke_off* says why it stopped before its end, ""
     when it did not, and *denied* names the calls nobody could allow. *red* holds a phrase for every test run that failed and was
     not green since (parts: the *tests* by name, *old* when they failed before the task, *stale* when a file changed
-    since), *deleted* the test files that failed and are gone, *weaker* those that lost an assertion since and
+    since), *deleted* the test files that failed and are gone, *weaker* those that lost an assertion since, *taken* the test files with fewer checks than before the task, and
     *touched* the places changed since in test files that failed.
     *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
@@ -115,6 +120,7 @@ class Facts:
     tests_pass: bool = False
     not_tested: str = ""
     weaker: tuple[str, ...] = ()
+    taken: tuple[str, ...] = ()
     never_written: tuple[str, ...] = ()
     answer: str = ""
     delivered: bool = False
@@ -188,8 +194,9 @@ class RunEnd:
                 said.append(NONE_FAILED if facts.unnamed else "tests pass")
             elif facts.not_tested:
                 said.append(f"not tested: {facts.not_tested}")
-        if self.end == FINISHED and said and facts.weaker:
-            said[-1] += ", but " + changed_after_failing(facts.weaker) + (
+        if self.end == FINISHED and said and (facts.weaker or facts.taken):
+            said[-1] += ", but " + ", and ".join([*([checks_taken(facts.taken)] if facts.taken else []), *(
+                [changed_after_failing(facts.weaker)] if facts.weaker else [])]) + (
                 f": check that the changes in {', '.join(facts.touched)} are what you asked for" if facts.touched else "")
         elif self.end == FINISHED and said and facts.touched:
             said[-1] += f", with changes in {', '.join(facts.touched)} after a failed test run: check that they are what you asked for"
@@ -210,14 +217,14 @@ class RunEnd:
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
-        and *weaker* (files), *passed*, *touched* (places), *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
+        *weaker* and *taken* (files), *passed*, *touched* (places), *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
         *answer* is what is wrong with the final answer, *left* where refused edits are missing, *by_check* the files that changed while a check ran."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
-                "gone": list(facts.deleted), "weaker": list(facts.weaker), "touched": list(facts.touched), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
+                "gone": list(facts.deleted), "weaker": list(facts.weaker), "taken": list(facts.taken), "touched": list(facts.touched), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
                 "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job), "not_built": bool(facts.not_built),
                 "not_checked": list(dict.fromkeys(re.split(" did not check | was not started", said)[0] for said in facts.not_checked)),
                 "unneeded": list(facts.unneeded), "by_check": list(dict.fromkeys(file for *_, files in facts.by_check for file in files)),

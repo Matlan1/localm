@@ -763,6 +763,7 @@
   "coder.final.touched": "avec des modifications dans {files} après une exécution des tests qui a échoué : vérifiez que ce sont celles que vous avez demandées",
   "coder.final.noneFailed": "les tests ont tourné et aucun n'a échoué",
   "coder.final.notTested": "non testé : {why}",
+  "coder.final.taken": "mais des vérifications ont été retirées ou désactivées dans {files}",
   "coder.final.weaker.one": "mais {files} a été modifié après son échec",
   "coder.final.weaker.other": "mais {files} ont été modifiés après leur échec",
   "coder.final.changed": "modifié : {files}",
