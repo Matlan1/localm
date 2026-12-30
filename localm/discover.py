@@ -3214,9 +3214,49 @@ def _cards_by_number() -> Optional[dict]:
     return {g["index"]: short_card(str(g.get("name") or "")) for g in gpus} if gpus else None
 
 
+_last_card_ids: Optional[dict] = None    # the NVIDIA cards settle_gpu_choice last saw
+
+
+def _ids_by_number(ids: dict) -> dict:
+    """``{number: UUID}`` of the NVIDIA cards, in the numbers of :func:`_cards_by_number`, from *ids*
+    (``card_code.nvidia_ids``)."""
+    if not ids:
+        return {}
+    gpus = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else listed_gpus()
+    return {g["index"]: ids[_bus_of(g)] for g in gpus if _bus_of(g) in ids}
+
+
 def settle_gpu_choice() -> None:
-    """:func:`localm.gpu_choice.settle` with this PC's cards and runtime. Can take seconds."""
-    gpu_choice.settle(_cards_by_number, _native_backend_ggml_names())
+    """:func:`localm.gpu_choice.settle` with this PC's cards and runtime. A change of the NVIDIA cards
+    since the last call has the cards listed anew. Can take seconds."""
+    global _last_card_ids
+    if not gpu_choice.is_made():
+        return
+    from localm.card_code import nvidia_ids
+    ids = nvidia_ids()
+    if _last_card_ids is not None and ids != _last_card_ids:
+        request_gpu_reenumeration()
+    _last_card_ids = ids
+    gpu_choice.settle(_cards_by_number, (_native_backend_ggml_names(), ids), lambda: _ids_by_number(ids))
+
+
+def missing_cards_refusal() -> Optional[str]:
+    """The sentence a load is refused with when every card the person chose is missing
+    (``gpu_choice.refusal``), None when one is there, none was chosen or the cards cannot be told now.
+    Brings the choice up to the cards first. Can take seconds."""
+    settle_gpu_choice()
+    if not gpu_choice.hidden_from_outside():
+        gone, every = gpu_choice.missing()
+        return gpu_choice.refusal(gone) if every else None
+    if not gpu_choice.is_made():
+        return None
+    from localm.config import load_config
+    cfg = load_config()
+    chosen = list(dict.fromkeys(cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]))
+    cards = _cards_by_number()
+    if not cards or any(n in cards for n in chosen):
+        return None
+    return gpu_choice.refusal([{"number": n, "card": "", "missing": n} for n in chosen])
 
 
 def gpu_choice_lines() -> list:

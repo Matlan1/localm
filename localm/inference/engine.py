@@ -600,11 +600,18 @@ class Engine:
 
     def _load_guard(self):
         """The GPU load lease, then the load lock, each waited for at most
-        ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it."""
+        ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it, and
+        ``ChosenCardMissingError``, kept as this model's load notice, when no chosen card is there."""
         from localm.inference import load_lease
+        from localm.inference.backends.base import ChosenCardMissingError
         if not hasattr(self, "_load_lock"):
             self._load_lock = _LOAD_LOCK
-        return load_lease.load_guard(self._load_lock, self._lease_keys(),
+        try:
+            keys = self._lease_keys()
+        except ChosenCardMissingError as exc:
+            self._note_failed_load(exc, self._failed_load_fingerprint(self._notice_parts()))
+            raise
+        return load_lease.load_guard(self._load_lock, keys,
                                      purpose=f"loading {getattr(self, 'display_name', 'a model')}")
 
     def load(self) -> None:

@@ -115,15 +115,19 @@ def lease_keys(cfg: Optional[dict] = None, *, device: Optional[str] = None,
     config). Empty for a CPU-only load (*device* ``"cpu"`` or *n_gpu_layers*
     0); ``gpu<i>`` for each non-negative integer in ``gpu_split_indices``,
     sorted; otherwise, or when llama.cpp can use none of them, ``(ALL_DEVICES,)``.
-    The current config is brought up to the cards first (``settle_gpu_choice``)."""
+    The current config is brought up to the cards first; raises ``ChosenCardMissingError`` when every
+    card chosen in it is missing (``discover.missing_cards_refusal``)."""
     if isinstance(device, str) and device.strip().lower() == "cpu":
         return ()
     if n_gpu_layers == 0:
         return ()
-    from localm.discover import llama_settings, settle_gpu_choice
+    from localm.discover import llama_settings, missing_cards_refusal
     if cfg is None:
         from localm.config import load_config
-        settle_gpu_choice()
+        refused = missing_cards_refusal()
+        if refused:
+            from localm.inference.backends.base import ChosenCardMissingError
+            raise ChosenCardMissingError(refused)
         cfg = load_config()
     raw = cfg.get("gpu_split_indices") if isinstance(cfg, dict) else None
     if isinstance(raw, (list, tuple)):
