@@ -54,6 +54,15 @@ def _origin_is_the_page(origin: str, main_port: int, scheme: str) -> bool:
             and not (parts.path or parts.query or parts.fragment or parts.username))
 
 
+def _body_length(headers) -> Optional[int]:
+    """The ``Content-Length`` of *headers*, None without one that is a readable number."""
+    length = headers.get("Content-Length", "")
+    try:
+        return int(length) if length.isdecimal() else None
+    except ValueError:
+        return None
+
+
 class LocalDoor:
     """The second port of a server on *main_port*, the port people see. *token*
     returns the shell token, or "" while the door has to stay shut. *scheme* is
@@ -136,12 +145,13 @@ class LocalDoor:
                 """Read the body the request announces and nothing has read, at most ``_MAX_UNREAD``
                 bytes; a longer one stays unread. Closing a connection with unread bytes can abort it on
                 Windows before the answer is read."""
-                length = getattr(self, "headers", None) and self.headers.get("Content-Length", "")
-                if self.body_was_read or not length or not length.isdecimal() or int(length) > _MAX_UNREAD:
+                headers = getattr(self, "headers", None)
+                length = _body_length(headers) if headers else None
+                if self.body_was_read or length is None or length > _MAX_UNREAD:
                     return
                 self.body_was_read = True
                 with contextlib.suppress(OSError):
-                    self.rfile.read(int(length))
+                    self.rfile.read(length)
 
             def log_message(self, format, *args) -> None:
                 _log.debug("door: " + format, *args)
@@ -160,11 +170,11 @@ class LocalDoor:
         if len(origins) != 1 or not _origin_is_the_page(
                 origins[0], self.main_port, self.scheme):
             return ""
-        length = head.get("Content-Length", "")
-        if not length.isdecimal() or int(length) > _MAX_BODY:
+        length = _body_length(head)
+        if length is None or length > _MAX_BODY:
             return ""
         request.body_was_read = True
-        sent = request.rfile.read(int(length)).decode("latin-1")
+        sent = request.rfile.read(length).decode("latin-1")
         return self._token() if ct_equal(sent, self.value) else ""
 
 

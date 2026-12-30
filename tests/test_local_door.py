@@ -169,9 +169,10 @@ def test_a_refusal_waits_for_the_rest_of_the_request(door, wrong):
         assert s.recv(12) == (b"HTTP/1.0 501" if "method" in wrong else b"HTTP/1.0 403")
 
 
-def test_a_very_long_request_is_refused_unread(door):
+@pytest.mark.parametrize("length", [local_door._MAX_UNREAD + 1, "9" * 5000, "-1", "x"])
+def test_a_very_long_request_is_refused_unread(door, length):
     with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
-        s.sendall(_head(door, local_door._MAX_UNREAD + 1))
+        s.sendall(_head(door, length))
         assert s.recv(12) == b"HTTP/1.0 403"
 
 
