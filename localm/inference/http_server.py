@@ -1060,6 +1060,19 @@ def _in_routed_scope(routed: bool, fn):
     return run
 
 
+async def _switch_require_card(loop, engine) -> None:
+    """Raise HTTPException 409 when *engine* needs a chosen graphics card and none is there
+    (``Engine.require_card``). An engine without that method is skipped."""
+    from localm.inference.backends.base import ChosenCardMissingError
+    require = getattr(engine, "require_card", None)
+    if not callable(require):
+        return
+    try:
+        await loop.run_in_executor(None, require)
+    except ChosenCardMissingError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
                             routed: bool = False) -> None:
     """Run ``engine.preflight()`` on an executor thread: the refusals decided from
@@ -1067,8 +1080,10 @@ async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
     ``OSError``) is recorded as a failed load and raised as the 503 a failed load
     raises. With *record* False (a model that is loaded already) any exception is
     raised as that 503 and recorded nowhere. An engine without ``preflight`` is
-    skipped. Reads no VRAM and takes no lease, so nothing is evicted, cancelled or
-    held for a refused model."""
+    skipped. A chosen graphics card that is missing (``Engine.require_card``) is
+    refused first with a 409 and recorded nowhere. Reads no VRAM and takes no lease,
+    so nothing is evicted, cancelled or held for a refused model."""
+    await _switch_require_card(loop, engine)
     run = getattr(engine, "preflight", None)
     if not callable(run):
         return
@@ -1214,7 +1229,35 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
         was_active = False
         heal_budget = heal_probe = None
         resident = _engines.get(name)
-        growing = (reserve_ctx is not None and _is_reusable(resident)
+        moving = _is_reusable(resident) and _cards_moved(resident, own_pins)
+        if resident is not None and moving:
+            await _switch_require_card(loop, resident)
+        if resident is not None and moving and await lease.try_take(loop):
+            allowed = await _switch_reload_allowed(loop, name, resident)
+            try:
+                heal_budget = await loop.run_in_executor(None, _switch_load_budget, name)
+            except HTTPException as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.info("switch_engine: not moving '%s' to the chosen graphics cards, it is used as "
+                          "loaded: %s", name, exc.detail)
+                allowed = False
+            if not allowed:
+                from localm import card_use
+                resident.move_refused = card_use.choice()      # not tried again for this choice
+            elif heal_budget is not None:
+                heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
+                heal_probe = await _switch_probe_vram(loop, heal_budget)
+            if (allowed and _engines.get(name) is resident and _is_reusable(resident)
+                    and _cards_moved(resident, own_pins) and (own_pins or residency.begin_unload(resident))):
+                if reserve_ctx is not None and _context_grow_due(resident, reserve_ctx, own_pins):
+                    resident.reserve_context(reserve_ctx)
+                healing = resident
+                was_active = _switch_detach_victim(name, resident, activate=False,
+                                                   keep_sem=True)
+        moving = healing is not None
+        if not moving:
+            heal_budget = heal_probe = None
+        growing = (not moving and reserve_ctx is not None and _is_reusable(resident)
                    and _context_grow_due(resident, reserve_ctx, own_pins))
         previous_reserve = getattr(resident, "ctx_reserve", 0)
         if growing:
@@ -1338,12 +1381,12 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     heal_probe if heal_probe is not None else _UNMEASURED_PROBE,
                     heal_budget.needed_bytes if heal_budget is not None else None,
                     why="its context window is too small for a request" if growing
-                    else None)
+                    else "other graphics cards were chosen" if moving else None)
                 attempt.release_wait_extended = release.extended
                 evictions.append(release)
-            if healing is None and budget is not None:
+            if (healing is None or moving) and budget is not None:
                 ask = await _switch_ram_gate(
-                    loop, name, _engines.get(name) or built, budget, preempt=preempt,
+                    loop, name, healing or _engines.get(name) or built, budget, preempt=preempt,
                     force=force, keep_others=keep_others, ram_ok=ram_ok, reading=reading)
                 if ask is not None:
                     if preempt and _switch_desired != name:
@@ -1415,7 +1458,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
             _announce_load_degraded(name, new_engine, on_status)
             _record_placement_heal(name, new_engine,
                                    budget.pinned if budget is not None else frozenset(),
-                                   evictions, allowed=healing is None,
+                                   evictions, allowed=healing is None or moving,
                                    deferred=attempt.deferred_to_backend)
             return {"status": "loaded", "model": name,
                     **_gpu_placement_fields(new_engine)}
@@ -1464,6 +1507,12 @@ def _is_reusable(engine) -> bool:
     """Whether *engine* is a loaded resident model that is not being unloaded."""
     return (engine is not None and engine.loaded
             and getattr(engine, "unloading", False) is not True)
+
+
+def _cards_moved(engine, own_pins: int = 0) -> bool:
+    """``Engine.cards_moved`` of *engine*, False for one without it (another instance's model)."""
+    asked = getattr(engine, "cards_moved", None)
+    return callable(asked) and asked(own_pins) is True
 
 
 def _switch_reuse_resident(name: str, sem, *, activate: bool, on_active) -> None:
@@ -1524,6 +1573,7 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
                         and backend_registry.backend_for(str(info[0])) is not None),
         unload_policy=switch_admission.unload_policy(cfg),
         experts_on_disk=info is not None and worth_using(str(info[0]), 0),
+        elsewhere=residency.on_other_cards(_engines) - {name},
     )
 
 
@@ -2231,6 +2281,15 @@ def _switch_inconclusive_failure(name: str,
 _KEEP_FREEING: dict = {}
 
 
+def _unloaded_for_the_number(budget: switch_admission.LoadBudget) -> list:
+    """The idle models on other graphics cards that a load may unload because more than
+    ``max_resident_models`` would be loaded; [] while the number is kept."""
+    if not residency.exceeds_resident_cap(_engines_lru, budget.name, budget.resident_cap):
+        return []
+    return [n for n in _engines_lru if n in budget.elsewhere - budget.pinned
+            and _is_reusable(_engines.get(n)) and not _has_requests_in_flight(_engines[n])]
+
+
 async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
                                      budget: switch_admission.LoadBudget,
                                      decision: switch_admission.AdmissionDecision,
@@ -2261,7 +2320,7 @@ async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
                   "resident models over max_resident_models", mode, budget.name)
         return None
     others = [n for n in _engines_lru
-              if n != budget.name and _is_reusable(_engines.get(n))]
+              if n != budget.name and n not in budget.elsewhere and _is_reusable(_engines.get(n))]
     if switch_admission.experts_in_ram_fit(probe, budget):
         if mode == switch_admission.UNLOAD_ASK and others:
             return switch_admission.unload_choice_confirm(
@@ -2285,20 +2344,21 @@ async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
         return await _switch_wait_busy_before_asking(loop, probe, budget, ask)
     models = [n for n in switch_admission.evictable_residents(budget, _engines_lru, _engines)
               if n in _engines]
+    for_number = _unloaded_for_the_number(budget)
     busy = [n for n in models if getattr(_engines[n], "active_requests", 0) != 0]
     shared = await loop.run_in_executor(None, _shared_vram_holds)
     peers = await loop.run_in_executor(None, _peer_model_names)
-    if not (models or shared.holds or shared.unknown or peers):
+    if not (models or for_number or shared.holds or shared.unknown or peers):
         return _KEEP_FREEING
     engines = [_engines[n] for n in models]
     holds = await loop.run_in_executor(
         None, lambda: [_resident_vram_hold(e) for e in engines])
     freed = sum(h for h in holds if h > 0) + sum(h for h in shared.holds if h > 0)
     _dbg.info("switch_engine: unload_for_room=ask, asking before unloading %s%s%s for '%s'",
-              models, " and the shared models" if shared.holds or shared.unknown else "",
+              models + for_number, " and the shared models" if shared.holds or shared.unknown else "",
               f" and {peers}" if peers else "", budget.name)
     return switch_admission.unload_ask_confirm(
-        budget.name, models, freed, shared=bool(shared.holds or shared.unknown),
+        budget.name, models + for_number, freed, shared=bool(shared.holds or shared.unknown),
         peers=peers, busy=busy)
 
 
@@ -2371,11 +2431,14 @@ async def _switch_planned_free_vram(loop, budget: switch_admission.LoadBudget,
         over_cap = residency.exceeds_resident_cap(remaining, budget.name, budget.resident_cap)
         if free >= budget.needed_bytes and not over_cap:
             break
-        victim = residency.pick_eviction_victim(
-            remaining, engines, requested=budget.name, pinned=budget.pinned)
+        victim = residency.pick_victim_for_room(
+            remaining, engines, requested=budget.name, pinned=budget.pinned, elsewhere=budget.elsewhere,
+            short=free < budget.needed_bytes, over_cap=over_cap)
         if victim is None:
             break
         remaining.remove(victim)
+        if victim in budget.elsewhere:
+            continue
         hold = await loop.run_in_executor(None, _resident_vram_hold, engines[victim])
         free += max(0, hold)
     return free
@@ -2844,7 +2907,7 @@ async def _switch_confirm_before_eviction(loop, probe: switch_admission.VramProb
     if shared.busy_media:
         return switch_admission.busy_media_confirm(budget.name, list(shared.busy_media))
     return switch_admission.degraded_load_confirm(
-        budget.name, budget, after, names,
+        budget.name, budget, after, names + _unloaded_for_the_number(budget),
         shared=any(h > 0 for h in shared.holds), peers=bool(peers))
 
 
@@ -2946,7 +3009,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     explicit switch cancelled it or was selected before the load began, or a
     ``cancelled`` result for any other ``ModelLoadCancelled``. Raises
     HTTPException 503 with the backend's message when ``load()`` raises
-    RuntimeError.
+    RuntimeError, 409 for a chosen graphics card that is missing.
 
     Every load installs a new event on the engine, which may still hold the
     set event of an earlier superseded switch. See
@@ -2959,6 +3022,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     The load fingerprint the record is made under is computed off the event
     loop, before ``engine.load`` starts. Called inside an
     ``audit.request_privacy`` block, the load runs inside one too."""
+    from localm.inference.backends.base import ChosenCardMissingError
     global _switch_cancel, _switch_loading
     fingerprint = None
     cancel = threading.Event()
@@ -2980,6 +3044,8 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
         return {"status": "cancelled", "model": name, "reason": str(e)}
     except (LoadBusyError, HTTPException):
         raise
+    except ChosenCardMissingError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except RuntimeError as exc:
         raise _load_failure_http(name, exc, fingerprint) from exc
     except Exception as exc:
@@ -3585,9 +3651,9 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     ``switch_engine``; a resident model is returned as it is). A request that
     names the model and makes it active removes it from ``_routing_loaded``.
 
-    A resident model left partly on the CPU whose ``_placement_heal_due`` holds
-    is passed to switch_engine, which reloads it, instead of being returned as
-    it is. *on_status* and *spare_busy* are passed to switch_engine.
+    A resident model left partly on the CPU whose ``_placement_heal_due`` holds, and one
+    whose cards are no longer the chosen ones (``_cards_moved``), is passed to switch_engine,
+    which reloads it, instead of being returned as it is. *on_status* and *spare_busy* are passed to switch_engine.
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
@@ -3669,7 +3735,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
 
     if (name in _engines and _engines[name].loaded
             and getattr(_engines[name], "unloading", False) is not True
-            and not (load and _placement_heal_due(name, _engines[name], protected))):
+            and not (load and (_placement_heal_due(name, _engines[name], protected)
+                               or _cards_moved(_engines[name])))):
         if name in _engines_lru:
             _engines_lru.remove(name)
         _engines_lru.append(name)
@@ -3893,7 +3960,8 @@ def user_unloads(model: str | None) -> None:
         _reload_after = None
 
 
-async def unload_all_models(*, force: bool = False, media: bool = False) -> dict:
+async def unload_all_models(*, force: bool = False, media: bool = False,
+                            keep: frozenset = frozenset()) -> dict:
     """Release every currently-loaded model from GPU/CPU memory and wait until
     VRAM is actually reclaimed (see ``localm.vram.wait_for_vram_release`` - the
     driver-hang guard: otherwise a media model can load on top of a
@@ -3916,6 +3984,8 @@ async def unload_all_models(*, force: bool = False, media: bool = False) -> dict
     (``residency.cancel_all``) and it is unloaded, and a busy embedding,
     reranker or speech model is stopped and unloaded.
     See test_unload_all_never_cancels_a_busy_model_before_asking.
+
+    The chat models named in *keep* stay loaded and are named nowhere in the result.
 
     With *media*, this process's native media runtimes (the image/video worker
     and the music runtime, ``localm.vram.stop_idle_native_media``) are stopped
@@ -3980,7 +4050,7 @@ async def unload_all_models(*, force: bool = False, media: bool = False) -> dict
             loop, _embedder_mod, unloaded_models, skipped_in_use,
             confirm_required=confirm_required, unloaded_other=unloaded_other,
             force=force, cpu_only_names=cpu_only_names,
-            before_vram_release=_before_vram_release)
+            before_vram_release=_before_vram_release, keep=keep)
     except asyncio.CancelledError:
         # The caller stopped waiting: an engine already unloaded above still
         # gets the pointer reset the normal path does below.
@@ -3991,7 +4061,7 @@ async def unload_all_models(*, force: bool = False, media: bool = False) -> dict
     # Update compatibility pointers - but NOT if the active engine was a pinned
     # one left loaded above, since clearing it would strand the in-flight
     # request's active model.
-    if _active_model_name not in skipped_in_use:
+    if _active_model_name not in skipped_in_use and _active_model_name not in keep:
         _reset_active_pointers()
 
     media_left_running: dict[str, str] = {}
@@ -4054,9 +4124,10 @@ async def _unload_engines_and_embedder(loop, _embedder_mod, unloaded_models,
                                        unloaded_other: list,
                                        force: bool = False,
                                        cpu_only_names: frozenset | set = frozenset(),
-                                       before_vram_release=None) -> bool:
+                                       before_vram_release=None,
+                                       keep: frozenset = frozenset()) -> bool:
     """The releasing half of ``unload_all_models``: unload every loaded chat
-    engine that is idle, or every one with *force* (appending to
+    engine not named in *keep* that is idle, or every one with *force* (appending to
     *unloaded_models* / *skipped_in_use* / *confirm_required*), then the
     shared embedding model, the resident reranker and the resident speech
     model (appending their kinds, such as ``"embedding model"``, to
@@ -4074,13 +4145,13 @@ async def _unload_engines_and_embedder(loop, _embedder_mod, unloaded_models,
     free VRAM: a chat engine not named in *cpu_only_names*, and the embedding,
     reranker and speech models."""
     if not force:
-        busy = [e for e in list(_engines.values())
-                if e.loaded and _has_requests_in_flight(e)]
+        busy = [e for n, e in list(_engines.items())
+                if n not in keep and e.loaded and _has_requests_in_flight(e)]
         if busy:
             await asyncio.gather(*(_wait_for_pin_clear(e) for e in busy))
     for name in list(_engines.keys()):
         engine = _engines[name]
-        if not engine.loaded:
+        if name in keep or not engine.loaded:
             continue
         if before_vram_release is not None and name not in cpu_only_names:
             await before_vram_release()

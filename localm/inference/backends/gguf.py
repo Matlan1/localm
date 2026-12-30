@@ -1201,8 +1201,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             return None
         from localm.discover import GpuSplitConfigError, chosen_cards
         try:
-            cards = chosen_cards(gpus=getattr(self, "_sizing_gpus", None) or None,
-                                 main_alone=self._MAIN_GPU_ALONE)
+            cards = chosen_cards(gpus=getattr(self, "_sizing_gpus", None) or None)
         except GpuSplitConfigError:
             return None
         if self._load_path is None:
@@ -1263,7 +1262,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # GPU, and this would otherwise be the first VRAM touch of the process.
         from localm.discover import (GPU_PROBE_OK, chosen_cards, configured_split_placement,
                                      default_split_main_gpu, fit_main_gpu, leading_card,
-                                     list_gpus, llama_settings,
+                                     list_gpus, llama_settings, main_gpu_of_its_own,
                                      load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
                                      single_gpu_index, single_gpu_placement)
@@ -1323,12 +1322,16 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             gpu_devices = [{"slot": d.device.slot, "index": d.device.index, "device_id": d.device.device_id,
                             "own_number": d.device.own_number, "units": d.units} for d in placed]
             self._fit_source_index = {d.device.slot: d.device.index for d in placed}
-            # The vision projector's GPU: the configured main_gpu_index when the
-            # placement uses it, else the placed GPU with the most memory left.
+            # The vision projector's GPU: the one it was planned on, without a projector
+            # the configured main_gpu_index when the placement uses it, else the
+            # placed GPU with the most memory left.
+            planned_on = gpu_placement.projector
             chosen_main = load_config().get("main_gpu_index")
             main_slot = next((d.device.slot for d in placed
                               if d.device.index == chosen_main), None)
-            if main_slot is None:
+            if planned_on is not None:
+                main_slot = planned_on.slot
+            elif main_slot is None:
                 main_slot = max(placed, key=lambda d: d.device.free - d.need).device.slot
         elif gpu_layers != 0 and gpu_placement is None:
             # One chosen card, or a model whose layer sizes are not known: the cards themselves,
@@ -1385,7 +1388,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if planned is not saved:
             # The worker reads the saved settings: it gets a split and a main GPU of its own.
             worker_split = {} if worker_split is None else worker_split
-            main_gpu = main_gpu or 0
+            if main_gpu is None:
+                main_gpu = main_gpu_of_its_own(saved, planned)
 
         # The context ceiling is sized from the devices this load uses: a fit
         # that leaves devices out bounds it by the devices it keeps, and a

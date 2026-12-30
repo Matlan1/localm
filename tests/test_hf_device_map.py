@@ -454,7 +454,7 @@ def _fake_torch(mem):
 
 
 def _first_card(order, visible, mem):
-    _hf_worker._GPU_ORDER = order
+    _hf_worker._CARDS = order and [{"index": i} for i in order]
     discover.list_gpus = lambda: [{"index": i} for i in visible]
     kwargs = _hf_worker._cuda_device_map(
         _fake_torch(mem), config={"gpu_split_indices": [3, 1], "vram_overhead_mb": 0})
@@ -476,7 +476,7 @@ class TestListedGpuOrder:
 
     def test_the_listed_gpus_become_positions_in_their_order(self, monkeypatch):
         from localm.inference.backends import _hf_worker
-        monkeypatch.setattr(_hf_worker, "_GPU_ORDER", [3, 1])
+        monkeypatch.setattr(_hf_worker, "_CARDS", [{"index": 3}, {"index": 1}])
         monkeypatch.setattr(
             "localm.discover.list_gpus", lambda: [{"index": 0}, {"index": 1}])
         mem = {0: (8_000_000_000, 16_000_000_000), 1: (4_000_000_000, 8_000_000_000)}
@@ -490,140 +490,6 @@ class TestListedGpuOrder:
         result = _run_isolated_script(_LISTED_ORDER_CHILD_SCRIPT)
         _assert_subprocess_ok(result)
         assert "LISTED_ORDER_OK" in result.stdout
-
-
-class TestApplyGpuOrder:
-    """_apply_gpu_order: the worker's visible GPUs, set before torch loads."""
-
-    @pytest.fixture(autouse=True)
-    def _clean(self, monkeypatch):
-        from localm.inference.backends import _hf_worker
-        monkeypatch.setattr(_hf_worker, "_GPU_ORDER", None)
-        monkeypatch.setattr(_hf_worker, "_torch_build", lambda: "cuda")
-        # setenv first so teardown restores each var's original state, also
-        # undoing the direct os.environ writes of _apply_gpu_order.
-        for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
-            monkeypatch.setenv(var, "")
-            monkeypatch.delenv(var)
-        modules = dict(sys.modules)
-        modules.pop("torch", None)
-        monkeypatch.setattr(sys, "modules", modules)
-
-    def test_the_listed_gpus_are_the_visible_ones_in_their_order(self):
-        import os
-
-        from localm.inference.backends import _hf_worker
-        assert _hf_worker._apply_gpu_order([3, 1]) is True
-        assert os.environ["CUDA_VISIBLE_DEVICES"] == "3,1"
-        assert "HIP_VISIBLE_DEVICES" not in os.environ
-        assert _hf_worker._GPU_ORDER == [3, 1]
-
-    def test_an_inherited_list_is_narrowed_by_position(self, monkeypatch):
-        import os
-
-        from localm.inference.backends import _hf_worker
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,6,7,8")
-        assert _hf_worker._apply_gpu_order([3, 1]) is True
-        assert os.environ["CUDA_VISIBLE_DEVICES"] == "8,6"
-
-    def test_a_cuda_build_ignores_a_set_hip_list(self, monkeypatch):
-        import os
-
-        from localm.inference.backends import _hf_worker
-        monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,1,2,3")
-        assert _hf_worker._apply_gpu_order([3, 1]) is True
-        assert os.environ["CUDA_VISIBLE_DEVICES"] == "3,1"
-        assert os.environ["HIP_VISIBLE_DEVICES"] == "0,1,2,3"
-
-    @pytest.mark.parametrize("env, hip, cuda", [
-        ({}, "3,1", None),
-        ({"HIP_VISIBLE_DEVICES": "0,1,2,3"}, "3,1", None),
-        ({"HIP_VISIBLE_DEVICES": "4,5,6,7"}, "7,5", None),
-        ({"CUDA_VISIBLE_DEVICES": "5,6,7,8"}, "8,6", None),
-        ({"HIP_VISIBLE_DEVICES": "0,1,2,3", "CUDA_VISIBLE_DEVICES": "0,1,2,3"},
-         "3,1", "0,1,2,3"),
-    ])
-    def test_a_rocm_build_narrows_hip_visible_devices(self, monkeypatch, env, hip, cuda):
-        import os
-
-        from localm.inference.backends import _hf_worker
-        monkeypatch.setattr(_hf_worker, "_torch_build", lambda: "hip")
-        for var, value in env.items():
-            monkeypatch.setenv(var, value)
-        assert _hf_worker._apply_gpu_order([3, 1]) is True
-        assert os.environ["HIP_VISIBLE_DEVICES"] == hip
-        assert os.environ.get("CUDA_VISIBLE_DEVICES") == cuda
-
-    def test_an_unknown_torch_build_leaves_the_gpus_alone(self, monkeypatch, caplog):
-        import os
-
-        from localm.inference.backends import _hf_worker
-        monkeypatch.setattr(_hf_worker, "_torch_build", lambda: None)
-        assert _hf_worker._apply_gpu_order([3, 1]) is False
-        assert "CUDA_VISIBLE_DEVICES" not in os.environ
-        assert "HIP_VISIBLE_DEVICES" not in os.environ
-        assert "filled by number" in caplog.text
-
-    def test_an_inherited_list_without_a_listed_gpu_is_left_alone(self, monkeypatch, caplog):
-        import os
-
-        from localm.inference.backends import _hf_worker
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,6")
-        assert _hf_worker._apply_gpu_order([3, 1]) is False
-        assert os.environ["CUDA_VISIBLE_DEVICES"] == "5,6"
-        assert _hf_worker._GPU_ORDER is None
-        assert "filled by number" in caplog.text
-
-    def test_torch_already_loaded_leaves_the_gpus_alone(self, caplog):
-        import os
-
-        from localm.inference.backends import _hf_worker
-        sys.modules["torch"] = MagicMock()
-        assert _hf_worker._apply_gpu_order([3, 1]) is False
-        assert "CUDA_VISIBLE_DEVICES" not in os.environ
-        assert "filled by number" in caplog.text
-
-    def test_load_sets_the_order_before_torch_loads(self, monkeypatch, tmp_path):
-        from localm.inference.backends import _hf_worker
-        calls = []
-        monkeypatch.setattr(_hf_worker, "_apply_gpu_order", lambda o: calls.append(("order", o)))
-
-        def _torch():
-            calls.append(("torch", None))
-            raise RuntimeError("stop here")
-
-        monkeypatch.setattr(_hf_worker, "_require_torch", _torch)
-        monkeypatch.setattr(_hf_worker, "_trust_remote_code_enabled", lambda: False)
-        worker = _hf_worker.HFWorker(str(tmp_path), gpu_order=[3, 1])
-        with pytest.raises(RuntimeError, match="stop here"):
-            worker.load()
-        assert calls == [("order", [3, 1]), ("torch", None)]
-
-
-@pytest.mark.parametrize("device, expected", [(None, [3, 1]), ("cuda", [3, 1]), ("cpu", None)])
-def test_the_parent_hands_the_listed_order_to_the_worker(tmp_path, device, expected):
-    from unittest import mock
-
-    from localm.inference.backends import hf as hf_backend
-    backend = hf_backend.HFBackend.__new__(hf_backend.HFBackend)
-    backend.model_path = str(tmp_path)
-    backend._device = device
-    backend._task = "chat"
-    runner = MagicMock()
-    runner.return_value.spawn_and_load.side_effect = RuntimeError("stop here")
-    with mock.patch.object(hf_backend, "_check_custom_code_allowed", lambda *_a, **_k: None), \
-         mock.patch.object(hf_backend, "_check_format_supported", lambda *_a, **_k: None), \
-         mock.patch("localm.inference.hf_tokenizer_safety.validate_tokenizer_json",
-                    lambda *_a, **_k: None), \
-         mock.patch("localm.inference.hf_shard_index_safety.validate_shard_index",
-                    lambda *_a, **_k: None), \
-         mock.patch("localm.discover.hf_gpu_order", return_value=[3, 1]), \
-         mock.patch.object(hf_backend, "HFRunner", runner), \
-         mock.patch.object(backend, "_load_timeout_seconds", return_value=1, create=True):
-        with pytest.raises(RuntimeError, match="stop here"):
-            backend.load()
-    params = runner.return_value.spawn_and_load.call_args.args[0]
-    assert params.get("gpu_order") == expected
 
 
 @pytest.mark.parametrize("text, build", [

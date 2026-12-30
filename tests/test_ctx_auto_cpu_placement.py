@@ -364,6 +364,19 @@ class TestMultiGpuPlacement:
         assert printed == [f"[dim]  ctx auto : window may grow to {tokens:,} tokens "
                            "(from the free VRAM of each GPU and free RAM)[/dim]"]
 
+    def test_a_gpu_with_the_projector_alone_takes_no_share_of_the_search_model(self, make, monkeypatch):
+        from localm.inference.backends.llamacpp._gpu_plan import DeviceLoad
+        monkeypatch.setattr(_sizing, "embedder_ctx_reservation_bytes", lambda *a, **k: 6 * GIB)
+        b, _ = make(99, vram=None, ram=900 * GIB)
+        b._placement_units = self._units
+        seen = []
+        monkeypatch.setattr(b, "_ceiling_past_vram", lambda tokens, layers, source: (seen.append(tokens), (tokens, source))[1])
+        placement = self._placement(gpu_blocks=LAYERS, free_each=40 * GIB)
+        b._placement_ctx_max(placement)
+        placement.loads.insert(0, DeviceLoad(placement.loads[0].device))
+        b._placement_ctx_max(placement)
+        assert seen[0] == seen[1]
+
     def test_full_offload_placement_is_not_clamped(self, make):
         b, _ = make(99, vram=None, ram=1 * GIB)
         b._placement_units = self._units

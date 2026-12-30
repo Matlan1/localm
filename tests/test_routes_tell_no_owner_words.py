@@ -330,6 +330,7 @@ def install(tmp_path, monkeypatch):
     # What the run leaves in the embedder names this test's folders.
     for left in ("_LAST_ERROR", "_LAST_RESOLVE_WARNED"):
         monkeypatch.setattr(embedder, left, None)
+    monkeypatch.setattr(hs, "_engine_factory", hs._default_engine_factory)
     (project / "tool").write_bytes(b"")
 
     config.ensure_dirs()

@@ -53,9 +53,10 @@ def _identity(pid: int) -> dict:
                 "exe": str(proc.exe()), "cmdline": [str(a) for a in proc.cmdline()]}
 
 
-def write_record(api_url: str, pid: Optional[int]) -> tuple[bool, str]:
+def write_record(api_url: str, pid: Optional[int], cards: Optional[tuple] = None) -> tuple[bool, str]:
     """Record process *pid* as the ComfyUI this localm process launched for
-    *api_url*. Returns ``(written, reason)``: ``(True, "")`` once the record is
+    *api_url*, with the choice of graphics *cards* it was started for
+    (``card_use.choice``). Returns ``(written, reason)``: ``(True, "")`` once the record is
     on disk, else ``(False, <why not>)``. An existing record for *api_url* of a
     different pid is kept, and nothing is written, when :func:`adopt` still
     finds its process running (``MATCH``). A failure to read the process or
@@ -80,7 +81,7 @@ def write_record(api_url: str, pid: Optional[int]) -> tuple[bool, str]:
         launched = _identity(pid)
         owner = _identity(os.getpid())
         data = {"api_url": api_url, **launched,
-                "owner_pid": owner["pid"], "owner_create_time": owner["create_time"]}
+                "owner_pid": owner["pid"], "owner_create_time": owner["create_time"], "cards": cards}
         atomic_write(record_path(api_url), json.dumps(data))
         return True, ""
     except ImportError:
@@ -91,6 +92,10 @@ def write_record(api_url: str, pid: Optional[int]) -> tuple[bool, str]:
                    "localm comfy stop from another localm process cannot stop it",
                    api_url, pid, reason)
     return False, reason
+
+
+def _as_tuples(x: object) -> object:
+    return tuple(map(_as_tuples, x)) if isinstance(x, list) else x
 
 
 def _parse(text: str) -> Optional[dict]:
@@ -110,6 +115,8 @@ def _parse(text: str) -> Optional[dict]:
             "owner_pid": int(data["owner_pid"]),
             "owner_create_time": float(data["owner_create_time"]),
         }
+        if isinstance(cards := data.get("cards"), list):
+            record["cards"] = _as_tuples(cards)
     except (KeyError, TypeError, ValueError):
         return None
     if not record["api_url"] or record["pid"] <= 0:

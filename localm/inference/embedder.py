@@ -1574,6 +1574,10 @@ class IsolatedEmbedder(VramSizingMixin):
     # set by get_embedder. get_embedder compares it with the config on every
     # call; vectors it produces are labelled with it (EmbeddedVectors).
     loaded_spec: Optional[str] = None
+    # The cards chosen when it was loaded (card_use.choice), None on the CPU.
+    loaded_choice: Optional[tuple] = None
+    # The embedder of the same model on other cards that took its place: every later call goes to it.
+    moved_to: Optional[IsolatedEmbedder] = None
     # The installed runtime the worker was started with; None before a load.
     _runtime: Optional[list] = None
 
@@ -1630,9 +1634,6 @@ class IsolatedEmbedder(VramSizingMixin):
         # decremented lock-free in embed(): best-effort precision.
         self.active_requests = 0
         self._reload()
-
-    # With main_gpu_index as the only choice the model lies on that card alone.
-    _MAIN_GPU_ALONE = True
 
     def _preflight_vram(self) -> None:
         """Refuse a load that cannot fit BEFORE spawning a child.
@@ -1695,13 +1696,14 @@ class IsolatedEmbedder(VramSizingMixin):
         from localm.config import load_config
         from localm.discover import (SplitPlacement, card_names, chosen_cards, configured_split_placement,
                                      default_split_main_gpu, last_gpu_reading, llama_settings,
+                                     main_gpu_of_its_own,
                                      resolve_auto_split_ratios, shown_cards, single_gpu_placement)
         cpu_only = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
         auto_ratios = None
         placement = None
         main_gpu = None
         # The cards the person chose; None where llama.cpp divides the model over every card.
-        cards = None if cpu_only else chosen_cards(main_alone=True)
+        cards = None if cpu_only else chosen_cards()
         if not cpu_only and not cards:
             # wait_for_inflight: loads run off the event loop, so a
             # heartbeat-probe collision joins instead of declining auto into
@@ -1714,10 +1716,13 @@ class IsolatedEmbedder(VramSizingMixin):
                         else default_split_main_gpu(gpus=reading,
                                                     wait_for_inflight=True))
             saved = load_config()
-            if placement is None and llama_settings(saved, reading) is not saved:
+            planned = llama_settings(saved, reading)
+            if placement is None and planned is not saved:
                 # The worker reads the saved settings: it gets a split and a main GPU of its own.
                 placement = single_gpu_placement(wait_for_inflight=True) or SplitPlacement({}, main_gpu)
-                main_gpu = placement.main_gpu or 0
+                main_gpu = placement.main_gpu
+                if main_gpu is None:
+                    main_gpu = 0 if placement.mapping else main_gpu_of_its_own(saved, planned)
         from localm.model_manager import gguf_repack
         reason = gguf_repack.unconvertible_message(self.model_path)
         if reason:
@@ -1865,9 +1870,12 @@ class IsolatedEmbedder(VramSizingMixin):
         reloads under ``_rpc_lock`` alone. The liveness check and the call share one
         ``_rpc_lock`` hold; a worker found dead again after a respawn is
         respawned again, up to ``_RESPAWN_ATTEMPTS`` times, and the last attempt
-        calls whatever runner is there."""
+        calls whatever runner is there. An embedder that was replaced on other
+        graphics cards (``moved_to``) hands the call on."""
         self.active_requests += 1
         try:
+            if self.moved_to is not None:
+                return self.moved_to._call_worker(call, wait)
             for attempt in range(_RESPAWN_ATTEMPTS):
                 if not self._rpc_lock.acquire(timeout=-1 if wait is None else wait):
                     raise TimeoutError(f"the embedding model was busy for {wait:g} s")
@@ -1894,6 +1902,7 @@ class IsolatedEmbedder(VramSizingMixin):
         from localm.inference import load_lease
         from localm.inference.engine import _LOAD_LOCK
         cpu = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
+        load_lease.require_card(on_cpu=cpu)
         with load_lease.held(load_lease.lease_keys(n_gpu_layers=0 if cpu else None),
                              purpose="restarting the embedding model"), \
                 load_lease.bounded(_LOAD_LOCK, what="restarting the embedding model"):
@@ -2079,6 +2088,8 @@ _EMBEDDER: Optional[IsolatedEmbedder] = None
 # from the same broken one: see get_embedder for how a changed spec clears the
 # stale latch, and _set_resolve_outcome for the matching resolve-side guard.
 _LOAD_FAILED_SPEC: Optional[str] = None
+# The cards chosen (card_use.choice) when that load failed.
+_LOAD_FAILED_CHOICE: Optional[tuple] = None
 _TRIED_DOWNLOAD = False          # one-time auto-download attempt (net_mode allow)
 # Specs whose skipped automatic download was already logged at INFO this process.
 _DOWNLOAD_SKIP_NOTED: set = set()
@@ -2282,7 +2293,9 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
     and the failure is reported (``last_error()``, a WARNING); a failed load is
     latched for that ``embedding_model`` value. An unreadable config.json, or a
     config read that is slow on the event loop (``ConfigReadSlow``), keeps the
-    loaded embedder; with none loaded, ``ConfigReadSlow`` propagates.
+    loaded embedder; with none loaded, ``ConfigReadSlow`` propagates. A loaded
+    embedder no request holds is replaced the same way once other graphics cards
+    were chosen (``card_use.moved``).
 
     *on_progress*, if given, receives coarse human-readable stage announcements
     (resolving/downloading/evicting/loading/ready). A cold first load can span
@@ -2305,7 +2318,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
     :class:`~localm.inference.load_lease.LoadBusyError`, latching nothing,
     when the lease or ``_LOAD_LOCK`` is still held elsewhere after
     ``load_lease.LOAD_WAIT_TIMEOUT_S``."""
-    global _EMBEDDER, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD, _LAST_ERROR
+    global _EMBEDDER, _LOAD_FAILED_SPEC, _LOAD_FAILED_CHOICE, _TRIED_DOWNLOAD, _LAST_ERROR
     from localm.config import ConfigReadSlow
     slow = None
     try:
@@ -2313,6 +2326,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
     except ConfigReadSlow as e:
         configured, slow = None, e
     stale = None
+    moving = False
     with _LOCK:
         if _EMBEDDER is not None:
             if configured is None:
@@ -2320,11 +2334,13 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                     logger.debug("embedder: the config read was slow (%s); keeping "
                                  "the loaded embedding model", slow)
                 return _EMBEDDER
-            if configured == getattr(_EMBEDDER, "loaded_spec", None):
+            from localm import card_use
+            moving = card_use.moved(getattr(_EMBEDDER, "loaded_choice", None)) and not _in_flight(_EMBEDDER)
+            if not moving and configured == getattr(_EMBEDDER, "loaded_spec", None):
                 return _EMBEDDER
-            if _loaded_embedder_is(configured):
+            if _loaded_embedder_is(configured) and not moving:
                 return _EMBEDDER
-            if _LOAD_FAILED_SPEC == configured:
+            if _load_failed(configured):
                 return _EMBEDDER
             stale = _EMBEDDER
     if slow is not None:
@@ -2336,7 +2352,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
             if _EMBEDDER is not None and _EMBEDDER is not stale:
                 return _EMBEDDER
             if _LOAD_FAILED_SPEC is not None:
-                if _LOAD_FAILED_SPEC == cur_spec:
+                if _load_failed(cur_spec):
                     return _EMBEDDER
                 # The config has moved on since this was latched, so it no longer
                 # blocks the load.
@@ -2375,9 +2391,18 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
             intent_ngl = explicit if explicit is not None else 99
 
         from localm.inference import load_lease
-        lease = load_lease.acquire(load_lease.lease_keys(n_gpu_layers=intent_ngl),
-                                   purpose="loading the embedding model")
+        load_lease.require_card(on_cpu=intent_ngl == 0)
         try:
+            lease = load_lease.acquire(load_lease.lease_keys(n_gpu_layers=intent_ngl),
+                                       purpose="loading the embedding model",
+                                       timeout=0 if moving else None)
+        except load_lease.LoadBusyError:
+            if moving:
+                return stale        # it moves with a later call
+            raise
+        try:
+            from localm import card_use
+            chosen = card_use.choice()
             # OUTSIDE _LOCK: this blocks on the cross-thread eviction round trip.
             # Another thread may reach the same window and run its own swap check;
             # evict_chat_for_embedder() and decide_embedder_swap() are idempotent,
@@ -2410,7 +2435,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                     if _EMBEDDER is not None and _EMBEDDER is not stale:
                         return _EMBEDDER
                     if _LOAD_FAILED_SPEC is not None:
-                        if _LOAD_FAILED_SPEC == cur_spec:
+                        if _load_failed(cur_spec):
                             return _EMBEDDER
                         _LOAD_FAILED_SPEC = None
                         _LAST_ERROR = None
@@ -2435,6 +2460,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                                 "pairs (POST /v1/rerank). Choose an embedding model "
                                 "for embedding_model.")
                         new.loaded_spec = cur_spec
+                        new.loaded_choice = chosen if intent_ngl else None
                         retired, _EMBEDDER = _EMBEDDER, new
                         # getattr, not attribute access: this line runs inside the
                         # try, so anything it raised would be caught as a LOAD
@@ -2443,9 +2469,12 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                                     path, new.dim,
                                     pooling_name(getattr(new, "effective_pooling", None)))
                         if retired is not None:
-                            logger.info("embedding_model changed from %s to %s: "
-                                        "switched the embedding model",
-                                        getattr(retired, "loaded_spec", None), cur_spec)
+                            if getattr(retired, "loaded_spec", None) == cur_spec:
+                                logger.info("other graphics cards were chosen: the embedding model runs there now")
+                            else:
+                                logger.info("embedding_model changed from %s to %s: "
+                                            "switched the embedding model",
+                                            getattr(retired, "loaded_spec", None), cur_spec)
                         _LAST_ERROR = None
                         load_notices.loaded(str(cur_spec))
                         _emit_stage(on_progress, f"Ready ({new.dim}-dim).")
@@ -2459,7 +2488,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                         # Latch by SPEC: what just failed to load is whatever
                         # embedding_model names right now, and a later call compares
                         # against that identity.
-                        _LOAD_FAILED_SPEC = cur_spec
+                        _LOAD_FAILED_SPEC, _LOAD_FAILED_CHOICE = cur_spec, chosen
                         _LAST_ERROR = str(e)
                         load_notices.record_now(str(cur_spec), e, kind="embedder")
                         kept = getattr(_EMBEDDER, "loaded_spec", None)
@@ -2472,8 +2501,30 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
         finally:
             load_lease.release(lease)
     finally:
-        if retired is not None:
+        if retired is not None and getattr(retired, "loaded_spec", None) == cur_spec:
+            _move_on(retired, _EMBEDDER)
+        elif retired is not None:
             _retire(retired)
+
+
+def _load_failed(spec: Optional[str]) -> bool:
+    """Whether the last load of ``embedding_model`` *spec* failed with the graphics cards chosen now."""
+    from localm import card_use
+    return _LOAD_FAILED_SPEC == spec and not card_use.moved(_LOAD_FAILED_CHOICE)
+
+
+def _move_on(model, new) -> None:
+    """Unload *model*, whose place *new* took on other graphics cards, once its calls have ended; later
+    calls on it go to *new*. Called holding no lock; the wait is a daemon thread's."""
+    model.moved_to = new
+
+    def close() -> None:
+        while _in_flight(model):
+            time.sleep(0.05)
+        model._stopped = True
+        model.close()
+        _livefeed.kick("embedding model unloaded")
+    threading.Thread(target=close, daemon=True, name="embedder-moved").start()
 
 
 def _retire(model) -> None:

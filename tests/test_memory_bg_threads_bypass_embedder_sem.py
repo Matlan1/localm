@@ -201,7 +201,7 @@ def test_bg_threads_do_not_starve_the_pool_serving_unload(hsclean):
     ran = {"unload_calls": 0}
     calls_lock = threading.Lock()
 
-    async def _fake_unload():
+    async def _fake_unload(*, keep):
         with calls_lock:
             ran["unload_calls"] += 1
         # Mirrors the real unload_all_models: it offloads its OWN step onto the

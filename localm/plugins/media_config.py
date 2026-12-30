@@ -158,6 +158,7 @@ def resolve_config(name: str, cfg: dict,
 #     def ensure_available(s: dict, on_progress=None) -> tuple[bool, str]: ...
 #     def free_vram(s: dict) -> bool: ...
 #     def generate(s: dict, *args, **kwargs) -> tuple[bool, str]: ...
+#     def on_processor(s: dict) -> bool: ...      # optional: the job needs no graphics card
 #
 # ``s`` is the dict the plugin's ``backend.settings(config)`` resolved; a backend
 # reads what it needs from it. Select a backend per plugin via the ``backend``
@@ -318,7 +319,14 @@ def make_backend_facade(package: str, comfy_ref: SimpleNamespace,
         return bool(getattr(resolve(s), capability, False))
 
     def ensure_available(s: dict, *args, **kwargs) -> tuple[bool, str]:
-        return resolve(s).ensure_available(s, *args, **kwargs)
+        impl = resolve(s)
+        if not getattr(impl, "NEEDS_COMFY_SERVER", False):
+            from localm.discover import missing_cards_refusal
+            on_processor = getattr(impl, "on_processor", None)
+            refused = missing_cards_refusal()
+            if refused and not (on_processor is not None and on_processor(s)):
+                return False, refused
+        return impl.ensure_available(s, *args, **kwargs)
 
     def free_vram(s: dict, *args, **kwargs) -> bool:
         return resolve(s).free_vram(s, *args, **kwargs)
@@ -556,14 +564,16 @@ def generate_media(backend, s: dict, prompt: str, out_path: Path, *,
     if refused:
         return False, refused, path
     progress = {} if on_progress is None else {"on_progress": on_progress}
-    ok, message = backend.ensure_available(s, **progress)
-    if not ok:
-        return False, message, path
-    say(message)
-    try:
-        if before_generate is not None:
-            before_generate()
-        ok, message = backend.generate(s, prompt, path, **progress, **kwargs)
-        return ok, message, path
-    finally:
-        backend.free_vram(s)
+    from localm.vram import direct_media_job
+    with direct_media_job():
+        ok, message = backend.ensure_available(s, **progress)
+        if not ok:
+            return False, message, path
+        say(message)
+        try:
+            if before_generate is not None:
+                before_generate()
+            ok, message = backend.generate(s, prompt, path, **progress, **kwargs)
+            return ok, message, path
+        finally:
+            backend.free_vram(s)

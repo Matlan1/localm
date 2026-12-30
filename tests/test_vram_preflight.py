@@ -519,13 +519,13 @@ class TestFreeVramBytesDeviceSelection:
             free = GgufBackend._free_vram_bytes()
         assert free == 5_000
 
-    def test_main_gpu_index_on_two_gpus_with_no_split_is_not_read_as_one(self, monkeypatch):
+    def test_main_gpu_index_on_two_gpus_is_the_one_that_is_read(self, monkeypatch):
         monkeypatch.setattr("localm.config.load_config",
                             lambda: {"main_gpu_index": 1})
         monkeypatch.setattr("localm.discover.list_gpus",
                             lambda: [{"index": 0}, {"index": 1}])
         with self._fake_torch([(1_000, 2_000), (5_000, 8_000)]):
-            assert GgufBackend._free_vram_bytes() is None
+            assert GgufBackend._free_vram_bytes() == 5_000
 
     def test_reads_device_zero_on_a_one_gpu_box(self, monkeypatch):
         monkeypatch.setattr("localm.config.load_config",

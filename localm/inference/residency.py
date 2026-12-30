@@ -294,6 +294,28 @@ def is_serving(engine) -> bool:
     return getattr(engine, "active_requests", 0) != 0
 
 
+def on_other_cards(engines: Mapping[str, Any]) -> frozenset:
+    """The names of the models in *engines* that lie on none of the graphics cards chosen now
+    (``card_use.apart``): unloading one gives a new model no room. A model whose cards could not be
+    told from the choice it was loaded for (``Engine.placed_by_choice``) is not among them."""
+    from localm import card_use
+    return frozenset(name for name, engine in list(engines.items())
+                     if getattr(engine, "placed_by_choice", True)
+                     and card_use.apart(getattr(engine, "loaded_choice", None)))
+
+
+def pick_victim_for_room(lru: Iterable[str], engines: Mapping[str, Any], *, requested: str,
+                         pinned: frozenset, elsewhere: frozenset, short: bool, over_cap: bool) -> Optional[str]:
+    """The idle model to unload next (:func:`pick_eviction_victim`): with *short* (VRAM is missing) one
+    on the chosen cards, not of *elsewhere*; without such a one, and when only the number of models
+    counts (*over_cap*), any."""
+    victim = (pick_eviction_victim(lru, engines, requested=requested, pinned=pinned | elsewhere)
+              if short else None)
+    if victim is None and (over_cap or not short):
+        victim = pick_eviction_victim(lru, engines, requested=requested, pinned=pinned)
+    return victim
+
+
 def pick_eviction_victim(
     lru: Iterable[str],
     engines: Mapping[str, Any],

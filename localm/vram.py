@@ -497,7 +497,7 @@ def _evict_via_server_loop(_hs, loop, timeout_s: float) -> str:
 
     async def _tracked_unload():
         holder["task"] = asyncio.current_task()
-        return await _hs.unload_all_models()
+        return await _hs.unload_all_models(keep=_hs.residency.on_other_cards(_hs._engines))
 
     fut = None
     try:
@@ -1140,6 +1140,36 @@ def _handover_exit(job: Any) -> None:
             _handover_cv.notify_all()
 
 
+_this_thread = threading.local()     # .job: this thread runs a media job
+_direct_jobs = 0        # those of direct_media_job. Guarded by _handover_cv.
+
+
+def other_media_jobs() -> int:
+    """How many media jobs of this process are running (:func:`media_handover_job`,
+    :func:`direct_media_job`) beside the one of this thread, if it runs one."""
+    with _handover_cv:
+        return _handover_jobs + _direct_jobs - bool(getattr(_this_thread, "job", False))
+
+
+@contextlib.contextmanager
+def direct_media_job():
+    """Count the block as a media job for :func:`other_media_jobs` alone: one that hands no chat model
+    over, such as a picture the coder makes. Inside another media job of this thread it adds none."""
+    global _direct_jobs
+    if getattr(_this_thread, "job", False):
+        yield
+        return
+    with _handover_cv:
+        _direct_jobs += 1
+    _this_thread.job = True
+    try:
+        yield
+    finally:
+        _this_thread.job = False
+        with _handover_cv:
+            _direct_jobs -= 1
+
+
 def media_handover_job(fn: Callable[[Any], Any]) -> Callable[[Any], Any]:
     """Wrap a media job body ``fn(job)`` (image, video, music, upscale) in the
     handover accounting described above. Returns False without running *fn* when
@@ -1149,9 +1179,11 @@ def media_handover_job(fn: Callable[[Any], Any]) -> Callable[[Any], Any]:
     def wrapper(job: Any) -> Any:
         if not _handover_enter(job):
             return False
+        _this_thread.job = True
         try:
             return fn(job)
         finally:
+            _this_thread.job = False
             _handover_exit(job)
     return wrapper
 

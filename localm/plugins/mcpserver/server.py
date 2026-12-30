@@ -294,13 +294,13 @@ class EngineCache:
                 load_lease.release(keys)
 
     @contextlib.contextmanager
-    def _admission_lease(self, name: str):
+    def _admission_lease(self, name: str, timeout: Optional[float] = None):
         """Hold the GPU load lease (``localm.inference.load_lease``) while
         *name* is admitted; inside a ``_load_scope()`` it is kept until that
-        scope ends. Raises ``LoadBusyError`` past
+        scope ends. Raises ``LoadBusyError`` past *timeout* seconds, default
         ``load_lease.LOAD_WAIT_TIMEOUT_S``. Caller must hold ``_lock``."""
         from localm.inference import load_lease
-        keys = load_lease.acquire(load_lease.lease_keys(), purpose=f"loading {name}")
+        keys = load_lease.acquire(load_lease.lease_keys(), timeout=timeout, purpose=f"loading {name}")
         try:
             yield
         finally:
@@ -781,6 +781,27 @@ class EngineCache:
         with self._lock:
             engine = self._engines.get(name)
             if engine is not None:
+                moved = getattr(engine, "cards_moved", None)
+                from localm.inference.load_lease import LoadBusyError
+                from localm.inference.residency import begin_unload
+                if callable(moved) and moved() is True and begin_unload(engine):
+                    unloaded = False
+                    try:
+                        engine.require_card()
+                        if engine.may_move():
+                            with self._admission_lease(name, timeout=0):
+                                report_progress(LOADING_MODEL_STATUS)
+                                unloaded = True
+                                engine.unload()
+                                self._make_room_for(name)
+                    except LoadBusyError as e:
+                        if unloaded:
+                            raise
+                        _log(f"{name} stays on its graphics cards for now: {e}")
+                    finally:
+                        engine.unloading = False
+                    self._touch(name)
+                    return engine
                 if (getattr(engine, "loaded", True)
                         and getattr(engine, "unloading", False) is not True):
                     self._touch(name)      # already resident: never evict to reuse
@@ -948,6 +969,7 @@ class EngineCache:
         cfg = load_config()
         cap = residency.resident_cap(cfg)
         pinned = residency.pinned_model_names(cfg) | self._protect
+        elsewhere = residency.on_other_cards(self._engines)
         required = self._model_required_bytes(name)
         started = time.monotonic()
         waited = 0.0
@@ -968,8 +990,9 @@ class EngineCache:
                 probe_pending = False
             if not over_cap and vram_ok:
                 return
-            victim = residency.pick_eviction_victim(
-                self._lru, self._engines, requested=name, pinned=pinned)
+            victim = residency.pick_victim_for_room(
+                self._lru, self._engines, requested=name, pinned=pinned, elsewhere=elsewhere,
+                short=not over_cap, over_cap=over_cap)
             if victim is None and not over_cap:
                 shared = residency.pick_shared_eviction_victim(
                     self._shared_to_try(shared_tried))
@@ -983,7 +1006,7 @@ class EngineCache:
                 return
             if victim is None:
                 busy = [n for n in self._lru
-                        if n != name and n not in pinned
+                        if n != name and n not in pinned and (over_cap or n not in elsewhere)
                         and residency.is_serving(self._engines.get(n))]
                 waited = time.monotonic() - started
                 if busy and waited < BUSY_WAIT_SECONDS:
@@ -1093,7 +1116,8 @@ class EngineCache:
     def evict_for_embedder(self, timeout_s: float) -> str:
         """Unload every loaded resident engine that is neither serving a request
         nor pinned by configuration, waiting for each one's VRAM to come back,
-        so the shared embedder loads with that room. Never waits for a serving
+        so the shared embedder loads with that room; one that lies on none of the chosen graphics
+        cards (``residency.on_other_cards``) stays and counts for nothing here. Never waits for a serving
         engine. Another instance's copy (a peer) holds no VRAM here and is left
         alone.
 
@@ -1114,11 +1138,12 @@ class EngineCache:
                  f"model cache stayed busy for {wait:.0f}s")
             return "error"
         try:
+            elsewhere = residency.on_other_cards(self._engines)
             pinned = residency.pinned_model_names(load_config())
             unloaded = False
             tried: set = set()
             while True:
-                candidates = [n for n in self._lru if n not in tried
+                candidates = [n for n in self._lru if n not in tried and n not in elsewhere
                               and getattr(self._engines.get(n), "loaded", True)]
                 victim = residency.pick_eviction_victim(
                     candidates, self._engines, pinned=pinned)
@@ -1130,7 +1155,7 @@ class EngineCache:
             if unloaded:
                 return "unloaded"
             loaded = [n for n in self._lru
-                      if n in self._engines
+                      if n in self._engines and n not in elsewhere
                       and getattr(self._engines[n], "loaded", True)]
             if any(residency.is_serving(self._engines[n]) for n in loaded):
                 return "in_use"

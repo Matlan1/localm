@@ -303,7 +303,7 @@ def _resolve_backend_device_name(gpu_index: int) -> Optional[str]:
     compute buffer land on device 0 even when the configured split excludes that
     card.
 
-    THE INDEX SPACE, WHICH THE TYPE CHECK BELOW IS THE WHOLE GUARD FOR. *gpu_index*
+    THE INDEX SPACE. *gpu_index*
     is ``mp.main_gpu``, which indexes llama.cpp's OWN ``model->devices``, whereas
     ``compute_devices()`` reports ggml's FULL registry. Those two sequences are NOT
     interchangeable: ``llama_prepare_model_devices`` (upstream ``src/llama.cpp``
@@ -325,8 +325,8 @@ def _resolve_backend_device_name(gpu_index: int) -> Optional[str]:
       any desktop with iGPU-bearing silicon, the registry therefore contains a
       device llama.cpp's list does not - and every index past it is wrong.
 
-    So: refuse unless EVERY non-CPU device is a plain ``GPU``. Under that condition
-    the two sequences are identical and ``non_cpu[gpu_index]`` is exact. Refusing
+    So the index counts the devices of type ``GPU`` alone, as
+    ``_loader.gpu_device_handles`` does for the model itself. A registry without one
     leaves the projector on clip's own default.
 
     Index 0 returns None rather than resolving to the same device: clip's own
@@ -343,21 +343,14 @@ def _resolve_backend_device_name(gpu_index: int) -> Optional[str]:
             "vision projector on the default GPU device", type(e).__name__)
         return None
 
-    non_cpu = [(name, dev_type) for (name, dev_type) in devices
-               if dev_type != _loader.GGML_DEV_TYPE_CPU]
+    gpus = [name for (name, dev_type) in devices if dev_type == _loader.GGML_DEV_TYPE_GPU]
     reason: Optional[str] = None
-    if not non_cpu:
-        reason = "the runtime registers no GPU device"
-    elif any(t != _loader.GGML_DEV_TYPE_GPU for _, t in non_cpu):
-        # The iGPU/ACCEL case above: llama.cpp's device list is a filtered
-        # subsequence of this one, so the index cannot be mapped by position.
-        reason = ("the device registry mixes device types (%s), so localm cannot "
-                  "map a device index to a name unambiguously"
-                  % ", ".join(f"{n}:type{t}" for n, t in non_cpu))
-    elif gpu_index >= len(non_cpu):
+    if not gpus:
+        reason = "the runtime registers no separate GPU device"
+    elif gpu_index >= len(gpus):
         reason = (f"device index {gpu_index} is out of range "
-                  f"({len(non_cpu)} GPU device(s) registered)")
-    elif not non_cpu[gpu_index][0]:
+                  f"({len(gpus)} GPU device(s) registered)")
+    elif not gpus[gpu_index]:
         reason = f"device index {gpu_index} reported an empty name"
     if reason is not None:
         # Surface the decision: the user asked for a non-default device and the
@@ -368,7 +361,7 @@ def _resolve_backend_device_name(gpu_index: int) -> Optional[str]:
             "(device 0) rather than the configured device %d - %s",
             gpu_index, reason)
         return None
-    return non_cpu[gpu_index][0]
+    return gpus[gpu_index]
 
 
 def _load_lib() -> ctypes.CDLL:

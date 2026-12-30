@@ -976,8 +976,10 @@ def test_nothing_changes_without_a_second_card_the_engine_cannot_use(
 _LOAD_SAVED = {
     "llama_settings", "left_out_note", "load_gpu_entry", "apply_main_gpu", "apply_gpu_split",
     "_vram_info_from", "vram_capacity", "split_device_count", "applied_split_device_count",
-    "gpu_split_shortfall", "resolve_preferred_device", "listed_gpu_order", "hf_gpu_order",
-    "visible_device_order", "comfy_gpu_option", "plan_media_placement", "comfy_env", "media_card"}
+    "gpu_split_shortfall", "resolve_preferred_device", "listed_gpu_order", "torch_cards",
+    "visible_device_order", "comfy_gpu_option", "plan_media_placement", "comfy_env", "media_card",
+    "missing_cards", "unusable_choice_refusal", "implicit_split_capacity",
+    "_on_the_runtimes_list", "unclear_cards", "_unclear_news"}
 
 #: Every place that may read a GPU choice as it is saved, and why; a file or one function of it.
 _MAY_READ_SAVED = {
@@ -991,7 +993,13 @@ _MAY_READ_SAVED = {
     "discover.py::visible_device_order": "ComfyUI",
     "discover.py::media_card": "the media engines, whose own cards without code it takes out",
     "discover.py::in_torch_numbers": "is given the settings",
-    "discover.py::listed_gpu_order": "PyTorch, and the wording of a warning",
+    "discover.py::missing_cards": "names what the settings chose",
+    "discover.py::unusable_choice_refusal": "names what the settings chose",
+    "discover.py::unclear_cards": "names what the settings chose",
+    "discover.py::main_gpu_of_its_own": "is given the settings",
+    "card_use.py::choice": "compares what was chosen",
+    "discover.py::listed_gpu_order": "the wording of a warning",
+    "discover.py::torch_cards": "PyTorch",
     "discover.py::split_device_count": "a label",
     "discover.py::applied_split_device_count": "counts the settings it is given",
     "discover.py::_implicit_split_readings": "is given the settings",

@@ -16,6 +16,8 @@ import random
 import time
 from unittest import mock
 
+from dataclasses import replace
+
 import pytest
 
 from localm import discover
@@ -67,6 +69,44 @@ def _llama_counts(placement):
         if pos is not None:
             counts[pos] += 1
     return counts, out
+
+
+@pytest.mark.parametrize("free, named, on", [
+    ([10, 20, 14], None, 1),            # the most room is left where the most is free
+    ([20, 20, 20], 2, 2),               # the main card, where it is no worse
+    ([20, 20, 20], 7, None),            # a main card that is not one of them says nothing
+    ([5.5, 20, 20], 0, "other"),        # the main card has no room for it
+    ([6, 20, 20], 0, 0),                # there it lies alone and costs no layer
+])
+def test_the_projector_goes_on_the_card_that_leaves_the_best_placement(free, named, on):
+    units = replace(_dense(n_layer=30, layer=1000 * MiB, kv=0, output=MiB, logits=MiB, reserve=GiB),
+                    projector_bytes=5 * GiB)
+    plan = plan_placement(_devices(free), units, projector_on=named)
+    assert [ld.device.held for ld in plan.loads].count(5 * GiB) == 1 and plan.fits
+    assert plan.projector is not None and plan.full_offload == (sum(free) >= 40)
+    if on == "other":
+        assert plan.projector.index != 0
+        assert plan.n_gpu_layers == plan_placement(_devices(free), units).n_gpu_layers
+    elif on is not None:
+        assert plan.projector.index == on
+    assert plan_placement(_devices(free), replace(units, projector_bytes=0)).projector is None
+
+
+@pytest.mark.parametrize("free, split, on", [
+    ([6, 6], [0, 20], 0),           # no card has room for a layer beside it: it lies alone on one
+    ([6.5, 9], [2, 32], 0),
+    ([6, 0.8], [], None),           # then no card is left for the layers: all on the processor
+    ([5, 5, 5], [], None)])         # it fits on no card
+def test_the_projector_is_never_left_out_of_the_plan(free, split, on):
+    units = replace(_dense(n_layer=40, layer=256 * MiB, kv=0, output=MiB, logits=MiB, reserve=GiB),
+                    projector_bytes=5 * GiB)
+    plan = plan_placement(_devices(free), units)
+    assert plan.tensor_split == split and plan.fits
+    assert (plan.projector.index if plan.projector else None) == on
+    assert sum(ld.device.held for ld in plan.loads) == (5 * GiB if split else 0)
+    assert all(ld.need <= ld.device.free for ld in plan.loads)
+    held = plan_placement(_devices(free), units, n_gpu_layers=41)
+    assert held.projector is not None and not held.fits, "a fixed number of layers counts it too"
 
 
 class TestPlanner:
@@ -309,64 +349,6 @@ class TestDeviceMatching:
         assert reg.call_count == 1
 
 
-def _warnings(caplog):
-    """The text of the WARNING records caplog holds."""
-    return " | ".join(r.getMessage() for r in caplog.records if r.levelname == "WARNING")
-
-
-class TestHfGpuOrder:
-    """discover.hf_gpu_order: the GPUs an HF load must see, in the listed order."""
-
-    @pytest.fixture(autouse=True)
-    def _torch_numbering(self):
-        with mock.patch.object(discover, "_native_gpu_index_space_is_opaque",
-                               return_value=False):
-            yield
-
-    @pytest.mark.parametrize("listed, expected", [
-        ([3, 1], [3, 1]),
-        ([3, 1, 4, 0], [3, 1, 4, 0]),
-        ([1, 3], None),
-        ([3], None),
-        ([3, 9], None),
-        ([3, 9, 1], [3, 1]),
-        (None, None),
-    ])
-    def test_the_listed_order_when_it_is_not_by_number(self, listed, expected):
-        cfg = {"gpu_split_indices": listed}
-        assert discover.hf_gpu_order(cfg, gpus=_torch_reading(_IDLE)) == expected
-
-    def test_nvidia_smi_numbers_give_no_order_and_say_so(self, caplog):
-        readings = [dict(g, numbering=discover.GPU_NUMBERING_NVIDIA_SMI)
-                    for g in _torch_reading(_IDLE)]
-        assert discover.hf_gpu_order({"gpu_split_indices": [3, 1]}, gpus=readings) is None
-        assert "nvidia-smi numbers the GPUs its own way" in _warnings(caplog)
-        assert "[3, 1]" in _warnings(caplog)
-
-    def test_a_vulkan_or_sycl_build_gives_no_order_and_says_so(self, caplog):
-        with mock.patch.object(discover, "_native_gpu_index_space_is_opaque",
-                               return_value=True):
-            assert discover.hf_gpu_order({"gpu_split_indices": [3, 1]},
-                                         gpus=_torch_reading(_IDLE)) is None
-        assert "numbers the GPUs its own way" in _warnings(caplog)
-
-    def test_a_stale_reading_or_a_missing_gpu_says_so(self, caplog):
-        with mock.patch.object(discover, "list_gpus",
-                               return_value=([], discover.GPU_PROBE_TIMEOUT)):
-            assert discover.hf_gpu_order({"gpu_split_indices": [3, 1]}) is None
-        assert "no fresh GPU reading" in _warnings(caplog)
-        caplog.clear()
-        assert discover.hf_gpu_order({"gpu_split_indices": [9, 3]},
-                                     gpus=_torch_reading(_IDLE)) is None
-        assert "[9] are not detected" in _warnings(caplog)
-
-    @pytest.mark.parametrize("listed", [[1, 3], [3], None])
-    def test_a_list_by_number_or_none_says_nothing(self, caplog, listed):
-        assert discover.hf_gpu_order({"gpu_split_indices": listed},
-                                     gpus=_torch_reading(_IDLE)) is None
-        assert caplog.text == ""
-
-
 class _MP:
     devices = None
     tensor_split = None
@@ -588,7 +570,7 @@ class TestSelectorNumbering:
         with _box(readings, _llama_cards()):
             for cfg in ({"gpu_split_indices": [1, 2]},
                         {"gpu_split_indices": None, "main_gpu_index": 1}):
-                devices, reason = discover.gguf_split_devices(cfg, gpus=readings)
+                devices, reason = discover.gguf_split_devices(cfg, gpus=readings, least=1)
                 assert devices is None and "cannot be matched" in reason, cfg
             devices, reason = discover.gguf_split_devices(
                 {"gpu_split_indices": None}, gpus=readings)
@@ -808,8 +790,7 @@ class TestBackendLoad:
         cfg = dict(load_config(), gpu_split_indices=None, gpu_split_ratios=None,
                    main_gpu_index=1, ctx_auto=False)
         params = self._load(self._backend(tmp_path), readings, _llama_cards(), cfg)
-        assert len(params["gpu_devices"]) == 3
-        assert params["main_gpu"] == _LLAMA_BUSES.index(0x10)
+        assert [d["device_id"] for d in params["gpu_devices"]] == ["0000:10:00.0"]
         cfg = dict(cfg, gpu_split_indices=[1, 2], main_gpu_index=None)
         params = self._load(self._backend(tmp_path), readings, _llama_cards(), cfg)
         assert {d["device_id"] for d in params["gpu_devices"]} == \

@@ -6,7 +6,7 @@
 "use strict";
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
-import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
+import { addMessageRow, chat, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast, pageHolds } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
@@ -15,9 +15,9 @@ import { TOOLS, argRow, diffFiles, drawStep, foldSteps, newAnswer, newStep, newS
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
-import { pageText } from "./remedies.js";
+import { mayDo, pageText } from "./remedies.js";
 import { appendSearchOffer, openServicesWindow, searchTrouble, searchWordsLines } from "./search-services.js";
-import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
+import { composerEnterToSend, refuseWithoutModel, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
 import { followWhenHidden } from "./watch.js";
 
@@ -2392,6 +2392,13 @@ $("coder-file").addEventListener("change", (e) => {
   e.target.value = "";
 });
 
+/** True, after a toast, when *s* is answered by this LocaLM's active model and
+ *  there is none. False for a key that may not see which model is loaded. */
+function _refuseWithoutActiveModel(s) {
+  return (chat.allowed || mayDo("readModels")) && isLocalEngineSession(s.info) && !s.info.model
+    && refuseWithoutModel({ waits: false });
+}
+
 export async function sendCoderTask() {
   const s = activeSession();
   const input = $("coder-input");
@@ -2404,6 +2411,8 @@ export async function sendCoderTask() {
     handleSlashSubmit(text, (c, a) => execCoderCommand(c, a), input);
     return;
   }
+
+  if (_refuseWithoutActiveModel(s)) return;
 
   // Attached file contents go first so the agent reads them before the task
   let payload = text || "Read the attached file(s).";
@@ -3288,6 +3297,7 @@ export async function estimateCoderTask() {
   if (!s) { toast(t("coder.session.none"), true); return; }
   const text = $("coder-input").value.trim();
   if (!text) { toast(t("coder.estimate.needText"), true); return; }
+  if (_refuseWithoutActiveModel(s)) return;
   const btn = $("coder-estimate");
   btn.disabled = true;
   try {

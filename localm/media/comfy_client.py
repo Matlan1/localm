@@ -1295,6 +1295,34 @@ def _derive_workdir_from_cmd(launch_cmd: str) -> Optional[str]:
     return None
 
 
+_LAUNCHER_READ_BYTES = 256 * 1024
+_COMMENT_LINE = re.compile(r"\s*(#|::|@?rem\b)", re.I)
+
+
+def _names_a_card(launch_cmd: str, workdir: Optional[str]) -> bool:
+    """Whether the start command of a ComfyUI, or a script it starts (a path of its own or in
+    *workdir*), names a card for it outside comment lines: ``--cuda-device``, ``--default-device`` or
+    CUDA_VISIBLE_DEVICES."""
+    import shlex
+
+    from localm.debuglog import logger
+    text = launch_cmd
+    try:
+        words = (cmdline.split_windows_rules(cmdline.windows_line(launch_cmd)) or [] if os.name == "nt"
+                 else shlex.split(launch_cmd))
+    except ValueError:
+        words = launch_cmd.split()
+    for word in words:
+        if word.lower().endswith((".bat", ".cmd", ".sh")):
+            try:
+                with open(Path(workdir or ".") / word, "rb") as f:
+                    script = f.read(_LAUNCHER_READ_BYTES).decode("utf-8", "replace")
+                text += "\n".join(line for line in script.splitlines() if not _COMMENT_LINE.match(line))
+            except OSError as e:
+                logger.debug("the ComfyUI start script %s could not be read: %s", word, e)
+    return any(name in text for name in ("--cuda-device", "--default-device", "CUDA_VISIBLE_DEVICES"))
+
+
 # Common ComfyUI launcher scripts, in priority order. A user's own
 # launch-comfyui.* (the convention from the ComfyUI + ZLUDA community) is
 # preferred over the stock launcher, so localm uses the setup the user already
@@ -1458,6 +1486,11 @@ def func_shim_enabled(cfg: Optional[dict] = None) -> bool:
 COMFY_MIOPEN_FIND_MODE = "FAST"
 
 
+def _discover():
+    from localm import discover
+    return discover
+
+
 def comfy_child_env(cfg: Optional[dict] = None) -> dict:
     """The environment for a ComfyUI process localm SPAWNS. Starts from the AMD/ROCm
     launch env (or the inherited env), and layers on three things when they apply:
@@ -1479,8 +1512,7 @@ def comfy_child_env(cfg: Optional[dict] = None) -> dict:
 
     shown = None
     try:
-        from localm.discover import comfy_env
-        shown = comfy_env(cfg)
+        shown = _discover().comfy_env(cfg)
     except Exception as e:
         # Do NOT silently spawn with no device: the swap gate reads combined free
         # VRAM while the model lands on one card. The launch is not failed over it -
@@ -2438,6 +2470,34 @@ def push_not_running(job, said: str) -> None:
                              owner_only=_OWNER_FACTS))
 
 
+# api_url -> the choice of cards (card_use.choice) the ComfyUI launched there by this process has, None
+# when its start command names a card itself.
+_launched_choice: dict[str, Optional[tuple]] = {}
+
+
+def _cards_moved(api_url: str) -> bool:
+    """Whether the ComfyUI localm launched at *api_url* has other cards than the ones chosen now and
+    is idle: no other media job of this process runs and its queue is empty. One launched by a localm
+    process that has ended (``comfy_launch_record``) is then taken over by this one."""
+    from localm import card_use
+    from localm.media import comfy_launch_record as rec
+    from localm.vram import other_media_jobs
+    since, record = _launched_choice.get(api_url), None
+    if spawned_pid(api_url) is None:
+        record = rec.read_record(api_url)
+        since = None if record is None or rec.owner_alive(record) else record.get("cards")
+    if not (card_use.moved(since) and other_media_jobs() == 0 and _comfy_queue_lists(api_url) == (False, False)
+            and other_media_jobs() == 0):       # one that began while the queue was read
+        return False
+    if record is not None:
+        state, handle = rec.adopt(record)
+        if state != rec.MATCH or handle is None:
+            return False
+        _remember_spawned(api_url, handle)
+        _launched_choice[api_url] = since
+    return True
+
+
 def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
                  wait_seconds: Optional[int] = None,
                  launch_cmd: Optional[str] = None,
@@ -2453,6 +2513,9 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
     *launch_cmd* / *workdir* let a caller pass per-plugin config; when not given
     they fall back to the global ``comfy_launch_cmd`` / ``comfy_workdir`` config
     keys (kept for callers not yet migrated to per-plugin config).
+
+    A ComfyUI localm launched that is idle is started again once other graphics cards
+    were chosen (``_cards_moved``).
 
     Returns (ok, message); the message explains what to configure when
     nothing could be launched, and is a ``ComfyNotRunning`` whenever ok is False.
@@ -2470,7 +2533,7 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
                 pass
 
     api_url = (api_url or default_api_url()).rstrip("/")
-    if comfy_device_error(api_url) is None:
+    if comfy_device_error(api_url) is None and not _cards_moved(api_url):
         if is_comfy_confirmed(api_url):
             return True, _running_note(api_url)
         if _comfy_alive(api_url):
@@ -2488,7 +2551,8 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
         if device_error is not None and spawned_pid(api_url) is None:
             clear_comfy_device_error(api_url)
             device_error = None
-        if device_error is None and (is_comfy_confirmed(api_url) or _comfy_alive(api_url)):
+        moved = _cards_moved(api_url)
+        if device_error is None and not moved and (is_comfy_confirmed(api_url) or _comfy_alive(api_url)):
             mark_comfy_alive(api_url)
             return True, "ComfyUI is running."
         spent = 0.0
@@ -2496,13 +2560,21 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
             recovery_started = time.monotonic()
             if device_error is not None:
                 reason = f"a job hit a GPU error: {device_error}"
+            elif moved:
+                reason = ""
             else:
                 reason = comfy_failure_detail(api_url, timeout=_RECOVERY_PROBE_S)
                 if reason is None:
                     mark_comfy_alive(api_url)
                     return True, "ComfyUI is running."
-            _say(OwnerText(f"The ComfyUI localm launched stopped working ({reason}); "
-                           "restarting it.", "ComfyUI stopped working; restarting it."))
+            if moved and not reason:
+                refused = _discover().missing_cards_refusal()
+                if refused:
+                    return False, refused
+                _say("Other graphics cards were chosen, so ComfyUI starts again on them.")
+            else:
+                _say(OwnerText(f"The ComfyUI localm launched stopped working ({reason}); "
+                               "restarting it.", "ComfyUI stopped working; restarting it."))
             stopped, message = _stop_own_comfy_for_relaunch(api_url)
             if not stopped:
                 return False, message
@@ -2700,6 +2772,10 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         argv = f'cmd /d /s /c "{line}"' if cmdline.is_batch(cmdline.first_word(line)) else line
     else:
         argv = shlex.split(launch_cmd)
+    refused = _discover().missing_cards_refusal()
+    if refused:
+        return False, refused
+    cfg = load_config()     # with the numbers the chosen cards have now
     # Redirect the launcher's own stdout+stderr to a log file instead of
     # discarding them, so a ComfyUI that fails to start leaves its reason on
     # disk for the user (and for --debug-discoverable). Best-effort: fall back
@@ -2735,7 +2811,9 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     else:
         _popen_kw["start_new_session"] = True
     began = _t.time()
+    from localm import card_use
     try:
+        _launched_choice[api_url] = None if _names_a_card(launch_cmd, workdir) else card_use.choice()
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
                          env=comfy_child_env(cfg),
                          stdout=launch_out,
@@ -2745,7 +2823,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         from localm.media import comfy_launch_record
         _proc_pid = getattr(proc, "pid", None)
         _record_outcomes[api_url] = (
-            _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid))
+            _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid, _launched_choice[api_url]))
         def _ended() -> Optional[ComfyNotRunning]:
             """Why ComfyUI cannot come up when its start file has stopped, else None. Code 0 and a
             start file that left a program running say nothing: ComfyUI may still come up."""
@@ -3716,9 +3794,9 @@ def interrupt_comfy(api_url: str) -> bool:
     return ok
 
 
-def _comfy_queue_lists(api_url: str, prompt_id: str) -> Optional[tuple[bool, bool]]:
-    """``(running, pending)``: whether ``GET /queue`` lists *prompt_id* as
-    running and as pending, or None when the queue cannot be read."""
+def _comfy_queue_lists(api_url: str, prompt_id: Optional[str] = None) -> Optional[tuple[bool, bool]]:
+    """``(running, pending)``: whether ``GET /queue`` lists *prompt_id* (None: any
+    job) as running and as pending, or None when the queue cannot be read."""
     try:
         req = urllib.request.Request(_comfy_route(api_url, "/queue"))
         with _comfy_urlopen(req, timeout=10) as response:
@@ -3729,7 +3807,7 @@ def _comfy_queue_lists(api_url: str, prompt_id: str) -> Optional[tuple[bool, boo
         return None
 
     def _listed(key: str) -> bool:
-        return any(len(item) > 1 and item[1] == prompt_id
+        return any(prompt_id is None or len(item) > 1 and item[1] == prompt_id
                    for item in (queue.get(key) or []))
 
     return _listed("queue_running"), _listed("queue_pending")

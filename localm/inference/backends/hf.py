@@ -420,11 +420,13 @@ class HFBackend(BaseBackend):
         params = {"model_path": self.model_path, "device": self._device}
         if self._task != "chat":
             params["task"] = self._task
-        if self._device in (None, "cuda"):
-            from localm.discover import hf_gpu_order
-            order = hf_gpu_order()
-            if order:
-                params["gpu_order"] = order
+        if self._device in (None, "auto", "cuda"):
+            from localm.discover import torch_cards
+
+            from ._hf_worker import _torch_build
+            cards, env = torch_cards({"hip": "rocm", "cuda": "cuda"}.get(_torch_build() or ""))
+            if env:
+                params.update(cards=cards, cards_env=env)
         try:
             meta = self._runner.spawn_and_load(params, timeout=self._load_timeout_seconds())
         except RuntimeError as e:

@@ -957,9 +957,8 @@ DEFAULT_CONFIG: dict = {
     # Primary GPU device on a multi-GPU box, and the device VRAM is read from
     # unless a 1-entry gpu_split_indices names one, or the only discrete GPU
     # beside integrated ones is used (discover.resolve_load_gpu_index).
-    # None = no explicit selection (device 0). For a GGUF model it does not
-    # confine the load to that device: without gpu_split_indices llama.cpp
-    # still spreads the layers over every GPU. A stale index falls back to
+    # None = no explicit selection (device 0). Without gpu_split_indices it is
+    # the only GPU a load uses (discover.llama_settings). A stale index falls back to
     # device 0 with a logged warning, not a wrong/out-of-range GPU (see
     # discover.resolve_main_gpu_index).
     "main_gpu_index": None,

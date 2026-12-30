@@ -233,6 +233,8 @@ opt-ws      ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
 # capture group 1, so the tag must stay INSIDE group 1 or enforcement never
 # matches. The pattern must not begin with a lazy wildcard.
 TOOL_CALL_TRIGGER = r"(<tool_call>[\s\S]*)"
+# The same for Gemma 4's own call opening.
+GEMMA_CALL_TRIGGER = r"(<\|tool_call>[\s\S]*)"
 
 
 #  Tool-call grammars (Qwen3-Coder XML format)
@@ -674,8 +676,8 @@ def _literal_trigger(trigger: str) -> Optional[str]:
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str | tuple[str, ...]]:
     """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
     grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is
-    among them, else ``"<function="`` when a native_opener_trigger pattern is,
-    else None. Beside TOOL_CALL_TRIGGER, a trigger that starts at a literal
+    among them, else ``"<function="`` when a native_opener_trigger pattern is, else
+    ``"<|tool_call>"`` when GEMMA_CALL_TRIGGER is, else None. Beside TOOL_CALL_TRIGGER, a trigger that starts at a literal
     text (a model's own call opening the json format holds,
     ``tool_formats.JsonFormat.holding``) adds that text: several markers come
     as a tuple, the first one found ends the reasoning. None also when the
@@ -694,6 +696,8 @@ def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str | tuple[st
         markers.append("<tool_call>")
     elif any(t.startswith(_NATIVE_OPENER_TRIGGER_HEAD) for t in triggers):
         markers.append(NATIVE_OPENER)
+    elif GEMMA_CALL_TRIGGER in triggers:
+        markers.append("<|tool_call>")
     for t in triggers if TOOL_CALL_TRIGGER in triggers else ():
         literal = None if t == TOOL_CALL_TRIGGER else _literal_trigger(t)
         if literal is not None and literal not in markers:
