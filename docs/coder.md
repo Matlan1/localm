@@ -535,9 +535,9 @@ command = ["ruff", "check", "--quiet", "."]
 `matcher` is a regular expression for the whole tool name; `*` matches every tool. `timeout` is in seconds, 60 by default and 600 at
 most. A command written as text runs in the shell, a list runs directly.
 
-The command runs in the project folder and gets JSON on standard input: `event`, `tool`, `args`, `cwd` and `project_dir`. After the
-tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_CODER_HOOK_EVENT`, `LOCALM_CODER_TOOL` and
-`LOCALM_CODER_PROJECT_DIR` are set.
+The command runs in the project folder and gets JSON on standard input: `event`, `tool`, `args`, `cwd`, `project_dir` and
+`plan_mode`. After the tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_CODER_HOOK_EVENT`,
+`LOCALM_CODER_TOOL` and `LOCALM_CODER_PROJECT_DIR` are set.
 
 | Exit code | Before the tool | After the tool |
 |---|---|---|
@@ -547,6 +547,8 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 
 - A complaint of a `post_tool_use` hook is repeated at the end of the answer, unless the same hook has accepted the file since or the
   file is gone.
+- In [plan mode](#plan-first) the agent only reads, but the hooks you trusted run as always. `plan_mode` is then `true`, so a hook can
+  leave its work out.
 - If a project has a `pre_tool_use` hook you did not trust, the tools it matches are refused.
 - If file edits run without asking and commands do not, you are asked before each hook run, until you allow exactly this hook for the
   session. A single task without `--yes` has nobody to ask, so the hook is refused.
