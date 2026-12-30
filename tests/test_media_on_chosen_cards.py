@@ -3,6 +3,7 @@
 
 import json
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,7 @@ MODELS = server.ModelSet("t", "d", "v")
 def cards(monkeypatch):
     """``cards(free per card in GB, uuids=True, **choice)``: a computer with these equal NVIDIA cards."""
     monkeypatch.setattr(card_use, "_entered", False)
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
     for name in (CUDA, HIP):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
