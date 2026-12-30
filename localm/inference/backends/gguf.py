@@ -1201,8 +1201,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             return None
         from localm.discover import GpuSplitConfigError, chosen_cards
         try:
-            cards = chosen_cards(gpus=getattr(self, "_sizing_gpus", None) or None,
-                                 main_alone=self._MAIN_GPU_ALONE)
+            cards = chosen_cards(gpus=getattr(self, "_sizing_gpus", None) or None)
         except GpuSplitConfigError:
             return None
         if self._load_path is None:
