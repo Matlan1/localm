@@ -1100,7 +1100,8 @@ class GGUFEmbedder:
                  n_ctx: Optional[int] = None,
                  pooling_type: object = _POOLING_DEFAULT,
                  gpu_split_ratios: Optional[list] = None,
-                 main_gpu: Optional[int] = None) -> None:
+                 main_gpu: Optional[int] = None,
+                 gpu_devices: Optional[list] = None) -> None:
         from localm.inference.backends.llamacpp import _api as api
         from localm.inference.backends.llamacpp._structs import (
             llama_pos, llama_seq_id, llama_token)
@@ -1145,9 +1146,13 @@ class GGUFEmbedder:
         # llama_model_load_from_file below. VRAM preflight lives in the PARENT
         # (IsolatedEmbedder, below), not here.
         # n_gpu_layers 0: no GPU device at all (discover.apply_no_gpu).
-        from localm.discover import apply_gpu_split, apply_main_gpu, apply_no_gpu
+        # gpu_devices: exactly the cards the parent chose (discover.apply_gpu_devices).
+        from localm.discover import (apply_gpu_devices, apply_gpu_split, apply_main_gpu,
+                                     apply_no_gpu)
         if n_gpu_layers == 0:
             _devices_keepalive = apply_no_gpu(mp)
+        elif gpu_devices:
+            _devices_keepalive = apply_gpu_devices(mp, gpu_devices)
         else:
             if main_gpu is not None:
                 apply_main_gpu(mp, slot=main_gpu)
@@ -1626,6 +1631,9 @@ class IsolatedEmbedder(VramSizingMixin):
         self.active_requests = 0
         self._reload()
 
+    # With main_gpu_index as the only choice the model lies on that card alone.
+    _MAIN_GPU_ALONE = True
+
     def _preflight_vram(self) -> None:
         """Refuse a load that cannot fit BEFORE spawning a child.
 
@@ -1685,14 +1693,16 @@ class IsolatedEmbedder(VramSizingMixin):
         # child, which must not probe for it. Skipped when this embedder is
         # CPU-bound anyway (cpu_only, or zero GPU layers).
         from localm.config import load_config
-        from localm.discover import (SplitPlacement, configured_split_placement,
+        from localm.discover import (SplitPlacement, card_names, chosen_cards, configured_split_placement,
                                      default_split_main_gpu, last_gpu_reading, llama_settings,
-                                     resolve_auto_split_ratios, single_gpu_placement)
+                                     resolve_auto_split_ratios, shown_cards, single_gpu_placement)
         cpu_only = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
         auto_ratios = None
         placement = None
         main_gpu = None
-        if not cpu_only and self.n_gpu_layers != 0:
+        # The cards the person chose; None where llama.cpp divides the model over every card.
+        cards = None if cpu_only else chosen_cards(main_alone=True)
+        if not cpu_only and not cards:
             # wait_for_inflight: loads run off the event loop, so a
             # heartbeat-probe collision joins instead of declining auto into
             # the equal fallback.
@@ -1721,6 +1731,9 @@ class IsolatedEmbedder(VramSizingMixin):
             params["gpu_split_ratios"] = placement.mapping
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
+        if cards:
+            logger.info("embedder: %s goes on %s", Path(self.model_path).name, card_names(cards))
+            params["gpu_devices"], params["cards"] = shown_cards(cards)
         threads = cpu_threads.from_config(load_config())
         if threads:
             params[cpu_threads.SETTING] = threads

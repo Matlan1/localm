@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
-from localm import gpu_usage, hwdetect, linux_gpus, runtime_choice
+from localm import card_use, gpu_usage, hwdetect, linux_gpus, runtime_choice
 from localm.debuglog import logger
 
 # What the runtime of each maker reads; the first one hides the cards.
@@ -207,7 +207,10 @@ def unfit_cards(engine: Optional[Engine], *, ask: bool = False) -> list:
 
 def hide_unfit_cards(engine: Optional[Engine]) -> None:
     """Hide the :func:`unfit_cards` from this process, before it loads a library of the engine. It
-    goes by the same :func:`answer` as the plan of the load."""
+    goes by the same :func:`answer` as the plan of the load. A process that sees only the cards of its load
+    (:func:`localm.card_use.enter`) is left as it is."""
+    if card_use.entered():
+        return
     found = answer(engine, ask=True)
     if engine is not None and found.get("unfit"):
         os.environ.pop("CUDA_VISIBLE_DEVICES", None)    # HIP reads it as well

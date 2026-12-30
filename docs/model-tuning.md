@@ -205,6 +205,8 @@ localm config gpu_split_indices ""
 localm config gpu_split_ratios ""
 ```
 
+The search model, a reranker and the speech model use the cards you listed too, else the main card below, else every card.
+
 Some things run on a single card: the part of a chat model that reads images, LocaLM's own ComfyUI, and music. To choose that card:
 
 ```bash

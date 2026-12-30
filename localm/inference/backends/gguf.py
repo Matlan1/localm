@@ -1292,8 +1292,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # function-scoped imports so the resolvers stay patchable.
         # wait_for_inflight=True requires running off the event loop.
         from localm.config import load_config
-        from localm.discover import (configured_split_placement,
-                                     default_split_main_gpu, fit_main_gpu, llama_settings,
+        from localm.discover import (chosen_cards, configured_split_placement,
+                                     default_split_main_gpu, fit_main_gpu, leading_card,
+                                     llama_settings, native_backend_has_gpu, shown_cards,
                                      resolve_auto_split_ratios, resolve_gpu_split,
                                      load_gpu_total as load_gpu_total_of,
                                      single_gpu_index, single_gpu_placement)
@@ -1310,8 +1311,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         main_slot = None
         if gpu_placement is not None and gpu_placement.loads:
             placed = list(gpu_placement.loads)
-            gpu_devices = [{"slot": d.device.slot, "device_id": d.device.device_id,
-                            "units": d.units} for d in placed]
+            gpu_devices = [{"slot": d.device.slot, "index": d.device.index, "device_id": d.device.device_id,
+                            "own_number": d.device.own_number, "units": d.units} for d in placed]
             self._fit_source_index = {d.device.slot: d.device.index for d in placed}
             # The vision projector's GPU: the configured main_gpu_index when the
             # placement uses it, else the placed GPU with the most memory left.
@@ -1320,6 +1321,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                               if d.device.index == chosen_main), None)
             if main_slot is None:
                 main_slot = max(placed, key=lambda d: d.device.free - d.need).device.slot
+        elif gpu_layers != 0 and gpu_placement is None:
+            # One chosen card, or a model whose layer sizes are not known: the cards themselves,
+            # divided by their shares or free memory.
+            gpu_devices = chosen_cards(
+                gpus=vram_before if vram_before_status == GPU_PROBE_OK else None)
+            if gpu_devices:
+                main_slot = leading_card(gpu_devices)["slot"]
+                if len(gpu_devices) == 1:
+                    self.load_gpu_index = gpu_devices[0]["index"]
         saved = load_config()
         planned = llama_settings(saved, vram_before)
         configured = planned.get("gpu_split_indices")
@@ -1374,7 +1384,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # runtime with no GPU backend keeps every layer's KV cache in RAM.
         self.runtime_has_no_gpu = False
         if gpu_layers != 0:
-            from localm.discover import native_backend_has_gpu
             self.runtime_has_no_gpu = native_backend_has_gpu() is False
         if gpu_devices is not None and gpu_placement is not None:
             ctx_max = self._placement_ctx_max(gpu_placement)
@@ -1402,7 +1411,13 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         cfg = llama_settings(None, vram_before)
         _display_ratios = auto_ratios if auto_ratios else cfg.get("gpu_split_ratios")
         _pairs = resolve_gpu_split(cfg.get("gpu_split_indices"), _display_ratios)
-        if gpu_devices is not None:
+        if gpu_devices is not None and gpu_placement is None:
+            shares = sum(d["units"] for d in gpu_devices)
+            self.applied_gpu_split = {
+                "source": "pinned" if all(d["ratio"] for d in gpu_devices) else "auto",
+                "devices": [{"index": d["index"], "share": d["units"] / shares} for d in gpu_devices],
+            } if len(gpu_devices) >= 2 else None
+        elif gpu_devices is not None:
             units = sum(d.units for d in placed) or 1
             pinned = all(d.device.ratio is not None for d in placed)
             self.applied_gpu_split = {
@@ -1488,7 +1503,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
         if gpu_devices is not None:
-            params["gpu_devices"] = gpu_devices
+            # The worker sees only these cards, counted from 0 in this order.
+            seen, params["cards"] = shown_cards(gpu_devices)
+            params["gpu_devices"] = seen
+            params["main_gpu"] = next(s["slot"] for s, d in zip(seen, gpu_devices, strict=True)
+                                      if d["slot"] == main_slot)
         if self.is_diffusion:
             for key in ("diffusion_steps", "diffusion_max_tokens"):
                 value = cfg.get(key)

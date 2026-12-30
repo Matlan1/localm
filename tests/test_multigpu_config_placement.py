@@ -82,7 +82,16 @@ def _worker_writes(params, cfg, gpus):
     """``(split_mode, main_gpu, tensor_split values or None)`` the worker writes
     into llama_model_params from *params*, the way llama.py calls
     ``apply_main_gpu`` and ``apply_gpu_split``, with *cfg* as the worker's
-    config and *gpus* as its device reading."""
+    config and *gpus* as its device reading. A device list from the parent
+    (``gpu_devices``) is answered as what it amounts to: that device alone, or a
+    layer split with the units of each at its place."""
+    listed = params.get("gpu_devices")
+    if listed and len(listed) == 1:
+        return discover._LLAMA_SPLIT_MODE_NONE, listed[0]["slot"], None
+    if listed:
+        units = {d["slot"]: float(d["units"]) for d in listed}
+        return (discover._LLAMA_SPLIT_MODE_LAYER, params["main_gpu"],
+                [units.get(i, 0.0) for i in range(8)])
     class _MP:
         tensor_split = None
         split_mode = discover._LLAMA_SPLIT_MODE_LAYER
@@ -129,7 +138,6 @@ class TestConfiguredSplitInLlamaCppNumbering:
             f"tensor_split written in the wrong numbering: {values}")
         assert split_mode == discover._LLAMA_SPLIT_MODE_LAYER
         assert main_gpu == 1, "main_gpu_index=2 is llama.cpp device 1"
-        assert params["gpu_split_ratios"] == {0: 3.0, 1: 1.0}
 
     def test_automatic_shares_follow_the_renumbered_devices(self, tmp_path):
         gpus = _torch_readings((2.0, True), (30.0, False), (10.0, False))
@@ -137,10 +145,10 @@ class TestConfiguredSplitInLlamaCppNumbering:
                       main_gpu_index=None)
         b = _backend(tmp_path)
         params = _load(b, gpus, _registry(gpus), cfg)
-        split = params["gpu_split_ratios"]
+        split = {d["slot"]: d["units"] for d in params["gpu_devices"]}
         assert sorted(split) == [0, 1]
         assert split[0] == pytest.approx(3 * split[1])
-        assert "main_gpu" not in params
+        assert params["main_gpu"] == 0, "the GPU with the most free memory"
         assert b.applied_gpu_split["source"] == "auto"
         assert [d["index"] for d in b.applied_gpu_split["devices"]] == [1, 2]
 
@@ -195,12 +203,8 @@ class TestConfiguredSplitInLlamaCppNumbering:
         gpus = _torch_readings((20.0, False), (20.0, False))
         cfg = _config(gpu_split_indices=[0, 1], gpu_split_ratios=[3.0, 1.0],
                       main_gpu_index=1)
-        reads = []
-        params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg,
-                       registry_reads=reads)
-        assert params["gpu_split_ratios"] is None
-        assert "main_gpu" not in params
-        assert reads == [0], "a box without an integrated GPU needs no registry read"
+        params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg)
+        assert [d["slot"] for d in params["gpu_devices"]] == [0, 1]
         assert _worker_writes(params, cfg, gpus) == (
             discover._LLAMA_SPLIT_MODE_LAYER, 1,
             pytest.approx([3.0, 1.0, 0, 0, 0, 0, 0, 0]))
@@ -242,8 +246,7 @@ class TestConfiguredSplitInLlamaCppNumbering:
         with _box(gpus, _registry(gpus)), \
                 mock.patch("localm.config.load_config", return_value=cfg):
             IsolatedEmbedder(str(model_file))
-        assert captured["gpu_split_ratios"] == {0: 1.0, 1: 1.0}
-        assert captured["main_gpu"] == 1
+        assert [(d["slot"], d["units"]) for d in captured["gpu_devices"]] == [(0, 1.0), (1, 1.0)]
 
 
 class TestReadingsFollowTheLoadDevice:

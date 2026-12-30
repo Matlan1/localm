@@ -899,6 +899,9 @@ class VramSizingMixin:
             mem = load_device_memory_isolated()
         return int(mem[1]) if mem is not None else None
 
+    # Whether main_gpu_index as the only choice confines this model to that GPU.
+    _MAIN_GPU_ALONE = False
+
     @classmethod
     def _split_free_total_bytes(cls) -> tuple[Optional[int], Optional[int], int]:
         """``(free, total, devices)`` summed across the 2+ devices this load
@@ -906,7 +909,7 @@ class VramSizingMixin:
         budget applies and the caller must fall back to the single-device
         readings above. With no ``gpu_split_indices``, ``devices`` is 1 when
         ``discover.implicit_split_capacity`` answers for the one discrete GPU
-        left beside integrated ones.
+        left beside integrated ones, or, with ``_MAIN_GPU_ALONE``, for main_gpu_index.
 
         BOTH SPLITS COUNT. A CONFIGURED ``gpu_split_indices`` writes an
         explicit ``tensor_split`` (``discover.apply_gpu_split``). An UNSET one
@@ -968,7 +971,8 @@ class VramSizingMixin:
             cfg = load_config()
             if not cfg.get("gpu_split_indices"):
                 from localm.discover import implicit_split_capacity
-                info = implicit_split_capacity(cfg, wait_for_inflight=True)
+                alone = {"main_alone": True} if cls._MAIN_GPU_ALONE else {}
+                info = implicit_split_capacity(cfg, wait_for_inflight=True, **alone)
                 free, total = info.get("free"), info.get("total")
                 devices = info.get("devices") or 0
                 if devices < 1 or free is None or total is None:
@@ -1375,7 +1379,8 @@ class VramSizingMixin:
         cannot be matched to llama.cpp's, an unreadable model header) or this is
         the worker process. ``self._gpu_placement_unmatched`` is True when the
         GPUs or the layer sizes could not be matched and the load keeps
-        llama.cpp's default split, else False.
+        llama.cpp's default split, over the cards of gpu_split_indices when they
+        are matched (``discover.chosen_cards``), else False.
 
         The GPUs are :func:`localm.discover.gguf_split_devices`, read from
         ``self._sizing_gpus`` when the caller already holds a fresh reading. With
@@ -1423,7 +1428,8 @@ class VramSizingMixin:
         from localm.inference.backends.llamacpp._gpu_plan import PlanDevice, plan_placement
         plan_devices = [PlanDevice(slot=d["slot"], index=d["index"], name=d["name"],
                                    free=d["free"], total=d["total"],
-                                   device_id=d.get("device_id"), ratio=d.get("ratio"))
+                                   device_id=d.get("device_id"), ratio=d.get("ratio"),
+                                   own_number=bool(d.get("own_number")))
                         for d in devices]
         auto = (bool(getattr(self, "n_gpu_layers_auto", False))
                 and self.n_gpu_layers == self._DEFAULT_GPU_LAYERS)
@@ -1530,7 +1536,8 @@ class VramSizingMixin:
             plan = plan_placement(
                 [PlanDevice(slot=d["slot"], index=d["index"], name=d["name"],
                             free=d["free"], total=d["total"],
-                            device_id=d.get("device_id"), ratio=d.get("ratio"))
+                            device_id=d.get("device_id"), ratio=d.get("ratio"),
+                            own_number=bool(d.get("own_number")))
                  for d in devices],
                 units, n_gpu_layers=units.n_layer + 1,
                 n_cpu_moe=(int(getattr(self, "n_cpu_moe", 0) or 0)

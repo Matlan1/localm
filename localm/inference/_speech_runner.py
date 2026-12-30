@@ -115,13 +115,16 @@ def _runner_main(req_q, resp_q, cancel, crash_trace_path=None) -> None:
 
         if name == "load":
             params = dict(payload or {})
+            cards = params.pop("cards", None)
             if params.pop("cpu_only", False):
                 os.environ["HIP_VISIBLE_DEVICES"] = "-1"
                 os.environ["ROCR_VISIBLE_DEVICES"] = "-1"
                 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-            from localm import cpu_threads
+                cards = None
+            from localm import card_use, cpu_threads
             cpu_threads.configure(params.pop(cpu_threads.SETTING, 0))
             try:
+                card_use.enter(cards)
                 from localm.inference.backends.llamacpp.mtmd_gen import SpeechSynthesizer
                 synth = SpeechSynthesizer(**params)
                 resp_q.put(("ok", {

@@ -908,8 +908,12 @@ class TestOneGpuWhenOnlyOneFits:
             self, tmp_path, specs, index, slot):
         gpus = _torch_readings(*specs)
         b, params = self._one_entry_load(tmp_path, gpus, _registry(gpus), index)
-        assert params["gpu_split_ratios"] == {slot: 1.0}
-        assert _worker_view(params) == (discover._LLAMA_SPLIT_MODE_NONE, slot, None)
+        if sum(not inside for _, inside in specs) > 1:
+            assert [d["slot"] for d in params["gpu_devices"]] == [slot]
+            assert params["gpu_split_ratios"] is None and params["main_gpu"] == slot
+        else:
+            assert params["gpu_split_ratios"] == {slot: 1.0}
+            assert _worker_view(params) == (discover._LLAMA_SPLIT_MODE_NONE, slot, None)
         assert b.applied_gpu_split is None
 
     @pytest.mark.parametrize("case", ["integrated-gpu-unproven", "runtime-differs"])
