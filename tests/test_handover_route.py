@@ -88,6 +88,18 @@ def test_it_goes_with_the_key_that_gave_it(client):
     assert list(client.app.state.handover) == [mine]
 
 
+def test_an_owner_session_keeps_it_when_the_owner_key_is_changed(client, monkeypatch):
+    from localm import sessions
+    old = auth._hash_key(OWNER)
+    sessions.create(scopes=[S.ADMIN], key_hash=old, owner_key_minted=True)
+    assert _keep(client).status_code == 200
+
+    monkeypatch.setenv("LOCALM_API_KEY", "the-new-owner-key-0123456789abcdef")
+
+    assert handover._key_gone(old) is False
+    assert handover._key_gone("0" * 64) is True      # a hash nothing stands for
+
+
 def test_it_goes_after_its_time(client, monkeypatch):
     monkeypatch.setattr(handover, "KEEP_S", 0.05)
     ident = _keep(client).json()["id"]

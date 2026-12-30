@@ -34,7 +34,7 @@ let _mediaChanged = false;
 function _noteChange(e) {
   const node = e.target;
   if (!e.isTrusted || !node.matches || !node.matches("input, textarea, select")) return;
-  if (node.id === "chat-input" || _BOXES.includes(node.id) || /search|filter/i.test(node.id)) return;
+  if (node.id === "chat-input" || _BOXES.includes(node.id) || /search|filter|query|cmdk|^key-gate/i.test(node.id)) return;
   if (node.closest(_MEDIA_VIEWS)) { _mediaChanged = true; return; }
   if (node.closest("#view-settings, #params")) return;
   if (node.matches(_TEXT_FIELDS)) _typed.add(node);
@@ -49,6 +49,7 @@ export function wouldLose() {
   if (_UNSAVED_BOXES.some((id) => $(id) && $(id).value.trim())) return true;
   for (const node of _typed) {
     if (!node.isConnected) continue;
+    if (node.closest("#modal") && $("modal").style.display === "none") continue;
     if (node.type === "file") {
       if (node.files && node.files.length) return true;
     } else if (node.value && node.value !== node.defaultValue) return true;
@@ -57,37 +58,54 @@ export function wouldLose() {
 }
 
 /** Give the server what only this tab holds. True when a reload now loses
- *  nothing: the server has confirmed it, or there was nothing to give. */
+ *  nothing: the server has confirmed it, or there was nothing to lose. */
 async function _handOver() {
+  let holds = true;
   try {
+    // An earlier hand-over this page has not taken back yet keeps its id.
+    if (sessionStorage.getItem(HANDOVER_KEY)) return false;
     const held = tabChatState(await flushDrafts());
     const boxes = {};
     for (const id of _BOXES) if ($(id) && $(id).value) boxes[id] = $(id).value;
     if (!held && !Object.keys(boxes).length) return true;
+    holds = !!(held?.holds || Object.keys(boxes).length);
     if (SHELL_TOKEN && window.renewShellToken) await window.renewShellToken(SHELL_TOKEN);
     const r = await fetch("/api/handover", {
       method: "POST", headers: authHeaders(), body: JSON.stringify({ chat: held, boxes }),
     });
-    if (!r.ok) return false;
+    if (!r.ok) return !holds;
     sessionStorage.setItem(HANDOVER_KEY, (await r.json()).id);
     return true;
   } catch {
-    return false;
+    return !holds;
   }
 }
 
+let _restoring = null;
+let _leaving = null;
+
 /** Load the page anew, keeping what only this tab holds. Resolves false when the
  *  page stays as it is: it holds something that cannot be kept, the server did
- *  not take it, or the person stays with unsaved settings. */
-export async function reloadKeeping() {
-  if (wouldLose()) return false;
-  return reloadApp(async () => {
-    if (!(await _handOver())) return false;
-    // The new page, not the old cache: no second reload follows.
-    await window.resetServiceWorkerAndCaches?.();
-    return true;
-  });
+ *  not take it, or the person stays with unsaved settings. *fresh* drops the
+ *  offline cache and its worker first, for another version of LocaLM; *go*
+ *  starts the reload in place of location.reload(). */
+export function reloadKeeping({ fresh = false, go } = {}) {
+  if (!_leaving) {
+    const leave = async () => {
+      await _restoring;
+      if (wouldLose()) return false;
+      return reloadApp(async () => {
+        if (!(await _handOver())) return false;
+        // The new page, not the old cache: no second reload follows.
+        if (fresh) await window.resetServiceWorkerAndCaches?.();
+        return true;
+      }, go);
+    };
+    _leaving = leave().then((gone) => { if (!gone) _leaving = null; return gone; });
+  }
+  return _leaving;
 }
+window.reloadKeeping = reloadKeeping;     // index.html: a new service worker took over
 
 function _apply(held) {
   const state = held && held.chat;
@@ -96,17 +114,23 @@ function _apply(held) {
   for (const [id, text] of Object.entries(boxes)) {
     const box = $(id);
     if (!box) continue;
-    box.value = text;
+    const since = box.value !== text && box.value;     // typed since the reload: kept after it
+    box.value = since ? `${text}${box.tagName === "TEXTAREA" ? "\n" : ", "}${since}` : text;
     box.dispatchEvent(new window.Event("input", { bubbles: true }));
   }
-  return Object.entries(boxes).every(([id, text]) => $(id) && $(id).value === text)
+  return Object.entries(boxes).every(([id, text]) => $(id) && $(id).value.startsWith(text))
     && (state?.conversations || []).every((c) => chat.conversations.some((x) => x.id === c.id));
 }
 
 /** Take back what a reload handed over. The server forgets it only after this
  *  page has all of it; an answer that does not arrive whole is asked again for
  *  as long as the server keeps it. */
-export async function restoreHandover() {
+export function restoreHandover() {
+  _restoring = _restore();
+  return _restoring;
+}
+
+async function _restore() {
   let id = null;
   try { id = sessionStorage.getItem(HANDOVER_KEY); } catch { return; }
   if (!id) return;

@@ -690,15 +690,16 @@ export function onServerUnreachable(opts) {
   _knownOfRestart = _knownSentences(opts && opts.wait);
   _restartStep = (opts && opts.step) || null;
   _onlyHeard = !!(opts && opts.heard);
-  const priorVersion = opts && opts.version;
+  let priorVersion = opts && opts.version;
   let newVersion = null;
   let silentSince = 0;
   _sayNote(_restartStep ? _runningSentence() : "");
   const done = () => {
     clearInterval(_reconnectTimer);
     _reconnectTimer = null;
-    if (!_onlyHeard) _serverBack();            // back up -> clean boot handles 200/401
-    else if (priorVersion && newVersion && newVersion !== priorVersion) _loadNewVersion();
+    const changed = !!(priorVersion && newVersion && newVersion !== priorVersion);
+    if (!_onlyHeard) _serverBack(changed);     // back up -> clean boot handles 200/401
+    else if (changed) _loadNewVersion();
     else _showPageAgain();
   };
   // Asked for by this page, the server answered just now: no headline until a probe says.
@@ -736,6 +737,7 @@ export function onServerUnreachable(opts) {
       silentSince = 0;
       if (who.instance_id) {
         if (who.instance_id === priorInstanceId) {          // still the OLD process - keep waiting
+          priorVersion = priorVersion || who.version;
           if (who.restart_waiting) {
             idlePolls = 0;
             _restartStep = null;
@@ -792,15 +794,15 @@ async function _showPageAgain() {
 // A page that only heard of a restart into another version loads that version, or
 // stays as it is when that would lose something.
 async function _loadNewVersion() {
-  if (!(await reloadKeeping())) await _showPageAgain();
+  if (!(await reloadKeeping({ fresh: true }))) await _showPageAgain();
 }
 
 /** The server answers again after the reconnect overlay: reload through
  *  reloadKeeping. When the page stays (something it holds cannot be kept, or
  *  unsaved Settings edits), the
  *  page is shown again, with a renewed shell token in open mode. */
-async function _serverBack() {
-  if (await reloadKeeping()) return;
+async function _serverBack(fresh = false) {
+  if (await reloadKeeping({ fresh })) return;
   _shutdownRequested = false;
   window.__localmAskedRestart = false;
   if (SHELL_TOKEN) await renewShellToken(SHELL_TOKEN);

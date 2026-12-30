@@ -19,7 +19,7 @@ import time
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
-from localm import auth
+from localm import auth, sessions
 from localm.debuglog import logger
 from localm.inference.http_server import _require_auth, principal_id
 
@@ -34,8 +34,9 @@ MAX_HELD = 8
 def _key_gone(owner) -> bool:
     """True when the key *owner* stands for no longer works. A keystore that could
     not be read answers False."""
-    return (owner is not None and not auth.is_owner_identity(owner)
-            and auth.key_hash_live_checked(owner) is False)
+    if owner is None or auth.is_owner_identity(owner) or sessions.minted_by_owner_key(owner):
+        return False
+    return auth.key_hash_live_checked(owner) is False
 
 
 def _held(app) -> dict:

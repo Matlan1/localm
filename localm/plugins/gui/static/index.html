@@ -1908,9 +1908,14 @@
     navigator.serviceWorker.addEventListener("controllerchange", function () {
       if (swRefreshing || !swHadController) return;
       swRefreshing = true;
-      var opened = window.__localmOpenedWith;
-      if (opened && !window.location.search) window.location.replace(window.location.pathname + opened);
-      else window.location.reload();
+      var go = function () {
+        var opened = window.__localmOpenedWith;
+        if (opened && !window.location.search) window.location.replace(window.location.pathname + opened);
+        else window.location.reload();
+      };
+      // A tab that would lose something keeps its page (app/handover.js).
+      if (!window.reloadKeeping) go();
+      else window.reloadKeeping({ go: go }).then(function (gone) { swRefreshing = gone; });
     });
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js")

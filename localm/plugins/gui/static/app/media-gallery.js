@@ -13,7 +13,7 @@
 "use strict";
 
 import { lsSetScoped } from "./chat.js";
-import { $, authHeaders, confirmDanger, copyText, el, fetchImageURL, openModal, promptText, toast } from "./helpers.js";
+import { $, authHeaders, confirmDanger, copyText, el, fetchImageURL, openModal, promptText, toast, keepPage } from "./helpers.js";
 import { onLanguageReload, t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { pickDirectory } from "./picker.js";
@@ -302,6 +302,7 @@ export function createGallery(cfg) {
         const reuse = el("button", "btn-secondary", t("mediaGallery.reuseSettings"));
         reuse.title = t("mediaGallery.reuseSettingsTitle", { noun: tn(cfg.itemKey, 1) });
         reuse.onclick = () => {
+          keepPage();
           cfg.reuse(item);
           closeModal();
           toast(t("mediaGallery.reuseToast"));

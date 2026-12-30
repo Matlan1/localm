@@ -2574,6 +2574,8 @@ export function chooseAsync(title, message, choices, opts = {}) {
 /** What modules hold that a reload would lose: each function answers true while
  *  it holds something (app/handover.js). */
 export const pageHolds = [];
+/** A media page filled its fields from a gallery item: they are only in this tab. */
+export function keepPage() { pageHolds.push(() => true); }
 
 /** Reload the page. When Settings holds unsaved edits, first ask in the
  *  in-page dialog: save them and reload, discard them and reload, or stay
@@ -2582,8 +2584,9 @@ export const pageHolds = [];
  *  open and shown again when the page stays. Resolves true when the reload
  *  was started, false when the page stays. Never opens a native browser
  *  dialog. Every reload the GUI starts itself goes through here. With *keep*,
- *  the reload starts only when keep() then resolves true. */
-export async function reloadApp(keep) {
+ *  the reload starts only when keep() then resolves true. *go* starts it in
+ *  place of location.reload(). */
+export async function reloadApp(keep, go) {
   const hidden = [];
   const stay = () => {
     for (const [ov, display] of hidden) ov.style.display = display;
@@ -2613,7 +2616,8 @@ export async function reloadApp(keep) {
     }
   }
   if (keep && !(await keep())) return stay();
-  location.reload();
+  if (go) go();
+  else location.reload();
   return true;
 }
 
