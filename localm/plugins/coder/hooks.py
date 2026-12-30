@@ -18,7 +18,8 @@ Each hook gets one JSON object on stdin, ASCII-only (other characters are
 ``\\uXXXX`` escapes)::
 
     {"event": "pre_tool_use", "tool": "write_file", "args": {...},
-     "cwd": "<session folder>", "project_dir": "<folder holding .localcoder>"}
+     "cwd": "<session folder>", "project_dir": "<folder holding .localcoder>",
+     "plan_mode": false}
 
 and a ``post_tool_use`` hook also gets ``"ok"`` (whether the tool succeeded),
 ``"output"`` (the tool's output, at most _PAYLOAD_OUTPUT_CAP characters) and

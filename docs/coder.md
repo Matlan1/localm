@@ -547,8 +547,8 @@ The command runs in the project folder and gets JSON on standard input: `event`,
 
 - A complaint of a `post_tool_use` hook is repeated at the end of the answer, unless the same hook has accepted the file since or the
   file is gone.
-- In [plan mode](#plan-first) the agent only reads, but the hooks you trusted run as always. `plan_mode` is then `true`, so a hook can
-  leave its work out.
+- In [plan mode](#plan-first) the agent only reads, and the hooks you trusted still run before and after each tool it uses. `plan_mode`
+  is then `true`, so a hook can leave its work out.
 - If a project has a `pre_tool_use` hook you did not trust, the tools it matches are refused.
 - If file edits run without asking and commands do not, you are asked before each hook run, until you allow exactly this hook for the
   session. A single task without `--yes` has nobody to ask, so the hook is refused.
