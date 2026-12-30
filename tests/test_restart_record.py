@@ -149,9 +149,10 @@ def test_a_stop_of_the_new_process_also_cancels_the_record_of_the_old_instance(c
 
 
 def test_only_a_record_nothing_acts_on_is_left_over(crash_dir, sleeper):
-    live = sleeper()
+    live, gone = sleeper(), sleeper(0)
+    gone.wait(timeout=60)                                # its pid is that of no running process
     for iid, watchdog, age in (("fresh", None, 0), ("watched", live.pid, 1000), ("dead", None, 1000)):
-        _marker(crash_dir, iid)
+        _marker(crash_dir, iid, pid=gone.pid)
         record = _hand_over(crash_dir, iid, watchdog_pid=watchdog)
         data = restart_record.read(record)
         data["at"] -= age
