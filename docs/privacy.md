@@ -291,7 +291,8 @@ Saving a report does not send it. See [bug reports](#3-bug-reports-and-feedback)
 
 If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded keeps
 the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own unless
-**Keep diagnostics** is on. The freeze trace follows the mode the server started with.
+**Keep diagnostics** is on. The freeze trace stops as soon as you switch to privacy mode, and what is already in the file stays. After you switch back it is written again if the server started
+in `log` or `full` mode, else from the next start. With `LOCALM_HANG_WATCHDOG=1` it is written in every mode.
 
 ### Keep diagnostics in privacy mode
 
@@ -303,7 +304,8 @@ localm gui --keep-diagnostics
 ```
 
 For `serve` and `run`, set the environment variable `LOCALM_KEEP_DIAGNOSTICS=1`. `localm run --no-server` writes a debug log only with
-`--debug`. The debug log, crash trace and freeze trace change at the next server start, the rest at once.
+`--debug`. The debug log and crash trace change at the next server start. The freeze trace
+starts at the next server start and stops at once. The rest changes at once.
 
 ### What is in these files
 

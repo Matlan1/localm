@@ -686,3 +686,35 @@ async def test_a_real_loop_block_dumps_the_loop_thread_first_with_every_thread(
     assert not missing, f"threads without a stack in the trace: {missing}\n{text}"
     assert any('"hang-test-bystander" daemon=True' in h for h in headers), headers
     assert sum("[event loop thread]" in h for h in headers) == 1
+
+
+def test_the_watchdog_writes_nothing_once_writing_is_no_longer_allowed(tmp_path, monkeypatch):
+    from localm.inference import http_server as hs
+    trace = tmp_path / "hang.log"
+    monkeypatch.setattr(hs, "_hb_monotonic", 0.0)
+    asked = []
+    stop, thread = hs._start_hang_watchdog(
+        threshold=0.2, trace_path=trace, poll=0.05, may_write=lambda: bool(asked.append(1)))
+    try:
+        time.sleep(0.4)
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+    assert asked and not trace.exists()
+
+
+def test_a_stall_record_is_written_only_while_writing_is_allowed(tmp_path):
+    from localm.inference import http_server as hs
+    trace = tmp_path / "hang.log"
+    allowed = [False]
+    write = hs._stall_trace_writer(lambda: trace, lambda: allowed[0])
+
+    write("first")
+    assert not trace.exists()
+    allowed[0] = True
+    write("second")
+    allowed[0] = False
+    write("third")
+
+    text = trace.read_text(encoding="utf-8")
+    assert "second" in text and "first" not in text and "third" not in text
