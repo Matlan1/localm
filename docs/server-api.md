@@ -501,7 +501,9 @@ Send the assistant message with its `tool_calls` back, followed by one `tool` me
 - The arguments follow the `parameters` schema. A keyword that cannot be enforced is left out.
 - A model whose chat template teaches Qwen's form of calls (`tool_format` is `qwen3_coder_xml`) is asked for calls in that form,
   so code and quotes arrive as the model wrote them. Every other model is asked for JSON. Your program sees no difference.
-  When a parameter's name has other characters than letters, digits, `_`, `-` and `.`, that request uses JSON.
+  A request uses JSON all the same when this form cannot carry one of its tools: a parameter's name has other characters than
+  letters, digits, `_`, `-` and `.`, the schema holds the text `</parameter>`, or it is not one object with `properties` (for
+  example `anyOf` at the top).
 - **Unfinished arguments.** A model can break a call, for example with a quote it did not escape, or reach the limit inside
   one. The call then comes with `arguments` as far as they were written, which do not parse as a JSON object, and the reply
   ends with it (`finish_reason` `"tool_calls"`, or `"length"` at the limit). A program that sees this can answer with a `tool`

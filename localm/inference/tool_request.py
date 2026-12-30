@@ -360,47 +360,58 @@ def _may_be_head(text: str, head: str) -> bool:
     return text.startswith(head) and _IDENT_RE.fullmatch(name) is not None
 
 
-def _fixed_values(schema: Any, root: Any, depth: int = 0) -> Optional[list[Any]]:
+def _fixed_values(schema: Any, root: Any) -> Optional[list[Any]]:
     """The values *schema* allows when it names each of them (``enum``, ``const``, the
-    type ``null``, or a choice between such), else None."""
-    schema = resolved_schema(schema, root)
-    if not isinstance(schema, dict) or depth > 2:
-        return None
-    if "const" in schema:
-        return [schema["const"]]
-    found = schema.get("enum")
-    if isinstance(found, list) and found:
-        return found
-    if schema.get("type") == "null":
-        return [None]
-    for key in ("anyOf", "oneOf"):
-        subs = schema.get(key)
-        if isinstance(subs, list) and subs:
-            each = [_fixed_values(s, root, depth + 1) for s in subs[:_MAX_FIXED]]
-            if len(subs) <= _MAX_FIXED and all(v is not None for v in each):
-                return [v for values in each for v in values or ()]
-    return None
+    type ``null``, or a choice between such), else None. At most ``_MAX_FIXED`` parts of
+    it are read, each once."""
+    out: list[Any] = []
+    seen: set[int] = set()
+    parts = [schema]
+    while parts:
+        part = resolved_schema(parts.pop(0), root)
+        if not isinstance(part, dict):
+            return None
+        if id(part) in seen:
+            continue
+        seen.add(id(part))
+        choice = next((part[k] for k in ("anyOf", "oneOf") if isinstance(part.get(k), list)), None)
+        if "const" in part:
+            out.append(part["const"])
+        elif isinstance(part.get("enum"), list) and part["enum"]:
+            out += part["enum"]
+        elif part.get("type") == "null":
+            out.append(None)
+        elif choice and len(seen) + len(parts) + len(choice) <= _MAX_FIXED:
+            parts += choice
+        else:
+            return None
+    return out or None
 
 
 def _value_of(text: str, schema: Any, root: Any) -> Any:
     """The value written as *text*: the fixed value it spells, else typed by *schema*.
     Where the schema also allows a text, it is something else only when it is ``null``,
-    a JSON list or object, or a number or boolean spelt as JSON writes it."""
+    a JSON list or object, or a number or boolean spelt as JSON writes it. What JSON
+    cannot write (``NaN``, a number too large) stays text."""
     for value in _fixed_values(schema, root) or ():
         if _render_value(value) == text:
             return value
     types = value_types(schema, root)
-    if "string" not in types:
-        return _typed_value(text, schema, root)
     if types == ["string"]:
         return text
-    value = _typed_value(text, {"type": [t for t in types if t != "string"]})
+    if "string" in types:
+        value = _typed_value(text, {"type": [t for t in types if t != "string"]})
+    else:
+        value = _typed_value(text, schema, root)
     if isinstance(value, (list, dict)):
         try:
-            return json.loads(text)
-        except (ValueError, RecursionError):
+            json.dumps(value, allow_nan=False)
+            return value if "string" not in types else json.loads(text)
+        except (TypeError, ValueError, RecursionError):
             return text
-    return value if value != text and _render_value(value) == text else text
+    if "string" in types and _render_value(value) != text:
+        return text
+    return value
 
 
 # ------------------------------------------------------------------ grammar

@@ -276,7 +276,9 @@ def test_parameters_the_form_cannot_carry_are_asked_for_in_json(schema):
     ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "null", None),
     ({"type": ["string", "integer"]}, "007", "007"), ({"type": ["string", "integer"]}, "7", 7),
     ({"type": ["string", "number"]}, "1.10", "1.10"), ({"type": ["string", "number"]}, "NaN", "NaN"),
-    ({"type": "number"}, "1e999", "1e999"), ({"type": ["string", "array"]}, '["ls", "-l"]', ["ls", "-l"]),
+    ({"type": "number"}, "1e999", "1e999"), ({"type": "number"}, "9" * 400, int("9" * 400)),
+    ({"type": ["string", "number"]}, "9" * 400, int("9" * 400)), ({"type": "array"}, "[NaN]", "[NaN]"),
+    ({"type": ["string", "array"]}, "[1e999]", "[1e999]"), ({"type": ["string", "array"]}, '["ls", "-l"]', ["ls", "-l"]),
     ({"type": ["string", "array"]}, "[ls]", "[ls]"), ({"type": ["string", "boolean"]}, "True", "True"),
     ({"anyOf": [{"enum": ["a", "b"]}, {"type": "null"}]}, "null", None), ({"enum": ["a\n", "b"]}, "a\n", "a\n")])
 def test_a_text_stays_a_text_where_the_schema_allows_one(schema, text, value):
@@ -307,6 +309,15 @@ def test_a_schema_that_branches_again_and_again_is_read_once():
     schema = {"$defs": defs, "properties": {"x": {"$ref": "#/$defs/d0"}}}
     assert value_types({"$ref": "#/$defs/d0"}, schema) == ["integer"]
     assert one(schema, x="5")[1] == {"x": 5}
+
+
+def test_a_choice_that_names_itself_again_and_again_is_read_once(monkeypatch):
+    reads = []
+    real = tr.resolved_schema
+    monkeypatch.setattr(tr, "resolved_schema", lambda *a: reads.append(1) or real(*a))
+    schema = {"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}] * 60}}}
+    assert tr._fixed_values({"$ref": "#/$defs/a"}, schema) is None and len(reads) < 70
+    assert tr._fixed_values({"oneOf": [{"const": 1}, {"anyOf": [{"enum": ["a"]}, {"type": "null"}]}]}, {}) == [1, "a", None]
 
 
 @pytest.mark.parametrize("text", ["a</parameter>" + " " * 3000 + "b", "\n" * 3000, "<" * 3000, "</parameter" * 300])

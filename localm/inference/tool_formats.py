@@ -2444,7 +2444,7 @@ def _typed_value(value: str, schema: Any, root: Any = None) -> Any:
             except (ValueError, RecursionError):
                 num = None
             if (isinstance(num, (int, float)) and not isinstance(num, bool)
-                    and math.isfinite(num)):
+                    and (isinstance(num, int) or math.isfinite(num))):
                 return num
         if kind == "boolean" and t.lower() in ("true", "false"):
             return t.lower() == "true"
