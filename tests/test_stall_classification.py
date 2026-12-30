@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -172,14 +173,17 @@ def test_a_clock_that_was_set_proves_nothing_about_the_process(monkeypatch):
 
 def test_the_length_of_a_loop_stall_does_not_follow_the_clock(monkeypatch):
     gaps = [5.0, 5.0, 0.0]
+    steady, set_back = [1000.0], [0.0]
+    monkeypatch.setattr(sw, "time", SimpleNamespace(time=lambda: time.time() - set_back[0],
+                                                    monotonic=lambda: steady[0]))
     w = sw.StallWatch(threshold=0.4, heartbeat_gap=lambda: gaps.pop(0), loop_thread=None)
     monkeypatch.setattr(w, "_collect_loop", lambda at, seconds: {})
     w._check_loop()
     w._check_loop()
-    real = time.time
-    monkeypatch.setattr(sw.time, "time", lambda: real() - 60)
+    set_back[0] = 60.0
+    steady[0] += 2.0
     w._check_loop()
-    assert w.records()[0]["seconds"] == pytest.approx(5.0, abs=0.3)
+    assert w.records()[0]["seconds"] == 7.0
 
 
 def test_a_loop_running_python_is_the_cause_when_nothing_names_a_holder():
