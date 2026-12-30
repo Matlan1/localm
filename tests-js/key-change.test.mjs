@@ -11,12 +11,14 @@ const KEYS = [
   { id: "b", name: "laptop", scopes: ["coder:full"], can_chat: false },
 ];
 
-async function open({ isOwner = true, status = 200, answer = {}, entries = 12 } = {}) {
+async function open({ isOwner = true, status = 200, answer = {}, entries = 12, memory = true } = {}) {
   const sent = [], keys = KEYS.map((k) => ({ ...k }));
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url), method = (opts.method || "GET").toUpperCase();
     if (method !== "GET") sent.push([method, u, JSON.parse(opts.body || "null")]);
-    if (u.endsWith("/memory")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries }) };
+    const plain = (body) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => body });
+    if (u === "/api/capabilities") return plain({ plugins: [{ name: "memory", active: memory }] });
+    if (u.endsWith("/memory")) return plain({ entries });
     const patched = method === "PATCH" && u.startsWith("/v1/keys/");
     const data = u === "/v1/keys" && method === "GET"
       ? { keys, is_owner: isOwner, presets: [] } : patched ? answer : { models: [], active: "" };
@@ -25,6 +27,7 @@ async function open({ isOwner = true, status = 200, answer = {}, entries = 12 } 
   } });
   for (let i = 0; !window.__localmModelsReady && i < 400; i++) await new Promise((r) => setTimeout(r, 5));
   await window.__localmModelsReady;
+  await window.refreshPluginCommands?.();
   await window.refreshKeysPanel();
   window.scrolled = 0;
   window.Element.prototype.scrollIntoView = () => { window.scrolled++; };
@@ -145,12 +148,14 @@ test("whose memory a key uses is chosen, saved and shown", async () => {
   assert.equal(p.all.find(([m, u]) => m === "POST" && u === "/v1/keys")[2].memory, "owner");
 });
 
-test("the choice is gone for an admin key and for who is not the owner", async () => {
+test("the choice is gone for an admin key, for who is not the owner and while Memory is off", async () => {
   const p = await open();
   assert.deepEqual([p.el("key-memory-block").hidden, p.el("key-memory-forget").hidden], [false, true]);
   p.box("admin").click();
   assert.equal(p.el("key-memory-block").hidden, true);
-  assert.equal((await open({ isOwner: false })).el("key-memory-block").hidden, true);
+  for (const how of [{ isOwner: false }, { memory: false }]) {
+    assert.equal((await open(how)).el("key-memory-block").hidden, true);
+  }
 });
 
 test("what a key remembered is deleted only after a yes that names key and number", async () => {

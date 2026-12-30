@@ -6236,8 +6236,9 @@ def caller_recorder(recorder, request: Request):
     mode. Returns a :class:`localm.audit.CallerRecorder`, which knows whether the
     request comes from another program's web page (:func:`other_page`) and whether the
     coding agent sent it, for any caller, and whose memory learns from it (``auth.memory_of``)."""
-    from localm.audit import CLIENT_ID_HEADER, key_code
+    from localm.audit import CLIENT_ID_HEADER
     from localm.auth import memory_of
+    from localm.memory import key_code
     coder = (request.headers.get(CLIENT_ID_HEADER) or "").strip().lower() == "coder"
     return recorder.for_caller(*_owner_caller_headers(request), other_page=other_page(request), coder=coder,
                                by=key_code(memory_of(memory_principal(request))))

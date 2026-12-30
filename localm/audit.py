@@ -511,13 +511,6 @@ def diagnostics_allowed(*, private_request: bool = False) -> bool:
 #  NullAuditLog  (privacy mode - no-op)
 # ---------------------------------------------------------------------------
 
-def key_code(key_hash: Optional[str]) -> str:
-    """What a line of a session log names the memory of the key with this hash by: "" for
-    the owner's (None), else the name of its file. It does not give the key away."""
-    from localm.memory.store import namespace_hash
-    return "" if key_hash is None else namespace_hash(key_hash, "chat", "")
-
-
 class NullAuditLog:
     """
     Drop-in replacement for AuditLog that writes nothing to disk.
@@ -634,7 +627,7 @@ class AuditLog:
         :func:`memory_learns` said when the message came; None asks it now. *page*: it came
         from another program's web page, and *coder*: the coding agent sent it, whose own log
         holds what the user typed. No memory reads either. *by*: whose memory learns
-        from it (:func:`key_code`)."""
+        from it (``memory.key_code``)."""
         learn = memory_learns() if learn is None else learn
         self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {}),
                              **({"again": True} if again else {}),
@@ -966,7 +959,7 @@ class CallerRecorder:
     drops both. An empty or absent *caller_mode* adds no cap; an unknown one caps
     at ``privacy``. The result is never less private than the server's mode.
     ``other_page`` says that the request comes from another program's web page, ``coder``
-    that the coding agent sent it, ``by`` whose memory learns from it (:func:`key_code`).
+    that the coding agent sent it, ``by`` whose memory learns from it (``memory.key_code``).
     """
 
     def __init__(self, recorder: SessionRecorder, client_id: Optional[str] = None,

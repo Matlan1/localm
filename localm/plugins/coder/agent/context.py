@@ -3738,9 +3738,9 @@ ws     ::= [ \t\n\r]*
 
     def _by(self) -> dict:
         """``{"by": code}`` for the session log, whose memory learns from this session
-        (``audit.key_code``), or {} for the owner's."""
-        from localm.audit import key_code
+        (``memory.key_code``), or {} for the owner's."""
         from localm.auth import memory_of
+        from localm.memory import key_code
         code = key_code(memory_of(getattr(self, "knowledge_key", None)))
         return {"by": code} if code else {}
 

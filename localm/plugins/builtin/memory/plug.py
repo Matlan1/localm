@@ -1050,7 +1050,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
     if req.messages and not said:
         return {"status": "skipped", "reason": "nothing_new", "added": 0}
     nothing_new = {"status": "ask", "reason": "already_read", "added": 0}
-    from localm.audit import key_code
+    from localm.memory import key_code
 
     def _look() -> list:
         with _one_pass(principal):
@@ -1218,7 +1218,7 @@ def _answered(reply: str) -> str:
 
 def _is_turn(rec, whose: str = "") -> bool:
     """Whether *rec*, a line of a session log, is a message or a reply the memory may read:
-    one for the memory *whose* (``audit.key_code``), not one of another program's web page
+    one for the memory *whose* (``memory.key_code``), not one of another program's web page
     (``page``) and none a server wrote for the coding agent (``coder``), whose own log holds what was typed."""
     if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
         return False
@@ -1571,29 +1571,11 @@ def skipped_because(reason: str | None) -> str:
     return f"Nothing was learned: {why}."
 
 
-_PASS_LOCKS: dict[str, _threading.RLock] = {}
-
-
 def _one_pass(principal: str | None) -> _threading.RLock:
     """Held by whoever reads conversations for the memory of *principal*, from the look at
     what is new until it is kept as read: the button, the automatic pass and a job."""
-    return _PASS_LOCKS.setdefault(str(_chat_path(principal)), _threading.RLock())
-
-
-def memory_of_key(key_hash: str, *, forget: bool = False) -> int:
-    """How many entries the key's own memory holds; with *forget* they are erased for good,
-    with everything kept beside them, and what was said up to now is not learned again. Waits
-    for a pass that learns for it. OSError naming the files that could not be erased."""
-    from localm.memory import position
-    with _one_pass(key_hash):
-        store = _chat_store(key_hash)
-        count = len(store.all())
-        if forget:
-            position.read_up_to(store.path, "logs", _LOADED_MS)
-            store.clear(include_forgotten=True)
-            if left := _chat_store(key_hash).remnants():
-                raise OSError(f"{', '.join(left)} could not be erased")
-        return count
+    from localm.memory import one_pass
+    return one_pass(_chat_path(principal))
 
 
 def _one_at_a_time(run):
@@ -1638,8 +1620,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     if not _persist_enabled():
         logger.debug("memory synthesis skipped: privacy mode active")
         return {"status": "skipped", "reason": "privacy", "added": 0}
-    from localm.memory import position, run_consolidation
-    from localm.audit import key_code
+    from localm.memory import key_code, position, run_consolidation
     store, whose = _chat_store(principal), key_code(principal)
     sessions, places, more = (conversation or "").strip()[-max_chars:], [], False
     if not sessions and again:
@@ -1803,8 +1784,8 @@ def _write_episodic_watermark(store, mtime: float, stems=(), failures=None, chat
 def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False,
                   whose: str = "", after: float = 0.0) -> str:
     """User+assistant content of ONE session file for the memory *whose*, said after *after* (ms),
-    chronological, capped (keeping the most recent turns). Assistant reasoning (<think>) is stripped so a summary never
-    ingests scratchpad. Empty when the file has no usable turns. *by_itself* leaves out what
+    chronological, capped (keeping the most recent turns). Assistant reasoning (<think>) is
+    stripped so a summary never ingests scratchpad. Empty when the file has no usable turns. *by_itself* leaves out what
     was said while the memory did not learn by itself, and the replies to it."""
     try:
         raw = path.read_text(encoding="utf-8")
@@ -2232,7 +2213,7 @@ def _request_stop() -> None:
 
 def _auto_marker(principal: str | None = None) -> Path:
     """Holds when the memory of *principal* last learned by itself."""
-    from localm.audit import key_code
+    from localm.memory import key_code
     return _memory_root() / "-".join(filter(None, (".auto_consolidate", key_code(principal))))
 
 
@@ -2372,7 +2353,7 @@ def _note_said(messages, ctx, *, at_the_end: bool = False) -> None:
     learned from: when the message comes, and once more *at_the_end* of its answer, when the
     server's log is written. Whether the memory learned by itself is said in the message
     (``learn``), as it was when it came."""
-    from localm.audit import key_code
+    from localm.memory import key_code
     try:
         if not at_the_end:
             _stay_silent(messages, key_code(_ctx_principal(ctx)))

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import localm.inference.http_server as hs
 from localm import audit, auth
 from localm.cli import main
-from localm.memory import MemoryRecord, position
+from localm.memory import MemoryRecord, key_code, position
 from localm.memory.store import MemoryStore
 from localm.plugins.builtin.jobs import runner
 from localm.plugins.builtin.jobs.store import Job
@@ -93,7 +93,7 @@ def _say(home, text, principal=None, *, name="talk", at=None):
     """A line of a session log with *text*, for the memory of *principal*."""
     at = time.time() * 1000 if at is None else at
     (home / "sessions").mkdir(exist_ok=True)
-    code = audit.key_code(principal)
+    code = key_code(principal)
     with open(home / "sessions" / f"{name}.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps({"t": at, "type": "user", "data": {"content": text, **({"by": code} if code else {})}}) + "\n")
 
@@ -103,7 +103,7 @@ def _learn(principal, **more):
 
     def complete(prompt):
         if '"facts"' not in prompt:
-            return "They talked about: " + prompt[-300:]
+            return "They talked about: " + " and ".join(w for w in ("nurse", "York") if w in prompt)
         asked.append(prompt.split("=== conversation ===\n")[-1].split("\n=== end ===")[0])
         return json.dumps({"facts": [{"fact": f, "confidence": 0.9} for w, f in FACTS.items() if w in asked[-1]]})
     plug.synthesize_memory(complete, principal=principal, **more)
@@ -192,7 +192,7 @@ def test_the_same_words_with_two_keys_are_new_to_each(home):
     _say(home, "I live in York.")
     _say(home, "I live in York.", anna)
     _learn(None)
-    assert plug._read_in_logs(plug._chat_store(anna), whose=audit.key_code(anna)) == set()
+    assert plug._read_in_logs(plug._chat_store(anna), whose=key_code(anna)) == set()
     _learn(anna)
     assert _knows(anna) == _knows(None) == {FACTS["York"]}
 
@@ -321,11 +321,8 @@ def test_only_the_owner_or_an_admin_key_chooses_and_erases(home, server):
     assert server.patch(f"/v1/keys/{key_id}", headers=_h(), json={"memory": "both"}).status_code == 400
 
 
-def test_an_unknown_key_and_memory_that_is_off_are_told(home, server, monkeypatch):
-    key_id = _key("anna")[0]
+def test_an_unknown_key_has_no_memory_to_erase(server):
     assert _memories(server, "nobody", "delete").status_code == 404
-    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: False)
-    assert "Memory is off" in _memories(server, key_id, "delete").json()["detail"]
 
 
 def test_the_choice_in_the_terminal(home):
