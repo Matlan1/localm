@@ -15,7 +15,9 @@ import pytest
 import requests
 
 import localm.netpolicy as netpolicy
-from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded
+from localm.inference import media
+from localm.inference.backends.base import VisionInputError
+from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled
 from localm.netpolicy import NetworkPolicyError, safe_fetch, safe_fetch_bytes
 from tests._net_config import set_config
 
@@ -1260,3 +1262,64 @@ class TestSessionFor:
         monkeypatch.setattr("socket.getaddrinfo", resolve)
         with pytest.raises(netpolicy.UnresolvableHost):
             netpolicy._session_for("http:///x")
+
+
+class _SlowRaw:
+    """A body that brings one byte at a time, *every* seconds apart, *pieces* times."""
+
+    def __init__(self, every, pieces=10_000):
+        self.every, self.left = every, pieces
+
+    def read1(self, amt, decode_content=True):
+        if not self.left:
+            return b""
+        self.left -= 1
+        time.sleep(self.every)
+        return b"x"
+
+
+def _slow(monkeypatch, raw):
+    def respond(url, kw):
+        resp = _Resp(headers={"Content-Type": "image/png"})
+        resp.raw = raw
+        return resp
+    _transport(monkeypatch, respond)
+    monkeypatch.setattr(netpolicy, "STALL_WINDOW_S", 0.2)
+
+
+class TestAStalledBody:
+    def test_a_body_that_trickles_is_given_up(self, monkeypatch):
+        _slow(monkeypatch, _SlowRaw(0.05))
+
+        with pytest.raises(ReadStalled):
+            netpolicy.safe_fetch_bytes("https://example.com/a.png", stall=True)
+
+    def test_without_stall_a_slow_body_is_read_to_the_end(self, monkeypatch):
+        _slow(monkeypatch, _SlowRaw(0.05, pieces=8))
+
+        _url, _type, body = netpolicy.safe_fetch_bytes("https://example.com/a.png", cancelled=lambda: False)
+
+        assert body == b"x" * 8
+
+    def test_a_slow_body_that_brings_enough_is_kept(self, monkeypatch):
+        _slow(monkeypatch, _SlowRaw(0.05, pieces=12))
+        monkeypatch.setattr(netpolicy, "STALL_MIN_BYTES", 2)
+
+        _url, _type, body = netpolicy.safe_fetch_bytes("https://example.com/a.png", stall=True)
+
+        assert body == b"x" * 12
+
+    def test_an_image_that_trickles_is_an_error_of_the_request(self, monkeypatch):
+        _slow(monkeypatch, _SlowRaw(0.05))
+
+        with pytest.raises(VisionInputError, match="less than 1024 bytes"):
+            media.decode_image_url("https://example.com/a.png")
+
+    def test_an_image_is_given_up_when_the_asker_is_gone(self, monkeypatch):
+        raw = _SlowRaw(0.05)
+        _slow(monkeypatch, raw)
+
+        with pytest.raises(VisionInputError, match="cancelled"):
+            media.decode_image_url("https://example.com/a.png", cancelled=lambda: raw.left < 9_998)
+
+        assert raw.left > 9_990

@@ -127,7 +127,7 @@ def register(app: FastAPI, ctx) -> None:
         # keyword, so a single `timeout=` binds to the wrapper and leaves the
         # fetch on its own default.
         def _fetch():
-            return netpolicy.safe_fetch_bytes(url, max_bytes=_MAX_BYTES)
+            return netpolicy.safe_fetch_bytes(url, max_bytes=_MAX_BYTES, stall=True)
 
         try:
             _final, content_type, body = await run_in_threadpool_bounded(
