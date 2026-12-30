@@ -12,10 +12,9 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
 from typing import Any, Optional
 
-from localm.inference import gbnf
+from localm.inference import gbnf, gemma_call, gemma_form
 from localm.inference.json_schema_grammar import (
     _FORMATS, _PRIMITIVES, SchemaGrammarError, _Compiler, _without_keyword, literal,
     loosen_schema,
@@ -28,8 +27,9 @@ from localm.inference.tool_calling import (
 from localm.inference.tool_formats import (
     QWEN3_CODER_XML, _permutations, _render_value, _typed_value, resolved_schema, value_types,
 )
+from localm.inference.tool_params import fixed_values, params_of
 from localm.model_manager.capabilities import (
-    TOOL_FORMAT_QWEN3_CODER_XML, engine_tool_format,
+    TOOL_FORMAT_GEMMA4, TOOL_FORMAT_QWEN3_CODER_XML, engine_tool_format,
 )
 
 _FN_OPEN = "<function="
@@ -43,8 +43,18 @@ _FN_HEAD_RE = re.compile(rf"<function=({_IDENT})>")
 _PARAM_HEAD_RE = re.compile(rf"<parameter=({_IDENT})>")
 # The longest opening of a function or parameter that is still incomplete.
 _MAX_HEAD = len(_PARAM_OPEN) + 65
-_MAX_FIXED = 64
 _QUOTE = '"\\""'     # a quote in a grammar
+
+
+# What stands before the tools and after the form of a call in a form of the model's own.
+_OWN_HEAD = [
+    "# Your tools", "",
+    "You can look things up and do things for the user by calling these functions, one per "
+    "line in JSON:"]
+_OWN_FOOT = [
+    "",
+    "When a function can find out or do what the user asks, write the call itself, not a "
+    "sentence about it. Never make up what it would return."]
 
 
 class ToolRequest:
@@ -99,19 +109,14 @@ class QwenToolRequest(ToolRequest):
 
     def prompt(self, tools: list[Tool], choice: ToolChoice) -> str:
         return "\n".join([
-            "# Your tools", "",
-            "You can look things up and do things for the user by calling these functions, "
-            "one per line in JSON:",
-            *tool_lines(tools), "",
+            *_OWN_HEAD, *tool_lines(tools), "",
             "A call is one block in exactly this form, and several calls are several blocks:",
             QWEN3_CODER_XML.render_call("FUNCTION_NAME", {
                 "PARAMETER_NAME": "value", "ANOTHER_PARAMETER": "first line\nsecond line"}),
             "",
             "Write each value exactly as it is, without quotes around it and without escaping; "
-            "a list or an object is written as JSON. Give every required parameter.", "",
-            "When a function can find out or do what the user asks, write the call itself, not a "
-            "sentence about it. Never make up what it would return.",
-            *choice_lines(choice)])
+            "a list or an object is written as JSON. Give every required parameter.",
+            *_OWN_FOOT, *choice_lines(choice)])
 
     def write_call(self, call: dict[str, Any]) -> str:
         inner = call.get("function")
@@ -139,15 +144,56 @@ class QwenToolRequest(ToolRequest):
         return QwenCallStream([t for t in self.tools if t.name in self.names])
 
 
+class GemmaToolRequest(ToolRequest):
+    """Calls as ``<|tool_call>call:NAME{key:value,...}<tool_call|>``, each text between two
+    ``<|"|>`` tokens as it is (``gemma_call``, ``gemma_form``)."""
+
+    def prompt(self, tools: list[Tool], choice: ToolChoice) -> str:
+        return "\n".join([
+            *_OWN_HEAD, *tool_lines(tools), "",
+            "A call is one block in exactly this form, and several calls are several blocks:",
+            f"{gemma_call.OPEN}call:FUNCTION_NAME{{PARAMETER_NAME:{gemma_call.QUOTE}some text"
+            f"{gemma_call.QUOTE},ANOTHER_PARAMETER:3}}{gemma_call.CLOSE}",
+            "",
+            f"Every text stands between {gemma_call.QUOTE} and {gemma_call.QUOTE}, exactly as it "
+            "is and without escaping. Numbers, true, false and null stand alone, a list is [a,b] "
+            "and an object {key:value}. Give every required parameter.",
+            *_OWN_FOOT, *choice_lines(choice)])
+
+    def write_call(self, call: dict[str, Any]) -> str:
+        inner = call.get("function")
+        fn: dict[str, Any] = inner if isinstance(inner, dict) else call
+        name, args = fn.get("name"), whole_arguments(fn.get("arguments"))
+        if isinstance(name, str) and args is not None and _IDENT_RE.fullmatch(name):
+            text = gemma_call.render_call(name, args)
+            events = gemma_form.GemmaCallStream({name}).feed(text)
+            if (len(events) == 1 and events[0][0] == "call" and not events[0][1].broken
+                    and events[0][1].arguments == args):
+                return text
+        return _call_text(call)
+
+    def grammar(self) -> tuple[str, bool, Optional[list[str]]]:
+        grammar = gemma_form.grammar([t for t in self.tools if t.name in self.names],
+                                     self.parallel)
+        return (grammar, True, [gbnf.GEMMA_CALL_TRIGGER]) if self.choice.kind == "auto" else (
+            grammar, False, None)
+
+    def reader(self) -> ToolCallStream:
+        return gemma_form.GemmaCallStream(self.names)
+
+
 def tool_request(tools: list[Tool], choice: ToolChoice, parallel: bool = True, *,
                  tool_format: Optional[str] = None,
                  reasoning: Optional[bool] = None) -> ToolRequest:
     """The request's tools in the form of a model whose template teaches *tool_format*
     (``capabilities.TOOL_FORMATS``) and has the *reasoning* signal of that template.
-    When that form cannot carry the parameters of one of them (:func:`_carried`), the
-    whole request is in JSON; that is logged."""
-    if tool_format == TOOL_FORMAT_QWEN3_CODER_XML:
-        odd = next((t.name for t in tools if not _carried(t)), None)
+    When that form cannot carry the parameters of one of them, the whole request is in JSON; that is logged."""
+    carries = {TOOL_FORMAT_QWEN3_CODER_XML: _carried, TOOL_FORMAT_GEMMA4: gemma_form.carries}.get(
+        tool_format or "")
+    if carries is not None:
+        odd = next((t.name for t in tools if not carries(t)), None)
+        if odd is None and tool_format == TOOL_FORMAT_GEMMA4:
+            return GemmaToolRequest(tools, choice, parallel)
         if odd is None:
             return QwenToolRequest(tools, choice, parallel, opener=reasoning is False)
         _log_info("tools: the model's own call form cannot carry the parameters of %s; "
@@ -163,45 +209,10 @@ def engine_tool_request(engine: Any, tools: list[Tool], choice: ToolChoice,
     return tool_request(tools, choice, parallel, tool_format=tool_format, reasoning=reasoning)
 
 
-@dataclass(frozen=True)
-class _Params:
-    """What a tool's schema says about its parameters: those it names, the required
-    ones, the schema of any other (None when there is no other) and the whole schema,
-    which each ``$ref`` starts from."""
-
-    named: dict[str, Any]
-    required: list[str]
-    other: Any
-    root: Any
-
-    def schema(self, key: str) -> Any:
-        return self.named.get(key, self.other)
-
-
-def _params_of(parameters: Any) -> Optional[_Params]:
-    """The parameters of a tool's schema, or None when it does not name them as one
-    object (``anyOf``, ``oneOf``, ``allOf``, or no object at all)."""
-    top = resolved_schema(parameters, parameters)
-    if not isinstance(top, dict) or any(k in top for k in ("anyOf", "oneOf", "allOf", "enum", "const")):
-        return None
-    if top.get("type", "object") != "object":
-        return None
-    named = top.get("properties")
-    named = dict(named) if isinstance(named, dict) else {}
-    found = top.get("required")
-    required = [r for r in found if isinstance(r, str)] if isinstance(found, list) else []
-    for key in required:
-        named.setdefault(key, True)
-    extra = top.get("additionalProperties")
-    if extra is True or extra is None and not named:
-        extra = {}
-    return _Params(named, required, extra if isinstance(extra, dict) else None, parameters)
-
-
 def _carried(tool: Tool) -> bool:
     """Whether Qwen's form can carry the parameters of *tool*: they are one object, each
     has a name of the form, and no text of the schema holds a parameter's closing tag."""
-    params = _params_of(tool.parameters)
+    params = params_of(tool.parameters)
     return (params is not None and all(_IDENT_RE.fullmatch(key) for key in params.named)
             and _PARAM_CLOSE not in json.dumps(tool.parameters))
 
@@ -222,7 +233,7 @@ class QwenCallStream(ToolCallStream):
 
     def __init__(self, tools: list[Tool]) -> None:
         super().__init__({t.name for t in tools})
-        self._params = {t.name: _params_of(t.parameters) for t in tools}
+        self._params = {t.name: params_of(t.parameters) for t in tools}
         self._start_own()
 
     def _start_own(self) -> None:
@@ -362,36 +373,12 @@ def _may_be_head(text: str, head: str) -> bool:
     return text.startswith(head) and _IDENT_RE.fullmatch(name) is not None
 
 
-def _fixed_values(schema: Any, root: Any) -> Optional[list[Any]]:
-    """The values *schema* allows when it names each of them (``enum``, ``const``, the
-    type ``null``, or a choice between such), else None, also when it has more than
-    ``_MAX_FIXED`` parts."""
-    out: list[Any] = []
-    parts = [schema]
-    for part in parts:
-        part = resolved_schema(part, root)
-        if not isinstance(part, dict):
-            return None
-        choice = next((part[k] for k in ("anyOf", "oneOf") if isinstance(part.get(k), list)), None)
-        if "const" in part:
-            out.append(part["const"])
-        elif isinstance(part.get("enum"), list) and part["enum"]:
-            out += part["enum"]
-        elif part.get("type") == "null":
-            out.append(None)
-        elif choice and len(parts) + len(choice) <= _MAX_FIXED:
-            parts += choice
-        else:
-            return None
-    return out or None
-
-
 def _value_of(text: str, schema: Any, root: Any) -> Any:
     """The value written as *text*: the fixed value it spells, else typed by *schema*.
     Where the schema also allows a text, it is something else only when it is ``null``,
     a JSON list or object, or a number or boolean spelt as JSON writes it. What JSON
     cannot write (``NaN``, a number too large) stays text."""
-    for value in _fixed_values(schema, root) or ():
+    for value in fixed_values(schema, root) or ():
         if _render_value(value) == text:
             return value
     types = value_types(schema, root)
@@ -489,7 +476,7 @@ def _params_rule(comp: _Compiler, i: int, tool: Tool, lines: list[str], notes: l
     elif dropped:
         notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
     comp.root, comp.refs = root, {}
-    params = _params_of(tool.parameters if root is None else root)
+    params = params_of(tool.parameters if root is None else root)
     if params is None:
         raise SchemaGrammarError(f"{tool.name}: its parameters are not one object")
     rules: dict[str, str] = {}
@@ -513,7 +500,7 @@ def _params_rule(comp: _Compiler, i: int, tool: Tool, lines: list[str], notes: l
 
 def _value_rule(comp: _Compiler, schema: Any, root: Any, hint: str, compiled: bool) -> str:
     """The rule of a value of *schema* and of its end."""
-    fixed = _fixed_values(schema, root)
+    fixed = fixed_values(schema, root)
     if fixed is not None:
         return "(" + " | ".join(dict.fromkeys(literal(_render_value(v)) for v in fixed)) + ") QX-FIX"
     types = value_types(schema, root)

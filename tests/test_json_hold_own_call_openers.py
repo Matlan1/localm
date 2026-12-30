@@ -342,7 +342,7 @@ class TestTheHeldOpeningEndsTheReasoning:
 
     @pytest.mark.parametrize("fmt,marker", [
         (tf.KIMI_K2, None), (tf.HARMONY, None), (tf.LLAMA3_JSON, None),
-        (tf.QWEN3_CODER_XML, "<tool_call>")])
+        (tf.QWEN3_CODER_XML, "<tool_call>"), (tf.GEMMA4, "<|tool_call>")])
     def test_other_formats_keep_their_exit(self, fmt, marker):
         assert gbnf.think_exit_marker(True, fmt.triggers(["read_file"])) == marker
 
