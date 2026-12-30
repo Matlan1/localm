@@ -688,3 +688,100 @@ def test_generate_music_no_placement_leaves_workflow_untouched(tmp_path, monkeyp
                    and n.get("class_type") in ("SelectModelDevice", "SelectCLIPDevice",
                                                 "SelectVAEDevice")
                    for n in wf.values()), "no placement plan must mean no injection"
+
+
+# --------------------------------------------------------------------------- #
+#  Every caller of the media facade follows the setting, not only the page     #
+# --------------------------------------------------------------------------- #
+
+_FILES = {"image": "o.png", "music": "o.flac", "video": "o.mp4"}
+
+
+@pytest.fixture
+def two_cards(home, monkeypatch):
+    """Two cards ticked, the setting on, and a ComfyUI that can place the parts."""
+    from localm.media import comfy_client as cc
+    _fake_gpus(monkeypatch, (0, 6 * GB), (1, 6 * GB))
+    monkeypatch.setattr(cc, "probe_placement_capability",
+                        lambda api_url, **kw: cc.PlacementCapability(True, ["gpu:0", "gpu:1"]))
+    cfg.save_config({"comfy_gpu_placement": True, "gpu_split_indices": [0, 1]})
+
+
+def _made(monkeypatch, tmp_path, plugin, comfy=True, **kwargs):
+    """One ``generate_media`` of *plugin* with a backend that notes the order of its calls:
+    ``(what the generator was handed, message, calls)``."""
+    from importlib import import_module
+    backend = import_module(f"localm.plugins.builtin.{plugin}.backend")
+    handed, calls = {}, []
+
+    def generate(s, prompt, path, **kw):
+        calls.append("generate")
+        handed.update(kw)
+        return True, "done"
+    monkeypatch.setattr(backend, "ensure_available", lambda s, **k: calls.append("available") or (True, "ready"))
+    monkeypatch.setattr(backend, "generate", generate)
+    monkeypatch.setattr(backend, "free_vram", lambda s: True)
+    monkeypatch.setattr(backend, "supports", lambda s, name: comfy and name == "NEEDS_COMFY_SERVER")
+    ok, message, _path = backend.generate_media("p", tmp_path / _FILES[plugin], write_sidecar=False,
+                                                before_generate=lambda: calls.append("unload"), **kwargs)
+    assert ok
+    return handed, message, calls
+
+
+@pytest.mark.parametrize("plugin", list(_FILES))
+def test_each_way_in_hands_comfyui_the_cards_of_its_parts(two_cards, monkeypatch, tmp_path, plugin):
+    said = []
+    handed, message, calls = _made(monkeypatch, tmp_path, plugin, on_progress=said.append)
+
+    assert handed["placement"] == {"model": None, "clip": "gpu:1", "vae": "gpu:1"}
+    assert [t for t in said if "text encoder and VAE on gpu:1" in t] and message == "done"
+    assert calls == ["available", "unload", "generate"]
+
+
+def test_a_caller_without_progress_gets_the_notice_in_its_answer(two_cards, monkeypatch, tmp_path):
+    _handed, message, _calls = _made(monkeypatch, tmp_path, "image")
+    assert message.startswith("done\n") and "text encoder and VAE on gpu:1" in message
+
+
+@pytest.mark.parametrize("plugin", ["image", "music"])
+def test_a_backend_that_is_not_comfyui_is_told_and_gets_no_cards(two_cards, monkeypatch, tmp_path, plugin):
+    said = []
+    handed, _message, _calls = _made(monkeypatch, tmp_path, plugin, comfy=False, on_progress=said.append)
+    assert "placement" not in handed
+    assert [t for t in said if "applies to ComfyUI only" in t]
+
+
+def test_with_the_setting_off_nothing_is_handed_on_or_said(two_cards, monkeypatch, tmp_path):
+    cfg.save_config({"comfy_gpu_placement": False, "gpu_split_indices": [0, 1]})
+    said = []
+    handed, message, _calls = _made(monkeypatch, tmp_path, "image", on_progress=said.append)
+    assert "placement" not in handed and message == "done"
+    assert "ready" in said and not [t for t in said if "GPU" in t or " card" in t]
+
+
+@pytest.mark.parametrize("plugin", list(_FILES))
+def test_the_configuration_a_caller_gives_decides(two_cards, monkeypatch, tmp_path, plugin):
+    handed, _message, _calls = _made(monkeypatch, tmp_path, plugin, on_progress=lambda t: None,
+                                     config={**cfg.load_config(), "comfy_gpu_placement": False})
+    assert "placement" not in handed
+
+
+@pytest.mark.parametrize("plugin, module, name", [
+    ("image", "localm.image_gen.comfy", "generate_image"), ("music", "localm.music_gen", "generate_music"),
+    ("video", "localm.video_gen", "generate_video")])
+def test_the_comfyui_generator_itself_receives_the_cards(two_cards, monkeypatch, tmp_path, plugin, module, name):
+    from importlib import import_module
+    backend = import_module(f"localm.plugins.builtin.{plugin}.backend")
+    seen = {}
+    monkeypatch.setattr(import_module(module), name, lambda *a, **k: seen.update(k) or (True, "done"))
+    monkeypatch.setattr(backend._COMFY_REF, "ensure_available", lambda s, on_progress=None: (True, "ready"))
+    monkeypatch.setattr(backend._COMFY_REF, "free_vram", lambda s: True)
+    monkeypatch.setattr(backend._COMFY_REF, "generate", backend._comfy_generate)
+    monkeypatch.setattr(backend._COMFY_REF, "EMBEDS_OUTPUT_METADATA", False)
+    from localm.plugins import media_config
+    s = {"backend": "comfy", "api_url": "http://127.0.0.1:1", "launch_cmd": "", "workdir": "", "output_dir": ""}
+
+    ok, _message, _path = media_config.generate_media(backend, s, "p", tmp_path / _FILES[plugin], write_sidecar=True,
+                                                      on_progress=lambda t: None)
+
+    assert ok and seen["placement"] == {"model": None, "clip": "gpu:1", "vae": "gpu:1"}

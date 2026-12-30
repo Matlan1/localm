@@ -509,7 +509,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     denoise=args.get("denoise"),
                     write_sidecar=not is_privacy,
                     privacy=is_privacy,
-                    on_progress=_srv.report_progress,
+                    on_progress=_srv.report_progress if _srv.progress_asked() else None,
                 )
             return ok, message
 

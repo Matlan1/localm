@@ -758,9 +758,10 @@ class TestClientSuppliedStringsAreGuarded:
                             lambda *a, **k: (True, "up"))
         monkeypatch.setattr("localm.image_gen.comfy.free_comfy_vram",
                             lambda *a, **k: True)
-        from localm.plugins.mcpserver.server import report_progress
-        with patch("localm.image_gen.comfy.generate_image",
-                   return_value=(True, "saved")) as gen:
+        from localm.plugins.mcpserver.server import progress_to, report_progress
+        with progress_to(lambda text: None), \
+                patch("localm.image_gen.comfy.generate_image",
+                      return_value=(True, "saved")) as gen:
             _call(all_tools, "generate_image", {"prompt": "p"})
         gen.assert_called_once()
         assert gen.call_args.kwargs["on_progress"] is report_progress

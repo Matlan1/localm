@@ -519,12 +519,34 @@ def range_refusal(**kwargs) -> Optional[str]:
     return None
 
 
+# What a caller is told whose backend cannot follow the "Split media across GPUs" setting.
+PLACEMENT_NEEDS_COMFY = ("Per-component GPU placement applies to ComfyUI only; the native "
+                         "backend loads each model on one GPU.")
+
+
+def _gpu_placement(backend, s: dict, config: Optional[dict]) -> tuple[Optional[dict], str]:
+    """``(plan, notice)`` of the ``comfy_gpu_placement`` setting for one generation with *backend*:
+    the graphics card of each part of the model (``comfy_client.resolve_media_placement``) and what the
+    person is told about it. ``(None, "")`` with the setting off. ComfyUI has to answer already."""
+    if config is None:
+        from localm.config import load_config
+        config = load_config()
+    if not config.get("comfy_gpu_placement"):
+        return None, ""
+    if not backend.supports(s, "NEEDS_COMFY_SERVER"):
+        return None, PLACEMENT_NEEDS_COMFY
+    from localm.media.comfy_client import resolve_media_placement
+    plan, notice = resolve_media_placement(config, s["api_url"])
+    return plan, notice or ""
+
+
 def generate_media(backend, s: dict, prompt: str, out_path: Path, *,
-                   on_progress=None, before_generate=None,
+                   on_progress=None, before_generate=None, config: Optional[dict] = None,
                    **kwargs) -> tuple[bool, str, Path]:
     """Run one generation through a media plugin's backend facade, for any
     caller (REPL, CLI, coder tool, MCP tool): the plugin's configuration notes,
-    the backend's request refusal, ``ensure_available``, *before_generate*
+    the backend's request refusal, ``ensure_available``, the graphics cards of the
+    ``comfy_gpu_placement`` setting in *config* (None: the saved one), *before_generate*
     (e.g. unloading a chat model), ``generate`` with *kwargs* (the metadata
     strip runs inside it), and a ``free_vram`` on every exit after
     ``ensure_available``.
@@ -533,7 +555,8 @@ def generate_media(backend, s: dict, prompt: str, out_path: Path, *,
     (``prepare_for_job``). Returns ``(ok, message, path)`` where *path* is
     *out_path* with the backend's ``OUTPUT_SUFFIX`` when it declares one.
     *on_progress* receives every status line and is handed to the backend as
-    given (not passed when None). An argument outside its
+    given (not passed when None); without it the notice about the graphics cards is
+    added to *message*. An argument outside its
     :data:`REQUEST_RANGES` range (:func:`range_refusal`), a backend that cannot
     honour the request, or ``steps`` / ``clip_skip`` given without the matching
     capability, returns ``(False, <reason>, path)`` before anything is loaded."""
@@ -571,9 +594,16 @@ def generate_media(backend, s: dict, prompt: str, out_path: Path, *,
             return False, message, path
         say(message)
         try:
+            placement, notice = _gpu_placement(backend, s, config)
+            if placement:
+                kwargs["placement"] = placement
+            if notice:
+                say(notice)
             if before_generate is not None:
                 before_generate()
             ok, message = backend.generate(s, prompt, path, **progress, **kwargs)
+            if notice and on_progress is None:
+                message = f"{message}\n{notice}"
             return ok, message, path
         finally:
             backend.free_vram(s)
