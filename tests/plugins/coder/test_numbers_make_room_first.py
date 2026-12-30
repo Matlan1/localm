@@ -62,6 +62,16 @@ def test_a_read_cut_a_second_time_loses_all_our_numbers_and_none_of_the_file(pro
         assert end[1:] == text[-len(end) + 1:] and text[-len(end)].endswith(end[0]), room
 
 
+def test_the_two_ends_of_a_shortened_answer_never_overlap(proj, home):  # noqa: F811
+    from localm.inference.compact import token_meter
+    agent = _agent(proj, _Backend(16384))
+    for length in range(6400, 6500):
+        block = "a" * (length * 3 // 4 - 8) + "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n" + "b" * (length // 4 - 8)
+        agent._result_room = lambda needed, block=block: token_meter()(block) - 1
+        [short] = agent._compress_results([block])
+        assert short == block or int(short.split("[... ")[1].split(" chars")[0]) > 0, length
+
+
 def test_a_refusal_of_the_server_makes_more_room_than_the_numbers(proj, home):  # noqa: F811
     agent = _conversation(proj, 26000, True)
     assert agent._compact_after_overflow()

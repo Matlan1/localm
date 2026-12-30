@@ -2020,7 +2020,7 @@ ws     ::= [ \t\n\r]*
             line_end = block.rfind("\n", max(0, head - _LINE_NEAR), head)
             head = line_end if line_end > 0 else head
             line_start = block.find("\n", len(block) - tail - 9, len(block) - tail + _LINE_NEAR)
-            tail = len(block) - line_start - 1 if line_start > 0 else tail
+            tail = min(len(block) - line_start - 1 if line_start > 0 else tail, len(block) - head - 1)
             dropped = len(block) - head - tail
             compressed[i] = compose(
                 slice_guarded(block, 0, head),
