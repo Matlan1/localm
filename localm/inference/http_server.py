@@ -6235,10 +6235,12 @@ def caller_recorder(recorder, request: Request):
     ADMIN key or session); any other caller is recorded under the server's
     mode. Returns a :class:`localm.audit.CallerRecorder`, which knows whether the
     request comes from another program's web page (:func:`other_page`) and whether the
-    coding agent sent it, for any caller."""
-    from localm.audit import CLIENT_ID_HEADER
+    coding agent sent it, for any caller, and whose memory learns from it (``auth.memory_of``)."""
+    from localm.audit import CLIENT_ID_HEADER, key_code
+    from localm.auth import memory_of
     coder = (request.headers.get(CLIENT_ID_HEADER) or "").strip().lower() == "coder"
-    return recorder.for_caller(*_owner_caller_headers(request), other_page=other_page(request), coder=coder)
+    return recorder.for_caller(*_owner_caller_headers(request), other_page=other_page(request), coder=coder,
+                               by=key_code(memory_of(memory_principal(request))))
 
 
 def request_session_mode(request: Request):
@@ -8656,7 +8658,8 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     *transcript* is ignored."""
     from localm.audit import CallerRecorder, SessionRecorder
     whose: dict[str, Any] = {"page": getattr(audit, "other_page", False) is True,
-             **({"coder": True} if getattr(audit, "coder", False) is True else {})}
+             **({"coder": True} if getattr(audit, "coder", False) is True else {}),
+             **({"by": by} if isinstance(by := getattr(audit, "by", ""), str) and by else {})}
     if isinstance(audit, (SessionRecorder, CallerRecorder)):
         audit, transcript, _mode = audit.current()
     if audit is None:

@@ -511,6 +511,13 @@ def diagnostics_allowed(*, private_request: bool = False) -> bool:
 #  NullAuditLog  (privacy mode - no-op)
 # ---------------------------------------------------------------------------
 
+def key_code(key_hash: Optional[str]) -> str:
+    """What a line of a session log names the memory of the key with this hash by: "" for
+    the owner's (None), else the name of its file. It does not give the key away."""
+    from localm.memory.store import namespace_hash
+    return "" if key_hash is None else namespace_hash(key_hash, "chat", "")
+
+
 class NullAuditLog:
     """
     Drop-in replacement for AuditLog that writes nothing to disk.
@@ -527,14 +534,14 @@ class NullAuditLog:
         pass
 
     def user(self, content: str, mark: str = "", again: bool = False,
-             learn: bool | None = None, page: bool = False, coder: bool = False) -> None:
+             learn: bool | None = None, page: bool = False, coder: bool = False, by: str = "") -> None:
         pass
 
     def localm(self, content: str) -> None:
         pass
 
     def llm(self, content: str, tokens: int = 0, reasoning: str = "",
-            page: bool = False, coder: bool = False) -> None:
+            page: bool = False, coder: bool = False, by: str = "") -> None:
         pass
 
     def tool_call(self, name: str, args: dict) -> None:
@@ -621,34 +628,37 @@ class AuditLog:
         self._turn = turn
 
     def user(self, content: str, mark: str = "", again: bool = False,
-             learn: bool | None = None, page: bool = False, coder: bool = False) -> None:
+             learn: bool | None = None, page: bool = False, coder: bool = False, by: str = "") -> None:
         """Record what the user wrote. *mark* (``memory.position.mark``) is what the memory
         knows the whole turn by, and *again* says that it was sent before. *learn* is what
         :func:`memory_learns` said when the message came; None asks it now. *page*: it came
         from another program's web page, and *coder*: the coding agent sent it, whose own log
-        holds what the user typed. No memory reads either."""
+        holds what the user typed. No memory reads either. *by*: whose memory learns
+        from it (:func:`key_code`)."""
         learn = memory_learns() if learn is None else learn
         self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {}),
                              **({"again": True} if again else {}),
                              **({} if learn else {"learn": False}),
-                             **({"page": True} if page else {}), **({"coder": True} if coder else {})})
+                             **({"page": True} if page else {}), **({"coder": True} if coder else {}),
+                             **({"by": by} if by else {})})
 
     def localm(self, content: str) -> None:
         """Record what LocaLM itself told the model beside what the user wrote."""
         self._write("localm", {"content": content[:2000]})
 
     def llm(self, content: str, tokens: int = 0, reasoning: str = "",
-            page: bool = False, coder: bool = False) -> None:
+            page: bool = False, coder: bool = False, by: str = "") -> None:
         """Record one LLM turn. ``reasoning`` (the separated
         ``reasoning_content``, when the caller's backend/consumer provides it) is
         stored in its OWN field, never appended to ``content``, so the
-        visible-answer field stays exactly what was shown or resent. *page* and *coder*: as
+        visible-answer field stays exactly what was shown or resent. *page*, *coder* and *by*: as
         in :meth:`user`, for the answer to it."""
         self._write("llm", {
             "content": content[:2000],
             "reasoning": reasoning[:2000] if reasoning else "",
             "tokens": tokens,
             **({"page": True} if page else {}), **({"coder": True} if coder else {}),
+            **({"by": by} if by else {}),
         })
 
     def tool_call(self, name: str, args: dict) -> None:
@@ -896,9 +906,9 @@ class SessionRecorder:
 
     def for_caller(self, client_id: Optional[str] = None,
                    caller_mode: Optional[str] = None, *,
-                   other_page: bool = False, coder: bool = False) -> CallerRecorder:
+                   other_page: bool = False, coder: bool = False, by: str = "") -> CallerRecorder:
         """This recorder as seen by one request; see :class:`CallerRecorder`."""
-        return CallerRecorder(self, client_id, caller_mode, other_page=other_page, coder=coder)
+        return CallerRecorder(self, client_id, caller_mode, other_page=other_page, coder=coder, by=by)
 
 
 # Request headers a caller of the server's chat routes uses to name its surface
@@ -956,13 +966,13 @@ class CallerRecorder:
     drops both. An empty or absent *caller_mode* adds no cap; an unknown one caps
     at ``privacy``. The result is never less private than the server's mode.
     ``other_page`` says that the request comes from another program's web page, ``coder``
-    that the coding agent sent it.
+    that the coding agent sent it, ``by`` whose memory learns from it (:func:`key_code`).
     """
 
     def __init__(self, recorder: SessionRecorder, client_id: Optional[str] = None,
                  caller_mode: Optional[str] = None, *, other_page: bool = False,
-                 coder: bool = False) -> None:
-        self.other_page, self.coder = other_page, coder
+                 coder: bool = False, by: str = "") -> None:
+        self.other_page, self.coder, self.by = other_page, coder, by
         self._recorder = recorder
         self._client_id = client_id
         self._caller_mode = caller_mode

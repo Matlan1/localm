@@ -3381,7 +3381,7 @@ ws     ::= [ \t\n\r]*
             # test_a_turn_that_raises_mid_stream_still_records_to_the_audit_log.
             self._accumulate_usage()
             self._audit.llm(full, tokens=self._total_tokens,
-                            reasoning="".join(reasoning_parts))
+                            reasoning="".join(reasoning_parts), **self._by())
         return full
 
     def _call_llm(self, messages: list[dict], interactive: bool) -> str:
@@ -3486,7 +3486,7 @@ ws     ::= [ \t\n\r]*
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
                     reasoning = getattr(self.backend, "last_reasoning", "") or ""
-                    self._audit.llm(result, tokens=self._total_tokens, reasoning=reasoning)
+                    self._audit.llm(result, tokens=self._total_tokens, reasoning=reasoning, **self._by())
                     return result
             except CoderAuthError as e:
                 import os
@@ -3736,6 +3736,14 @@ ws     ::= [ \t\n\r]*
         if self._answers:
             self._add_user("\n\n".join(self._answers))
 
+    def _by(self) -> dict:
+        """``{"by": code}`` for the session log, whose memory learns from this session
+        (``audit.key_code``), or {} for the owner's."""
+        from localm.audit import key_code
+        from localm.auth import memory_of
+        code = key_code(memory_of(getattr(self, "knowledge_key", None)))
+        return {"by": code} if code else {}
+
     def _add_user(self, content: str, *said: str) -> None:
         """Add the user message *content*. *said* are the texts the person typed of it, none
         when LocaLM wrote all of it: the message keeps them (``said.words_of``), behind the
@@ -3754,7 +3762,7 @@ ws     ::= [ \t\n\r]*
         if not text.startswith("<tool_result"):
             self._note_foreign_text(text)
         for typed in message["said"] if self.parent is None else ():
-            self._audit.user(typed)
+            self._audit.user(typed, **self._by())
         rest = words_of(message, str(content))[1]
         if rest or str(content).startswith(KEEP_FIXING):
             self._audit.localm(rest or str(content))

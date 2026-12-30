@@ -17,7 +17,7 @@ import { addSimpleForms } from "../app/settings-simple.js";
 import { showView } from "../app/tabs.js";
 import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
-import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
+import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, pluginReadable, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
 import { checkText, pageText, failureText } from "../app/remedies.js";
 
@@ -1102,6 +1102,7 @@ export function syncKeyChatLine() {
   const ends = $("key-change-ends");
   if (!ends) return;
   const ticked = tickedKeyScopes();
+  $("key-memory-block").hidden = !keyMemoryIsMine || ticked.includes("admin");
   const wider = { coder: ["coder:full"], "rag:add": ["rag"], "rag:search": ["rag:add", "rag"] };
   const holds = (scope) => ["admin", scope, ...(wider[scope] || [])].some((s) => ticked.includes(s));
   ends.hidden = !changingKey
@@ -1111,6 +1112,10 @@ export function syncKeyChatLine() {
 
 /** The key whose rights the form shows, or null while the form makes a new one. */
 let changingKey = null;
+
+/** Whether the person at this page may choose and delete the memory of a key: the owner
+ *  or an admin key, while Memory is on. */
+let keyMemoryIsMine = false;
 
 function tickedKeyScopes() {
   return [...document.querySelectorAll("#key-scopes .key-scope-cb")]
@@ -1149,7 +1154,8 @@ function buildKeyBoxes() {
 
 /** What the form shows now. */
 function keyFormNow() {
-  return { name: $("key-name").value, scopes: tickedKeyScopes(), expiry: $("key-expiry").value };
+  return { name: $("key-name").value, scopes: tickedKeyScopes(), expiry: $("key-expiry").value,
+    memory: $("key-memory").value };
 }
 
 /** Shows the key *k* in the form, to be changed there; null makes it the form for a
@@ -1172,6 +1178,8 @@ export function showKeyChange(k, shown) {
   }
   expiry.value = shown ? shown.expiry : k && k.expires ? "keep" : "";
   $("key-name").value = shown ? shown.name : k ? k.name || "" : "";
+  $("key-memory").value = (shown || k || {}).memory || "own";
+  $("key-memory-forget").hidden = !k;
   const title = $("key-change-title");
   title.hidden = !k;
   title.textContent = k ? t("settings.keys.changeTitle", { name: k.name || k.id }) : "";
@@ -1195,6 +1203,7 @@ async function saveKeyChange() {
   }
   if (Number(expiry) > 0) body.expires_in = Number(expiry);
   else if (expiry === "" && k.expires) body.expires = null;
+  if ($("key-memory").value !== (k.memory || "own")) body.memory = $("key-memory").value;
   save.disabled = true;
   try {
     const r = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`, {
@@ -1212,6 +1221,27 @@ async function saveKeyChange() {
     toast(e.message, true);
   } finally {
     save.disabled = false;
+  }
+}
+
+/** Deletes what was remembered with the key in the form, once the person has said yes to
+ *  a question that names the key and how much it is. */
+async function forgetKeyMemory() {
+  const k = changingKey, url = `/v1/keys/${encodeURIComponent(k.id)}/memory`;
+  const ask = async (method) => {
+    const r = await fetch(url, { method, headers: authHeaders() });
+    const answer = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((typeof answer.detail === "string" && answer.detail) || r.statusText);
+    return answer;
+  };
+  try {
+    const { entries } = await ask("GET");
+    if (!(await confirmDangerAsync(t("settings.keys.memory.forgetTitle", { name: k.name || k.id }),
+      tn("settings.keys.memory.forgetBody", entries), t("settings.keys.memory.forget")))) return;
+    await ask("DELETE");
+    toast(t("settings.keys.memory.forgotten"));
+  } catch (e) {
+    toast(e.message, true);
   }
 }
 
@@ -1386,6 +1416,7 @@ export async function refreshKeysPanel() {
     showKeyChange(fresh || null, fresh && { ...keyFormNow(), scopes: fresh.scopes || [] });
   }
   const ownerKeys = $("key-owner-keys");
+  keyMemoryIsMine = isOwner && pluginReadable("memory");
   ownerKeys.disabled = !mayGrantOwnerKeys;
   if (ownerKeys.disabled) ownerKeys.checked = false;
   buildKeyPresets(presets, isOwner);
@@ -1404,6 +1435,9 @@ export async function refreshKeysPanel() {
       t(k.can_chat ? "settings.keys.canChat" : "settings.keys.cannotChat")));
     if (k.owner_provider_keys) {
       row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.ownerKeysTag")));
+    }
+    if (k.memory === "owner") {
+      row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.memory.tag")));
     }
     if (k.own_provider_keys === null) {
       row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.ownUnread")));
@@ -1452,11 +1486,14 @@ export async function refreshKeysPanel() {
     }
     const rm = el("button", "btn-secondary", t("settings.keys.revokeButton"));
     rm.onclick = () => {
+      const forget = document.createElement("input");
+      forget.type = "checkbox";
+      forget.id = "key-forget-too";
       confirmDanger(t("settings.keys.revokeConfirmTitle", { name: k.name || k.id }),
         t("settings.keys.revokeConfirmBody"), t("settings.keys.revokeButton"), async () => {
           let d;
           try {
-            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}?last_key=ask`,
+            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}?last_key=ask${forget.checked ? "&forget=true" : ""}`,
                             { method: "DELETE", headers: authHeaders() });
           } catch { toast(t("settings.keys.revokeFailedToast"), true); return; }
           if (d.ok) {
@@ -1474,6 +1511,10 @@ export async function refreshKeysPanel() {
             ? t(demands === "setting" ? "settings.keys.lastKey" : "settings.keys.lastKeyEnvironment")
             : (typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
         });
+      if (!keyMemoryIsMine) return;
+      const line = el("label", "key-owner-keys");
+      line.append(forget, el("span", "", t("settings.keys.memory.forgetToo")));
+      $("modal-body").querySelector(".actions").before(line);
     };
     row.appendChild(rm);
     list.appendChild(row);
@@ -1481,6 +1522,7 @@ export async function refreshKeysPanel() {
 
   $("key-change-save").onclick = saveKeyChange;
   $("key-change-cancel").onclick = () => showKeyChange(null);
+  $("key-forget").onclick = forgetKeyMemory;
   $("key-create").onclick = async () => {
     const name = ($("key-name").value || "").trim();
     if (!name) { toast(t("settings.keys.enterNameToast"), true); return; }
@@ -1497,6 +1539,7 @@ export async function refreshKeysPanel() {
     const ttl = Number(($("key-expiry") || {}).value || 0);
     if (ttl > 0) body.expires_in = ttl;   // server computes the deadline (its own clock)
     if (ownerKeys.checked) body.owner_provider_keys = true;
+    if (!$("key-memory-block").hidden && $("key-memory").value === "owner") body.memory = "owner";
     let r;
     try {
       r = await fetch("/v1/keys", {
@@ -1512,6 +1555,7 @@ export async function refreshKeysPanel() {
     }
     const made = await r.json();
     ownerKeys.checked = false;            // the next key is asked about anew
+    $("key-memory").value = "own";
     // The first key on an open-mode server turns authentication on: the shell
     // token stops working and the reply set an owner session cookie, so switch
     // this page to that session before anything else is fetched.

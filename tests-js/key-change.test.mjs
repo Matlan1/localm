@@ -11,11 +11,12 @@ const KEYS = [
   { id: "b", name: "laptop", scopes: ["coder:full"], can_chat: false },
 ];
 
-async function open({ isOwner = true, status = 200, answer = {} } = {}) {
+async function open({ isOwner = true, status = 200, answer = {}, entries = 12 } = {}) {
   const sent = [], keys = KEYS.map((k) => ({ ...k }));
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url), method = (opts.method || "GET").toUpperCase();
     if (method !== "GET") sent.push([method, u, JSON.parse(opts.body || "null")]);
+    if (u.endsWith("/memory")) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries }) };
     const patched = method === "PATCH" && u.startsWith("/v1/keys/");
     const data = u === "/v1/keys" && method === "GET"
       ? { keys, is_owner: isOwner, presets: [] } : patched ? answer : { models: [], active: "" };
@@ -30,7 +31,7 @@ async function open({ isOwner = true, status = 200, answer = {} } = {}) {
   const el = (id) => window.document.getElementById(id);
   const boxes = () => [...window.document.querySelectorAll(".key-scope-cb")];
   const row = (i) => window.document.querySelectorAll("#keys-list .key-row")[i];
-  return { window, el, boxes, keys, sent: () => sent.filter(([m]) => m === "PATCH"),
+  return { window, el, boxes, keys, sent: () => sent.filter(([m]) => m === "PATCH"), all: sent,
     box: (s) => boxes().find((c) => c.value === s),
     ticked: () => boxes().filter((c) => c.checked).map((c) => c.value),
     change: (i) => [...row(i).querySelectorAll("button")].find((b) => b.textContent === "Change") };
@@ -120,4 +121,68 @@ test("a refusal is shown and the form stays", async () => {
 
 test("who is not the owner has no Change button", async () => {
   assert.equal((await open({ isOwner: false })).change(0), undefined);
+});
+
+const settle = () => new Promise((r) => setTimeout(r, 20));
+const press = (p, text) => [...p.el("modal-body").querySelectorAll("button")].find((b) => b.textContent === text).click();
+
+test("whose memory a key uses is chosen, saved and shown", async () => {
+  const p = await open();
+  p.keys[1].memory = "owner";
+  await p.window.refreshKeysPanel();
+  const rows = [...p.window.document.querySelectorAll("#keys-list .key-row")];
+  assert.deepEqual(rows.map((r) => r.textContent.includes("uses your memory")), [false, true]);
+  p.change(1).click();
+  assert.equal(p.el("key-memory").value, "owner");
+  p.change(0).click();
+  assert.equal(p.el("key-memory").value, "own");
+  p.el("key-memory").value = "owner";
+  await p.el("key-change-save").onclick();
+  assert.deepEqual(p.sent()[0][2], { name: "phone", memory: "owner" });
+  p.el("key-name").value = "tablet";
+  p.el("key-memory").value = "owner";
+  await p.el("key-create").onclick();
+  assert.equal(p.all.find(([m, u]) => m === "POST" && u === "/v1/keys")[2].memory, "owner");
+});
+
+test("the choice is gone for an admin key and for who is not the owner", async () => {
+  const p = await open();
+  assert.deepEqual([p.el("key-memory-block").hidden, p.el("key-memory-forget").hidden], [false, true]);
+  p.box("admin").click();
+  assert.equal(p.el("key-memory-block").hidden, true);
+  assert.equal((await open({ isOwner: false })).el("key-memory-block").hidden, true);
+});
+
+test("what a key remembered is deleted only after a yes that names key and number", async () => {
+  const p = await open();
+  p.change(0).click();
+  const deleted = () => p.all.filter(([m]) => m === "DELETE").map(([, u]) => u);
+  p.el("key-forget").onclick();
+  await settle();
+  assert.equal(p.el("modal-title").textContent, 'Delete what was remembered with "phone"?');
+  assert.match(p.el("modal-body").textContent, /12 memories are deleted for good/);
+  press(p, "Cancel");
+  await settle();
+  assert.deepEqual(deleted(), []);
+  p.el("key-forget").onclick();
+  await settle();
+  press(p, "Delete what it remembered");
+  await settle();
+  assert.deepEqual(deleted(), ["/v1/keys/a/memory"]);
+});
+
+test("removing a key deletes what it remembered only with the box ticked", async () => {
+  const p = await open();
+  const revoke = async (ticked) => {
+    [...p.window.document.querySelectorAll("#keys-list .key-row")][0].querySelectorAll("button").forEach((b) => {
+      if (b.textContent === "Revoke") b.click();
+    });
+    assert.equal(p.el("key-forget-too").checked, false);
+    p.el("key-forget-too").checked = ticked;
+    press(p, "Revoke");
+    await settle();
+    return p.all.filter(([m]) => m === "DELETE").at(-1)[1];
+  };
+  assert.equal(await revoke(false), "/v1/keys/a?last_key=ask");
+  assert.equal(await revoke(true), "/v1/keys/a?last_key=ask&forget=true");
 });

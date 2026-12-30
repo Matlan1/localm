@@ -1288,6 +1288,7 @@ def list_keys() -> list:
          "fs_access": norm_fs_access(r.get("fs_access", "none")),
          "rag_roots": norm_rag_roots(r.get("rag_roots", [])),
          "owner_provider_keys": r.get("owner_provider_keys") is True,
+         "memory": "owner" if r.get("memory") == "owner" else "own",
          "own_provider_keys": saved.get(r.get("id"), []) if read_ok else None}
         for r in _load_keystore()
     ]
@@ -1296,7 +1297,8 @@ def list_keys() -> list:
 def create_key(name: str, scope_list, *, allow_privileged: bool = False,
                expires: Optional[float] = None, fs_access: str = "none",
                rag_roots: Optional[list] = None,
-               plugin_scopes=(), owner_provider_keys: bool = False) -> dict:
+               plugin_scopes=(), owner_provider_keys: bool = False,
+               memory: str = "own") -> dict:
     """Mint a named key with *scope_list*, persist its hash, and return a record
     INCLUDING the plaintext key once - the caller must surface it now, it cannot
     be recovered. Raises ValueError on a scope that is neither localm's own nor in
@@ -1330,7 +1332,10 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
     *owner_provider_keys* True lets this key's coder sessions and jobs use the
     owner's Claude and OpenAI keys (``may_use_owner_provider_keys``). It is set
     here and nowhere else. Callers must only pass True for the owner, or for an
-    admin key that has the permission itself."""
+    admin key that has the permission itself.
+
+    *memory*: "own", or "owner" for the owner's (:func:`memory_of`). Callers must
+    only pass "owner" for the owner or an admin key."""
     from localm import scopes as S
     clean = S.normalize(scope_list)
     refusal = S.unknown_scope_refusal(clean, plugin_scopes)
@@ -1362,6 +1367,7 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
         "fs_access": norm_fs_access(fs_access),
         "rag_roots": norm_rag_roots(rag_roots),
         "owner_provider_keys": owner_provider_keys is True,
+        **({"memory": "owner"} if memory == "owner" else {}),
     }
     from localm.config import ensure_dirs
     from localm.storekit import store_lock
@@ -1463,10 +1469,12 @@ class LastAdminKey(KeyChangeConflict):
 
 def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list] = None,
                scopes_before: Optional[list] = None, expires: Any = UNCHANGED,
+               memory: Optional[str] = None,
                allow_privileged: bool = False, plugin_scopes=(), last_admin_ok: bool = False,
                problems: Optional[list] = None, by: Optional[str] = None) -> Optional[dict]:
-    """Change the name, the scopes or the expiry (epoch seconds, None for never) of the
-    named key *key_id*; what is not given stays. Returns ``{"id", "name", "scopes",
+    """Change the name, the scopes, the expiry (epoch seconds, None for never) or the
+    *memory* ("own" or "owner", :func:`memory_of`) of the named key *key_id*; what is not
+    given stays. Returns ``{"id", "name", "scopes",
     "can_chat", "expires"}``, or None when there is no such key.
 
     Counts from the next request on, also in browsers signed in with the key. What runs
@@ -1517,6 +1525,10 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
             if expires is not None and not time.time() < expires < float("inf"):
                 raise ValueError("The expiry must be in the future.")
             record["expires"] = expires
+        if memory == "owner":
+            record["memory"] = "owner"
+        elif memory is not None:
+            record.pop("memory", None)
         if admins(records) < had and not last_admin_ok and not _owner_key_present():
             raise LastAdminKey("There is no owner key, and no other admin key lasts as long as "
                                "this one. Without it nobody could manage this LocaLM over the page.")
@@ -1688,6 +1700,16 @@ def key_hash_live_checked(key_hash: Optional[str], cuts: Optional[int] = None) -
             return (not (exp is not None and now > float(exp))
                     and (cuts is None or _cuts(r) <= cuts))
     return False
+
+
+def memory_of(key_hash: Optional[str]) -> Optional[str]:
+    """Whose chat memory the key with this hash uses: its own (*key_hash*), or the owner's
+    (None) for no key, a key with ADMIN and one that was set to the owner's. A key that
+    cannot be read has its own."""
+    from localm import scopes as S
+    record = next((r for r in _load_keystore() if r.get("hash") == key_hash), {}) if key_hash else {}
+    owners = key_hash is None or record.get("memory") == "owner" or S.ADMIN in record.get("scopes", [])
+    return None if owners else key_hash
 
 
 def scopes_for_key_hash(key_hash: Optional[str]) -> Optional[set]:

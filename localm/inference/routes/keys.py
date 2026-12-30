@@ -31,6 +31,25 @@ def _plugin_scopes(mgr) -> set:
     return set()
 
 
+def _memory_word(body: dict) -> str:
+    """"own" or "owner", whose chat memory *body* gives the key; HTTPException 400 for
+    anything else."""
+    word = body.get("memory", "own")
+    if word not in ("own", "owner"):
+        raise HTTPException(400, "'memory' must be 'own' or 'owner'")
+    return word
+
+
+def _memory_of_key(key_hash: str, *, forget: bool = False) -> int:
+    """``memory_of_key`` of the memory plugin; HTTPException 409 while Memory is off."""
+    from localm.plugins.lookup import PluginUnavailable, plugin_api
+    try:
+        return plugin_api("memory", "plug").memory_of_key(key_hash, forget=forget)
+    except PluginUnavailable as e:
+        raise HTTPException(409, "Memory is off, so what was remembered with this key cannot be "
+                                 "read or deleted.") from e
+
+
 def _change_of(body: dict) -> dict:
     """The arguments of ``auth.change_key`` that *body* asks for; HTTPException 400 for
     anything else."""
@@ -40,6 +59,8 @@ def _change_of(body: dict) -> dict:
         if not isinstance(name, str):
             raise HTTPException(400, "'name' must be a text")
         wanted["name"] = name
+    if "memory" in body:
+        wanted["memory"] = _memory_word(body)
     if "scopes" in body:
         if not isinstance(held, list) or not all(isinstance(s, str) for s in held):
             raise HTTPException(400, "'scopes' must be a list of scope strings")
@@ -58,7 +79,7 @@ def _change_of(body: dict) -> dict:
             raise HTTPException(400, "'expires_in' is too large") from e
     if not body or len(wanted) != len(body):
         raise HTTPException(400, 'The body must be {"chat": true} or {"chat": false}, or hold '
-                                 "'name', 'scopes', and 'expires_in' or \"expires\": null")
+                                 "'name', 'scopes', 'memory', and 'expires_in' or \"expires\": null")
     return wanted
 
 
@@ -147,6 +168,10 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(
                 403, "Only the owner, or an admin key that may use them itself, "
                      "can let a new key use the owner's Claude and OpenAI keys.")
+        memory = _memory_word(body)
+        if memory == "owner" and not _hs.caller_is_operator(request):
+            raise HTTPException(403, "Only the owner or an admin key can let a new key use "
+                                     "the owner's memory.")
         if not is_owner:
             beyond = [s for s in scopes.normalize(scope_list)
                       if not _hs.caller_grants(request, s)]
@@ -161,7 +186,7 @@ def register(app: FastAPI, ctx) -> None:
                                  allow_privileged=is_owner, expires=expires,
                                  fs_access=fs_access, rag_roots=rag_roots or None,
                                  plugin_scopes=_plugin_scopes(mgr),
-                                 owner_provider_keys=owner_keys)
+                                 owner_provider_keys=owner_keys, memory=memory)
         except PermissionError as e:
             raise HTTPException(403, str(e)) from e
         except ValueError as e:
@@ -219,7 +244,8 @@ def register(app: FastAPI, ctx) -> None:
         return created
 
     @app.delete("/v1/keys/{key_id}", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
-    async def revoke_key_ep(key_id: str, request: Request, last_key: str = ""):
+    async def revoke_key_ep(key_id: str, request: Request, last_key: str = "",
+                            forget: bool = False):
         """Revoke a named key and end what runs under it: its browser sessions,
         the coder sessions it created, its running jobs and its open streams.
         ``jobs`` in the reply lists those jobs (``{"id", "kind", "label",
@@ -229,12 +255,16 @@ def register(app: FastAPI, ctx) -> None:
         Answers 409 when the server is reachable from the network, must hold a
         key, and this is its last one. With ``?last_key=ask`` it also answers 409,
         with ``LAST_KEY_HEADER``, when this is the last key and ``require_auth``
-        would then refuse everyone."""
+        would then refuse everyone. ``?forget=true`` (owner or admin only) also erases
+        what the key's own memory holds; ``warnings`` says when that failed."""
         from fastapi.concurrency import run_in_threadpool
 
         from localm import auth
         from localm.config import ConfigUnreadable
         needs_key = _hs.network_bind_needs_key(request.app)
+        if forget and not _hs.caller_is_operator(request):
+            raise HTTPException(403, "Only the owner or an admin key can delete what was "
+                                     "remembered with another key.")
 
         problems: list = []
 
@@ -249,6 +279,12 @@ def register(app: FastAPI, ctx) -> None:
                         raise _hs.last_key_refusal(demands)
                 key_hash = auth.key_hash_of(key_id)
                 done = auth.revoke_key(key_id, problems=problems)
+            if done and key_hash and forget:
+                try:
+                    _memory_of_key(key_hash, forget=True)
+                except Exception as e:
+                    problems.append("The key is revoked, but what was remembered with it was not "
+                                    f"deleted: {getattr(e, 'detail', None) or e}")
             jobs = getattr(request.app.state, "jobs", None)
             if not done or key_hash is None or jobs is None:
                 return done, []
@@ -271,7 +307,7 @@ def register(app: FastAPI, ctx) -> None:
     @app.patch("/v1/keys/{key_id}", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
     async def change_key_ep(key_id: str, request: Request, body: dict):
         """Let a named key chat, or stop it (``{"chat": true}`` or ``{"chat": false}``),
-        or change its ``name``, its ``scopes`` (the whole list; with ``scopes_before``
+        or change its ``name``, its ``memory`` (``"own"``, or ``"owner"`` for the owner's), its ``scopes`` (the whole list; with ``scopes_before``
         only when it still holds just those) and its expiry
         (``expires_in`` seconds from now, or ``"expires": null`` for never), each alone
         or together. Owner or admin only. Counts from the key's next request on, in
@@ -315,6 +351,38 @@ def register(app: FastAPI, ctx) -> None:
         if changed is None:
             raise HTTPException(404, f"No such key: {key_id}")
         return {**changed, "warnings": problems} if problems else changed
+
+    async def _its_memory(key_id: str, request: Request, forget: bool) -> dict:
+        from fastapi.concurrency import run_in_threadpool
+
+        from localm import auth
+        if not _hs.caller_is_operator(request):
+            raise HTTPException(403, "Only the owner or an admin key can see how much was "
+                                     "remembered with another key, or delete it.")
+
+        def _ask() -> int:
+            key_hash = auth.key_hash_of(key_id)
+            if key_hash is None:
+                raise HTTPException(404, f"No such key: {key_id}")
+            return _memory_of_key(key_hash, forget=forget)
+
+        try:
+            return {"id": key_id, "entries": await run_in_threadpool(_ask)}
+        except OSError as e:
+            raise HTTPException(500, _hs.path_formatter(request)(e)) from e
+
+    @app.get("/v1/keys/{key_id}/memory", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
+    async def key_memory_ep(key_id: str, request: Request):
+        """How many ``entries`` the key's own memory holds. Owner or admin only. 409 while
+        Memory is off."""
+        return await _its_memory(key_id, request, False)
+
+    @app.delete("/v1/keys/{key_id}/memory", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
+    async def forget_key_memory_ep(key_id: str, request: Request):
+        """Erase for good what the key's own memory holds; never the owner's memory, also when
+        the key uses that. ``entries`` says how many there were. Owner or admin only. 409 while
+        Memory is off, 500 when a file could not be erased."""
+        return await _its_memory(key_id, request, True)
 
     @app.delete("/v1/keys/{key_id}/provider-keys",
                 dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])

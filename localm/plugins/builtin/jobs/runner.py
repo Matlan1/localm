@@ -1097,14 +1097,10 @@ def _created_by_owner(job: Job) -> bool:
 
 
 def _memory_of(job: Job) -> Optional[str]:
-    """Whose chat memory *job* works on, as ``http_server.memory_principal`` answers it for
-    the creating key: None (the owner's) for a job of the owner or of an ADMIN key, else that
-    key's own. A key that cannot be read counts as one without ADMIN."""
-    if _created_by_owner(job):
-        return None
-    from localm import scopes as S
-    from localm.auth import scopes_for_key_hash
-    return None if S.ADMIN in (scopes_for_key_hash(job.owner) or ()) else job.owner
+    """Whose chat memory *job* works on: None (the owner's) for a job of the owner, else
+    what ``auth.memory_of`` says of the creating key."""
+    from localm.auth import memory_of
+    return None if _created_by_owner(job) else memory_of(job.owner)
 
 
 def _payer(job: Job):

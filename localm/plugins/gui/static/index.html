@@ -1130,6 +1130,19 @@
                   <option value="2592000" data-i18n="settings.keys.expire30d">in 30 days</option>
                 </select>
               </label>
+              <div id="key-memory-block" hidden>
+                <label class="key-expiry-row"><span data-i18n="settings.keys.memory.title">Memory</span>
+                  <select id="key-memory" class="key-expiry">
+                    <option value="own" data-i18n="settings.keys.memory.own">Separate memory</option>
+                    <option value="owner" data-i18n="settings.keys.memory.mine">My memory</option>
+                  </select>
+                </label>
+                <div class="sub" data-i18n="settings.keys.memory.help">Separate: for somebody else. It learns only from chats with this key. My memory: for your own phone or second computer. LocaLM knows there what it knows about you and learns more about you there, and whoever has the key can ask for it.</div>
+                <div id="key-memory-forget" hidden>
+                  <button class="btn-secondary" id="key-forget" data-i18n="settings.keys.memory.forget">Delete what it remembered</button>
+                  <div class="sub" data-i18n="settings.keys.memory.before">Before LocaLM 0.3.8, things from other people's chats may have got into this memory.</div>
+                </div>
+              </div>
               <div id="key-owner-block">
               <label class="key-owner-keys"><input type="checkbox" id="key-owner-keys">
                 <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>

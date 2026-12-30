@@ -488,8 +488,10 @@ def key_list():
               help="Let this key's coder sessions and jobs use your Claude and "
                    "OpenAI keys, billed to you, when its holder has not saved one. "
                    "Off by default; cannot be changed later.")
+@click.option("--memory", type=click.Choice(["own", "owner"]), default="own", show_default=True,
+              help="Whose memory it uses: its own, or yours (for your own phone or second computer).")
 def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
-               owner_provider_keys):
+               owner_provider_keys, memory):
     """Mint a named key limited to SCOPES; print the secret once.
 
     Privileged scopes (admin, keys:admin, plugins:admin, config:write,
@@ -528,7 +530,7 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
                               fs_access=fs_access,
                               rag_roots=list(rag_roots) or None,
                               expires=expires, plugin_scopes=plugin_scopes,
-                              owner_provider_keys=owner_provider_keys)
+                              owner_provider_keys=owner_provider_keys, memory=memory)
     except PermissionError:
         refused = [s for s in S.normalize(scopes) if s in S.PRIVILEGED_SCOPES]
         console.print(f"[red]Refusing to grant privileged scope(s): "
@@ -634,8 +636,10 @@ def key_chat(key_id, switch):
 @click.option("--allow-privileged", "allow_privileged", is_flag=True, default=False,
               help="Allow giving it a privileged scope (admin, keys:admin, plugins:admin, "
                    "config:write, coder:full) that it does not have yet.")
-def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged):
-    """Change the name, the scopes or the expiry of a named key (IDs: 'localm key list').
+@click.option("--memory", type=click.Choice(["own", "owner"]), default=None,
+              help="Whose memory it uses: its own, or yours.")
+def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged, memory):
+    """Change the name, the scopes, the expiry or the memory of a named key (IDs: 'localm key list').
 
     What is not given stays. A phone or browser that is signed in with the key does not
     have to sign in again. When the key loses a scope other than chat, what runs under it
@@ -651,12 +655,14 @@ def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged
         wanted["name"] = name
     if scopes:
         wanted["scopes"] = list(scopes)
+    if memory is not None:
+        wanted["memory"] = memory
     if never_expires:
         wanted["expires"] = None
     elif expires_in is not None:
         wanted["expires"] = time.time() + expires_in
     if not wanted:
-        raise click.UsageError("Give --name, --scope, --expires-in or --never-expires.")
+        raise click.UsageError("Give --name, --scope, --expires-in, --never-expires or --memory.")
     try:
         from localm.plugins.engine import PluginManager
         plugin_scopes = PluginManager(None).installed_scopes()
