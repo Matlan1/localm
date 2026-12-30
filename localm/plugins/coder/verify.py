@@ -277,9 +277,10 @@ def detect_verify_command(cwd: Path, ctx=None) -> Optional[VerifyCommand]:
     test setup, and can its runner actually be started here (see
     :func:`_has_project_check`).
     """
+    from .data_guard import near_path
     from .toolchains import using_context
     with using_context(ctx) if ctx is not None else _nullcontext():
-        return _detect_verify_command(cwd)
+        return _detect_verify_command(near_path(cwd))
 
 
 def _detect_verify_command(cwd: Path) -> Optional[VerifyCommand]:
@@ -367,9 +368,10 @@ def no_check_reason(cwd: Path, ctx=None) -> Optional[str]:
 
     Lets a "no check found" message say what to fix instead of implying the
     test setup itself is missing."""
+    from .data_guard import near_path
     from .toolchains import using_context
     with using_context(ctx) if ctx is not None else _nullcontext():
-        return _no_check_reason(cwd)
+        return _no_check_reason(near_path(cwd))
 
 
 def _no_check_reason(cwd: Path) -> Optional[str]:

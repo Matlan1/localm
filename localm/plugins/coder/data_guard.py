@@ -32,6 +32,7 @@ the shell half.
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 from typing import Iterable, Optional
@@ -206,6 +207,55 @@ def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
             return path
         path = target
     return None
+
+
+class _NearPath(type(Path())):
+    """A path through which nothing reaches another computer by a link. Where
+    :func:`real_local` gives none for it, it reads as not being there: ``stat``, ``open``
+    and what is built on them raise FileNotFoundError or answer False, a folder lists
+    nothing and ``resolve`` follows nothing. Paths made from it are of this class too.
+    ``os.scandir`` and ``os.path`` functions given it follow as they always do."""
+
+    def _near(self) -> None:
+        if real_local(str(self), os.path.dirname(os.path.abspath(str(self)))) is None:
+            raise FileNotFoundError(errno.ENOENT, "a link leads to another computer", str(self))
+
+    def _is_near(self) -> bool:
+        try:
+            self._near()
+        except FileNotFoundError:
+            return False
+        return True
+
+    def stat(self, *, follow_symlinks: bool = True):
+        self._near()
+        return super().stat(follow_symlinks=follow_symlinks)
+
+    def open(self, *args, **kwargs):
+        self._near()
+        return super().open(*args, **kwargs)
+
+    def iterdir(self):
+        self._near()
+        return super().iterdir()
+
+    def glob(self, pattern: str, **kwargs):
+        if not self._is_near():
+            return iter(())
+        first, _, rest = str(pattern).replace("\\", "/").partition("/")
+        if not rest:
+            return super().glob(first, **kwargs)
+        return (found for folder in super().glob(first, **kwargs) if folder.is_dir()
+                for found in folder.glob(rest, **kwargs))
+
+    def resolve(self, strict: bool = False):
+        return super().resolve(strict) if self._is_near() else self.absolute()
+
+
+def near_path(path) -> Path:
+    """*path* as a path that follows no link to another computer (:class:`_NearPath`),
+    for the readers of project files nobody named."""
+    return _NearPath(path)
 
 
 def local_path(value: str, base: str, root: str = "", mapped: bool = False) -> Optional[str]:
