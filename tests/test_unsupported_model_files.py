@@ -109,6 +109,17 @@ MISTRAL_PARAMS = json.loads(
     '"max_position_embeddings":131072}')  # mistralai/Mistral-Small-3.1-24B-Instruct-2503
 
 
+@pytest.fixture(autouse=True)
+def _no_plugin_backends(monkeypatch):
+    """No plugin has registered a backend, whatever an earlier test of this process left."""
+    from localm.inference import backend_registry
+    from localm.plugins import engine as plugins_engine
+    monkeypatch.setattr(backend_registry, "_DESCRIPTORS", [])
+    monkeypatch.setattr(backend_registry, "_FIRST_PARTY_PLUGINS", set())
+    monkeypatch.setattr(plugins_engine, "_backend_manager", None)
+    monkeypatch.setattr(plugins_engine, "_server_manager_attached", False)
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     import localm.config as cfg
@@ -848,6 +859,14 @@ class TestFoldersThatRegisterAsHuggingFace:
         assert mm.add_local(str(d)) is True
         out = "\n".join(printed)
         assert "Registered, but localm cannot load it" in out and EXL2_SENTENCE in out
+
+    @pytest.mark.parametrize("turn", ["first", "second"])
+    def test_a_backend_that_an_earlier_test_left_does_not_answer(self, turn):
+        from localm.inference import backend_registry
+        from localm.plugins.contract import InferenceBackendDescriptor
+        assert "left_behind" not in [d.name for d in backend_registry.registered()], turn
+        backend_registry.register(InferenceBackendDescriptor(
+            name="left_behind", claims=lambda _path: False, create=lambda _path, **_opts: None, plugin_name="left_behind"))
 
     def test_a_plain_hf_folder_gets_no_note(self, home, tmp_path, printed):
         d = _hf_dir(tmp_path / "plain")
