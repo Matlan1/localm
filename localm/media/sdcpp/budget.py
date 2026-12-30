@@ -71,6 +71,11 @@ def applies(backend: str, platform: Optional[str] = None) -> bool:
     return (platform or _platform()) == "win32" and backend in PROCESS_SCOPED_BACKENDS
 
 
+def _discover():
+    from localm import discover
+    return discover
+
+
 def _norm_name(name) -> str:
     return " ".join(str(name or "").split()).casefold()
 
@@ -133,7 +138,7 @@ def vram_budget(backend: str, *, gpus: Optional[list] = None, status: Optional[s
     replaces ``sys.platform``. Never raises."""
     if not applies(backend, platform):
         return None
-    from localm import discover
+    discover = _discover()
     if gpus is None:
         try:
             gpus, status = discover.list_gpus(return_status=True, wait_for_inflight=True)
@@ -209,9 +214,8 @@ def reload_ctx(runner, ctx: dict, backend: str, say: Callable[[str], None],
     reading, was = None, runner.card
     if applies(backend) and runner.is_alive() and runner.loaded_key is not None:
         check_cancel()
-        from localm import discover
         try:
-            reading = discover.list_gpus(return_status=True, wait_for_inflight=True)
+            reading = _discover().list_gpus(return_status=True, wait_for_inflight=True)
         except Exception as e:  # noqa: BLE001
             from localm.debuglog import logger
             logger.debug("native media VRAM budget: no reading before the stop: %s", e)

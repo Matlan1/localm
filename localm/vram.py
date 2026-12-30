@@ -214,7 +214,7 @@ def media_single_device_shortfall(settings: dict, *,
         return None
     from localm.config import load_config
     from localm.discover import (GPU_PROBE_OK, applied_split_device_count,
-                                 list_gpus, resolve_preferred_device)
+                                 in_torch_numbers, list_gpus, resolve_preferred_device)
     cfg = config if config is not None else load_config()
     # applied_split_device_count is loader truth; the detected count reports < 2
     # for a live split on vulkan. With no split and no main GPU, the capacity is
@@ -233,7 +233,6 @@ def media_single_device_shortfall(settings: dict, *,
     held, own = settings.get("held"), 0
     idx = None
     if held and held[0] in (cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]):
-        from localm.discover import in_torch_numbers
         idx = in_torch_numbers(dict(cfg, gpu_split_indices=None, main_gpu_index=held[0]),
                                gpus)["main_gpu_index"]
         own = 0 if idx is None else held[1]
