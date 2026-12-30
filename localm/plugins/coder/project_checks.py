@@ -80,7 +80,8 @@ def download_refusal(agent, sdks: list[str]) -> str:
         return ""
     why = f"it would have to download {sdks[0]} first"
     if mode == "off":
-        return f"{why}, and network access is off"
+        from localm.config import net_off_lead
+        return net_off_lead(f"{sdks[0]} was not downloaded")
     root = agent._root_agent()
     if root.checks_asker is None:
         return why

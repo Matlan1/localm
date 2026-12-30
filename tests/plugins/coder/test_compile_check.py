@@ -740,7 +740,7 @@ def test_the_page_card_gets_the_download_as_parts(sdk_project, monkeypatch):
 
 
 @pytest.mark.parametrize("net, builds, why", [
-    ("allow", ["dotnet build"], ""), ("off", [], "and network access is off")])
+    ("allow", ["dotnet build"], ""), ("off", [], "Network access is off (net_mode=off), so ")])
 def test_the_network_setting_decides_the_download_without_a_line(sdk_project, monkeypatch, net, builds, why):
     root, ran = sdk_project
     monkeypatch.setenv("LOCALM_NET_MODE", net)
