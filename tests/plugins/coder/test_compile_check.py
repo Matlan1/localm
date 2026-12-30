@@ -789,8 +789,28 @@ def test_the_line_names_the_sources_the_project_sets(tmp_path):
     _put(tmp_path, {"nuget.config": '<configuration><packageSources><clear />'
                     '<add key="own" value="https://packages.example/index.json" /></packageSources></configuration>'})
 
-    assert predone_checks.sdk_source(tmp_path) == (
-        "the package sources its nuget.config names: https://packages.example/index.json")
+    assert predone_checks.sdk_source(tmp_path) == "the project's package sources"
+
+
+_FEED = '<add key="own" value="https://packages.example/index.json" />'
+
+
+@pytest.mark.parametrize("config, encoding", [
+    ("<configuration><packageSources >" + _FEED + "</packageSources></configuration>", "utf-8"),
+    ("<configuration><!-- <packageSources></packageSources> --><packageSources>" + _FEED
+     + "</packageSources></configuration>", "utf-8"),
+    ("<configuration><packageSources>" + _FEED + "</packageSources></configuration>", "utf-16"),
+    ("<configuration><packageSources>", "utf-8")])
+def test_a_feed_written_another_way_is_not_called_nuget_org(tmp_path, config, encoding):
+    (tmp_path / "nuget.config").write_text(config, encoding=encoding)
+
+    assert predone_checks.sdk_source(tmp_path) == "the project's package sources"
+
+
+def test_a_config_that_names_no_source_leaves_nuget_org(tmp_path):
+    _put(tmp_path, {"nuget.config": "<configuration><config /></configuration>"})
+
+    assert predone_checks.sdk_source(tmp_path) == "nuget.org"
 
 
 def test_looking_for_the_download_opens_no_project_on_another_computer(sdk_project, monkeypatch):

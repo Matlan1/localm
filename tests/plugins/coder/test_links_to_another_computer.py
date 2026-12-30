@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from localm.audit import NullAuditLog, SessionMode
 from localm.plugins.coder import (data_guard, display, hook_trust, langdetect, memory,
                                   project_config, verify, versioncheck)
 from localm.plugins.coder.cli import hooks_cli, repl
@@ -480,7 +481,7 @@ def test_the_page_asks_on_a_card_and_needs_no_second_click(project, far, monkeyp
     monkeypatch.setattr(verify, "detect_verify_command", lambda cwd, ctx=None: None)
     session = CoderSession(project, _Quiet())
     monkeypatch.setattr(verify, "detect_verify_command", lambda cwd, ctx=None: "echo after-the-yes")
-    thread = threading.Thread(target=session.agent.apply_project_trust)
+    thread = threading.Thread(target=session.agent._start_run)
     thread.start()
     deadline = time.monotonic() + 30
     while not session._pending and time.monotonic() < deadline:
@@ -573,3 +574,152 @@ def test_the_include_check_asks_when_it_is_about_to_run(tmp_path, monkeypatch, r
     assert [(q.first, q.shares, q.include) for q in asked] == [
         ("main.cpp", ["\\\\localhost\\no-such-share"], True)]
     assert bool(calls) is read
+
+
+def _far_config(tmp_path, proj, text):
+    target = tmp_path / "elsewhere" / "config.toml"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    (proj / ".localcoder").mkdir(parents=True)
+    _link(proj / ".localcoder" / "config.toml", target)
+
+
+def _page(cwd, monkeypatch, answer, **kwargs):
+    """A page session whose card is answered with *answer*, and the cards it put up."""
+    session, cards = CoderSession(cwd, _Quiet(), auto_verify=False, **kwargs), []
+    monkeypatch.setattr(session, "_ask_to_allow", lambda tool, args: cards.append(tool) or answer)
+    return session, cards
+
+
+def test_only_the_owner_is_asked_on_the_page(project, far, monkeypatch):
+    session, cards = _page(project, monkeypatch, (True, False))
+    session.principal = "another-key"
+
+    session.agent._start_run()
+
+    assert cards == []
+    assert hook_trust.links_question(project) is not None
+    assert project_config.find_project_config(project) is None
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_this_session_answer_ends_with_the_page_session(project, far, monkeypatch, keep):
+    session, cards = _page(project, monkeypatch, (True, keep))
+    session.agent._start_run()
+    assert project_config.find_project_config(project) is not None
+
+    session.close()
+
+    assert (project_config.find_project_config(project) is not None) is keep
+    assert (hook_trust.links_question(project) is None) is keep
+
+
+def test_a_stop_while_the_question_is_up_stops_the_task(project, far):
+    agent = _make_agent(project)
+    agent.links_asker = lambda question: agent.request_stop()
+
+    _result, used = _run(agent, "hello", [])
+
+    assert used == 0
+    assert agent._user_stopped
+
+
+def test_a_pinned_privacy_mode_holds_once_the_config_can_be_read(tmp_path, far):
+    proj = tmp_path / "proj"
+    _far_config(tmp_path, proj, 'mode = "privacy"\n')
+    agent = _make_agent(proj, mode=SessionMode.LOG)
+    audit = agent._audit
+    agent.links_asker = lambda question: (True, False)
+
+    _run(agent, "the task", [])
+
+    assert agent.mode == SessionMode.PRIVACY
+    assert isinstance(agent._audit, NullAuditLog)
+    audit.close.assert_called_once_with(end_record=False)
+    audit.user.assert_not_called()
+
+
+def test_the_page_session_takes_up_the_pinned_mode(tmp_path, far, monkeypatch):
+    proj = tmp_path / "proj"
+    _far_config(tmp_path, proj, 'mode = "privacy"\n')
+    session, _cards = _page(proj, monkeypatch, (True, False), mode="log")
+
+    session.agent._start_run()
+
+    assert session.mode == "privacy"
+    session.close()
+
+
+def test_cd_checks_the_mode_after_the_links_are_settled(tmp_path, far, monkeypatch):
+    proj, start = tmp_path / "proj", tmp_path / "start"
+    start.mkdir()
+    _far_config(tmp_path, proj, 'mode = "privacy"\n')
+    agent = _make_agent(start, mode=SessionMode.LOG)
+    monkeypatch.setattr(hooks_cli.console, "input", lambda prompt: "y")
+
+    repl._handle_command(f"/cd {proj}", agent)
+
+    assert agent.cwd == start
+
+
+def test_a_sub_agent_asks_nobody_about_an_include(tmp_path):
+    root, child, asked = _make_agent(tmp_path), _make_agent(tmp_path), []
+    child.parent = root
+    root.links_asker = child.links_asker = lambda question: asked.append(question) or (True, False)
+
+    assert child._ask_include("main.cpp", [SHARE]) == set()
+
+    assert asked == []
+
+
+def test_hooks_trust_says_no_yes_to_links(project, far, monkeypatch):
+    hook_trust.answer_links(project, False, True)
+    agent, shown = _make_agent(project), []
+    monkeypatch.setattr(hooks_cli, "print_info", lambda line, *a, **k: shown.append(line))
+
+    hooks_cli.handle_hooks_command("trust", agent)
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+
+    assert project_config.find_project_config(project) is None
+    assert any(line.startswith("Left out") for line in shown)
+
+
+def test_mcp_servers_a_yes_makes_readable_are_held_until_trusted(tmp_path, far):
+    proj = tmp_path / "proj"
+    _far_config(tmp_path, proj, '[mcp.servers.x]\ncommand = "no-such-program"\n')
+    agent, started = _make_agent(proj), []
+    agent._register_mcp_servers = lambda hooks: started.append(list(hooks.mcp_servers)) or []
+    agent.links_asker = lambda question: (True, False)
+
+    _run(agent, "hello", [])
+    assert started == []
+    agent._tool_hooks.trust_for_session(links=False)
+    _run(agent, "hello again", [])
+
+    assert started == [["x"]]
+
+
+def test_the_page_lists_and_forgets_a_kept_include_answer(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tests.plugins.coder.test_audit_log_session_identity import _coder_app
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    client, owner = TestClient(_coder_app(tmp_path, monkeypatch)), {"Authorization": "Bearer ownersecret"}
+    hook_trust.answer_include(proj, [SHARE], False, True)
+
+    shown = client.get("/api/coder/hooks", params={"cwd": str(proj)}, headers=owner).json()
+    forgot = client.post("/api/coder/hooks/forget", headers=owner, json={"cwd": str(proj)})
+
+    assert shown["configured"] is True
+    assert shown["includes"] == [{"share": SHARE, "read": False}]
+    assert forgot.json() == {"forgotten": True}
+    assert hook_trust.include_decision(proj, SHARE) is None
+
+
+def test_the_trust_flag_help_names_the_links():
+    from localm.plugins.coder.cli import main
+
+    (flag,) = [option for option in main.params if option.name == "trust_hooks"]
+
+    assert "links to other computers" in flag.help
