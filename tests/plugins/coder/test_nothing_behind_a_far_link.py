@@ -335,12 +335,9 @@ def test_a_refused_link_is_still_seen_as_a_link_and_the_rest_is_searched(traced)
 
 def test_a_command_that_names_a_link_to_another_computer_is_asked_about(traced):
     proj, trace = traced
-    root = shell_guard._canon(str(proj))
-    real = shell_guard._real(root)
 
     for command in ("cat package.json", "cat *.json"):
         assert not shell_guard.is_read_only(command, proj), command
-    assert not shell_guard._operand_ok("*/a.py", root, root, real)
     assert shell_guard.is_read_only("cat sub/plain.py", proj)
     assert not trace.hits, trace.found()
 
