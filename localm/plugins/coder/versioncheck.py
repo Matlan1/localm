@@ -466,9 +466,10 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
                 seen.add(target)
                 real, away = follow_links(target, str(root), allowed)
                 if real is None:
-                    if not share_of(away or ""):
+                    far = share_of(away or "")
+                    if not far:
                         return None
-                    found.add(share_of(away))
+                    found.add(far)
                     continue
                 try:
                     if os.path.isfile(real):

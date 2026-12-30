@@ -279,7 +279,7 @@ def far_links(root: str) -> list[tuple[str, str]]:
         except (OSError, ValueError):
             return True
         share = share_of(target or "")
-        if share and not share.startswith(("\\\\.\\", "\\\\?\\")):
+        if target and share and not share.startswith(("\\\\.\\", "\\\\?\\")):
             found[os.path.relpath(path, root).replace(os.sep, "/")] = target
         return real is None
 

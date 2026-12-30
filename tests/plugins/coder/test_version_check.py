@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from localm.plugins.coder import data_guard, langdetect, toolchains, versioncheck
+from localm.plugins.coder.hooks import ToolHooks
 from localm.plugins.coder.syntaxcheck import other_syntax_note
 from localm.plugins.coder.toolchains import LanguageContext, session_context
 
@@ -342,8 +343,10 @@ def test_the_shares_the_includes_name_are_told_but_for_the_allowed_ones(tmp_path
     ("<//localhost/no-such-share/x.h>", True, ["\\\\localhost\\no-such-share"])])
 def test_no_compiler_is_started_on_a_source_that_names_a_share(tmp_path, monkeypatch, named, runs, allowed):
     monkeypatch.setattr(data_guard, "_ALLOWED", {})
-    data_guard.allow_shares(str(tmp_path), allowed)
     ctx = _cpp_project(tmp_path, "17")
+    if allowed:     # the person says yes to a link of the project that leads to the same share
+        os.symlink(allowed[0] + "\\linked.h", tmp_path / "linked.h")
+        ToolHooks.load(tmp_path).trust_for_session()
     monkeypatch.setattr(LanguageContext, "tool",
                         lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
     calls = []
