@@ -321,6 +321,28 @@ def test_a_refused_load_is_answered_with_its_sentence(path, said):
     assert answer.status_code == 409 and "is missing: GPU 3." in str(answer.json()[said])
 
 
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/messages", "/v1/responses", "/api/chat"])
+def test_every_chat_route_says_which_card_is_missing(pc, tmp_path, monkeypatch, path):
+    from fastapi.testclient import TestClient
+
+    from localm.inference import http_server as hs
+    pc.save(main_gpu_index=1)
+    pc.cards, pc.runtime = {0: A}, ["another"]
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    config.save_registry({"m": {"path": str(model), "source": "local", "model_type": "chat"}})
+    monkeypatch.setattr(hs, "_enforce_request", lambda request, scope: None)
+
+    async def ready(name, *args, **kw):
+        return None, None
+    monkeypatch.setattr(hs, "_switch_preflight_first", ready)
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "input": "hi", "max_tokens": 4, "stream": False}
+    if path == "/v1/responses":
+        body = {"model": "m", "input": "hi"}
+    answer = TestClient(hs.create_app(None), raise_server_exceptions=False).post(path, json=body)
+    assert (answer.status_code, f"is missing: {B} (GPU 1)." in answer.text) == (409, True), answer.text
+
+
 def test_a_built_in_media_engine_starts_nothing_without_a_chosen_card(monkeypatch):
     from localm.plugins import media_config
     asked = []

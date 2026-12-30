@@ -955,10 +955,11 @@ class _SwitchLease:
     async def take(self, loop, *, timeout: Optional[float] = None) -> None:
         """Take the lease of the current config's keys, once, waiting at most
         *timeout* seconds (default ``load_lease.LOAD_WAIT_TIMEOUT_S``); raises
-        ``LoadBusyError`` past it. A take whose caller is cancelled while it
+        ``LoadBusyError`` past it, HTTPException 409 when no chosen card is there. A take whose caller is cancelled while it
         waits releases the lease once the wait ends."""
         if self.keys is not None:
             return
+        from localm.inference.backends.base import ChosenCardMissingError
         purpose = f"loading {self.name}"
         fut = loop.run_in_executor(
             None, lambda: load_lease.acquire(load_lease.lease_keys(), purpose=purpose,
@@ -968,6 +969,8 @@ class _SwitchLease:
         except asyncio.CancelledError:
             fut.add_done_callback(_release_late_lease)
             raise
+        except ChosenCardMissingError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     async def try_take(self, loop) -> bool:
         """``take`` with a single attempt; False when another process holds
