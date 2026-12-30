@@ -604,12 +604,43 @@ test("RESTART: another program at the address is not taken for LocaLM", async ()
   }
 });
 
-test("RESTART: a proxy's 502 counts as no answer", async () => {
-  const { window, p, said } = await waiting(() => ({ ok: false, status: 502 }));
+test("RESTART: a proxy's 502 and a refusal are not another program", async () => {
+  for (const status of [502, 400, 403]) {
+    const { window, p, said } = await waiting(() => ({ ok: false, status }));
+    window.onServerUnreachable({ priorInstanceId: "old-proc" });
+    await p.poll();
+
+    assert.equal(said(), "", `status ${status}`);
+  }
+});
+
+test("RESTART: the 2 minutes count only while nothing answers", async () => {
+  let other = false;
+  const { window, p, said } = await waiting(() => {
+    if (other) return { ok: false, status: 404 };
+    throw new TypeError("failed to fetch");
+  });
+  let now = 1000;
+  window.Date.now = () => now;
   window.onServerUnreachable({ priorInstanceId: "old-proc" });
   await p.poll();
+  other = true;
+  now += 130000;
+  await p.poll();
+  other = false;
+  now += 1000;
+  await p.poll();
 
-  assert.equal(said(), "");
+  assert.doesNotMatch(said(), /2 minutes/);
+});
+
+test("RESTART: what is known arrives also when the overlay is already up", async () => {
+  const { window, p, said } = await waiting(() => { throw new TypeError("failed to fetch"); });
+  window.onServerUnreachable({ sawDown: true });
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "repair", address: null } });
+  await p.poll();
+
+  assert.match(said(), /repairs itself/);
 });
 
 test("RESTART: the overlay says what is known beforehand, also while nothing answers", async () => {

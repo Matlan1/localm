@@ -435,6 +435,8 @@ export let _reconnectTimer = null;
 // Set once a shut down of the server was requested from this page; the overlay
 // then stays in its "shutdown" form.
 let _shutdownRequested = false;
+// The sentences for what is known about the restart the overlay waits for.
+let _knownOfRestart = [];
 
 /** Show the full-page overlay for a server that does not answer.
  *  *mode* "reconnecting" (default): a spinner, the unreachable text and the
@@ -553,7 +555,8 @@ async function _probeServer() {
     if (r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400)) {
       return { redirected: true };
     }
-    if (r.status >= 500) return { who: null };
+    // A refusal (400, 401, 403) or a proxy's 5xx says nothing about who answers.
+    if (r.status >= 500 || [400, 401, 403].includes(r.status)) return { who: null };
     if (!r.ok) return { other: true };
     const who = await r.json();
     if (!who || (who.app && who.app !== "localm")) return { other: true };
@@ -574,7 +577,7 @@ function _knownSentences(wait) {
   if (to) {
     const host = to.host || location.hostname;
     const url = `${to.scheme}://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}`
-      + (location.port ? `:${location.port}` : "");
+      + `:${location.port || (location.protocol === "https:" ? "443" : "80")}`;
     said.push(t(to.local_only ? "reconnect.onlyLocal" : "reconnect.newAddress", { url }));
   }
   return said;
@@ -635,18 +638,22 @@ export function onServerUnreachable(opts) {
     return;
   }
   showReconnectOverlay();
+  if (opts && opts.wait) _knownOfRestart = _knownSentences(opts.wait);
   if (_reconnectTimer) return;
   let downSeen = !!(opts && opts.sawDown);
   const priorInstanceId = opts && opts.priorInstanceId;
   let upPolls = 0;
-  const known = _knownSentences(opts && opts.wait);
+  _knownOfRestart = _knownSentences(opts && opts.wait);
   let silentSince = 0;
   const say = (first) => {
     const note = document.querySelector("#reconnect-overlay .reconnect-note");
-    const text = [first, ...known].filter(Boolean).join(" ");
+    const text = [first, ..._knownOfRestart].filter(Boolean).join(" ");
     if (note && note.textContent !== text) note.textContent = text;
   };
   say("");
+  // Asked for by this page, the server answered just now: no headline until a probe says.
+  const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+  if (priorInstanceId && headline()) headline().hidden = true;
   const silent = () => {
     silentSince = silentSince || Date.now();
     say(Date.now() - silentSince >= _RESTART_OVERDUE_MS ? t("reconnect.notBack") : "");
@@ -654,11 +661,16 @@ export function onServerUnreachable(opts) {
   _reconnectTimer = setInterval(async () => {
     const probe = await _probeServer();
     // The headline says that nothing answers: not shown while something does.
-    const head = document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+    const head = headline();
     if (head) head.hidden = !!(probe.who || probe.redirected || probe.other);
-    if (probe.redirected) { say(t("reconnect.redirected")); _offerReload(); return; }
+    if (probe.redirected) {
+      silentSince = 0;
+      say(t("reconnect.redirected"));
+      _offerReload();
+      return;
+    }
     document.querySelector("#reconnect-overlay .reconnect-reload")?.remove();
-    if (probe.other) { say(t("reconnect.otherProgram")); return; }
+    if (probe.other) { silentSince = 0; say(t("reconnect.otherProgram")); return; }
     if (priorInstanceId) {
       const who = probe.who;
       if (!who) { silent(); return; }                      // still down - keep waiting

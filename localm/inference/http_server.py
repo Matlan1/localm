@@ -7568,6 +7568,19 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
 card_restart = threading.Event()
 
 
+def _can_bind(host: str) -> bool:
+    """Whether a socket can be bound to *host* on this computer now."""
+    import socket
+    try:
+        family, kind, proto, _name, address = socket.getaddrinfo(
+            host, 0, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)[0]
+        with socket.socket(family, kind, proto) as probe:
+            probe.bind(address)
+        return True
+    except OSError:
+        return False
+
+
 def _next_address(app) -> Optional[dict]:
     """Where a restarted server is reached, when that differs from now: ``{"scheme",
     "host" (None: every address), "local_only"}``. None when it stays, or cannot be
@@ -7575,7 +7588,7 @@ def _next_address(app) -> Optional[dict]:
     encryption the command line does not name come from the settings."""
     import sys
 
-    from localm.auth import any_key_configured
+    from localm.auth import MIN_KEY_LEN, any_key_configured, get_api_key
     from localm.bindhost import is_loopback_host, is_valid_bind_host
     from localm.config import load_config
     args = sys.argv[1:]
@@ -7591,9 +7604,14 @@ def _next_address(app) -> Optional[dict]:
     host = now_host
     if not (given("--host") or any(a.startswith("-H") for a in args)):
         host = str(cfg.get("bind_host") or "127.0.0.1")
+        # As at start: an address past this computer needs a strong key and has to bind.
+        strong = "--insecure" in args or (
+            any_key_configured() and len(get_api_key() or "") >= MIN_KEY_LEN)
         if not is_valid_bind_host(host) or not (
-                is_loopback_host(host) or "--insecure" in args or any_key_configured()):
+                is_loopback_host(host) or (strong and _can_bind(host))):
             host = "127.0.0.1"
+    elif getattr(app.state, "bind_fallback", None):
+        return None     # the command line's address was not taken: not known what comes
     scheme = now_scheme
     if not given("--no-tls", "--tls-cert"):
         if cfg.get("tls_enabled", True) is False or is_loopback_host(host):

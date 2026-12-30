@@ -20,6 +20,8 @@ def _app(host: str, scheme: str):
 def _settings(monkeypatch, cfg: dict, *, key: bool = True, argv: tuple = ()):
     monkeypatch.setattr(config, "load_config", lambda: cfg)
     monkeypatch.setattr(auth, "any_key_configured", lambda: key)
+    monkeypatch.setattr(auth, "get_api_key", lambda: "owner-key-0123456789" if key else None)
+    monkeypatch.setattr(hs, "_can_bind", lambda host: host != "192.0.2.1")
     monkeypatch.setattr(sys, "argv", ["localm", "gui", *argv])
 
 
@@ -72,6 +74,23 @@ def test_the_pending_work_is_named(monkeypatch, runtime, components, card, expec
     said = hs._restart_notice(_app("127.0.0.1", "http"), owner=True, card=card)
 
     assert said == {"work": expected, "address": None}
+
+
+@pytest.mark.parametrize("key, host", [("short", "0.0.0.0"), (None, "0.0.0.0"),
+                                       ("owner-key-0123456789", "192.0.2.1")])
+def test_an_address_the_start_would_not_take_is_not_promised(monkeypatch, key, host):
+    _settings(monkeypatch, {"bind_host": host})
+    monkeypatch.setattr(auth, "get_api_key", lambda: key)
+
+    assert hs._next_address(_app("127.0.0.1", "http")) is None
+
+
+def test_nothing_is_promised_when_the_command_lines_address_was_not_taken(monkeypatch):
+    _settings(monkeypatch, {}, argv=("-H", "192.0.2.1"))
+    app = _app("127.0.0.1", "https")
+    app.state.bind_fallback = "the address was not there"
+
+    assert hs._next_address(app) is None
 
 
 def test_the_address_is_told_to_the_owner_only(monkeypatch):
