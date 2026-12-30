@@ -149,8 +149,8 @@ def test_a_run_of_a_sub_agent_brings_its_number(tmp_path):
     red = "FAILED test_own.py::test_a - assert 2 == 3\nFAILED test_own.py::test_b - assert 2 == 4\n2 failed in 0.1s\n"
     child.record("run_shell", {"command": "pytest test_own.py"}, {"state": "failed", "detail": "exit 1"}, red)
     mine.failures["test_own.py"] = 7
-    mine.take_over(child)
     (tmp_path / "test_own.py").unlink()
+    mine.take_over(child)
     assert mine.failures["test_own.py"] == 2 and mine.thrown_away() == {"test_own.py"}
 
 
