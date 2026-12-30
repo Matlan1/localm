@@ -841,3 +841,44 @@ test("RESTART: the update's last word stands for the update work, not beside it"
 
   assert.equal(said(), "LocaLM is restarting and installing an update. This can take a few minutes.");
 });
+
+const resetButton = (window) =>
+  window.document.querySelector("#reconnect-overlay .reconnect-reset:not(.reconnect-reload)");
+
+test("RESTART: no key button while a step is said, and it is back after 2 minutes of silence", async () => {
+  const { window, state, frame, poll } = await heard();
+  let now = 1000;
+  window.Date.now = () => now;
+  frame("unloading");
+  assert.equal(resetButton(window).hidden, true);
+  state.down = true;
+  await poll();
+  assert.equal(resetButton(window).hidden, true, "silence right after a step");
+  now += 130000;
+  await poll();
+
+  assert.equal(resetButton(window).hidden, false);
+});
+
+test("RESTART: after a stop the key button stays away", async () => {
+  const { window, state, frame, poll } = await heard();
+  let now = 1000;
+  window.Date.now = () => now;
+  frame("stopping");
+  assert.equal(resetButton(window).hidden, true);
+  state.down = true;
+  await poll();
+  now += 130000;
+  await poll();
+
+  assert.equal(resetButton(window).hidden, true);
+});
+
+test("RESTART: the key button is there when no step is known", async () => {
+  const { window, state, frame, poll } = await heard();
+  frame("unloading");
+  state.who = { instance_id: "old-proc", restart_waiting: "No such file or directory" };
+  await poll();
+
+  assert.equal(resetButton(window).hidden, false);
+});
