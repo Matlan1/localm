@@ -1187,17 +1187,22 @@ def _turn(who: str, text: str) -> str:
     return f"{who}: " + "\n".join(re.sub(r"^(?=(?:User|Assistant): )", " ", line) for line in text.splitlines())
 
 
-#: A tool call that has no end, the opening left over from one, and the short form of a search.
-_CALL_REST = re.compile(r"(?:<\|?tool_call\|?>|<\|python_tag\|>|```[ \t]*tool_call)(?:\s*$|\s*(?:\{|<function|call:).*)"
+#: The tools of a web search. Any other call stays: the coding agent asks its questions with one.
+_WEB_CALLS = {"web_search", "fetch_url"}
+#: A call of one of them that has no end or cannot be read, the opening left over from one, and its short form.
+_CALL_REST = re.compile(r"(?:<\|?tool_call\|?>|<\|python_tag\|>|```[ \t]*tool_call)\s*"
+                        r"(?:$|(?:\{|<function|call:)[^<\w]*(?:name\W*)?(?:web_|fetch_|\w{0,8}$).*?(?:</tool_call>|$))"
                         r"|<(?:web_search|fetch_url)\b[^<>]*/>", re.DOTALL)
 
 
 def _answered(reply: str) -> str:
-    """What the assistant says in *reply*: without its reasoning and without tool calls, so a
-    round of a search that only asks for a page says nothing."""
-    from localm.plugins.coder.parser import strip_tool_calls
+    """What the assistant says in *reply*: without its reasoning and without the calls of a web
+    search, so a round that only asks for a page says nothing."""
+    from localm.plugins.coder.parser import parse_tool_calls, split_response
     from localm.textnorm import strip_think
-    return _CALL_REST.sub("", strip_tool_calls(strip_think(reply), tool_names={"web_search", "fetch_url"})[1]).strip()
+    said = strip_think(reply)
+    calls = [c for c in parse_tool_calls(said, tool_names=_WEB_CALLS) if c.name in _WEB_CALLS]
+    return _CALL_REST.sub("", "".join(s for s in split_response(said, calls) if isinstance(s, str))).strip()
 
 
 def _is_turn(rec) -> bool:

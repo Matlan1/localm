@@ -152,6 +152,9 @@ def test_words_beside_a_call_are_an_answer():
     assert plug._answered(f"<tool_call>{CALL}</tool_call>\nLeeds won.") == "Leeds won."
     about = "Calls stand in `<tool_call>` tags. They hold JSON."
     assert plug._answered(about) == about
+    for asks in ('<tool_call>{"name": "ask_user", "args": {"question": "One cache or two?"}}</tool_call>',
+                 '<tool_call>{"name": "ask_user", "args": {"question": "One cache'):
+        assert plug._answered(asks) == asks
 
 
 def test_turns_of_the_same_moment_are_not_torn_apart(home):
