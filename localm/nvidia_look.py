@@ -9,6 +9,7 @@ and NVML says what each has free."""
 from __future__ import annotations
 
 import ctypes
+import logging
 import sys
 import uuid
 from typing import Callable, Optional
@@ -45,8 +46,7 @@ def cards() -> Optional[list]:
         cuda("cuDeviceGetCount", ctypes.byref(count))
         return [_card(cuda, nvml, i) for i in range(count.value)]
     except (OSError, AttributeError, ValueError) as e:
-        from localm.debuglog import logger
-        logger.debug("the NVIDIA cards were not read without opening them (%s: %s)", type(e).__name__, e)
+        logging.getLogger("localm").debug("the NVIDIA cards were not read without opening them (%s: %s)", type(e).__name__, e)
         return None
 
 
