@@ -33,7 +33,7 @@ def listed() -> list:
         if r.returncode != 0:
             raise OSError(r.stderr.strip() or f"exit code {r.returncode}")
         found = json.loads(r.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as e:
         logger.warning("the Vulkan devices could not be listed: %s", e)
         return []
     if any(d["bus"] is None and d["luid"] for d in found):
