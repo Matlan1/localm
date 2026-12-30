@@ -477,6 +477,8 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
   now += 119000;
   await p.poll();
   assert.equal(said(), "", "under 2 minutes: nothing more is said");
+  assert.equal(window.document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)").hidden,
+    false, "under 2 minutes the headline says that nothing answers");
   now += 2000;
   await p.poll();
   assert.match(said(), /2 minutes/);
@@ -487,7 +489,6 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
     & window.Node.DOCUMENT_POSITION_FOLLOWING, "the text stands above the button");
 
   const headline = window.document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
-  assert.equal(headline.hidden, false, "nothing answers: the headline says so");
   state.down = false;
   await p.poll();
   assert.match(said(), /getting ready to restart/, "the old server answers again");
