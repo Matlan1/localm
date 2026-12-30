@@ -285,35 +285,35 @@ def test_the_exllama_process_is_handed_the_cards(cards, monkeypatch, tmp_path, d
     monkeypatch.setattr(exl, "HFRunner", runner)
     monkeypatch.setattr(exl, "load_refusal", lambda *a: None)
     monkeypatch.setattr(exl, "packages_folder", lambda: None)
-    monkeypatch.setattr(exl.ExllamaBackend, "full_offload_vram_bytes", lambda self: 5)
     monkeypatch.setattr("localm.inference.hf_tokenizer_safety.validate_tokenizer_json", lambda *a: None)
     monkeypatch.setattr("localm.inference.hf_shard_index_safety.validate_shard_index", lambda *a: None)
     with pytest.raises(RuntimeError, match="stop here"):
         exl.ExllamaBackend(str(tmp_path), device=device).load()
     params = runner.return_value.spawn_and_load.call_args.args[0]
-    assert ((params["cards_env"] or {}).get(CUDA), params["need_bytes"]) == (shown, 5)
+    assert (params["cards_env"] or {}).get(CUDA) == shown
+    assert [c["share"] for c in params["cards"]] == ([3, 1] if shown else [])
     exl_worker.ExllamaWorker(**params)
 
 
-@pytest.mark.parametrize("shares, free, device, parts", [
-    ([3, 1], (20, 20), None, [9.0, 19.5]),
-    ([None, None], (15.5, 5.5), None, [9.0, 5.0]),
-    ([None, None], (6, 6), None, None),
-    ([None], (20,), None, None),
-    ([3, 1], (20, 20), "cuda:1", None),
+@pytest.mark.parametrize("shares, free, device, found", [
+    ([3, 1], (20, 20), None, ([19.5, 19.5], [3, 1])),
+    ([None, None], (15.5, 5.5), None, ([15, 5], None)),
+    ([None], (20,), None, (None, None)),
+    ([3, 1], (20, 20), "cuda:1", (None, None)),
 ])
-def test_the_part_of_each_card_of_an_exllama_model(cards, tmp_path, shares, free, device, parts):
+def test_the_cards_of_an_exllama_model_and_their_shares(cards, tmp_path, shares, free, device, found):
     cards(*free)
-    w = exl_worker.ExllamaWorker(str(tmp_path), 256, device=device, need_bytes=10 * GB,
+    w = exl_worker.ExllamaWorker(str(tmp_path), 256, device=device,
                                  cards=[{"index": i, "share": s} for i, s in enumerate(shares)])
-    assert w._parts(_torch(*free)) == (None if parts is None else pytest.approx(parts, abs=0.01))
+    room, given = w._cards_now(_torch(*free))
+    assert (None if room is None else [r / GB for r in room], given) == found
 
 
 def test_a_card_that_does_not_answer_stops_no_exllama_model(cards, tmp_path, caplog):
     cards(9, 9)
     torch = _torch(9, 9)
     torch.cuda.mem_get_info.side_effect = RuntimeError("driver gone")
-    assert exl_worker.ExllamaWorker(str(tmp_path), 256, need_bytes=GB)._parts(torch) is None
+    assert exl_worker.ExllamaWorker(str(tmp_path), 256)._cards_now(torch) == (None, None)
     assert "driver gone" in caplog.text
 
 

@@ -30,10 +30,8 @@ OTHER_FAMILIES = {
     "GemmoeForCausalLM": ("Gemmoe", False),
 }
 
-# Bytes kept free on a card, as ExLlamaV3 does itself, and what a card may take beyond its part of a model:
-# the piece that no longer fits (a twentieth of the model) and what a layer needs while it computes.
+# Bytes kept free on a card, as ExLlamaV3 does itself.
 _CARD_RESERVE = 1024 ** 3 // 2
-_PART_SPARE = 1024 ** 3
 
 NO_CUDA_MESSAGE = (
     "ExLlama needs an NVIDIA GPU with CUDA, and the PyTorch in this environment "
@@ -142,7 +140,10 @@ class _V3Runtime:
     """ExLlamaV3, with what the plugin adds to it for EXL2 folders."""
 
     def load(self, model_path: str, cache_tokens: int, device: Optional[str], fmt: str = "exl3",
-             tokenizer_folder: Optional[str] = None, use_per_device: Optional[list] = None) -> None:
+             tokenizer_folder: Optional[str] = None, room: Optional[list] = None,
+             shares: Optional[list] = None) -> None:
+        """Load the model on *device*, else over the cards: *room* the bytes each has to give and *shares*
+        the typed proportion, both from :meth:`ExllamaWorker._cards_now`."""
         from exllamav3 import Cache, Config, Generator, Model, Tokenizer
         from exllamav3.architecture.architectures import get_architectures
         added = {}
@@ -157,8 +158,8 @@ class _V3Runtime:
         self.cache = Cache(self.model, max_num_tokens=cache_tokens)
         if device:
             self.model.load(device=device)
-        elif use_per_device:
-            self.model.load(use_per_device=use_per_device)
+        elif room:
+            self._load_in_parts(room, shares)
         else:
             self.model.load()
         model_folder = getattr(self.config, "directory", None)
@@ -170,6 +171,23 @@ class _V3Runtime:
         finally:
             self.config.directory = model_folder
         self.generator = Generator(model=self.model, cache=self.cache, tokenizer=self.tokenizer)
+
+    def _load_in_parts(self, room: list, shares: Optional[list]) -> None:
+        """Load the model over the cards, each with its share (:mod:`card_parts`); as ExLlamaV3 divides it
+        itself where that does not go, which is said when shares were typed."""
+        import torch
+        parts = _beside("card_parts")
+        cards, why = parts.plan(self.model, self.config.stc, room, shares)
+        if cards is None:
+            if shares:
+                logger.warning("exllama worker: gpu_split_ratios are not applied: %s", why)
+            self.model.load()
+            return
+        with parts.Borders(self.model, cards, torch.cuda.OutOfMemoryError):
+            self.model.load(use_per_device=[have / 1024 ** 3 for have in room])
+        if parts.went_elsewhere(self.model, cards):
+            logger.warning("exllama worker: a GPU was full before its part of the model was on it; the rest went on "
+                           "the next one")
 
     def job(self, input_ids, max_new_tokens: int, sampling: dict, seed, stop: list):
         from exllamav3 import Job
@@ -198,8 +216,7 @@ class ExllamaWorker:
 
     def __init__(self, model_path: str, cache_tokens: int,
                  device: Optional[str] = None, packages: Optional[str] = None,
-                 fmt: str = "exl3", cards: Optional[list] = None, cards_env: Optional[dict] = None,
-                 need_bytes: Optional[int] = None) -> None:
+                 fmt: str = "exl3", cards: Optional[list] = None, cards_env: Optional[dict] = None) -> None:
         if fmt not in ("exl2", "exl3"):
             raise ValueError(f"unknown ExLlama format {fmt!r}")
         self.fmt = fmt
@@ -208,9 +225,8 @@ class ExllamaWorker:
         # "auto" is LocaLM's word for no chosen device; ExLlamaV3 takes only a device or none.
         self.device = None if device == "auto" else device
         self.packages = packages
-        # The chosen cards, what shows them to this process (card_use.enter), and the bytes the
-        # weights and the cache take.
-        self.cards, self.cards_env, self.need_bytes = cards or [], cards_env, need_bytes
+        # The chosen cards, and what shows them to this process (card_use.enter).
+        self.cards, self.cards_env = cards or [], cards_env
         self.context_capacity: Optional[int] = None
         self.resolved_device: Optional[str] = None
         self.load_notes: list[str] = []
@@ -246,7 +262,7 @@ class ExllamaWorker:
         self._stop_ids = _stop_token_ids(self.model_path, self._tokenizer)
         runtime = _V3Runtime()
         runtime.load(self.model_path, self.cache_tokens, self.device, self.fmt, tokenizer_folder,
-                     self._parts(torch))
+                     *self._cards_now(torch))
         self._runtime = runtime
         self.context_capacity = self.cache_tokens
         count = torch.cuda.device_count()
@@ -254,28 +270,21 @@ class ExllamaWorker:
         self.resolved_device = self.device or (
             f"cuda ({', '.join(names)})" if names else "cuda")
 
-    def _parts(self, torch) -> Optional[list]:
-        """GiB each visible card may take (ExLlamaV3's ``use_per_device``): its part of the model by the
-        typed shares, without them by what it has free. None, for ExLlamaV3's own filling of one card
-        after the other, with one card, when the parts cannot hold the model and when the free memory
-        of a card cannot be read."""
+    def _cards_now(self, torch) -> tuple[Optional[list], Optional[list]]:
+        """``(the bytes each visible card has to give, the typed shares or None)``. ``(None, None)``, for a
+        load on one card or as ExLlamaV3 fills them itself, with a device given, with one card and when the
+        free memory of a card cannot be read."""
         count = torch.cuda.device_count()
-        if self.device or count < 2 or not self.need_bytes:
-            return None
-        from localm.card_use import divide
+        if self.device or count < 2:
+            return None, None
         shares = [c.get("share") for c in self.cards] if len(self.cards) == count else []
-        given: Optional[list] = [s for s in shares if s] if shares and all(shares) else None
         try:
-            free = [max(0, int(torch.cuda.mem_get_info(i)[0]) - _CARD_RESERVE) for i in range(count)]
+            room = [max(0, int(torch.cuda.mem_get_info(i)[0]) - _CARD_RESERVE) for i in range(count)]
         except Exception as e:  # noqa: BLE001
             logger.warning("exllama worker: the free memory of a GPU could not be read (%s: %s); the GPUs "
                            "are filled one after another", type(e).__name__, e)
-            return None
-        caps = divide(int(self.need_bytes), free, given, _PART_SPARE + self.need_bytes // 20)
-        if caps is None and given:
-            logger.warning("exllama worker: gpu_split_ratios are not applied: the shares leave a GPU "
-                           "without the room for its part")
-        return None if caps is None else [round(c / 1024 ** 3, 3) for c in caps]
+            return None, None
+        return room, [s for s in shares if s] if shares and all(shares) else None
 
     def unload(self) -> None:
         """Free the model and the cache."""
