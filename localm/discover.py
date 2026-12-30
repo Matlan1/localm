@@ -6093,15 +6093,15 @@ def torch_cards(maker: Optional[str] = None, config: Optional[dict] = None) -> t
     if any(_own_numbering(g) for g in gpus):
         return not_shown(f"torch did not answer, and {_own_numbering_text(gpus)}")
     cfg = in_torch_numbers(cfg, gpus)
-    ticked = cfg.get("gpu_split_indices")
-    ratios = cfg.get("gpu_split_ratios") if ticked else None
+    ticked: list = list(cfg.get("gpu_split_indices") or [])
+    ratios: list = list(cfg.get("gpu_split_ratios") or []) if ticked else []
     if ratios and (len(ratios) != len(ticked) or not all(isinstance(r, (int, float)) and r > 0 for r in ratios)):
         logger.warning("gpu_split_ratios %s are not one share above 0 for each of the GPUs %s; each GPU "
                        "gets its part by what it has free", ratios, chosen)
-        ratios = None
-    share = dict(zip(ticked, ratios, strict=True)) if ratios else {}
-    by_index = {g.get("index"): g for g in gpus}
-    wanted = list(dict.fromkeys(ticked or [cfg.get("main_gpu_index")]))
+        ratios = []
+    share: dict = dict(zip(ticked, ratios, strict=True)) if ratios else {}
+    by_index: dict = {g.get("index"): g for g in gpus}
+    wanted: list = list(dict.fromkeys(ticked or [cfg.get("main_gpu_index")]))
     cards = [{"index": i, "name": by_index[i].get("name"), "share": share.get(i)} for i in wanted if i in by_index]
     if len(cards) < len(wanted):
         logger.warning("of the chosen cards %s only %s are detected", chosen, [c["index"] for c in cards])
