@@ -125,6 +125,14 @@ test("a failed pick toasts the reason only when no card carries it", async () =>
   assert.equal(withCard.document.getElementById("chat-load-notice").hidden, false);
 });
 
+test("a load that is made once more is told in one sentence, without a button and without saying it failed", () => {
+  const w = load();
+  w.applyLoadNotices([failed({ code: "again", model: "Big", reason: "the server's words" })]);
+  assert.equal(card(w).textContent,
+    "Another program took graphics memory while Big was loading. LocaLM loads it again with what is free now.");
+  assert.equal(card(w).querySelectorAll("button, h4").length, 0);
+});
+
 test("an empty list hides the card, and a live frame replaces what was shown", () => {
   const w = load();
   w.applyLoadNotices([failed()]);

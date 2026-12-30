@@ -30,7 +30,7 @@ class Notice:
     """One failed or refused load: the model, a ``code`` naming the reason
     ("custom_code", "damaged", "unreadable", "files_missing", "unsupported",
     "reconvert", "needs_conversion", "newer_runtime", "runtime_missing", "runtime_broken", "no_memory",
-    "crash", "start_gone" for a :class:`StartModelGone`, "refused"
+    "crash", "again" for a load that is being made once more (:func:`loading_again`), "start_gone" for a :class:`StartModelGone`, "refused"
     for any other refusal or "load_failed" for any other failure), the full ``reason`` text, the short technical ``detail`` shown with
     the reason ("" for none), the ``fix`` the GUI offers (``{"kind":
     "setting", "key": ...}`` or None), when it happened (``at``, epoch seconds) and the
@@ -144,6 +144,24 @@ def record_now(model: str, exc: BaseException, *, kind: str = "chat",
     from localm.inference.routing_latch import load_fingerprint
     return record(model, exc, fingerprint=load_fingerprint(model), kind=kind,
                   momentary=momentary)
+
+
+def loading_again(model: str, text: str, *, fingerprint: str) -> None:
+    """Keep *text*, that *model* is being loaded once more, until that load ends, and wake the live feed."""
+    with _LOCK:
+        _NOTICES[model] = Notice(model=model, code="again", reason=text, fix=None, at=time.time(),
+                                 fingerprint=fingerprint, momentary=True)
+    livefeed.kick("load notice")
+
+
+def loading_again_ended(model: str) -> None:
+    """Forget the notice of :func:`loading_again`, when *model* has it."""
+    with _LOCK:
+        notice = _NOTICES.get(model)
+        if notice is None or notice.code != "again":
+            return
+        del _NOTICES[model]
+    livefeed.kick("load notice cleared")
 
 
 def clear(model: str) -> bool:

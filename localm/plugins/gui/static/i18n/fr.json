@@ -5847,6 +5847,7 @@
   "loadNotice.text.runtime_broken": "Le moteur qui exécute les modèles n'a pas démarré.",
   "loadNotice.text.no_memory": "Il n'y a pas assez de mémoire libre pour ce modèle avec ces réglages.",
   "loadNotice.text.crash": "Le moteur a planté pendant le chargement de ce modèle.",
+  "loadNotice.text.again": "Un autre programme a pris de la mémoire graphique pendant le chargement de {model}. LocaLM le recharge avec ce qui est libre maintenant.",
   "loadNotice.text.load_failed": "Impossible de charger le modèle.",
   "loadNotice.text.start_gone": "{model} devait se charger au démarrage. LocaLM démarre sans modèle. Vous pouvez en choisir un autre dans Paramètres > Modèle > Modèle au démarrage.",
   "loadNotice.action.startModel": "Ouvrir le réglage",

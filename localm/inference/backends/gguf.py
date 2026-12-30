@@ -29,6 +29,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence
 
+from rich.markup import escape
+
 from localm.console import console
 
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
@@ -102,9 +104,33 @@ class _CardsNotFreeAgain(Exception):
     """The cards have less free than the load was sized with, after its measuring ended."""
 
 
+class _MemoryTaken(Exception):
+    """The load failed for lack of graphics memory, and a card has clearly less free than it was
+    planned with. ``failure`` is what the load raised."""
+
+    def __init__(self, failure: BaseException) -> None:
+        super().__init__(str(failure))
+        self.failure = failure
+
+
 # The worker's message when llama_init_from_model returned NULL: the runtime
 # loaded the weights, then could not create the context.
 _CONTEXT_FAILED_MSG = "Failed to create llama context"
+
+
+def load_again_text(model: str) -> str:
+    """What the person is told when *model* is loaded once more because another program took memory."""
+    return (f"Another program took graphics memory while {model} was loading. "
+            "LocaLM loads it again with what is free now.")
+
+
+# Parameters of a load that are readings, not decisions.
+_READINGS = frozenset({"driver_cards", "pin_check", "pin_host_bytes", "vram_idle_cap"})
+
+
+def _same_plan(one: dict, other: Optional[dict]) -> bool:
+    """Whether two loads put the same on the same cards."""
+    return other is not None and all(one.get(k) == other.get(k) for k in (one.keys() | other.keys()) - _READINGS)
 
 
 def _is_newer_runtime_refusal(exc: BaseException) -> bool:
@@ -940,6 +966,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             _loader.forget_readings()
             _discover_module().end_shared_gpu_reading()
         _discover_module().start_shared_gpu_reading()
+        self._before_load = self._cards_before_load()
         if self.n_gpu_layers != 0:
             self._start_probe_helper()
         # Place the draft model before the target's GPU layers are sized.
@@ -966,14 +993,76 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     # Whether _load_native may ask for one more sizing (:class:`_CardsNotFreeAgain`).
     _may_size_again = False
 
-    def _sized_load(self, again: bool = False) -> None:
-        """:meth:`load` after its preflight: size it and load; once more, with *again*, when
-        the cards have less free after the measuring than it was sized with."""
-        self._may_size_again = not again
+    # The failure and the parameters of the load that is made once more (:class:`_MemoryTaken`).
+    _failed_load: Optional[tuple] = None
+    # The parameters of the last load handed to a worker, and the cards as they were when it was planned.
+    _last_params: Optional[dict] = None
+    _before_load: Any = None
+    # Whether something other than LocaLM took the memory.
+    _taken_by_other = False
+
+    def _sized_load(self) -> None:
+        """:meth:`load` after its preflight: size it and load. Once more when the cards have less free
+        after the measuring than it was sized with, and once more when something took graphics
+        memory while it was loading."""
+        self._may_size_again, again = True, False
         try:
-            self._size_and_load(again)
-        except _CardsNotFreeAgain:
-            self._sized_load(again=True)
+            while True:
+                try:
+                    return self._size_and_load(again)
+                except _CardsNotFreeAgain:
+                    self._may_size_again = False
+                except _MemoryTaken as taken:
+                    self._failed_load = (taken.failure, self._last_params)
+                again = True
+        finally:
+            self._failed_load = self._last_params = self._before_load = None
+
+    def _cards_before_load(self) -> Any:
+        """What the drivers call free now and what LocaLM has loaded beside this model
+        (``_disturbed.Before``); None for a load without the GPU."""
+        from .llamacpp._disturbed import Before, own_beside
+        from .llamacpp._sizing import _discover_module
+        if self.n_gpu_layers == 0:
+            return None
+        return Before(_discover_module().driver_free(), own_beside(getattr(self, "_runner", None)))
+
+    def _memory_was_taken(self, exc: BaseException) -> bool:
+        """Whether the load that raised *exc* failed for lack of graphics memory and one of its cards,
+        once its process is gone, has clearly less free than when it was planned. False for a load
+        that is the second try already. Raises ModelLoadCancelled when the load is superseded meanwhile."""
+        from .llamacpp._disturbed import at_rest, own_beside, taken
+        from .llamacpp._sizing import _discover_module
+        before = self._before_load
+        if (self._failed_load is not None or not self.effective_gpu_layers or before is None or not before.free
+                or _CPU_BUFFER_FAILURE_RE.search(str(exc))
+                or not isinstance(_load_failure_error(exc), NotEnoughMemoryError)):
+            return False
+        if self._runner is not None:
+            self._runner.shutdown(grace=0)
+        now = at_rest(_discover_module().driver_free, self._load_cancel)
+        split = self.applied_gpu_split
+        cards = {d["index"] for d in split["devices"]} if split else {self.load_gpu_index}
+        gone = taken(before.free, now, cards if cards <= before.free.keys() else None)
+        own = own_beside(self._runner)
+        self._taken_by_other = own <= before.own and "another chat model" not in own
+        if gone:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning(
+                "%s: the load failed (%s) and %s; loaded meanwhile by LocaLM: %s", Path(self.model_path).name,
+                str(exc).splitlines()[0] if str(exc) else type(exc).__name__,
+                ", ".join(f"GPU {i} has {size // 1024 ** 2} MiB less free than before" for i, size in gone.items()),
+                ", ".join(sorted(own - before.own)) or "nothing")
+        return bool(gone)
+
+    def _say_load_again(self) -> None:
+        """Say, once, that another program took memory and that the model is loaded again, where one did."""
+        if not self._taken_by_other:
+            return
+        self._taken_by_other = False
+        console.print(f"[yellow]  {load_again_text(escape(Path(self.model_path).name))}[/yellow]")
+        if self.on_load_again is not None:
+            self.on_load_again()
 
     def _size_and_load(self, again: bool) -> None:
         """:meth:`_size`, then the load, whose failure is raised as what the person is told."""
@@ -1007,6 +1096,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                     raise ModelNeedsNewerRuntimeError(
                         _load_failure_message(exc),
                         detail=_newer_runtime_need(str(exc)) or "") from exc
+                if self._memory_was_taken(exc):
+                    raise _MemoryTaken(exc) from exc
                 vram_hint = self._load_failure_vram_hint()
                 split_note = getattr(self, "_split_fit_note", "")
                 if split_note:
@@ -1877,8 +1968,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
 
     def _load_in_worker(self, params: dict, decision, timeout: float):
         """:meth:`_spawn_and_load`, once more in a new worker when it fails and the runtime
-        was replaced while it ran."""
+        was replaced while it ran. For a load that is made once more (:meth:`_sized_load`) with the same
+        *params* as before, raises the failure of the first one."""
         from localm.setup_llama import installed_runtime_identity
+        if self._failed_load is not None:
+            failure, tried = self._failed_load
+            if _same_plan(params, tried):
+                raise failure
+            self._say_load_again()
+        self._last_params = params
         before = installed_runtime_identity()
         try:
             return self._spawn_and_load(params, decision, timeout)

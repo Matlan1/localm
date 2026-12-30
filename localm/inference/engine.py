@@ -709,6 +709,7 @@ class Engine:
         try:
             body()
         except ModelLoadCancelled:
+            load_notices.loading_again_ended(self.display_name)
             raise
         except Exception as exc:
             self._note_failed_load(exc, self._failed_load_fingerprint(before))
@@ -763,6 +764,13 @@ class Engine:
             return
         load_notices.record(self.display_name, exc, fingerprint=fingerprint)
 
+    def _note_load_again(self) -> None:
+        """Say to the GUI that this model is loaded once more, unless capability routing chose it."""
+        from localm.inference.backends.gguf import load_again_text
+        if not load_notices.routed_now():
+            load_notices.loading_again(self.display_name, load_again_text(self.display_name),
+                                       fingerprint=self._notice_fingerprint())
+
     def _load_locked(self) -> None:
         """The body of load(), for a backend that is not loaded yet. Caller
         must hold the load lock. Raises RuntimeError, with the backend unloaded
@@ -787,6 +795,7 @@ class Engine:
             if getattr(self, "_load_cancel", None) is not None:
                 self._backend.set_load_cancel(self._load_cancel)
         self._backend_fresh = False
+        self._backend.on_load_again = self._note_load_again
         backend_type = type(self._backend).__name__.replace("Backend", "")
         console.print(
             f"Loading [bold cyan]{self.display_name}[/bold cyan] "

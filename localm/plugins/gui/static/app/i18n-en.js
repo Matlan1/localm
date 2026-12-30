@@ -6276,6 +6276,7 @@ export const I18N_EN = {
   "loadNotice.text.runtime_broken": "The runtime that runs models did not start.",
   "loadNotice.text.no_memory": "There is not enough free memory for this model with these settings.",
   "loadNotice.text.crash": "The runtime crashed while loading this model.",
+  "loadNotice.text.again": "Another program took graphics memory while {model} was loading. LocaLM loads it again with what is free now.",
   "loadNotice.text.load_failed": "The model could not be loaded.",
   "loadNotice.text.start_gone": "{model} is set to load at start. LocaLM starts without a model. You can choose another one in Settings > Model > Model at start.",
   "loadNotice.action.startModel": "Open the setting",

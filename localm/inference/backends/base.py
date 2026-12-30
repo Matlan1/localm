@@ -930,6 +930,9 @@ class BaseBackend(ABC):
     # What a load says about the context size it was given; empty for nothing.
     context_note: str = ""
 
+    # Called when a load is made once more because another program took graphics memory.
+    on_load_again: Optional[Callable[[], None]] = None
+
     @property
     def supports_images(self) -> bool:
         """True when this backend, in its current state, can actually see
