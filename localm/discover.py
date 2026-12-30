@@ -4856,8 +4856,8 @@ def _native_gpus_sum() -> Optional[dict]:
     return out
 
 
-def implicit_split_capacity(config: Optional[dict] = None, *,
-                            wait_for_inflight: bool = False) -> dict:
+def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight: bool = False,
+                            main_alone: bool = False) -> dict:
     """``{"free", "total", "devices"}`` summed across every GPU device
     llama.cpp's DEFAULT layer split will spread a load over, or ``{}`` when no
     implicit split applies or it is not measurable.
@@ -4911,6 +4911,9 @@ def implicit_split_capacity(config: Optional[dict] = None, *,
       load is never sized from a frozen last-known-good snapshot, matching
       :func:`gpu_split_shortfall`'s probe-freshness contract.
 
+    With *main_alone* and a ``main_gpu_index`` the load is confined to that GPU
+    (:func:`chosen_cards`): the answer is that GPU alone (``"devices": 1``).
+
     On a build whose GPU index space is opaque to list_gpus() (vulkan or
     sycl - see :func:`_native_gpu_index_space_is_opaque`) the reading comes
     from :func:`native_gpu_devices` (the crash-isolated probe daemon's view
@@ -4922,6 +4925,9 @@ def implicit_split_capacity(config: Optional[dict] = None, *,
 
     Never raises."""
     cfg = llama_settings(config)
+    only = chosen_cards(cfg, main_alone=True) if main_alone and not cfg.get("gpu_split_indices") else None
+    if only:
+        return {"free": only[0]["free"], "total": only[0]["total"], "devices": 1}
     devices = _implicit_split_readings(cfg, wait_for_inflight)
     if devices is None:
         return {}

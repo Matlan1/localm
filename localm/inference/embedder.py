@@ -1631,18 +1631,8 @@ class IsolatedEmbedder(VramSizingMixin):
         self.active_requests = 0
         self._reload()
 
-    @classmethod
-    def _split_free_total_bytes(cls):
-        """``VramSizingMixin._split_free_total_bytes``; with main_gpu_index as the only choice the
-        figures of that card, with 1 device."""
-        from localm.config import load_config
-        from localm.discover import chosen_cards
-        if not load_config().get("gpu_split_indices"):
-            cards = chosen_cards(main_alone=True)
-            if cards:
-                free, total = cards[0]["free"], cards[0]["total"]
-                return cls._within_idle_cap(free, total), total, 1
-        return super()._split_free_total_bytes()
+    # With main_gpu_index as the only choice the model lies on that card alone.
+    _MAIN_GPU_ALONE = True
 
     def _preflight_vram(self) -> None:
         """Refuse a load that cannot fit BEFORE spawning a child.
