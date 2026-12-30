@@ -452,7 +452,8 @@ function _leftOut(g) {
 
 /** Populate the "Main GPU" selector from GET /api/gpus: one option per detected
  *  device (name + total VRAM) behind "Automatic", pre-selected on the currently
- *  configured index, on "Automatic" when none is.
+ *  configured index, on "Automatic" when none is. A configured card that is not
+ *  there has an entry of its own.
  *  Hidden entirely on a single-GPU box (the common case) - there is nothing
  *  useful to choose there, and showing a one-option dropdown would just be
  *  noise. Also hidden when the endpoint is unreachable or a FRESH probe found
@@ -472,8 +473,12 @@ export async function refreshMainGpuSelector() {
       if (data.probe_status && data.probe_status !== "ok") return;
       row.hidden = true; syncIndexSpaceHint(data.index_space ?? null); return;
     }
-    sel.replaceChildren(Object.assign(document.createElement("option"),
-      { value: "", textContent: t("settings.perf.mainGpuAuto") }));
+    const own = (value, key, params) => {
+      const opt = Object.assign(document.createElement("option"), { value, textContent: t(key, params) });
+      if (!params) opt.dataset.i18n = key;
+      return opt;
+    };
+    sel.replaceChildren(own("", "settings.perf.mainGpuAuto"));
     for (const g of gpus) {
       const opt = document.createElement("option");
       opt.value = String(g.index);
@@ -481,7 +486,11 @@ export async function refreshMainGpuSelector() {
       opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`;
       sel.appendChild(opt);
     }
-    sel.value = typeof data.main_gpu_index === "number" ? String(data.main_gpu_index) : "";
+    const main = typeof data.main_gpu_index === "number" ? data.main_gpu_index : null;
+    if (main !== null && !gpus.some((g) => g.index === main)) {
+      sel.appendChild(own(String(main), "settings.perf.mainGpuGone", { index: main }));
+    }
+    sel.value = main === null ? "" : String(main);
     sel.disabled = data.index_space === "nvidia-smi" || data.index_space === "driver";
     $("perf-gpu-follows").value = data.gpu_choice_follows || "card";
     row.hidden = false;

@@ -120,6 +120,16 @@ test("no main GPU is shown as Automatic, and Automatic takes the choice back", a
   assert.deepEqual(sent(), [{ main_gpu_index: 0 }, { alone: true }, { main_gpu_index: null }]);
 });
 
+test("a main GPU that is not there has an entry of its own", async () => {
+  const gpus = [{ index: 0, name: "GPU A" }, { index: 1, name: "GPU B" }];
+  const { window } = loadApp({ fetchImpl: makeFetch([], { gpus, mainGpuIndex: 2 }) });
+  const sel = window.document.getElementById("perf-main-gpu");
+  assert.ok(await waitFor(() => sel.options.length === 4));
+  assert.equal(sel.value, "2");
+  assert.equal(sel.selectedOptions[0].textContent, "GPU 2: missing");
+  assert.equal(sel.options[0].dataset.i18n, "settings.perf.mainGpuAuto", "said again in another language");
+});
+
 test("what stays when cards change places is shown and saved, only with two or more cards", async () => {
   const calls = [];
   const gpus = [{ index: 0, name: "GPU A" }, { index: 1, name: "GPU B" }];

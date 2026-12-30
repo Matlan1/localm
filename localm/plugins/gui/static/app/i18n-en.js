@@ -4221,6 +4221,7 @@ export const I18N_EN = {
   "settings.perf.gpuLayersRangeToast": "GPU layers must be a whole number from 0 to 999",
   "settings.perf.mainGpuLabel": "Main GPU",
   "settings.perf.mainGpuAuto": "Automatic (all cards)",
+  "settings.perf.mainGpuGone": "GPU {index}: missing",
   "settings.perf.mainGpuHelp": "The only graphics card LocaLM uses, for everything: chat models, the embedding model, images, video and music. Cards ticked under Split across GPUs go before it. Automatic: chat models spread over all cards, everything else picks one itself. Saves immediately; used from the next answer on.",
   "settings.perf.mainGpuHelp.short": "The only card LocaLM uses. Automatic: all cards.",
   "settings.perf.followsLabel": "When graphics cards change places",

@@ -4285,6 +4285,7 @@
   "settings.perf.help.short": "Cambia el modelo en marcha; «Aplicar» lo vuelve a cargar.",
   "settings.perf.indexSpaceHint": "Los números de las tarjetas gráficas son los del motor instalado; otros programas pueden numerarlas de otra forma.",
   "settings.perf.mainGpuAuto": "Automático (todas las tarjetas)",
+  "settings.perf.mainGpuGone": "GPU {index}: falta",
   "settings.perf.mainGpuHelp": "La única tarjeta gráfica que LocaLM usa, para todo: modelos de chat, modelo de embeddings, imágenes, vídeo y música. Las tarjetas marcadas en «Repartir entre GPUs» van antes. Automático: los modelos de chat se reparten entre todas las tarjetas y lo demás elige una. Se guarda al instante y se usa desde la próxima respuesta.",
   "settings.perf.mainGpuHelp.short": "La única tarjeta que se usa. Automático: todas.",
   "settings.perf.followsLabel": "Cuando las tarjetas gráficas cambian de sitio",

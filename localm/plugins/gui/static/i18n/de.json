@@ -4057,6 +4057,7 @@
   "settings.perf.help.short": "Ändert das laufende Modell; „Übernehmen“ lädt es neu.",
   "settings.perf.indexSpaceHint": "Die Nummern der Grafikkarten sind die der installierten Engine; andere Programme zählen vielleicht anders.",
   "settings.perf.mainGpuAuto": "Automatisch (alle Karten)",
+  "settings.perf.mainGpuGone": "GPU {index}: fehlt",
   "settings.perf.mainGpuHelp": "Die einzige Grafikkarte, die LocaLM nutzt, und zwar für alles: Chat-Modelle, das Embedding-Modell, Bilder, Video und Musik. Sind unter „Auf mehrere Grafikkarten aufteilen“ Karten angekreuzt, gelten diese. Automatisch: Chat-Modelle verteilen sich auf alle Karten, alles andere sucht sich selbst eine. Wird sofort gespeichert und gilt ab der nächsten Antwort.",
   "settings.perf.mainGpuHelp.short": "Nur diese Karte wird genutzt. Automatisch: alle.",
   "settings.perf.followsLabel": "Wenn Grafikkarten die Plätze tauschen",

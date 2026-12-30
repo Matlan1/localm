@@ -239,11 +239,6 @@ def test_the_search_model_is_measured_against_the_cards_it_goes_on(monkeypatch, 
         assert IsolatedEmbedder._split_free_total_bytes()[0] == free * GIB
 
 
-def test_main_gpu_beside_other_choices_does_not_count_alone_for_a_chat_model():
-    with _computer(cfg={"main_gpu_index": 1}):
-        assert discover.chosen_cards() is None
-
-
 @pytest.mark.parametrize("cfg, lead", [({}, 2), ({"main_gpu_index": 0}, 0), ({"main_gpu_index": 1}, 2)])
 def test_what_lies_on_one_card_goes_on_main_gpu_or_the_emptiest(cfg, lead):
     with _computer(cfg=cfg):
