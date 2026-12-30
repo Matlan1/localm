@@ -447,3 +447,16 @@ test("a tab shown again loads another version, and only another", async () => {
   assert.equal(server.posted[0].boxes["img-prompt"], "a fox");
   assert.equal(window.__dropped, 1);
 });
+
+test("the version is the one from the page's start, not from its first showing", async () => {
+  const server = keeper();
+  server.who = { instance_id: "a", version: "1.0.0" };
+  const window = await page(server);
+  typeIn(window, "img-prompt", "a fox");
+  server.who = { instance_id: "b", version: "1.0.1" };
+
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+  await settle(80);
+
+  assert.equal(server.posted.length, 1);
+});
