@@ -416,3 +416,17 @@ def test_the_memory_route_shows_no_notes_kept_in_the_data_folder(proj, monkeypat
     assert r.status_code == 200, r.text
     assert MARKER not in r.text and r.json()["exists"] is False
     assert r.json()["warning"] is None and "notes.md" not in r.text
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+def test_a_project_file_of_the_data_folder_names_no_language(proj, restricted):
+    (proj / "home" / "private_name.csproj").write_text("<Project/>\n", encoding="utf-8")
+    (proj / "a.cs").write_text("class A {}\n", encoding="utf-8")
+    said = str(_agent(proj, restricted=restricted)._build_messages()[0]["content"])
+    assert "private_name" not in said
+
+
+def test_a_project_file_in_a_subfolder_is_still_found(proj):
+    (proj / "app").mkdir()
+    (proj / "app" / "shown.csproj").write_text("<Project/>\n", encoding="utf-8")
+    assert "app/shown.csproj" in str(_agent(proj, restricted=True)._build_messages()[0]["content"])
