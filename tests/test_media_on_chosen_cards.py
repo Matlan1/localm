@@ -10,7 +10,7 @@ import pytest
 
 import localm.config as cfg
 from localm import card_code, card_use, discover
-from localm.media import managed_comfy, vulkan_cards
+from localm.media import comfy_client, managed_comfy, vulkan_cards
 from localm.media.koboldcpp import music, server
 from localm.media.sdcpp import _child, runner, runtime
 from localm.media.sdcpp import budget as budgets
