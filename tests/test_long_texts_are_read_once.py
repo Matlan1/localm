@@ -32,7 +32,7 @@ def _words(lyrics: str) -> str:
     (clauses.split_foreign, "a: x\n", ""), (clauses.split_foreign, "this\nmail reddit ", ""), (clauses.split_foreign, "write a translate story ", ""),
 ], ids=["word", "umlaut", "hyphens", "blanks", "tags", "thought", "pip", "run", "answer", "translate", "colon", "angles", "quotes", "speakers", "two_lines", "one_in_another"])
 def test_a_prepared_text_is_read_in_a_moment(read, part, end):
-    for length, most in ((1_500, 0.3), (20_000, 0.5), (LONG, 3)):
+    for length, most in ((1_500, 0.3), (20_000, 0.5), (LONG, 1)):
         quick(lambda length=length: read(many(part)[:length] + end), most)
 
 
