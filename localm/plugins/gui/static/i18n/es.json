@@ -4132,7 +4132,7 @@
   "settings.keys.memory.title": "Memoria",
   "settings.keys.memory.own": "Memoria separada",
   "settings.keys.memory.mine": "Mi memoria",
-  "settings.keys.memory.help": "Separada: para otra persona. Solo aprende de los chats con esta clave. Mi memoria: para tu propio teléfono u otro ordenador. Allí LocaLM sabe lo que sabe de ti y aprende más sobre ti, y quien tenga la clave puede preguntarlo.",
+  "settings.keys.memory.help": "Separada: para otra persona. Solo aprende de los chats con esta clave. Mi memoria: para tu propio teléfono u otro equipo. Allí LocaLM sabe lo que sabe de ti y aprende más sobre ti, y quien tenga la clave puede preguntarlo.",
   "settings.keys.memory.help.short": "Separada para otros, la mía para tus dispositivos.",
   "settings.keys.memory.forget": "Borrar lo recordado",
   "settings.keys.memory.before": "Antes de LocaLM 0.3.8 pudo entrar en esta memoria algo de chats de otras personas.",
