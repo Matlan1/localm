@@ -146,7 +146,7 @@ def test_the_position_of_the_text_is_that_in_the_reply():
 @pytest.mark.parametrize("schema, types", [
     ({"$ref": "#/$defs/Tags"}, ["array"]), ({"const": True}, ["boolean"]),
     ({"enum": ["a", None]}, ["string", "null"]), ({"allOf": [{"description": "x"}, {"type": "number"}]}, ["number"]),
-    ({"oneOf": [{"type": "integer"}, {}]}, []), ({"$ref": "#/nowhere"}, []),
+    ({"oneOf": [{"type": "integer"}, {}]}, []), ({"$ref": "#/$defs/Loop"}, ["string"]), ({"$ref": "#/nowhere"}, []),
     ({"$ref": "https://example.org/x"}, []), (True, []), ({"type": ["integer", "null"]}, ["integer", "null"])])
 def test_the_types_a_schema_allows(schema, types):
     assert value_types(schema, PARAMS) == types
@@ -200,6 +200,7 @@ def test_a_value_may_break_out_after_its_end_but_not_inside():
 @pytest.mark.parametrize("tool", [
     {"name": "run", "parameters": {"type": "object", "properties": {"a": {"pattern": "x", "type": "string"}}}},
     {"name": "run", "parameters": {"$ref": "#"}},
+    {"name": "run", "parameters": {"properties": {"a": {"type": "string", "format": ["x"]}}}},
     {"name": "run", "parameters": {"type": "object", "properties": {"a": {"$ref": "#/x"}}}},
     {"name": "run", "parameters": {"type": "object", "properties": {"a": {"enum": []}}, "required": ["b"]}},
     {"name": "run", "parameters": {}}])
@@ -228,6 +229,91 @@ def test_the_real_engine_takes_the_grammar(check):  # noqa: F811
     assert got[6]["accepted"] and got[7]["accepted"] and got[7]["can_end"], got
 
 
+def tool(parameters, name="run"):
+    return {"type": "function", "function": {"name": name, "parameters": parameters}}
+
+
+def one(parameters, **values):
+    """What the grammar and the reader make of a call with *values*."""
+    r = request(tool(parameters))
+    text = own(**values)
+    [(_kind, call)] = r.reader().feed(text)
+    return Grammar(r.grammar()[0]).accepts(text), call.arguments
+
+
+def test_parameters_behind_a_reference_are_read_like_the_grammar_holds_them():
+    schema = {"$ref": "#/$defs/A", "$defs": {"A": {"type": "object", "required": ["n"], "properties": {
+        "n": {"type": "integer"}, "o": {"type": "object"}}}}}
+    assert one(schema, n="5", o='{"a": 1}') == (True, {"n": 5, "o": {"a": 1}})
+    assert not one(schema, n="x")[0]
+    schema["$defs"]["A"]["properties"]["a b"] = {}
+    assert type(request(tool(schema))) is ToolRequest
+
+
+@pytest.mark.parametrize("schema", [{}, {"type": "object"}, {"type": "object", "properties": {}},
+                                    {"properties": {"n": {"type": "integer"}}, "additionalProperties": True}])
+def test_parameters_the_schema_does_not_name_may_be_written(schema):
+    assert one(schema, k="v") == (True, {"k": "v"})
+
+
+def test_the_schema_of_other_parameters_counts_for_them():
+    schema = {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": {"type": "integer"}}
+    assert one(schema, a="1", k="2") == (True, {"a": "1", "k": 2})
+    assert not one(schema, a="1", k="v")[0]
+    closed = {"type": "object", "properties": {"a": {"type": "string"}}}
+    assert not one(closed, a="1", k="v")[0]
+
+
+@pytest.mark.parametrize("schema", [
+    {"anyOf": [{"type": "object", "properties": {"a": {}}}, {"type": "object"}]}, {"allOf": [{"type": "object"}]},
+    {"type": "array"}, {"properties": {"a": {"enum": ["x</parameter>"]}}}])
+def test_parameters_the_form_cannot_carry_are_asked_for_in_json(schema):
+    assert type(request(tool(schema))) is ToolRequest
+
+
+@pytest.mark.parametrize("schema, text, value", [
+    ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "None", "None"),
+    ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "null", None),
+    ({"type": ["string", "integer"]}, "007", "007"), ({"type": ["string", "integer"]}, "7", 7),
+    ({"type": ["string", "number"]}, "1.10", "1.10"), ({"type": ["string", "number"]}, "NaN", "NaN"),
+    ({"type": "number"}, "1e999", "1e999"), ({"type": ["string", "array"]}, '["ls", "-l"]', ["ls", "-l"]),
+    ({"type": ["string", "array"]}, "[ls]", "[ls]"), ({"type": ["string", "boolean"]}, "True", "True"),
+    ({"anyOf": [{"enum": ["a", "b"]}, {"type": "null"}]}, "null", None), ({"enum": ["a\n", "b"]}, "a\n", "a\n")])
+def test_a_text_stays_a_text_where_the_schema_allows_one(schema, text, value):
+    _held, got = one({"properties": {"x": schema}}, x=text)
+    assert got == {"x": value} and type(got["x"]) is type(value)
+    json.loads(json.dumps(got, allow_nan=False))
+
+
+@pytest.mark.parametrize("schema, good, bad", [
+    ({"type": "string", "format": "date"}, "2026-12-30", "tomorrow"),
+    ({"anyOf": [{"const": "a"}, {"const": "b"}]}, "b", "zzz"),
+    ({"anyOf": [{"enum": ["a", "b"]}, {"type": "null"}]}, "null", "zzz")])
+def test_formats_and_choices_are_held(schema, good, bad):
+    schema = {"properties": {"x": schema}}
+    assert one(schema, x=good)[0] and not one(schema, x=bad)[0]
+
+
+def test_no_text_inside_a_list_can_spell_the_closing_tag():
+    schema = {"properties": {"x": {"type": "array", "items": {"type": "string", "maxLength": 100}}}}
+    r = request(tool(schema))
+    assert not Grammar(r.grammar()[0]).accepts(own(x='["a</parameter></function>"]'))
+    assert one(schema, x='["a</b>"]') == (True, {"x": ["a</b>"]})
+
+
+def test_a_schema_that_branches_again_and_again_is_read_once():
+    defs = {f"d{i}": {"anyOf": [{"$ref": f"#/$defs/d{i + 1}"}] * 2} for i in range(30)}
+    defs["d30"] = {"type": "integer"}
+    schema = {"$defs": defs, "properties": {"x": {"$ref": "#/$defs/d0"}}}
+    assert value_types({"$ref": "#/$defs/d0"}, schema) == ["integer"]
+    assert one(schema, x="5")[1] == {"x": 5}
+
+
+@pytest.mark.parametrize("text", ["a</parameter>" + " " * 3000 + "b", "\n" * 3000, "<" * 3000, "</parameter" * 300])
+def test_long_runs_in_small_pieces_read_the_same(text):
+    assert read(own(cmd=text), 1) == [("run", {"cmd": text})]
+
+
 # ------------------------------------------------------------------ what the model is told
 
 
@@ -253,8 +339,7 @@ def test_an_earlier_call_is_written_in_the_form_when_it_carries_it(arguments, te
 
 
 def test_which_form_a_model_gets():
-    odd = {"type": "function", "function": {"name": "find", "parameters": {
-        "type": "object", "properties": {"$filter": {"type": "string"}}}}}
+    odd = tool({"type": "object", "properties": {"$filter": {"type": "string"}}}, "find")
     assert isinstance(request(), QwenToolRequest)
     assert type(request(odd)) is ToolRequest
     tools = validate_tools([RUN])

@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from localm.inference import gbnf
 from localm.inference.json_schema_grammar import (
-    _PRIMITIVES, SchemaGrammarError, _Compiler, literal, loosen_schema,
+    _FORMATS, _PRIMITIVES, SchemaGrammarError, _Compiler, _without_keyword, literal,
+    loosen_schema,
 )
 from localm.inference.tool_calling import (
     CLOSE_TAG, OPEN_TAG, ParsedCall, Tool, ToolCallStream, ToolChoice, ToolsError,
@@ -24,8 +26,7 @@ from localm.inference.tool_calling import (
     tool_lines, tools_prompt, whole_arguments,
 )
 from localm.inference.tool_formats import (
-    QWEN3_CODER_XML, _param_schemas, _permutations, _render_value, _typed_value,
-    resolved_schema, value_types,
+    QWEN3_CODER_XML, _permutations, _render_value, _typed_value, resolved_schema, value_types,
 )
 from localm.model_manager.capabilities import (
     TOOL_FORMAT_QWEN3_CODER_XML, engine_tool_format,
@@ -42,6 +43,8 @@ _FN_HEAD_RE = re.compile(rf"<function=({_IDENT})>")
 _PARAM_HEAD_RE = re.compile(rf"<parameter=({_IDENT})>")
 # The longest opening of a function or parameter that is still incomplete.
 _MAX_HEAD = len(_PARAM_OPEN) + 65
+_MAX_FIXED = 64
+_QUOTE = '"\\""'     # a quote in a grammar
 
 
 class ToolRequest:
@@ -139,14 +142,13 @@ def tool_request(tools: list[Tool], choice: ToolChoice, parallel: bool = True, *
                  reasoning: Optional[bool] = None) -> ToolRequest:
     """The request's tools in the form of a model whose template teaches *tool_format*
     (``capabilities.TOOL_FORMATS``) and has the *reasoning* signal of that template.
-    Tools with a name that form cannot carry are described in JSON; that is logged."""
+    When that form cannot carry the parameters of one of them (:func:`_carried`), the
+    whole request is in JSON; that is logged."""
     if tool_format == TOOL_FORMAT_QWEN3_CODER_XML:
-        odd = next((f"{t.name}.{key}" for t in tools
-                    for key in {*_param_schemas(t.parameters)[0], *_required(t.parameters)}
-                    if not _IDENT_RE.fullmatch(key)), None)
+        odd = next((t.name for t in tools if not _carried(t)), None)
         if odd is None:
             return QwenToolRequest(tools, choice, parallel, opener=reasoning is False)
-        _log_info("tools: the model's own call form cannot carry the parameter name %r; "
+        _log_info("tools: the model's own call form cannot carry the parameters of %s; "
                   "the calls of this request are JSON", odd)
     return ToolRequest(tools, choice, parallel)
 
@@ -159,9 +161,47 @@ def engine_tool_request(engine: Any, tools: list[Tool], choice: ToolChoice,
     return tool_request(tools, choice, parallel, tool_format=tool_format, reasoning=reasoning)
 
 
-def _required(parameters: dict[str, Any]) -> list[str]:
-    found = parameters.get("required")
-    return [r for r in found if isinstance(r, str)] if isinstance(found, list) else []
+@dataclass(frozen=True)
+class _Params:
+    """What a tool's schema says about its parameters: those it names, the required
+    ones, the schema of any other (None when there is no other) and the whole schema,
+    which each ``$ref`` starts from."""
+
+    named: dict[str, Any]
+    required: list[str]
+    other: Any
+    root: Any
+
+    def schema(self, key: str) -> Any:
+        return self.named.get(key, self.other)
+
+
+def _params_of(parameters: Any) -> Optional[_Params]:
+    """The parameters of a tool's schema, or None when it does not name them as one
+    object (``anyOf``, ``oneOf``, ``allOf``, or no object at all)."""
+    top = resolved_schema(parameters, parameters)
+    if not isinstance(top, dict) or any(k in top for k in ("anyOf", "oneOf", "allOf", "enum", "const")):
+        return None
+    if top.get("type", "object") != "object":
+        return None
+    named = top.get("properties")
+    named = dict(named) if isinstance(named, dict) else {}
+    found = top.get("required")
+    required = [r for r in found if isinstance(r, str)] if isinstance(found, list) else []
+    for key in required:
+        named.setdefault(key, True)
+    extra = top.get("additionalProperties")
+    if extra is True or extra is None and not named:
+        extra = {}
+    return _Params(named, required, extra if isinstance(extra, dict) else None, parameters)
+
+
+def _carried(tool: Tool) -> bool:
+    """Whether Qwen's form can carry the parameters of *tool*: they are one object, each
+    has a name of the form, and no text of the schema holds a parameter's closing tag."""
+    params = _params_of(tool.parameters)
+    return (params is not None and all(_IDENT_RE.fullmatch(key) for key in params.named)
+            and _PARAM_CLOSE not in json.dumps(tool.parameters))
 
 
 # ------------------------------------------------------------------ reading
@@ -180,7 +220,7 @@ class QwenCallStream(ToolCallStream):
 
     def __init__(self, tools: list[Tool]) -> None:
         super().__init__({t.name for t in tools})
-        self._schemas = {t.name: t.parameters for t in tools}
+        self._params = {t.name: _params_of(t.parameters) for t in tools}
         self._start_own()
 
     def _start_own(self) -> None:
@@ -190,6 +230,7 @@ class QwenCallStream(ToolCallStream):
         self._from = 0          # where that value starts
         self._at = 0            # read up to here
         self._seek = 0          # no closing tag before here ends the open value
+        self._blank = 0         # white space reaches at least up to here
 
     def _opening(self) -> tuple[int, str]:
         start, tag = super()._opening()
@@ -209,8 +250,8 @@ class QwenCallStream(ToolCallStream):
 
     def _next_call(self) -> tuple[Optional[ParsedCall], int]:
         text = self._buf
-        lead = _past_ws(text, 0)
         if not self._name:
+            lead = self._at = _past_ws(text, self._at)
             if lead == len(text) or _may_be_head(text[lead:], _FN_OPEN):
                 return None, -1
             head = _FN_HEAD_RE.match(text, lead)
@@ -224,7 +265,7 @@ class QwenCallStream(ToolCallStream):
                     return None, -1
                 self._args.append((self._key, self._from, end))
                 self._key = ""
-            at = _past_ws(text, self._at)
+            at = self._at = _past_ws(text, self._at)
             rest = text[at:at + _MAX_HEAD]
             if rest.startswith(_FN_CLOSE):
                 return self._own_call(text), at + len(_FN_CLOSE)
@@ -258,7 +299,7 @@ class QwenCallStream(ToolCallStream):
                 return -1
             after = tag + len(_PARAM_CLOSE)
             line = text[tag - 1] == "\n"
-            follows = _past_ws(text, after)
+            follows = self._blank = _past_ws(text, max(after, self._blank))
             rest = text[follows:follows + len(_PARAM_OPEN)]
             if (line and text.startswith("\n", after)
                     or rest.startswith((_PARAM_OPEN, _FN_CLOSE))):
@@ -269,9 +310,10 @@ class QwenCallStream(ToolCallStream):
             self._seek = tag + 1
 
     def _typed(self, text: str) -> dict[str, Any]:
-        root = self._schemas.get(self._name)
-        props, _req = _param_schemas(root)
-        return {key: _fixed_or_typed(text[a:b], props.get(key), root)
+        params = self._params.get(self._name)
+        if params is None:
+            return {key: text[a:b] for key, a, b in self._args}
+        return {key: _value_of(text[a:b], params.schema(key), params.root)
                 for key, a, b in self._args}
 
     def _own_call(self, text: str) -> ParsedCall:
@@ -318,20 +360,47 @@ def _may_be_head(text: str, head: str) -> bool:
     return text.startswith(head) and _IDENT_RE.fullmatch(name) is not None
 
 
-def _fixed_values(schema: Any, root: Any) -> Optional[list[Any]]:
-    """The fixed values (``enum``, ``const``) *schema* names, or None."""
+def _fixed_values(schema: Any, root: Any, depth: int = 0) -> Optional[list[Any]]:
+    """The values *schema* allows when it names each of them (``enum``, ``const``, the
+    type ``null``, or a choice between such), else None."""
     schema = resolved_schema(schema, root)
-    if not isinstance(schema, dict):
+    if not isinstance(schema, dict) or depth > 2:
         return None
-    found = [schema["const"]] if "const" in schema else schema.get("enum")
-    return found if isinstance(found, list) and found else None
+    if "const" in schema:
+        return [schema["const"]]
+    found = schema.get("enum")
+    if isinstance(found, list) and found:
+        return found
+    if schema.get("type") == "null":
+        return [None]
+    for key in ("anyOf", "oneOf"):
+        subs = schema.get(key)
+        if isinstance(subs, list) and subs:
+            each = [_fixed_values(s, root, depth + 1) for s in subs[:_MAX_FIXED]]
+            if len(subs) <= _MAX_FIXED and all(v is not None for v in each):
+                return [v for values in each for v in values or ()]
+    return None
 
 
-def _fixed_or_typed(text: str, schema: Any, root: Any) -> Any:
+def _value_of(text: str, schema: Any, root: Any) -> Any:
+    """The value written as *text*: the fixed value it spells, else typed by *schema*.
+    Where the schema also allows a text, it is something else only when it is ``null``,
+    a JSON list or object, or a number or boolean spelt as JSON writes it."""
     for value in _fixed_values(schema, root) or ():
         if _render_value(value) == text:
             return value
-    return _typed_value(text, schema, root)
+    types = value_types(schema, root)
+    if "string" not in types:
+        return _typed_value(text, schema, root)
+    if types == ["string"]:
+        return text
+    value = _typed_value(text, {"type": [t for t in types if t != "string"]})
+    if isinstance(value, (list, dict)):
+        try:
+            return json.loads(text)
+        except (ValueError, RecursionError):
+            return text
+    return value if value != text and _render_value(value) == text else text
 
 
 # ------------------------------------------------------------------ grammar
@@ -345,7 +414,9 @@ _VALUE_RULES = (
     gbnf.avoiding_rules((*gbnf.QWEN_LOOSE_VALUE_ENDS, _LINE_END), prefix="QX")
     + 'QX-END ::= "\\n"? "</parameter>" [ \\t\\r\\n]* | "\\n</parameter>\\n" [ \\t\\r\\n]* QX-OUT\n'
     + 'QX-OUT ::= ([^< \\t\\r\\n\\x00] | "<" [^/p\\x00] | "<p" [^a\\x00] | "</" [^f\\x00]) [^\\x00]*\n'
+    + 'QX-FIX ::= "\\n</parameter>" [ \\t\\r\\n]*\n'
     + "QX-WS ::= [ \\t\\n\\r]{0,8}\n")
+_ANY_PARAM = 'QX-WS "<parameter=" [A-Za-z0-9_.-]{1,64} ">\\n" QX-0 QX-END'
 
 
 def _qwen_grammar(tools: list[Tool], parallel: bool) -> str:
@@ -375,7 +446,7 @@ def _qwen_rules(tools: list[Tool], parallel: bool, by_schema: bool, notes: list[
     lines: list[str] = []
     for i, tool in enumerate(tools):
         head = literal(f"{_FN_OPEN}{tool.name}>\n")
-        body = '(QX-WS "<parameter=" [A-Za-z0-9_.-]{1,64} ">\\n" QX-0 QX-END)*'
+        body = f"({_ANY_PARAM})*"
         if by_schema:
             body = _params_rule(comp, i, tool, lines, notes)
         else:
@@ -397,44 +468,51 @@ def _qwen_rules(tools: list[Tool], parallel: bool, by_schema: bool, notes: list[
 
 def _params_rule(comp: _Compiler, i: int, tool: Tool, lines: list[str], notes: list[str]) -> str:
     """The parameters of *tool* in the order of its schema, the optional ones left out
-    at will; or, with up to three required ones, those first in any order. The rule of
-    each parameter is added to *lines*."""
-    root, dropped, _error = loosen_schema(tool.parameters)
+    at will; or, with up to three required ones, those first in any order. Then those
+    the schema allows without naming them. The rule of each is added to *lines*."""
+    plain = _without_keyword(_without_keyword(tool.parameters, "minLength"), "maxLength")
+    root, dropped, _error = loosen_schema(plain)
+    if plain != tool.parameters:
+        dropped = [*dropped, "minLength, maxLength"]
     if root is None:
         notes.append(f"{tool.name}: its schema cannot be compiled; only the names of its "
                      "parameters are enforced")
     elif dropped:
         notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
     comp.root, comp.refs = root, {}
-    schema = tool.parameters if root is None else root
-    top = resolved_schema(schema, schema)
-    props = dict(_param_schemas(top)[0])
-    required = _required(top) if isinstance(top, dict) else []
-    for key in required:
-        props.setdefault(key, True)
-    if not props:
-        return ""
+    params = _params_of(tool.parameters if root is None else root)
+    if params is None:
+        raise SchemaGrammarError(f"{tool.name}: its parameters are not one object")
     rules: dict[str, str] = {}
-    for j, (key, sub) in enumerate(props.items()):
+    for j, (key, sub) in enumerate(params.named.items()):
         rules[key] = f"x-p-{i}-{j}"
-        lines.append(f'{rules[key]} ::= QX-WS {literal(f"{_PARAM_OPEN}{key}>" + chr(10))} '
-                     f'{_value_rule(comp, sub, schema, f"p-{i}-{j}", root is not None)} QX-END')
-    declared = " ".join(r if key in required else r + "?" for key, r in rules.items())
-    first = [rules[key] for key in rules if key in required]
+        value = _value_rule(comp, sub, params.root, f"p-{i}-{j}", root is not None)
+        lines.append(f'{rules[key]} ::= QX-WS {literal(f"{_PARAM_OPEN}{key}>" + chr(10))} {value}')
+    others = ""
+    if params.other is not None:
+        value = _value_rule(comp, params.other, params.root, f"p-{i}-other", root is not None)
+        lines.append(f'x-p-{i}-other ::= {_ANY_PARAM.partition(" QX-0")[0]} {value}')
+        others = f" x-p-{i}-other*"
+    declared = " ".join(r if key in params.required else r + "?" for key, r in rules.items())
+    first = [rules[key] for key in rules if key in params.required]
     if not 0 < len(first) <= 3:
-        return declared
-    rest = "".join(f" {r}?" for key, r in rules.items() if key not in required)
+        return declared + others
+    rest = "".join(f" {r}?" for key, r in rules.items() if key not in params.required)
     orders = dict.fromkeys([declared, *(" ".join(o) + rest for o in _permutations(first))])
-    return "(" + " | ".join(orders) + ")"
+    return "(" + " | ".join(orders) + ")" + others
 
 
 def _value_rule(comp: _Compiler, schema: Any, root: Any, hint: str, compiled: bool) -> str:
+    """The rule of a value of *schema* and of its end."""
     fixed = _fixed_values(schema, root)
     if fixed is not None:
-        texts = [_render_value(v) for v in fixed]
-        if not any(_PARAM_CLOSE in t or "\x00" in t for t in texts):
-            return "(" + " | ".join(literal(t) for t in dict.fromkeys(texts)) + ")"
+        return "(" + " | ".join(dict.fromkeys(literal(_render_value(v)) for v in fixed)) + ") QX-FIX"
     types = value_types(schema, root)
+    if types == ["string"]:
+        node = resolved_schema(schema, root)
+        body = _FORMATS.get(str(node.get("format")) if isinstance(node, dict) else "")
+        if body is not None:
+            return "(" + body.removeprefix(_QUOTE).removesuffix(_QUOTE) + ") QX-FIX"
     if not types or "string" in types or not compiled:
-        return "QX-0"
-    return comp.visit(schema, hint)
+        return "QX-0 QX-END"
+    return comp.visit(schema, hint) + " QX-END"

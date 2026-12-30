@@ -44,6 +44,7 @@ import bisect
 import contextlib
 import contextvars
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Optional, Sequence
@@ -795,7 +796,9 @@ def _schema_types(schema: Any) -> list[str]:
 
 _JSON_TYPE_NAMES = {str: "string", bool: "boolean", int: "integer", float: "number",
                     list: "array", dict: "object", type(None): "null"}
+# How many $ref in a row, and how many nested parts of a schema, are followed.
 MAX_SCHEMA_STEPS = 32
+MAX_SCHEMA_PARTS = 200
 
 
 def resolved_schema(schema: Any, root: Any) -> Any:
@@ -820,30 +823,39 @@ def resolved_schema(schema: Any, root: Any) -> Any:
     return None
 
 
-def value_types(schema: Any, root: Any = None, depth: int = 0) -> list[str]:
+def value_types(schema: Any, root: Any = None) -> list[str]:
     """The JSON types a value of *schema* may have, in the order the schema names
     them: its ``type``, those of its fixed values (``enum``, ``const``), or those of
     its alternatives (``anyOf``, ``oneOf``, the first of ``allOf`` that names any), a
-    ``$ref`` followed in *root*. Empty when any type may stand there."""
-    schema = resolved_schema(schema, root)
-    if not isinstance(schema, dict) or depth > MAX_SCHEMA_STEPS:
+    ``$ref`` followed in *root*. An alternative that leads back to itself adds none.
+    Empty when any type may stand there. Each part of the schema is read once."""
+    known: dict[int, Optional[list[str]]] = {}
+
+    def types_of(node: Any) -> Optional[list[str]]:
+        node = resolved_schema(node, root)
+        if not isinstance(node, dict):
+            return []
+        if id(node) not in known:
+            known[id(node)] = None
+            known[id(node)] = read(node) if len(known) <= MAX_SCHEMA_PARTS else []
+        return known[id(node)]
+
+    def read(node: dict) -> list[str]:
+        declared = _schema_types(node)
+        if declared:
+            return declared
+        fixed = [node["const"]] if "const" in node else node.get("enum")
+        if isinstance(fixed, list):
+            return list(dict.fromkeys(_JSON_TYPE_NAMES.get(type(v), "string") for v in fixed))
+        for key in ("anyOf", "oneOf"):
+            if isinstance(node.get(key), list):
+                each = [found for found in map(types_of, node[key]) if found is not None]
+                return list(dict.fromkeys(t for types in each for t in types)) if all(each) else []
+        if isinstance(node.get("allOf"), list):
+            return next(filter(None, map(types_of, node["allOf"])), [])
         return []
-    declared = _schema_types(schema)
-    if declared:
-        return declared
-    fixed = [schema["const"]] if "const" in schema else schema.get("enum")
-    if isinstance(fixed, list):
-        return list(dict.fromkeys(_JSON_TYPE_NAMES.get(type(v), "string") for v in fixed))
-    for key in ("anyOf", "oneOf"):
-        subs = schema.get(key)
-        if isinstance(subs, list):
-            each = [value_types(s, root, depth + 1) for s in subs[:MAX_SCHEMA_STEPS]]
-            return list(dict.fromkeys(t for types in each for t in types)) if all(each) else []
-    subs = schema.get("allOf")
-    if isinstance(subs, list):
-        return next(filter(None, (value_types(s, root, depth + 1)
-                                  for s in subs[:MAX_SCHEMA_STEPS])), [])
-    return []
+
+    return types_of(schema) or []
 
 
 def _param_schemas(parameters: Any) -> tuple[dict[str, Any], list[str]]:
@@ -2431,7 +2443,8 @@ def _typed_value(value: str, schema: Any, root: Any = None) -> Any:
                 num = json.loads(t)
             except (ValueError, RecursionError):
                 num = None
-            if isinstance(num, (int, float)) and not isinstance(num, bool):
+            if (isinstance(num, (int, float)) and not isinstance(num, bool)
+                    and math.isfinite(num)):
                 return num
         if kind == "boolean" and t.lower() in ("true", "false"):
             return t.lower() == "true"
