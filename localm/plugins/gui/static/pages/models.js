@@ -2061,6 +2061,7 @@ if ($("server-restart")) {
           // reachable polls that the still-shutting-down old process can
           // satisfy on its own.
           if (window.onServerUnreachable) {
+            window.__localmAskedRestart = true;
             setTimeout(() => onServerUnreachable({
               priorInstanceId: before && before.instance_id, wait: said.wait
             }), 800);
@@ -2803,6 +2804,7 @@ function _updateExtras(d) {
  *  for a process with a different instance id. */
 function _overlayAfterUpdate(d, before) {
   if (!d.restarting || !window.onServerUnreachable) return;
+  window.__localmAskedRestart = true;
   setTimeout(() => onServerUnreachable({ priorInstanceId: before && before.instance_id,
     wait: d.wait }), d.data_backup ? 6000 : 800);
 }
@@ -3063,6 +3065,7 @@ export async function updateRollback() {
         // takes over from here.
         if (btn) btn.hidden = true;
         if (window.onServerUnreachable) {
+          window.__localmAskedRestart = true;
           setTimeout(() => onServerUnreachable({
             priorInstanceId: before && before.instance_id, wait: d.wait }), 800);
         }
@@ -3189,6 +3192,7 @@ export async function updateRepair() {
       if (out) out.textContent = t("settings.parts.repaired");
       if (btn) btn.hidden = true;
       if (window.onServerUnreachable) {
+        window.__localmAskedRestart = true;
         setTimeout(() => onServerUnreachable({
           priorInstanceId: before && before.instance_id, wait: d.wait }), 800);
       }
