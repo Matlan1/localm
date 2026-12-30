@@ -1054,6 +1054,21 @@ def _reset_http_server_state():
 
 
 @pytest.fixture(autouse=True)
+def _plugin_backends_put_back():
+    """The inference backends that plugins registered during a test are taken out of the process-wide list after it,
+    and whether the plugins were loaded for them is as before."""
+    from localm.inference import backend_registry as registry
+    from localm.plugins import engine as plugins
+    before, first_party = list(registry._DESCRIPTORS), set(registry._FIRST_PARTY_PLUGINS)
+    loaded = plugins._backend_manager, plugins._server_manager_attached
+    yield
+    plugins._backend_manager, plugins._server_manager_attached = loaded
+    registry._DESCRIPTORS[:] = before
+    registry._FIRST_PARTY_PLUGINS.clear()
+    registry._FIRST_PARTY_PLUGINS.update(first_party)
+
+
+@pytest.fixture(autouse=True)
 def _neutralise_bare_llama_pointers():
     """tests/_bare_llama.py's make_bare_llama() registers every instance it
     builds in a module-level list; a caller that overrides a pointer to a

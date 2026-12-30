@@ -849,6 +849,14 @@ class TestFoldersThatRegisterAsHuggingFace:
         out = "\n".join(printed)
         assert "Registered, but localm cannot load it" in out and EXL2_SENTENCE in out
 
+    @pytest.mark.parametrize("turn", ["first", "second"])
+    def test_a_backend_that_a_test_leaves_behind_is_gone_in_the_next(self, turn):
+        from localm.inference import backend_registry
+        from localm.plugins.contract import InferenceBackendDescriptor
+        assert "left_behind" not in [d.name for d in backend_registry.registered()], turn
+        backend_registry.register(InferenceBackendDescriptor(
+            name="left_behind", claims=lambda _path: False, create=lambda _path, **_opts: None, plugin_name="left_behind"))
+
     def test_a_plain_hf_folder_gets_no_note(self, home, tmp_path, printed):
         d = _hf_dir(tmp_path / "plain")
         assert mm.add_local(str(d)) is True
