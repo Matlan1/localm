@@ -153,7 +153,9 @@ test("a setup that runs already is followed, not started a second time", async (
   const p = await page({ answers: { "/api/comfy/setup": (json) => {
     p.installing();
     return json({ detail: "A ComfyUI setup is already running." }, 409);
-  } } });
+  },
+  // The list of running work in the sidebar reads the job too, which does not end it.
+  "/api/jobs/s1/events": () => sse([{ type: "line", seq: 1, text: "Installing PyTorch" }, { type: "end", seq: 2, status: "done" }]) } });
   await p.show(NO_START);
   await p.press(DE["settings.comfy.setup"]);
   assert.match(p.log.textContent, /Installing PyTorch/);
