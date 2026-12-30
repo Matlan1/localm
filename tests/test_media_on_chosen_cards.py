@@ -320,12 +320,32 @@ def test_the_older_music_engine_sees_the_chosen_card_alone(cards, old_music):
     make("m")
     assert r.card == 1 and sent.count("start") == 1, "a loaded checkpoint stays on its card"
     assert make("n")["cards"] == {CUDA: "GPU-0"} and sent.count("start") == 2
+    assert (r.source, r.held()) == ("n", (0, 0))
     cards(15, 3, 9, gpu_split_indices=[2])
     assert make("n")["cards"] == {CUDA: "GPU-2"}
     r.shutdown()
     assert r.card is None and r.held() is None
     cards(15, 3, 9)
     assert make("n")["cards"] is None and r.card is None
+    starts = sent.count("start")
+    make("m")
+    assert sent.count("start") == starts, "with nothing chosen the process takes the next checkpoint itself"
+
+
+def test_a_failed_song_leaves_nothing_that_counts_as_held(cards, old_music, monkeypatch):
+    r, sent, make = old_music
+    cards(3, 15, gpu_split_indices=[0, 1])
+
+    def fail(*a, **k):
+        raise RuntimeError("no room")
+    monkeypatch.setattr(r, "_wait", fail)
+    with pytest.raises(RuntimeError, match="no room"):
+        make("m")
+    assert (r.card, r.held()) == (1, None)
+    cards(15, 3, gpu_split_indices=[0, 1])
+    with pytest.raises(RuntimeError, match="no room"):
+        make("m")
+    assert r.card == 0, "nothing is loaded, so the card is chosen anew"
 
 
 def test_the_older_music_engine_is_given_the_number_where_nothing_shows_the_card(cards, old_music, monkeypatch):
@@ -370,14 +390,17 @@ A4000 = "RTX A4000"
     # by the bus, whatever the order
     ([_vk(0, bus=0x43), _vk(1, bus=0x41), _vk(2, bus=0x42)], _card(1, 0x42, A4000, A4000, A4000), "2"),
     # two drivers show the card: its own one; the translation layer never where another is there
-    ([_vk(0, bus=5, driver=24), _vk(1, bus=5, driver=1), _vk(2, bus=5, driver=3)], _card(0, 5, A4000), "2"),
-    ([_vk(0, bus=5, driver=24), _vk(1, bus=5, driver=1)], _card(0, 5, A4000), "1"),
+    ([_vk(0, bus=5, driver=23), _vk(1, bus=5, driver=1), _vk(2, bus=5, driver=3)], _card(0, 5, A4000), "2"),
+    ([_vk(0, bus=5, driver=23), _vk(1, bus=5, driver=1)], _card(0, 5, A4000), "1"),
     # no bus: by its name, when no other has it
     ([_vk(0, "RX 580"), _vk(1, A4000)], _card(0, 5, A4000, "RX 580"), "1"),
     ([_vk(0), _vk(1)], _card(0, 5, A4000, A4000), None),
     # equal names: by the place only in Vulkan's own order, the integrated graphics left out
     ([_vk(0, "UHD", kind=1), _vk(1), _vk(2)], _card(1, None, A4000, A4000, vulkan_order=True), "2"),
     ([_vk(0), _vk(1), _vk(2)], _card(1, None, A4000, A4000, vulkan_order=True), None),
+    # the bus number belongs to two cards, in two PCI domains
+    ([_vk(0, bus=5), dict(_vk(1, bus=5), domain=1)], _card(1, 5, A4000, A4000, shares_bus=True), None),
+    ([_vk(0, "RX 580", bus=5), _vk(1, bus=5)], _card(1, 5, "RX 580", A4000, shares_bus=True), "1"),
     # the card is not there
     ([_vk(0, bus=9), _vk(1, bus=8)], _card(0, 5, A4000), None),
     ([], _card(0, 5, A4000), None),
@@ -444,6 +467,37 @@ def test_the_picture_engine_reloads_on_its_card_and_chooses_anew_for_another_mod
     assert r.card == 0 and sent[-1][1]["cards"] == {CUDA: "GPU-0"}
 
 
+def test_a_reload_without_the_budget_stays_on_its_card(cards, pictures):
+    r, sent, folder = pictures
+    cards(3, 15, 9, gpu_split_indices=[0, 1])
+    r.ensure_loaded("k", folder, {"model_path": "m", "max_vram": "14.50"})
+    cards(15, 3, 9, gpu_split_indices=[0, 1])
+    calls = []
+
+    def generate():
+        calls.append(1)
+        if len(calls) == 1:
+            raise runner.SdBudgetRefused("does not fit")
+        return "done"
+    assert budgets.call_within_budget(r, generate, lambda ctx: r.ensure_loaded("k", folder, ctx),
+                                      lambda t: None) == "done"
+    assert (r.card, sent[-1][1]["cards"], sent[-1][1]["ctx"]) == (1, {CUDA: "GPU-1"}, {"model_path": "m"})
+
+
+def test_a_chosen_card_that_cannot_be_told_is_named_in_the_log(cards, monkeypatch, caplog):
+    cards(9, 9, main_gpu_index=1)
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: True)
+    monkeypatch.setattr(discover, "native_gpu_devices", lambda: None)
+    assert discover.comfy_env() is None
+    assert "GPU 1 of the settings could not be told apart" in caplog.text
+    caplog.clear()
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
+    monkeypatch.setattr(discover, "_driver_numbered", lambda gpus: True)
+    assert discover.media_card("rocm") == discover.MediaCard()
+    assert "cannot be told apart, because PyTorch did not answer" in caplog.text
+    assert discover.media_card("vulkan").index == 1
+
+
 def test_the_question_whether_the_chat_model_goes_is_asked_of_the_card_the_job_uses(cards, monkeypatch):
     from localm import vram
     cards(4, 23, gpu_split_indices=[0, 1])
@@ -469,6 +523,8 @@ def test_an_engine_says_what_it_holds(cards, pictures, song, tmp_path):
     assert r.held() is None and server.held() is None
     r.ensure_loaded("k", folder, {"model_path": str(model), "vae_path": str(model), "steps": 3})
     assert r.held() == (1, 5)
+    r.ensure_loaded("k2", folder, {"model_path": str(model), "max_vram": f"{3 / GB:.12f}"})
+    assert r.held() == (1, 3)
     song("cuda")
     assert server.held() == (1, 0)
 

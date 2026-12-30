@@ -94,8 +94,8 @@ class V1Runner:
     """One isolated ACE-Step v1 worker. ``loaded_key`` names the checkpoint it holds;
     *worker_job* is the picklable callable the worker runs for each job in place of the
     engine. ``card`` is the chosen GPU the running worker is on, None without a choice; ``number``
-    its number there where the worker sees other cards too, ``source`` the checkpoint it was last
-    asked to use."""
+    its number there where the worker sees other cards too, ``source`` the checkpoint of
+    its last finished job, which it still holds."""
 
     def __init__(self, worker_job: Optional[Callable] = None) -> None:
         self.worker_job = worker_job
@@ -157,8 +157,7 @@ class V1Runner:
         self._proc.start()
 
     def held(self) -> Optional[tuple]:
-        """``(card, bytes)`` of the checkpoint the worker was last asked to use on the chosen card,
-        ``bytes`` the size of its files; None without one."""
+        """``(card, bytes)`` of the checkpoint the worker holds on the chosen card, ``bytes`` the size of its files; None without one."""
         from localm.vram import files_bytes
         if self.card is None or self.source is None or not self.is_alive():
             return None
@@ -167,18 +166,19 @@ class V1Runner:
 
     def _ready(self, choose_card: Optional[Callable], source=None) -> Optional[dict]:
         """Have a worker on the card *choose_card* (``discover.media_card``) names, starting it anew when
-        it lies on another one or holds a checkpoint other than *source*. Returns the variables that show it that card alone, None for a worker
-        that has them already or sees every card."""
-        if choose_card and source is not None and self.source not in (None, source):
+        it lies on another one. A chosen card stays for the checkpoint the worker holds; for another
+        *source* that one is given back first and the card chosen anew. Returns the variables that show it
+        that card alone, None for a worker that has them already or sees every card."""
+        if source is not None and self.card is not None and self.source not in (None, source):
             self.shutdown()
-        self.source = source or self.source
-        chosen = choose_card("torch", self.card if self.is_alive() else None) if choose_card else None
+        stays = self.is_alive() and (source is None or self.source == source)
+        chosen = choose_card("torch", self.card if stays else None) if choose_card else None
         card = chosen.index if chosen else None
         if self.is_alive() and self.card == card:
             return None
         self.shutdown(grace=0)
         self._spawn()
-        self.card, self.source = card, source
+        self.card = card
         if chosen is None:
             return None
         self.number = None if chosen.env else chosen.number
@@ -305,7 +305,9 @@ class V1Runner:
         self._cancel.clear()
         self._req_q.put(("generate", payload))
         try:
-            return self._wait(timeout, on_event, cancel_check)
+            result = self._wait(timeout, on_event, cancel_check)
+            self.source = source
+            return result
         except BaseException:
             for leftover in ((out_path + ".part",) if existed else (out_path, out_path + ".part")):
                 try:

@@ -115,6 +115,12 @@ class SdRunner:
             return replace(chosen, env=environment(chosen))
         return chosen
 
+    def stop_for_reload(self) -> None:
+        """Stop the worker; the next :meth:`ensure_loaded` starts one on the same card."""
+        on = self._on
+        self.shutdown()
+        self._next = on[1] if on is not None else None
+
     def _start_on(self, runtime_dir, chosen) -> None:
         """A fresh worker for *chosen* (:meth:`_chosen`), in place of the one that runs."""
         if chosen.kept and self._on is not None:
@@ -125,11 +131,16 @@ class SdRunner:
 
     def held(self) -> Optional[tuple]:
         """``(card, bytes)`` of the model the worker holds on the chosen card, ``bytes`` the size of its
-        files; None without one."""
+        files, at most its ``max_vram`` budget when that is one figure; None without one."""
         from localm.vram import files_bytes
         if self.card is None or self.loaded_ctx is None or not self.is_alive():
             return None
-        return self.card, files_bytes(self.loaded_ctx.values())
+        size = files_bytes(self.loaded_ctx.values())
+        try:
+            size = min(size, int(float(self.loaded_ctx["max_vram"]) * 1024 ** 3))
+        except (KeyError, TypeError, ValueError):
+            pass    # no budget, or one for each of several devices
+        return self.card, size
 
     def choose(self, runtime_dir):
         """Stop the worker and choose the card of the next :meth:`ensure_loaded` with the runtime in
