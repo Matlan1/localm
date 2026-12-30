@@ -3,7 +3,8 @@
 ``_hf_runner`` spawns for ``backend.ExllamaBackend``.
 
 Imported from its file under a private module name, so it uses absolute
-imports only. EXL3 folders load through ExLlamaV3. The prompt is rendered and tokenised with the folder's Hugging Face
+imports only. EXL2 and EXL3 folders load through ExLlamaV3; the files beside this one add
+what it does not have for EXL2. The prompt is rendered and tokenised with the folder's Hugging Face
 tokenizer and chat template, the same path the HF backend uses.
 """
 
@@ -15,6 +16,19 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from localm.debuglog import logger
+
+AS_GGUF = " A GGUF of the same family runs."
+# Families neither ExLlamaV3 nor families.py has: the name shown, and whether llama.cpp runs a
+# GGUF of it.
+OTHER_FAMILIES = {
+    "GPT2LMHeadModel": ("GPT-2", True),
+    "GPTBigCodeForCausalLM": ("GPTBigCode", True),
+    "InternLM2ForCausalLM": ("InternLM2", True),
+    "Starcoder2ForCausalLM": ("StarCoder2", True),
+    "DbrxForCausalLM": ("DBRX", True),
+    "Qwen2VLForConditionalGeneration": ("Qwen2-VL", True),
+    "GemmoeForCausalLM": ("Gemmoe", False),
+}
 
 NO_CUDA_MESSAGE = (
     "ExLlama needs an NVIDIA GPU with CUDA, and the PyTorch in this environment "
@@ -63,20 +77,76 @@ def _template_messages(messages: list[dict]) -> list[dict]:
             for part in content:
                 if part.get("type", "text") != "text":
                     raise UnsupportedInputError(
-                        "EXL3 models in localm take text only; this "
+                        "EXL2 and EXL3 models in localm take text only; this "
                         f"message carries a {part.get('type')!r} part.")
-                parts.append({"type": "text", "text": part.get("text", "")})
+                # Templates name a part's text "text" or "content".
+                text = part.get("text", "")
+                parts.append({"type": "text", "text": text, "content": text})
             out.append({**msg, "content": parts})
         else:
             out.append(msg)
     return out
 
 
-class _V3Runtime:
-    """ExLlamaV3: EXL3 weights."""
+def _beside(name: str):
+    """The module ``name.py`` of the folder this file is in, imported once per process."""
+    import importlib.util
+    import sys
+    full = f"_localm_exllama_{name}"
+    if full not in sys.modules:
+        spec = importlib.util.spec_from_file_location(full, Path(__file__).resolve().with_name(f"{name}.py"))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot import the ExLlama plugin's {name}.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[full] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[full]
+            raise
+    return sys.modules[full]
 
-    def load(self, model_path: str, cache_tokens: int, device: Optional[str]) -> None:
+
+def _require_family(model_path: str, known, added: dict, format_name: str) -> None:
+    """Raise ModelRefusedError, naming the family, when the ``config.json`` of *model_path*
+    names an architecture that is not in *known*, or a text model of another kind than the
+    family of *added* (``families.FAMILIES``) reads. Passes a folder whose config names no
+    single architecture."""
+    try:
+        config = json.loads((Path(model_path) / "config.json").read_text(encoding="utf-8"))
+        (name,) = config["architectures"]
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return
+
+    def refusal(family: str, gguf: bool):
+        from localm.inference.backends.base import ModelRefusedError
+        shown = format_name.upper()
+        sentence = f"This model's family is {family}, and LocaLM cannot run it in {shown} yet."
+        return ModelRefusedError(sentence + (AS_GGUF if gguf else ""))
+
+    if name not in known:
+        raise refusal(*OTHER_FAMILIES.get(name, (name, False)))
+    family, text = added.get(name), config.get("text_config")
+    if family and family.text_types and isinstance(text, dict):
+        kind = text.get("model_type")
+        if kind not in family.text_types:
+            raise refusal(f"Llava with a {kind} text model", False)
+
+
+class _V3Runtime:
+    """ExLlamaV3, with what the plugin adds to it for EXL2 folders."""
+
+    def load(self, model_path: str, cache_tokens: int, device: Optional[str], fmt: str = "exl3",
+             tokenizer_folder: Optional[str] = None) -> None:
         from exllamav3 import Cache, Config, Generator, Model, Tokenizer
+        from exllamav3.architecture.architectures import get_architectures
+        added = {}
+        if fmt == "exl2":
+            _beside("exl2_layer").add_exl2(_beside("exl2_file"), _beside("exl2_kernel"))
+            families = _beside("families")
+            families.add_families()
+            added = families.FAMILIES
+        _require_family(model_path, get_architectures(), added, fmt)
         self.config = Config.from_directory(model_path)
         self.model = Model.from_config(self.config)
         self.cache = Cache(self.model, max_num_tokens=cache_tokens)
@@ -84,7 +154,14 @@ class _V3Runtime:
             self.model.load(device=device)
         else:
             self.model.load()
-        self.tokenizer = Tokenizer.from_config(self.config)
+        model_folder = getattr(self.config, "directory", None)
+        if tokenizer_folder and tokenizer_folder != model_path:
+            # ExLlamaV3 reads its tokenizer files from config.directory.
+            self.config.directory = tokenizer_folder
+        try:
+            self.tokenizer = Tokenizer.from_config(self.config)
+        finally:
+            self.config.directory = model_folder
         self.generator = Generator(model=self.model, cache=self.cache, tokenizer=self.tokenizer)
 
     def job(self, input_ids, max_new_tokens: int, sampling: dict, seed, stop: list):
@@ -104,20 +181,8 @@ class _V3Runtime:
         self.generator = self.cache = self.model = None
 
 
-def _envsetup():
-    """The ``envsetup`` module beside this file."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "_localm_exllama_envsetup", Path(__file__).resolve().with_name("envsetup.py"))
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot import the ExLlama plugin's envsetup.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class ExllamaWorker:
-    """One EXL3 model on the GPU, driven by ``_hf_runner``'s dispatch
+    """One EXL2 or EXL3 model on the GPU, driven by ``_hf_runner``'s dispatch
     loop. Not thread-safe; the runner serialises every call."""
 
     supports_images = False
@@ -125,10 +190,15 @@ class ExllamaWorker:
     can_embed = False
 
     def __init__(self, model_path: str, cache_tokens: int,
-                 device: Optional[str] = None, packages: Optional[str] = None) -> None:
+                 device: Optional[str] = None, packages: Optional[str] = None,
+                 fmt: str = "exl3") -> None:
+        if fmt not in ("exl2", "exl3"):
+            raise ValueError(f"unknown ExLlama format {fmt!r}")
+        self.fmt = fmt
         self.model_path = model_path
         self.cache_tokens = int(cache_tokens)
-        self.device = device
+        # "auto" is LocaLM's word for no chosen device; ExLlamaV3 takes only a device or none.
+        self.device = None if device == "auto" else device
         self.packages = packages
         self.context_capacity: Optional[int] = None
         self.resolved_device: Optional[str] = None
@@ -144,7 +214,7 @@ class ExllamaWorker:
         Raises ModelRefusedError when PyTorch has no CUDA device (a CPU or ROCm
         build, or no NVIDIA driver)."""
         if self.packages:
-            _envsetup().prepare(self.packages)
+            _beside("envsetup").prepare(self.packages)
         import torch
 
         from localm.inference.backends.base import ModelRefusedError
@@ -153,10 +223,16 @@ class ExllamaWorker:
         if not torch.cuda.is_available():
             raise ModelRefusedError(NO_CUDA_MESSAGE.format(why="sees no CUDA device"))
         from transformers import AutoTokenizer
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_path, trust_remote_code=False)
+        folder = Path(self.model_path)
+        tokenizer_folder = self.model_path
+        if not (folder / "tokenizer.json").is_file() and (folder / "tokenizer.model").is_file():
+            tokenizer_folder = _beside("spm_tokenizer").built_folder(self.model_path)
+        self._tokenizer = AutoTokenizer.from_pretrained(tokenizer_folder, trust_remote_code=False)
+        from localm.inference.backends._hf_worker import _template_of_last_resort
+        _template_of_last_resort(self._tokenizer, self.model_path)
         self._stop_ids = _stop_token_ids(self.model_path, self._tokenizer)
         runtime = _V3Runtime()
-        runtime.load(self.model_path, self.cache_tokens, self.device)
+        runtime.load(self.model_path, self.cache_tokens, self.device, self.fmt, tokenizer_folder)
         self._runtime = runtime
         self.context_capacity = self.cache_tokens
         count = torch.cuda.device_count()
@@ -234,7 +310,7 @@ class ExllamaWorker:
         return max(1, len(" ".join(pieces)) // 4)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        raise NotImplementedError("EXL3 models do not produce embeddings in localm")
+        raise NotImplementedError("EXL2 and EXL3 models do not produce embeddings in localm")
 
     def chat_stream(
         self,
@@ -274,7 +350,7 @@ class ExllamaWorker:
         )
         if grammar:
             raise GrammarUnsupportedError(
-                "Grammar-constrained output is not available for EXL3 models.")
+                "Grammar-constrained output is not available for EXL2 or EXL3 models.")
         if self._runtime is None:
             raise RuntimeError("Model not loaded - call load() first")
         self.last_finish_reason = "stop"

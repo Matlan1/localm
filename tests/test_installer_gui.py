@@ -923,10 +923,9 @@ class TestPosixShortcut:
         assert "localm-launcher.sh" in launcher
         assert launcher.count("Exec=") == 1
 
-    def test_a_quote_in_the_path_is_escaped_for_powershell(
+    def test_a_path_reaches_powershell_as_a_value_not_as_program_text(
             self, gui, tmp_path, monkeypatch):
-        """An unescaped quote ends the PowerShell string early and the command
-        fails to parse. A folder under a name like O'Brien reaches this."""
+        """A folder name may hold a quote character, such as O'Brien."""
         if not gui.IS_WINDOWS:
             monkeypatch.setattr(gui, "IS_WINDOWS", True)
         root = tmp_path / "O'Brien" / "localm"
@@ -935,17 +934,17 @@ class TestPosixShortcut:
         seen = {}
 
         class Done:
-            stdout = "C:\\Users\\x\\Desktop\\LocaLM.lnk"
+            stdout = "QzpcVXNlcnNceFxEZXNrdG9wXExvY2FMTS5sbms=\n"
 
         def fake(cmd, **kw):
-            seen["ps"] = cmd[-1]
+            seen.update(ps=cmd[-1], env=kw["env"])
             return Done()
 
         monkeypatch.setattr(gui.subprocess, "run", fake)
-        gui.make_shortcut(gui.Plan(shortcut="launcher"), lambda s: None)
-        ps = seen["ps"]
-        assert "O''Brien" in ps, ps
-        assert "O'Brien'" not in ps.replace("O''Brien", "")
+        written = gui.make_shortcut(gui.Plan(shortcut="launcher"), lambda s: None)
+        assert "Brien" not in seen["ps"], seen["ps"]
+        assert seen["env"]["LOCALM_SHORTCUT_WORKINGDIRECTORY"] == str(root)
+        assert written == "C:\\Users\\x\\Desktop\\LocaLM.lnk"
 
     def test_the_written_path_is_returned_for_the_manifest(
             self, gui, tmp_path, monkeypatch):

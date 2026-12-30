@@ -241,7 +241,7 @@ def render(arches: list[str], tag: str) -> str:
         "",
         "- Language models that are not GGUF need "
         "[PyTorch](gpu-setup.md#huggingface-transformers-pytorch).",
-        "- Images, video, music, EXL3 models, and speech in the page or through the server "
+        "- Images, video, music, EXL2 or EXL3 models, and speech in the page or through the server "
         "each need their [plugin](using-plugins.md).",
         "",
         "## Formats",
@@ -249,7 +249,15 @@ def render(arches: list[str], tag: str) -> str:
         "- **GGUF**, also inside an Ollama store (`sha256-*` blobs), a llamafile, a Jan store, the "
         "Hugging Face cache or a split `-00001-of-0000N` set.",
         "- **Hugging Face folders** (`config.json` with `.safetensors`, `.bin`, `.pt` or `.pth` weights).",
-        "- **EXL3 folders**, on Linux with an NVIDIA card.",
+        "- **EXL2 and EXL3 folders**, on Linux with an NVIDIA card.",
+        "    - An EXL2 folder with only a `tokenizer.model` works too: LocaLM builds the `tokenizer.json` "
+        "in its own folder and leaves the model folder as it is.",
+        "    - A model without a chat template completes text but does not chat; the public EXL2 uploads "
+        "of Orion and Yi are such ones.",
+        "    - The public EXL2 upload of Index does not run: no `tokenizer.json` built from its "
+        "`tokenizer.model` reads text the same way.",
+        "    - The first reply after installing the plugin takes a few seconds longer while the graphics "
+        "card code is compiled.",
         "- **Single checkpoint files** for image, video and music: `.gguf`, `.safetensors`, `.sft`, "
         "and `.pth` / `.pt` for upscalers.",
         "- **CTranslate2** Whisper models for speech to text, and **ONNX** for the browser voice.",
@@ -275,7 +283,7 @@ def render(arches: list[str], tag: str) -> str:
         "custom code** (Advanced view, `hf_trust_remote_code`) on, which is off by default. With it off, the model "
         "uses the support in Transformers, if there is any. LocaLM always uses its own support for "
         f"{_names(folder_code.LOCALM_OWN_TYPES)}.",
-        "- **EXL3:** through the ExLlama plugin. EXL2 models do not run in this version.",
+        "- **EXL2 and EXL3:** through the ExLlama plugin.",
         f"- **Diffusion language models (GGUF):** {_names(gguf.GGUF_DIFFUSION_ARCHITECTURES)}.",
         f"- **Faster generation:** speculative decoding by {_names([s for s in _drafting.SPEC_SOURCES if s != 'off'], sort=False)}; "
         f"multi-token prediction on {_names(_api.MTP_GRAPH_ARCHITECTURES)}.",
