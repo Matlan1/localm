@@ -35,6 +35,8 @@ MARKS = {
         (1, "The PowerShell text is fixed; the process number reaches it in an environment variable."),
     "launcher.pyw terminal_command":
         (1, "The sh line is made by _posix_hold_script with shlex.join, which quotes every part."),
+    "localm/hwdetect.py _win_driverless":
+        (1, "The PowerShell text is a constant of the module; nothing is put into it."),
     "localm/winshortcut.py link_path":
         (1, "The PowerShell text is put together from constants of the module only."),
     "localm/winshortcut.py make":
