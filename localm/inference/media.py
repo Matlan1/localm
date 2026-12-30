@@ -164,7 +164,7 @@ def decode_image_url(url: str, budget: ImageBudget | None = None, cancelled=None
         # An error of this request: a worker answers it and keeps serving.
         from localm.inference.backends.base import VisionInputError
         raise VisionInputError(
-            f"The attached image could not be fetched: {e or 'the request was cancelled'}") from e
+            f"The attached image could not be fetched: {str(e) or 'the request was cancelled'}") from e
     return _open_decoded(Image, raw, budget)
 
 
