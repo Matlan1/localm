@@ -960,55 +960,20 @@ set "ASKQ=  Pick 1, 2 or 3 [1]: " & call :ask SCPICK
 if not defined SCPICK set "SCPICK=1"
 if /i "%SCPICK:~0,1%"=="Y" set "SCPICK=1" & echo  ^(y taken as [1]^)
 call :check_pick SCPICK 3 || goto ask_shortcut
-set "SCPATH="
 set "SCSTEP="
 if "%SCPICK%"=="1" call :intend_shortcut
 if "%SCPICK%"=="2" call :intend_shortcut
+rem  localm makes, journals and records the shortcut; SCMADE is set when one was
+rem  made.
 if "%SCPICK%"=="1" (
-    setlocal DisableDelayedExpansion
-    set "SC_STILL_OPEN=1"
-    for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command ^
-        "$ErrorActionPreference = 'Stop';" ^
-        "$p = [Environment]::GetFolderPath('Desktop') + '\LocaLM.lnk';" ^
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p);" ^
-        "$s.TargetPath = $env:LOCALM_SETUP_ROOT + '\localm-launcher.bat';" ^
-        "$s.WorkingDirectory = $env:LOCALM_SETUP_ROOT;" ^
-        "$s.IconLocation = $env:LOCALM_SETUP_ROOT + '\assets\localm.ico';" ^
-        "$s.Description = 'LocaLM - open the launcher';" ^
-        "$s.Save();Write-Output $p"`) do (
-        endlocal & set "SCPATH=%%p"
-    )
-    if defined SC_STILL_OPEN endlocal
-    if defined SCPATH echo  Shortcut created: Desktop\LocaLM.lnk  ^(opens the launcher^)
-    if defined SCPATH set "SCMADE=1"
+    .venv\Scripts\python -m localm.winshortcut launcher --root .
+    if not errorlevel 1 set "SCMADE=1"
 )
 if "%SCPICK%"=="2" (
-    setlocal DisableDelayedExpansion
-    set "SC_STILL_OPEN=1"
-    for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command ^
-        "$ErrorActionPreference = 'Stop';" ^
-        "$p = [Environment]::GetFolderPath('Desktop') + '\LocaLM.lnk';" ^
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p);" ^
-        "$exe = $env:LOCALM_SETUP_ROOT + '\.venv\localm-app\LocaLM.exe'; if (Test-Path -LiteralPath $exe) { $s.TargetPath = $exe; $s.Arguments = '-P -m localm gui' } else { $s.TargetPath = $env:LOCALM_SETUP_ROOT + '\.venv\Scripts\localm.exe'; $s.Arguments = 'gui' };" ^
-        "$s.WorkingDirectory = $env:LOCALM_SETUP_ROOT;" ^
-        "$s.IconLocation = $env:LOCALM_SETUP_ROOT + '\assets\localm.ico';" ^
-        "$s.Description = 'LocaLM - open the web GUI';" ^
-        "$s.Save();Write-Output $p"`) do (
-        endlocal & set "SCPATH=%%p"
-    )
-    if defined SC_STILL_OPEN endlocal
-    if defined SCPATH echo  Shortcut created: Desktop\LocaLM.lnk  ^(opens the GUI as LocaLM.exe^)
-    if defined SCPATH set "SCMADE=1"
+    .venv\Scripts\python -m localm.winshortcut gui --root .
+    if not errorlevel 1 set "SCMADE=1"
 )
 if "%SCPICK%"=="3" echo  No shortcut created.
-rem  Asked for one but it did not get made: record NOTHING, so uninstall never
-rem  goes looking for a .lnk we did not write.
-if not defined SCMADE set "SCPATH="
-if not defined SCPATH goto shortcut_recorded
-setlocal DisableDelayedExpansion
-.venv\Scripts\python -m localm.install_manifest record --root . --shortcut "%SCPATH%" >nul 2>nul
-endlocal
-:shortcut_recorded
 if defined SCSTEP call :step_done menu-entry || exit /b 99
 
 rem ---- optional: make `localm` runnable from any terminal --------------------
@@ -1062,7 +1027,7 @@ rem ---- record what we installed (uninstall removes ONLY what we created) -----
 rem  The data folder was recorded when it was chosen (prepare-data).
 call :jr begin record
 setlocal DisableDelayedExpansion
-.venv\Scripts\python -m localm.install_manifest record --root . --venv "%CD%\.venv" --lib-dir "%CD%\runtime\localm_llama_runtime\lib" --shortcut "%SCPATH%" %RCFLAG% --python-dir "%PYDIR%" --cache-dir "%CACHEDIR%" --uv-dir "%UVDIR%" %UVSHARED% --path-dir "%PATHDIR%" --command-shim "%CMDSHIM%" %PATHMOD% --note-uv-cache >nul
+.venv\Scripts\python -m localm.install_manifest record --root . --venv "%CD%\.venv" --lib-dir "%CD%\runtime\localm_llama_runtime\lib" %RCFLAG% --python-dir "%PYDIR%" --cache-dir "%CACHEDIR%" --uv-dir "%UVDIR%" %UVSHARED% --path-dir "%PATHDIR%" --command-shim "%CMDSHIM%" %PATHMOD% --note-uv-cache >nul
 endlocal
 if not "!errorlevel!"=="0" echo  [^^!] Could not record the install manifest (uninstall will be conservative).
 call :record_shared_uv
@@ -1358,9 +1323,6 @@ endlocal
 goto :eof
 
 :intend_shortcut
-set "DESKDIR="
-for /f "usebackq delims=" %%d in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')"`) do set "DESKDIR=%%d"
-if defined DESKDIR .venv\Scripts\python -m localm.install_manifest journal --root . intend shortcut "!DESKDIR!\LocaLM.lnk" >nul 2>nul
 call :jr begin menu-entry
 set "SCSTEP=1"
 goto :eof

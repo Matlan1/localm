@@ -37,7 +37,6 @@ setup-gui.sh, which remove it after the window closes (exit code 42).
 
 from __future__ import annotations
 
-import base64
 import importlib.util
 import json
 import os
@@ -75,8 +74,8 @@ def _update_gate() -> None:
 if __name__ == "__main__":
     os.environ["LOCALM_SETUP"] = "1"
     _update_gate()
-from localm import selfcmd  # noqa: E402
 from localm import setup_spec as spec  # noqa: E402
+from localm import winshortcut  # noqa: E402
 
 APP_NAME = "LocaLM"
 PYVER = "3.12"
@@ -1344,36 +1343,12 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     return steps
 
 
-# The Desktop folder, as a PowerShell expression.
-_PS_DESKTOP = "[Environment]::GetFolderPath('Desktop')"
-# Prints $p as base64 of its UTF-8 bytes, the same under every console code page.
-_PS_PRINT_P = "Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p)))"
-
-
-def _printed_text(stdout: str) -> str:
-    """The text a PowerShell program printed with _PS_PRINT_P, or "" when its last
-    line is no such text."""
-    lines = (stdout or "").strip().splitlines()
-    try:
-        return base64.b64decode(lines[-1].strip(), validate=True).decode("utf-8") if lines else ""
-    except ValueError:
-        return ""
-
-
 def intended_shortcut_path() -> str:
     """Where make_shortcut will write the shortcut, or empty when that cannot be
     worked out. Journaled before the file exists so an interruption between
     creating and recording it still lets uninstall remove it."""
     if IS_WINDOWS:
-        try:
-            out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 f"$p = {_PS_DESKTOP};{_PS_PRINT_P}"],
-                capture_output=True, text=True, errors="replace", timeout=30)
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        desktop = _printed_text(out.stdout)
-        return str(Path(desktop) / "LocaLM.lnk") if desktop else ""
+        return winshortcut.link_path()
     return str(Path.home() / ".local/share/applications" / MENU_ENTRY)
 
 
@@ -1396,58 +1371,12 @@ def make_shortcut(plan: Plan, emit: Callable[[str], None]) -> str:
     Returns the path written, which the install manifest records so uninstall
     removes this shortcut and no other."""
     if IS_WINDOWS:
-        exe = ROOT / ".venv" / "localm-app" / "LocaLM.exe"
-        if plan.shortcut == "gui" and exe.exists():
-            target, args = str(exe), " ".join(selfcmd.argv("gui", python=str(exe))[1:])
-        elif plan.shortcut == "gui":
-            target, args = str(venv_bin(ROOT) / "localm.exe"), "gui"
-        else:
-            target, args = str(ROOT / "localm-launcher.bat"), ""
-        opens = ("opens the GUI as LocaLM.exe" if plan.shortcut == "gui" and exe.exists()
-                 else "opens the GUI" if plan.shortcut == "gui" else "opens the launcher")
-        description = ("LocaLM - open the web GUI" if plan.shortcut == "gui"
-                       else "LocaLM - open the launcher")
-        ico = ROOT / "assets" / "localm.ico"
-        # The values reach PowerShell in environment variables, never as program
-        # text: a folder name may hold any quote character.
-        values = {"Path": target, "Arguments": args, "WorkingDirectory": str(ROOT),
-                  "Description": description}
-        fields = "".join(f"$l.{name} = [string]$env:LOCALM_SHORTCUT_{name.upper()};"
-                         for name in values)
-        if ico.exists():
-            values["Icon"] = str(ico)
-            fields += "$l.SetIconLocation($env:LOCALM_SHORTCUT_ICON, 0);"
-        # Shell.Application writes a link under any folder name; WScript.Shell
-        # cannot under one outside the code page. A copy of the old link is filled,
-        # so its own settings (hotkey, window) stay, and the old link stays when a
-        # step fails. An old link that cannot be read is made anew.
-        ps = (
-            "$ErrorActionPreference = 'Stop';"
-            f"$d = {_PS_DESKTOP};"
-            "$p = $d + '\\LocaLM.lnk'; $t = $d + '\\LocaLM.new.lnk';"
-            "function Open-Link { (New-Object -ComObject Shell.Application).NameSpace($d)"
-            ".ParseName('LocaLM.new.lnk').GetLink };"
-            "try {"
-            "$l = $null;"
-            "if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $t -Force;"
-            "try { $l = Open-Link } catch { $l = $null } };"
-            "if (-not $l) { [IO.File]::WriteAllBytes($t, [byte[]]@()); $l = Open-Link };"
-            f"{fields}$l.Save();"
-            "Move-Item -LiteralPath $t -Destination $p -Force"
-            f"}} catch {{ $p = $_.Exception.Message; {_PS_PRINT_P}; throw }}"
-            " finally { if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Force } };"
-            f"{_PS_PRINT_P}"
-        )
-        env = {**os.environ,
-               **{f"LOCALM_SHORTCUT_{name.upper()}": value for name, value in values.items()}}
         try:
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env,
-                                 check=True, capture_output=True, text=True, errors="replace")
-        except subprocess.CalledProcessError as e:
-            why = _printed_text(e.stdout) or f"PowerShell ended with status {e.returncode}"
-            raise StepFailed(f"the desktop shortcut was not made: {why}") from e
+            written, opens = winshortcut.make(ROOT, "gui" if plan.shortcut == "gui" else "launcher")
+        except winshortcut.NotMade as e:
+            raise StepFailed(str(e)) from e
         emit(f"Shortcut created: Desktop\\LocaLM.lnk  ({opens})")
-        return _printed_text(out.stdout)
+        return written
 
     text = spec.menu_entry("gui" if plan.shortcut == "gui" else "launcher", ROOT)
     d = Path.home() / ".local/share/applications"
