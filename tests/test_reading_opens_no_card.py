@@ -302,7 +302,7 @@ def test_a_vulkan_engine_is_asked_itself_and_keeps_its_probe(computer, tmp_path,
 
     _b, seen, sent = _load(box, tmp_path, monkeypatch)
 
-    assert box.events[:2] == ["start", "q"] and "end" not in box.events
+    assert [e for e in box.events if e != "list"][:2] == ["start", "q"] and "end" not in box.events
     assert "driver_cards" not in sent[0][0]
 
 

@@ -128,7 +128,6 @@ import queue as _queue
 import re
 import threading
 import time
-import weakref
 from typing import Any, Callable, Optional
 
 from localm import card_use, typedtext
@@ -898,15 +897,6 @@ def _stream_death(crash_phase: Optional[str], awaiting_first: bool,
     return f"decode ({chunks_received} token(s) already streamed)", ""
 
 
-# Every runner of this process that is still referenced.
-_RUNNERS: weakref.WeakSet = weakref.WeakSet()
-
-
-def others_alive(runner: object) -> bool:
-    """Whether a model process of another runner than *runner* runs."""
-    return any(other is not runner and other.is_alive() for other in list(_RUNNERS))
-
-
 class ModelRunner:
     """Parent-side handle to one isolated GGUF worker process. One instance
     per loaded ``GgufBackend`` - never a module-level singleton."""
@@ -916,7 +906,6 @@ class ModelRunner:
     last_done = PerThread(None, when=lambda r: getattr(r, "_mux", False))
 
     def __init__(self) -> None:
-        _RUNNERS.add(self)
         self._proc = None
         self._req_q = None
         self._resp_q = None

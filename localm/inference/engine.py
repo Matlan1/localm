@@ -92,6 +92,17 @@ class _LoadLock:
 
 _LOAD_LOCK = _LoadLock()
 
+# Every Engine of this process that is still referenced.
+_ENGINES: weakref.WeakSet = weakref.WeakSet()
+_ENGINES_LOCK = threading.Lock()
+
+
+def others_loaded(backend: object) -> bool:
+    """Whether an Engine of this process with another backend than *backend* has a model loaded."""
+    with _ENGINES_LOCK:
+        engines = list(_ENGINES)
+    return any(e._backend is not backend and e.loaded for e in engines)
+
 
 def load_lock_mark() -> Optional[int]:
     """``_LOAD_LOCK``'s generation when no thread holds it, else None. Equal
@@ -563,6 +574,8 @@ class Engine:
             ctx_reserve=ctx_reserve,
         )
         self._backend = create_backend(model_path, **self._backend_args)
+        with _ENGINES_LOCK:
+            _ENGINES.add(self)
         self._backend_fresh = True
         self._load_cancel = None
         self.active_requests = 0

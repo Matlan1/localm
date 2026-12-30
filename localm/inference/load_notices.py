@@ -76,6 +76,8 @@ class StartModelGone(FileNotFoundError):
 
 _LOCK = threading.Lock()
 _NOTICES: dict[str, Notice] = {}
+# What :func:`loading_again` stands in place of, by model.
+_SET_ASIDE: dict[str, Notice] = {}
 
 
 def classify(exc: BaseException) -> tuple[str, Optional[dict]]:
@@ -132,6 +134,7 @@ def record(model: str, exc: BaseException, *, fingerprint: str, kind: str = "cha
                     or (vc_runtime_line(str(exc)) if code == "runtime_broken" else ""),
                     problem=str(getattr(exc, "notice_problem", "") or ""))
     with _LOCK:
+        _SET_ASIDE.pop(model, None)
         _NOTICES[model] = notice
     livefeed.kick("load notice")
     return notice
@@ -149,18 +152,25 @@ def record_now(model: str, exc: BaseException, *, kind: str = "chat",
 def loading_again(model: str, text: str, *, fingerprint: str) -> None:
     """Keep *text*, that *model* is being loaded once more, until that load ends, and wake the live feed."""
     with _LOCK:
+        earlier = _NOTICES.get(model)
+        if earlier is not None and earlier.code != "again":
+            _SET_ASIDE[model] = earlier
         _NOTICES[model] = Notice(model=model, code="again", reason=text, fix=None, at=time.time(),
                                  fingerprint=fingerprint, momentary=True)
     livefeed.kick("load notice")
 
 
 def loading_again_ended(model: str) -> None:
-    """Forget the notice of :func:`loading_again`, when *model* has it."""
+    """Forget the notice of :func:`loading_again`, when *model* has it; an earlier failure of the
+    model that it stood in place of is shown again."""
     with _LOCK:
         notice = _NOTICES.get(model)
         if notice is None or notice.code != "again":
             return
         del _NOTICES[model]
+        earlier = _SET_ASIDE.pop(model, None)
+        if earlier is not None:
+            _NOTICES[model] = earlier
     livefeed.kick("load notice cleared")
 
 
@@ -168,6 +178,7 @@ def clear(model: str) -> bool:
     """Forget the notice of *model*. Returns True, and wakes the live feed, when there
     was one."""
     with _LOCK:
+        _SET_ASIDE.pop(model, None)
         had = _NOTICES.pop(model, None) is not None
     if had:
         livefeed.kick("load notice cleared")
@@ -177,6 +188,7 @@ def clear(model: str) -> bool:
 def loaded(model: str) -> None:
     """A load of *model* succeeded: forget its notice and every momentary notice."""
     with _LOCK:
+        _SET_ASIDE.pop(model, None)
         gone = [m for m, n in _NOTICES.items() if m == model or n.momentary]
         for m in gone:
             del _NOTICES[m]
@@ -200,6 +212,7 @@ def reset() -> None:
     """Forget every notice."""
     with _LOCK:
         _NOTICES.clear()
+        _SET_ASIDE.clear()
 
 
 def snapshot(fingerprint_of: Callable[[str], str]) -> list[Notice]:

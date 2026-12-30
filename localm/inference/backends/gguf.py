@@ -124,8 +124,9 @@ def load_again_text(model: str) -> str:
             "LocaLM loads it again with what is free now.")
 
 
-# Parameters of a load that are readings, not decisions.
-_READINGS = frozenset({"driver_cards", "pin_check", "pin_host_bytes", "vram_idle_cap"})
+# Parameters of a load that change nothing of what it puts on the cards: readings, and how far the
+# context may grow later.
+_READINGS = frozenset({"driver_cards", "pin_check", "pin_host_bytes", "vram_idle_cap", "n_ctx_max", "ctx_vram_window"})
 
 
 def _same_plan(one: dict, other: Optional[dict]) -> bool:
@@ -966,9 +967,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             _loader.forget_readings()
             _discover_module().end_shared_gpu_reading()
         _discover_module().start_shared_gpu_reading()
-        self._before_load = self._cards_before_load()
         if self.n_gpu_layers != 0:
             self._start_probe_helper()
+        self._before_load = self._cards_before_load()
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
@@ -1005,7 +1006,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         """:meth:`load` after its preflight: size it and load. Once more when the cards have less free
         after the measuring than it was sized with, and once more when something took graphics
         memory while it was loading."""
-        self._may_size_again, again = True, False
+        self._may_size_again, again, self._unloads_before = True, False, self._unloads
         try:
             while True:
                 try:
@@ -1018,20 +1019,30 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         finally:
             self._failed_load = self._last_params = self._before_load = None
 
+    # How often :meth:`unload` ran, and how often when the load began.
+    _unloads = _unloads_before = 0
+
+    def _load_given_up(self) -> bool:
+        """Whether the load was superseded, or the model unloaded, since it began."""
+        return self._unloads != self._unloads_before or (
+            self._load_cancel is not None and self._load_cancel.is_set())
+
     def _cards_before_load(self) -> Any:
         """What the drivers call free now and what LocaLM has loaded beside this model
-        (``_disturbed.Before``); None for a load without the GPU."""
+        (``_disturbed.Before``); None for a load without the GPU. Makes the reading of the cards that the
+        rest of the sizing shares."""
         from .llamacpp._disturbed import Before, own_beside
         from .llamacpp._sizing import _discover_module
         if self.n_gpu_layers == 0:
             return None
-        return Before(_discover_module().driver_free(), own_beside(getattr(self, "_runner", None)))
+        _discover_module().list_gpus(wait_for_inflight=True)
+        return Before(_discover_module().driver_free(), own_beside(self))
 
     def _memory_was_taken(self, exc: BaseException) -> bool:
         """Whether the load that raised *exc* failed for lack of graphics memory and one of its cards,
         once its process is gone, has clearly less free than when it was planned. False for a load
         that is the second try already. Raises ModelLoadCancelled when the load is superseded meanwhile."""
-        from .llamacpp._disturbed import at_rest, own_beside, taken
+        from .llamacpp._disturbed import at_rest, by_another, own_beside, taken
         from .llamacpp._sizing import _discover_module
         before = self._before_load
         if (self._failed_load is not None or not self.effective_gpu_layers or before is None or not before.free
@@ -1040,19 +1051,19 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             return False
         if self._runner is not None:
             self._runner.shutdown(grace=0)
-        now = at_rest(_discover_module().driver_free, self._load_cancel)
+        now = at_rest(_discover_module().driver_free, self._load_given_up)
         split = self.applied_gpu_split
         cards = {d["index"] for d in split["devices"]} if split else {self.load_gpu_index}
         gone = taken(before.free, now, cards if cards <= before.free.keys() else None)
-        own = own_beside(self._runner)
-        self._taken_by_other = own <= before.own and "another chat model" not in own
+        own = own_beside(self)
+        self._taken_by_other = by_another(before.own, own)
         if gone:
             from localm.debuglog import logger as _dbg
             _dbg.warning(
-                "%s: the load failed (%s) and %s; loaded meanwhile by LocaLM: %s", Path(self.model_path).name,
+                "%s: the load failed (%s) and %s; of LocaLM beside it: %s; since the load began: %s", Path(self.model_path).name,
                 str(exc).splitlines()[0] if str(exc) else type(exc).__name__,
                 ", ".join(f"GPU {i} has {size // 1024 ** 2} MiB less free than before" for i, size in gone.items()),
-                ", ".join(sorted(own - before.own)) or "nothing")
+                ", ".join(sorted(before.own)) or "nothing", ", ".join(sorted(own - before.own)) or "nothing")
         return bool(gone)
 
     def _say_load_again(self) -> None:
@@ -1975,6 +1986,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             failure, tried = self._failed_load
             if _same_plan(params, tried):
                 raise failure
+            if self._load_given_up():
+                raise ModelLoadCancelled("the model load was superseded")
             self._say_load_again()
         self._last_params = params
         before = installed_runtime_identity()
@@ -2349,6 +2362,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     def unload(self) -> None:
         # Ask the isolated worker to close cleanly, killing it if it does not exit
         # promptly. A no-op when the worker already crashed or was never spawned.
+        self._unloads += 1
         runner = self._runner
         if runner is not None:
             try:
