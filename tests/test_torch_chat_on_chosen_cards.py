@@ -140,6 +140,7 @@ def test_an_fp8_model_whose_kernel_does_not_load_is_divided_again(cards, monkeyp
         raise RuntimeError("stop here")
     for name, value in {"_require_torch": lambda: _torch(23, 23), "_require_transformers": lambda: None,
                         "_trust_remote_code_enabled": lambda: False, "_show_cards": lambda *a: None,
+                        "_on_demand_experts_device": lambda *a: None,
                         "_plan_fp8": lambda *a: SimpleNamespace(native=True),
                         "_load_fp8_kernel": lambda *a: SimpleNamespace(native=False),
                         "_refuse_fp8_too_big": stop,

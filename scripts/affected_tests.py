@@ -313,6 +313,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_old_second_card.py": (_LOCALM_PY, "parses every localm/*.py for callers of vram_capacity"),
+    "tests/test_torch_chat_on_chosen_cards.py": (_LOCALM_PY, "reads every localm/*.py for the engine processes it starts"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
     "tests/test_selfcmd.py": (_LOCALM_PY, "runs the hygiene gate's launch check over every shipped file"),
     "tests/test_host_weight_pinning.py": (_LOCALM_PY, "reads every localm/*.py for the no_host load parameter"),
