@@ -284,6 +284,20 @@ def test_a_load_on_one_card_keeps_the_single_device_check(monkeypatch):
     assert w._split_grow_by_card(16384, 4096) is None
 
 
+def test_one_card_with_layers_beside_one_with_the_projector_is_checked(monkeypatch):
+    _cards(monkeypatch, [8000, 500])
+    llm = _Llm(per_kib=(0, 64), compute=(0, 100))
+    figures, llm.weight_placement = llm.measure_breakdown, llm.weight_placement[1:]
+    llm.measure_breakdown = lambda n: SimpleNamespace(
+        figures={k: v for k, v in figures(n).figures.items() if k != "ROCm0"}, why="")
+    w = _worker(llm)
+    w.gpu_devices = [{"slot": 0, "units": 0}, {"slot": 1, "units": 20}]
+    assert w._check_context_fit(16384, current_ctx=4096) is False
+    assert len(w._split_load_cards()) == 2
+    _cards(monkeypatch, [500, 8000])
+    assert w._check_context_fit(16384, current_ctx=4096) is True
+
+
 def _read(**cards):
     return BreakdownRead({name: BufferFigures(7 * MIB, c * MIB, k * MIB)
                           for name, (c, k) in cards.items()}, "")

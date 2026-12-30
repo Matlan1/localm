@@ -3206,13 +3206,15 @@ def _llama_visible_devices(devices: list) -> list:
 
 def _cards_by_number() -> Optional[dict]:
     """``{number: name}`` of the cards in the numbers the settings use, None when they
-    cannot be told now. Asks the driver or the runtime."""
+    cannot be told now, as for a reading of one card where the runtime lists more. Asks the driver or
+    the runtime."""
     from localm.runtime_choice import short_card
     if _native_gpu_index_space_is_opaque():
         gpus = native_gpu_devices()
     else:
         gpus, status = list_gpus(return_status=True, wait_for_inflight=True)
-        if status != GPU_PROBE_OK or any(map(_own_numbering, gpus)):
+        if (status != GPU_PROBE_OK or any(map(_own_numbering, gpus))
+                or (len(gpus) == 1 and len(native_gpu_devices() or []) > 1)):
             gpus = None
     return {g["index"]: short_card(str(g.get("name") or "")) for g in gpus} if gpus else None
 

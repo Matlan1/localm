@@ -1563,7 +1563,7 @@ class VramSizingMixin:
         n_ctx_max = getattr(self, "n_ctx_max", None)
         if not getattr(self, "ctx_auto", False):
             return n_ctx_max
-        share = -(-embedder_ctx_reservation_bytes() // max(1, len(placement.loads)))
+        share = -(-embedder_ctx_reservation_bytes() // max(1, sum(d.units > 0 for d in placement.loads)))
         tokens = placement.max_ctx(self.n_ctx, reserve_each=share,
                                    extra_per_token=self._engine_copy_per_token())
         if tokens is None:
@@ -2669,16 +2669,16 @@ class VramSizingMixin:
         return False
 
     def _split_load_cards(self) -> list[str]:
-        """The GPUs the loaded model's weights are on, when there are two or
-        more: the device buffer names of llama.cpp's load report
-        (``weight_placement``), else the placement this load was given
-        (``gpu_devices``). [] for a load on one GPU or none."""
+        """The GPUs of this load, when there are two or more: the device buffer
+        names of llama.cpp's load report (``weight_placement``), or the placement
+        this load was given (``gpu_devices``) where that names more, as with a GPU
+        that holds the projector alone. [] for a load on one GPU or none."""
         llm = getattr(self, "_llm", None)
         placed = getattr(llm, "weight_placement", None) or []
         names = sorted({str(b.get("backend")) for b in placed
                         if not b.get("is_ram") and b.get("mib", 0) > 0})
-        if not placed:
-            devices = getattr(self, "gpu_devices", None) or []
+        devices = getattr(self, "gpu_devices", None) or []
+        if not placed or len(devices) > len(names):
             names = ["llama.cpp device %s" % d.get("slot") for d in devices]
         return names if len(names) >= 2 else []
 
@@ -2738,7 +2738,7 @@ class VramSizingMixin:
                 return None
             cards = [name for name, figures in target.items()
                      if not is_host_buffer(name) and any(figures)]
-            if len(cards) < 2:
+            if not cards or max(len(cards), len(getattr(self, "gpu_devices", None) or [])) < 2:
                 return None
             kv_in_ram = getattr(llm, "_offload_kqv", True) is False
             current = max(int(current_ctx), self.n_ctx)
