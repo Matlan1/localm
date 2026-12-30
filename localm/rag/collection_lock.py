@@ -81,6 +81,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -120,6 +121,12 @@ _POLL_CAP = 0.5
 # without a restart). Documented in docs/rag.md.
 ENV_WAIT = "LOCALM_RAG_LOCK_WAIT"
 ENV_STALE = "LOCALM_RAG_LOCK_STALE"
+
+
+def without_lock_file(said: str) -> str:
+    """The text of a ``CollectionLockedError`` *said* without the sentence that names its
+    lock file, for a caller that is not told paths."""
+    return re.sub(r" Its lock file is .*? releases it\.", "", said, flags=re.DOTALL)
 
 
 class CollectionLockedError(RuntimeError):

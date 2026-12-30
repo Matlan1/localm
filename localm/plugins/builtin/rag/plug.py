@@ -1016,6 +1016,7 @@ async def _write_off_loop(call, request: Optional[Request] = None):
     is not there for the caller any more. Only the owner's *request* is told where the lock
     file is; without one the caller counts as not the owner."""
     from localm.rag import CollectionLockedError, NotThere
+    from localm.rag.collection_lock import without_lock_file
     loop = asyncio.get_running_loop()
     try:
         return await loop.run_in_executor(get_plugin_executor(), call)
@@ -1025,7 +1026,7 @@ async def _write_off_loop(call, request: Optional[Request] = None):
         import localm.inference.http_server as _hs
         said = str(e)
         if request is None or not _hs.caller_is_operator(request):
-            said = re.sub(r" Its lock file is .*? releases it\.", "", said, flags=re.DOTALL)
+            said = without_lock_file(said)
         raise HTTPException(409, said) from e
 
 

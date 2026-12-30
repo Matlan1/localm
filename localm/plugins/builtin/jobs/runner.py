@@ -405,7 +405,7 @@ def run_job(job: Job, *, engine=None) -> dict:
         if isinstance(e, _Explained):
             return _record("error", "", str(e))
         text = f"{type(e).__name__}: {e}"
-        if job.task_kind == "rag" and not _created_by_owner(job):
+        if not _created_by_owner(job):
             from localm.rag._store.shown import told_a_key
             text = told_a_key(text, {})
         return _record("error", "", text)

@@ -331,3 +331,39 @@ def test_a_locked_collection_names_its_lock_file_to_the_owner_only(shared, monke
     assert "Its lock file is" in owner.json()["detail"], owner.text
     said = other.json()["detail"]
     assert "lock file" not in said and "is being written by" in said, said
+
+
+@pytest.mark.parametrize("who", ["owner", "a memory key"])
+def test_a_locked_memory_names_its_lock_file_to_the_owner_only(kb, monkeypatch, who):
+    from localm.rag import collection_lock
+    update_config(lambda c: c.__setitem__("mode", "log"))
+    kb.client.app.state.plugin_manager.install("memory")
+    headers = kb.header("owner") if who == "owner" else {
+        "Authorization": f"Bearer {auth.create_key('remembers', ['memory'])['key']}"}
+
+    def locked(lockpath, **_kwargs):
+        raise collection_lock.CollectionLockedError("chat", None, 1.0, lockpath=lockpath)
+
+    monkeypatch.setattr(collection_lock, "collection_write_lock", locked)
+
+    r = kb.client.post("/api/memory/append", json={"text": "The boat is blue."}, headers=headers)
+
+    assert r.status_code == 409 and ("lock file" in r.json()["detail"]) is (who == "owner"), r.text
+
+
+def test_a_scheduled_job_of_a_key_says_no_path_when_a_lock_refuses_it(kb, monkeypatch, tmp_path):
+    from localm.plugins.builtin.jobs import runner
+    from localm.plugins.builtin.jobs.store import Job
+    from localm.rag.collection_lock import CollectionLockedError
+
+    def locked(*_args):
+        raise CollectionLockedError("chat", None, 1.0, lockpath=tmp_path / SECRET / "chat.jsonl.lock")
+
+    monkeypatch.setattr(runner, "_skip_memory_before_loading", locked)
+    key = auth.create_key("scheduler", ["memory", "jobs"])["key"]
+    job = Job(name="j", task_kind="memory", schedule_kind="interval", schedule=60, owner=auth._hash_key(key))
+
+    record = runner.run_job(job)
+
+    assert record["status"] == "error" and "is being written by" in record["error"], record
+    assert SECRET not in str(record) and "lock file" not in record["error"], record
