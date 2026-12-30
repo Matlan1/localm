@@ -147,6 +147,12 @@ def call_progress_reporter() -> Callable[[str], None]:
     return report
 
 
+def progress_asked() -> bool:
+    """Whether ``report_progress`` on this thread reaches anybody: the tool call being
+    handled asked for progress, or the thread is inside ``progress_to``."""
+    return (getattr(_thread_progress, "sink", None) or _current_call_sink()) is not None
+
+
 def report_progress(text: str) -> None:
     """Report *text* (what the tool call being handled is doing) to the
     client as an MCP progress notification, when the call asked for progress.

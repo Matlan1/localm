@@ -759,8 +759,9 @@ def test_with_the_setting_off_nothing_is_handed_on_or_said(two_cards, monkeypatc
     assert "ready" in said and not [t for t in said if "GPU" in t or " card" in t]
 
 
-def test_the_configuration_a_caller_gives_decides(two_cards, monkeypatch, tmp_path):
-    handed, _message, _calls = _made(monkeypatch, tmp_path, "image", on_progress=lambda t: None,
+@pytest.mark.parametrize("plugin", list(_FILES))
+def test_the_configuration_a_caller_gives_decides(two_cards, monkeypatch, tmp_path, plugin):
+    handed, _message, _calls = _made(monkeypatch, tmp_path, plugin, on_progress=lambda t: None,
                                      config={**cfg.load_config(), "comfy_gpu_placement": False})
     assert "placement" not in handed
 

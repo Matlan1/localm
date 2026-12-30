@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the localm MCP server plugin (plugins/mcpserver)."""
 
+import contextlib
 import io
 import json
 import sys
@@ -1257,6 +1258,23 @@ class TestGenerateImageSafety:
         return server.handle({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "generate_image", "arguments": args}})
+
+    @pytest.mark.parametrize("asked", [True, False])
+    def test_a_client_hears_where_the_parts_of_a_picture_went(self, monkeypatch, asked):
+        """As progress when the call asked for it, else in the result."""
+        from localm.config import save_config
+        from localm.plugins.mcpserver import server as srv
+        plan = {"model": None, "clip": "gpu:1", "vae": "gpu:1"}
+        monkeypatch.setattr("localm.media.comfy_client.resolve_media_placement", lambda cfg, url: (plan, "placed on gpu:1"))
+        save_config({"comfy_gpu_placement": True})
+        server, _ = _server()
+        heard = []
+        with patch("localm.image_gen.comfy.generate_image", return_value=(True, "ok")) as mock_gen, \
+                (srv.progress_to(heard.append) if asked else contextlib.nullcontext()):
+            r = self._call(server, {"prompt": "x"})
+        text = r["result"]["content"][0]["text"]
+        assert mock_gen.call_args.kwargs["placement"] == plan
+        assert (heard.count("placed on gpu:1"), "placed on gpu:1" in text) == ((1, False) if asked else (0, True))
 
     @pytest.mark.parametrize("arg_key", ["output_path", "input_image"])
     def test_path_confined_to_home(self, tmp_path, arg_key):
