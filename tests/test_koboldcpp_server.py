@@ -1011,53 +1011,20 @@ def test_build_argv_names_the_chosen_gpu(backend, device, tail):
     assert argv[-len(tail):] == tail
 
 
-def test_a_job_starts_koboldcpp_on_the_configured_main_gpu(two_backends, monkeypatch):
-    import localm.config as cfgmod
-    monkeypatch.setattr(cfgmod, "load_config", lambda: {"main_gpu_index": 1})
-    keys = []
-    real_build = server.build_argv
-
-    def build(key, port):
-        keys.append(key)
-        return real_build(key, port)
-    monkeypatch.setattr(server, "build_argv", build)
-    music.generate_wav({}, "cuda", REQUEST, plan=False)
-    assert keys and keys[-1].device == 1
-    argv = server.build_argv(keys[-1], 1)
-    assert argv[argv.index("--usecuda") + 1] == "1"
-
-
-def test_a_job_starts_koboldcpp_on_the_main_gpu_in_pci_order(two_backends, monkeypatch):
-    import localm.config as cfgmod
-    monkeypatch.setattr(cfgmod, "load_config", lambda: {"main_gpu_index": 0})
-    keys = []
-    real_build = server.build_argv
-
-    def build(key, port):
-        keys.append(key)
-        return real_build(key, port)
-    monkeypatch.setattr(server, "build_argv", build)
-    music.generate_wav({}, "cuda", REQUEST, plan=False, gpus=lambda: list(_TWO_GPUS))
-    assert keys and keys[-1].device == 1
-
-
-def test_the_setup_music_test_track_counts_the_main_gpu_in_the_same_gpu_list(monkeypatch):
+def test_the_setup_music_test_track_goes_on_the_chosen_card(monkeypatch):
     import localm.cli.maintenance  # noqa: F401
     from localm import discover
     from localm.media.koboldcpp import cli as kcli
-    assert kcli.gpu_list is discover.listed_gpus
-    listed = [{"index": 0, "pci_bus_id": 3}]
-    monkeypatch.setattr(discover, "list_gpus", lambda *a, **k: listed)
     seen = {}
 
     def fake(native_cfg, choice, request, **kw):
-        seen["gpus"] = kw.get("gpus")
+        seen.update(kw)
         raise music.NativeMusicError("stop here")
     monkeypatch.setattr(music, "generate_wav", fake)
     monkeypatch.setattr(server, "stop", lambda *a, **k: None)
     with pytest.raises(SystemExit):
         kcli._test(_NullConsole(), "cpu", lambda m: None)
-    assert seen["gpus"]() == listed
+    assert seen["choose_card"] is discover.media_card
 
 
 class _NullConsole:
