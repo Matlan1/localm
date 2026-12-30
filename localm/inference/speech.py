@@ -286,6 +286,8 @@ class SpeechEngine:
 
     def __init__(self, model: SpeechModel, *, n_gpu_layers: int,
                  n_ctx: Optional[int] = None, n_threads: Optional[int] = None) -> None:
+        from localm import cpu_threads
+        from localm.config import load_config
         from localm.inference._speech_runner import SpeechRunner
         from localm.inference.backends.llamacpp.mtmd_gen import DEFAULT_N_CTX
         self.model = model
@@ -296,10 +298,14 @@ class SpeechEngine:
         self.active_requests = 0
         self.broken = False
         self.n_gpu_layers = int(n_gpu_layers)
-        meta = self._runner.spawn_and_load({
+        params = {
             "model_path": model.path, "mmproj_path": model.mmproj,
             "n_gpu_layers": self.n_gpu_layers, "n_ctx": self.n_ctx,
-            "n_threads": n_threads, "cpu_only": self.n_gpu_layers <= 0})
+            "n_threads": n_threads, "cpu_only": self.n_gpu_layers <= 0}
+        threads = cpu_threads.from_config(load_config())
+        if threads:
+            params[cpu_threads.SETTING] = threads
+        meta = self._runner.spawn_and_load(params)
         self.sample_rate = int(meta["sample_rate"])
         self.encoder_sample_rate = int(meta["encoder_sample_rate"])
         self.projector_on_gpu = bool(meta["projector_on_gpu"])

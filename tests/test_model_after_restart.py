@@ -11,6 +11,7 @@ import localm.inference.http_server as hs
 from localm import _version, startnotes
 from localm.config import load_registry, update_config
 from tests.test_gui_cli_startup_characterization import _FakeEngine, gui  # noqa: F401
+from tests.test_restart_failed_exec import quiet  # noqa: F401
 
 
 @pytest.fixture
@@ -80,6 +81,24 @@ def test_a_load_that_the_restart_ends_is_told(server, monkeypatch):
     assert [(t["model"], t["loaded"]) for t in map(json.loads, told)] == [("alpha", True)]
 
 
+def test_a_start_that_was_refused_is_told_the_model_at_the_next_try(server, quiet, monkeypatch):  # noqa: F811
+    _listed("alpha")
+    server(active="alpha")
+    hs._note_loaded_model()
+    server()
+    tried = []
+
+    def execv(*args):
+        tried.append(json.loads(os.environ[hs.RESTART_MODEL_ENV])["model"])
+        if len(tried) < 3:
+            raise OSError(2, "No such file or directory")
+    monkeypatch.setattr(os, "execv", execv)
+    hs._set_restart_env()
+    hs._execv_restart(8642, "abc")
+    hs._put_restart_env_back()
+    assert tried == ["alpha"] * 3 and hs.RESTART_MODEL_ENV not in os.environ
+
+
 def test_a_restart_goes_on_when_the_model_cannot_be_told(server, monkeypatch, caplog):
     monkeypatch.setattr(hs, "model_for_restart", lambda: (_ for _ in ()).throw(OSError("held")))
     monkeypatch.setenv(hs.RESTART_MODEL_ENV, "old")
@@ -134,7 +153,8 @@ def test_an_unloaded_model_file_outside_the_list_stays_the_one_a_request_loads(g
 
 @pytest.mark.parametrize("told, kept", [
     ({"model": "alpha", "loaded": True, "by": "1"}, True), ({"model": "alpha", "loaded": True, "by": "3"}, False),
-    ({"model": "alpha", "loaded": True}, False), ("x", False), ([], False)])
+    ({"model": "alpha", "loaded": True}, False), ("x", False), ([], False), ("[" * 10000, False)],
+    ids=["same", "other", "unsaid", "word", "list", "nested"])
 def test_an_update_drops_what_the_replaced_version_did_not_say(monkeypatch, tmp_path, told, kept):
     from localm.update_mechanism import applier
     monkeypatch.setenv(hs.RESTART_MODEL_ENV, told if isinstance(told, str) else json.dumps(told))
@@ -154,7 +174,8 @@ def test_an_unloaded_model_that_is_gone_is_forgotten(gui, notes):  # noqa: F811
     assert _restarted(gui, "alpha", False) == ([], None) and notes() == []
 
 
-@pytest.mark.parametrize("told", ["", "x", "[]", "{}", '{"model": "alpha"}'])
+@pytest.mark.parametrize("told", ["", "x", "[]", "{}", '{"model": "alpha"}', "[" * 10000],
+                         ids=["empty", "word", "list", "nothing", "half", "nested"])
 def test_a_value_that_cannot_be_read_starts_as_set(gui, told):  # noqa: F811
     gui.register_model("alpha")
     gui.register_model("beta")

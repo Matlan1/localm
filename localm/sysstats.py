@@ -21,6 +21,8 @@ import threading
 import time
 from pathlib import Path
 
+from localm import cgroup as _cgroup
+
 
 def _clamped_field_deltas(t1, t2):
     """Per-field ``t2 - t1`` from two same-shaped ``psutil.cpu_times()`` ntuples,
@@ -189,8 +191,10 @@ def _cpu_ram() -> dict:
 # System RAM reading ------------------------------------------------------- #
 
 _PROC_MEMINFO = Path("/proc/meminfo")
-_PROC_SELF_CGROUP = Path("/proc/self/cgroup")
-_CGROUP_ROOT = Path("/sys/fs/cgroup")
+_PROC_SELF_CGROUP = _cgroup.PROC_SELF
+_CGROUP_ROOT = _cgroup.ROOT
+_cgroup_levels = _cgroup.levels
+_read_int = _cgroup.read_int
 # A cgroup v1 memory limit at or above this reads as unlimited (v1 reports
 # "no limit" as PAGE_COUNTER_MAX pages, about 9.2e18 bytes).
 _CGROUP_UNLIMITED = 1 << 60
@@ -436,52 +440,6 @@ def _meminfo_ram(path: Path) -> tuple[int | None, int | None]:
                 scale = 1024 if len(parts) > 1 and parts[1] == "kB" else 1
                 fields[name] = int(parts[0]) * scale
     return fields.get("MemTotal"), fields.get("MemAvailable")
-
-
-def _read_int(path: Path) -> int | None:
-    """The integer in the file at *path*, or None when it is missing, reads
-    ``max`` or is not an integer."""
-    try:
-        text = path.read_text(encoding="ascii").strip()
-    except OSError:
-        return None
-    return int(text) if text.isdigit() else None
-
-
-def _cgroup_levels(root: Path, proc_cgroup: Path) -> list[tuple[Path, bool]]:
-    """``(directory, is_v2)`` for each cgroup level whose memory limit applies
-    to this process, innermost first: its own cgroup and every ancestor up to
-    the mount at *root*, from the cgroup v2 entry (``0::<path>``) and any v1
-    entry naming the ``memory`` controller (under ``root/memory``) in the
-    ``/proc/<pid>/cgroup``-format file *proc_cgroup*. Just the two mount roots
-    when that file cannot be read or a path climbs above its namespace root."""
-    fallback = [(root, True), (root / "memory", False)]
-    try:
-        lines = proc_cgroup.read_text(encoding="ascii", errors="replace").splitlines()
-    except OSError:
-        return fallback
-    levels = []
-    for line in lines:
-        parts = line.split(":", 2)
-        if len(parts) != 3:
-            continue
-        hier, controllers, rel = parts
-        if hier == "0" and controllers == "":
-            base, v2 = root, True
-        elif "memory" in controllers.split(","):
-            base, v2 = root / "memory", False
-        else:
-            continue
-        segments = [seg for seg in rel.strip().split("/") if seg]
-        if ".." in segments:
-            return fallback
-        d = base.joinpath(*segments)
-        while True:
-            levels.append((d, v2))
-            if d == base:
-                break
-            d = d.parent
-    return levels or fallback
 
 
 def _inactive_file(stat_path: Path, v2: bool) -> int:

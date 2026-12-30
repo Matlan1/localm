@@ -405,6 +405,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         n_gpu_layers_auto: bool = False,
         vram_overhead_bytes: Optional[int] = None,
         moe_cache_mib: int = 0,
+        cpu_threads: int = 0,
         n_cpu_moe: int = 0,
         mtp_enabled: bool = False,
         mtp_draft_tokens: Optional[int] = None,
@@ -472,6 +473,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if vram_overhead_bytes is not None:
             self._VRAM_OVERHEAD_BYTES = vram_overhead_bytes
         self._MOE_CACHE_BYTES = max(0, int(moe_cache_mib or 0)) * 1024 ** 2
+        self.cpu_threads = int(cpu_threads or 0)
         self.effective_ctx_max: Optional[int] = None   # resolved ceiling of the last load
         self.effective_gpu_layers: Optional[int] = None  # resolved gpu layers of the last load
         # {"n_ctx", "kv_in_vram"} of the worker's live context, from the load
@@ -1498,6 +1500,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["kv_cache_type"] = self.kv_cache_type
         if self._MOE_CACHE_BYTES > 0:
             params["moe_cache_size"] = self._MOE_CACHE_BYTES
+        if self.cpu_threads:
+            params["cpu_threads"] = self.cpu_threads
         if gpu_layers != 0 and cfg.get("gguf_unpin_host_weights") is True:
             params["no_host"] = True
         elif gpu_layers != 0 and mmap_decision.use_mmap is False and sys.platform == "win32":

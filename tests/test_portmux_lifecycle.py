@@ -1138,8 +1138,10 @@ def test_run_server_plain_swallows_keyboard_interrupt(monkeypatch):
         raise KeyboardInterrupt()
     monkeypatch.setattr(portmux, "_serve_async_plain", fake_serve)
 
+    stops = portmux.stop_count()
     portmux.run_server(_bare_app, "127.0.0.1", 8001)   # must not raise
     assert calls[-1] == ("cleared", None), "crash marker must still be cleared"
+    assert portmux.stop_count() > stops, "a restart under way must see that serving ended"
 
 
 def test_run_server_plain_falls_back_to_uvicorns_own_bind_on_unexpected_error(

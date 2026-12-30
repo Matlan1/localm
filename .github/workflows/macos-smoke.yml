@@ -224,7 +224,8 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/tiny.gguf" "$MODEL_URL"
           echo "$MODEL_SHA256  $RUNNER_TEMP/tiny.gguf" | shasum -a 256 -c -
           .venv/bin/localm run "$RUNNER_TEMP/tiny.gguf" -p "Once upon a time" -m 12 -g 0 --no-server -t 0 | tee generate.log
-          grep -Eq "^[0-9]+ tokens" generate.log
+          # The reply's first word, or the speed line, which a reply of half a second or less has not.
+          grep -Eq '^"?Here|^[0-9]+ tokens' generate.log
 
       - name: The runtime's memory breakdown reads as the real context reports it
         run: |

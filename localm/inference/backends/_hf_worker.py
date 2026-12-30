@@ -1050,15 +1050,25 @@ def _eos_token_ids(model, tokenizer) -> set:
 
 
 CHAT_TEMPLATE_MISSING_MESSAGE = (
-    "This model defines no chat template, so localm cannot turn a conversation "
-    "into a prompt for it. It is most likely a base (non-chat) checkpoint: use "
-    "an instruct or chat variant of it instead.")
+    "This model's folder holds no chat template, so localm can complete text with "
+    "this model but not chat with it.")
 
 
 CHAT_TEMPLATE_NO_DEFAULT_MESSAGE = (
     "This model defines several named chat templates but none is called "
     "'default', so localm cannot choose one to turn a conversation into a "
     "prompt for it.")
+
+
+def _template_of_last_resort(tokenizer, model_path) -> None:
+    """Give *tokenizer* the template of the folder's ``chat_template.json`` when it has none;
+    transformers reads that file for processors only."""
+    if tokenizer is None or getattr(tokenizer, "chat_template", None):
+        return
+    from localm.model_manager.capabilities import _json_chat_template
+    template = _json_chat_template(Path(model_path) / "chat_template.json")
+    if template is not None:
+        tokenizer.chat_template = template
 
 
 def _has_usable_template(obj) -> bool:
@@ -2232,6 +2242,7 @@ class HFWorker:
             self._processor = None
             self.processor_error = shown
             self._tokenizer = _load_text_tokenizer(tr, self.model_path, trust_remote_code)
+        _template_of_last_resort(self._tokenizer, self.model_path)
 
         # --- Model ---
         logger.debug("hf load: loading weights")

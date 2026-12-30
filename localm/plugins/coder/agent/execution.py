@@ -45,6 +45,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
+from ..said_paths import telling, told, told_result
 from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
 from ..testcalls import (
     PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
@@ -614,6 +615,8 @@ class _ExecutionMixin:
                                  tool: str) -> None: ...
         _lenient_denials: int
         _writing_commands: int
+        _unrecorded: list[str]
+        def _look_at_files(self, ran: bool = False) -> bool: ...
         _answered_with_example: set
         _loose_answers: dict
         _always: set[tuple]
@@ -1231,8 +1234,10 @@ class _ExecutionMixin:
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
         from ..toolchains import using_context
         try:
-            with using_context(self.language_context):
+            with using_context(self.language_context), telling(self.restricted, self.cwd, call.args):
                 result = self._execute_tool_body(call, interactive)
+                if self.restricted:     # inside: what the call quoted stays
+                    result = told_result(result, self.cwd, call.args)
         except BaseException as exc:
             self._audit_unanswered_call(call, audit_state, False,
                                         f"aborted: {type(exc).__name__}")
@@ -1261,6 +1266,10 @@ class _ExecutionMixin:
         reason *why* and further *facts*. The first end of a step counts; a
         later one, such as that of a tool the run gave up on, is not sent."""
         self._step_called(call, refused=True)
+        if self.restricted:
+            summary = self._told_line(summary, call, ok)
+            if facts.get("output") and not ok:
+                facts["output"] = told(facts["output"], self.cwd, call.args)
         if _step_state().first("ended"):
             self._emit("tool_result", tool=call.name, ok=ok, summary=summary,
                        outcome=outcome, **({"why": why} if why else {}), **facts)
@@ -1345,14 +1354,21 @@ class _ExecutionMixin:
         has exactly one tool_result whichever way the call ended."""
         if state["called"] and not state["resulted"]:
             state["resulted"] = True
-            self._audit.tool_result(call.name, ok, summary or "")
+            self._audit.tool_result(call.name, ok, self._told_line(summary or "", call, ok))
 
     def _audit_tool_call(self, call: ToolCall) -> None:
         self._audit.tool_call(call.name, call.args)
         _audit_state()["called"] = True
 
+    def _told_line(self, text: str, call: ToolCall, ok: bool = False) -> str:
+        """*text* of localm's own about *call*, as this session is told it:
+        ``said_paths.told`` for a session without shell rights, unless the call
+        succeeded (*ok*)."""
+        return told(text, self.cwd, call.args) if self.restricted and not ok else text
+
     def _audit_tool_result(self, call: ToolCall, result: ToolResult) -> None:
-        self._audit.tool_result(call.name, result.ok, result.summary)
+        self._audit.tool_result(call.name, result.ok,
+                                self._told_line(result.summary, call, result.ok))
         _audit_state()["resulted"] = True
 
     def _audit_refused(self, call: ToolCall, summary: str) -> None:
@@ -1366,7 +1382,7 @@ class _ExecutionMixin:
 
     def _audit_result_as(self, call: ToolCall, summary: str) -> None:
         """Write the audit tool_result of a failed *call* with *summary*."""
-        self._audit.tool_result(call.name, False, summary)
+        self._audit.tool_result(call.name, False, self._told_line(summary, call))
         _audit_state()["resulted"] = True
 
     def _with_disk_names(self, call: ToolCall) -> dict:
@@ -2127,6 +2143,10 @@ class _ExecutionMixin:
             self._shell_baseline_captured = True
             self._writing_commands = 0
             self._git_baseline = self._git_status_paths()
+        watched = call.name in _SHELL_EXEC_TOOLS or self._shell_baseline_captured and (
+            call.name == "run_tests" or call.name.startswith(("mcp_", "plugin_")))
+        if watched:
+            self._look_at_files()
 
         # Inject hidden runtime args into specific tools, AFTER the copy so a
         # model-supplied "_parent_agent" cannot win.
@@ -2220,10 +2240,12 @@ class _ExecutionMixin:
 
         if snapshots and not result.ok:
             self._drop_unchanged_undo_entries(undo_call_id)
+        shown = watched and self._look_at_files(ran=True)
         if call.name in _SHELL_EXEC_TOOLS:
             from .loop import _may_write_files
             if _may_write_files(call, self.cwd):
                 self._writing_commands += 1
+                self._unrecorded += [] if shown else [call.name]
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)

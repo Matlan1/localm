@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Parent-side proxy for an EXL3 model.
+"""Parent-side proxy for an EXL2 or EXL3 model.
 
 Never imports torch or an ExLlama runtime: the model lives in an isolated child
 process (core's ``_hf_runner.HFRunner`` hosting ``worker.ExllamaWorker``), so a
@@ -32,19 +32,20 @@ from localm.inference.backends.hf import HFBackend
 WORKER_FILE = Path(__file__).resolve().with_name("worker.py")
 WORKER_CLASS = "ExllamaWorker"
 
+_LABELS = {"exl2": "EXL2", "exl3": "EXL3"}
 _VENDOR_NAMES = {"amd": "AMD", "intel": "Intel", "apple": "Apple", "nvidia": "NVIDIA"}
 
 # Tokens per ExLlama cache page; the cache size is rounded up to a whole page.
 CACHE_PAGE_TOKENS = 256
 _FP16_BYTES = 2
 
-GRAMMAR_REFUSAL = ("Grammar-constrained output is not available for EXL3 "
+GRAMMAR_REFUSAL = ("Grammar-constrained output is not available for EXL2 or EXL3 "
                    "models in localm yet; send the request without a grammar.")
 
 _ALTERNATIVE = "Use a GGUF of the same model, or the original Hugging Face weights."
 
 
-def _gpu_refusal() -> Optional[str]:
+def _gpu_refusal(fmt: str = "exl3") -> Optional[str]:
     """The sentence refusing a load on a machine whose GPUs include no NVIDIA
     one, or None when an NVIDIA GPU was found or the GPU probe could not run
     (the worker then checks CUDA itself)."""
@@ -61,21 +62,21 @@ def _gpu_refusal() -> Optional[str]:
         have = f"an {names[0]} GPU" if names[0][0] in "AEIOU" else f"a {names[0]} GPU"
     else:
         have = f"{', '.join(names[:-1])} and {names[-1]} GPUs"
-    return (f"This model is quantized with EXL3, which localm runs with "
+    return (f"This model is quantized with {_LABELS[fmt]}, which localm runs with "
             f"ExLlama on an NVIDIA GPU (CUDA) only, and this machine has {have}. "
             f"{_ALTERNATIVE}")
 
 
-def _platform_refusal() -> Optional[str]:
+def _platform_refusal(fmt: str = "exl3") -> Optional[str]:
     """The sentence refusing a load on an operating system the plugin does not
     run on (anything but Linux), or None."""
     if sys.platform.startswith("linux"):
         from localm.hwdetect import machine_arch
         if machine_arch() == "x64":
             return None
-        return ("This model is quantized with EXL3; localm's ExLlama "
+        return (f"This model is quantized with {_LABELS[fmt]}; localm's ExLlama "
                 f"plugin runs it on x86-64 computers only. {_ALTERNATIVE}")
-    return ("This model is quantized with EXL3; localm's ExLlama "
+    return (f"This model is quantized with {_LABELS[fmt]}; localm's ExLlama "
             f"plugin runs it on Linux with an NVIDIA GPU only. {_ALTERNATIVE}")
 
 
@@ -95,7 +96,7 @@ def packages_folder() -> Optional[Path]:
     return own_env.usable("exllama", spec, manifest.with_name(spec.requirements))
 
 
-def _runtime_refusal() -> Optional[str]:
+def _runtime_refusal(fmt: str = "exl3") -> Optional[str]:
     """The sentence refusing a load when this Linux, the NVIDIA driver or the card is too old, or the
     plugin's own packages are not installed, or None."""
     from localm.hwdetect import system_too_old
@@ -110,14 +111,18 @@ def _runtime_refusal() -> Optional[str]:
             "Install the plugin's dependencies with: localm plugin install-deps exllama")
 
 
-def load_refusal() -> Optional[str]:
-    """The sentence a load of an EXL3 model is refused with on this machine
-    (no NVIDIA GPU, not Linux, too old, runtime not installed), or None. Starts no
-    process."""
+def load_refusal(model_path: str, fmt: str) -> Optional[str]:
+    """The sentence a load of the *fmt* model folder *model_path* is refused with on this
+    machine (no NVIDIA GPU, not Linux, too old, runtime not installed, an EXL2 folder with
+    neither ``tokenizer.json`` nor ``tokenizer.model``), or None. Starts no process."""
     for refusal in (_gpu_refusal, _platform_refusal, _runtime_refusal):
-        sentence = refusal()
+        sentence = refusal(fmt)
         if sentence is not None:
             return sentence
+    if fmt == "exl2" and not any((Path(model_path) / name).is_file()
+                                 for name in ("tokenizer.json", "tokenizer.model")):
+        return ("This model is quantized with EXL2, and this folder has neither a tokenizer.json "
+                "nor a tokenizer.model.")
     return None
 
 
@@ -173,11 +178,12 @@ def kv_cache_bytes(model_path: str, tokens: int) -> Optional[int]:
 
 
 class ExllamaBackend(BaseBackend):
-    """An EXL3 model folder, loaded in an isolated ExLlama worker."""
+    """An EXL2 or EXL3 model folder, loaded in an isolated ExLlama worker."""
 
     def __init__(self, model_path: str, device: Optional[str] = None,
-                 n_ctx: Optional[int] = None) -> None:
+                 n_ctx: Optional[int] = None, fmt: str = "exl3") -> None:
         self.model_path = str(Path(model_path).resolve())
+        self._fmt = fmt
         self._device = device
         self._n_ctx = n_ctx
         self._runner: Optional[HFRunner] = None
@@ -226,7 +232,7 @@ class ExllamaBackend(BaseBackend):
         any child is started, on a machine without an NVIDIA GPU, on an
         operating system other than Linux, or when the runtime is not
         installed; RuntimeError when the worker fails or crashes."""
-        sentence = load_refusal()
+        sentence = load_refusal(self.model_path, self._fmt)
         if sentence is not None:
             raise ModelRefusedError(sentence)
         from localm.inference.hf_shard_index_safety import validate_shard_index
@@ -239,7 +245,7 @@ class ExllamaBackend(BaseBackend):
                                 process_name="exllama-worker",
                                 backend_label="ExLlama")
         meta = self._runner.spawn_and_load(
-            {"model_path": self.model_path,
+            {"model_path": self.model_path, "fmt": self._fmt,
              "cache_tokens": cache_tokens, "device": self._device,
              "packages": str(folder) if (folder := packages_folder()) else None},
             timeout=HFBackend._load_timeout_seconds())
