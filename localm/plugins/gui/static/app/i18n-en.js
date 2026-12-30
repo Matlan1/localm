@@ -4373,7 +4373,7 @@ export const I18N_EN = {
   "settings.server.shutdownButton": "Shut down server",
   "settings.server.restartTitle": "Restart the server?",
   "settings.server.restartBody":
-    "This restarts the LocaLM server with the command it was started with. The loaded model is unloaded; afterwards LocaLM loads a model only if it normally does so at startup. It will be briefly unavailable, then reconnect automatically.",
+    "LocaLM restarts with the command it was started with. The page is briefly unavailable and then reconnects by itself. The model that is loaded now is loaded again.",
   "settings.server.restartConfirm": "Restart",
   "settings.server.restartingToast": "Server restarting…",
   "settings.server.restartFailed": "Could not restart: {message}",
