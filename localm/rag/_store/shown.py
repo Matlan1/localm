@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from localm.storekit import atomic_write_private
+from localm.storekit import atomic_write_private, store_lock
 
 logger = logging.getLogger("localm.rag")
 
@@ -121,7 +121,9 @@ def _salt() -> bytes:
     try:
         if not kept.is_file():
             kept.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_private(kept, secrets.token_hex(16))
+            with store_lock(kept):
+                if not kept.is_file():
+                    atomic_write_private(kept, secrets.token_hex(16), retrying=True)
         return kept.read_bytes()
     except OSError as exc:
         logger.warning("rag: %s could not be kept (%s); short codes change at the next start", kept.name, exc)
