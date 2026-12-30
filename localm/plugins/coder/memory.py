@@ -218,11 +218,18 @@ def _refuse_waiting_link(cwd: Path, p: Path) -> None:
     """Raise OSError when *p* is a LOCALCODER.md that must not be written through."""
     from .hook_trust import notes_link_waits
     if p == cwd / _CANDIDATES[0] and notes_link_waits(cwd):
-        raise OSError(_WAITING_LINK)
+        raise OSError(_FAR_LINK if _links_away(cwd) else _WAITING_LINK)
+
+
+def _links_away(cwd: Path) -> bool:
+    """Whether ``LOCALCODER.md`` in *cwd* is a link to another computer."""
+    from .data_guard import follow_links
+    return follow_links(os.path.join(str(cwd), _CANDIDATES[0]), str(cwd))[1] is not None
 
 
 _WAITING_LINK = ("LOCALCODER.md is a link to a file outside this folder and is not used "
                  "until you trust the project (/hooks to review and trust it)")
+_FAR_LINK = "LOCALCODER.md is a link to another computer and you have not said yes to reading it"
 
 
 def _project_trusted(cwd: Path) -> bool:
@@ -362,12 +369,14 @@ def memory_warning(cwd: Path) -> str:
     if problem:
         return f"{problem}; using the default memory file."
     from .hook_trust import notes_link_waits
-    if configured is None and notes_link_waits(cwd):
+    # A link to another computer is asked about, or named as left out, by itself.
+    if configured is None and not _links_away(cwd) and notes_link_waits(cwd):
         return _WAITING_LINK + "."
     p = find_memory_file(cwd)
     if p is None:
+        from .data_guard import near_path
         for name in _CANDIDATES:
-            if (cwd / name).is_file() and _localm_own(cwd / name):
+            if (near_path(cwd) / name).is_file() and _localm_own(cwd / name):
                 return f"Project memory {cwd / name} is not used: it {_OWN_FILE}."
     if p is not None and find_injected_memory_file(cwd) is None:
         return (f"Project memory {p} is not used: the project is not trusted "

@@ -723,3 +723,19 @@ def test_the_trust_flag_help_names_the_links():
     (flag,) = [option for option in main.params if option.name == "trust_hooks"]
 
     assert "links to other computers" in flag.help
+
+
+def test_a_far_localcoder_md_gets_no_note_of_its_own_and_is_not_written(project, far):
+    link = project / "LOCALCODER.md"
+    assert memory.memory_warning(project) == ""
+    with pytest.raises(OSError, match="another computer"):
+        memory._refuse_waiting_link(project, link)
+
+
+def test_the_memory_warning_looks_at_no_file_behind_a_far_link(project, far, monkeypatch):
+    looked = []
+    monkeypatch.setattr(memory, "_localm_own", lambda path: looked.append(path.name) or False)
+
+    memory.memory_warning(project)
+
+    assert looked == []
