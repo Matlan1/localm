@@ -497,6 +497,8 @@ class Watcher:
         self._poll = 1.0
         self._step = STEP_S
         self._file = ""
+        #: False while the server's last sign of life said to write nothing.
+        self._writing = True
         self._beats = 0
         self._armed = False
         self._greeted = False
@@ -591,6 +593,7 @@ class Watcher:
         self._late_s, self._open_snapshot = 0.0, 0.0
         self._hold = self._longest = None
         if kind == "beat":
+            self._writing = message.get("write", True)
             self._beats += 1
             if self._beats % ALIVE_EVERY == 0:
                 self._send({"t": "alive"})
@@ -742,7 +745,7 @@ class Watcher:
     def _write_file(self, text: str) -> None:
         """Hand *text* to the thread that writes the file, so a disk that does not
         answer holds up nothing else."""
-        if self._file:
+        if self._file and self._writing:
             self._texts.put(text)
 
     def write_texts(self) -> None:

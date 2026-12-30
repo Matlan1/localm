@@ -89,8 +89,9 @@ while **Memory** or **Grow memory automatically** is off, are not read by themse
 When only your chats are kept (**Saved from chats**), it reads your saved chats and the logs of the terminal and the coder instead.
 **More** at the top of `/memory` says what it learns from at the moment, or why it learns nothing.
 
-The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
-facts from one person's chat can end up in the memory of another.
+The logs contain your chats, your coding sessions and requests from other programs, also those of other API keys. Each memory reads
+only the lines of its own key. Yours also reads the lines that name no key: those sent without a key, with an `admin` key or a key
+set to **My memory**, and those logged before LocaLM 0.3.8.
 
 - It keeps only what you said about yourself and about people close to you, in the language you write in. What you only asked about, or
   what only the reply said, is not kept. This works by word rules for English, German, French and Spanish.

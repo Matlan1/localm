@@ -3,7 +3,11 @@
 window, no tray icon, no model) that freezes itself in three ways and prints
 what its stall watch recorded, one JSON object per line. NOT a test module.
 
-Usage: python _freeze_server.py <port>
+Usage: python _freeze_server.py <port> [switch]
+
+With ``switch`` it switches the session mode to privacy and back to log while
+running, freezes once in each and prints the headings the freeze brought into
+logs/hang_*.log.
 """
 import ctypes
 import json
@@ -103,11 +107,40 @@ def _drive():
     os._exit(0)
 
 
+def _trace_headings():
+    logs = Path(os.environ["LOCALM_HOME"]) / "logs"
+    return [line for path in sorted(logs.glob("hang_*.log"))
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.startswith("=====")]
+
+
+def _drive_switch():
+    from localm.inference import _stall_watch as sw
+    _wait(lambda: sw._WATCH is not None and sw._WATCH.helper_ready, 90)
+    watch = sw._WATCH
+    if not (watch and watch.helper_ready):
+        os._exit(3)
+    config = Path(os.environ["LOCALM_HOME"]) / "config.json"
+    for mode in ("privacy", "log"):
+        config.write_text(json.dumps({**json.loads(config.read_text(encoding="utf-8")),
+                                      "mode": mode}), encoding="utf-8")
+        time.sleep(3)
+        had, before = _trace_headings(), {r["id"] for r in watch.records()}
+        threading.Thread(target=hold_gil_in_a_c_call, args=(4,), name="freeze-thread").start()
+        recorded = _wait(lambda before=before: any(r["id"] not in before and not r["ongoing"]
+                                     for r in watch.records()), 25)
+        time.sleep(2)
+        _say(mode=mode, recorded=recorded,
+             written=[line for line in _trace_headings() if line not in had])
+    os._exit(0)
+
+
 if __name__ == "__main__":
     from localm import appface
     from localm.cli import main
     appface.start_app_face = lambda *a, **k: None
     _log_the_messages("helper-messages.txt")
-    threading.Thread(target=_drive, name="freeze-driver", daemon=True).start()
+    drive = _drive_switch if sys.argv[2:] == ["switch"] else _drive
+    threading.Thread(target=drive, name="freeze-driver", daemon=True).start()
     sys.argv = ["localm", "gui", "--no-model", "--no-browser", "--isolated", "--port", sys.argv[1]]
     main()

@@ -133,6 +133,16 @@ _HEADER_SECRET_RE = re.compile(
 )
 
 
+# A ``password:`` or subscription-key header line and an ``--api-key`` argument, whose
+# one value is dropped, and a ``Cookie:`` line, dropped to its end.
+_LINE_SECRET_RE = re.compile(
+    r"(?i)((?<![A-Za-z0-9])(?:(?:password|passwd|x-subscription-token|ocp-apim-subscription-key)[ \t]*:[ \t]*(?=\S)"
+    r"|--api-key[ \t]+(?!--[a-z]|-[a-z](?!\S))(?=\S))(?!<redacted>))"
+    r"(?:\"[^\"\r\n]*\"?|'[^'\r\n]*'?|\S+)"
+)
+_COOKIE_SECRET_RE = re.compile(r"(?i)((?<![A-Za-z0-9])(?:set-)?cookie[ \t]*:[ \t]*)(?!<redacted>)(?=\S)[^\r\n]+")
+
+
 # An ``Authorization`` value, whatever its scheme, as a header line
 # (``Authorization: ...``) or a quoted object key (``"Authorization": ...``).
 # A quoted value, with backslash escapes and an optional one-letter prefix
@@ -215,6 +225,8 @@ def _scrub_query_and_header_secrets(text: str) -> str:
     text = _QUERY_SECRET_RE.sub(_query_secret_replacement, text)
     text = _AUTH_HEADER_RE.sub(r"\1<redacted>", text)
     text = _HEADER_SECRET_RE.sub(r"\1<redacted>", text)
+    text = _LINE_SECRET_RE.sub(r"\1<redacted>", text)
+    text = _COOKIE_SECRET_RE.sub(r"\1<redacted>", text)
     text = _JSON_SECRET_RE.sub(r"\1<redacted>", text)
     return text
 
