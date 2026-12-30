@@ -76,7 +76,8 @@ def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequ
                         **send) -> dict:
     """Send the report *text* saved at *path* with the user's *files*; the parts
     ``split_for_upload`` cuts off go as further files. To a server that cannot
-    take them the whole text goes in the issue when it fits, and the result then
+    take them, or that does not store one while the person added no file of their
+    own, the whole text goes in the issue when it fits, and the result then
     carries ``inline`` True. *send* is passed to ``upload_report``, whose result is
     returned. Raises LocalmError (stage
     ``parts_unsupported``) when it does not fit, stage ``too_long`` for a longer
@@ -97,7 +98,7 @@ def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequ
         try:
             return _send(issue_text, files + parts)
         except LocalmError as e:
-            if e.stage != "attachments_unsupported":
+            if not (e.stage == "attachments_unsupported" or e.stage == "attachment_rejected" and not files):
                 raise
     if layout.utf16_len(_strip_report_footer(text)) <= layout.ISSUE_CHARS:
         sent = _send(text, files)

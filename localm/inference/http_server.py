@@ -6723,6 +6723,15 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         _dbg_swallow("closing coder sessions during shutdown failed "
                      "(non-fatal); a session may not record its end",
                      level="warning")
+    # Browsers this server opened, with their throwaway profiles.
+    try:
+        _browsers = sys.modules.get("localm.browser.session")
+        if _browsers is not None:
+            _browsers.close_all()
+    except Exception:
+        _dbg_swallow("closing the browsers during shutdown failed "
+                     "(non-fatal); a browser profile folder may stay",
+                     level="warning")
     # Any ComfyUI instance localm itself launched (image/music/video, each
     # possibly its own api_url) runs in a detached process group so
     # stop_comfy() can kill its whole tree on demand - which also means it
@@ -7251,6 +7260,15 @@ def _restart_once(*, port: Optional[int] = None,
     except Exception:
         _dbg_swallow("closing coder sessions during restart failed "
                      "(non-fatal); a session may not record its end",
+                     level="warning")
+    # Browsers this server opened, with their throwaway profiles.
+    try:
+        _browsers = sys.modules.get("localm.browser.session")
+        if _browsers is not None:
+            _browsers.close_all()
+    except Exception:
+        _dbg_swallow("closing the browsers during restart failed "
+                     "(non-fatal); a browser profile folder may stay",
                      level="warning")
     # Any ComfyUI instance localm itself launched runs in a detached process
     # group so stop_comfy() can kill its whole tree on demand - which also

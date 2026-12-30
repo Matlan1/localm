@@ -257,3 +257,18 @@ def test_an_exit_right_after_a_disable_waits_for_its_closes(monkeypatch):
     coder_sessions.close_all_for_exit(timeout_s=10)
 
     assert slow.closed, "the exit path did not wait for a close the disable started"
+
+
+@pytest.mark.parametrize("stop", ["_do_shutdown", "_do_restart"])
+def test_a_server_stop_closes_the_browsers(monkeypatch, stop):
+    from localm.browser import session as bsession
+    closed = []
+    monkeypatch.setattr(bsession, "close_all", lambda: closed.append(1))
+    monkeypatch.setattr(hs, "_engine", None)
+    monkeypatch.setattr(os, "_exit", _raise_exit)
+    monkeypatch.setattr(os, "execv", _raise_exit)
+    try:
+        getattr(hs, stop)()
+    except SystemExit:
+        pass
+    assert closed == [1]

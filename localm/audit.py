@@ -557,6 +557,17 @@ class NullAuditLog:
 #  AuditLog  (log + full modes - JSONL writer)
 # ---------------------------------------------------------------------------
 
+def _cut_texts(value):
+    """*value* with every text in it, also inside lists and objects, cut to 200 characters."""
+    if isinstance(value, str):
+        return value[:200]
+    if isinstance(value, dict):
+        return {k: _cut_texts(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_cut_texts(v) for v in value]
+    return value
+
+
 # Module-level so tests can patch it (e.g. patch("localm.audit._SESSIONS_DIR"))
 from localm.config import HOME_DIR as _HOME_DIR
 
@@ -655,8 +666,7 @@ class AuditLog:
         })
 
     def tool_call(self, name: str, args: dict) -> None:
-        safe_args = {k: (str(v)[:200] if isinstance(v, str) else v) for k, v in args.items()}
-        self._write("tool_call", {"name": name, "args": safe_args})
+        self._write("tool_call", {"name": name, "args": _cut_texts(args)})
 
     def tool_result(self, name: str, ok: bool, summary: str) -> None:
         self._write("tool_result", {"name": name, "ok": ok, "summary": summary[:200]})

@@ -412,9 +412,16 @@ def run_single_task(agent: Agent, task: str, typed: Optional[Sequence[str]] = No
 
 
 def finish_agent(agent: Agent) -> Optional[Path]:
-    """Close the agent: surface sensitive edits, then finalise the session.
-    Returns the transcript path when the mode writes one."""
+    """Close the agent: surface sensitive edits, close the browser it opened (its
+    throwaway profile goes with it), then finalise the session. Returns the
+    transcript path when the mode writes one."""
     warn_sensitive_changes(agent)
+    try:
+        from .tools.browser import close_for_owner
+        close_for_owner(getattr(agent, "job_owner", ""))
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.warning("the coder's browser could not be closed, so its profile folder may stay: %s", e)
     return agent.close()
 
 
