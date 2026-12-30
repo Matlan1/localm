@@ -228,18 +228,28 @@ def test_a_question_that_was_refused_does_not_stand_as_asked(tmp_path, monkeypat
     assert ("Which colour?" in _transcript(agent, tmp_path)) is asked
 
 
-def test_a_reason_the_model_was_not_told_comes_with_the_next_message(tmp_path):
-    agent = _made(tmp_path / "p", ["Noted."])
-    agent.note_answer("the formatter breaks my tables", untold=True)
-    agent._add_user("<tool_result name=\"write_file\">created a.txt</tool_result>")
-    told = agent._messages[-1]
-    assert told["content"].endswith("Asked whether a hook or a check of the project may run, the user said no: the formatter breaks my tables")
-    assert told["said"] == ["the formatter breaks my tables"] and _recap(agent._messages) == ["the formatter breaks my tables"]
-    agent._add_user("Next.", "Next.")
-    assert agent._messages[-1]["content"] == "Next."
-    agent.note_answer("not now", untold=True)
-    agent._keep_answers()
-    assert agent._messages[-1]["content"] == "Asked whether a hook or a check of the project may run, the user said no: not now"
-    agent.note_answer("no", untold=True)
-    agent.reset()
-    assert agent._untold == [] == agent._answers
+@pytest.mark.parametrize("typed,said", [("n: too slow", ["too slow"]), ("n", []), ("y", [])])
+def test_a_reason_at_a_hook_after_a_change_is_in_the_result_of_the_step(tmp_path, logs, monkeypatch, typed, said):  # noqa: F811
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.hooks import PostHookReport
+    _typing(monkeypatch, typed)
+    agent = _made(tmp_path / "p", [_xml("read_file", path="a.txt"), "Noted."])
+    (tmp_path / "p" / "a.txt").write_text("this is too slow", encoding="utf-8")
+    monkeypatch.setattr(agent, "_hook_run_gate", lambda *_a, **_k: "ask")
+    spec = SimpleNamespace(label="format", command_text=lambda limit=None: "python fmt.py")
+
+    class Hooks:
+        trusted = True
+        project_dir = tmp_path / "p"
+        loaded_cwd = None
+
+        def run_post(self, tool, args, cwd, *, permit, **_kwargs):
+            why, report = permit(spec), PostHookReport()
+            report.warnings += [f"The project's format (python fmt.py) after {tool} did not run because {why}."] if why else []
+            return report
+    monkeypatch.setattr(agent, "_hooks_for", lambda event, tool: Hooks() if event == "post_tool_use" else None)
+    agent.chat("Read a.txt.")
+    told = str(agent._messages[2]["content"])
+    assert ("did not run because the user declined to run it: too slow." in told) == bool(said)
+    assert ("declined" in told) == bool(said) and _logged(logs, "user") == ["Read a.txt.", *said] == _recap(agent._messages)

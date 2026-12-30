@@ -378,7 +378,7 @@ def _interruptible_call(fn: Callable[[], Any]) -> Any:
         _recording.sockets = sockets
         try:
             value = fn()
-            if hasattr(value, "close"):
+            if hasattr(value, "close") and not getattr(value, "_content_consumed", True):
                 _cut_when_closed(value, sockets)
             with lock:
                 box["value"] = value

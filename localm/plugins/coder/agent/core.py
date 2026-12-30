@@ -652,7 +652,6 @@ class Agent(
         self._typed_now = ""
         # What the person typed as answers since the last user message (see note_answer).
         self._answers: list[str] = []
-        self._untold: list[str] = []         # those the next message still has to tell the model
         # Tools a forced turn may not name (see context._forced_call_grammar);
         # set and cleared with _force_tool_grammar.
         self._force_not: frozenset = frozenset()

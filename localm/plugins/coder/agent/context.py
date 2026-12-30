@@ -979,7 +979,6 @@ class _ContextMixin:
         _foreign_calls: dict[str, list]
         _foreign_read: list
         _answers: list[str]
-        _untold: list[str]
         parent: Any
         def _root_agent(self) -> Any: ...
         _foreign_unread: set
@@ -3725,11 +3724,9 @@ ws     ::= [ \t\n\r]*
             cache[key] = new
         return message if new == content else {**message, "content": new}
 
-    def note_answer(self, text: str, untold: bool = False) -> None:
+    def note_answer(self, text: str) -> None:
         """Keep *text*, which the person typed as an answer or a note: the next user message
-        has it as their words. That of a sub-agent goes into the person's own conversation too.
-        With *untold*, said about a hook or a check, the message says it to the model as well."""
-        self._untold += [text] if untold else []
+        has it as their words. That of a sub-agent goes into the person's own conversation too."""
         root = self._root_agent()
         for agent in (self,) if root is self else (self, root):
             agent._answers.append(text)
@@ -3737,7 +3734,7 @@ ws     ::= [ \t\n\r]*
     def _keep_answers(self) -> None:
         """Make the answers that no user message has taken yet a message of their own."""
         if self._answers:
-            self._add_user("\n\n".join(text for text in self._answers if text not in self._untold))
+            self._add_user("\n\n".join(self._answers))
 
     def _add_user(self, content: str, *said: str) -> None:
         """Add the user message *content*. *said* are the texts the person typed of it, none
@@ -3745,10 +3742,7 @@ ws     ::= [ \t\n\r]*
         answers since the last one (``note_answer``). The session log has them as the
         person's and the rest as LocaLM's; that of a sub-agent leaves the person's out."""
         answers = [self._answers.pop(0) for _ in range(len(self._answers))]
-        said, untold = (*answers, *said), [text for text in self._untold if text not in str(content)]
-        self._untold.clear()
-        if untold:
-            content = compose(content, "\n\n" if content else "", "Asked whether a hook or a check of the project may run, the user said no: " + "; ".join(untold))
+        said = (*answers, *said)
         message = {"role": "user", "content": content, "said": [str(text) for text in said if text]}
         self._messages.append(message)
         self._foreign_read.append(self._messages[-1])

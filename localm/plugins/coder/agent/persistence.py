@@ -926,7 +926,7 @@ class _PersistenceMixin:
                 "resumed_finished_run",
                 "continues a finished run: " + str(data.get("title") or "(untitled session)"))
         from .context import _MAX_PINNED_REQUEST_CHARS
-        self._messages, self._answers, self._untold = data["messages"], [], []
+        self._messages, self._answers = data["messages"], []
         restore(self._messages, data.get("said"), data.get("pinned_requests"),
                 data.get("pinned_requests_dropped"), _MAX_PINNED_REQUEST_CHARS)
         self._turns        = data.get("turns", len(self._messages))

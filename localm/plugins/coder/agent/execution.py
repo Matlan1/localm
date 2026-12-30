@@ -548,6 +548,9 @@ class _SessionFilter:
         return "\n[LocaLM's data folder is not part of this session, left out]"
 
 
+_DECLINED = "the user declined to run it"
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -596,7 +599,7 @@ class _ExecutionMixin:
         _project_map: Any
         patch_mode: bool
         _user_declines: int
-        def note_answer(self, text: str, untold: bool = False) -> None: ...
+        def note_answer(self, text: str) -> None: ...
         _denied_lock: Any
         _global_error_streak: int
         _abort_no_progress: bool
@@ -3111,8 +3114,8 @@ class _ExecutionMixin:
             if consume_unanswered():
                 return "nobody answered the approval request before it timed out"
             if said := consume_reject_reason():
-                self.note_answer(said, untold=True)
-            return "the user declined to run it" + (f": {said}" if said else "")
+                self.note_answer(said)
+            return _DECLINED + (f": {said}" if said else "")
         return _permit
 
     def _stopped_by_switch(self, call: ToolCall, tool_def, interactive: bool) -> Optional[ToolResult]:
@@ -3247,11 +3250,12 @@ class _ExecutionMixin:
         for said in self._hook_objections.take(report, call.name, files, bool(wrote or not files)):
             self._emit("info", text=said)
             _agent.print_warning(said, to_stderr=not interactive)
-        if not report.feedback:
+        declined = [w for w in report.warnings if f"{_DECLINED}: " in w]      # with a reason for the model
+        if not report.feedback and not declined:
             return result
         from dataclasses import replace
         from localm.textguard import compose, untrusted_span
-        parts: list = [result.output]
+        parts: list = [result.output, *(part for text in declined for part in ("\n\n", untrusted_span(text)))]
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)
