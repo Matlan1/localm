@@ -2448,12 +2448,25 @@ _launched_choice: dict[str, Optional[tuple]] = {}
 
 
 def _cards_moved(api_url: str) -> bool:
-    """Whether the ComfyUI this process launched at *api_url* has other cards than the ones chosen now and
-    is idle: no other media job of this process runs and its queue is empty."""
+    """Whether the ComfyUI localm launched at *api_url* has other cards than the ones chosen now and
+    is idle: no other media job of this process runs and its queue is empty. One launched by a localm
+    process that has ended (``comfy_launch_record``) is then taken over by this one."""
     from localm import card_use
+    from localm.media import comfy_launch_record as rec
     from localm.vram import other_media_jobs
-    return (card_use.moved(_launched_choice.get(api_url)) and spawned_pid(api_url) is not None
-            and other_media_jobs() == 0 and _comfy_queue_lists(api_url) == (False, False))
+    since, record = _launched_choice.get(api_url), None
+    if spawned_pid(api_url) is None:
+        record = rec.read_record(api_url)
+        since = None if record is None or rec.owner_alive(record) else record.get("cards")
+    if not (card_use.moved(since) and other_media_jobs() == 0 and _comfy_queue_lists(api_url) == (False, False)):
+        return False
+    if record is not None:
+        state, handle = rec.adopt(record)
+        if state != rec.MATCH or handle is None:
+            return False
+        _remember_spawned(api_url, handle)
+        _launched_choice[api_url] = since
+    return True
 
 
 def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
@@ -2782,7 +2795,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         from localm.media import comfy_launch_record
         _proc_pid = getattr(proc, "pid", None)
         _record_outcomes[api_url] = (
-            _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid))
+            _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid, _launched_choice[api_url]))
         def _ended() -> Optional[ComfyNotRunning]:
             """Why ComfyUI cannot come up when its start file has stopped, else None. Code 0 and a
             start file that left a program running say nothing: ComfyUI may still come up."""

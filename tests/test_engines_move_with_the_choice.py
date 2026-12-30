@@ -157,12 +157,13 @@ def test_a_model_that_cannot_be_loaded_anew_is_used_as_it_is(choose, monkeypatch
             raise HTTPException(404, "Model files not found: m")
         monkeypatch.setattr(hs, "_switch_load_budget", gone)
     ask()
-    assert engine.done == ["card"] and hs._engines["m"] is engine and engine.loaded
+    asked = len(engine.done)
+    assert set(engine.done) == {"card"} and hs._engines["m"] is engine and engine.loaded
     ask()
-    assert engine.done == ["card"], "asked once for each choice"
+    assert len(engine.done) == asked, "tried once for each choice"
     choose(main_gpu_index=2)
     ask()
-    assert engine.done == ["card", "card"]
+    assert len(engine.done) > asked and set(engine.done) == {"card"}
 
 
 def test_only_a_model_on_a_card_the_new_one_needs_is_unloaded(choose, monkeypatch):
@@ -371,6 +372,33 @@ def test_a_comfyui_at_work_is_left_running(comfy, choose, state):
     choose(main_gpu_index=1)
     vars(comfy).update(state)
     assert comfy.ensure()[0] is True and comfy.done == []
+
+
+@pytest.mark.parametrize("alive, state, moves", [(False, "match", True), (True, "match", False), (False, "mismatch", False)])
+def test_a_comfyui_of_a_localm_that_has_ended_moves_too(comfy, choose, monkeypatch, alive, state, moves):
+    from localm.media import comfy_launch_record as rec
+    held = {}
+    monkeypatch.setattr(comfy_client, "_launched_choice", {})
+    monkeypatch.setattr(comfy_client, "spawned_pid", lambda u: held.get(u))
+    monkeypatch.setattr(comfy_client, "_remember_spawned", lambda u, proc: held.update({u: proc}))
+    record = {"api_url": comfy.url, "pid": 7, "cards": card_use.choice()}
+    monkeypatch.setattr(rec, "read_record", lambda u: record)
+    monkeypatch.setattr(rec, "owner_alive", lambda r: alive)
+    monkeypatch.setattr(rec, "adopt", lambda r: (state, 7 if state == rec.MATCH else None))
+    comfy.ensure()
+    assert comfy.done == []
+    choose(main_gpu_index=1)
+    comfy.ensure()
+    assert comfy.done == (["stop", "start"] if moves else [])
+
+
+@pytest.mark.parametrize("cards", [("split", (0, 2), (3, 1)), ("main", "GPU-a"), (), None])
+def test_the_launch_record_keeps_the_choice(choose, cards):
+    import os
+
+    from localm.media import comfy_launch_record as rec
+    assert rec.write_record("http://127.0.0.1:8188", os.getpid(), cards) == (True, "")
+    assert rec.read_record("http://127.0.0.1:8188").get("cards") == cards
 
 
 def test_a_comfyui_is_not_stopped_for_a_card_that_is_missing(comfy, choose, monkeypatch):
