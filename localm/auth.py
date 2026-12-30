@@ -1514,13 +1514,13 @@ def is_owner_identity(key_hash: Optional[str]) -> bool:
             or ct_equal(key_hash, _legacy_owner_identity(owner)))
 
 
-def keys_with(scope: str) -> dict:
-    """``{sha256: key}`` of the named keys that hold *scope*, each as ``list_keys`` has it,
-    without those that hold everything (ADMIN)."""
+def keys_for(scope: str) -> dict:
+    """``{sha256: key}`` of all named keys, each as ``list_keys`` has it with ``holds``:
+    whether it holds *scope*, but not everything (ADMIN)."""
     from localm import scopes
     hashes = {r.get("id"): r.get("hash") for r in _load_keystore()}
-    return {hashes.get(k["id"]): k for k in list_keys()
-            if scopes.grants(set(k["scopes"]), scope) and scopes.ADMIN not in k["scopes"]}
+    return {hashes.get(k["id"]): {**k, "holds": scopes.grants(set(k["scopes"]), scope) and scopes.ADMIN not in k["scopes"]}
+            for k in list_keys()}
 
 
 def key_hash_of(key_id: str) -> Optional[str]:

@@ -226,7 +226,7 @@ class _CollectionIntrospection:
         the caller falls back to the real ``Collection(name)``, which carries
         the corrupt-meta.json recovery."""
         try:
-            checked_name = _st._check_name(name)
+            checked_name = _st._check_name(name, base)
         except ValueError:
             return None
         coll_dir = _st.collection_dir(checked_name, base)
@@ -410,7 +410,7 @@ class _CollectionIntrospection:
         returns a fully loaded, fully correct ``Collection`` without writing a
         cache."""
         base = base or _st.rag_dir()
-        checked_name = _st._check_name(name)
+        checked_name = _st._check_name(name, base)
         try:
             with collection_write_lock(
                     lock_path_for(base / checked_name), collection=checked_name,

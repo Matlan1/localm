@@ -221,6 +221,10 @@ def test_removed_new_and_admin_keys(kb):
     auth.revoke_key(kb.ids["adds"])
     assert kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "owner"
     assert kb.key("new", ["rag"]).found("new", "marmalade") == 404
+    kb.access("keys", "finds")
+    auth.change_key(kb.ids["finds"], scopes=["chat"])
+    told = kb.ask("owner", "GET", "/kb").json()["access"]
+    assert told["who"] == "keys" and {"id": kb.ids["finds"], "name": "finds", "may": True} in told["keys"], "still ticked"
     assert kb.ask("boss", "PUT", "/kb/access", who="all").status_code == 200 and kb.found("new", "marmalade") == 1
 
 
@@ -259,7 +263,7 @@ def test_a_ticked_key_gets_its_name_when_only_files_it_is_not_shown_are_in_it(kb
 
 def test_without_its_file_it_stays_taken(kb):
     kb.access("owner")
-    (rag_dir() / ".closed" / "kb" / "meta.json").unlink()
+    (rag_dir() / "closed.d" / "kb" / "meta.json").unlink()
     assert kb.ask("full", "POST", name="kb").status_code == 409 and not (rag_dir() / "kb").exists()
     assert kb.ask("owner", "POST", name="kb").status_code == 200 and kb.names("full") == []
 
@@ -268,6 +272,9 @@ def test_an_old_closing_file_counts_no_more(kb):
     left = rag_dir() / "kb.closing"
     left.write_text("[]", encoding="utf-8")
     assert kb.names("full") == []
+    for damaged in ("no json", "5", "null", "[" * 100000):
+        left.write_text(damaged, encoding="utf-8")
+        assert kb.names("full") == [] and kb.found("full", "marmalade") == 404, damaged[:9]
     os.utime(left, (time.time() - 3600,) * 2)
     assert kb.names("full") == ["kb"]
 
@@ -299,7 +306,7 @@ def test_an_older_version_does_not_see_it_and_a_second_one_of_that_name_gets_ano
 @pytest.mark.parametrize("damage", ["no json", "[]", '{"docs": {}}', '{"docs": {}, "only_keys": 7}', '{"docs": {}, "only_keys": [{}]}'])
 def test_damaged_it_is_only_for_the_owner(kb, damage):
     kb.access("keys", "adds")
-    (rag_dir() / ".closed" / "kb" / "meta.json").write_text(damage, encoding="utf-8")
+    (rag_dir() / "closed.d" / "kb" / "meta.json").write_text(damage, encoding="utf-8")
     assert kb.ask("full", "GET", "/kb/gone").status_code == 404, "before anything has read and rewritten the file"
     for who in RIGHTS:
         assert kb.names(who) == [] and kb.found(who, "marmalade") == 404 and kb.ask(who, "GET", "/kb").status_code == 404
@@ -321,14 +328,72 @@ def test_a_folder_that_cannot_be_moved_leaves_it_as_it_is(kb, monkeypatch):
     assert kb.found("finds", "marmalade") == 404
 
 
+class PowerCut(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("before, after", [(None, []), (["x"], None), (None, ["x"])])
+def test_a_step_that_fails_is_taken_back(kb, monkeypatch, before, after):
+    set_access("kb", before)
+    was = Collection("kb", cache=False)
+    saved = Collection._save_meta
+
+    def once(self):
+        monkeypatch.setattr(Collection, "_save_meta", saved)
+        raise OSError("the disk is full")
+    monkeypatch.setattr(Collection, "_save_meta", once)
+    with pytest.raises(OSError):
+        set_access("kb", after)
+    now = Collection("kb", cache=False)
+    assert (now.dir, now._meta.get("only_keys")) == (was.dir, was._meta.get("only_keys")) and now.dir.is_dir()
+
+
+def test_a_closing_file_that_stays_makes_no_failure(kb, monkeypatch):
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, **k: (_ for _ in ()).throw(PermissionError(13, "in use"))
+                        if self.suffix == ".closing" else real(self, **k))
+    assert kb.access("keys", "adds")["who"] == "keys" and kb.found("adds", "marmalade") == 1
+
+
 @pytest.mark.parametrize("before, after", [(None, []), (["x"], None)], ids=["closing", "opening"])
-def test_broken_off_after_the_move_it_is_closed(kb, monkeypatch, before, after):
+def test_broken_off_between_the_two_steps_it_is_closed(kb, monkeypatch, before, after):
     set_access("kb", before)
     with monkeypatch.context() as m:
-        m.setattr(Collection, "_save_meta", lambda self: (_ for _ in ()).throw(OSError("power cut")))
-        with pytest.raises(OSError):
+        m.setattr(Collection, "_save_meta" if after == [] else "_move", lambda self, closed=None: (_ for _ in ()).throw(PowerCut))
+        with pytest.raises(PowerCut):
             set_access("kb", after)
+    for left in rag_dir().glob("*.closing"):
+        left.unlink()
     assert [kb.found(who, "marmalade") for who in ("owner", *RIGHTS)] == [1, 404, 404, 404]
+
+
+def test_nothing_is_loaded_for_a_key_without_access(kb, monkeypatch):
+    kb.access("owner")
+    loaded = []
+    monkeypatch.setattr(Collection, "_load", lambda self, **k: loaded.append(self.name))
+    for method, at, body in (("GET", "", {}), ("GET", "/gone", {}), ("POST", "/query", {"query": "x"}), ("POST", "/reembed", {}),
+                             ("POST", "/repair", {}), ("POST", "/remove-doc", {"path": "x"}), ("POST", "/remove-gone", {}), ("DELETE", "", {})):
+        assert kb.ask("full", method, "/kb" + at, **body).status_code == 404, at
+    assert loaded == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows gives folders a second, short name")
+def test_the_short_name_windows_gives_a_folder_is_no_way_around(kb):
+    import ctypes
+
+    def short(folder):
+        room = ctypes.create_unicode_buffer(600)
+        ctypes.windll.kernel32.GetShortPathNameW(str(folder), room, 600)
+        return Path(room.value).name
+    kb.ask("owner", "POST", name="holiday photos")
+    kb.upload("owner", "a.txt", "marmalade", "holiday photos")
+    alias = short(rag_dir() / "holiday photos")
+    if "~" not in alias:
+        pytest.skip("this drive gives no short names")
+    assert Collection(alias).name == "holiday photos" and kb.found("full", "marmalade", alias) == 1
+    kb.access("owner", coll="holiday photos")
+    assert short(rag_dir() / "closed.d").lower() == "closed.d", "no second name a collection could have"
+    assert kb.found("full", "marmalade", alias) == 404 and kb.ask("full", "POST", name=alias).status_code == 409
 
 
 # --------------------------------------------------------------------------- #
@@ -391,7 +456,7 @@ def test_who_waited_for_the_lock_writes_nothing_to_the_old_place(kb):
     owners = Collection("kb", load=False)
     kb.access("all")
     owners.add_uploads([{"filename": "b.md", "data": b"pears"}])
-    assert kb.found("finds", "pears") == 1 and not (rag_dir() / ".closed" / "kb").exists()
+    assert kb.found("finds", "pears") == 1 and not (rag_dir() / "closed.d" / "kb").exists()
 
 
 def test_a_scheduled_job_of_a_key_without_access(kb):
@@ -438,7 +503,7 @@ def test_the_coders_tools_ask_the_key(kb):
     kb.access("keys", "adds")
     assert _tools(None) == before and "marmalade" in _tools(kb.hash_of("adds"))[1]
     from localm.plugins.coder.tools.rag import tool_rag_search
-    if (rag_dir() / ".closed" / "KB").exists():
+    if (rag_dir() / "closed.d" / "KB").exists():
         assert "marmalade" in tool_rag_search(Path("."), "KB", "marmalade", _key=kb.hash_of("adds")).output
     for who in ("full", "none"):
         listed, found = _tools(kb.hash_of(who))

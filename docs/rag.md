@@ -169,19 +169,19 @@ If a key with `rag:add` uploads `plan.md` and somebody else's `plan.md` is there
 before version 0.3.8 belong to nobody: only you and keys with `rag` can remove them. What such a key adds is always made
 searchable by meaning when an embedding model is there, and a file you removed stays out, also when the key names it.
 
-## Who may use a collection
+## Access to a collection
 
 Every key with a right to Knowledge can use every collection, also a new one. You can change that for each collection: click
-**info** in its row on the Knowledge page and choose under **Who may use this collection?**
+**info** in its row on the Knowledge page and choose under **Access to this collection**
 
-- **Every key with Knowledge**
+- **All keys with access to Knowledge**
 - **Only me**
-- **Only these keys**: all are ticked first, and you take out the others
+- **Selected keys only**: all are ticked first, and you take out the others
 
-The question is there when you have such a key. In a terminal it is `localm rag access NAME` with `--everyone`, `--only-me` or
+The choice is there when you have such a key. In a terminal it is `localm rag access NAME` with `--everyone`, `--only-me` or
 `--key KEYNAME`.
 
-For any other key the collection does not exist: not in the list, a search, a chat, the coder or a scheduled job. This holds at
+The collection stays hidden from all other keys: in the list, a search, a chat, the coder and a scheduled job. This holds at
 once. What such a key is adding right now stops at its next step, and text that is already in a chat stays there. While something
 of yours is still being added, LocaLM waits for it a moment, and says so if the collection could not be closed. If a key wants to make a
 collection with that name, it is told that the name is not available. A key you make later gets such a collection only when you
@@ -190,7 +190,7 @@ tick it, and if its file is damaged, only you can use it.
 Two kinds of keys reach every collection: those with `admin`, and those with `coder:full`, which can read every file on this
 computer through commands.
 
-LocaLM moves such a collection to `rag/.closed` in its data folder. Version 0.3.7 and older do not look there: after going back to
+LocaLM moves such a collection to `rag/closed.d` in its data folder. Version 0.3.7 and older do not look there: after going back to
 one of them nobody sees the collection, and it is there again with the newer version. If you made one with the same name in the
 meantime, that one is called `NAME (2)`.
 
@@ -206,7 +206,7 @@ To change this, open **Settings > Plugins > Knowledge (RAG)**:
 
 `localm rag add` in a terminal is not bound by these lists.
 
-LocaLM's own data folder is not excluded. If it lies in a folder you index, saved chats in it are indexed too. Only the
+LocaLM's own data folder is not excluded. If it lies in a folder you index, saved chats and the logs in it are indexed too, and the logs name your collections. Only the
 owner can index its `rag` folder, which holds the collections.
 
 ### Per-key folder scoping

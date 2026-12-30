@@ -292,7 +292,7 @@ def rag_list():
         console.print("[dim]No collections yet. "
                       "Create one:  localm rag add <name> <path>[/dim]")
         return
-    keys = auth.keys_with(scopes.RAG_SEARCH)
+    keys = auth.keys_for(scopes.RAG_SEARCH)
     for n in names:
         s = Collection(n, cache=False).stats()
         retrieval = "hybrid" if s["has_vectors"] else "BM25"
@@ -326,10 +326,10 @@ def rag_access(collection, everyone, only_me, names):
     console = Console()
     if everyone + only_me + bool(names) > 1:
         raise click.UsageError("Use one of --everyone, --only-me and --key.")
-    keys = auth.keys_with(scopes.RAG_SEARCH)
+    keys = auth.keys_for(scopes.RAG_SEARCH)
     only: list = []
     for name in names:
-        found = [h for h, k in keys.items() if name in (k["id"], k["name"])]
+        found = [h for h, k in keys.items() if k["holds"] and name in (k["id"], k["name"])]
         if len(found) != 1:
             ids = ", ".join(keys[h]["id"] for h in found)
             raise click.UsageError(f"{len(found)} keys are called '{name}'. Their IDs: {ids}" if found

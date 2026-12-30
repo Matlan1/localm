@@ -3,7 +3,7 @@
 Persistent document collections ("knowledge bases").
 
 Layout - one directory per collection under ``<data dir>/rag/``, or under
-``<data dir>/rag/.closed/`` when only some keys, or only the owner, may use it:
+``<data dir>/rag/closed.d/`` when only some keys, or only the owner, may use it:
 
     rag/<name>/meta.json      {"name", "created",
                                "docs": {path: {mtime, size, chunks}},
@@ -130,15 +130,18 @@ def _closing_file(name: str, base: Optional[Path]) -> Path:
 
 def is_closing_to(name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
     """Whether the collection *name* is being closed to the key *sender* right now, by this
-    or another process. A file older than two waits for the locks counts no more."""
+    or another process. A file older than two waits for the locks counts no more; with one
+    that cannot be read it is being closed to every key."""
     if sender is None:
         return False
+    path = _closing_file(name, base)
     try:
-        path = _closing_file(name, base)
         return (time.time() - path.stat().st_mtime < 2 * wait_budget() + 10
                 and sender not in json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return False
+    except (OSError, ValueError, TypeError, RecursionError):
+        return True
 
 
 def check_collection_name(name: str) -> str:
@@ -155,8 +158,15 @@ def check_collection_name(name: str) -> str:
     return name
 
 
-# Internal alias for the call sites here and in localm/rag/_store/.
-_check_name = check_collection_name
+def _check_name(name: str, base: Optional[Path] = None) -> str:
+    """``check_collection_name``; of a short name Windows gives a collection's folder
+    (``HOLIDA~1``), the collection's own name."""
+    name = check_collection_name(name)
+    if "~" in name:
+        real = os.path.realpath(collection_dir(name, base))
+        if os.path.exists(real):
+            return check_collection_name(os.path.basename(real))
+    return name
 
 
 def collection_names(base: Optional[Path] = None) -> list[str]:
@@ -193,6 +203,7 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
     end in time, and ``OSError`` when its folder cannot be moved, as while another
     program has one of its files open; then who may use it is as before."""
     coll, budget = Collection(name, base, load=False), wait_budget()
+    name = coll.name
     local, closing = _collection_lock(name), _closing_file(name, base)
     if keys is not None:
         keys = sorted(set(keys))
@@ -202,19 +213,33 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
         if not local.acquire(timeout=budget):
             raise CollectionLockedError(name, None, budget, same_process=True)
         try:
-            with coll._write_lock("a change of who may use it", on_wait):
+            with coll._write_lock("a change", on_wait):
                 if not coll.exists():
                     raise NotThere(name)
                 coll._load(use_cache=False)
-                coll._move(closed=keys is not None)
-                coll._meta.pop(_ONLY_KEYS, None)
-                if keys is not None:
-                    coll._meta[_ONLY_KEYS] = keys
-                coll._save_meta()
+                before = coll._meta.get(_ONLY_KEYS)
+                if keys is None:
+                    coll._put_only_keys(None)
+                    try:
+                        coll._move(closed=False)
+                    except OSError:
+                        coll._put_only_keys(before)
+                        raise
+                else:
+                    coll._move(closed=True)
+                    try:
+                        coll._put_only_keys(keys)
+                    except OSError:
+                        if before is None:
+                            coll._move(closed=False)
+                        raise
         finally:
             local.release()
     finally:
-        closing.unlink(missing_ok=True)
+        try:
+            retry_refused(lambda: closing.unlink(missing_ok=True))
+        except OSError as e:
+            _log.warning("RAG collection %r: %s could not be removed, it counts no more soon: %s", name, closing.name, e)
 
 
 def delete_collection(name: str, base: Optional[Path] = None,
@@ -233,7 +258,8 @@ def delete_collection(name: str, base: Optional[Path] = None,
     underneath it."""
     import shutil
     base = base or rag_dir()
-    if not (collection_dir(_check_name(name), base) / "meta.json").is_file():
+    name = _check_name(name, base)
+    if not (collection_dir(name, base) / "meta.json").is_file():
         return False
     # Bounds the in-process half too: refuses after the same budget instead of
     # queueing behind a re-sync.
@@ -353,7 +379,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         in the process-wide collection cache. *load* False reads nothing: the
         instance is empty until a method that loads under the collection's
         lock (``add_paths``, ``add_uploads``, ...) runs."""
-        self.name = _check_name(name)
+        self.name = _check_name(name, base)
         self._base = base or rag_dir()
         self.dir = collection_dir(self.name, self._base)
         # The key whose request or job writes to it, None for the owner (``_write_lock``).
@@ -442,6 +468,14 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if not self.is_there_for(self.name, self.for_key, self._base):
                 raise NotThere(self.name)
             yield
+
+    def _put_only_keys(self, keys: Optional[list]) -> None:
+        """Save *keys* as the ones that may use it besides the owner; None: every key. Caller
+        must hold the locks. Raises ``OSError`` with the file as it was."""
+        self._meta.pop(_ONLY_KEYS, None)
+        if keys is not None:
+            self._meta[_ONLY_KEYS] = keys
+        retry_refused(self._save_meta)
 
     def _move(self, closed: bool) -> None:
         """Move the folder to where a *closed* or an open collection lies. Raises

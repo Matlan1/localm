@@ -917,7 +917,7 @@ def _run_rag(job: Job) -> str:
     def _progress(t, **_) -> None:
         if live is not None:
             live.raise_if_ended()
-        if is_closing_to(name, sender):
+        if is_closing_to(coll.name, sender):
             raise JobRefused(none)
         lines.append(t)
 

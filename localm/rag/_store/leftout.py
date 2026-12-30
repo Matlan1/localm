@@ -38,8 +38,9 @@ _CHOSEN_KEYS = "chosen_keys"
 
 # The keys that may use the collection besides the owner; absent: every key with Knowledge.
 _ONLY_KEYS = "only_keys"
-# The folder below rag/ in which the collections with that list lie.
-_CLOSED_DIR = ".closed"
+# The folder below rag/ in which the collections with that list lie: no name a collection can
+# have, and one Windows gives no second, short name to.
+_CLOSED_DIR = "closed.d"
 _REMOVED = "removed"
 
 # Set in the docs entry of a file a key other than the owner's uploaded, and of

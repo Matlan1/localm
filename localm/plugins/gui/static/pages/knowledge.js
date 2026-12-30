@@ -1273,7 +1273,7 @@ async function paintGone(box, name, own) {
 function paintAccess(box, name, access, pick = access.who) {
   const send = async (who, keys = []) => {
     for (const field of box.querySelectorAll("input")) field.disabled = true;
-    let now = access;
+    let now;
     try {
       const r = await fetch(`/api/rag/collections/${encodeURIComponent(name)}/access`,
         { method: "PUT", headers: authHeaders(), body: JSON.stringify({ who, keys }) });
@@ -1281,7 +1281,11 @@ function paintAccess(box, name, access, pick = access.who) {
       if (!r.ok) throw new Error(data.detail || r.statusText || r.status);
       now = data.access;
       refreshKnowledgePage();
-    } catch (e) { toast(t("knowledge.access.failed", { message: e.message }), true); who = now.who; }
+    } catch (e) {
+      toast(t("knowledge.access.failed", { message: e.message }), true);
+      if (box.isConnected) kbInfoModal(name);
+      return;
+    }
     if (now) paintAccess(box, name, now, who);
     else box.replaceChildren();
   };

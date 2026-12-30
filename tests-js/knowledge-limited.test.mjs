@@ -158,14 +158,14 @@ async function info(access, refuse) {
 }
 
 const KEYS = [{ id: "1", name: "phone", may: true }, { id: "2", name: "laptop", may: true }];
-const answers = (on) => ["Every key with Knowledge", "Only me", "Only these keys"].map((l, i) => [l, i === on]);
+const answers = (on) => ["All keys with access to Knowledge", "Only me", "Selected keys only"].map((l, i) => [l, i === on]);
 
 test("the owner chooses who may use a collection, and each click counts", async () => {
   const p = await info({ who: "all", keys: KEYS });
-  assert.match(p.body.textContent, /Who may use this collection\?/);
+  assert.match(p.body.textContent, /Access to this collection/);
   assert.deepEqual(p.fields(), answers(0));
   assert.equal(p.badge(), undefined);
-  await p.click("Only these keys");
+  await p.click("Selected keys only");
   assert.deepEqual(p.fields(), [...answers(2), ["phone", true], ["laptop", true]], "nobody is shut out by this click");
   assert.equal(p.badge(), "only 2 keys");
   await p.click("phone");
@@ -174,7 +174,7 @@ test("the owner chooses who may use a collection, and each click counts", async 
   await p.click("Only me");
   assert.deepEqual(p.fields(), answers(1));
   assert.equal(p.badge(), "only me");
-  assert.match(p.body.textContent, /For every other key this collection does not exist/);
+  assert.match(p.body.textContent, /This collection stays hidden from all other keys/);
   assert.deepEqual(p.sent, [["PUT", "keys", ["1", "2"]], ["PUT", "keys", ["2"]], ["PUT", "owner", []]]);
 });
 
@@ -187,5 +187,5 @@ test("a change that did not go through is told, and the page shows what still ho
 });
 
 test("without a key there is no question", async () => {
-  assert.doesNotMatch((await info(null)).body.textContent, /Who may use/);
+  assert.doesNotMatch((await info(null)).body.textContent, /Access to this/);
 });

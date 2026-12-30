@@ -603,8 +603,12 @@ def _make_self_describe_image(self_url: str, active_model):
     return _self_describe_image
 
 
-def _get_collection(name: str):
+def _get_collection(name: str, sender: Optional[str] = None):
+    """The loaded collection *name*; 404 when it is not there, or not for the key *sender*,
+    which is asked before anything is loaded."""
     from localm.rag import Collection
+    if not Collection.is_there_for(name, sender):
+        raise HTTPException(404, f"No such collection: {name}")
     try:
         coll = Collection(name)
     except ValueError as e:
@@ -628,11 +632,11 @@ def _get_collection_unloaded(name: str):
     return coll
 
 
-async def _get_collection_off_loop(name: str):
+async def _get_collection_off_loop(name: str, request: Request):
     """``_get_collection`` on the plugin pool: on a snapshot-cache miss it parses
     chunks.jsonl and vectors.json, which must not run on the event loop."""
     return await asyncio.get_running_loop().run_in_executor(
-        get_plugin_executor(), _get_collection, name)
+        get_plugin_executor(), _get_collection, name, _caller(request)["sender"])
 
 
 def _caller(request: Request) -> dict:
@@ -1073,7 +1077,7 @@ async def rag_collections(request: Request):
     # concurrent model load can hold for its full duration. It is None when nothing
     # is loaded, which leaves every collection's dim_mismatch None.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
-    keys = auth.keys_with(scopes.RAG_SEARCH) if owner else {}
+    keys = auth.keys_for(scopes.RAG_SEARCH) if owner else {}
     for n in names:
         peeked[n]["dim_mismatch"] = _dim_mismatch(peeked[n], active_dim)
         if owner:
@@ -1115,6 +1119,8 @@ async def rag_detail(name: str, request: Request):
     from localm.rag import Collection
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
+    if not Collection.is_there_for(name, sender):
+        raise HTTPException(404, f"No such collection: {name}")
     peeked = Collection.peek_detail(name, sender=sender)
     if peeked is None:
         def load():
@@ -1132,7 +1138,7 @@ async def rag_detail(name: str, request: Request):
     if sender is not None:
         peeked["name"] = name
     else:
-        peeked.update(_access(peeked.pop("only_keys", None), auth.keys_with(scopes.RAG_SEARCH)))
+        peeked.update(_access(peeked.pop("only_keys", None), auth.keys_for(scopes.RAG_SEARCH)))
     # Best-effort, never a load.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
@@ -1146,11 +1152,13 @@ async def rag_detail(name: str, request: Request):
 
 def _access(only_keys: Optional[list], keys: dict) -> dict:
     """Who may use a collection with the list *only_keys*, for the owner, as ``access``: ``who`` ("all",
-    "owner" or "keys") and ``keys``, each of *keys* (``auth.keys_with``) as ``{"id", "name",
+    "owner" or "keys") and ``keys``, each of *keys* (``auth.keys_for``) with a right to
+    Knowledge or on the list as ``{"id", "name",
     "may"}``. Empty when there are no keys."""
-    if not keys:
+    told = [{"id": k["id"], "name": k["name"], "may": only_keys is None or h in only_keys}
+            for h, k in keys.items() if k["holds"] or h in (only_keys or ())]
+    if not told:
         return {}
-    told = [{"id": k["id"], "name": k["name"], "may": only_keys is None or h in only_keys} for h, k in keys.items()]
     who = "all" if only_keys is None else "keys" if any(k["may"] for k in told) else "owner"
     return {"access": {"who": who, "keys": told}}
 
@@ -1165,7 +1173,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
     if not _hs.caller_is_operator(request):
         raise HTTPException(403, "Only the owner sets who may use a collection.")
     _get_collection_unloaded(name)
-    keys = auth.keys_with(scopes.RAG_SEARCH)
+    keys = auth.keys_for(scopes.RAG_SEARCH)
     if unknown := set(req.keys) - {k["id"] for k in keys.values()}:
         raise HTTPException(400, f"No key with Knowledge has this id: {', '.join(sorted(unknown))}")
     only = None if req.who == "all" else [h for h, k in keys.items() if req.who == "keys" and k["id"] in req.keys]
@@ -1210,7 +1218,7 @@ def _refuse_reindex(req, who: dict) -> None:
         raise HTTPException(403, "This key cannot re-index a collection.")
 
 
-async def _unconfirmed_vector_loss(name: str, req, embed_fn):
+async def _unconfirmed_vector_loss(name: str, req, embed_fn, request: Request):
     """The 409 ``needs_confirm`` answer when *req* re-indexes (``reindex``) a
     collection that has embeddings without being able to recompute them and the
     caller has not sent ``confirm: true``; None otherwise. The store refuses
@@ -1218,7 +1226,7 @@ async def _unconfirmed_vector_loss(name: str, req, embed_fn):
     proceed."""
     if not req.reindex or req.confirm or embed_fn is not None:
         return None
-    coll = await _get_collection_off_loop(name)
+    coll = await _get_collection_off_loop(name, request)
     if not coll.stats().get("has_vectors"):
         return None
     from fastapi.responses import JSONResponse
@@ -1320,7 +1328,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     self_transcribe = _self_transcriber(request)
     # A limited key does not choose this: its documents would lessen the search for all.
     embed_fn = self_embed if embed or who["limited"] else None
-    unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
+    unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn, request)
     if unconfirmed is not None:
         return unconfirmed
     # The jobs kernel is always present, so a headless server also gets the streamed
@@ -1440,7 +1448,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     self_transcribe = _self_transcriber(request)
     # A limited key does not choose this: its documents would lessen the search for all.
     embed_fn = self_embed if embed or who["limited"] else None
-    unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
+    unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn, request)
     if unconfirmed is not None:
         return unconfirmed
     # An upload streams as a background job.
@@ -1517,7 +1525,7 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         # Existence (404) before confinement (403), same order rag_detail
         # uses. See TestRagQueryRouteKeyScopedRoots
         # .test_query_missing_collection_gets_404_not_403.
-        coll = _get_collection(name)
+        coll = _get_collection(name, None if owner else sender)
         if not owner and not coll.is_shown_to(sender):
             raise HTTPException(404, f"No such collection: {name}")
         # Re-checks confinement on the loaded instance. See
@@ -1595,7 +1603,7 @@ async def rag_reembed(name: str, request: Request):
     A background job like add/upload: re-embedding a large collection is minutes of
     model work, so it streams progress rather than blocking the request.
     """
-    coll = await _get_collection_off_loop(name)
+    coll = await _get_collection_off_loop(name, request)
     _require_rag_confinement(name, request, coll)
     jobs = _require_jobs(request)
     sender = _caller(request)["sender"]
@@ -1667,7 +1675,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     a job line naming the reason. The owner's repair keeps the hard floor only,
     as ``localm rag repair`` does.
     """
-    coll = await _get_collection_off_loop(name)
+    coll = await _get_collection_off_loop(name, request)
     key_roots = _require_rag_confinement(name, request, coll)
     from localm.rag.store import indexing_policy
     from localm.rag._store.leftout import only_owner_is_told
@@ -2162,7 +2170,7 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
 
 @_add_router.post("/api/rag/collections/{name}/remove-doc")
 async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
-    coll = await _get_collection_off_loop(name)
+    coll = await _get_collection_off_loop(name, request)
     _require_rag_confinement(name, request, coll)
     from localm.rag import NotYours
     who = _caller(request)
@@ -2188,7 +2196,7 @@ async def rag_gone(name: str, request: Request):
     folders without documents, those that did not answer, and the key files."""
     from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
     from localm.rag.store import emptied, is_gone
-    coll = await _get_collection_off_loop(name)
+    coll = await _get_collection_off_loop(name, request)
     _require_rag_confinement(name, request, coll)
 
     async def look(folder: str) -> Optional[bool]:
@@ -2239,7 +2247,7 @@ async def rag_gone(name: str, request: Request):
 async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request):
     """Remove exactly the named documents, and for the owner folders, each only when it is still gone."""
     import localm.inference.http_server as _hs
-    coll = await _get_collection_off_loop(name)
+    coll = await _get_collection_off_loop(name, request)
     _require_rag_confinement(name, request, coll)
     owner, who = _hs.caller_is_operator(request), _caller(request)
     return await _write_off_loop(
