@@ -548,7 +548,8 @@ const _RESTART_OVERDUE_MS = 120000; // without any answer: the overlay says so
 // {other} another program answers.
 async function _probeServer() {
   try {
-    const r = await fetch("/whoami", { redirect: "manual" });
+    // no-store: a browser keeps a permanent redirect and would repeat it from its cache.
+    const r = await fetch("/whoami", { redirect: "manual", cache: "no-store" });
     if (r.type === "opaqueredirect" || (r.status >= 300 && r.status < 400)) {
       return { redirected: true };
     }
@@ -653,6 +654,7 @@ export function onServerUnreachable(opts) {
   _reconnectTimer = setInterval(async () => {
     const probe = await _probeServer();
     if (probe.redirected) { say(t("reconnect.redirected")); _offerReload(); return; }
+    document.querySelector("#reconnect-overlay .reconnect-reload")?.remove();
     if (probe.other) { say(t("reconnect.otherProgram")); return; }
     if (priorInstanceId) {
       const who = probe.who;

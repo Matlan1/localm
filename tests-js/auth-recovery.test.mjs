@@ -546,10 +546,13 @@ test("RESTART: a 503 that says the start is waiting opens the overlay by itself"
 });
 
 /** A booted page whose /whoami is answered by *answer()*, and its overlay's note. */
-async function waiting(answer) {
+async function waiting(answer, seen) {
   const booted = { done: false };
-  const fetchImpl = async (url) => {
-    if (booted.done && String(url) === "/whoami") return answer();
+  const fetchImpl = async (url, init) => {
+    if (booted.done && String(url) === "/whoami") {
+      seen?.(init);
+      return answer();
+    }
     return { ok: true, status: 200, json: async () => ({ instance_id: "old-proc", models: [] }),
       text: async () => "" };
   };
@@ -570,6 +573,22 @@ test("RESTART: an address that now leads elsewhere is said, with a Reload button
   assert.match(said(), /leads to another one/);
   assert.equal(window.document.querySelectorAll("#reconnect-overlay .reconnect-reload").length, 1);
   assert.equal(p.reloadDecisions, 0);
+});
+
+test("RESTART: the probe asks past the cache, and the Reload button goes with the redirect", async () => {
+  let redirecting = true;
+  const asked = [];
+  const answer = () => (redirecting ? { ok: false, status: 0, type: "opaqueredirect" }
+    : { ok: false, status: 404 });
+  const { window, p, said } = await waiting(answer, (init) => asked.push(init && init.cache));
+  window.onServerUnreachable({ priorInstanceId: "old-proc" });
+  await p.poll();
+  redirecting = false;
+  await p.poll();
+
+  assert.deepEqual(asked, ["no-store", "no-store"]);
+  assert.match(said(), /Another program answers/);
+  assert.equal(window.document.querySelectorAll("#reconnect-overlay .reconnect-reload").length, 0);
 });
 
 test("RESTART: another program at the address is not taken for LocaLM", async () => {
