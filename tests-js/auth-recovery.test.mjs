@@ -481,9 +481,12 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
   await p.poll();
   assert.match(said(), /2 minutes/);
 
+  const headline = window.document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+  assert.equal(headline.hidden, false, "nothing answers: the headline says so");
   state.down = false;
   await p.poll();
   assert.match(said(), /getting ready to restart/, "the old server answers again");
+  assert.equal(headline.hidden, true, "it answers: nothing says that it does not");
 });
 
 test("RESTART: while the server says why the new one has not started, the overlay says it",

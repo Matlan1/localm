@@ -653,6 +653,9 @@ export function onServerUnreachable(opts) {
   };
   _reconnectTimer = setInterval(async () => {
     const probe = await _probeServer();
+    // The headline says that nothing answers: not shown while something does.
+    const head = document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+    if (head) head.hidden = !!(probe.who || probe.redirected || probe.other);
     if (probe.redirected) { say(t("reconnect.redirected")); _offerReload(); return; }
     document.querySelector("#reconnect-overlay .reconnect-reload")?.remove();
     if (probe.other) { say(t("reconnect.otherProgram")); return; }
