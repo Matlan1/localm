@@ -13,11 +13,11 @@ is not a boundary between programs of one computer (an API key is).
 
 from __future__ import annotations
 
-import contextlib
 import http.server
 import logging
 import secrets
 import threading
+import time
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
@@ -141,17 +141,30 @@ class LocalDoor:
                 self.leave_nothing_unread()
                 super().send_error(*args, **kw)
 
+            def handle(self) -> None:
+                try:
+                    super().handle()
+                except ConnectionError as e:
+                    _log.debug("door: the visitor left before the answer (%s)", type(e).__name__)
+
             def leave_nothing_unread(self) -> None:
-                """Read the body the request announces and nothing has read, at most ``_MAX_UNREAD``
-                bytes; a longer one stays unread. Closing a connection with unread bytes can abort it on
-                Windows before the answer is read."""
+                """Read the body the request announces, unless it was read or is longer than ``_MAX_UNREAD``
+                bytes, for at most ``REQUEST_TIMEOUT`` seconds in all. An answer sent before that can be lost on
+                Windows."""
                 headers = getattr(self, "headers", None)
-                length = _body_length(headers) if headers else None
-                if self.body_was_read or length is None or length > _MAX_UNREAD:
+                left = _body_length(headers) if headers else None
+                if self.body_was_read or left is None or left > _MAX_UNREAD:
                     return
                 self.body_was_read = True
-                with contextlib.suppress(OSError):
-                    self.rfile.read(length)
+                ends = time.monotonic() + self.timeout
+                try:
+                    while left > 0 and (wait := ends - time.monotonic()) > 0:
+                        self.connection.settimeout(wait)
+                        got = len(self.rfile.read1(left))
+                        left = left - got if got else 0
+                except TimeoutError:
+                    _log.debug("door: %d bytes of a refused request did not come", left)
+                self.connection.settimeout(self.timeout)
 
             def log_message(self, format, *args) -> None:
                 _log.debug("door: " + format, *args)
