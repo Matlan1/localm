@@ -193,6 +193,7 @@ def spawn(monkeypatch, tmp_path):
     monkeypatch.setattr(portmux.sys, "argv", ["localm", "serve"])
     calls = []
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw)))
+    monkeypatch.setattr(portmux, "_tell", lambda watchdog: None)
     yield tmp_path, calls
 
 
@@ -283,7 +284,7 @@ def _expected_watchdog_argv(root, *, scheme, history=None):
             "--relaunch-argv", json.dumps(relaunch)]
     if history is not None:
         argv += ["--restart-history", history]
-    return argv
+    return [*argv, "--listen"]
 
 
 @pytest.mark.parametrize("tls,scheme", [(True, "https"), (False, "http")])
@@ -305,7 +306,7 @@ def test_on_posix_the_watchdog_is_detached_into_its_own_session(spawn, monkeypat
     _root, calls = spawn
     monkeypatch.setattr(sys, "platform", "linux")
     _spawn()
-    assert calls[0][1] == dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    assert calls[0][1] == dict(stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, close_fds=True,
                                start_new_session=True)
 
@@ -314,7 +315,7 @@ def test_on_windows_the_watchdog_gets_exactly_the_no_window_group_flags(spawn, m
     _root, calls = spawn
     monkeypatch.setattr(sys, "platform", "win32")
     _spawn()
-    assert calls[0][1] == dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    assert calls[0][1] == dict(stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, close_fds=True,
                                creationflags=0x08000000 | 0x00000200)
 

@@ -5880,6 +5880,7 @@
   "startNote.tls_stand_in": "LocaLM kann sein Zertifikat nicht lesen und nutzt ein vorübergehendes. Geräte, die ihm vertraut haben, zeigen eine Warnung.",
   "startNote.start_model_gone": "Das Modell {model} kann nicht geladen werden. Stattdessen ist {instead} geladen.",
   "startNote.start_model_gone_none": "Das Modell {model} kann nicht geladen werden. LocaLM läuft ohne Modell.",
+  "startNote.start_model_ended": "LocaLM ist beim Laden des Modells {model} abgestürzt, deshalb wurde das Modell nicht noch einmal geladen.",
   "startNote.address_unused": "Die Adresse {address} ist nicht verwendbar. LocaLM ist nur von diesem Computer aus erreichbar.",
   "startNote.port_moved": "Port {port} war belegt. LocaLM läuft auf Port {instead}.",
   "startNote.model_list_unread": "Die Modellliste wurde bei diesem Start nicht aktualisiert. Ihre Modelldateien sind unverändert.",
