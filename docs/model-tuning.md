@@ -214,8 +214,8 @@ the one of them with the most free memory. A ComfyUI that LocaLM starts sees onl
 localm config main_gpu_index 1
 ```
 
-Hugging Face models then use this card too, and the processor for what does not fit. Without a choice they are spread over all
-cards.
+Hugging Face models then use this card too, and the processor for what does not fit; EXL2 and EXL3 models use this card only.
+Without a choice both are spread over all cards by what each has free.
 
 In the page, both are under **Settings > Model > Live tuning (apply now)** (Advanced view) as **Main GPU** and **Split across
 GPUs**. They appear when the computer has more than one card.
@@ -223,7 +223,7 @@ GPUs**. They appear when the computer has more than one card.
 - Use the numbers the page or `localm gpus` shows. Both show those of the installed build.
 - Cards can get other numbers when you move or replace one. LocaLM keeps the card you chose, changes its number and tells you. To
   keep the number instead: `localm config gpu_choice_follows number`, or **When graphics cards change places** on the page.
-- `gpu_split_indices` counts for Hugging Face models too, and goes before `main_gpu_index`.
+- `gpu_split_indices` and `gpu_split_ratios` count for Hugging Face, EXL2 and EXL3 models too, and go before `main_gpu_index`.
 - A main GPU can be changed to another card, but neither the page nor `localm config` sets it back to automatic.
 - If a card in the list is gone, LocaLM leaves it out and writes a warning to the log.
 
