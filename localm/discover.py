@@ -5998,7 +5998,7 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
     main = cfg.get("main_gpu_index")
     if not _device_choice_configured(cfg):
         return None                 # nothing configured: do not invent a device
-    devices = gpus if gpus is not None else list_gpus()
+    devices = gpus if gpus is not None else listed_gpus()
     if _driver_numbered(devices):
         return None                 # the Linux driver files' numbers are not torch's
     cfg = in_torch_numbers(cfg, devices)
@@ -6134,7 +6134,7 @@ def visible_device_order(config: Optional[dict] = None, *,
         # a driver probe to learn what config already knew. Callers put
         # this on the launch path (comfy_client.comfy_child_env), so the probe is not free.
         return None
-    devices = gpus if gpus is not None else list_gpus()
+    devices = gpus if gpus is not None else listed_gpus()
     chosen = resolve_preferred_device(cfg, gpus=devices)
     if chosen is None:
         return None
