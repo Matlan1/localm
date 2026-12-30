@@ -11,13 +11,12 @@ to the one caller that needs them."""
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
 from pathlib import Path
 from typing import IO, Callable, Optional
-
-from localm import textfile
 
 from .. import near_git
 from ..data_guard import real_local
@@ -474,13 +473,19 @@ PRIVATE_PROJECT_PATHS = (
 )
 
 
-def _ignore_file_text(path: Path) -> Optional[str]:
-    """The characters of the ignore file *path*, "" when there is none, None when it is
-    in an encoding git does not read (UTF-16) or is no text. Raises OSError."""
-    loaded = textfile.load(path.read_bytes() if path.exists() else b"")
-    if loaded is None or loaded.codec.startswith("utf-16"):
+def _ignore_file_bytes(path: Path) -> Optional[bytes]:
+    """The bytes of the ignore file *path*, b"" when there is none, None when its mark
+    says it is UTF-16 or UTF-32, which git does not read. Raises OSError."""
+    data = path.read_bytes() if path.exists() else b""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)):
         return None
-    return loaded.text
+    return data
+
+
+def _ignore_lines(data: bytes) -> set:
+    """The lines of an ignore file as git reads them: without the UTF-8 mark and the
+    spaces and returns that end a line."""
+    return {line.rstrip(b" \r") for line in data.removeprefix(codecs.BOM_UTF8).split(b"\n")}
 
 
 def ensure_private_state_ignored(project: Path) -> None:
@@ -498,16 +503,16 @@ def ensure_private_state_ignored(project: Path) -> None:
         wanted.append("/" + name + ("/" if name == "sessions" else ""))
     ignore = folder / ".gitignore"
     folder.mkdir(parents=True, exist_ok=True)
-    text = _ignore_file_text(ignore)
-    if text is None:
+    data = _ignore_file_bytes(ignore)
+    if data is None:
         raise OSError(f"git cannot read {ignore}: it is not saved as UTF-8 or ANSI text")
-    have = {line.strip() for line in text.splitlines()}
-    missing = [w for w in wanted if w not in have]
+    have = _ignore_lines(data)
+    missing = [w for w in wanted if w.encode() not in have]
     if not missing:
         return
-    sep = "" if (not text or text.endswith("\n")) else "\n"
+    sep = "" if (not data or data.endswith(b"\n")) else "\n"
     with ignore.open("ab") as fh:
-        fh.write((sep + "".join(m + "\n" for m in missing)).encode("utf-8"))
+        fh.write((sep + "".join(m + "\n" for m in missing)).encode())
 
 
 def _unstage_private(cwd: Path) -> Optional[str]:
@@ -728,19 +733,23 @@ def _ensure_locally_ignored(repo: Path, rel: str) -> None:
     it is local-only and never committed, so we are not editing the user's
     tracked ``.gitignore`` behind their back. Best-effort by design - failing to
     tidy git status must never fail a dispatch - but we only skip silently when
-    the path is ALREADY ignored, which is the benign case.
+    the path is ALREADY ignored, which is the benign case. A file in an encoding
+    git does not read is left as it is, with a line in the debug log.
     """
     _, already = _git(repo, "check-ignore", "-q", rel)
     if already:
         return
     exclude = repo / ".git" / "info" / "exclude"
     try:
-        existing = _ignore_file_text(exclude)
-        # A file git cannot read either is left as it is.
-        if existing is None or rel in existing.splitlines():
+        existing = _ignore_file_bytes(exclude)
+        if existing is None:
+            from localm.debuglog import logger
+            logger.debug("coder: %s is in an encoding git does not read, left as it is", exclude)
+            return
+        if rel.encode() in _ignore_lines(existing):
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        sep = "" if (not existing or existing.endswith("\n")) else "\n"
+        sep = "" if (not existing or existing.endswith(b"\n")) else "\n"
         with exclude.open("ab") as fh:
             fh.write(f"{sep}# added by localm coder parallel dispatch\n{rel}\n".encode())
     except OSError:

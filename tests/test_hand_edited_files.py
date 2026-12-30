@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # "file function" for each place that reads a file a person edits.
 HAND_EDITED = (
     "localm/cli/media.py _lyrics_text",
-    "localm/plugins/coder/tools/git.py _ignore_file_text",
+    "localm/plugins/coder/tools/git.py _ignore_file_bytes",
     "localm/plugins/builtin/memory/plug.py _read_memory",
     "localm/plugins/coder/memory.py _notes_file_text",
 )
@@ -50,7 +50,7 @@ def _strict_reads(function: ast.AST) -> list:
         binary = isinstance(mode, ast.Constant) and "b" in str(mode.value)
         if "errors" in keywords:
             continue
-        if name == "read_text" and "encoding" in keywords or name == "open" and not binary or name == "decode":
+        if name == "read_text" or name == "open" and not binary or name == "decode":
             found.append(node.lineno)
     return found
 
@@ -70,6 +70,7 @@ def test_a_hand_edited_file_is_not_read_as_strict_utf8(where):
 
 @pytest.mark.parametrize("source, count", [
     ('def f(p):\n    return p.read_text(encoding="utf-8")\n', 1),
+    ('def f(p):\n    return p.read_text("utf-8") + p.read_text()\n', 2),
     ('def f(p):\n    try:\n        return p.read_text(encoding="utf-8")\n    except OSError:\n        return ""\n', 1),
     ('def f(p):\n    try:\n        return p.read_text(encoding="utf-8")\n    except (OSError, ValueError):\n        return ""\n', 0),
     ('def f(p):\n    with open(p, encoding="utf-8") as h:\n        return h.read()\n', 1),
@@ -97,6 +98,29 @@ def test_lyrics_are_read(tmp_path, saved):
     path = tmp_path / "song.txt"
     path.write_bytes(SAVED[saved])
     assert media._lyrics_text(str(path)).startswith(WORDS)
+
+
+@pytest.mark.parametrize("saved", ["ansi", "utf-16"])
+def test_localm_music_takes_the_lyrics_of_such_a_file(tmp_path, monkeypatch, saved):
+    from types import SimpleNamespace
+
+    from click.testing import CliRunner
+
+    from localm.cli import main, media
+    got = {}
+    backend = SimpleNamespace(settings=lambda _c: {}, prepare_for_job=lambda _s, _c: {}, supports=lambda *_a: False,
+                              _impl=lambda _s: object())
+    monkeypatch.setattr(media, "_media_plugin", lambda *_a: backend)
+    monkeypatch.setattr(media, "_refuse_unsaved_private", lambda *_a: None)
+    monkeypatch.setattr(media, "_workflow_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(media, "_via_backend", lambda *_a, lyrics=None, **_k: got.update(lyrics=lyrics))
+    song = tmp_path / "song.txt"
+    song.write_bytes(SAVED[saved])
+
+    ran = CliRunner().invoke(main, ["music", "tags", "--lyrics", str(song)])
+
+    assert ran.exit_code == 0, ran.output
+    assert got["lyrics"] == WORDS
 
 
 def test_a_lyrics_file_that_is_no_text_is_said(tmp_path, capsys):
@@ -142,6 +166,39 @@ def test_an_ignore_file_git_cannot_read_is_left_and_said(tmp_path):
     assert ignore.read_bytes() == SAVED["utf-16"] and exclude.read_bytes() == SAVED["utf-16"]
 
 
+def test_an_ignore_file_with_a_line_appended_in_utf16_still_takes_the_entries(tmp_path):
+    from localm.plugins.coder.tools import git
+    ignore = tmp_path / ".localcoder" / ".gitignore"
+    ignore.parent.mkdir()
+    before = b"*.tmp\r\n" + "notes.txt\r\n".encode("utf-16-le")
+    ignore.write_bytes(before)
+
+    git.ensure_private_state_ignored(tmp_path)
+
+    data = ignore.read_bytes()
+    assert data.startswith(before) and b"\n/sessions/\n" in data
+
+
+@pytest.mark.parametrize("written", [b"/sessions/\r/repl_history\r", b"  /sessions/\n"])
+def test_an_entry_git_would_not_read_is_added_again(tmp_path, written):
+    from localm.plugins.coder.tools import git
+    ignore = tmp_path / ".localcoder" / ".gitignore"
+    ignore.parent.mkdir()
+    ignore.write_bytes(written)
+
+    git.ensure_private_state_ignored(tmp_path)
+
+    assert b"\n/sessions/\n" in ignore.read_bytes()
+
+
+def test_an_old_chat_memory_with_a_line_appended_in_utf16_is_read(tmp_path, monkeypatch):
+    from localm.plugins.builtin.memory import plug
+    path = tmp_path / "chat-memory.md"
+    path.write_bytes(b"- likes tea\r\n" + "- has a dog\r\n".encode("utf-16-le"))
+    monkeypatch.setattr(plug, "_legacy_memory_file", lambda: path)
+    assert plug._read_memory().split("\n")[:2] == ["- likes tea", "- has a dog"]
+
+
 @pytest.mark.parametrize("saved", SAVED)
 def test_the_old_chat_memory_is_read(tmp_path, monkeypatch, saved):
     from localm.plugins.builtin.memory import plug
@@ -154,7 +211,7 @@ def test_the_old_chat_memory_is_read(tmp_path, monkeypatch, saved):
 def test_an_old_chat_memory_that_is_no_text_is_not_taken_for_empty(tmp_path, monkeypatch):
     from localm.plugins.builtin.memory import plug
     path = tmp_path / "chat-memory.md"
-    path.write_bytes(b"\x00\x01\x02")
+    path.write_bytes(codecs.BOM_UTF16_LE + b"a")
     monkeypatch.setattr(plug, "_legacy_memory_file", lambda: path)
     with pytest.raises(OSError):
         plug._read_memory()
