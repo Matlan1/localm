@@ -173,6 +173,7 @@ def test_a_refusal_waits_for_the_rest_of_the_request(door, wrong):
 def test_a_very_long_request_is_refused_unread(door, length):
     with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
         s.sendall(_head(door, length))
+        s.settimeout(local_door.REQUEST_TIMEOUT / 2)
         assert s.recv(12) == b"HTTP/1.0 403"
 
 
