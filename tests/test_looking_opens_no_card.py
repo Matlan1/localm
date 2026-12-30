@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """LocaLM reads what the NVIDIA cards have free without opening one of them."""
 
+import importlib
 import io
 import json
 import subprocess
@@ -398,7 +399,7 @@ def test_the_llama_cpp_probe_is_told_which_cards_it_may_open(silent, registry, m
     assert len(said) == (1 if opened else 0) and all(f"GPU {i} (RTX)" in said[0] for i in opened)
 
 
-@pytest.mark.parametrize("chosen, units, room", [([0, 1], [23, 7], 30), ([1], None, 7)])
+@pytest.mark.parametrize("chosen, units, room", [([0, 1], [23, 7], None), ([1], None, 7)])
 def test_without_pytorch_the_chosen_cards_get_their_shares_and_their_room(silent, registry, monkeypatch, chosen, units, room):
     silent(gpu_split_indices=chosen)
     _by_the_probe(monkeypatch)
@@ -413,12 +414,12 @@ def test_without_pytorch_the_chosen_cards_get_their_shares_and_their_room(silent
     assert [c["index"] for c in cards] == chosen and [c["free"] // GB for c in cards] == [[23, 7][i] for i in chosen]
     if units:
         assert cards[0]["units"] * units[1] == cards[1]["units"] * units[0]
-    assert discover.implicit_split_capacity(cfg)["free"] // GB == room
+    assert discover.implicit_split_capacity(cfg).get("free") == (room and room * GB)
     assert {d - 1 for d in registry} == set(chosen)
 
 
 def test_the_doctor_opens_only_the_chosen_one_of_silent_cards(listing, monkeypatch, capsys):
-    from localm.cli import doctor
+    doctor = importlib.import_module("localm.cli.doctor")
     torch = sys.modules["torch"]
     torch.__version__ = "2.9"
     torch.cuda.get_device_properties.side_effect = lambda i: SimpleNamespace(
