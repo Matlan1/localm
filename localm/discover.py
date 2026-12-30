@@ -3319,14 +3319,23 @@ def _why_not_told(chosen: list, cfg: dict) -> str:
 
 
 def unclear_cards() -> list:
-    """The news (as of :func:`missing_cards`) of the chosen cards when the last load was refused because
-    it could not be told which they are, [] otherwise and after another choice."""
+    """The news (as of :func:`missing_cards`, with ``unclear``) of the chosen cards when the last load was
+    refused because it could not be told which they are, [] otherwise, after another choice and once they
+    can be told."""
     from localm.config import load_config
-    cfg = load_config()
-    if not _unclear_choice or _unclear_choice != (cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]):
+    global _unclear_choice
+    cfg, chosen = load_config(), _unclear_choice
+    if not chosen or chosen != (cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]):
+        return []
+    try:
+        if not _why_not_told(chosen, dict(cfg, gpu_split_indices=chosen, gpu_split_ratios=None)):
+            _unclear_choice = None
+            return []
+    except GpuSplitConfigError:
+        _unclear_choice = None
         return []
     names = (cfg.get("gpu_choice") or {}).get("names") or {}
-    return [{"number": n, "card": names.get(str(n), ""), "missing": n} for n in _unclear_choice]
+    return [{"number": n, "card": names.get(str(n), ""), "missing": n, "unclear": True} for n in chosen]
 
 
 def unusable_choice_refusal() -> Optional[str]:

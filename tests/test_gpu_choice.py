@@ -415,6 +415,16 @@ def test_a_card_kept_by_its_slot_alone_gets_its_name_later(pc):
     assert pc.start() == (1, None, []) and config.load_config()["gpu_choice"]["names"] == {"1": B}
 
 
+def test_a_card_kept_by_its_slot_alone_is_not_missing_where_no_slot_is_told(pc):
+    pc.cards, pc.slots = {0: A, 1: B}, {}
+    gpu_choice.choose(1, "", SLOTS[1])
+    assert pc.start() == (1, None, []) and config.load_config()["gpu_choice"]["ids"] == {"1": SLOTS[1]}
+    pc.slots = {0: SLOTS[1], 1: SLOTS[0]}
+    pc.cards = {0: B, 1: A}
+    discover.settle_gpu_choice()
+    assert config.load_config()["main_gpu_index"] == 0
+
+
 def test_the_news_ends_with_the_choice(pc):
     pc.save(gpu_split_indices=[0, 1])
     pc.cards = {0: A}

@@ -75,6 +75,14 @@ def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool, namer
     return number if renamed and number in cards and (ident is None or number not in ids) else None
 
 
+def _comparable(state: dict, chosen: list, ids: dict) -> bool:
+    """Whether each of *chosen* that *state* keeps by an id alone, without a name, can be looked for: a
+    card with an id of that kind is among *ids*."""
+    names, kept = state.get("names", {}), state.get("ids", {})
+    return all(any(i[:4] == kept[str(n)][:4] for i in ids.values())
+               for n in chosen if kept.get(str(n)) and not names.get(str(n)))
+
+
 def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = "") -> None:
     """Bring the choice in *cfg* and what is kept about it up to *cards* (``{number: name}``), *ids*
     (``{number: id}`` of those that have one) and *namer*, who gave the names. The number of a card that is not there stays when no
@@ -135,6 +143,8 @@ def settle(cards_now: Callable[[], Optional[dict]], runtime: object, ids_now: Ca
                     or not (cards := cards_now())):
                 return
             known = {n: i for n, i in ids_now().items() if n in cards}
+            if not _comparable(_state(cfg), _chosen(cfg), known):
+                return
             after = copy.deepcopy(cfg)
             _compare(after, cards, known, namer)
             if after != cfg:

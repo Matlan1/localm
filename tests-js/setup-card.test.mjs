@@ -459,6 +459,14 @@ test("without any chosen card the page offers another one or all, and starts not
   assert.equal(shown, 2, "the settings page is told");
 });
 
+test("chosen cards that cannot be told right now are not called missing", async () => {
+  const unclear = (...numbers) => numbers.map((n) => ({ number: n, card: "RTX A4000", missing: n, unclear: true }));
+  const p = await page(quiet({ moved: unclear(1), choose: THERE }));
+  assert.match(p.box().textContent, /^LocaLM cannot tell right now which graphics card is GPU 1LocaLM uses another card only if you choose it here\./);
+  assert.deepEqual(buttons(p.box()), ["Use this card", "Use all cards"]);
+  assert.match((await page(quiet({ moved: unclear(0, 1), choose: THERE }))).box().textContent, /which graphics cards are GPU 0 and GPU 1/);
+});
+
 test("a single card that is there is offered by its name, none leaves the way to all", async () => {
   const one = await page(quiet({ moved: [...GONE, { number: 4, card: "", missing: 4 }], choose: THERE.slice(0, 1) }));
   assert.match(one.box().textContent, /^Your chosen graphics cards are missing.*your RTX A4000 \(GPU 1\) and GPU 4 and cannot find them\./);

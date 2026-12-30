@@ -180,7 +180,11 @@ class TestAChosenGpuThatCannotBeUsed:
             assert discover.unusable_choice_refusal() is None and asked == [1] and discover.unclear_cards() == []
             answers[:] = ["no answer", "no answer"]
             assert discover.unusable_choice_refusal() and asked == [1, 1]
-            assert discover.unclear_cards() == [{"number": 1, "card": "RTX A4000", "missing": 1}]
+            answers[:] = ["no answer", ""]
+            assert discover.unclear_cards() == [{"number": 1, "card": "RTX A4000", "missing": 1, "unclear": True}]
+            assert discover.unclear_cards() == [] and discover.unclear_cards() == [], "told again, and not asked any more"
+            answers[:] = ["no answer", "no answer"]
+            assert discover.unusable_choice_refusal()
             monkeypatch.setattr(discover, "_cards_by_number", lambda: None)
             assert [c["number"] for c in discover.cards_to_choose()] == [0, 1, 2]
             cfg["main_gpu_index"] = 0

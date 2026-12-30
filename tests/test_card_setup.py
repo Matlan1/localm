@@ -546,9 +546,10 @@ def test_only_the_owner_reads_the_news_about_gpu_numbers(page, monkeypatch):
 
 def test_a_card_that_could_not_be_told_gets_the_same_choice_as_a_missing_one(page, monkeypatch):
     from localm import discover
-    news = [{"number": 1, "card": "RTX 3060", "missing": 1}]
+    news = [{"number": 1, "card": "RTX 3060", "missing": 1, "unclear": True}]
     page.answer.update(needed=None)
     page.judged()
+    monkeypatch.setattr("localm.gpu_choice.unseen", lambda: [{"number": 1, "card": "RTX 3060", "before": 0}])
     monkeypatch.setattr(discover, "missing_cards", lambda: [])
     monkeypatch.setattr(discover, "unclear_cards", lambda: news)
     monkeypatch.setattr(discover, "cards_to_choose", lambda: [{"number": 0, "name": "RTX 4090"}])

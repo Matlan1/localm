@@ -242,15 +242,20 @@ const _goneCard = (x) => (x.card ? `${x.card} (GPU ${x.missing})` : `GPU ${x.mis
 const _thereCard = (c) => `GPU ${c.number}${c.name ? `: ${c.name}` : ""}${c.total
   ? ` (${Math.round(c.total / 2 ** 30)} GB)` : ""}`;
 
-/** The card for a computer without any of the chosen graphics cards: what is missing, and another
- *  card or all of them to use instead. null while one is there. */
+/** The card for a computer without any of the chosen graphics cards, or where the last load could not
+ *  tell which they are: what is missing, and another card or all of them to use instead. null while one is there. */
 function _missingNode() {
   const there = _setup?.choose, gone = (_setup?.moved || []).filter((x) => "missing" in x);
   if (!there || !gone.length) return null;
   const card = el("div", "load-notice"), actions = el("div", "actions");
   card.dataset.setup = "missing";
-  card.append(el("h4", "", tn("gpuMissing.title", gone.length)), el("p", "load-notice-reason",
-    tn("gpuMissing.text", gone.length, { cards: _list(gone.map(_goneCard)) })));
+  if (gone.some((x) => x.unclear)) {
+    card.append(el("h4", "", tn("gpuUnclear.title", gone.length, { cards: _list(gone.map((x) => `GPU ${x.missing}`)) })),
+      el("p", "load-notice-reason", t("gpuUnclear.text")));
+  } else {
+    card.append(el("h4", "", tn("gpuMissing.title", gone.length)), el("p", "load-notice-reason",
+      tn("gpuMissing.text", gone.length, { cards: _list(gone.map(_goneCard)) })));
+  }
   if (there.length === 1) {
     actions.appendChild(_button("useCard", t("gpuMissing.useOne", {
       card: `GPU ${there[0].number}${there[0].name ? ` (${there[0].name})` : ""}` }), "btn-primary",
