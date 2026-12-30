@@ -2447,7 +2447,7 @@ def _list_gpus_probe() -> list:
 
     entries = _linux_driver_gpus()
     if entries:
-        return entries
+        return _driver_numbering(entries, torch_asked)
 
     # AMD/Windows single-adapter fallback: pair the one registry-reported
     # adapter via ADL/PDH, same source and rule as vram_info()'s registry
@@ -2503,14 +2503,15 @@ FREE_SCOPE_PROCESS = "process"  # ONLY this process's own allocations are counte
 # the entry carries ``"numbering": GPU_NUMBERING_TORCH`` (_nvidia_smi_numbering).
 GPU_SOURCE_NVIDIA_SMI = "nvidia-smi"
 
-# ``numbering`` of an nvidia-smi entry: renumbered to CUDA's device numbers (torch's
+# ``numbering`` of an nvidia-smi or Linux driver entry: renumbered to CUDA's device numbers (torch's
 # or the llama.cpp runtime's), or left in nvidia-smi's own order beside such numbers.
 GPU_NUMBERING_TORCH = "torch"
 GPU_NUMBERING_NVIDIA_SMI = "nvidia-smi"
 
 # ``source`` tag and ``numbering`` of an entry read from the Linux kernel
 # drivers' own files (:mod:`localm.linux_gpus`). Its ``index`` is that module's
-# own order (largest VRAM first), never a torch or runtime device number.
+# own order (largest VRAM first), not a torch or runtime device number, unless the
+# entry carries ``"numbering": GPU_NUMBERING_TORCH`` (_driver_numbering).
 GPU_SOURCE_LINUX_DRM = "linux-drm"
 GPU_NUMBERING_DRIVER = "driver"
 
@@ -2612,7 +2613,7 @@ def _nvidia_smi_numbering(out: list, torch_asked: bool) -> list:
     carries ``"numbering": GPU_NUMBERING_NVIDIA_SMI``.
 
     Without torch, or when it answered with no GPU, two or more cards take the
-    numbers of :func:`_cuda_numbers`; a card CUDA does not show is left out. When
+    numbers of :func:`_runtime_numbers`; a card CUDA does not show is left out. When
     the runtime could not be asked they are marked as nvidia-smi's own numbers;
     when it is no CUDA runtime *out* is returned unchanged."""
     buses = [d.get("pci_bus_id") for d in out]
@@ -2625,7 +2626,7 @@ def _nvidia_smi_numbering(out: list, torch_asked: bool) -> list:
     if torch_asked and (_isolated_torch_unavailable or _isolated_torch_unanswered
                         or _torch_round_unanswered):
         return [dict(d, numbering=GPU_NUMBERING_NVIDIA_SMI) for d in out]
-    numbers = _cuda_numbers(buses) if len(out) > 1 else {}
+    numbers = _runtime_numbers(buses, "cuda") if len(out) > 1 else {}
     if numbers == {}:
         return out
     known = numbers or {}
@@ -2635,19 +2636,33 @@ def _nvidia_smi_numbering(out: list, torch_asked: bool) -> list:
             or [dict(d, numbering=GPU_NUMBERING_NVIDIA_SMI) for d in out])
 
 
-# The last answer of _cuda_numbers with what it was asked for and when.
+def _driver_numbering(out: list, torch_asked: bool) -> list:
+    """Reading *out* of the Linux drivers' files in the numbers of the installed llama.cpp runtime
+    (:func:`_runtime_numbers`), as :data:`GPU_NUMBERING_TORCH`, sorted by them; a card the runtime does
+    not show is left out. *out* unchanged with one card, when torch was asked and could not answer, and
+    when the runtime does not number these cards."""
+    if len(out) < 2 or (torch_asked and (_isolated_torch_unavailable or _isolated_torch_unanswered
+                                         or _torch_round_unanswered)):
+        return out
+    known = _runtime_numbers([d.get("pci_bus_id") for d in out], "hip", "cuda") or {}
+    seen = [dict(d, index=known[d["pci_bus_id"]], numbering=GPU_NUMBERING_TORCH)
+            for d in out if d.get("pci_bus_id") in known]
+    return sorted(seen, key=lambda d: d["index"]) or out
+
+
+# The last answer of _runtime_numbers with what it was asked for and when.
 _cuda_numbers_kept: tuple = (None, 0.0, None)
 _CUDA_NUMBERS_RETRY = 60.0   # seconds until a runtime that did not answer is asked again
 
 
-def _cuda_numbers(buses: list) -> Optional[dict]:
-    """``{PCI bus: device number}`` of the cards as the installed llama.cpp CUDA
-    runtime counts them, ``{}`` when the runtime is not CUDA's or shows no card, None
+def _runtime_numbers(buses: list, *kinds: str) -> Optional[dict]:
+    """``{PCI bus: device number}`` of the cards as the installed llama.cpp runtime
+    counts them, ``{}`` when it is of none of *kinds* ("cuda", "hip") or shows no card, None
     when it did not answer or two cards share a bus. Asked once for the same runtime,
     *buses* and environment (:func:`_device_visibility_env`)."""
     global _cuda_numbers_kept
     names = _native_backend_ggml_names()
-    if not any("cuda" in n for n in names):
+    if not any(kind in n for n in names for kind in kinds):
         return {}
     key = (tuple(names), tuple(buses), _device_visibility_env(), os.environ.get("CUDA_DEVICE_ORDER"))
     kept, at, numbers = _cuda_numbers_kept
@@ -3288,13 +3303,13 @@ def unusable_choice_refusal() -> Optional[str]:
         if devices or any(known in reason for known in _CHOICE_IS_CLEAR):
             return None
         readings = last_gpu_reading() or []
-        gone = any(map(_own_numbering, readings)) and _on_the_runtimes_list(chosen, readings) == []
+        gone = any(map(_own_numbering, readings)) and _on_the_runtimes_list(chosen) == []
         if not gone and len(chosen) == 1 and single_gpu_placement(alone, wait_for_inflight=True) is not None:
             return None
     except GpuSplitConfigError as e:
         return f"{e.card} is an integrated GPU. llama.cpp does not use it while a discrete GPU is present. {nothing}"
     known = max(len(_engine_devices(last_gpu_reading() or [])), len(native_gpu_devices() or []))
-    if known <= len(chosen):
+    if known <= len(chosen) and not gone:
         return None
     logger.warning("the chosen cards %r are not matched among %d: %s", chosen, known, reason)
     named = " and ".join(f"GPU {i}" for i in chosen)
@@ -5038,7 +5053,7 @@ def implicit_split_capacity(config: Optional[dict] = None, *, wait_for_inflight:
     cfg = llama_settings(saved)
     only = None if saved.get("gpu_split_indices") else chosen_cards(cfg)
     if only:
-        return {"free": only[0]["free"], "total": only[0]["total"], "devices": 1}
+        return {} if only[0].get("unmeasured") else {"free": only[0]["free"], "total": only[0]["total"], "devices": 1}
     devices = _implicit_split_readings(cfg, wait_for_inflight)
     if devices is None:
         return {}
@@ -5474,19 +5489,19 @@ def _llama_slots_uncached(kept: list) -> tuple[Optional[dict], str]:
             for pos, d in enumerate(kept)}, ""
 
 
-def _on_the_runtimes_list(chosen: list, readings: list) -> Optional[list]:
-    """The entries of :func:`gguf_split_devices` for the GPU numbers *chosen* where *readings* have
-    numbers of their own (:func:`_own_numbering`), from the runtime's list: each by the id
-    ``gpu_choice`` keeps of it, or, with the Linux drivers' numbers, by its place in that list when no
-    integrated GPU is in it. None when that does not tell every one, [] when a GPU with such an id is
-    not in the list."""
+def _on_the_runtimes_list(chosen: list) -> Optional[list]:
+    """The entries of :func:`gguf_split_devices` for the GPU numbers *chosen* where the reading has
+    numbers of its own (:func:`_own_numbering`), from the runtime's list by the id ``gpu_choice`` keeps
+    of each. A GPU whose id is not in the list is left out with a warning, [] when none is there; None
+    when one has no such id."""
     from localm.card_code import nvidia_ids
     from localm.config import load_config
-    every = [d for d in _runtime_device_registry() or [] if isinstance(d, dict)]
-    gpus = _llama_visible_devices(every)
-    if len(gpus) < 2:
-        return None
     kept = (load_config().get("gpu_choice") or {}).get("ids") or {}
+    if not all(kept.get(str(n)) for n in chosen):
+        return None
+    gpus = _registry_gpus(_runtime_device_registry() or [])
+    if not gpus:
+        return None
     buses = [_bus_of(d) for d in gpus]
     slot_of = {b: s for s, b in enumerate(buses) if b is not None and buses.count(b) == 1}
     for bus, ident in nvidia_ids().items():
@@ -5494,15 +5509,12 @@ def _on_the_runtimes_list(chosen: list, readings: list) -> Optional[list]:
             slot_of[ident] = slot_of[bus]
     found = {}
     for n in dict.fromkeys(chosen):
-        ident = str(kept.get(str(n)) or "")
+        ident = str(kept[str(n)])
         slot = slot_of.get(int(ident[4:], 16) if ident.startswith("pci:") else ident)
-        if not ident and _driver_numbered(readings) and len(gpus) == len(every) and 0 <= n < len(gpus):
-            slot = n
-        if slot is None and ident:
-            return []
-        found[n] = slot
-    if None in found.values() or len(set(found.values())) < len(found):
-        return None
+        if slot is None:
+            logger.warning("the chosen GPU %s (%s) is not on the runtime's list", n, ident)
+        else:
+            found[n] = slot
     return [{"slot": s, "index": n, "name": str(gpus[s].get("description") or gpus[s].get("name") or f"GPU {n}"),
              "free": gpus[s].get("free"), "total": gpus[s].get("total"), "device_id": gpus[s].get("device_id"),
              "own_number": True} for n, s in found.items()]
@@ -5515,8 +5527,8 @@ _CHOICE_IS_CLEAR = ("fewer than two discrete GPUs", "is not present", "did not r
 def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = None,
                        wait_for_inflight: bool = False, least: int = 2) -> tuple[Optional[list], str]:
     """``(devices, "")`` for a GGUF load that spreads over two or more GPUs,
-    else ``(None, reason)``. With *least* 1 also for one chosen GPU beside others, and with 0 as the
-    free and total memory of a chosen one that does not report it.
+    else ``(None, reason)``. With *least* 1 also for one chosen GPU beside others, and with
+    ``unmeasured`` and 0 as the free memory of a chosen one that does not report it.
 
     The GPUs are the ``gpu_split_indices`` ones when *least* or more are set
     (in GPU numbering, the one ``localm gpus`` and the GUI show), in that
@@ -5571,7 +5583,7 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
             if status != GPU_PROBE_OK or not readings:
                 return None, f"no fresh GPU reading (probe status {status})"
             unnumbered = any(_own_numbering(g) for g in readings)
-            told = _on_the_runtimes_list(chosen, readings) if chosen and unnumbered else None
+            told = _on_the_runtimes_list(chosen) if chosen and unnumbered else None
             if unnumbered and not told and (chosen or cfg.get("main_gpu_index") is not None):
                 return None, ("the GPU numbers in the settings cannot be matched to "
                               "the cards right now: torch did not answer, and "
@@ -5629,7 +5641,7 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
             if not (isinstance(e["free"], int) and isinstance(e["total"], int)):
                 if not chosen or least > 1:
                     return None, f"GPU {e['index']} did not report its free memory"
-                e.update(free=0, total=0)
+                e.update(free=0, total=e["total"] if isinstance(e["total"], int) else 0, unmeasured=True)
         return picked, ""
     except GpuSplitConfigError:
         raise

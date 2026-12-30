@@ -201,12 +201,13 @@ class TestAChosenGpuThatCannotBeUsed:
             assert [(c["index"], c["slot"]) for c in discover.chosen_cards()] == [(1, 1)]
 
     @pytest.mark.parametrize("numbering, ids, chosen, slots", [
-        ("driver", {}, [1], [1]), ("driver", {}, [1, 0], [1, 0]), ("driver", {"1": "pci:0a"}, [1], [0]),
-        ("driver", {"1": "pci:33"}, [1], None), ("nvidia-smi", {"1": "GPU-x"}, [1], None),
-        ("nvidia-smi", {"1": "GPU-n"}, [1], [2]), ("driver", {}, [5], None)])
-    def test_without_pytorchs_numbers_the_runtime_tells(self, monkeypatch, numbering, ids, chosen, slots):
+        ("driver", {}, [1], None), ("driver", {"1": "pci:0a"}, [1], [0]), ("driver", {"1": "pci:33"}, [1], None),
+        ("driver", {"0": "pci:33", "1": "pci:0b"}, [0, 1], [1]), ("driver", {"0": "pci:33", "1": "pci:34"}, [0, 1], None),
+        ("nvidia-smi", {}, [1], None), ("nvidia-smi", {"1": "GPU-x"}, [1], None),
+        ("nvidia-smi", {"1": "GPU-n"}, [1], [2])])
+    def test_where_the_numbers_are_not_the_runtimes_the_kept_id_tells(self, monkeypatch, numbering, ids, chosen, slots):
         from localm import card_code
-        gpus = [dict(g, numbering=numbering) for g in _torch_readings((20.0, False), (20.0, False), (20.0, False))]
+        gpus = [dict(g, numbering=numbering, source="linux-drm" if numbering == "driver" else numbering) for g in _torch_readings((20.0, False), (20.0, False), (20.0, False))]
         registry = [dict(d, device_id=f"0000:{b}:00.0") for d, b in zip(_registry(gpus), ("0a", "0b", "0c"), strict=True)]
         monkeypatch.setattr(card_code, "nvidia_ids", lambda: {0x0c: "GPU-n"})
         cfg = _config(gpu_split_indices=chosen, main_gpu_index=None, gpu_choice={"names": {}, "news": [], "ids": ids})
@@ -220,8 +221,27 @@ class TestAChosenGpuThatCannotBeUsed:
         gpus = [dict(g, free=None) for g in _torch_readings((20.0, False), (20.0, False))]
         with _box(gpus, _registry(gpus)), mock.patch(
                 "localm.config.load_config", return_value=_config(gpu_split_indices=[1, 0], main_gpu_index=None)):
-            assert [(c["index"], c["units"]) for c in discover.chosen_cards()] == [(1, 1), (0, 1)]
+            cards = discover.chosen_cards()
+            assert [(c["index"], c["units"]) for c in cards] == [(1, 1), (0, 1)]
+            assert {c["total"] for c in cards} == {21 * GiB}
             assert discover.gguf_split_devices(gpus=gpus)[0] is None, "no plan by free memory"
+            assert discover.implicit_split_capacity(_config(gpu_split_indices=None, main_gpu_index=1)) == {}
+
+    @pytest.mark.parametrize("runtime, registry, asked, numbers", [
+        ("ggml-hip.so", ["0b", "0a"], False, {0x0b: 0, 0x0a: 1}), ("ggml-hip.so", ["0b", "0a"], True, {0x0a: 0, 0x0b: 1}),
+        ("ggml-hip.so", None, False, {0x0a: 0, 0x0b: 1}), ("ggml-hip.so", ["0b"], False, {0x0b: 0}),
+        ("ggml-cpu.so", ["0b", "0a"], False, {0x0a: 0, 0x0b: 1})])
+    def test_the_drivers_list_takes_the_numbers_of_the_runtime(self, monkeypatch, runtime, registry, asked, numbers):
+        monkeypatch.setattr(discover, "_cuda_numbers_kept", (None, 0.0, None))
+        monkeypatch.setattr(discover, "_native_backend_ggml_names", lambda: [runtime])
+        monkeypatch.setattr(discover, "_isolated_torch_unanswered", True)
+        monkeypatch.setattr(discover, "_runtime_device_registry", lambda: registry and [
+            {"type": 1, "device_id": f"0000:{b}:00.0"} for b in registry])
+        found = discover._driver_numbering([{"index": i, "pci_bus_id": b, "numbering": "driver"}
+                                            for i, b in enumerate((0x0a, 0x0b))], asked)
+        assert {g["pci_bus_id"]: g["index"] for g in found} == numbers
+        renumbered = runtime == "ggml-hip.so" and bool(registry) and not asked
+        assert {g["numbering"] for g in found} == {"torch" if renumbered else "driver"}
 
     @pytest.mark.parametrize("own_numbers, split", [(True, [1]), (False, None)])
     def test_one_gpu_of_pytorch_is_not_all_of_vulkan(self, own_numbers, split):
