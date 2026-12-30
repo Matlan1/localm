@@ -1296,27 +1296,28 @@ def _derive_workdir_from_cmd(launch_cmd: str) -> Optional[str]:
 
 
 _LAUNCHER_READ_BYTES = 256 * 1024
+_COMMENT_LINE = re.compile(r"\s*(#|::|@?rem\b)", re.I)
 
 
 def _names_a_card(launch_cmd: str, workdir: Optional[str]) -> bool:
-    """Whether the start command of a ComfyUI, or the script it starts (a path of its own or in
-    *workdir*), names a card for it: ``--cuda-device``, ``--default-device`` or CUDA_VISIBLE_DEVICES."""
+    """Whether the start command of a ComfyUI, or a script it starts (a path of its own or in
+    *workdir*), names a card for it outside comment lines: ``--cuda-device``, ``--default-device`` or
+    CUDA_VISIBLE_DEVICES."""
     import shlex
 
     from localm.debuglog import logger
     text = launch_cmd
-    if os.name == "nt":
-        words = [cmdline.first_word(cmdline.windows_line(launch_cmd))]
-    else:
-        try:
-            words = shlex.split(launch_cmd)[:2]     # the script, or a shell and the script
-        except ValueError:
-            words = launch_cmd.split()[:2]
+    try:
+        words = (cmdline.split_windows_rules(cmdline.windows_line(launch_cmd)) or [] if os.name == "nt"
+                 else shlex.split(launch_cmd))
+    except ValueError:
+        words = launch_cmd.split()
     for word in words:
         if word.lower().endswith((".bat", ".cmd", ".sh")):
             try:
                 with open(Path(workdir or ".") / word, "rb") as f:
-                    text += f.read(_LAUNCHER_READ_BYTES).decode("utf-8", "replace")
+                    script = f.read(_LAUNCHER_READ_BYTES).decode("utf-8", "replace")
+                text += "\n".join(line for line in script.splitlines() if not _COMMENT_LINE.match(line))
             except OSError as e:
                 logger.debug("the ComfyUI start script %s could not be read: %s", word, e)
     return any(name in text for name in ("--cuda-device", "--default-device", "CUDA_VISIBLE_DEVICES"))
@@ -2485,7 +2486,8 @@ def _cards_moved(api_url: str) -> bool:
     if spawned_pid(api_url) is None:
         record = rec.read_record(api_url)
         since = None if record is None or rec.owner_alive(record) else record.get("cards")
-    if not (card_use.moved(since) and other_media_jobs() == 0 and _comfy_queue_lists(api_url) == (False, False)):
+    if not (card_use.moved(since) and other_media_jobs() == 0 and _comfy_queue_lists(api_url) == (False, False)
+            and other_media_jobs() == 0):       # one that began while the queue was read
         return False
     if record is not None:
         state, handle = rec.adopt(record)
