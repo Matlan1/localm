@@ -2889,7 +2889,7 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
     unknown = [d for d in fresh if d.get("free") is None and gpu_usage.gpu_may_be_nvidia(d)]
     boards = (nvidia_smi or nvidia_smi_memory_by_bus)() if unknown else {}
     for d in unknown:
-        board, left = boards.get(d.get("pci_bus_id"), (0, None))
+        board, left = boards.get(d.get("pci_bus_id") or -1, (0, None))
         if left is not None and board <= int(d["total"]) * 1.2:
             free[d["index"]] = left
             wanted.append(d)

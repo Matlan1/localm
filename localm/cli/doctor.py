@@ -285,7 +285,7 @@ def _check_vram_torch() -> bool:
                         break
                 corrected = free_b is not None
                 allowed = discover._may_open() if torch.cuda.device_count() > 1 else None
-                if free_b is None and torch.version.cuda and allowed is not None and i not in allowed:
+                if free_b is None and allowed is not None and i not in allowed and torch.version.cuda:
                     console.print(f"  {_OK_SYM}  GPU {i}: {escape(props.name)}  "
                                   f"{props.total_memory / 1024**3:.1f} GB total")
                     torch_gpu_found = True
