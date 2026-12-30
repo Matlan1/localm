@@ -181,6 +181,7 @@ test("estimate: posts the composer text to the estimate route and leaves it ther
   const calls = [];
   const { window: win } = loadAppWithPages({
     fetchImpl: makeFetch(calls, {
+      sessionInfo: { model: "m" },
       routes: {
         "/api/coder/sessions/s1/estimate": {
           ok: true, status: 200,
