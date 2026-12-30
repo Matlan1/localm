@@ -7657,8 +7657,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 # process when its environment has no "=X:" drive entry.
                 # See test_a_restart_without_drive_entries_starts_the_server_again.
                 tries += 1
-                if tries > 1:
-                    _set_restart_var(_RESTART_TRIES_ENV, str(tries))
+                _set_restart_var(_RESTART_TRIES_ENV, str(tries) if tries > 1 else None)
                 os.execv(sys.executable, _execv_argv(_restart_argv(port)))
                 break  # reached only when the re-exec is stubbed
             except Exception as e:

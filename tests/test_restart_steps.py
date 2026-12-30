@@ -162,6 +162,7 @@ def test_a_start_after_refused_ones_is_told_how_many_it_took(quiet, monkeypatch)
         if len(handed) < 3:
             raise OSError(2, "No such file or directory")
     monkeypatch.setattr(os, "execv", refused_twice)
+    monkeypatch.setenv(hs._RESTART_TRIES_ENV, "7")          # left over, not passed on
 
     try:
         hs._execv_restart(8642, "abc")
