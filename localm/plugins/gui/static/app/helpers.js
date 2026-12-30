@@ -1338,9 +1338,6 @@ function _escapeUnknownTags(token) {
     _tagIsDroppedKeepingText(name) ? m.replace(/</g, "&lt;").replace(/>/g, "&gt;") : m);
 }
 
-/** Fill *box* with the sanitised HTML of the Markdown *source*. When marked or
- *  DOMPurify throws, *box* gets *source* as plain text instead, with a note on
- *  the console and in the Recent errors list. Never throws. */
 // What a reply or a document may not bring: a style element restyles the whole page, and a
 // popover or a command button opens above it, outside the reply's box.
 const _REPLY_HTML = {
@@ -1348,6 +1345,9 @@ const _REPLY_HTML = {
   FORBID_ATTR: ["popover", "popovertarget", "popovertargetaction", "command", "commandfor"],
 };
 
+/** Fill *box* with the sanitised HTML of the Markdown *source*. When marked or
+ *  DOMPurify throws, *box* gets *source* as plain text instead, with a note on
+ *  the console and in the Recent errors list. Never throws. */
 function _renderMarkdownInto(box, source) {
   try {
     box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source), { walkTokens: _escapeUnknownTags }),
