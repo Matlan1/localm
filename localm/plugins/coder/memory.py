@@ -202,7 +202,9 @@ def find_memory_file(cwd: Path) -> Optional[Path]:
     configured, _ = active_memory_path(cwd)
     if configured is not None:
         return configured if configured.is_file() else None
+    from .data_guard import near_path
     from .hook_trust import notes_link_waits
+    cwd = near_path(cwd)
     for name in _CANDIDATES:
         p = cwd / name
         if name == _CANDIDATES[0] and notes_link_waits(cwd):

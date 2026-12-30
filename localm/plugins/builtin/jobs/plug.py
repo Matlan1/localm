@@ -567,7 +567,13 @@ async def delete_job(job_id: str, request: Request, job: Job = Depends(owned_job
         raise HTTPException(
             403, "deleting a shell-enabled job needs the owner key or a coder:full key.")
     store = _store()
-    if not await run_in_threadpool(store.remove, job_id):
+    from localm.inference.http_server import path_formatter
+    from localm.plugins.builtin.jobs.store import ResultsKept
+    try:
+        removed = await run_in_threadpool(store.remove, job_id)
+    except ResultsKept as e:
+        raise HTTPException(409, path_formatter(request)(str(e))) from e
+    if not removed:
         raise HTTPException(404, f"No such job: {job_id}")
     return {"status": "deleted", "id": job_id}
 

@@ -67,6 +67,19 @@ def is_own_secret(path) -> bool:
     return bool(rel) and is_secret_entry(rel)
 
 
+def is_update_copy(path) -> bool:
+    """Whether *path* lies in a copy of the data folder made before a downgrade, or in
+    the folder an update keeps its files in, in the install folder."""
+    from localm.config import home_dir
+    from localm.models_folder import in_data_copy
+    from localm.runtime_location import install_root
+    from localm.update_mechanism import mover
+    rel = below(path, home_dir())
+    if rel and in_data_copy(rel):
+        return True
+    return bool(below(path, install_root() / mover.FOLDER))
+
+
 def in_index_dir(p) -> bool:
     """Whether *p* (resolved, or below no link) is the folder that holds the
     collections, or lies in it, however it is spelled."""
@@ -304,6 +317,11 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
         raise ConfinementError(
             f"{rp.name} was not added: only the owner can add files that look "
             f"like keys, passwords or certificates.",
+            path=rp, reason="secret_file")
+    if not by_owner(policy) and not rp.is_dir() and is_update_copy(rp):
+        raise ConfinementError(
+            f"{rp.name} was not added: only the owner can add the files that LocaLM "
+            f"keeps for an update.",
             path=rp, reason="secret_file")
     if not by_owner(policy) and in_index_dir(rp):
         raise ConfinementError(

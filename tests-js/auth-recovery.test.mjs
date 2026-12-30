@@ -667,3 +667,213 @@ test("RESTART: a restart that ends network access says where LocaLM is then", as
 
   assert.match(said(), /only available on the computer it runs on: http:\/\/127\.0\.0\.1/);
 });
+
+// ---- a restart this page only heard of ------------------------------------
+
+async function heard() {
+  const state = { who: { instance_id: "old-proc" }, down: false };
+  const setup = await waiting(() => {
+    if (state.down) throw new TypeError("failed to fetch");
+    return { ok: true, status: 200, json: async () => ({ ...state.who }) };
+  });
+  const { window } = setup;
+  const shown = () => window.document.querySelector("#reconnect-overlay").style.display !== "none";
+  const frame = (step) => window.onRestartStep(
+    { type: "restart", step, instance_id: "old-proc" });
+  const poll = async () => { await setup.p.poll(); await settle(30); };
+  return { ...setup, state, shown, frame, poll };
+}
+
+test("RESTART: a tab that only heard of a restart says the step and comes back as it was", async () => {
+  const { window, said, state, shown, frame, poll } = await heard();
+  frame("unloading");
+  assert.ok(shown());
+  assert.match(said(), /stopping what is running and unloading the models/);
+  state.who = { instance_id: "new-proc", version: "1.0.0" };
+  await poll();
+
+  assert.ok(!shown(), "the page is shown again, not reloaded");
+  assert.equal(window.__localmLocked, false);
+});
+
+test("RESTART: a listening tab comes back without a reload when another version answers too", async () => {
+  const { window, state, shown, frame, poll } = await heard();
+  window.document.querySelector("#chat-input").value = "half a sentence";
+  frame("update");
+  state.who = { instance_id: "new-proc", version: "1.0.1" };
+  await poll();
+
+  assert.ok(!shown());
+  assert.equal(window.document.querySelector("#chat-input").value, "half a sentence");
+});
+
+test("RESTART: the tab that asked reloads although a step frame came first", async () => {
+  const { window, state, shown, frame, poll } = await heard();
+  frame("unloading");
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: undefined });
+  state.who = { instance_id: "new-proc", version: "1.0.0" };
+  await poll();
+
+  assert.ok(shown());
+});
+
+test("RESTART: a tab that asked takes no step frame before its own overlay is up", async () => {
+  const { window, said, frame } = await heard();
+  window.__localmAskedRestart = true;
+  frame("unloading");
+  assert.equal(window.document.querySelector("#reconnect-overlay"), null);
+
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: null });
+  frame("repair");
+  assert.match(said(), /is repairing itself now/);
+});
+
+test("RESTART: each step is said while the old server answers", async () => {
+  const { said, state, frame, poll } = await heard();
+  frame("unloading");
+  for (const [step, words] of [["card", /for another graphics card/],
+    ["repair", /repairing itself now/], ["parts", /new versions of its components/],
+    ["rollback", /putting the previous version back/], ["restart", /is restarting now/],
+    ["update", /installing an update/], ["something-new", /is getting ready to restart/]]) {
+    state.who = { instance_id: "old-proc", restart_step: step };
+    await poll();
+    assert.match(said(), words, step);
+  }
+});
+
+test("RESTART: a restart the server gives up brings a listening tab back", async () => {
+  const { shown, frame, poll } = await heard();
+  frame("unloading");
+  await poll();
+  await poll();
+  assert.ok(shown(), "one or two answers without a step are not enough");
+  await poll();
+
+  assert.ok(!shown());
+});
+
+test("RESTART: a refused start keeps a listening tab waiting and says the reason", async () => {
+  const { said, state, shown, frame, poll } = await heard();
+  frame("unloading");
+  state.who = { instance_id: "old-proc", restart_waiting: "No such file or directory" };
+  for (let i = 0; i < 4; i++) await poll();
+
+  assert.ok(shown());
+  assert.match(said(), /No such file or directory/);
+});
+
+test("RESTART: a stop is said, stays said, and the tab comes back when LocaLM runs again", async () => {
+  const { window, said, state, shown, frame, poll } = await heard();
+  let now = 1000;
+  window.Date.now = () => now;
+  frame("stopping");
+  assert.match(said(), /is being shut down/);
+  state.down = true;
+  await poll();
+  now += 130000;
+  await poll();
+  assert.match(said(), /is being shut down/);
+  assert.doesNotMatch(said(), /2 minutes/);
+  state.down = false;
+  state.who = { instance_id: "new-proc", version: "1.0.0" };
+  await poll();
+
+  assert.ok(!shown());
+});
+
+test("RESTART: an update is still said while nothing answers", async () => {
+  const { said, state, frame, poll } = await heard();
+  frame("update");
+  state.down = true;
+  await poll();
+
+  assert.match(said(), /installing an update/);
+});
+
+test("RESTART: the step stands for the known work, not beside it", async () => {
+  const { window, said, frame } = await heard();
+  window.onServerUnreachable({ priorInstanceId: "old-proc",
+    wait: { work: "card", address: { scheme: "https", host: null, local_only: false } } });
+  frame("card");
+
+  assert.equal(said().split("\n").length, 2, said());
+  assert.match(said(), /for another graphics card/);
+  assert.match(said(), /After that, LocaLM is available at/);
+});
+
+test("RESTART: a restart frame of the live channel opens the overlay", async () => {
+  const { window, said } = await heard();
+  runScript(window, '_applyLiveFrame({ type: "restart", step: "parts", instance_id: "old-proc" });');
+
+  assert.match(said(), /new versions of its components/);
+});
+
+test("RESTART: work that a step carried out is not said as still to come", async () => {
+  const { window, said, state, frame, poll } = await heard();
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "repair", address: null } });
+  frame("repair");
+  state.who = { instance_id: "old-proc", restart_step: "restart" };
+  await poll();
+  assert.equal(said(), "LocaLM is restarting now.");
+  state.down = true;
+  await poll();
+
+  assert.doesNotMatch(said(), /repairing/);
+});
+
+test("RESTART: work not carried out yet stays said beside the last word", async () => {
+  const { window, said, frame } = await heard();
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "repair", address: null } });
+  frame("restart");
+
+  assert.match(said(), /is restarting now\.\n.*is repairing itself/);
+});
+
+test("RESTART: the update's last word stands for the update work, not beside it", async () => {
+  const { window, said, frame } = await heard();
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "update", address: null } });
+  frame("update");
+
+  assert.equal(said(), "LocaLM is restarting and installing an update. This can take a few minutes.");
+});
+
+const resetButton = (window) =>
+  window.document.querySelector("#reconnect-overlay .reconnect-reset:not(.reconnect-reload)");
+
+test("RESTART: no key button while a step is said, and it is back after 2 minutes of silence", async () => {
+  const { window, state, frame, poll } = await heard();
+  let now = 1000;
+  window.Date.now = () => now;
+  frame("unloading");
+  assert.equal(resetButton(window).hidden, true);
+  state.down = true;
+  await poll();
+  assert.equal(resetButton(window).hidden, true, "silence right after a step");
+  now += 130000;
+  await poll();
+
+  assert.equal(resetButton(window).hidden, false);
+});
+
+test("RESTART: after a stop the key button stays away", async () => {
+  const { window, state, frame, poll } = await heard();
+  let now = 1000;
+  window.Date.now = () => now;
+  frame("stopping");
+  assert.equal(resetButton(window).hidden, true);
+  state.down = true;
+  await poll();
+  now += 130000;
+  await poll();
+
+  assert.equal(resetButton(window).hidden, true);
+});
+
+test("RESTART: the key button is there when no step is known", async () => {
+  const { window, state, frame, poll } = await heard();
+  frame("unloading");
+  state.who = { instance_id: "old-proc", restart_waiting: "No such file or directory" };
+  await poll();
+
+  assert.equal(resetButton(window).hidden, false);
+});

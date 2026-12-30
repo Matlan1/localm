@@ -171,10 +171,10 @@ def _check_gpu_driver() -> bool:
                 f"(exit {r.returncode}): {escape(said.splitlines()[0])}")
             continue
         if out:
-            # `first_line` is hardware/driver text reported by
-            # nvidia-smi/rocm-smi, so it is escaped.
-            first_line = out.splitlines()[0]
-            console.print(f"  {_OK_SYM}  {label} GPU: {escape(first_line)}")
+            # nvidia-smi prints one line per card, rocm-smi a report. Both are
+            # hardware/driver text, so they are escaped.
+            for line in out.splitlines() if tool == "nvidia-smi" else out.splitlines()[:1]:
+                console.print(f"  {_OK_SYM}  {label} GPU: {escape(line)}")
             return True
     return _check_linux_driver_cards()
 
@@ -278,14 +278,15 @@ def _check_vram_torch() -> bool:
                 # and is blind to every other process. discover.list_gpus()
                 # applies the device-global correction where one exists and
                 # tags what it could not correct.
-                free_b, total_b = torch.cuda.mem_get_info(i)
-                scope = None
-                corrected = False
+                free_b = total_b = scope = None
                 for g in _gpus_corrected:
                     if g.get("index") == i and g.get("free") is not None:
-                        free_b, scope = g["free"], g.get("free_scope")
-                        corrected = True
+                        free_b, total_b, scope = g["free"], g.get("total"), g.get("free_scope")
                         break
+                corrected = free_b is not None
+                if free_b is None or total_b is None:
+                    raw_free, total_b = torch.cuda.mem_get_info(i)
+                    free_b = raw_free if free_b is None else free_b
                 # Which reading `free_b` is decides whether it can be trusted:
                 #   * corrected (a device-global entry was substituted in) -
                 #     trustworthy only when that correction was fresh

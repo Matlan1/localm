@@ -2655,7 +2655,10 @@ def stage_uv(target: str, root: Path, folder: Path, say: Callable,
              bootstrap: Optional[Callable] = None) -> Optional[str]:
     """Install the uv pinned by the tree at *root* into the empty folder *folder* and
     check that it reports the version *target*. None on success, else what failed."""
-    from localm import uv_tool
+    from localm import updater, uv_tool
+    refused = updater.uv_download_refusal()
+    if refused:
+        return refused
     folder.rmdir()
     try:
         (bootstrap or uv_tool.bootstrap_uv)(root, emit=say, dest=Path(_short(folder)))
@@ -2795,6 +2798,11 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
         done.append(p)
         say(f"Updating the {p['label']}...")
         vc_absent = False
+        refused = updater.uv_download_refusal() if p["name"] == "uv" else None
+        if refused:
+            p.update(result="skipped", why=refused)
+            say(f"The {p['label']} was not updated: {refused}")
+            continue
         try:
             if p["name"] == "uv":
                 problem = _update_uv(p, root, say, bootstrap)
@@ -2846,6 +2854,7 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
                                             if p["name"] in ("sdcpp", "koboldcpp", "uv")
                                             else ""))
             if p.get("result") != "skipped" else
+            f"the {p['label']} was not updated: {p['why']}" if p.get("why") else
             (f"the {p['label']} was not updated: the Microsoft Visual C++ Redistributable "
              "is missing; run 'localm setup-llama', which offers to install it")
             for p in todo) + (f"; {rest}" if rest else ""))

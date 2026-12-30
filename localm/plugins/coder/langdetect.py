@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import languages
+from .data_guard import near_path
 from .indexer import _SKIP_DIRS
 
 # Canonical language names and how each is shown.
@@ -144,7 +145,7 @@ def parse_language_spec(spec: str) -> tuple[str, str]:
 def _read(path: Path) -> str:
     """The text of *path* (at most ``_READ_LIMIT`` bytes), "" when unreadable."""
     try:
-        with open(path, "rb") as f:
+        with path.open("rb") as f:
             return f.read(_READ_LIMIT).decode("utf-8", "replace")
     except OSError:
         return ""
@@ -462,6 +463,7 @@ _LOCKS = {"pnpm-lock.yaml": "pnpm", "bun.lock": "bun", "bun.lockb": "bun", "yarn
 def package_manager(root: Path) -> str:
     """What runs the scripts of the package in *root*: what its package.json names, else what its lock file belongs to,
     the same for the nearest folder above in the same git repository, else ``npm``."""
+    root = near_path(root)
     folders = (root, *root.parents)
     top = next((i for i, folder in enumerate(folders) if (folder / ".git").exists()), 0)
     for folder in folders[:top + 1]:
@@ -613,6 +615,7 @@ _cache_lock = threading.Lock()
 
 def _signature(root: Path) -> tuple[tuple, list[Path]]:
     """The cache key of *root* and its build-file entries."""
+    root = near_path(root)
     entries: list[Path] = []
     key: list[tuple] = []
     try:
@@ -621,16 +624,17 @@ def _signature(root: Path) -> tuple[tuple, list[Path]]:
         return (), []
     for entry in listing:
         name = entry.name
+        found = root / name
         try:
             if name in _MANIFESTS or name.endswith(_MANIFEST_SUFFIXES):
-                st = entry.stat()
-                entries.append(Path(entry.path))
+                st = found.stat()
+                entries.append(found)
                 key.append((name, st.st_mtime_ns, st.st_size))
-            elif name in PROJECT_VENV_NAMES and entry.is_dir():
-                cfg = Path(entry.path) / "pyvenv.cfg"
+            elif name in PROJECT_VENV_NAMES and found.is_dir():
+                cfg = found / "pyvenv.cfg"
                 key.append((name, cfg.stat().st_mtime_ns if cfg.is_file() else 0, 0))
-            elif entry.is_dir() and name in ("src", "lib", "app"):
-                key.append((name, entry.stat().st_mtime_ns, 0))
+            elif name in ("src", "lib", "app") and found.is_dir():
+                key.append((name, found.stat().st_mtime_ns, 0))
         except OSError:
             continue
     return tuple(key), entries
@@ -661,7 +665,7 @@ def build_root(folder: Path, top: Path, name: str) -> Optional[Path]:
     if roots is None:
         return None
     try:
-        current = Path(os.path.abspath(folder))
+        current = near_path(os.path.abspath(folder))
         stop = Path(os.path.abspath(top))
         current.relative_to(stop)
     except ValueError:
@@ -814,7 +818,7 @@ def _find_subprojects(root: Path) -> list[str]:
 def detect_languages(cwd: Path) -> tuple[ProjectLanguage, ...]:
     """The languages of the project in *cwd*, primary first; empty when the
     folder gives no signal. Never raises; never starts a process."""
-    root = Path(cwd)
+    root = near_path(cwd)
     key, entries = _signature(root)
     cache_key = os.path.normcase(os.path.abspath(root))
     now = time.monotonic()

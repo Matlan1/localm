@@ -99,6 +99,11 @@ class NvidiaInfo:
     failed: str = ""
 
     @property
+    def names(self) -> str:
+        """The name of every GPU, with commas between them; "" when none is known."""
+        return ", ".join(g["name"] for g in self.gpus if g.get("name")) or self.gpu_name
+
+    @property
     def caps(self) -> list:
         """The compute capability of every GPU as (major, minor), those that parse."""
         parsed = [_ver_tuple(c) for c in self.capabilities or [self.compute_capability]]
@@ -559,7 +564,7 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
     if info.failed:
         console.print(f"  [yellow]![/yellow] nvidia-smi is installed but failed: {escape(info.failed)}")
     elif info.present:
-        console.print(f"  [green]OK[/green] NVIDIA GPU: {info.gpu_name or 'detected'}")
+        console.print(f"  [green]OK[/green] NVIDIA GPU: {info.names or 'detected'}")
         if info.compute_capability:
             line_note = " (Blackwell)" if info.image_line == "cuda-13" else ""
             console.print(f"  [dim]Compute capability {info.compute_capability}{line_note} "

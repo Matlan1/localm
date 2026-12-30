@@ -977,7 +977,8 @@ _LOAD_SAVED = {
     "llama_settings", "left_out_note", "load_gpu_entry", "apply_main_gpu", "apply_gpu_split",
     "_vram_info_from", "vram_capacity", "split_device_count", "applied_split_device_count",
     "gpu_split_shortfall", "resolve_preferred_device", "listed_gpu_order", "torch_cards",
-    "visible_device_order", "comfy_gpu_option", "plan_media_placement", "comfy_env", "media_card"}
+    "visible_device_order", "comfy_gpu_option", "plan_media_placement", "comfy_env", "media_card",
+    "missing_cards"}
 
 #: Every place that may read a GPU choice as it is saved, and why; a file or one function of it.
 _MAY_READ_SAVED = {
@@ -991,6 +992,7 @@ _MAY_READ_SAVED = {
     "discover.py::visible_device_order": "ComfyUI",
     "discover.py::media_card": "the media engines, whose own cards without code it takes out",
     "discover.py::in_torch_numbers": "is given the settings",
+    "discover.py::missing_cards": "names what the settings chose",
     "discover.py::listed_gpu_order": "the wording of a warning",
     "discover.py::torch_cards": "PyTorch",
     "discover.py::split_device_count": "a label",

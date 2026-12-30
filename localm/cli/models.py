@@ -2791,8 +2791,8 @@ def gpus_cmd():
             f"{free_s}{total_s}{marker}{note}")
     if unmatched:
         console.print(
-            "[yellow]![/yellow]  these GPU numbers are nvidia-smi's own, "
-            "so they may not be the numbers main_gpu_index and "
+            f"[yellow]![/yellow]  {discover._own_numbering_text(gpus)}, "
+            "so these may not be the numbers main_gpu_index and "
             "gpu_split_indices use. Run [cyan]localm gpus[/cyan] again before "
             "choosing a GPU.")
     elif configured is not None and not any(g["index"] == configured for g in gpus):

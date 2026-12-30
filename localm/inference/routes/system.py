@@ -81,6 +81,8 @@ def register(app: FastAPI, ctx) -> None:
         )
         if _hs.restart_waiting:
             said["restart_waiting"] = _hs.restart_waiting
+        if _hs.restart_step:
+            said["restart_step"] = _hs.restart_step
         return said
 
     # ---------------------------------------------------------------- #

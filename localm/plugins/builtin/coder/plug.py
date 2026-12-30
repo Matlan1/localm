@@ -1890,7 +1890,7 @@ async def _on_schedules(request: Request, fn):
     the job cannot be saved."""
     from fastapi.concurrency import run_in_threadpool
 
-    from localm.inference.http_server import caller_grants
+    from localm.inference.http_server import caller_grants, path_formatter
     from localm.plugins.coder.schedules import Refused, jobs_active
     schedules = request.state.coder_session.schedules
     if not caller_grants(request, "jobs"):
@@ -1902,7 +1902,7 @@ async def _on_schedules(request: Request, fn):
     except Refused as e:
         raise HTTPException(409, str(e)) from e
     except (OSError, RuntimeError, ValueError, LookupError) as e:
-        raise HTTPException(500, str(e)) from e
+        raise HTTPException(500, path_formatter(request)(str(e))) from e
 
 
 @_session_router.get("/api/coder/sessions/{session_id}/schedules/{job_id}")

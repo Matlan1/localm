@@ -1098,6 +1098,11 @@ def _body_chunks(resp, per_read: bool, limit: int):
         yield decoder.decode(data, limit)
 
 
+# With *stall*, a body that brings fewer bytes than this in this long is given up.
+STALL_WINDOW_S = 30.0
+STALL_MIN_BYTES = 1024
+
+
 def safe_fetch_bytes(
     url: str,
     *,
@@ -1107,6 +1112,7 @@ def safe_fetch_bytes(
     extra_headers: Optional[dict] = None,
     total_timeout: Optional[float] = None,
     cancelled=None,
+    stall: bool = False,
 ) -> tuple[str, str, bytes]:
     """
     Policy-checked GET returning RAW bytes. Returns (final_url, content_type,
@@ -1145,17 +1151,21 @@ def safe_fetch_bytes(
     before each hop and between the reads of the body, which is then read and
     decoded as with *total_timeout*.
 
+    With *stall*, ``netpin.ReadStalled`` (a ``requests.exceptions.Timeout``) is
+    raised when fewer than ``STALL_MIN_BYTES`` of the body arrive in
+    ``STALL_WINDOW_S``; the body is read as with *total_timeout*.
+
     Raises NetworkPolicyError (policy refusal) or requests exceptions.
     """
     import time
 
-    from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded
+    from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled
 
     deadline = (time.monotonic() + total_timeout
                 if total_timeout is not None else None)
     current = url
     original_origin = _origin(url)
-    per_read = deadline is not None or cancelled is not None
+    per_read = deadline is not None or cancelled is not None or stall
     for _ in range(_MAX_REDIRECTS + 1):
         check_cancelled(cancelled)
         check_url(current, allow_when_off=allow_when_off)
@@ -1194,10 +1204,15 @@ def safe_fetch_bytes(
                 resp.raise_for_status()
                 content_type = resp.headers.get("Content-Type", "")
                 chunks, size = [], 0
+                since, had = time.monotonic(), 0
                 for chunk in _body_chunks(resp, per_read, max_bytes):
                     check_cancelled(cancelled)
                     chunks.append(chunk)
                     size += len(chunk)
+                    if stall and time.monotonic() - since >= STALL_WINDOW_S:
+                        if size - had < STALL_MIN_BYTES:
+                            raise ReadStalled(STALL_MIN_BYTES, STALL_WINDOW_S, url)
+                        since, had = time.monotonic(), size
                     if size >= max_bytes:
                         break
                     if deadline is not None and time.monotonic() > deadline:
