@@ -1397,7 +1397,7 @@ class VramSizingMixin:
         if _loader.native_lib_loaded():
             return None
         from localm.debuglog import logger as _dbg
-        from localm.discover import gguf_split_devices
+        from localm.discover import gguf_split_devices, llama_settings
         devices, reason = gguf_split_devices(
             gpus=getattr(self, "_sizing_gpus", None) or None, wait_for_inflight=True)
         from localm.discover import listed_gpu_order
@@ -1436,7 +1436,6 @@ class VramSizingMixin:
             want_layers = int(self.n_gpu_layers)
         configured_moe = int(getattr(self, "n_cpu_moe", 0) or 0)
         want_moe = configured_moe if (configured_moe > 0 or not auto) else None
-        from localm.discover import llama_settings
         projector_on = llama_settings(gpus=getattr(self, "_sizing_gpus", None)).get("main_gpu_index")
         placement = plan_placement(plan_devices, units, n_gpu_layers=want_layers,
                                    n_cpu_moe=want_moe, projector_on=projector_on)
