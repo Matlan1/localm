@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Commands for other programs that are put together or taken apart by hand, searched for in all
 product and script code: a shell program's argument list with a part that is not fixed text, a
-split whose quoting rules depend on the platform, and a command run through a shell.
+``cmd /c`` line built as one text, a split whose quoting rules depend on the platform, and a
+command run through a shell.
 
 A place that may stand as it is has a mark below with what makes it so."""
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -20,6 +22,12 @@ _SHELLS = {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "sh", "bash
 _RUN_TEXT = {"/c", "/k", "-c", "-command", "-encodedcommand"}
 # Run text in a shell whatever the program in front of it is called.
 _ALWAYS = {"-command", "-encodedcommand"}
+# A call that hands its text to a shell.
+_SHELL_CALLS = {"os.system", "os.popen", "subprocess.getoutput", "subprocess.getstatusoutput",
+                "asyncio.create_subprocess_shell"}
+# The start of a command line for cmd inside a text that is put together: the program by
+# name, or a quoted part that is filled in, then its switches up to /c.
+_CMD_LINE = re.compile(r"(?:\bcmd(?:\.exe)?[\"']?|\{\}\")(?:\s+/[a-z](?::[a-z]+)?)*\s+/[ck]\b", re.I)
 
 SAY = ("puts a command together or takes one apart by hand: a space, a quote or an & in a name or in "
        "what a person typed then changes what runs. Hand the program a list of arguments without a "
@@ -46,9 +54,18 @@ MARKS = {
         (1, "Splits only to warn about paths outside the folder; nothing runs from the parts."),
     "localm/plugins/coder/verify.py _missing_program":
         (1, "Splits only to read the first word, the program's name, to say that it is missing."),
+    "launcher.pyw _windows_command_line":
+        (1, "Every argument is quoted by _quote_arg_for_cmd, which refuses one it cannot quote."),
+    "localm/media/comfy_client.py _launch_and_wait":
+        (1, "The line is the launch command the owner typed, handed to cmd as localm.cmdline gives it."),
+    "localm/plugins/coder/mcp_launch.py batch_command_line":
+        (1, "Every argument is quoted by _quoted, and % in the script's path is escaped."),
+    "localm/plugins/coder/tools/base.py platform_shell":
+        (2, "The caller's whole command line is handed to the shell as it is; nothing is put into it."),
     "localm/plugins/coder/verify.py run_verify":
         (1, "Splits only to read the program's name (and for Deno whether task is one of the words); "
-            "what runs is the text as it stands."),
+            "what runs is the text as typed, with fixed offline options added for a command localm "
+            "found itself, never the parts."),
 }
 
 
@@ -66,15 +83,44 @@ def _is_true(node) -> bool:
     return isinstance(node, ast.Constant) and node.value is True
 
 
+def _shell(node) -> str:
+    """The name of the shell *node* stands for: a text naming one, by path or not, or a call
+    that looks one up; "" for anything else."""
+    if isinstance(node, ast.Call) and len(node.args) == 1:
+        node = node.args[0]
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        name = node.value.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return name if name in _SHELLS else ""
+    return ""
+
+
+def _built(node) -> str:
+    """The fixed parts of a text that is put together, "" for any other node."""
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        sides = [n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else _built(n) or "{}"
+                 for n in (node.left, node.right)]
+        return "".join(sides) if sides != ["{}", "{}"] else ""
+    return ""
+
+
 def _glued(node) -> bool:
-    if isinstance(node, ast.List):
+    if isinstance(node, (ast.List, ast.Tuple)):
         words = {e.value.lower() for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
-        runs_text = bool(words & _ALWAYS or (words & _SHELLS and words & _RUN_TEXT))
-        return runs_text and any(not isinstance(e, ast.Constant) for e in node.elts)
+        shell = any(_shell(e) for e in node.elts)
+        runs_text = bool(words & _ALWAYS or (shell and words & _RUN_TEXT))
+        # The program itself may be looked up; what stands after it is what counts.
+        return runs_text and any(not isinstance(e, ast.Constant) and not _shell(e) for e in node.elts[1:])
+    if isinstance(node, ast.BinOp) and isinstance(node.left, (ast.List, ast.Tuple)):
+        # A shell's argument list with something added to it.
+        return _glued(ast.List(elts=[*node.left.elts, node.right]))
+    if isinstance(node, (ast.JoinedStr, ast.BinOp)):
+        return bool(_CMD_LINE.search(_built(node)))
     if not isinstance(node, ast.Call):
         return False
     name = _dotted(node.func)
-    if name in ("os.system", "os.popen") or any(k.arg == "shell" and _is_true(k.value) for k in node.keywords):
+    if name in _SHELL_CALLS or any(k.arg == "shell" and _is_true(k.value) for k in node.keywords):
         return True
     return name == "shlex.split" and any(k.arg == "posix" and not _is_true(k.value) for k in node.keywords)
 
@@ -86,7 +132,7 @@ def commands(source: str) -> list:
     def walk(node, function):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = node.name
-        if _glued(node):
+        if _glued(node) and (function, node.lineno) not in found:
             found.append((function, node.lineno))
         for child in ast.iter_child_nodes(node):
             walk(child, function)
@@ -128,6 +174,17 @@ def test_no_command_is_glued_or_split_by_hand():
     ('def f(n):\n    run(["powershell", "-Command", "Get-Process " + n])\n', 1),
     ('def f(s):\n    run(["sh", "-c", s])\n', 1),
     ('def f(c):\n    os.system(c)\n', 1),
+    ('def f(c):\n    subprocess.getoutput("dir " + c)\n', 1),
+    ('def f(c):\n    asyncio.create_subprocess_shell(c)\n', 1),
+    ('def f(c):\n    run(["/bin/sh", "-c", c])\n', 1),
+    ('def f(c):\n    run([find("cmd"), "/c", c])\n', 1),
+    ('def f(c):\n    run(["cmd", "/c"] + [c])\n', 1),
+    ('def f(c):\n    run(("cmd", "/c", c))\n', 1),
+    ('def f(c):\n    run(f\'cmd /d /s /c "{c}"\')\n', 1),
+    ('def f(c):\n    run("cmd.exe /S /C \\"" + c + "\\"")\n', 1),
+    ('def f(exe, c):\n    run(f\'"{exe}" /e:ON /v:OFF /d /c ""{c}""\')\n', 1),
+    ('def f(c):\n    say("run cmd /c yourself")\n    say(f"cmd says {c}")\n', 0),
+    ('def f():\n    run([find("powershell"), "-NoProfile", "-Command", "Get-Date"])\n', 0),
     ('def f(c):\n    subprocess.run(c, shell=True)\n', 1),
     ('def f(c):\n    shlex.split(c, posix=sys.platform != "win32")\n', 1),
     ('def f(c):\n    shlex.split(c, posix=False)\n', 1),
