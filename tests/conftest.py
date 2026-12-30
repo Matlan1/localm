@@ -1037,7 +1037,9 @@ def _reset_http_server_state():
     after every test, so a named engine from one test's create_app() call can
     never be read back by _resolve_unnamed_model_name() in a later test that
     never named an engine of its own. Clears _gui_mounted_live too, which
-    mount_gui_surface() sets and a restart hands on in the environment."""
+    mount_gui_surface() sets and a restart hands on in the environment, and puts
+    _engine_factory back to the default after the test: switch_engine() keeps the
+    factory it is given for later loads."""
     from localm.inference import http_server as hs
     hs._gui_mounted_live = False
     hs._default_model_name = None
@@ -1048,6 +1050,7 @@ def _reset_http_server_state():
     hs._default_model_name = None
     hs._active_model_name = None
     hs._last_active_model_name = None
+    hs._engine_factory = hs._default_engine_factory
 
 
 @pytest.fixture(autouse=True)
