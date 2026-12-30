@@ -243,7 +243,8 @@ them.
 A task may take 40 steps, called turns. Then the agent asks whether to go on. Change the limit with `--max-turns` or **Max turns**;
 0 means no limit.
 
-When the conversation no longer fits the model's context window, the agent summarises the older part. Your current request and the
+When the conversation no longer fits the model's context window, the agent first takes the line numbers out of files it read, then
+leaves out old tool results, and last summarises the older part. Your current request and the
 list of changed files are kept. `/compact` does it earlier. If this happens often, give the model a larger window, see
 [model tuning](model-tuning.md).
 

@@ -40,6 +40,7 @@ from .. import data_guard as _data_guard
 from localm import textfile
 from ..indexer import _SKIP_DIRS, _TEXT_EXTS
 from ..languages import endings as _endings
+from ..line_numbers import NUMBERED
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
@@ -536,7 +537,6 @@ def _truncation_note(first: int, last: int, total_lines: int) -> str:
             f"offset={first}, limit=<lines>), or grep for what you need]")
 
 
-_NUMBERED = "\n[LocaLM put a number and a tab before each line; the file itself has neither.]"
 
 
 def _shown_text(text: str, first_line: int, total_lines: int, budget: int) -> tuple[str, bool]:
@@ -615,7 +615,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         range_label = f"{start}-{end} of {total_lines}"
         return ToolResult(
             ok=True,
-            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>" + _NUMBERED
+            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>" + NUMBERED
                     + _read_syntax_note(p, raw, rel)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
@@ -625,7 +625,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
     output, trunc = _shown_text(raw, 1, total_lines, budget)
     return ToolResult(
         ok=True,
-        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>" + _NUMBERED * bool(raw)
+        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>" + NUMBERED * bool(raw)
                 + _read_syntax_note(p, raw, rel)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,

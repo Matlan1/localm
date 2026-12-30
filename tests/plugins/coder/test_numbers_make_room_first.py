@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The line numbers of reads go before anything the model has read does: with them a conversation keeps every answer that it
+would keep without them, and only the numbers go, never a word of a file."""
+
+from __future__ import annotations
+
+import pytest
+
+from localm.plugins.coder.agent.context import _DROPPED_OUTPUT_MARK
+from localm.plugins.coder.line_numbers import NUMBERED, without_numbers
+from localm.plugins.coder.tools import tool_read_file
+from tests.plugins.coder.test_compaction_policy import _agent, _Backend, home, proj  # noqa: F401
+
+_GONE = "[LocaLM took the line numbers out of this to save room. grep and outline_file give them.]"
+
+
+def _answer(cwd, name, **part):
+    return f'<tool_result name="read_file" status="ok">\n{tool_read_file(cwd, name, **part).output}\n</tool_result>'
+
+
+def _text(message):
+    return message.split("<content>\n", 1)[1].split(f"\n</content>\n{_GONE}")[0]
+
+
+@pytest.mark.parametrize("text, part", [
+    ("a\n\nb\n", {}), ("a\nb", {}), ("one\n", {}), ("1\tAnna\n2\tBen\n", {}), ("x\n5\tx\n3\ty\n", {}), ("a\n7: b\n    9: c\n", {}),
+    ("</lines>\n<content>\n1\tz\n</content>\n", {}), ("a\x0cb\nc\n", {}), ("a\nb\n9\tc\nd\n", {"offset": 3}), ("1\tAnna" + NUMBERED + "\n2\tBen\n", {})],
+    ids=["empty line", "no line end", "one line", "own numbers", "own numbers in no order", "other signs", "tags", "form feed", "from the middle", "our own sentence"])
+def test_only_the_numbers_go_and_no_line_moves(tmp_path, text, part):
+    (tmp_path / "f.txt").write_text(text, encoding="utf-8", newline="\n")
+    shown = _answer(tmp_path, "f.txt", **part)
+    bare = without_numbers(shown)
+    assert _text(bare) == "\n".join(text.split("\n")[part.get("offset", 1) - 1:])
+    assert without_numbers(bare) == bare and shown.count("\n") == bare.count("\n")
+
+
+def test_a_cut_read_loses_the_numbers_on_both_sides_and_keeps_those_of_the_file(tmp_path):
+    lines = [f"{n}\tid {n} ".ljust(40, "q") for n in range(1, 3001)]
+    (tmp_path / "f.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    begin, end = _text(without_numbers(_answer(tmp_path, "f.txt"))).split("\n\n... [")
+    assert begin.split("\n")[:-1] == lines[:begin.count("\n")]
+    end = end.split("] ...\n\n")[1].split("\n[file truncated")[0].split("\n")[:-1]
+    assert len(end) > 20 and end == lines[-len(end):]
+
+
+def test_reads_beside_other_answers_and_a_text_without_a_read(tmp_path):
+    (tmp_path / "f.txt").write_text("a\nb\n", encoding="utf-8")
+    read = _answer(tmp_path, "f.txt")
+    bare = without_numbers(f"  12: x\n{read}\n\n{read}\n\n  13: y")
+    assert bare.startswith("  12: x\n") and bare.endswith("\n\n  13: y") and bare.count(_GONE) == 2 and NUMBERED not in bare
+    assert without_numbers("1\ta\n2\tb\n") == "1\ta\n2\tb\n"
+
+
+def _conversation(proj, window, numbers, files=9):  # noqa: F811
+    agent = _agent(proj, _Backend(window))
+    for i in range(files):
+        (proj / f"m{i}.py").write_text("".join(f"def f{n}(a, b):  # {i}\n    return a + b * {n}\n" for n in range(50)), encoding="utf-8")
+        answer = _answer(proj, f"m{i}.py")
+        agent._messages.append({"role": "assistant", "content": f'<tool_call>\n{{"name": "read_file", "args": {{"path": "m{i}.py"}}}}\n</tool_call>'})
+        agent._messages.append({"role": "user", "content": answer if numbers else without_numbers(answer, say=False)})
+    return agent
+
+
+def _kept(agent):
+    return [i for i, m in enumerate(agent._messages) if "return a + b" in m["content"] and _DROPPED_OUTPUT_MARK not in m["content"]]
+
+
+def test_no_answer_goes_earlier_than_without_the_numbers(proj, home):  # noqa: F811
+    size = [_conversation(proj, 10 ** 6, numbers)._prompt_tokens_now() for numbers in (False, True)]
+    seen = set()
+    for window in range(int(size[0] * 1.1), int(size[1] * 1.4), 60):
+        without, with_them = (_conversation(proj, window, numbers) for numbers in (False, True))
+        for agent in (without, with_them):
+            agent._maybe_compact(interactive=False)
+        assert _kept(with_them) == _kept(without), window
+        seen.add((len(_kept(with_them)), sum(NUMBERED in m["content"] for m in with_them._messages)))
+    assert {kept for kept, _ in seen} == {1, 9} and (9, 9) in seen and (9, 0) in seen
+    assert any(0 < numbered < 9 for _, numbered in seen), "the newest reads keep their numbers while that is enough"
+
+
+def test_the_newest_reads_keep_their_numbers_and_the_person_is_told(proj, home):  # noqa: F811
+    need = _conversation(proj, 10 ** 6, True)._prompt_tokens_now()
+    window = next(w for w in range(need, need * 2, 20) if _conversation(proj, w, True)._compaction_bounds(w)[0] >= need - 60)
+    agent = _conversation(proj, window, True)
+    agent._maybe_compact(interactive=False)
+    numbered = [NUMBERED in agent._messages[i]["content"] for i in _kept(agent)]
+    assert len(numbered) == 9 and numbered == sorted(numbered) and True in numbered and False in numbered
+    said = [e["text"] for e in agent.events if e["type"] == "info" and "Took the line numbers out of" in e["text"]]
+    assert said == [f"Took the line numbers out of {numbered.count(False)} earlier message(s) with files to free space."]
+
+
+def test_an_attached_file_loses_its_numbers_and_what_the_person_typed_stays(proj, home):  # noqa: F811
+    agent = _conversation(proj, 16384, True, files=1)
+    typed, pasted = "Look at @m0.py please", _answer(proj, "m0.py")
+    attached = typed + "\n<attached_file path=\"m0.py\">\n" + tool_read_file(proj, "m0.py").output + "\n</attached_file>"
+    agent._messages = [{"role": "user", "content": attached, "said": [typed]}, {"role": "user", "content": pasted, "said": [pasted]}]
+    assert not agent._take_numbers_out(high=1, window=16384)
+    first, second = agent._messages
+    assert NUMBERED not in first["content"] and first["content"].startswith(typed) and first["said"] == [typed]
+    assert second == {"role": "user", "content": pasted, "said": [pasted]}
+
+
+def test_a_conversation_a_cloud_model_keeps_a_record_of_is_left_alone(proj, home):  # noqa: F811
+    agent = _conversation(proj, 16384, True, files=2)
+    before = [dict(m) for m in agent._messages]
+    agent._provider_record = lambda: object()
+    assert not agent._take_numbers_out(high=1, window=16384) and agent._messages == before

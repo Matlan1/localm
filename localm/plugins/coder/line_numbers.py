@@ -13,6 +13,9 @@ NUMBERING = frozenset({"grep", "read_output", "edit_file", "edit_files", "patch_
 _FORM = re.compile(r"( *)(\d{1,7})(\t|: )(.*)")
 # A file as read_file shows it, also to a sub-agent and where a person attached it.
 _READ = "</lines>\n<content>\n"
+NUMBERED = "\n[LocaLM put a number and a tab before each line; the file itself has neither.]"      # behind such a read
+_WITHOUT = "\n[LocaLM took the line numbers out of this to save room. grep and outline_file give them.]"
+_AFTER_A_CUT = re.compile(r"\n\[file truncated - lines \d+-(\d+) of \d+ are missing ")
 _COUNTED = re.compile(r"\d+\b")
 _LIKE = 0.5             # from this likeness on (1 is the same) a line is a changed form of another
 _COMPARED = 80          # characters of a line that are compared
@@ -90,6 +93,28 @@ def taken_off(text: str) -> Optional[str]:
     if len(read) < max(2, len(lines)) or any(one.number != read[0].number + n for n, one in enumerate(read)):
         return None
     return "\n".join([one.text for one in read] + ([] if end is None else [end]))
+
+
+def without_numbers(message: str, say: bool = True) -> str:
+    """*message* with the reads in it as the files have them: each line without the number read_file put before it, and with
+    *say* a sentence that says so. The numbers in the text of a file stay."""
+    end = "\n</content>"
+    *reads, rest = message.split(end + NUMBERED)
+    for at, part in enumerate(reads):
+        before, frame, body = part.rpartition(_READ)
+        lines, cut = body.split("\n"), _AFTER_A_CUT.findall(body)
+        first = _read(lines[0]) if frame else None
+        if first is None:
+            reads[at] += end + NUMBERED
+            continue
+        due, behind = first.number, int(cut[-1]) + 1 if cut else 0
+        for n, line in enumerate(lines):
+            one = _read(line)
+            if one and line.startswith(f"{one.number}\t") and one.number in (due, behind):
+                lines[n], due = one.text, one.number + 1
+        reads[at] = before + frame + "\n".join(lines) + end + _WITHOUT
+    bare = "".join(reads) + rest
+    return bare if say else bare.replace(end + _WITHOUT, end)
 
 
 def left_in(before: str, after: str, shown: Callable[[], Shown]) -> str:

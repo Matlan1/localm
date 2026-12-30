@@ -1252,6 +1252,34 @@ class _ContextMixin:
             self._usage_base = None
         return dropped
 
+    def _take_numbers_out(self, high: int, window: int) -> bool:
+        """Take the line numbers out of the reads in the conversation (``line_numbers.without_numbers``): first out of all but
+        the newest that fit ``_COMPACT_KEEP_OUTPUT_RATIO`` of the window, then out of those too, then the sentence that says so.
+        True as soon as the expected prompt is at most *high* tokens. A message whose own typed text holds a read, and a conversation a cloud model keeps
+        its own record of, stay as they are."""
+        from localm.inference.compact import token_meter
+        from ..line_numbers import without_numbers
+        if self._provider_record() is not None:
+            return False
+        measure, taken = token_meter(), set()
+        for keep, say in ((int(window * _COMPACT_KEEP_OUTPUT_RATIO), True), (0, True), (0, False)):
+            used = 0
+            for i in range(len(self._messages) - 1, -1, -1):
+                m = self._messages[i]
+                content = m.get("content", "")
+                if (m.get("role") != "user" or not isinstance(content, str) or "\n[LocaLM " not in content
+                        or any("\n[LocaLM " in str(text) for text in m.get("said") or ())):
+                    continue
+                used += measure(content)
+                if used > keep and (bare := without_numbers(content, say)) != content:
+                    self._messages[i] = {**m, "content": bare}
+                    self._usage_base = None
+                    taken.add(i)
+            if taken and self._prompt_tokens_now() <= high:
+                self._compaction_say(f"Took the line numbers out of {len(taken)} earlier message(s) with files to free space.")
+                return True
+        return False
+
     def _compact_to(self, target_tokens: int, window: int, *, summarise: bool = True) -> bool:
         """Bring the expected prompt down to *target_tokens* in a *window*-token
         context: first drop old tool output (keeping the newest that fits
@@ -2046,6 +2074,9 @@ ws     ::= [ \t\n\r]*
                     if prompt <= high:
                         self._compact_futile = False
                         return
+            if self._take_numbers_out(high, window):
+                self._compact_futile = False
+                return
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
         expected = self._prompt_tokens_now()
