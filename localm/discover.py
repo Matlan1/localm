@@ -3240,6 +3240,15 @@ def settle_gpu_choice() -> None:
     gpu_choice.settle(_cards_by_number, (_native_backend_ggml_names(), ids), lambda: _ids_by_number(ids))
 
 
+def cards_to_choose() -> list:
+    """``[{"number", "name", "total"?}]`` of the cards that are there, in the numbers of the settings; []
+    when they cannot be told now. Asks the driver or the runtime."""
+    names = _cards_by_number() or {}
+    gpus = (native_gpu_devices() or []) if _native_gpu_index_space_is_opaque() else listed_gpus()
+    return [{"number": g["index"], "name": names[g["index"]], **({"total": g["total"]} if g.get("total") else {})}
+            for g in gpus if g.get("index") in names]
+
+
 def missing_cards_refusal() -> Optional[str]:
     """The sentence a load is refused with when every card the person chose is missing
     (``gpu_choice.refusal``), None when one is there, none was chosen or the cards cannot be told now.

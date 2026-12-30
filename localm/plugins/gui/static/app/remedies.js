@@ -50,6 +50,10 @@ export const REMEDIES = {
   "list": [
     { "to": "said.noRoomForPackages", "says": [
       "The disk of localm's data folder needs {need} of free space and has {free}. Nothing was downloaded"] },
+    { "to": "said.cardMissing", "says": [
+      "Your chosen graphics card is missing: {any}. Nothing was started on another card"] },
+    { "to": "said.cardsMissing", "says": [
+      "Your chosen graphics cards are missing: {any}. Nothing was started on another card"] },
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
       "Re-provision a backend that fits: localm setup-llama --backend vulkan --force (any GPU, no vendor toolkit) localm setup-llama --backend cpu --force (no GPU) localm setup-llama --backend cuda --force (NVIDIA) localm setup-llama --backend amd-rocm --force (AMD gfx103X, Windows)"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
