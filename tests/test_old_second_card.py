@@ -978,7 +978,7 @@ _LOAD_SAVED = {
     "_vram_info_from", "vram_capacity", "split_device_count", "applied_split_device_count",
     "gpu_split_shortfall", "resolve_preferred_device", "listed_gpu_order", "torch_cards",
     "visible_device_order", "comfy_gpu_option", "plan_media_placement", "comfy_env", "media_card",
-    "missing_cards"}
+    "missing_cards", "unusable_choice_refusal", "implicit_split_capacity"}
 
 #: Every place that may read a GPU choice as it is saved, and why; a file or one function of it.
 _MAY_READ_SAVED = {
@@ -993,6 +993,7 @@ _MAY_READ_SAVED = {
     "discover.py::media_card": "the media engines, whose own cards without code it takes out",
     "discover.py::in_torch_numbers": "is given the settings",
     "discover.py::missing_cards": "names what the settings chose",
+    "discover.py::unusable_choice_refusal": "names what the settings chose",
     "card_use.py::choice": "compares what was chosen",
     "discover.py::listed_gpu_order": "the wording of a warning",
     "discover.py::torch_cards": "PyTorch",
