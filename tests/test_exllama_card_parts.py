@@ -106,6 +106,8 @@ def test_an_exl2_layer_needs_room_to_be_unpacked():
     assert card_parts.unpacked_bytes(model.modules[1], files) == 0
     assert card_parts.plan(model, files, [7200 * MIB] * 2, [1, 1])[0] is not None
     assert card_parts.plan(model, files, [6200 * MIB] * 2, [1, 1])[0] is None
+    cards, _note = card_parts.plan(model, files, [8400 * MIB, 6400 * MIB], [1, 1])
+    assert cards[1:-2] == [0] * 5 + [1] * 3
 
 
 @pytest.mark.parametrize("sizes, parts, cards", [
@@ -270,6 +272,7 @@ def test_the_worker_hands_the_room_and_the_shares_to_the_load(monkeypatch, tmp_p
     seen = []
     torch = MagicMock()
     torch.version.hip = None
+    torch.cuda.get_device_name.return_value = "RTX A4000"
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "transformers", MagicMock())
     monkeypatch.setattr("localm.inference.backends._hf_worker._template_of_last_resort", lambda *a: None)
