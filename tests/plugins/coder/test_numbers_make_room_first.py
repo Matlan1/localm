@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from localm.plugins.coder.agent.context import _DROPPED_OUTPUT_MARK
-from localm.plugins.coder.line_numbers import NUMBERED, without_numbers
+from localm.plugins.coder.line_numbers import NO_NUMBERS, NUMBERED, without_numbers
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.tools import tool_read_file
 from tests.plugins.coder.test_compaction_policy import _agent, _Backend, home, proj  # noqa: F401
@@ -169,13 +169,42 @@ def test_files_read_after_the_numbers_went_are_shown_as_they_are(proj, home):  #
     agent._take_numbers_out(high=1, window=10 ** 6)
     whole, part = _read(agent, "own.txt"), _read(agent, "own.txt", offset=2, limit=1)
     assert "<content>\n1\tAnna\n2\tBen\n3\tCy\n\n</content>" in whole and "<content>\n2\tBen\n\n</content>" in part
-    assert "[LocaLM " not in whole + part
+    assert "[LocaLM " not in whole + part and NO_NUMBERS in part and NO_NUMBERS not in whole
+
+
+def test_a_read_without_numbers_shows_as_much_of_a_file_as_its_room_holds(tmp_path, monkeypatch):
+    lines = [f"    total_{n} = item_{n} + tax" for n in range(1, 241)]
+    text = "\n".join(lines) + "\n"
+    (tmp_path / "f.py").write_text(text, encoding="utf-8", newline="\n")
+    monkeypatch.setattr("localm.plugins.coder.tools.files._read_budget", lambda: len(text))
+    assert tool_read_file(tmp_path, "f.py").truncated
+    bare = tool_read_file(tmp_path, "f.py", _numbered=False)
+    assert not bare.truncated and f"<content>\n{text}\n</content>{NO_NUMBERS}" in bare.output
+    monkeypatch.setattr("localm.plugins.coder.tools.files._read_budget", lambda: 3000)
+    begin, end = tool_read_file(tmp_path, "f.py", _numbered=False).output.split("<content>\n")[1].split("\n\n... [")
+    end = end.split("] ...\n\n")[1].split("\n[file truncated - lines ")
+    kept = end[0].rstrip("\n").split("\n")
+    assert len(begin) == 1500 and text.startswith(begin) and kept == lines[-len(kept):] and 1400 < len(end[0]) <= 1500
+    first, last = map(int, end[1].split(" of ")[0].split("-"))
+    assert first == begin.count("\n") + 1 and last == 240 - len(kept)
+    (tmp_path / "one.txt").write_text("x" * 5000, encoding="utf-8")
+    one = tool_read_file(tmp_path, "one.txt", _numbered=False).output
+    assert one.count("x" * 1500) == 2 and "lines 1-1 of 1 are missing" in one
 
 
 def test_reads_have_numbers_while_there_is_room(proj, home):  # noqa: F811
     agent = _conversation(proj, 10 ** 6, True, files=2)
     agent._maybe_compact(interactive=False)
     assert NUMBERED in _read(agent, "m1.py")
+
+
+def test_a_conversation_saved_after_the_numbers_went_goes_on_without(proj, home):  # noqa: F811
+    agent = _conversation(proj, 10 ** 6, True, files=2)
+    agent._take_numbers_out(high=1, window=10 ** 6)
+    assert agent.save_checkpoint()
+    later = _agent(proj, _Backend(10 ** 6))
+    later.resume_checkpoint(later.load_checkpoint())
+    assert NUMBERED not in _read(later, "m1.py")
 
 
 @pytest.mark.parametrize("begin", [lambda agent: agent.reset(), lambda agent: agent.resume_checkpoint({"messages": []})], ids=["cleared", "resumed"])
@@ -187,11 +216,15 @@ def test_another_conversation_begins_with_numbers(proj, home, begin):  # noqa: F
     assert NUMBERED in _read(agent, "m1.py")
 
 
-def test_a_file_read_again_without_numbers_is_known(proj, home):  # noqa: F811
+@pytest.mark.parametrize("first", ["before", "after"])
+def test_a_file_read_again_without_numbers_is_known(proj, home, first):  # noqa: F811
     (proj / "long.py").write_text("".join(f"value_{n} = {n}  # a line of a long file\n" for n in range(180)), encoding="utf-8")
     agent = _conversation(proj, 10 ** 6, True, files=1)
+    if first == "before":
+        agent._messages.append({"role": "user", "content": _read(agent, "long.py")})
     agent._take_numbers_out(high=1, window=10 ** 6)
-    agent._messages.append({"role": "user", "content": _read(agent, "long.py")})
+    if first == "after":
+        agent._messages.append({"role": "user", "content": _read(agent, "long.py")})
     again = _read(agent, "long.py")
     assert "is unchanged since you read it" in again and "value_90 = 90" not in again
 

@@ -14,6 +14,8 @@ _FORM = re.compile(r"( *)(\d{1,7})(\t|: )(.*)")
 # A file as read_file shows it, also to a sub-agent and where a person attached it.
 _READ = "</lines>\n<content>\n"
 NUMBERED = "\n[LocaLM put a number and a tab before each line; the file itself has neither.]"      # behind such a read
+NO_NUMBERS = ("\n[The lines above carry no numbers. For line numbers call outline_file(path): it gives the first and last "
+              "line of each declaration; grep gives those of a text.]")               # behind a read without them
 _WITHOUT = "\n[LocaLM took the line numbers out of this to save room. grep and outline_file give them.]"
 _AFTER_A_CUT = re.compile(r"\n\[file truncated - lines \d+-(\d+) of \d+ are missing ")
 _ELIDED = "chars of tool output elided to save context"          # in the line where agent/context.py cuts a long answer

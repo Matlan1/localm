@@ -2190,6 +2190,8 @@ class _ExecutionMixin:
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
             args["_overlay"] = self._patch_overlay if self.patch_mode else None
+        if call.name == "read_file":
+            args["_numbered"] = not self._numbers_out
         # With a scope, a tool that gathers files leaves out what lies outside.
         if call.name in _SCOPE_FILTERING_TOOLS or call.name == "read_env":
             args["_allowed"] = self._scope_filter()
@@ -2265,9 +2267,6 @@ class _ExecutionMixin:
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)
-            if self._numbers_out:
-                from ..line_numbers import without_numbers
-                result = dataclasses.replace(result, output=without_numbers(result.output, say=False))
         for ran_call, ran in [(dataclasses.replace(call, args=args), run) for args, run in result.runs] or [(call, result)]:
             self._note_test_run(ran_call, ran, duration_s, began)
 
@@ -2365,11 +2364,11 @@ class _ExecutionMixin:
             return result
         seen = self.__dict__.setdefault("_reads_seen", {})
         earlier = seen.get(key)
-        from ..line_numbers import without_numbers
-        block = f">\n{result.output}\n</tool_result>"
-        blocks = {block, without_numbers(block), without_numbers(block, say=False)}
-        if earlier is None or earlier[0] != result.output or not any(
-                any(one in text for one in blocks) and '<tool_result name="read_file"' in text
+        from ..line_numbers import NO_NUMBERS, without_numbers
+        def bare(text: str) -> str: return without_numbers(text, say=False).replace(NO_NUMBERS, "")
+        block = bare(f">\n{result.output}\n</tool_result>")
+        if earlier is None or bare(earlier[0]) != bare(result.output) or not any(
+                '<tool_result name="read_file"' in text and block in bare(text)
                 for text in (str(m.get("content", "")) for m in self._messages
                              if m.get("role") == "user")):
             seen[key] = (result.output, self._turns)

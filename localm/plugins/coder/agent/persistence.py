@@ -757,6 +757,8 @@ class _PersistenceMixin:
             "nothing_to_learn": self._nothing_to_learn,
             # Outside content was read. An older checkpoint restores as "yes".
             "read_outside": self._read_outside,
+            # Line numbers were taken out. An older checkpoint restores as "no".
+            "numbers_out": self._numbers_out,
             # The tools search_tools activated, so a resumed native-tools session
             # declares the schemas its restored conversation already relies on.
             "activated_tools": sorted(getattr(self, "_activated_tools", ())),
@@ -963,7 +965,7 @@ class _PersistenceMixin:
         self._compact_futile = False
         self._server_compacted = False
         self._usage_base = None
-        self._numbers_out = False
+        self._numbers_out = data.get("numbers_out") is True
 
     def _restore_record(self, raw) -> None:
         """Restore the provider's record from a checkpoint. A record of another
