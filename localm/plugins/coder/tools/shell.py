@@ -1705,12 +1705,14 @@ _JEST_FILTER = str(Path(__file__).with_name("jest_filter.cjs"))
 def _jest_stays(cwd: Path, words: Sequence[str]) -> list[str]:
     """``--filter`` with ``jest_filter.cjs``, which keeps the tests in the project *cwd*, when the arguments *words* of jest
     name a configuration outside it: jest looks for tests from the folder of its configuration. Nothing beside a filter of
-    their own, or when Windows cannot pass the path of the file on: one with ``%``."""
-    if any(word.split("=")[0] == "--filter" for word in words) or sys.platform == "win32" and "%" in _JEST_FILTER:
-        return []
-    named = re.findall(r"(?:^|\n)(?:-c|--config)(?:=|\n)(.+)", "\n".join(words))
-    outside = any(not (cwd / place).parent.resolve().is_relative_to(cwd.resolve()) for place in named)
-    return [f"--filter={_JEST_FILTER}"] if outside else []
+    the call, the test script or that configuration, or when Windows cannot pass the path of the file on: one with ``%``."""
+    named = [cwd / place for place in re.findall(r"(?:^|\n)(?:-c|--config)(?:=|\n)(.+)", "\n".join(words))]
+    outside = [file for file in named if not file.parent.resolve().is_relative_to(cwd.resolve())]
+    own = "--filter" in " ".join([*words, _js_test_script(cwd) or ""])
+    for file in outside:
+        with contextlib.suppress(OSError):
+            own = own or bool(re.search(r"\bfilter[\"']?\s*:", file.read_text(encoding="utf-8", errors="replace")))
+    return [] if own or not outside or sys.platform == "win32" and "%" in _JEST_FILTER else [f"--filter={_JEST_FILTER}"]
 
 
 def _go_path_args(cwd: Path, path: str, extra_args: str) -> list[str]:
@@ -2060,6 +2062,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         caller_args += picks
     if program == "js" and _runner_of(cmd, cwd)[1] == "jest":
         caller_args = _jest_stays(cwd, caller_args) + caller_args
+        variables = {**(variables or {}), "LOCALM_JEST_PROJECT": str(cwd.resolve())}
     # Appended through one place, because npm drops flag-shaped arguments that
     # do not follow its `--` separator (see _append_caller_args).
     cmd = _append_caller_args(cmd, caller_args)

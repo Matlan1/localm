@@ -762,6 +762,26 @@ def test_jest_keeps_to_the_project_with_a_configuration_outside_it(tmp_path, pro
     assert programs.ran[0][0] == ["test", "--", "--passWithNoTests", *([f"--filter={shell._JEST_FILTER}"] if kept else []), *extra.split()]
 
 
+def test_a_filter_of_the_project_stays(tmp_path, programs):
+    app = _put(tmp_path / "app", _js("jest --filter=./own.js"))
+    shell.tool_run_tests(app, extra_args="--config ../jest.config.js")
+    _put(app, _js("jest"))
+    _put(tmp_path, {"jest.config.js": "module.exports = {filter: './own.js'}", "plain.config.js": "module.exports = {rootDir: '.'}"})
+    for file in ("jest.config.js", "plain.config.js"):
+        shell.tool_run_tests(app, extra_args=f"--config ../{file}")
+    assert [f"--filter={shell._JEST_FILTER}" in ran[0] for ran in programs.ran] == [False, False, True]
+
+
+def test_the_filter_is_told_the_project(tmp_path, monkeypatch):
+    told = []
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    monkeypatch.setattr(shell, "run_subprocess", lambda argv, cwd, env=None, **_: told.append(env) or SubprocessResult(
+        ok=True, returncode=0, stdout="", stderr=""))
+    app = _put(tmp_path / "app", _js("jest"))
+    shell.tool_run_tests(app, extra_args="--config ../jest.config.js")
+    assert told[0]["LOCALM_JEST_PROJECT"] == str(app.resolve())
+
+
 def test_other_test_tools_get_no_filter(tmp_path, programs):
     shell.tool_run_tests(_put(tmp_path / "app", _js("vitest run")), extra_args="--config ../vitest.config.js")
     assert not [word for word in programs.ran[0][0] if word.startswith("--filter")]
@@ -782,6 +802,6 @@ def test_the_filter_keeps_the_tests_of_the_folder_jest_runs_in(tmp_path):
     files = [app / "a.test.js", app / "..x" / "deep.test.js", tmp_path / "beside.test.js", tmp_path / "app2" / "b.test.js"]
     ask = "const f = require(process.argv[1]); console.log(JSON.stringify(f(process.argv.slice(2)).filtered))"
     done = subprocess.run([shutil.which("node"), "-e", ask, shell._JEST_FILTER, *map(str, (file.resolve() for file in files))],
-                          cwd=app, capture_output=True, text=True, timeout=60, check=True)
+                          cwd=tmp_path, env={**os.environ, "LOCALM_JEST_PROJECT": str(app)}, capture_output=True, text=True, timeout=60, check=True)
     kept = [str(file.resolve()) for file in files[:2]]
     assert json.loads(done.stdout) == [*kept, *({"test": path} for path in kept)]
