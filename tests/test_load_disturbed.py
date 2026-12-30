@@ -37,7 +37,7 @@ def load(computer, tmp_path, monkeypatch):  # noqa: F811
         pc = computer(free, cfg=cfg, **box)
         monkeypatch.setattr(pc, "sent", [], raising=False)
         monkeypatch.setattr(pc, "said", [], raising=False)
-        monkeypatch.setattr(pc, "hints", 0, raising=False)
+        pc.hints = pc.plans = 0
         backend = GgufBackend(str(_gguf(tmp_path / "m.gguf", "llama")), n_gpu_layers=99, n_ctx=512)
         turns = iter(what)
 
@@ -46,6 +46,7 @@ def load(computer, tmp_path, monkeypatch):  # noqa: F811
             return (both if both is not None else backend._free_vram_bytes()) // MIB
 
         def layers():
+            pc.plans += 1
             return typed if typed is not None else min(32, free_now() // 250)
 
         def ceiling(**_):
@@ -96,7 +97,7 @@ def take(mib, card=0):
 def test_a_load_another_program_disturbs_is_planned_again_with_what_is_free_then(load, capsys, text, box):
     pc = load([8000], (take(3000), text), None, **box)
 
-    assert pc.failure is None and pc.backend.loaded
+    assert pc.failure is None and pc.backend._loaded and pc.plans == 2
     assert [p["n_gpu_layers"] for p in pc.sent] == [32, 20], "8000 and 5000 MiB in steps of 250"
     assert pc.said == ["page"] and pc.hints == 0
     assert "Another program took graphics memory while m.gguf was loading" in " ".join(capsys.readouterr().out.split())
@@ -125,7 +126,7 @@ def test_a_load_that_fails_for_something_else_is_not_made_again(load, what):
 
 def test_a_card_the_model_does_not_use_does_not_count(load):
     pc = load([8000, 8000], (take(5000, card=0), CONTEXT), cfg={"gpu_split_indices": [1]})
-    assert len(pc.sent) == 1 and isinstance(pc.failure, NotEnoughMemoryError)
+    assert len(pc.sent) == pc.plans == 1 and isinstance(pc.failure, NotEnoughMemoryError)
 
 
 def test_a_plan_that_stays_the_same_is_not_loaded_again(load):
@@ -150,7 +151,7 @@ def test_a_load_superseded_while_the_memory_settles_is_not_made_again(load):
         take(3000)(pc)
         cancel.set()
     pc = load([8000], (both, CONTEXT), cancel=cancel)
-    assert isinstance(pc.failure, ModelLoadCancelled) and len(pc.sent) == 1 and pc.said == []
+    assert isinstance(pc.failure, ModelLoadCancelled) and len(pc.sent) == pc.plans == 1 and pc.said == []
 
 
 @pytest.mark.parametrize("when", ["while the memory settles", "while the second load is planned"])
@@ -171,7 +172,7 @@ def test_a_model_unloaded_meanwhile_is_not_loaded_again(load, monkeypatch, when)
         else:
             monkeypatch.setattr(_disturbed, "time", SimpleNamespace(monotonic=and_unload, sleep=lambda s: None))
     pc = load([8000], (unloading, CONTEXT), None)
-    assert isinstance(pc.failure, ModelLoadCancelled) and len(pc.sent) == 1 and pc.said == [] and not pc.backend.loaded
+    assert isinstance(pc.failure, ModelLoadCancelled) and len(pc.sent) == 1 and pc.said == [] and not pc.backend._loaded
 
 
 def test_what_localm_loaded_itself_is_not_called_another_program(load, monkeypatch, caplog):
