@@ -4546,7 +4546,7 @@
   "settings.view.saveFailed": "Die Ansicht wurde auf dieser Seite geändert, konnte aber nicht gespeichert werden.",
   "settings.server.help": "Starten Sie LocaLM hier neu oder beenden Sie es, statt das Fenster einfach zu schließen. Beides entlädt zuerst das Modell. Nach „Server neu starten“ ist LocaLM automatisch wieder verfügbar; nach „LocaLM beenden“ starten Sie es wie gewohnt.",
   "settings.server.help.short": "LocaLM neu starten oder beenden; das Modell wird vorher entladen.",
-  "settings.server.restartBody": "LocaLM startet neu, mit demselben Befehl wie zuvor. Das geladene Modell wird entladen; danach lädt LocaLM ein Modell, wenn es das beim Start immer tut. Die Seite ist kurzzeitig nicht erreichbar und verbindet sich dann automatisch wieder.",
+  "settings.server.restartBody": "LocaLM startet neu, mit demselben Befehl wie zuvor. Die Seite ist kurz nicht erreichbar und verbindet sich dann von selbst wieder. Das jetzt geladene Modell wird danach wieder geladen.",
   "settings.server.restartButton": "Server neu starten",
   "settings.server.restartConfirm": "Neu starten",
   "settings.server.restartFailed": "Nicht neu gestartet: {message}",

@@ -4640,7 +4640,7 @@
   "settings.view.saveFailed": "La vista cambió en esta página, pero no se pudo guardar.",
   "settings.server.help": "Reinicia o cierra LocaLM aquí en lugar de cerrar solo la ventana. En ambos casos, el modelo se quita antes de la memoria. Con «Reiniciar servidor» vuelve solo; tras «Cerrar LocaLM», inícialo como siempre.",
   "settings.server.help.short": "Reinicia o cierra LocaLM; antes quita el modelo de la memoria.",
-  "settings.server.restartBody": "LocaLM se reinicia con el mismo comando que antes. El modelo cargado se quita de la memoria; después LocaLM carga un modelo si es lo que hace siempre al arrancar. La página no estará disponible un momento y luego se reconectará sola.",
+  "settings.server.restartBody": "LocaLM se reinicia con el mismo comando que antes. La página no estará disponible un momento y luego se reconectará sola. El modelo que está cargado ahora se vuelve a cargar.",
   "settings.server.restartButton": "Reiniciar servidor",
   "settings.server.restartConfirm": "Reiniciar",
   "settings.server.restartFailed": "No se pudo reiniciar: {message}",
