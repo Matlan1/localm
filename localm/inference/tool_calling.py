@@ -22,7 +22,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from localm.inference.gbnf import TOOL_CALL_TRIGGER, check_grammar_structure
 from localm.inference.json_schema_grammar import (
@@ -164,30 +164,40 @@ def tools_prompt(tools: list[Tool], choice: ToolChoice) -> str:
         "# Tools", "",
         "You may call one or more functions to assist with the user query.", "",
         "You are provided with function signatures within <tools></tools> XML tags:",
-        "<tools>",
-    ]
-    for t in tools:
-        fn: dict[str, Any] = {"name": t.name}
-        if t.description:
-            fn["description"] = t.description
-        fn["parameters"] = t.parameters
-        lines.append(json.dumps({"type": "function", "function": fn}, ensure_ascii=False))
-    lines += [
-        "</tools>", "",
+        *tool_lines(tools), "",
         "For each function call, return a json object with function name and arguments "
         "within <tool_call></tool_call> XML tags:",
         "<tool_call>",
         '{"name": <function-name>, "arguments": <args-json-object>}',
         "</tool_call>",
     ]
+    return "\n".join(lines + choice_lines(choice))
+
+
+def tool_lines(tools: list[Tool]) -> list[str]:
+    """*tools* one per line as JSON, between ``<tools>`` and ``</tools>``."""
+    lines = ["<tools>"]
+    for t in tools:
+        fn: dict[str, Any] = {"name": t.name}
+        if t.description:
+            fn["description"] = t.description
+        fn["parameters"] = t.parameters
+        lines.append(json.dumps({"type": "function", "function": fn}, ensure_ascii=False))
+    return [*lines, "</tools>"]
+
+
+def choice_lines(choice: ToolChoice) -> list[str]:
+    """The lines that tell the model it must call, for ``required`` or a named function."""
     if choice.kind == "required":
-        lines += ["", "You must call at least one of these functions; do not answer in plain text."]
-    elif choice.kind == "function":
-        lines += ["", f"You must call the function {choice.name}; do not answer in plain text."]
-    return "\n".join(lines)
+        return ["", "You must call at least one of these functions; do not answer in plain text."]
+    if choice.kind == "function":
+        return ["", f"You must call the function {choice.name}; do not answer in plain text."]
+    return []
 
 
 def _call_text(call: dict[str, Any]) -> str:
+    """An earlier *call* (an OpenAI ``tool_calls`` entry, or name and arguments) as the
+    model is asked to write one."""
     inner = call.get("function")
     fn: dict[str, Any] = inner if isinstance(inner, dict) else call
     name = fn.get("name", "")
@@ -216,16 +226,18 @@ def has_tool_history(messages: list[dict]) -> bool:
     return any(m.get("tool_calls") or m.get("role") == "tool" for m in messages)
 
 
-def render_messages(messages: list[dict], tools: list[Tool], choice: ToolChoice) -> list[dict]:
-    """*messages* with the tool description added to the system prompt and every
-    earlier call and tool result written as text. Messages without tool content
-    are passed through unchanged."""
+def render_messages(messages: list[dict], tools: list[Tool], choice: ToolChoice, *,
+                    prompt_of: Callable[[list[Tool], ToolChoice], str] = tools_prompt,
+                    write_call: Callable[[dict[str, Any]], str] = _call_text) -> list[dict]:
+    """*messages* with the tool description (*prompt_of*) added to the system prompt and
+    every earlier call (*write_call*) and tool result written as text. Messages without
+    tool content are passed through unchanged."""
     out: list[dict] = []
     for m in messages:
         role = m.get("role")
         if role == "assistant" and m.get("tool_calls"):
             text = _text_of(m.get("content"))
-            blocks = "\n".join(_call_text(c) for c in m["tool_calls"])
+            blocks = "\n".join(write_call(c) for c in m["tool_calls"])
             rendered = {k: v for k, v in m.items() if k not in ("tool_calls", "content")}
             rendered["content"] = compose(text, "\n", blocks) if text else blocks
             out.append(rendered)
@@ -243,7 +255,7 @@ def render_messages(messages: list[dict], tools: list[Tool], choice: ToolChoice)
     for m in out:
         m.pop("_tool_results", None)
     if tools and choice.kind != "none":
-        prompt = tools_prompt(tools, choice)
+        prompt = prompt_of(tools, choice)
         if out and out[0].get("role") == "system":
             first = dict(out[0])
             existing = _text_of(first.get("content"))
@@ -559,6 +571,7 @@ class ToolCallStream:
         self._buf = ""
         self._pos = 0           # stream offset of _buf[0]
         self._call_at = 0       # stream offset of the open call's opening tag
+        self._tag = OPEN_TAG    # that tag, "" when _buf still holds the opening
         self._in_call = False
         self._seen_text = False
         self._skip_ws = False
@@ -597,7 +610,7 @@ class ToolCallStream:
                 self._skip(end)
                 self._in_call = False
                 if call is None:
-                    self._text(events, self._call_at, self._pos, OPEN_TAG + body)
+                    self._text(events, self._call_at, self._pos, self._tag + body)
                     self._seen_text = True
                 else:
                     events.append(("call", call))
@@ -654,19 +667,20 @@ class ToolCallStream:
                         self._bare_checked = True
                     continue
                 self._bare_checked = True
-            start = self._buf.find(OPEN_TAG)
+            start, tag = self._opening()
             if start >= 0:
                 before = self._buf[:start]
                 if before:
                     self._text(events, self._pos, self._pos + start, before)
                     self._seen_text = True
                 self._call_at = self._pos + start
-                self._skip(start + len(OPEN_TAG))
+                self._skip(start + len(tag))
+                self._tag = tag
                 self._in_call = True
                 self._body = _JsonBody()
                 self._no_call_to = 0
                 continue
-            hold = _held_prefix(self._buf, OPEN_TAG)
+            hold = self._held()
             release = self._buf[:len(self._buf) - hold]
             if release:
                 self._text(events, self._pos, self._pos + len(release), release)
@@ -691,11 +705,20 @@ class ToolCallStream:
                 self.broken = call.broken
                 return [("call", call)]
             if not cut or self._name_in(rest):
-                self._text(events, self._call_at, self._pos, OPEN_TAG + rest)
+                self._text(events, self._call_at, self._pos, self._tag + rest)
             return events
         if rest and not self._skip_tag and not (self._skip_ws and not rest.strip()):
             self._text(events, rest_at, self._pos, rest)
         return events
+
+    def _opening(self) -> tuple[int, str]:
+        """``(index, tag)`` of the first call opening in the text held, the index -1
+        without one; *tag* is what is left out before the call is read."""
+        return self._buf.find(OPEN_TAG), OPEN_TAG
+
+    def _held(self) -> int:
+        """How many characters at the end of the text held may begin an opening."""
+        return _held_prefix(self._buf, OPEN_TAG)
 
     def _next_call(self) -> tuple[Optional[ParsedCall], int]:
         """``(call, end)`` of the open block: the call and the index its text ends at,

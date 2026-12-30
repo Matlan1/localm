@@ -117,7 +117,7 @@ const APP_SCRIPTS = [
   "client-log", "helpers", "watch", "i18n-en", "i18n", "remedies", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
   "setup-card", "start-notes", "models-sidebar",
   "samplers", "chat", "chat-thinking", "media-gallery", "native-models", "native-workflows", "comfy-card", "image-inputs", "workflow-fields", "bugreport-attachments", "cmdk", "table-fit", "settings-perf", "memory-window", "settings-views", "settings-simple", "search-services",
-  "coder-languages", "coder-steps", "schedule-answers", "coder", "slash", "init",
+  "coder-languages", "coder-steps", "schedule-answers", "coder", "slash", "handover", "init",
 ];
 
 /**

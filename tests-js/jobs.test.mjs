@@ -157,6 +157,23 @@ test("a job that may use the web says so", async () => {
   assert.doesNotMatch(other.textContent, /Uses the web/);
 });
 
+test("a result of a job that was answered without the web says so", async () => {
+  const results = [
+    { result_id: "r2", status: "ok", output: "without", error: null, finished: 1700003700, no_web: true },
+    { result_id: "r1", status: "ok", output: "with", error: null, finished: 1700003600 },
+  ];
+  const { win } = makeEnv({ results });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  win.document.querySelector('#view-jobs button[data-action="results"]').click();
+  await settle();
+  const [without, withWeb] = win.document.querySelectorAll("#view-jobs .job-result");
+  assert.match(without.textContent, /Answered without the web: the key of this job may not use it/);
+  assert.doesNotMatch(withWeb.textContent, /without the web/);
+});
+
 test("a scheduler_warning from the server shows above the jobs list", async () => {
   const { win } = makeEnv({ schedulerWarning: "RuntimeError: jobs.json unreadable" });
   const mod = await importJobs();

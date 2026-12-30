@@ -11,7 +11,7 @@ const SHELL = [
   "/", "/index.html", "/style.css",
   // GUI ES-module entry plus every app/* and pages/* module.
   "/app/main.js",
-  "/app/client-log.js", "/app/helpers.js", "/app/i18n-en.js", "/app/i18n.js", "/app/remedies.js", "/app/setup-card.js", "/app/start-notes.js",
+  "/app/client-log.js", "/app/handover.js", "/app/helpers.js", "/app/i18n-en.js", "/app/i18n.js", "/app/remedies.js", "/app/setup-card.js", "/app/start-notes.js",
   "/app/icons.js", "/app/picker.js", "/app/theme.js", "/app/watch.js",
   "/app/logo.js", "/app/tabs.js", "/app/models-sidebar.js", "/app/interrupted-pulls.js", "/app/chat.js", "/app/chat-thinking.js",
   "/app/cmdk.js", "/app/settings-perf.js", "/app/memory-window.js", "/app/settings-views.js", "/app/settings-simple.js", "/app/search-services.js", "/app/coder.js", "/app/coder-steps.js", "/app/coder-languages.js", "/app/schedule-answers.js",

@@ -1195,8 +1195,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         the runtime's memory breakdown asks for
         them (``_measured.read``); None where the breakdown does not describe the
         load: a CPU-only load, a diffusion model and a placement over several
-        GPUs, which the placement plan sizes per device."""
+        GPUs, which the placement plan sizes per device. The chosen GPUs are named, so that the
+        measuring process opens no other."""
         if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
+            return None
+        from localm.discover import GpuSplitConfigError, chosen_cards
+        try:
+            cards = chosen_cards(gpus=getattr(self, "_sizing_gpus", None) or None,
+                                 main_alone=self._MAIN_GPU_ALONE)
+        except GpuSplitConfigError:
             return None
         if self._load_path is None:
             self._use_repaired_copy()
@@ -1211,6 +1218,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             mtp_enabled=self.mtp_enabled,
             use_mmap=False,
         )
+        if cards:
+            params["gpu_devices"] = [{"slot": c["slot"], "device_id": c.get("device_id"),
+                                      "units": c.get("ratio") or 1} for c in cards]
         if n_ubatch:
             params["n_ubatch"] = int(n_ubatch)
         if self.adapters:
@@ -1251,7 +1261,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         #
         # Skipped for a CPU-only load (gpu_layers == 0): nothing is placed on a
         # GPU, and this would otherwise be the first VRAM touch of the process.
-        from localm.discover import GPU_PROBE_OK, list_gpus
+        from localm.discover import (GPU_PROBE_OK, chosen_cards, configured_split_placement,
+                                     default_split_main_gpu, fit_main_gpu, leading_card,
+                                     list_gpus, llama_settings,
+                                     load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
+                                     resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
+                                     single_gpu_index, single_gpu_placement)
 
         def _read_before():
             try:
@@ -1292,12 +1307,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # function-scoped imports so the resolvers stay patchable.
         # wait_for_inflight=True requires running off the event loop.
         from localm.config import load_config
-        from localm.discover import (chosen_cards, configured_split_placement,
-                                     default_split_main_gpu, fit_main_gpu, leading_card,
-                                     llama_settings, native_backend_has_gpu, shown_cards,
-                                     resolve_auto_split_ratios, resolve_gpu_split,
-                                     load_gpu_total as load_gpu_total_of,
-                                     single_gpu_index, single_gpu_placement)
         self._split_fit_note = ""
         self._fit_source_index = {}
         self.load_gpu_index = None

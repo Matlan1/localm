@@ -58,14 +58,15 @@ def _band(used, total) -> Optional[str]:
 def display_key(stats: dict) -> tuple:
     """The part of *stats* the status bar shows: CPU and GPU percent as whole
     numbers, RAM and VRAM as GB to one decimal, and the VRAM fullness band, for
-    the board and for each card of a multi-card board. Two readings with an
+    the board and for each card of a multi-card board, with its name and load. Two readings with an
     equal key render identically, so only a change of key is worth a frame."""
     cpu = stats.get("cpu") or {}
     ram = stats.get("ram") or {}
     gpu = stats.get("gpu") or {}
     vram = stats.get("vram") or {}
     devices = tuple(
-        (d.get("index"), _gib(d.get("used")), _gib(d.get("total")),
+        (d.get("index"), d.get("name"), _round_half_up(d.get("gpu_percent")),
+         _gib(d.get("used")), _gib(d.get("total")),
          _band(d.get("used"), d.get("total")))
         for d in (vram.get("devices") or ()) if isinstance(d, dict))
     return (
@@ -177,6 +178,20 @@ class LiveFeed:
             return False
         return True
 
+    def poke(self) -> None:
+        """Wake every connection without a new reading. Safe from any thread."""
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(self._wake_all)
+        except RuntimeError:
+            pass  # a closed loop: no connection is left to wake
+
+    def _wake_all(self) -> None:
+        for sub in list(self._subs):
+            sub.wake()
+
     def _kick_on_loop(self, reason: str) -> None:
         if not self._subs or self._kicked is None:
             return
@@ -260,3 +275,10 @@ def kick(reason: str) -> bool:
     shows. Safe from any thread; False when there is no feed or no tab."""
     feed = _feed
     return feed.kick(reason) if feed is not None else False
+
+
+def poke() -> None:
+    """Wake every connection of the installed feed. Safe from any thread."""
+    feed = _feed
+    if feed is not None:
+        feed.poke()

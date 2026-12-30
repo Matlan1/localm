@@ -2196,6 +2196,11 @@ class _ExecutionMixin:
         if call.name in (*_SHELL_EXEC_TOOLS, "fetch_url", "web_search", "generate_image") \
                 and self.mode == SessionMode.PRIVACY:
             args["_privacy"] = True
+        # A command run without asking downloads nothing through git unless the
+        # network mode is "allow".
+        if call.name == "run_shell":
+            from localm.netpolicy import network_mode
+            args["_offline_git"] = waived == "read_only" and network_mode() != "allow"
         # Which session a background job belongs to. Injected after the copy, so a
         # model-supplied "_owner" cannot attribute a job to another session. The
         # sibling spawn_agent_background needs no injection - it already receives
@@ -2244,6 +2249,8 @@ class _ExecutionMixin:
         except Exception as e:
             result = ToolResult.error(f"Tool error: {e}")
         duration_s = time.monotonic() - t_start
+        if args.get("_offline_git") and "git" in str(args.get("command", "")).lower():
+            result = self._with_objects_left_out(call, result)
         if finds_nothing and result.changes:
             result = ToolResult.error(
                 "search_replace changed nothing: the files changed while it ran. Send the call again.")
@@ -3697,15 +3704,41 @@ class _ExecutionMixin:
             return None
         return self.name or "sub-agent"
 
+    def _with_objects_left_out(self, call: ToolCall, result: ToolResult) -> ToolResult:
+        """*result* of a run_shell call run without downloads. When git says objects
+        of a partial clone were missing, the result says so and the same command asks
+        from now on."""
+        from ..tools.git import left_objects_out
+        if not left_objects_out(self.cwd, result.output):
+            return result
+        self.__dict__.setdefault("_needs_git_objects", set()).add(call.args.get("command"))
+        return result.noted(
+            "\n\n[git] This partial clone has not downloaded some objects this command needs, "
+            "and a command run without asking downloads none. The same command sent again "
+            "asks first.", "objects not downloaded")
+
     def _read_only_shell(self, call: ToolCall) -> bool:
         """Whether run_shell *call* is provably read-only inside the project and
         the project has not turned the shortcut off
-        (auto_allow_read_only_shell = false in .localcoder/config.toml)."""
+        (auto_allow_read_only_shell = false in .localcoder/config.toml). False also
+        for a command that was left without git objects before, and for a git
+        command that may download objects although the network mode is not
+        ``allow``."""
         command = call.args.get("command") if isinstance(call.args, dict) else None
         if not isinstance(command, str) or not all(
                 shell_guard.is_read_only(form, self.cwd)
                 for form in _executed_forms("run_shell", command)):
             return False
+        if command in getattr(self, "_needs_git_objects", ()):
+            return False
+        if "git" in command.lower():
+            from localm.netpolicy import network_mode
+            from ..tools.git import downloads_unasked, partial_clone
+            if downloads_unasked(self.cwd):
+                return False
+            # A redirected error output would hide that git left objects out.
+            if re.search(r"2>|&>|\|&|\*>", command) and network_mode() != "allow" and partial_clone(self.cwd):
+                return False
         from ..project_config import load_project_config
         try:
             setting = load_project_config(self.cwd).get("auto_allow_read_only_shell", True)

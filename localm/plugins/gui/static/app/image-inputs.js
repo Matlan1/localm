@@ -7,7 +7,7 @@
 
 "use strict";
 
-import { $, el, fetchImageURL, openModal, toast } from "./helpers.js";
+import { $, el, fetchImageURL, openModal, toast, pageHolds } from "./helpers.js";
 import { t } from "./i18n.js";
 
 const IIN_MAX_REFS = 4;
@@ -308,6 +308,7 @@ async function iinOpenMaskEditor({ base, mask, onDone }) {
 export function createImageInputs({ mountId, promptId, negativeId, inputId, denoiseId }) {
   const state = { base: null, mask: null, size: null, refs: [],
                   control: { model: "", image: null, strength: "", preprocess: "none" } };
+  pageHolds.push(() => !!(state.base || state.mask || state.refs.length || state.control.model));
   let data = null;
 
   const caps = () => (data && data.preview && data.preview.capabilities) || {};

@@ -347,7 +347,7 @@ only after you confirm, and only the file you confirmed.
 Before it installs an older version, LocaLM saves a copy of your data in `updates/` in the data folder. It holds settings, the model
 list, named keys, logins, jobs, memory, plugins, coding sessions and Knowledge collections, but not models or chats.
 
-The copy is limited to your user account. On a drive without permissions (FAT, exFAT) it is as readable as the data folder, and
+Only you can add files of such a copy to [Knowledge](rag.md). The copy is limited to your user account. On a drive without permissions (FAT, exFAT) it is as readable as the data folder, and
 LocaLM warns you.
 
 ### What is checked when LocaLM downloads programs

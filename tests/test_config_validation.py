@@ -471,7 +471,7 @@ class TestGpusCli:
             r = cli_runner.invoke(main, ["gpus"])
         assert r.exit_code == 0, r.output
         assert "(configured)" not in r.output
-        assert "nvidia-smi's" in r.output
+        assert "nvidia-smi numbers the GPUs its own way" in " ".join(r.output.split())
 
     def test_marks_the_configured_device(self, cli_runner):
         from localm.cli import main

@@ -2918,7 +2918,8 @@ class HFWorker:
                     elif ptype == "image_url" and self._supports_image:
                         from localm.inference.media import decode_image_url
                         img = decode_image_url(part["image_url"]["url"],
-                                               budget=image_budget)
+                                               budget=image_budget,
+                                               cancelled=cancel_event.is_set if cancel_event else None)
                         images.append(img)
                         parts.append({"type": "image"})
                     elif ptype == "input_audio" and self._supports_audio:
