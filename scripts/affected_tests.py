@@ -516,6 +516,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_shard.py": "lists the test files of a folder in tmp_path",
     "tests/test_tests_since.py": "reads run results with tests/_shard.py, which lists no folder for that",
     "tests/test_rollback_standalone.py": "lists the update backup folder of an install in tmp_path",
+    "tests/test_update_records_survive_a_cut_write.py": "loads scripts.rollback_update, whose listing reads the updates folder in tmp_path",
     "tests/test_update_watchdog.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_all_or_nothing.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_bugreport_email_redaction.py": "the report script lists home/logs, which is not tracked",
