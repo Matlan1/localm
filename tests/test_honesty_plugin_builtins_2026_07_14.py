@@ -176,14 +176,14 @@ def test_read_memory_distinguishes_absent_from_unreadable(tmp_path, monkeypatch)
     # Exists but unreadable -> raises OSError (NOT "")
     legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text("- a legacy fact\n", encoding="utf-8")
-    real_read = Path.read_text
+    real_read = Path.read_bytes
 
     def boom(self, *a, **k):
         if Path(self) == legacy:
             raise OSError("simulated unreadable legacy file")
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", boom)
+    monkeypatch.setattr(Path, "read_bytes", boom)
     with pytest.raises(OSError):
         plug._read_memory()
 
@@ -199,14 +199,14 @@ def test_unreadable_legacy_memory_not_marked_migrated(tmp_path, monkeypatch):
     legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text("- a legacy fact\n- another\n", encoding="utf-8")
 
-    real_read = Path.read_text
+    real_read = Path.read_bytes
 
     def boom(self, *a, **k):
         if Path(self) == legacy:
             raise OSError("simulated unreadable legacy file")
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", boom)
+    monkeypatch.setattr(Path, "read_bytes", boom)
 
     store = MemoryStore("owner", "chat", root=tmp_path / "mem")
     marker = store.path.with_suffix(".legacy-imported")
@@ -228,14 +228,14 @@ def test_rendered_text_tolerates_unreadable_legacy(tmp_path, monkeypatch):
     legacy = plug._legacy_memory_file()
     legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text("- x\n", encoding="utf-8")
-    real_read = Path.read_text
+    real_read = Path.read_bytes
 
     def boom(self, *a, **k):
         if Path(self) == legacy:
             raise OSError("simulated unreadable legacy file")
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", boom)
+    monkeypatch.setattr(Path, "read_bytes", boom)
     store = MemoryStore("owner", "chat", root=tmp_path / "mem")
     assert plug._rendered_text(store) == ""            # graceful, no OSError raised
 
