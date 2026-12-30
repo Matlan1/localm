@@ -587,10 +587,18 @@ async function _probeServer() {
   }
 }
 
+// The line of the overlay that says nothing answers.
+const _headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+// Whether the page knows what LocaLM does: an update or a stop under way, or named
+// work still to come. The headline is not shown then.
+const _doingKnown = () => _restartStep === "update" || _restartStep === "stopping"
+  || !!_knownOfRestart[0];
+
 // The overlay's note: *first*, then what is known about the restart, a line each.
 function _sayNote(first) {
   const note = document.querySelector("#reconnect-overlay .reconnect-note");
   if (_STEPS_DO_WORK.has(_restartStep)) _knownOfRestart = ["", _knownOfRestart[1]];
+  if (_doingKnown() && _headline()) _headline().hidden = true;
   const [work, address] = _knownOfRestart;
   const workSaid = _STEPS_SAY_WORK.has(_restartStep) && first === t(_STEP_SENTENCES[_restartStep]);
   const text = [first, workSaid ? "" : work, address].filter(Boolean).join("\n");
@@ -706,26 +714,25 @@ export function onServerUnreachable(opts) {
     else _showPageAgain();
   };
   // Asked for by this page, the server answered just now: no headline until a probe says.
-  const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
-  if (priorInstanceId && headline()) headline().hidden = true;
+  if (priorInstanceId && _headline()) _headline().hidden = true;
   const silent = () => {
     silentSince = silentSince || Date.now();
     if (_restartStep === "stopping") {       // nothing is expected to answer
-      if (headline()) headline().hidden = true;
       _sayNote(t(_STEP_SENTENCES.stopping));
       return;
     }
     const overdue = Date.now() - silentSince >= _RESTART_OVERDUE_MS;
-    if (overdue && headline()) headline().hidden = true;   // the 2-minute sentence says it
+    if (overdue && _headline()) _headline().hidden = true;   // the 2-minute sentence says it
     // An update's restart goes on while nothing answers.
     const during = _restartStep === "update" ? t(_STEP_SENTENCES.update) : "";
     _sayNote(overdue ? t("reconnect.notBack") : during);
   };
   _reconnectTimer = setInterval(async () => {
     const probe = await _probeServer();
-    // The headline says that nothing answers: not shown while something does.
-    const head = headline();
-    if (head) head.hidden = !!(probe.who || probe.redirected || probe.other);
+    // The headline says that nothing answers: not shown while something does, nor
+    // while what LocaLM does is known.
+    const head = _headline();
+    if (head) head.hidden = !!(probe.who || probe.redirected || probe.other) || _doingKnown();
     if (probe.redirected) {
       silentSince = 0;
       _sayNote(t("reconnect.redirected"));

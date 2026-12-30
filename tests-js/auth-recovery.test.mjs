@@ -668,6 +668,77 @@ test("RESTART: a restart that ends network access says where LocaLM is then", as
   assert.match(said(), /only available on the computer it runs on: http:\/\/127\.0\.0\.1/);
 });
 
+// ---- the line that says nothing answers -------------------------------------
+
+const unreachableLine = (window) =>
+  window.document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+const nothingAnswers = () => waiting(() => { throw new TypeError("failed to fetch"); });
+
+test("RESTART: during an update only its sentence stands while nothing answers", async () => {
+  const { window, p, said } = await nothingAnswers();
+  window.onRestartStep({ type: "restart", step: "update", instance_id: undefined });
+  assert.equal(unreachableLine(window).hidden, true, "also before the first poll");
+  await p.poll();
+
+  assert.equal(unreachableLine(window).hidden, true);
+  assert.match(said(), /installing an update/);
+});
+
+test("RESTART: with named work only its sentence stands while nothing answers", async () => {
+  for (const work of ["update", "repair", "card"]) {
+    const { window, p, said } = await nothingAnswers();
+    window.onServerUnreachable({ wait: { work, address: null } });
+    assert.equal(unreachableLine(window).hidden, true, `${work}: before the first poll`);
+    await p.poll();
+
+    assert.equal(unreachableLine(window).hidden, true, work);
+    assert.notEqual(said(), "", work);
+  }
+});
+
+test("RESTART: the line does not show up while a poll is still asking", async () => {
+  const seen = [];
+  const booted = { done: false };
+  let window;
+  const fetchImpl = async (url) => {
+    if (booted.done) {
+      if (String(url) !== "/whoami") seen.push(unreachableLine(window).hidden);
+      throw new TypeError("failed to fetch");
+    }
+    return { ok: true, status: 200, json: async () => ({ models: [] }), text: async () => "" };
+  };
+  ({ window } = loadApp({ fetchImpl, shellToken: SHELL }));
+  await bootSettled(window);
+  const p = armPoll(window);
+  booted.done = true;
+  window.onServerUnreachable({ wait: { work: "repair", address: null } });
+  await p.poll();
+
+  assert.deepEqual(seen, [true]);
+});
+
+test("RESTART: work that becomes known later takes the line away at once", async () => {
+  const { window, p } = await nothingAnswers();
+  window.onServerUnreachable({ sawDown: true });
+  await p.poll();
+  assert.equal(unreachableLine(window).hidden, false);
+  window.onServerUnreachable({ wait: { work: "repair", address: null } });
+
+  assert.equal(unreachableLine(window).hidden, true);
+});
+
+test("RESTART: with nothing known about the work the line stays", async () => {
+  const address = { scheme: "http", host: "127.0.0.1", local_only: true };
+  for (const options of [{ sawDown: true }, { wait: { work: null, address } }]) {
+    const { window, p } = await nothingAnswers();
+    window.onServerUnreachable(options);
+    assert.equal(unreachableLine(window).hidden, false);
+    await p.poll();
+
+    assert.equal(unreachableLine(window).hidden, false);
+  }
+});
+
 // ---- a restart this page only heard of ------------------------------------
 
 async function heard() {
@@ -770,6 +841,7 @@ test("RESTART: a stop is said, stays said, and the tab comes back when LocaLM ru
   assert.match(said(), /is being shut down/);
   state.down = true;
   await poll();
+  assert.equal(unreachableLine(window).hidden, true, "only the stop is said");
   now += 130000;
   await poll();
   assert.match(said(), /is being shut down/);
