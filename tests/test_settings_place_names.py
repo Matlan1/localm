@@ -81,18 +81,36 @@ def _js_text(raw: str) -> str:
 def _js_tokens(src: str) -> list:
     """Tokens of a JS source as (kind, value): kind "str" (the text of a string or
     template literal, each ``${...}`` of a template read as ``{}``; the tokens of
-    those substitutions follow it), or "op" (any other single non-space
-    character). Comments and regular expressions are dropped; identifiers come
-    out one character at a time."""
+    those substitutions come after everything else), or "op" (any other single
+    non-space character). Comments and regular expressions are dropped;
+    identifiers come out one character at a time."""
     out: list = []
-    _js_scan(src, 0, out, substitution=False)
-    return out
+    later: list = []
+    _js_scan(src, 0, out, later, substitution=False)
+    return out + later
 
 
-def _js_scan(src: str, i: int, out: list, substitution: bool) -> int:
-    """Append the tokens of *src* from *i* to *out*. With *substitution*, stop
-    after the ``}`` that closes a template's ``${``. Returns where it stopped."""
+def _regex_end(src: str, i: int) -> int:
+    """Where the regular expression whose ``/`` stands at *i* ends, or 0 when no
+    ``/`` closes it on its line, so that *i* is a division."""
+    j, in_class = i + 1, False
+    while j < len(src) and src[j] != "\n":
+        if src[j] == "\\":
+            j += 1
+        elif src[j] in "[]":
+            in_class = src[j] == "["
+        elif src[j] == "/" and not in_class:
+            return j + 1
+        j += 1
+    return 0
+
+
+def _js_scan(src: str, i: int, out: list, later: list, substitution: bool) -> int:
+    """Append the tokens of *src* from *i* to *out*, those of template
+    substitutions to *later*. With *substitution*, stop after the ``}`` that
+    closes a template's ``${``. Returns where it stopped."""
     n, depth, prev = len(src), 0, ""
+    heads: list = []   # for each open "(", whether it is the head of a statement
     while i < n:
         c = src[i]
         if src.startswith("//", i):
@@ -108,22 +126,17 @@ def _js_scan(src: str, i: int, out: list, substitution: bool) -> int:
             out.append(("str", _js_text(src[i + 1:j])))
             i, prev = j + 1, ")"
         elif c == "`":
-            i, prev = _js_template(src, i + 1, out), ")"
-        elif c == "/" and (not prev or prev in _REGEX_AFTER or prev in _REGEX_WORDS):
-            j, in_class = i + 1, False
-            while src[j] != "/" or in_class:
-                if src[j] == "\\":
-                    j += 1
-                elif src[j] in "[]":
-                    in_class = src[j] == "["
-                j += 1
-            i, prev = j + 1, ")"
+            i, prev = _js_template(src, i + 1, out, later), ")"
+        elif c == "/" and (not prev or prev in _REGEX_AFTER or prev in _REGEX_WORDS) and _regex_end(src, i):
+            i, prev = _regex_end(src, i), ")"
         elif c.isspace():
             i += 1
         elif c.isalnum() or c in "_$":
             word = re.compile(r"[\w$]+").match(src, i).group(0)
+            member = out[-1:] == [("op", ".")]
             out.extend(("op", ch) for ch in word)
-            i, prev = i + len(word), word
+            # A member named like a keyword (a.in) is a value.
+            i, prev = i + len(word), ")" if member else word
         else:
             if substitution and c == "{":
                 depth += 1
@@ -132,11 +145,16 @@ def _js_scan(src: str, i: int, out: list, substitution: bool) -> int:
                     return i + 1
                 depth -= 1
             out.append(("op", c))
-            i, prev = i + 1, c
+            if c == "(":
+                heads.append(prev in ("if", "while", "for", "with"))
+            if c == ")" and heads and heads.pop():
+                c = "("   # a statement follows: a "/" there starts a regular expression
+            # After ++ and -- comes a value, so a "/" there divides.
+            i, prev = i + 1, ")" if c in "+-" and prev == c else c
     return n
 
 
-def _js_template(src: str, i: int, out: list) -> int:
+def _js_template(src: str, i: int, out: list, later: list) -> int:
     """Append the template literal whose text starts at *i*; return where it ends."""
     parts, inner, start = [], [], i
     while src[i] != "`":
@@ -144,11 +162,11 @@ def _js_template(src: str, i: int, out: list) -> int:
             i += 2
         elif src.startswith("${", i):
             parts.append(_js_text(src[start:i]) + "{}")
-            i = start = _js_scan(src, i + 2, inner, substitution=True)
+            i = start = _js_scan(src, i + 2, inner, later, substitution=True)
         else:
             i += 1
     out.append(("str", "".join(parts) + _js_text(src[start:i])))
-    out.extend(inner)
+    later.extend(inner)
     return i + 1
 
 
@@ -274,12 +292,13 @@ def settings_places() -> dict:
 # --------------------------------------------------------------------------- #
 
 def _tracked_py() -> list:
+    """Every tracked ``localm/**/*.py`` and ``scripts/*.py``."""
     try:
-        r = subprocess.run(["git", "ls-files", "localm"], cwd=ROOT,
+        r = subprocess.run(["git", "ls-files", "localm", "scripts"], cwd=ROOT,
                            capture_output=True, text=True, check=True)
         files = [ROOT / p for p in r.stdout.splitlines() if p.endswith(".py")]
     except (OSError, subprocess.CalledProcessError):
-        files = sorted((ROOT / "localm").rglob("*.py"))
+        files = [*sorted((ROOT / "localm").rglob("*.py")), *sorted((ROOT / "scripts").glob("*.py"))]
     return [p for p in files if p.is_file()]
 
 
@@ -414,9 +433,6 @@ def all_texts() -> list:
     for path in _tracked_docs():
         rel = path.relative_to(ROOT).as_posix()
         out += [(f"{rel}:{line}", text) for line, text in _md_texts(path)]
-    for path in sorted((ROOT / "scripts").glob("*.py")):
-        rel = path.relative_to(ROOT).as_posix()
-        out += [(f"{rel}:{line}", text) for line, text in _py_texts(path)]
     for path in _page_scripts():
         rel = path.relative_to(ROOT).as_posix()
         out += [(rel, html.unescape(text)) for text in _js_strings(path.read_text(encoding="utf-8"))]
@@ -530,6 +546,11 @@ def test_the_check_rejects_missing_places_and_accepts_real_ones():
     ('t(`Open ${page("p")} in "Settings" \\` now`)', ['Open {} in "Settings" ` now', "p"]),
     ('t(`a ${ {k: `b ${c}`}.k } d`)', ["a {} d", "b {}"]),
     ('f("Settings \\u2192 " + "System") // "not this"\n/* nor "this" */', ["Settings \u2192 System"]),
+    ('t(`${n}: open ` + "it")', ["{}: open it"]),
+    ('a = i-- / 2;\nt("x");\nb = c / d;', ["x"]),
+    ('a = i++ / 2; t("x"); b = c / d;', ["x"]),
+    ('a = o.in / 2; t("x"); b = c / d;', ["x"]),
+    ('if (q) /y"/.test(s); t("x")', ["x"]),
 ])
 def test_the_script_reader_finds_the_texts(source, texts):
     assert _js_strings(source) == texts
