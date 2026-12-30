@@ -978,7 +978,8 @@ _LOAD_SAVED = {
     "_vram_info_from", "vram_capacity", "split_device_count", "applied_split_device_count",
     "gpu_split_shortfall", "resolve_preferred_device", "listed_gpu_order", "torch_cards",
     "visible_device_order", "comfy_gpu_option", "plan_media_placement", "comfy_env", "media_card",
-    "missing_cards", "unusable_choice_refusal", "implicit_split_capacity"}
+    "missing_cards", "unusable_choice_refusal", "implicit_split_capacity",
+    "_on_the_runtimes_list"}
 
 #: Every place that may read a GPU choice as it is saved, and why; a file or one function of it.
 _MAY_READ_SAVED = {

@@ -5482,9 +5482,8 @@ def _on_the_runtimes_list(chosen: list, readings: list) -> Optional[list]:
     not in the list."""
     from localm.card_code import nvidia_ids
     from localm.config import load_config
-    from localm.inference.backends.llamacpp._loader import GGML_DEV_TYPE_GPU
     every = [d for d in _runtime_device_registry() or [] if isinstance(d, dict)]
-    gpus = [d for d in every if d.get("type") == GGML_DEV_TYPE_GPU]
+    gpus = _llama_visible_devices(every)
     if len(gpus) < 2:
         return None
     kept = (load_config().get("gpu_choice") or {}).get("ids") or {}
