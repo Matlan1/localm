@@ -276,3 +276,46 @@ def test_a_real_javac_flags_a_record_in_a_java_8_project_only(tmp_path, no_time_
 def test_a_deeply_nested_compile_commands_file_is_ignored(tmp_path):
     (tmp_path / "compile_commands.json").write_text("[" * 100000 + "]" * 100000)
     assert versioncheck._load_compile_commands(tmp_path) == {}
+
+
+@pytest.mark.parametrize("source", [
+    '#include "\\\\host\\share\\x.h"\n',
+    "#include <//host/share/x.h>\n",
+    "  # include \\\n\"//host/share/x.h\"\n",
+    "%:include \"//host/share/x.h\"\n",
+    "#define H \\\\host\\share\\x.h\n#include H\n",
+    '#if __has_include("//host/share/x.h")\n#endif\n',
+    '_Pragma("GCC dependency \\"//host/share/x\\"")\n#pragma GCC dependency "//host/share/x"\n',
+    '#include "near.h"\n',
+    "#include <far.h>\n",
+])
+def test_a_source_that_leads_to_another_computer_is_told_apart(tmp_path, source):
+    (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    (tmp_path / "inc").mkdir()
+    (tmp_path / "inc" / "far.h").write_text('#include <\\\\host\\share\\x.h>\n', encoding="utf-8")
+
+    assert versioncheck._reaches_another_computer(source, tmp_path, [tmp_path / "inc"], tmp_path)
+
+
+def test_an_ordinary_source_does_not_lead_to_another_computer(tmp_path):
+    (tmp_path / "a.h").write_text('#include "b.h"\n// see docs/x\n', encoding="utf-8")
+    (tmp_path / "b.h").write_text('#include "a.h"\n#endif //A_H\n', encoding="utf-8")
+    source = ('#include <stdio.h>\n#include "a.h"\n// TODO/FIXME\nconst char *u = "http://host/x";\n'
+              'const char *c = "//";\nconst char *d = "// a/b";\n')
+
+    assert not versioncheck._reaches_another_computer(source, tmp_path, [], tmp_path)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
+@pytest.mark.parametrize("named, runs", [("//localhost/no-such-share/x.h", False), ("vector", True)])
+def test_no_compiler_is_started_on_a_source_that_names_a_share(tmp_path, monkeypatch, named, runs):
+    ctx = _cpp_project(tmp_path, "17")
+    monkeypatch.setattr(LanguageContext, "tool",
+                        lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
+    calls = []
+    monkeypatch.setattr(versioncheck, "_run", lambda argv, **kwargs: calls.append(argv) or (0, ""))
+
+    note = versioncheck.version_note("cpp", tmp_path / "a.cpp", f"#include <{named}>\n", ctx)
+
+    assert bool(calls) is runs
+    assert (note is None) if runs else "was not run on a.cpp" in note

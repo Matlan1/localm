@@ -34,7 +34,7 @@ from localm import cmdline
 from localm.config import user_command_env
 from localm.debuglog import logger
 
-from .data_guard import _is_link, local_path
+from .data_guard import _is_link, local_path, real_local
 from .toolchains import LanguageContext
 
 COMPILE_TIMEOUT_S = 10.0
@@ -357,6 +357,43 @@ def _gcc_errors(output: str) -> list[tuple[int, str]]:
     return [(int(m.group("line")), m.group("msg").strip()) for m in _GCC_ERROR.finditer(output)]
 
 
+# A quoted or angle-bracket name that starts with two slashes and a host, and the same
+# anywhere on a preprocessor line.
+_NAMES_SHARE = re.compile(r'["<][\\/]{2}[^\\/\s"<>]+[\\/]|^[ \t]*(?:#|%:|\?\?=)[^\n]*?[\\/]{2}[^\\/\s"<>]+[\\/]', re.MULTILINE)
+_INCLUDED = re.compile(r'^[ \t]*(?:#|%:|\?\?=)[ \t]*(?:include(?:_next)?|embed|import)\b[ \t]*["<]([^">\n]+)[">]', re.MULTILINE)
+_LINE_SPLICE = re.compile(r"(?:\\|\?\?/)[ \t]*\r?\n")
+
+
+def _reaches_another_computer(text: str, folder: Path, includes: list[Path], root: Path) -> bool:
+    """Whether a compiler given *text* in *folder* with the include folders *includes*
+    would open a path on another computer: *text*, or a file it includes from these
+    folders, names one, or such a file is a link that leads there."""
+    pending = [(text, folder)]
+    seen: set[str] = set()
+    while pending:
+        source, here = pending.pop()
+        joined = _LINE_SPLICE.sub("", source)
+        if _NAMES_SHARE.search(joined):
+            return True
+        for name in _INCLUDED.findall(joined):
+            for base in (here, *includes):
+                target = os.path.join(base, name)
+                if target in seen:
+                    continue
+                seen.add(target)
+                real = real_local(target, str(root))
+                if real is None:
+                    return True
+                try:
+                    if os.path.isfile(real):
+                        pending.append((Path(real).read_text(encoding="utf-8", errors="replace"),
+                                        Path(real).parent))
+                except OSError as e:
+                    # The compiler cannot read it either.
+                    logger.debug("version check: %s is not readable (%s)", real, e)
+    return False
+
+
 def _c_family_note(language: str, path: Path, text: str,
                    ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
     lang = ctx.language(language, path)
@@ -373,6 +410,11 @@ def _c_family_note(language: str, path: Path, text: str,
     entry = _load_compile_commands(ctx.cwd).get(os.path.normcase(os.path.realpath(path)))
     if entry is not None:
         extra += _entry_flags(entry, ctx.cwd)
+    if os.name == "nt" and _reaches_another_computer(
+            text, path.parent, [Path(flag[len(prefix):]) for flag in extra
+                                for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)], ctx.cwd):
+        return (f"[syntax check] {Path(exe).stem} was not run on {path.name}: it, or a file it includes, "
+                "names a path on another computer, which the compiler would open.")
     lang_flag = "c++" if language == "cpp" else "c"
 
     def compile_for(standard: str, source: str = text) -> tuple[list[tuple[int, str]], bool]:
