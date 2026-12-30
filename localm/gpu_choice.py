@@ -127,7 +127,7 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
             news.append({"number": moved[n], "card": name or "", "missing": before})
         else:
             moved[n], ident = at, ids.get(at)
-            if at == n and not ident and str(n) in state.get("listed", {}):
+            if at == n and not ident and name in (None, cards[at]) and str(n) in state.get("listed", {}):
                 listed[str(n)] = state["listed"][str(n)]
             if name is not None and cards[at] != name and not follow and state.get("namer") != RUNTIME:
                 news.append({"number": at, "card": cards[at], "was": name})
@@ -286,9 +286,9 @@ def on_the_list(cfg: dict) -> dict:
 
 def given(cfg: dict) -> None:
     """The person gave the numbers in *cfg* themself: they count as they stand. What the runtime's list
-    said of these numbers stays, for the times when only that list tells the cards."""
+    said of these numbers stays, for the times when only that list tells the cards, and so does a UUID."""
     listed = {n: [i, name or ""] for n, (i, name, own) in on_the_list(cfg).items()
-              if own and n in map(str, _chosen(cfg))}
+              if (own or not i.startswith("pci:")) and n in map(str, _chosen(cfg))}
     cfg["gpu_choice"] = {"names": {}, "ids": {}, "news": [], "listed": listed} if listed else None
 
 

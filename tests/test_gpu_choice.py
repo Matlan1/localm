@@ -502,6 +502,25 @@ def test_equal_cards_without_slots_are_asked_about_once_for_each_way_they_are_re
     assert not asked() and kept() == {}
 
 
+def test_a_number_given_again_keeps_the_uuid_and_a_number_that_stays_drops_the_old_card(pc):
+    pc.ids = {0: "GPU-a", 1: "GPU-b"}
+    pc.save(main_gpu_index=1)
+    config.update_config(gpu_choice.given)
+    assert config.load_config()["gpu_choice"]["listed"] == {"1": ["GPU-b", B]}
+    assert pc.start() == (1, None, []) and config.load_config()["gpu_choice"]["ids"] == {"1": "GPU-b"}
+    pc.ids, pc.slots = {}, dict(SLOTS)
+    config.update_config(lambda cfg: cfg.update(gpu_choice=None))
+    pc.start()
+    config.update_config(gpu_choice.given)
+    assert config.load_config()["gpu_choice"] is None, "a slot of the cards' own numbers is learned anew"
+    pc.slots = {}
+    pc.save(main_gpu_index=1, gpu_choice_follows="number", gpu_choice=None)
+    gpu_choice.choose(1, B, SLOTS[1])
+    assert pc.start()[0] == 1 and config.load_config()["gpu_choice"]["listed"] == {"1": [SLOTS[1], B]}
+    pc.cards = {0: B, 1: A}
+    assert pc.start()[0] == 1 and config.load_config()["gpu_choice"]["listed"] == {}
+
+
 def test_a_reading_that_fails_does_not_end_what_could_not_be_told(pc, monkeypatch):
     pc.cards = {0: B, 1: B}
     gpu_choice.choose(1, B, SLOTS[1], {i: B for i in SLOTS.values()})
