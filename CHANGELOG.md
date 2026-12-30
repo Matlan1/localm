@@ -11,6 +11,13 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+- **The coder asks before it reads a project's files from another computer.** One question names the files and the network share, also for a C or C++ include that leads there. Without your yes they are left out, and the coder says which.
+- **`dotnet build` can download the SDK a project needs.** The question about the project's checks says which SDK, and your yes covers it.
+
+### Fixed
+- The coder's C and C++ version check no longer stops at an include that a macro names.
+
 ## [0.3.8b1] - 2026-12-30
 
 ### Security

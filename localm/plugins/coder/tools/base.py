@@ -264,9 +264,20 @@ def _confine(cwd: Path, path: str) -> Path:
     treats a self-referential result as invalid, matching its delete-oriented
     callers, so that one case is handled in this function rather than by
     relaxing the primitive for every caller.
+
+    Unless a link on the way leads to another computer, *cwd* is taken as a plain
+    path, so that every local link is followed.
     """
     if path in (".", ""):
         return cwd.resolve()
+    from ..data_guard import allowed_shares, follow_links
+    full = os.path.join(str(cwd), path)
+    try:
+        local = follow_links(full, str(cwd), allowed_shares(full))[1] is None
+    except (OSError, ValueError):
+        local = False
+    if local:
+        cwd = Path(cwd)
     try:
         found = pathsafe.confined_absolute_or_under(cwd, path)
     except pathsafe.OtherName as e:

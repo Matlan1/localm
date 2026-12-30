@@ -30,6 +30,7 @@ from typing import Iterator, Optional
 
 from localm.config import user_command_env
 
+from .data_guard import near_path
 from . import languages
 from .langdetect import (DISPLAY_NAMES, PROJECT_VENV_NAMES, ProjectLanguage,
                          canonical_name, detect_languages, parse_language_spec)
@@ -162,7 +163,7 @@ def _places_of(cwd: Path) -> list[Path]:
     """*cwd*, and when it lies in a git worktree also the same folder of the repository
     the worktree belongs to: one of :func:`copy_made`, else one that ``.git`` names."""
     from .tools.base import _protected_entry_targets
-    here = Path(os.path.abspath(cwd))
+    here = near_path(os.path.abspath(cwd))
     for folder in (here, *here.parents):
         if repo := _copies.get(_text(folder)):
             return [here, repo / here.relative_to(folder)]
@@ -768,8 +769,8 @@ class LanguageContext:
         project's version, and the enclosing projects' other languages follow
         *root*'s own."""
         result = list(detected)
-        top = Path(os.path.abspath(self.cwd))
-        current = Path(os.path.abspath(root))
+        top = near_path(os.path.abspath(self.cwd))
+        current = near_path(os.path.abspath(root))
         while current != top and current.parent != current:
             above = langdetect_root(current.parent, top)
             if above is None:
@@ -780,7 +781,7 @@ class LanguageContext:
                     result.append(lang)
                 elif not result[at].version and lang.version:
                     result[at] = lang
-            current = Path(os.path.abspath(above))
+            current = near_path(os.path.abspath(above))
         return tuple(result)
 
     def _merge(self, scope_folder: str, detected: tuple,
@@ -1008,7 +1009,7 @@ def _tool_source(tool: Toolchain) -> str:
 def for_child(ctx: LanguageContext, cwd: Path, restricted: bool) -> LanguageContext:
     """The context of a sub-agent of the session *ctx* working in *cwd*: the
     same settings and toolchains, its own folder and restriction."""
-    return LanguageContext(cwd=Path(cwd), settings=ctx.settings, trusted=ctx.trusted,
+    return LanguageContext(cwd=near_path(cwd), settings=ctx.settings, trusted=ctx.trusted,
                            restricted=restricted or ctx.restricted,
                            user_toolchains=dict(ctx.user_toolchains))
 
@@ -1060,14 +1061,14 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
     *announce* (a session start the user watches) the installed Pythons are
     scanned now and a project Python version that is not installed is noted."""
     settings = settings or LanguageSettings()
-    ctx = LanguageContext(cwd=Path(cwd), settings=settings, restricted=restricted)
+    ctx = LanguageContext(cwd=near_path(cwd), settings=settings, restricted=restricted)
     user: dict[tuple[str, str], Toolchain] = {}
     if restricted and settings.toolchains:
         raise ToolchainError("a restricted session runs no program, so it cannot use "
                              "a toolchain path")
     for folder, name, path in settings.toolchains:
         try:
-            user[(folder, name)] = _probe_entry(Path(cwd), folder, name, path, "set by the user")
+            user[(folder, name)] = _probe_entry(near_path(cwd), folder, name, path, "set by the user")
         except ToolchainError as e:
             where = f"{folder}/" if folder else ""
             raise ToolchainError(f"--toolchain {where}{name}: {e}") from None
@@ -1080,7 +1081,7 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
     elif project_chains:
         if trusted is None:
             from .hook_trust import TOOLCHAINS, own_allowed
-            trusted = own_allowed(Path(cwd), TOOLCHAINS)
+            trusted = own_allowed(near_path(cwd), TOOLCHAINS)
         ctx.trusted = bool(trusted)
         if not trusted:
             names = ", ".join((f"{f}/" if f else "") + n for f, n, _ in project_chains)
@@ -1089,8 +1090,8 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
                 "is ignored until you trust this project (localm coder --trust-hooks).")
         else:
             from .project_config import find_project_config
-            config = find_project_config(Path(cwd))
-            base = config.resolve().parent.parent if config is not None else Path(cwd)
+            config = find_project_config(near_path(cwd))
+            base = config.resolve().parent.parent if config is not None else near_path(cwd)
             for folder, name, path in project_chains:
                 try:
                     user[(folder, name)] = _probe_entry(base, folder, name, path,
@@ -1164,7 +1165,7 @@ def project_venv_python_version(cwd: Path) -> str:
     """The Python version of the project's virtual environment from its
     ``pyvenv.cfg`` ("" when none); the environment is never run."""
     from .langdetect import _venv_version
-    return _venv_version(Path(cwd))[0]
+    return _venv_version(near_path(cwd))[0]
 
 
 __all__ = [
@@ -1194,9 +1195,9 @@ def session_context(cwd: Path, languages=(), toolchains=None, *,
     be read."""
     from .project_config import load_project_config
     user = settings_from_values(languages, toolchains)
-    cfg_langs, cfg_chains = settings_from_config(load_project_config(Path(cwd)))
+    cfg_langs, cfg_chains = settings_from_config(load_project_config(near_path(cwd)))
     settings = replace(user, config_languages=cfg_langs, config_toolchains=cfg_chains)
-    return resolve_context(Path(cwd), settings, trusted=trusted, restricted=restricted,
+    return resolve_context(near_path(cwd), settings, trusted=trusted, restricted=restricted,
                            announce=True)
 
 

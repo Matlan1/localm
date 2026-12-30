@@ -13,8 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm.plugins.coder import doctor, languages, predone_checks, project_checks, run_end
-from localm.plugins.coder.hook_trust import config_key
+from localm.plugins.coder import display, doctor, languages, predone_checks, project_checks, run_end
+from localm.plugins.coder.cli import hooks_cli
+from localm.plugins.coder.hook_trust import config_key, remember_checks
 from localm.plugins.coder.languages.getting import SITES, comes_from
 from localm.plugins.coder.predone_checks import check_places, configured_linters, run_checks
 from localm.plugins.coder.testrunners import NotRunnable
@@ -48,7 +49,7 @@ def compiler(monkeypatch):
         box.does(Path(cwd))
         code, output = box.says.get(linter.name, (0, ""))
         return SimpleNamespace(returncode=code, stdout=output.replace("{root}", Path(cwd).as_posix()), stderr="")
-    monkeypatch.setattr(predone_checks, "_tool_command", lambda cwd, name, files: [name])
+    monkeypatch.setattr(predone_checks, "_tool_command", lambda cwd, name, files, download=None: [name])
     monkeypatch.setattr(predone_checks, "_run", run)
     return box
 
@@ -685,3 +686,151 @@ def test_dotnet_build_runs_past_a_commented_out_sdk(tmp_path, monkeypatch):
         "Directory.Build.props": '<Project><!-- <Sdk Name="Some.Custom.Sdk" Version="1.2.3" /> --></Project>'})
 
     assert predone_checks._tool_command(root, "dotnet build", ["x.csproj"])[:2] == ["dotnet", "build"]
+
+
+# --- an SDK that dotnet build downloads first --------------------------------------- #
+
+_LINE = "dotnet build first downloads the SDK Some.Custom.Sdk 1.2.3 from nuget.org."
+
+
+@pytest.fixture
+def sdk_project(tmp_path, monkeypatch):
+    """A .NET project whose SDK is not on this PC, and the list of the builds that started."""
+    for name in ("APPDATA", "HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "user"))
+    monkeypatch.setenv("NUGET_PACKAGES", str(tmp_path / "packages"))
+    monkeypatch.delenv("NUGET_FALLBACK_PACKAGES", raising=False)
+    monkeypatch.setattr(predone_checks, "_start_of", lambda cwd, linter: ["dotnet"])
+    ran = []
+    monkeypatch.setattr(predone_checks, "_run", lambda cwd, linter, argv, cancel, may_start, text="": (
+        ran.append(linter.name) or SimpleNamespace(returncode=0, stdout="", stderr="")))
+    return _put(tmp_path / "proj", {
+        "x.csproj": '<Project Sdk="Some.Custom.Sdk/1.2.3"></Project>', "a.cs": "x\n"}), ran
+
+
+def _build(root, asker):
+    agent = _make_agent(root, auto_approve=asker is None, confirm_handler=lambda call, agent=None: True)
+    agent.checks_asker = asker
+    result, _ = _run(agent, "change the file", [
+        _call("read_file", path="a.cs"), _call("write_file", path="a.cs", content="y\n"), "Done."])
+    return result
+
+
+def test_the_question_says_the_download_and_a_yes_covers_it(sdk_project, monkeypatch):
+    root, ran = sdk_project
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    asked = []
+
+    _build(root, lambda names: asked.append(names) or (True, True))
+    _put(root, {"a.cs": "x\n"})
+    _build(root, lambda names: asked.append(names) or (False, False))
+
+    assert len(asked) == 1 and asked[0][-1] == _LINE and ran == ["dotnet build", "dotnet build"]
+
+
+def test_the_page_card_gets_the_download_as_parts(sdk_project, monkeypatch):
+    from localm.plugins.coder.sessions import CoderSession
+    root, _ = sdk_project
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    page = SimpleNamespace(_ask_to_allow=lambda tool, args: args)
+
+    args = CoderSession._ask_project_checks(page, ["npm test", *project_checks.download_lines(root)])
+
+    assert args == {"checks": ["npm test"], "downloads": [{"sdks": "Some.Custom.Sdk 1.2.3", "own_sources": False}]}
+
+
+@pytest.mark.parametrize("net, builds, why", [
+    ("allow", ["dotnet build"], ""), ("off", [], "Network access is off (net_mode=off), so ")])
+def test_the_network_setting_decides_the_download_without_a_line(sdk_project, monkeypatch, net, builds, why):
+    root, ran = sdk_project
+    monkeypatch.setenv("LOCALM_NET_MODE", net)
+    asked = []
+
+    result = _build(root, lambda names: asked.append(names) or (True, False))
+
+    assert ran == builds and why in result, result
+    assert asked and not any("downloads the SDK" in line for line in asked[0])
+
+
+def test_a_yes_from_before_the_download_does_not_cover_it(sdk_project, monkeypatch):
+    root, ran = sdk_project
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    remember_checks(root, True)
+
+    result = _build(root, lambda names: (True, True))
+
+    assert not ran and "which your yes to this project's checks did not name" in result, result
+
+
+def test_with_nobody_to_ask_the_download_stays_refused(sdk_project, monkeypatch):
+    root, ran = sdk_project
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    remember_checks(root, True, ["Some.Custom.Sdk 1.2.3"])
+
+    result = _build(root, None)
+
+    assert not ran and "it would have to download Some.Custom.Sdk 1.2.3 first" in result, result
+
+
+def test_the_question_at_the_start_of_the_terminal_says_the_download(sdk_project, monkeypatch):
+    root, _ran = sdk_project
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    _put(root, {".localcoder/system.md": "be brief\n"})
+    shown = []
+    monkeypatch.setattr(hooks_cli.console, "print", lambda text="", *a, **k: shown.append(str(text)))
+    monkeypatch.setattr(hooks_cli.console, "input", lambda prompt: "y")
+
+    hooks_cli.settle_project_trust(root, trust_flag=False, can_prompt=True, list_checks=True)
+
+    assert _LINE in shown
+    assert any("after tasks that change files: " in line and "dotnet build" in line and "SDK" not in line for line in shown)
+
+
+def test_the_terminal_question_shows_the_download_on_its_own_line(monkeypatch):
+    shown = []
+    monkeypatch.setattr(display.console, "print", lambda text="", *a, **k: shown.append(str(text)))
+    monkeypatch.setattr(display.console, "input", lambda prompt: "y")
+
+    display.ask_project_checks(["dotnet build", project_checks.Download(_LINE)])
+
+    assert f"  {_LINE}" in shown and "  This project has its own checks: dotnet build" in shown
+
+
+def test_the_line_names_the_sources_the_project_sets(tmp_path):
+    _put(tmp_path, {"nuget.config": '<configuration><packageSources><clear />'
+                    '<add key="own" value="https://packages.example/index.json" /></packageSources></configuration>'})
+
+    assert predone_checks.sdk_source(tmp_path) == "the project's package sources"
+
+
+_FEED = '<add key="own" value="https://packages.example/index.json" />'
+
+
+@pytest.mark.parametrize("config, encoding", [
+    ("<configuration><packageSources >" + _FEED + "</packageSources></configuration>", "utf-8"),
+    ("<configuration><!-- <packageSources></packageSources> --><packageSources>" + _FEED
+     + "</packageSources></configuration>", "utf-8"),
+    ("<configuration><packageSources>" + _FEED + "</packageSources></configuration>", "utf-16"),
+    ("<configuration><packageSources>", "utf-8")])
+def test_a_feed_written_another_way_is_not_called_nuget_org(tmp_path, config, encoding):
+    (tmp_path / "nuget.config").write_text(config, encoding=encoding)
+
+    assert predone_checks.sdk_source(tmp_path) == "the project's package sources"
+
+
+def test_a_config_that_names_no_source_leaves_nuget_org(tmp_path):
+    _put(tmp_path, {"nuget.config": "<configuration><config /></configuration>"})
+
+    assert predone_checks.sdk_source(tmp_path) == "nuget.org"
+
+
+def test_looking_for_the_download_opens_no_project_on_another_computer(sdk_project, monkeypatch):
+    root, _ran = sdk_project
+    _put(root, {"x.csproj": '<Project><ItemGroup><ProjectReference Include="//localhost/no-such-share/y.csproj" />'
+                '</ItemGroup></Project>'})
+    opened = []
+    read = predone_checks.near_path(root).__class__.read_text
+    monkeypatch.setattr(Path, "read_text", lambda path, *a, **k: opened.append(str(path)) or read(path, *a, **k))
+
+    assert predone_checks.sdks_to_fetch(root) == []
+    assert opened and not any("no-such-share" in path for path in opened)

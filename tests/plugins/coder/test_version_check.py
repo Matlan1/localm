@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import langdetect, toolchains, versioncheck
+from localm.plugins.coder import data_guard, langdetect, toolchains, versioncheck
+from localm.plugins.coder.hooks import ToolHooks
+from localm.plugins.coder.project_config import find_project_config
 from localm.plugins.coder.syntaxcheck import other_syntax_note
 from localm.plugins.coder.toolchains import LanguageContext, session_context
 
@@ -293,10 +295,7 @@ def test_a_deeply_nested_compile_commands_file_is_ignored(tmp_path):
     '#include /* a\n comment */ "near.h"\n',
     "#include <far.h>\n",
     '#include "marked.h"\n',
-    "#define H \"near.h\"\n#include H\n",
-    "#include HEADER\n",
     '#if __has_include(<//host/share/x.h>)\n#endif\n',
-    '#if __has_include(PATH)\n#endif\n',
     '#pragma GCC dependency "//host/share/x"\n',
     '_Pragma("GCC dependency \\"x\\"")\n',
     'const char *a = R"(/*)";\n#include "//host/share/x.h"\n/**/\n',
@@ -308,7 +307,7 @@ def test_a_source_that_leads_to_another_computer_is_told_apart(tmp_path, source)
     (tmp_path / "inc").mkdir()
     (tmp_path / "inc" / "far.h").write_text('#include <\\\\host\\share\\x.h>\n', encoding="utf-8")
 
-    assert versioncheck._reaches_another_computer([source], tmp_path, [tmp_path / "inc"], tmp_path, True)
+    assert versioncheck._shares_reached([source], tmp_path, [tmp_path / "inc"], tmp_path, True) != set()
 
 
 def test_an_ordinary_source_does_not_lead_to_another_computer(tmp_path):
@@ -320,19 +319,59 @@ def test_an_ordinary_source_does_not_lead_to_another_computer(tmp_path):
               'const char *u = "#include //host/share/x";\n#if a < b && c > 0\n#endif\n'
               'const char *r = R"(\n#include "//host/share/x.h"\n)";\n')
 
-    assert not versioncheck._reaches_another_computer([source], tmp_path, [], tmp_path, True)
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+
+
+@pytest.mark.parametrize("source", [
+    "#include HEADER\n", '#define H "a.h"\n#include H\n', "#if __has_include(PATH)\n#endif\n"])
+def test_a_macro_that_names_an_include_does_not_stop_the_check(tmp_path, source):
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+
+
+def test_the_shares_the_includes_name_are_told_but_for_the_allowed_ones(tmp_path):
+    source = '#include "//localhost/first/x.h"\n#include <\\\\localhost\\second\\y.h>\n'
+
+    def reached(*allowed):
+        return versioncheck._shares_reached([source], tmp_path, [], tmp_path, True, frozenset(allowed))
+
+    assert reached() == {"\\\\localhost\\first", "\\\\localhost\\second"}
+    assert reached("\\\\localhost\\first") == {"\\\\localhost\\second"}
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
-@pytest.mark.parametrize("named, runs", [("//localhost/no-such-share/x.h", False), ("vector", True)])
-def test_no_compiler_is_started_on_a_source_that_names_a_share(tmp_path, monkeypatch, named, runs):
+@pytest.mark.parametrize("named, runs, allowed", [
+    ("<//localhost/no-such-share/x.h>", False, []), ("<vector>", True, []), ("HEADER", True, []),
+    ("<//localhost/no-such-share/x.h>", True, ["\\\\localhost\\no-such-share"])])
+def test_no_compiler_is_started_on_a_source_that_names_a_share(tmp_path, monkeypatch, named, runs, allowed):
+    monkeypatch.setattr(data_guard, "_ALLOWED", {})
     ctx = _cpp_project(tmp_path, "17")
+    if allowed:     # the person says yes to a link of the project that leads to the same share
+        os.symlink(allowed[0] + "\\linked.h", tmp_path / "linked.h")
+        ToolHooks.load(tmp_path).trust_for_session()
+        find_project_config(tmp_path)     # a run reads the config after an answer
     monkeypatch.setattr(LanguageContext, "tool",
                         lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
     calls = []
     monkeypatch.setattr(versioncheck, "_run", lambda argv, **kwargs: calls.append(argv) or (0, ""))
 
-    note = versioncheck.version_note("cpp", tmp_path / "a.cpp", f"#include <{named}>\n", ctx)
+    note = versioncheck.version_note("cpp", tmp_path / "a.cpp", f"#include {named}\n", ctx)
 
     assert bool(calls) is runs
-    assert (note is None) if runs else "was not run on a.cpp" in note
+    assert (note is None) if runs else (
+        "was not run on a.cpp" in note and "(\\\\localhost\\no-such-share)" in note)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
+def test_a_macro_of_the_compile_command_that_names_a_share_stops_the_check(tmp_path, monkeypatch):
+    ctx = _cpp_project(tmp_path, "17")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([{
+        "directory": str(tmp_path), "file": "a.cpp",
+        "arguments": ["g++", '-DH="//localhost/no-such-share/x.h"', "-c", "a.cpp"]}]), encoding="utf-8")
+    monkeypatch.setattr(LanguageContext, "tool",
+                        lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
+    calls = []
+    monkeypatch.setattr(versioncheck, "_run", lambda argv, **kwargs: calls.append(argv) or (0, ""))
+
+    note = versioncheck.version_note("cpp", tmp_path / "a.cpp", "#include H\n", ctx)
+
+    assert not calls and "(\\\\localhost\\no-such-share)" in note, note

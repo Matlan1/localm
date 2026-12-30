@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import localm.plugins.coder.agent as _agent
+from ..data_guard import near_path
 from ..display import (
     ActivitySpinner, console, print_assistant_response, print_info,
     print_success, print_task_footer, print_tool_call, print_tool_error,
@@ -570,7 +571,7 @@ def unfounded_code(text: str, cwd, read_target=None) -> list[tuple[str, list[str
     what it read. *read_target*, when given, maps a cited path to the file to
     read, or None to skip it. Testable without an Agent."""
     from ..tools.base import _confine
-    root = Path(cwd)
+    root = near_path(cwd)
     found: dict[str, list[str]] = {}
     contents: dict[Path, str | None] = {}
     prev_end = 0
@@ -1093,6 +1094,8 @@ class _LoopMixin:
 
         def apply_project_trust(self, interactive: bool = False) -> bool: ...
 
+        def _start_run(self) -> None: ...
+
         def can_force_tool_calls(self) -> bool: ...
 
         @property
@@ -1165,6 +1168,7 @@ class _LoopMixin:
         Returns the agent's final text response.
         Used by spawn_agent and the CLI `run` command.
         """
+        self._start_run()
         if self._episodic and not self._episode_task:
             self._episode_task = task
         self._request_text = task          # what the pre-done requirement checks read
@@ -1223,6 +1227,7 @@ class _LoopMixin:
         verification failure back to the agent for another fix attempt.
         *interactive* is as for :meth:`run_task`.
         """
+        self._start_run()
         self._last_user_request = message
         self._add_user_with_plan_note(message)
         self._same_task = True             # see _start_run_record
@@ -1241,6 +1246,7 @@ class _LoopMixin:
         changed files and what the person refused stay, the turn limit and the fix
         rounds are new. *interactive* is as for :meth:`run_task`. A run that raises
         leaves the end of the last one as it was."""
+        self._start_run()
         self._no_run_order, last = named_order(self._no_run_order), (self._run_end, self._broke_off)
         try:
             return self._with_kept_report(self._loop(interactive=interactive, again=True))
@@ -1263,6 +1269,7 @@ class _LoopMixin:
         leaves the order and the end of the last one as they were."""
         if not self.cwd.is_dir():
             raise FileNotFoundError(f"The project folder is no longer there: {self.cwd}")
+        self._start_run()
         order, last = self._no_run_order, (self._run_end, self._broke_off)
         self._no_run_order, self._only_tests, self._checks_refused = Order(), True, False
         self._checks_declined = {}
@@ -1352,6 +1359,7 @@ class _LoopMixin:
         History is preserved between calls.
         Returns the agent's final text response for this turn.
         """
+        self._start_run()
         if not self._session_title:
             # The raw input, before _with_episodes can prepend a lessons preamble.
             self._session_title = user_input
@@ -1497,7 +1505,6 @@ class _LoopMixin:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
         final_response = ""
         self.__dict__["_run_finished"] = False   # per-run: set by finish_checkpoint
-        self._stop_requested = False       # a stale stop must not kill a new task
         self._stop_reason = ""
         self._reject_run = 0
         self._user_stopped = False         # per-run: an earlier run's stop does not
@@ -4788,7 +4795,8 @@ class _LoopMixin:
             run = run_checks(self.cwd, written, compiled=compiled, cancel=self._cancel_check, wrote=wrote, may_start=lambda: not self.run_nothing,
                            watch=self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch()),
                            task=(lambda rel: _run_baseline.start_text(self._lint_seen[0], self._changed_files, rel), self._lint_seen[1]),
-                           before=lambda rel: self._start_text_of(st, rel), started=(
+                           before=lambda rel: self._start_text_of(st, rel),
+                           download=lambda sdks: project_checks.download_refusal(self, sdks), started=(
                 lambda name, files: print_info(
                     f"(running the project's linter: {name} over {', '.join(files)})"))
                 if interactive else None)

@@ -20,6 +20,7 @@ from typing import NamedTuple, Optional
 
 from localm.debuglog import logger
 
+from .data_guard import near_path
 from .hook_trust import TrustStoreUnreadable, _load_strict, _locked, _write, config_key, keep_trust
 from .project_config import _CONFIG_NAME, ProjectConfigUnreadable
 
@@ -45,7 +46,7 @@ def _key(folder: Path, kind: str = OWN) -> str:
 
 
 def _folders(cwd: Path) -> list[Path]:
-    here = Path(cwd).resolve()
+    here = near_path(cwd).resolve()
     return [here, *here.parents][:_LEVELS]
 
 

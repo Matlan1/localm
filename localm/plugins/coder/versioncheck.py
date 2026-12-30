@@ -16,6 +16,8 @@ definitions are read from ``compile_commands.json``."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import difflib
 import json
 import os
@@ -34,7 +36,7 @@ from localm import cmdline
 from localm.config import user_command_env
 from localm.debuglog import logger
 
-from .data_guard import _is_link, local_path, real_local
+from .data_guard import _is_link, allowed_shares, follow_links, local_path, share_of
 from .toolchains import LanguageContext
 
 COMPILE_TIMEOUT_S = 10.0
@@ -374,8 +376,8 @@ _BEFORE_A_NAME = re.compile(r"(?:^[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:include(?:_next
 _DIRECTIVE = re.compile(r"^[ \t\f\v\r]*+(?:#|%:)[ \t\f\v]*+(\w*+)(.*+)$")
 _HAS_FILE = re.compile(r"__has_(?:include(?:_next)?|embed)\s*\(\s*(.*)")
 _FILE_NAME = re.compile(r'"([^"]*+)"|<([^<>]*+)>')
-# Two slashes and a host, quoted or in angle brackets.
-_NAMES_SHARE = re.compile(r'["<][ \t]*[\\/]{2}[^\\/\s"<>]+[\\/]')
+# Two slashes, a host and a share, quoted or in angle brackets.
+_NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
 
 
 def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
@@ -410,57 +412,67 @@ def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
     return [*done, line]
 
 
-def _included(text: str, cpp: bool) -> Optional[list[str]]:
-    """The files *text* has a compiler open or look for, or None when one of them is on
-    another computer or cannot be told from the text (a macro names it)."""
+def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str]]]:
+    """``(files, shares)``: the files *text* has a compiler open or look for and the network
+    shares its directives name, as ``\\\\server\\share``; None when they cannot be told from the
+    text. A file that a macro names is not among them."""
     lines = _code_lines(text, cpp)
     if lines is None:
         return None
     if any("_Pragma" in line for line in lines) and any("dependency" in line for line in lines):
         return None
     names: list[str] = []
+    shares: set[str] = set()
     for line in lines:
         directive = _DIRECTIVE.match(line)
         if directive is None:
             continue
         word, rest = directive.group(1), directive.group(2).strip()
-        if _NAMES_SHARE.search(rest):
-            return None
+        here = {share_of(named) for named in _NAMES_SHARE.findall(rest)}
+        shares |= here
         asked = [rest] if word in ("include", "include_next", "import", "embed") else _HAS_FILE.findall(rest)
         if word == "pragma" and "dependency" in rest:
             asked = [rest.split("dependency", 1)[1].strip()]
         for one in asked:
             name = _FILE_NAME.match(one)
             if name is None:
-                return None
+                continue
             named = name.group(1) if name.group(1) is not None else name.group(2)
-            if re.match(r"[ \t]*[\\/]{2}", named):
+            if re.match(r"[ \t]*[\\/]{2}", named) and not here:
                 return None
             names.append(named)
-    return names
+    return names, shares
 
 
-def _reaches_another_computer(texts: list[str], folder: Path, includes: list[Path], root: Path, cpp: bool) -> bool:
-    """Whether a compiler given one of *texts* in *folder* with the include folders
-    *includes* would open a path on another computer, or might: a text, or a file it
-    includes from these folders, names one, has a macro name the file, or such a file is
-    a link that leads there."""
+def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: Path, cpp: bool,
+                    allowed: frozenset = frozenset()) -> Optional[set[str]]:
+    """The network shares a compiler given one of *texts* in *folder* with the include folders
+    *includes* would open a path on, as ``\\\\server\\share``: those named in a text or in a file
+    it includes from these folders, and those such a file leads to as a link. A share in
+    *allowed* (lower case) is followed and not returned. None when what is opened cannot be told."""
     pending = [(text, folder) for text in texts]
     seen: set[str] = set()
+    found: set[str] = set()
     while pending:
         source, here = pending.pop()
-        names = _included(source, cpp)
-        if names is None:
-            return True
+        said = _included(source, cpp)
+        if said is None:
+            return None
+        names, shares = said
+        found |= shares
         for name in names:
             for base in (here, *includes):
                 target = os.path.join(base, name)
                 if target in seen:
                     continue
                 seen.add(target)
-                real = real_local(target, str(root))
+                real, away = follow_links(target, str(root), allowed)
                 if real is None:
-                    return True
+                    far = share_of(away or "")
+                    if not far:
+                        return None
+                    found.add(far)
+                    continue
                 try:
                     if os.path.isfile(real):
                         pending.append((Path(real).read_text(encoding="utf-8-sig", errors="replace"),
@@ -468,7 +480,23 @@ def _reaches_another_computer(texts: list[str], folder: Path, includes: list[Pat
                 except OSError as e:
                     # The compiler cannot read it either.
                     logger.debug("version check: %s is not readable (%s)", real, e)
-    return False
+    return {share for share in found if share.lower() not in allowed}
+
+
+# Asks about the shares that only an include names, during a tool call of a session: called
+# with the file's name and the shares, it gives back those the check may open, in lower case.
+_INCLUDES: contextvars.ContextVar[Optional[Callable[[str, list[str]], frozenset]]] = contextvars.ContextVar(
+    "coder_include_asker", default=None)
+
+
+@contextlib.contextmanager
+def asking_includes(ask: Callable[[str, list[str]], frozenset]):
+    """Let the version checks within the block ask with *ask* (_INCLUDES)."""
+    token = _INCLUDES.set(ask)
+    try:
+        yield
+    finally:
+        _INCLUDES.reset(token)
 
 
 def _c_family_note(language: str, path: Path, text: str,
@@ -487,14 +515,28 @@ def _c_family_note(language: str, path: Path, text: str,
     entry = _load_compile_commands(ctx.cwd).get(os.path.normcase(os.path.realpath(path)))
     if entry is not None:
         extra += _entry_flags(entry, ctx.cwd)
-    if os.name == "nt" and _reaches_another_computer(
-            [text, *([before] if before else [])], path.parent,
-            [Path(flag[len(prefix):]) for flag in extra
-             for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)],
-            ctx.cwd, language == "cpp"):
-        return (f"[syntax check] {Path(exe).stem} was not run on {path.name}: an include in it, or in a "
-                "file it includes, names a path on another computer or a macro, and the compiler would "
-                "open what it names.")
+    if os.name == "nt":
+        # A macro the compile command defines can name a share for an include.
+        defined = "".join(f"#define {flag[2:]}\n" for flag in extra if flag.startswith("-D"))
+        def reached(allowed: frozenset) -> Optional[set[str]]:
+            return _shares_reached(
+                [text, defined, *([before] if before else [])], path.parent,
+                [Path(flag[len(prefix):]) for flag in extra
+                 for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)],
+                ctx.cwd, language == "cpp", allowed)
+
+        allowed = allowed_shares(str(path))
+        shares, ask = reached(allowed), _INCLUDES.get()
+        # What a file on a share that was just allowed includes is looked at too.
+        while shares and ask and (more := ask(path.name, sorted(shares)) - allowed):
+            allowed |= more
+            shares = reached(allowed)
+        if shares is None or shares:
+            why = (f"an include in it, or in a file it includes, leads to another computer "
+                   f"({', '.join(sorted(shares))}), and the compiler would open it" if shares else
+                   "what it includes cannot be told from the text, and the compiler might open a "
+                   "path on another computer")
+            return f"[syntax check] {Path(exe).stem} was not run on {path.name}: {why}."
     lang_flag = "c++" if language == "cpp" else "c"
 
     def compile_for(standard: str, source: str = text) -> tuple[list[tuple[int, str]], bool]:

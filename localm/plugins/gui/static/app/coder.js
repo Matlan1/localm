@@ -89,6 +89,7 @@ function waitingText(waiting, now) {
   const oldest = Math.min(...waiting.map((e) => e.at || now));
   const time = formatCoderElapsed((now - oldest) / 1000);
   if (waiting.length === 1) {
+    if (waiting[0].kind === "links") return tn("coder.state.waitingMany", 1, { time });
     return waiting[0].kind === "plan"
       ? t("coder.state.waitingPlan", { time })
       : waiting[0].kind === "checks" ? t("coder.checks.waiting", { time })
@@ -1398,8 +1399,33 @@ export function buildChecksCard(s, ev) {
     askButton("btn-secondary", t("coder.checks.dontRun"), () => answer(false)));
   if (args.can_remember) buttons.append(keepLine);
   return askCard(s, ev, "checks-card", t("coder.checks.title"),
-    [askBand((args.checks || []).join(", ")), el("p", "ask-say", t("coder.checks.body")),
+    [askBand((args.checks || []).join(", ")), ...(args.downloads || []).map((d) => el("p", "ask-say",
+      t(d.own_sources ? "coder.checks.downloadOwn" : "coder.checks.download", { sdks: seen(d.sdks) }))),
+      el("p", "ask-say", t("coder.checks.body")),
       el("p", "ask-say", t("coder.checks.trust"))], buttons, { kind: "checks" });
+}
+
+/** The question whether files may be read from another computer: links of the
+ *  project (args.first, and args.more others) or, with args.include, an include
+ *  in the file args.first, leading to args.shares. The box that keeps the answer
+ *  is offered only where it can be kept (args.can_remember) and starts unticked. */
+export function buildLinksCard(s, ev) {
+  const args = ev.args || {};
+  const [keep, keepLine] = askBox(t("coder.checks.remember"), false);
+  const answer = (approved) => giveAnswer(s, ev, { approved, remember: keep.checked });
+  const buttons = el("div", "buttons");
+  buttons.append(askButton("btn-primary", t("coder.links.read"), () => answer(true)),
+    askButton("btn-secondary", t("coder.links.dontRead"), () => answer(false)));
+  const first = seen(args.first || "");
+  const sentence = args.include ? t("coder.links.include", { file: first })
+    : args.more ? tn("coder.links.many", args.more, { first }) : t("coder.links.one", { first });
+  const title = t("coder.links.title");
+  const box = el("div", "ask-say");
+  box.append(keepLine);
+  return askCard(s, ev, "links-card", title,
+    [el("p", "ask-say", sentence), ...(args.shares || []).map((share) => el("p", "ask-say ask-share", seen(share))),
+      el("p", "ask-say", t("coder.links.body")), ...(args.can_remember ? [box] : [])],
+    buttons, { kind: "links", line: title });
 }
 
 /** What the call *ev* does, or did with its *end*, in a few words. */
@@ -1421,6 +1447,7 @@ export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
   if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
   if (ev.tool === "project_checks") return buildChecksCard(s, ev);
+  if (ev.tool === "project_links") return buildLinksCard(s, ev);
   const { title, band, rest, labels, note } = askWords(ev);
   // What only the question says: who asks, a warning, who gets the search words.
   const said = [];
@@ -3189,6 +3216,7 @@ export async function openHooksModal() {
         if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));        body.appendChild(card);
       }
       const own = data.own || [], waiting = data.waiting || [], rest = data.rest !== false;
+      const includes = data.includes || [];
       const untrusted = rest && !data.trusted;
       const addCards = (lines) => {
         for (const line of lines) {
@@ -3198,6 +3226,12 @@ export async function openHooksModal() {
         }
       };
       addCards([...(data.project || []), ...own, ...(untrusted ? waiting : [])]);
+      for (const inc of includes) {
+        const card = el("div", "card");
+        card.appendChild(el("div", "row", t(inc.read ? "coder.hooks.includeRead" : "coder.hooks.includeNotRead",
+          { share: inc.share })));
+        body.appendChild(card);
+      }
       const mcp = servers.length > 0;
       if (rest) {
         body.appendChild(el("p", "sub", data.trusted
@@ -3231,13 +3265,15 @@ export async function openHooksModal() {
         };
         foot.appendChild(trust);
       }
-      if ((rest && data.trusted) || own.length) {
-        const forget = el("button", "btn-secondary", t("coder.hooks.forgetBtn"));
+      const trusts = (rest && data.trusted) || own.length > 0;
+      if (trusts || includes.length) {
+        const forget = el("button", "btn-secondary", t(trusts ? "coder.hooks.forgetBtn" : "coder.hooks.askAgain"));
         forget.onclick = async () => {
           forget.disabled = true;
           try {
             await episodeOp("POST", "/api/coder/hooks/forget", cwd);
-            toast(t(mcp ? "coder.hooks.forgottenToastMcp" : "coder.hooks.forgottenToast"));
+            toast(t(!trusts ? "coder.hooks.askedAgain"
+              : mcp ? "coder.hooks.forgottenToastMcp" : "coder.hooks.forgottenToast"));
             openHooksModal();
           } catch (e) {
             toast(t("coder.hooks.forgetFailed") + e.message, true);

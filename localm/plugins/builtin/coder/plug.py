@@ -1039,7 +1039,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         # Force the session into the instance's project root, ignoring req.cwd, so
         # a scoped key cannot point the (confined) file tools at arbitrary paths.
         root = getattr(request.app.state, "root_dir", None) or str(Path.cwd())
-        cwd = Path(root).expanduser().resolve()
+        from localm.plugins.coder.data_guard import project_path
+        cwd = project_path(Path(root).expanduser().resolve())
         if not cwd.is_dir():
             raise _refusal(request, f"Project root is not a directory: {cwd}", restricted)
         from localm.plugins.coder import data_guard
@@ -1067,7 +1068,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
                 400, "'cwd' must be a local directory path, not a UNC or device path.")
         if not cwd.is_dir():
             raise HTTPException(400, f"Not a directory: {req.cwd}")
-        cwd = cwd.resolve()
+        from localm.plugins.coder.data_guard import project_path
+        cwd = project_path(cwd.resolve())
 
     # A resume of a directory that already has a RESUMED session running here
     # must join that one, not start a second: the GUI's "past sessions" rail
@@ -2802,7 +2804,8 @@ async def coder_hooks(request: Request, cwd: str = ""):
     the other settings and files the trust covers (auto_approve, verify, model,
     a widening mode, .localcoder/system.md, memory.md, skills), one display
     line each. ``own`` lists the items asked about by themselves (hook_trust.own_items) in
-    use, ``waiting`` the others; ``rest``: ``trusted`` is about anything else. Each hook's
+    use, ``waiting`` the others; ``rest``: ``trusted`` is about anything else. ``includes`` lists
+    the kept answers about shares that C and C++ includes name, each as ``{"share", "read"}``. Each hook's
     ``matcher``, ``command`` and ``error`` come escaped by
     ``hooks.display_safe`` (non-ASCII as ``\\uXXXX``)."""
     if not _is_owner(request):
@@ -2810,15 +2813,19 @@ async def coder_hooks(request: Request, cwd: str = ""):
     root = _episode_root(cwd)
 
     def _read():
+        from localm.plugins.coder.data_guard import near_path
+        from localm.plugins.coder.hook_trust import include_answers
         from localm.plugins.coder.hooks import display_safe
         from localm.plugins.coder.mcp import mcp_argv
         hooks = _load_hooks(root)
+        includes = [{"share": display_safe(share), "read": read}
+                    for share, read in sorted(include_answers(root).items())]
         if hooks is None or not (hooks.needs_trust() or hooks.own):
-            return {"configured": False, "cwd": str(root),
-                    "warnings": list(hooks.warnings) if hooks else []}
+            return {"configured": bool(includes), "cwd": str(root), "rest": False,
+                    "includes": includes, "warnings": list(hooks.warnings) if hooks else []}
         return {
-            "configured": True, "cwd": str(root),
-            "config_path": str(hooks.config_path) if hooks.config_path.is_file() else "",
+            "configured": True, "cwd": str(root), "includes": includes,
+            "config_path": str(hooks.config_path) if near_path(hooks.config_path).is_file() else "",
             "project": [display_safe(line) for line in hooks.describe_project()],
             "own": hooks.describe_own(False), "waiting": hooks.describe_own(True),
             "rest": hooks.needs_trust(),
@@ -2888,17 +2895,21 @@ async def coder_hooks_forget(request: Request, req: EpisodeTargetRequest):
 
     def _forget():
         from localm.plugins.coder.hook_trust import (
-            TrustStoreUnreadable, clear_session_decision, forget_trust, notes_link_target,
-            project_folder, trust_path)
+            TrustStoreUnreadable, clear_session_decision, forget_trust, include_answers,
+            notes_link_target, project_folder, trust_path)
+        from localm.plugins.coder.data_guard import far_links, near_path
         from localm.plugins.coder.project_config import find_project_config
         config = find_project_config(root)
-        if (config is None and not project_folder(root).is_dir()
-                and notes_link_target(root) is None):
+        if (config is None and not near_path(project_folder(root)).is_dir()
+                and notes_link_target(root) is None and not far_links(str(root))
+                and not include_answers(root)):
             raise HTTPException(404, "No project config found for this folder.")
         path = trust_path(root)
         try:
             clear_session_decision(path)
-            return {"forgotten": forget_trust(path)}
+            # The answer about links to another computer has a record of its own.
+            return {"forgotten": any([forget_trust(path),
+                                      forget_trust(project_folder(root) / "config.toml")])}
         except TrustStoreUnreadable as e:
             raise HTTPException(500, f"The hook trust record could not be read: {e}") from e
 

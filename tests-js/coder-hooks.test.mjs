@@ -141,3 +141,21 @@ test("hooks: in an untrusted project everything waits and nothing is called new"
   const body = win.document.getElementById("modal-body").textContent;
   assert.ok(body.includes("the program") && /Not trusted/.test(body) && !body.includes("New here"));
 });
+
+test("hooks: kept include answers are listed and can be asked again", async () => {
+  const calls = [];
+  const data = {
+    configured: true, cwd: "/tmp/project", rest: false, warnings: [],
+    includes: [{ share: "\\\\server\\share", read: true }, { share: "\\\\other\\share", read: false }],
+  };
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(calls, data) });
+  win.document.getElementById("setup-cwd").value = "/tmp/project";
+  await win.openHooksModal();
+  const body = win.document.getElementById("modal-body").textContent;
+  assert.match(body, /Included files from \\\\server\\share are read\./);
+  assert.match(body, /Included files from \\\\other\\share are not read\./);
+  assert.equal(buttonByText(win, "stop trusting"), undefined);
+  await buttonByText(win, "ask again").onclick();
+  const post = calls.find((c) => c.url === "/api/coder/hooks/forget");
+  assert.deepEqual(post.body, { cwd: "/tmp/project" });
+});

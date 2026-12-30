@@ -42,6 +42,7 @@ from localm.stdio import force_utf8_stdio
 import requests
 from urllib3.exceptions import NameResolutionError
 
+from ..data_guard import near_path, project_path
 from ..backends.http import (
     HTTPBackend,
     make_anthropic_backend,
@@ -345,8 +346,8 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--trust-hooks", "trust_hooks", is_flag=True,
               help="Trust this project's .localcoder folder (its tool hooks, MCP "
                    "servers, auto_approve, verify, model and mode settings, "
-                   "system.md, memory.md and skills) as it is now, and remember "
-                   "that until it changes. Without it, none of those is used "
+                   "system.md, memory.md and skills) as it is now, read its links "
+                   "to other computers, and remember that until it changes. Without it, none of those is used "
                    "while untrusted; an interactive session asks.")
 def main(
     task, model, pin_model, url, api_key, port, cwd,
@@ -390,7 +391,7 @@ def main(
         click.echo(f"The coder plugin is not active.\n{how}", err=True)
         raise SystemExit(1)
 
-    work_dir = Path(cwd).resolve() if cwd else Path.cwd()
+    work_dir = project_path(Path(cwd).resolve() if cwd else Path.cwd())
 
     # Episodic-memory management: list or clear the lessons stored for this
     # project, then exit. Needs no model or server.
@@ -574,6 +575,7 @@ def main(
         # does not exit with it still in flight on a daemon thread.
         agent.reflect_in_background = False
         agent.share_child_events = True
+    agent.mode_given = mode is not None
     agent.job_host = _job_host(backend, provider, own_server=force_new)
     agent.job_questions = asks_about_jobs
     if asks_about_jobs and not yes:
@@ -585,8 +587,9 @@ def main(
     agent.verify_off = bool(no_verify)
     agent.typed_verify = verify_cmd if session_verify else None
     if asks_about_jobs and not task:
-        from ..display import ask_project_checks
+        from ..display import ask_links, ask_project_checks
         agent.checks_asker = ask_project_checks
+        agent.links_asker = ask_links
         if checks_said is not None:
             project_checks.settle(agent, *checks_said)
 
@@ -1055,7 +1058,7 @@ def _warn_untrusted_project_model(work_dir, model) -> None:
     if model:
         return
     try:
-        ignored = ignored_untrusted_keys(Path(work_dir))
+        ignored = ignored_untrusted_keys(near_path(work_dir))
     except ProjectConfigUnreadable:
         return
     if "model" in ignored:
@@ -1109,7 +1112,7 @@ def _unregistered_model_message(model: str, work_dir) -> Optional[str]:
     if refusal is None:
         return None
     try:
-        from_project = load_project_config(Path(work_dir)).get("model") == model
+        from_project = load_project_config(near_path(work_dir)).get("model") == model
     except ProjectConfigUnreadable:
         from_project = False
     if from_project:
@@ -1178,7 +1181,7 @@ def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
     ctx = click.get_current_context(silent=True)
     source = ctx.get_parameter_source("model") if ctx is not None else None
     try:
-        project = str(_project_model(load_project_config(Path(work_dir))) or "")
+        project = str(_project_model(load_project_config(near_path(work_dir))) or "")
     except ProjectConfigUnreadable:
         project = ""
     env = (model or "") if source == ParameterSource.ENVIRONMENT else ""

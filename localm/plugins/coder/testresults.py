@@ -15,6 +15,7 @@ import re
 from pathlib import Path, PurePath
 from typing import Optional, Union
 
+from .data_guard import near_path, walk_near
 from . import languages
 
 RAN = "ran"          # at least one test ran, now or in an unchanged earlier run
@@ -219,8 +220,8 @@ _GRADLE_SUITE = re.compile(r'<testsuite [^<>]*?\btests="(\d+)" skipped="(\d+)"')
 def _result_folders(cwd: Path, task: str) -> list[Path]:
     """The ``test-results/<task>/binary`` folders up to six folders below *cwd*."""
     found = []
-    for top, folders, _ in os.walk(cwd):
-        if os.path.basename(top) == "test-results" and task in folders and os.path.isdir(os.path.join(top, task, "binary")):
+    for top, folders, _ in walk_near(cwd):
+        if os.path.basename(top) == "test-results" and task in folders and near_path(os.path.join(top, task, "binary")).is_dir():
             found.append(Path(top, task, "binary"))
         deep = len(Path(top).relative_to(cwd).parts) >= 6
         folders[:] = [] if deep else [name for name in folders if name not in (".git", "node_modules", "src")]

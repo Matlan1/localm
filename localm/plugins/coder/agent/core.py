@@ -24,6 +24,7 @@ from typing import Any, Callable, Optional
 import localm.plugins.coder.agent as _agent
 from localm.config import withheld_owner_keys
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span, written_out
+from ..data_guard import near_path, project_path
 from .. import data_guard
 from ..backends.base import BaseLLMBackend
 from ..display import print_info
@@ -196,6 +197,7 @@ class Agent(
         if restricted and data_guard.in_data_folder(cwd):
             raise data_guard.ProjectInDataFolder(data_guard.PROJECT_IN_DATA)
         self.backend        = backend
+        cwd = project_path(cwd)
         self.cwd            = cwd
         self.name           = name
         from ..turn_limit import validate_max_turns
@@ -341,8 +343,12 @@ class Agent(
         self.checks_folder: Path = cwd if parent is None else parent.checks_folder
         self.typed_verify = getattr(parent, "typed_verify", None)
         self.checks_session: dict[str, bool] = {}
+        self.checks_sdks: dict[str, list] = {}      # what the question of each answer named as downloads
         self.checks_asker: Any = None
         self.checks_unanswered = False
+        # Who is asked whether files may be read from another computer, on the top agent:
+        # a callable hook_trust.LinksQuestion -> (read, keep) or None; None: nobody to ask.
+        self.links_asker: Any = None
         self.verify_max_retries = verify_max_retries
         # /goal in cli/repl.py routes each plain-text message through
         # cli/goal.py's _run_goal_loop instead of a single chat() turn, using
@@ -825,7 +831,7 @@ class Agent(
         if ctx is not None:
             if Path(ctx.cwd) != Path(self.cwd):
                 from ..toolchains import for_child
-                ctx = for_child(ctx, Path(self.cwd), self.restricted)
+                ctx = for_child(ctx, near_path(self.cwd), self.restricted)
                 self.__dict__["_language_context"] = ctx
             return ctx
         from ..toolchains import (LanguageSettings, ToolchainError, resolve_context,
@@ -1035,12 +1041,135 @@ class Agent(
         applied = self._apply_project_files(interactive)
         applied = self._apply_own_items() or applied
         applied = self._sync_notes() or applied
+        self._say_left_out(interactive)
         shown = interactive or self.on_event is not None
         if shown and "_notes_said" in self.__dict__ and (notes := self.notes_news()):
             if self.on_event is None:
                 print_info(notes[2])
             self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return applied
+
+    def _start_run(self) -> None:
+        """Begin a run, before anything of it is recorded: drop a stop left from before, ask
+        what is still open about links to another computer, and take up the mode the project
+        pins. A Stop given while the question is up stands."""
+        self._stop_requested = False
+        if self.parent is None:
+            self._ask_links()
+            self._keep_project_mode()
+
+    #: Whether the session's mode was named on the command line, which the project's does not change.
+    mode_given: bool = False
+
+    def _keep_project_mode(self) -> None:
+        """Lower the session to the mode that the current folder's project pins, when the
+        project config is read through a link to another computer and that mode records less,
+        unless the mode was named on the command line. What is written already stays."""
+        from localm.audit import NullAuditLog, mode_at_least_as_private, project_mode, unregister_coder_session_mode
+
+        from ..data_guard import follow_links
+        from ..project_config import ProjectConfigUnreadable, find_project_config
+        if self.mode_given:
+            return
+        try:
+            config = find_project_config(self.cwd)
+        except ProjectConfigUnreadable:
+            return
+        # A config behind a link is found only once the user said yes to the link.
+        if config is None or follow_links(str(config), str(self.cwd))[1] is None:
+            return
+        pinned = project_mode(self.cwd)
+        if pinned is None or mode_at_least_as_private(self.mode, pinned):
+            return
+        line = (f"This project pins {pinned.value} mode in .localcoder/config.toml, so this session "
+                f"runs in {pinned.value} mode, not {self.mode.value}.")
+        unregister_coder_session_mode(self.mode)
+        register_coder_session_mode(pinned)
+        self.mode = pinned
+        cap_backend_session_mode(self.backend, pinned)
+        if self._private():
+            self._audit.close(end_record=False)
+            self._audit = NullAuditLog()
+            self._init_episodic_memory(self.cwd)
+        self._init_reviewer()
+        if page := self.__dict__.get("page"):
+            page.mode = pinned.value
+        self._warn_and_emit(line)
+
+    def _ask_links(self) -> None:
+        """Ask about links of the current folder to another computer that have no answer, where
+        somebody can be asked, and after a yes read the project again."""
+        if self.parent is not None or self.restricted or self.links_asker is None:
+            return
+        from ..hook_trust import answer_links, links_question
+        question = links_question(self.cwd)
+        if question is None:
+            return
+        with self.counted_question():
+            said = self.links_asker(question)
+        if said is None:
+            return
+        if line := answer_links(self.cwd, *said, giver=self._giver()):
+            self._warn_and_emit(line)
+        if said[0]:
+            self._reload_project()
+
+    def _giver(self) -> str:
+        """The id of the page session this agent belongs to, "" at a terminal."""
+        return getattr(self.__dict__.get("page"), "id", "")
+
+    def _reload_project(self) -> None:
+        """Read the current folder's project again: its hooks, demands, languages, instructions,
+        notes, skills and, unless the check command was typed or switched off, its check."""
+        self._init_tool_hooks(self.cwd)
+        self._follow_project()
+        hooks = self._tool_hooks
+        if hooks is not None and hooks.has_mcp() and self._mcp_config is None:
+            # start_deferred_mcp starts them once trusted, report_deferred_mcp says so until then.
+            self._mcp_config, self._mcp_deferred = hooks.config_path, hooks
+        self._project_trust_loaded = bool(hooks is not None and hooks.trusted)
+        if not (self.verify_off or self.typed_verify):
+            from localm.debuglog import logger
+
+            from ..verify import detect_verify_command
+            try:
+                self.verify_cmd = detect_verify_command(self.cwd, self.language_context)
+            except Exception as e:                             # noqa: BLE001
+                logger.warning("coder: could not detect the check of %s: %s", self.cwd, e)
+        self._read_project_files()
+        if page := self.__dict__.get("page"):
+            page.follow_verify()
+
+    def _ask_include(self, file: str, shares: list[str]) -> frozenset:
+        """Of *shares*, which includes of *file* name, those the C and C++ version check may open,
+        in lower case: those the user said yes to for such an include, asking about the ones
+        without an answer where somebody can be asked. A sub-agent and a restricted session ask
+        nobody, and a share that a link of the project leads to is not asked about here."""
+        from ..hook_trust import LinksQuestion, answer_include, include_decision, link_shares
+        from ..hooks import display_safe
+        root = self._root_agent()
+        linked = link_shares(root.cwd)
+        waiting = [share for share in shares
+                   if share.lower() not in linked and include_decision(root.cwd, share) is None]
+        if waiting and self.parent is None and self.links_asker is not None and not self.restricted:
+            with self.counted_question():
+                said = self.links_asker(LinksQuestion(display_safe(file), 0, waiting, True))
+            if said is not None and (line := answer_include(root.cwd, waiting, *said, giver=self._giver())):
+                self._warn_and_emit(line)
+        return frozenset(share.lower() for share in shares if include_decision(root.cwd, share))
+
+    def _say_left_out(self, interactive: bool) -> None:
+        """Say, once for each folder of the session, which links to another computer were
+        not followed; the line stays in ``links_left_out``."""
+        looked = self.__dict__.setdefault("_left_out_looked", set())
+        if self.parent is not None or self.cwd in looked:
+            return
+        looked.add(self.cwd)
+        from ..hook_trust import left_out, left_out_line
+        if names := left_out(self.cwd):
+            line = self.links_left_out = left_out_line(self.cwd, names)
+            _agent.print_warning(line, to_stderr=not interactive)
+            self._emit("info", text=line, code="links_left_out", names=", ".join(names), count=len(names))
 
     def _take_project_demands(self) -> None:
         """Let the tools that must always ask in the current folder's project ask, in place
@@ -1250,6 +1379,12 @@ class Agent(
         if trusted == getattr(self, "_project_trust_loaded", False):
             return False
         self._project_trust_loaded = trusted
+        self._read_project_files()
+        return True
+
+    def _read_project_files(self) -> None:
+        """Read the project's trust-gated files and rebuild the system prompt and the native
+        tool list."""
         self._load_notes()
         if self._system_override is None:
             self._custom_instructions = _agent.load_custom_instructions(self.cwd)
@@ -1265,7 +1400,6 @@ class Agent(
         backend: Any = self.backend
         if getattr(backend, "native_tools", False):
             backend.set_tools(self._native_tool_defs())
-        return True
 
     def report_deferred_mcp(self, interactive: bool) -> None:
         """Say, once per session, that the project's MCP servers were not

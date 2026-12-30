@@ -271,6 +271,8 @@ def _setup_readline(agent: Agent) -> None:
             import atexit
 
             def _save_history(path=str(hist)):
+                if agent._private():
+                    return
                 try:
                     readline.write_history_file(path)
                 except Exception:
@@ -607,6 +609,9 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                 # once the audit log is open - see the helper for the full story.
                 # Shared with the web cwd route so the two surfaces agree.
                 from ..privacy import refuse_move_into_stricter_project
+                from .hooks_cli import settle_links
+                # What the links of that folder lead to can pin its mode.
+                settle_links(new_dir)
                 refusal = refuse_move_into_stricter_project(
                     agent.mode.value, new_dir)
                 if refusal:

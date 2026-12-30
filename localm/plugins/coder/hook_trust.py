@@ -7,8 +7,9 @@ hooks run and those servers start only once the user has trusted them. Trust is
 recorded per config file as a digest of the hooks and servers it declares
 (commands_digest): editing, adding or removing a hook or a server changes the
 digest, and the changed config needs trusting again. The programs in
-``[toolchains]`` and a LOCALCODER.md that is a link out of the project are asked about
-one by one beside that digest (own_items), and only they are held back until the yes.
+``[toolchains]``, the project's links to another computer and a LOCALCODER.md that is a link
+out of the project are asked about one by one beside that digest (own_items), and only they are
+held back until the yes.
 
 The store is ``<data dir>/coder-hook-trust.json``, a JSON object mapping a
 config file's normalised absolute path to ``{"sha256": <digest>,
@@ -31,6 +32,7 @@ from typing import Any, NamedTuple
 
 from localm.debuglog import logger
 
+from .data_guard import near_path
 from .project_config import KEYS
 
 _FILENAME = "coder-hook-trust.json"
@@ -130,7 +132,7 @@ def _file_fingerprint(path: Path) -> str:
 def project_folder(cwd: Path) -> Path:
     """The ``.localcoder`` folder whose instruction, memory and skill files a
     session in *cwd* reads."""
-    return Path(cwd).resolve() / ".localcoder"
+    return near_path(cwd).resolve() / ".localcoder"
 
 
 def project_content(cwd: Path) -> list[tuple[str, str]]:
@@ -147,7 +149,8 @@ def folder_content(folder: Path) -> list[tuple[str, str]]:
     link is recorded with its target and not followed; a folder that cannot be
     listed is recorded as unreadable. At most ``_MAX_SKILL_ENTRIES`` skill
     entries are listed, and one more entry records that the list was cut."""
-    folder = Path(folder)
+    from .data_guard import near_path
+    folder = near_path(folder)
     out: list[tuple[str, str]] = []
     if not folder.is_dir():
         return out
@@ -217,7 +220,7 @@ def trust_subject(cwd: Path):
     ``<cwd>/.localcoder/config.toml``. Raises ProjectConfigUnreadable when the
     project config exists but cannot be read."""
     from .project_config import find_project_config, read_project_config_file
-    config = find_project_config(Path(cwd))
+    config = find_project_config(near_path(cwd))
     raw = read_project_config_file(config) if config is not None else {}
     local = project_folder(cwd)
     local_content = folder_content(local)
@@ -255,14 +258,188 @@ def guard_digest(raw: dict) -> str | None:
 
 
 class OwnItem(NamedTuple):
-    """Something asked about by itself: the digest trust in it is recorded against, and the
-    lines that show it to the user."""
+    """Something asked about by itself: the digest trust in it is recorded against, the lines
+    that show it to the user, and the path the answer is recorded under when that is not the
+    project's trust path. An item with such a path does not wait for the rest of the project
+    to be trusted."""
     digest: str
     lines: list[str]
+    record: Path | None = None
 
 
 TOOLCHAINS = "toolchains"
 NOTES = "LOCALCODER.md"
+LINKS = "links"
+
+
+def _links_record(cwd: Path) -> Path:
+    """The path the answer about the links of *cwd* to another computer is recorded under."""
+    return project_folder(cwd) / "config.toml"
+
+
+def _links_item(cwd: Path, links: list[tuple[str, str]]) -> OwnItem:
+    """The item for the *links* (data_guard.far_links) of *cwd* to another computer."""
+    from .data_guard import share_of
+    first, more = links[0][0], len(links) - 1
+    what = f"{first} and {more} more file{'s'[:more != 1]} are links" if more else f"{first} is a link"
+    shares = ", ".join(dict.fromkeys(share_of(target) for _, target in links))
+    return OwnItem(hashlib.sha256(_canonical(links)).hexdigest(), [
+        f"{what} to another computer: {shares}. LocaLM reads {'them' if more else 'it'} only after your yes."
+    ], _links_record(cwd))
+
+
+def allow_links(cwd: Path) -> None:
+    """Let the readers of project files follow the links of the project at *cwd* to another
+    computer when the user said yes to those there are now, else not."""
+    from .data_guard import allow_shares, far_links, share_of
+    name, record = f"{LINKS}:{config_key(cwd)}", _links_record(cwd)
+    with _SESSION_LOCK:
+        answered = f"{config_key(record)}|{name}" in _SESSION
+    kept = (_record(record) or {}).get("own")
+    links = far_links(str(cwd)) if answered or isinstance(kept, dict) and name in kept else []
+    yes = bool(links) and own_decision(record, name, _links_item(cwd, links)) is True
+    allow_shares(str(cwd), [share_of(target) for _, target in links] if yes else [])
+
+
+class LinksQuestion(NamedTuple):
+    """The question before files are read from another computer: *first* is the first linked file
+    or, with *include*, the C or C++ file whose include names the *shares*; *more* counts the
+    other linked files."""
+    first: str
+    more: int
+    shares: list[str]
+    include: bool = False
+
+
+def links_question(cwd: Path) -> LinksQuestion | None:
+    """The question about the links of *cwd* to another computer, None when there are none or
+    they have an answer."""
+    from .data_guard import far_links, share_of
+    from .hooks import display_safe
+    links = far_links(str(cwd))
+    if not links or own_decision(_links_record(cwd), f"{LINKS}:{config_key(cwd)}",
+                                 _links_item(cwd, links)) is not None:
+        return None
+    return LinksQuestion(display_safe(links[0][0]), len(links) - 1,
+                         list(dict.fromkeys(share_of(target) for _, target in links)))
+
+
+def link_shares(cwd: Path) -> set[str]:
+    """The shares, in lower case, that links of the project at *cwd* lead to."""
+    from .data_guard import far_links, share_of
+    return {share_of(target).lower() for _, target in far_links(str(cwd))}
+
+
+# The session answers that a session which can close gave: _SESSION key -> (that session, the folder).
+_GIVEN: dict[str, tuple[str, Path]] = {}
+
+
+def answer_links(cwd: Path, read: bool, keep: bool, giver: str = "") -> str:
+    """Record the answer to links_question for *cwd*, kept with *keep*, else for this process,
+    or with *giver*, a session's id, until drop_answers of it; and apply it. Returns what to tell
+    the user when it could not be kept, else ""."""
+    from .data_guard import far_links
+    links = far_links(str(cwd))
+    if not links:
+        return ""
+    said = _answer(_links_record(cwd), f"{LINKS}:{config_key(cwd)}",
+                   _links_item(cwd, links).digest, read, keep, cwd, giver)
+    allow_links(cwd)
+    return said
+
+
+def _include_name(cwd: Path, share: str) -> str:
+    return f"include:{config_key(cwd)}:{share.lower()}"
+
+
+def include_decision(cwd: Path, share: str) -> bool | None:
+    """The answer about reading from *share*, which only an include of the project at *cwd* names:
+    True, False, or None when there is none."""
+    return own_decision(_links_record(cwd), _include_name(cwd, share), OwnItem(share.lower(), []))
+
+
+def answer_include(cwd: Path, shares: list[str], read: bool, keep: bool, giver: str = "") -> str:
+    """Record the answer about *shares* for the includes of the project at *cwd*, as answer_links does."""
+    said = [_answer(_links_record(cwd), _include_name(cwd, share), share.lower(), read, keep, cwd, giver)
+            for share in shares]
+    return next(filter(None, said), "")
+
+
+def include_answers(cwd: Path) -> dict[str, bool]:
+    """The kept answers about the shares that includes of the project at *cwd* name: each share,
+    in lower case, and whether it is read."""
+    record, prefix = _record(_links_record(cwd)) or {}, _include_name(cwd, "")
+    return {name[len(prefix):]: yes for table, yes in (("own", True), ("refused", False))
+            for name in _table(record.get(table)) if name.startswith(prefix)}
+
+
+def drop_answers(giver: str) -> None:
+    """Drop the session answers about links and includes that the session *giver* gave."""
+    with _SESSION_LOCK:
+        gone = {key: cwd for key, (by, cwd) in _GIVEN.items() if by == giver}
+        for key in gone:
+            del _GIVEN[key]
+            _SESSION.pop(key, None)
+    for cwd in set(gone.values()):
+        allow_links(cwd)
+
+
+def forget_links(cwd: Path) -> bool:
+    """Forget the answers about links and includes of the project at *cwd* that lead to another
+    computer. Returns True when a kept record was removed. Raises like forget_trust."""
+    return forget_trust(_links_record(cwd))
+
+
+def _table(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _answer(record: Path, name: str, digest: str, yes: bool, keep: bool, cwd: Path, giver: str) -> str:
+    """Record the answer *yes* about the item *name* with *digest* under *record*, for this process
+    and, with *keep*, in the store: a yes under ``own``, a no under ``refused``. An answer not
+    kept that the session *giver* of the folder *cwd* gave is remembered for drop_answers.
+    Returns what to tell the user when it could not be kept, else ""."""
+    set_session_decision(record, digest, yes, name=name)
+    with _SESSION_LOCK:
+        if giver and not keep:
+            _GIVEN[f"{config_key(record)}|{name}"] = (giver, cwd)
+        else:
+            _GIVEN.pop(f"{config_key(record)}|{name}", None)
+    if not keep:
+        return ""
+    try:
+        with _locked():
+            entries = _load_strict()
+            entry = dict(_table(entries.get(config_key(record))))
+            said, unsaid = ("own", "refused") if yes else ("refused", "own")
+            entry[said] = {**_table(entry.get(said)), name: digest}
+            if name in _table(entry.get(unsaid)):
+                entry[unsaid] = {k: v for k, v in entry[unsaid].items() if k != name}
+            entries[config_key(record)] = entry
+            _write(entries)
+    except (OSError, TrustStoreUnreadable) as e:
+        logger.warning("coder project trust: an answer about %s could not be kept (%s)", record, e)
+        return f"Your answer holds for this session only: it could not be saved ({e})."
+    return ""
+
+
+def left_out(cwd: Path) -> list[str]:
+    """The links of the project at *cwd* to another computer that are not followed, each as
+    display_safe shows it."""
+    from .data_guard import allowed_shares, far_links, share_of
+    from .hooks import display_safe
+    allow_links(cwd)
+    return [display_safe(name) for name, target in far_links(str(cwd))
+            if share_of(target).lower() not in allowed_shares(os.path.join(str(cwd), name))]
+
+
+def left_out_line(cwd: Path, names: list[str] | None = None) -> str:
+    """The line naming the *names* of left_out(cwd), "" when there are none."""
+    names = left_out(cwd) if names is None else names
+    if not names:
+        return ""
+    why = "they are links" if len(names) > 1 else "it is a link"
+    return f"Left out, because {why} to another computer: {', '.join(names)}."
 
 
 def _toolchains_item(table: Any, base: Path) -> OwnItem:
@@ -306,10 +483,14 @@ def notes_link_target(cwd: Path) -> str | None:
 
 def own_items(cwd: Path, config: Path | None, raw: dict) -> dict[str, OwnItem]:
     """What of the project at *cwd* is asked about by itself, by item name."""
+    from .data_guard import far_links
     items = {TOOLCHAINS: _toolchains_item(raw[TOOLCHAINS], Path(config).resolve().parent.parent)
              } if raw.get(TOOLCHAINS) and config is not None else {}
+    links = far_links(str(cwd))
+    if links:
+        items[f"{LINKS}:{config_key(cwd)}"] = _links_item(cwd, links)
     target = notes_link_target(cwd)
-    if target is not None:
+    if target is not None and NOTES not in dict(links):
         items[f"{NOTES}:{config_key(cwd)}"] = OwnItem(
             hashlib.sha256(target.encode("utf-8", "surrogatepass")).hexdigest(),
             [f'LOCALCODER.md is a link to "{target}", outside this folder: project notes the agent '
@@ -319,24 +500,34 @@ def own_items(cwd: Path, config: Path | None, raw: dict) -> dict[str, OwnItem]:
 
 def own_decision(path: Path, name: str, item: OwnItem) -> bool | None:
     """Whether the user said yes to *item* of the project recorded under *path*: this
-    process's answer, else a kept yes, else None."""
+    process's answer, else a kept yes or no, else None."""
     said = session_decision(path, item.digest, name=name)
-    kept = (_record(path) or {}).get("own") if said is None else None
-    return True if isinstance(kept, dict) and kept.get(name) == item.digest else said
+    if said is not None:
+        return said
+    record = _record(path) or {}
+    if _table(record.get("own")).get(name) == item.digest:
+        return True
+    return False if _table(record.get("refused")).get(name) == item.digest else None
 
 
 def own_allowed(cwd: Path, name: str) -> bool:
     """hooks.ToolHooks.allowed for the project at *cwd* as it is now. Raises
     ProjectConfigUnreadable."""
     from .hooks import ToolHooks
-    hooks = ToolHooks.load(Path(cwd))
+    hooks = ToolHooks.load(near_path(cwd))
     return hooks is not None and hooks.allowed(name)
 
 
 def notes_link_waits(cwd: Path) -> bool:
-    """Whether ``LOCALCODER.md`` in *cwd* is a link out of it that may not be used."""
+    """Whether ``LOCALCODER.md`` in *cwd* is a link out of it that may not be used. For one to
+    another computer the answer about the project's links counts (allow_links)."""
+    from .data_guard import allowed_shares, follow_links
     from .project_config import ProjectConfigUnreadable
+    path = os.path.join(str(cwd), NOTES)
     try:
+        if follow_links(path, str(cwd))[1] is not None:
+            allow_links(cwd)
+            return follow_links(path, str(cwd), allowed_shares(path))[0] is None
         return notes_link_target(cwd) is not None and not own_allowed(
             cwd, f"{NOTES}:{config_key(cwd)}")
     except (OSError, ProjectConfigUnreadable):
@@ -415,11 +606,14 @@ def set_session_decision(path: Path, digest: str, trusted: bool,
         _SESSION[config_key(path) + (name and "|" + name)] = (digest, guard, bool(trusted))
 
 
-def clear_session_decision(path: Path) -> None:
-    """Drop this process's decisions for *path*, those about its own items included."""
+def clear_session_decision(path: Path, links: bool = True) -> None:
+    """Drop this process's decisions for *path*, those about its own items included; without
+    *links* those about links and includes that lead to another computer stay."""
     key = config_key(path)
+    kept = () if links else (f"{key}|{LINKS}:", f"{key}|include:")
     with _SESSION_LOCK:
-        for entry in [k for k in _SESSION if k == key or k.startswith(key + "|")]:
+        for entry in [k for k in _SESSION
+                      if (k == key or k.startswith(key + "|")) and not k.startswith(kept)]:
             del _SESSION[entry]
 
 
@@ -439,7 +633,7 @@ def project_trusted(cwd: Path) -> bool:
     take effect: True when it has none, else this process's decision for its
     current digest, else the trust store. Raises ProjectConfigUnreadable when
     the project config exists but cannot be read."""
-    _, raw, path, content = trust_subject(Path(cwd))
+    _, raw, path, content = trust_subject(near_path(cwd))
     if not has_gated(raw, content):
         return True
     digest = project_digest(raw, content)
@@ -454,7 +648,7 @@ def _current(cwd: Path):
     has nothing trust-gated or its config cannot be read."""
     from .project_config import ProjectConfigUnreadable
     try:
-        _, raw, path, content = trust_subject(Path(cwd))
+        _, raw, path, content = trust_subject(near_path(cwd))
     except ProjectConfigUnreadable:
         return None
     if not has_gated(raw, content) and not set(raw) & {"hooks", "mcp"}:
@@ -627,7 +821,17 @@ def remember_trust(config_path: Path, digest: str, guard: str | None = None,
                 **{name: item.digest for name, item in (own or {}).items()}}
         if kept:
             entry["own"] = kept
+        refused = {name: said for name, said in _table(_table(old).get("refused")).items()
+                   if name not in (own or {})}
+        if refused:
+            entry["refused"] = refused
         entries[config_key(config_path)] = entry
+        for name, item in (own or {}).items():
+            if item.record is not None and config_key(item.record) != config_key(config_path):
+                other = dict(_table(entries.get(config_key(item.record))))
+                other["own"] = {**_table(other.get("own")), name: item.digest}
+                other["refused"] = {k: v for k, v in _table(other.get("refused")).items() if k != name}
+                entries[config_key(item.record)] = other
         _write(entries)
 
 
@@ -659,11 +863,21 @@ def checks_answer(folder: Path) -> bool | None:
     return run if isinstance(run, bool) else None
 
 
-def remember_checks(folder: Path, run: bool) -> None:
-    """Keep the answer for *folder*. Raises OSError or TrustStoreUnreadable."""
+def checks_sdks(folder: Path) -> list[str]:
+    """The SDKs that the question with the kept answer for *folder* named as downloads.
+    Raises TrustStoreUnreadable."""
+    entry = _load_strict().get(_checks_key(folder))
+    sdks = entry.get("sdks") if isinstance(entry, dict) else None
+    return sdks if isinstance(sdks, list) else []
+
+
+def remember_checks(folder: Path, run: bool, sdks: list[str] | None = None) -> None:
+    """Keep the answer for *folder*, with the *sdks* its question named as downloads.
+    Raises OSError or TrustStoreUnreadable."""
     with _locked():
         entries = _load_strict()
-        entries[_checks_key(folder)] = {"run": run, "answered_at": int(time.time())}
+        entries[_checks_key(folder)] = {"run": run, "answered_at": int(time.time()),
+                                        **({"sdks": sdks} if sdks else {})}
         _write(entries)
 
 

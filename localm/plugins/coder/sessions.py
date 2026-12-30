@@ -27,6 +27,7 @@ from typing import Callable, Optional, Sequence
 
 from localm.audit import SessionMode
 from localm.pathsafe import is_unc_or_device_path
+from .data_guard import project_path
 from .diffutil import (
     compute_multifile_diff,
     compute_search_replace_diff,
@@ -35,6 +36,7 @@ from .diffutil import (
 )
 from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
+from .hook_trust import drop_answers
 from .providers import in_payers_environment
 from .run_end import end_of
 from .said import words_of
@@ -372,6 +374,7 @@ class CoderSession:
         from localm.plugins.coder.agent import Agent
         from localm.plugins.coder.audit import parse_mode
 
+        cwd = project_path(cwd)
         self.id = uuid.uuid4().hex[:12]
         self.cwd = cwd
         self.created_at = time.time()
@@ -546,6 +549,7 @@ class CoderSession:
         self.agent.turn_limit_asker = self._ask_turn_limit
         self.agent.turn_limit_reader = FOR_PAGE
         self.agent.checks_asker = self._ask_project_checks
+        self.agent.links_asker = self._ask_links
         self.agent.verify_off = self.verify_off
         self.agent.typed_verify = None if restricted else verify
         self._say_project_notes()
@@ -899,12 +903,30 @@ class CoderSession:
 
     def _ask_project_checks(self, names: list[str]) -> Optional[tuple[bool, bool]]:
         """Ask the browser whether the project's own checks *names* may run (the
-        asker protocol of project_checks.py). Returns ``(run, keep)``, or None
-        when the question ended without an answer: the task was stopped, the
+        asker protocol of project_checks.py), as _ask_to_allow does."""
+        from .project_checks import Download
+        downloads = [line for line in names if isinstance(line, Download)]
+        return self._ask_to_allow("project_checks", {
+            "checks": [name for name in names if name not in downloads],
+            **({"downloads": [{"sdks": line.sdks, "own_sources": line.own_sources} for line in downloads]}
+               if downloads else {})})
+
+    def _ask_links(self, question) -> Optional[tuple[bool, bool]]:
+        """Ask the browser whether files may be read from another computer
+        (hook_trust.LinksQuestion), as _ask_to_allow does. Only the owner is asked: for
+        a session of another key nothing is asked and None comes back."""
+        if self.principal is not None:
+            return None
+        return self._ask_to_allow("project_links", question._asdict())
+
+    def _ask_to_allow(self, tool: str, args: dict) -> Optional[tuple[bool, bool]]:
+        """Put the yes or no question *tool* with *args* on a card, with a box that
+        keeps the answer where the session may keep one. Returns ``(yes, keep)``, or
+        None when the question ended without an answer: the task was stopped, the
         session closed, or a configured coder_confirm_timeout ran out."""
         pending = _PendingConfirm(
-            id=uuid.uuid4().hex[:8], tool="project_checks",
-            args={"checks": names, "can_remember": self.principal is None}, diff=None)
+            id=uuid.uuid4().hex[:8], tool=tool,
+            args={**args, "can_remember": self.principal is None}, diff=None)
         self._register_pending(pending)
         self._push({"type": "confirm_request", "confirm_id": pending.id, "tool": pending.tool,
                     "args": pending.args, "diff": None, "agent": None, "exact": True})
@@ -1254,16 +1276,21 @@ class CoderSession:
         The CALLER owns the UNC/device refusal and must run this off the event
         loop, since it scans the project tree.
         """
+        cwd = project_path(cwd)
         self.agent.set_cwd(cwd)
         self.cwd = cwd
         self._drop_offer()
         self._say_project_notes()
         self._say_kept_asks()
+        self.follow_verify()
+        return True
+
+    def follow_verify(self) -> None:
+        """Take up the check command the agent has now, or why there is none."""
         self.verify_cmd = self.agent.verify_cmd
         self.verify_reason = (
             None if self.restricted or self.verify_off or self.verify_cmd is not None
-            else self._no_check_reason(cwd, self.agent.language_context))
-        return True
+            else self._no_check_reason(self.cwd, self.agent.language_context))
 
     def ask_checks_again(self) -> None:
         """Forget the answer about this project's checks (the REPL's /verify ask).
@@ -1664,8 +1691,8 @@ class CoderSession:
         search question only: what an approval switches on. An approval without
         it keeps no choice, and that search asks Wikipedia only.
 
-        ``remember`` applies to the project-checks question only: the answer, yes
-        or no, is kept for the folder. Ignored in a session the owner did not
+        ``remember`` applies to the project-checks and project-links questions only:
+        the answer, yes or no, is kept for the folder. Ignored in a session the owner did not
         start."""
         with self._lock:
             pending = self._pending.get(confirm_id)
@@ -1674,12 +1701,13 @@ class CoderSession:
             # A plan approval and a turn-limit question are never made automatic.
             pending.always = bool(approved and always_allow and pending.boxed)
             if (approved and always_allow and not pending.exact
-                    and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks")):
+                    and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks",
+                                             "project_links")):
                 self.allowed_tools.add(pending.tool)
             pending.approved = approved
             pending.search_choice = (search_choice or "") if (
                 pending.search_offer and approved) else ""
-            if pending.tool == "project_checks":
+            if pending.tool in ("project_checks", "project_links"):
                 pending.run_checks = bool(approved)
                 pending.remember = bool(remember) and self.principal is None
             if pending.tool == "turn_limit" and approved and extend_by is not None:
@@ -1818,6 +1846,7 @@ class CoderSession:
             self._release_jobs()
             if self.schedules is not None:
                 self.schedules.forget()
+            drop_answers(self.id)
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.

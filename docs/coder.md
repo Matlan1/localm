@@ -514,6 +514,10 @@ decide with:
 Trust covers the settings as they are now. If they change, you are asked again. It does not cover the scripts that a hook
 calls, so read those too. The same goes for the file behind a `system.md` or `memory.md` that is a link.
 
+A link from the project to another computer is not followed until you say yes to it. The terminal asks before it reads the
+project, and after `/cd`; the page asks on a card when the first task starts. `/hooks trust` does not say yes to it, and
+`/hooks forget` makes LocaLM ask again. See [Security](security.md#projects-you-open-with-the-coder).
+
 `LOCALCODER.md` is given to the model without trust, unless it is a link to a file outside the folder
 you opened. In a project that has other settings you did not trust, the model is told to treat the
 notes as information, not as instructions.
@@ -856,6 +860,10 @@ replace the run of all of them: the agent still owes that before it is done.
 Before it is done, the agent has a change compiled where the project has a compiler: `tsc`, `go vet`, `cargo check`,
 `dotnet build`, Maven, Gradle and CMake, in every part of the project (`frontend/`, `backend/`). It is asked about like a
 linter, downloads nothing and changes no file of the project.
+
+One download is possible: `dotnet build` first downloads an SDK that the project names and that is not on this computer. With
+[network access](network.md) `ask`, the question about the project's checks says which SDK and from where, and your yes covers it.
+With `allow` it downloads it without that line. With `off`, or with `ask` when nobody can be asked, `dotnet build` is not started.
 
 If the changed files, or files that use what they declare, do
 not compile in Go, Rust, C#, F#, Java, Kotlin, C or C++, the run ends as not finished. Errors in other files, TypeScript errors and

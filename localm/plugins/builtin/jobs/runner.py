@@ -1315,7 +1315,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
     else:
         requested, job_cwd = job.cwd, job.cwd
 
-    cwd = Path(job_cwd or ".").expanduser()
+    from localm.plugins.coder.data_guard import project_path
+    cwd = project_path(Path(job_cwd or ".").expanduser())
     if not cwd.is_dir():
         raise JobError(
             f"The working folder of this job does not exist or is not a folder: {job_cwd}. "
@@ -1455,6 +1456,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if getattr(agent, "left_data_out", False) is True:
             notes.append("[jobs] LocaLM's data folder was left out of this run: "
                          "it ran without shell rights.")
+        if isinstance(line := getattr(agent, "links_left_out", None), str):
+            notes.append(f"[jobs] {line}")
         from localm.plugins.coder.demands import kept_note
         notes += [f"[jobs] {note}" for note in [
             *demands.mistakes, *([kept_note(demands.kept)] if demands.kept else [])]]

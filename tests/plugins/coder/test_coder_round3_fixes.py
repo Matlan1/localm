@@ -108,7 +108,7 @@ def fake_ruff(tmp_path, monkeypatch):
     script.write_text(_LINTER, encoding="utf-8")
     monkeypatch.setattr(
         predone_checks, "_tool_command",
-        lambda cwd, name, files: [sys.executable, str(script), *files])
+        lambda cwd, name, files, download=None: [sys.executable, str(script), *files])
     (tmp_path / "ruff.toml").write_text("line-length = 100\n", encoding="utf-8")
     return script
 

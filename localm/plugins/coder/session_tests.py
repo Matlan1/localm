@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional, Union
 
+from .data_guard import near_path, walk_near
 from . import languages
 from .shown_tests import Shown, shown_tests
 from .testresults import narrows
@@ -469,7 +470,7 @@ class SessionTests:
         ``(state, output, tool)`` of the newest test run this record took in:
         *tool* names the tool that ran it (``record``), or is None for the
         pre-done run (``settle``). None before any."""
-        self.cwd = Path(cwd)
+        self.cwd = near_path(cwd)
         self.written = written or (lambda: [])
         self.now: dict = {}
         self.start: Optional[dict] = None
@@ -853,7 +854,7 @@ class SessionTests:
     def _changed_since_built(self) -> bool:
         """Whether a code file the run changed is newer than all that a build made in the project."""
         changed = [self.now[rel][1] for rel in self.changed() if is_code(rel) and rel in self.now]
-        for root, dirs, names in os.walk(self.cwd) if changed else ():
+        for root, dirs, names in walk_near(self.cwd) if changed else ():
             dirs[:] = [name for name in dirs if name not in (".git", "node_modules")]
             for name in filter(_BUILT.search, names):
                 with contextlib.suppress(OSError):       # it was removed meanwhile
@@ -1193,7 +1194,7 @@ def _test_files(cwd: Path) -> list[str]:
     """Every test file under *cwd* (``test_file_kind``), skipping tool and
     dependency folders, at most ``_MAX_TEST_FILES_SCANNED`` of them."""
     found: list[str] = []
-    for root, dirs, names in os.walk(cwd):
+    for root, dirs, names in walk_near(cwd):
         dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS)
         folder = Path(root).relative_to(cwd)
         for name in sorted(names):
@@ -1265,7 +1266,7 @@ def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]
     def text_of(rel: str) -> str:
         if rel not in texts:
             try:
-                with open(cwd / rel, encoding="utf-8", errors="replace") as handle:
+                with near_path(cwd / rel).open(encoding="utf-8", errors="replace") as handle:
                     texts[rel] = handle.read()
             except OSError:
                 texts[rel] = ""
@@ -1472,7 +1473,7 @@ def runners_of(cwd: Path) -> list[tuple[Union[list, str], str]]:
     """The commands that run the test files found under *cwd*, each with the folder below it that it runs in ("" for
     *cwd*), none for a part that needs a build folder first."""
     from .testrunners import NotRunnable, tool_for
-    cwd, found = Path(cwd), []
+    cwd, found = near_path(cwd), []
     for kind, files in _group(cwd, _test_files(cwd))[0].items():
         if kind in _BY_FILE:
             found += [(_command(cwd / own, kind, [], cwd)[0], own) for own in (_by_package(cwd, files) if kind == "js" else [""])]

@@ -33,9 +33,10 @@ the shell half.
 from __future__ import annotations
 
 import errno
+import ntpath
 import os
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from localm.models_folder import SECRET_ENTRIES
 
@@ -180,17 +181,50 @@ def _near_drives(root: str) -> set[str]:
     lie on although they are on the network: the project's own, with the share behind it when that is
     a mapped drive, and the one of the user's home folder. Empty on a system without drives."""
     from localm.pathsafe import is_mapped_network_drive
-    own = os.path.splitdrive(os.path.abspath(root))[0]
-    near = {own, os.path.splitdrive(os.path.expanduser("~"))[0]}
+    own = share_of(os.path.abspath(root))
+    near = {own, share_of(os.path.expanduser("~"))}
     if own and is_mapped_network_drive(own + os.sep):
-        near.add(os.path.splitdrive(os.path.realpath(own + os.sep))[0])
-    return {drive.replace("/", "\\").lower() for drive in near} - {""}
+        near.add(share_of(os.path.realpath(own + os.sep)))
+    return {drive.lower() for drive in near} - {""}
 
 
 def _leads_away(path: str, near: set[str], mapped: bool) -> bool:
     from localm.pathsafe import is_unc_or_device_path
     return ((is_unc_or_device_path(path) if mapped else _is_network_path(path))
-            and os.path.splitdrive(path)[0].replace("/", "\\").lower() not in near)
+            and share_of(path).lower() not in near)
+
+
+def share_of(path: str) -> str:
+    """The drive or network share *path* lies on, a share as ``\\\\server\\share``, "" for none. Only
+    the text is read."""
+    text = path.replace("/", "\\")
+    if text[:8].lower() in ("\\\\?\\unc\\", "\\??\\unc\\"):
+        text = "\\\\" + text[8:]
+    return ntpath.splitdrive(text)[0].rstrip("\\")
+
+
+def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
+                 mapped: bool = False) -> tuple[Optional[str], Optional[str]]:
+    """``(real, away)`` of *path* for the project at *root*, every link on the way read before
+    anything follows it. *real* is where the path ends up, with *away* None. *real* is None when
+    a link leads to the network or device path or mapped network drive *away* (a mapped drive is
+    followed with *mapped*), and both are None when the links go in a circle. The drives and
+    shares of :func:`_near_drives`, those in *allowed* (lower case) and the one a project folder
+    holding *path* lies on itself (:func:`project_path`) are followed."""
+    near = _near_drives(root)
+    allowed = allowed | _own_shares(path)
+
+    def away(one: str) -> bool:
+        return _leads_away(one, near, mapped) and share_of(one).lower() not in allowed
+
+    for _hop in range(_MAX_LINK_HOPS):
+        if away(path) or away(path := os.path.abspath(path)):
+            return None, path
+        target = _first_link_target(path)
+        if target is None:
+            return path, None
+        path = target
+    return None, None
 
 
 def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
@@ -198,27 +232,125 @@ def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
     anything follows it. None when one leads in a circle, to a network or device path or
     to a mapped network drive (allowed with *mapped*), other than those of
     :func:`_near_drives` for the project at *root*."""
-    near = _near_drives(root)
-    for _hop in range(_MAX_LINK_HOPS):
-        if _leads_away(path, near, mapped) or _leads_away(path := os.path.abspath(path), near, mapped):
-            return None
-        target = _first_link_target(path)
-        if target is None:
-            return path
-        path = target
-    return None
+    return follow_links(path, root, mapped=mapped)[0]
+
+
+# For each project root, the shares, in lower case, that its readers follow links to.
+_ALLOWED: dict[str, frozenset] = {}
+
+# Each project folder that is itself reached through a link to another computer, with that share.
+_OWN: dict[str, str] = {}
+
+
+def _own_shares(path: str) -> frozenset:
+    """The shares, in lower case, that project folders holding *path* lie on through their own link."""
+    if not _OWN:
+        return frozenset()
+    full = os.path.join(os.path.normcase(os.path.abspath(path)), "")
+    return frozenset(share for root, share in list(_OWN.items()) if full.startswith(os.path.join(root, "")))
+
+
+def project_path(folder) -> Path:
+    """:func:`near_path` of the project folder the person named. A link to another computer that
+    the folder itself is reached through belongs to the project, not to its links."""
+    full = os.path.abspath(folder)
+    try:
+        away = follow_links(full, full)[1]
+    except (OSError, ValueError):
+        away = None
+    if away:
+        _OWN[os.path.normcase(full)] = share_of(away).lower()
+    return near_path(folder)
+
+
+def allow_shares(root: str, shares: Iterable[str]) -> None:
+    """Let the readers of project files (:func:`near_path`) follow links of the project at *root*
+    to the *shares* (:func:`share_of`), and to no others."""
+    low = frozenset(share.lower() for share in shares)
+    for form in {os.path.normcase(os.path.abspath(root)), os.path.normcase(os.path.realpath(root))}:
+        if low:
+            _ALLOWED[form] = low
+        else:
+            _ALLOWED.pop(form, None)
+
+
+def allowed_shares(path: str) -> frozenset:
+    """The shares, in lower case, that *path* may lead to: those allowed for a project it lies
+    in, and for a path in a ``.localcoder`` folder above a project those of that project."""
+    if not _ALLOWED:
+        return frozenset()
+    full = os.path.join(os.path.normcase(os.path.abspath(path)), "")
+    above = os.path.join(full.partition(os.sep + ".localcoder" + os.sep)[0], "")
+    return frozenset(
+        share for root, shares in list(_ALLOWED.items())
+        if full.startswith(os.path.join(root, ""))
+        or above != full and os.path.join(root, "").startswith(above)
+        for share in shares)
+
+
+def far_links(root: str) -> list[tuple[str, str]]:
+    """The links of the project at *root* that lead to another computer, as sorted
+    ``(name relative to root, where it leads)``. Looked at are the entries of *root*, those of the
+    folders directly in it (``.localcoder``, ``src``, ``lib``, ``app`` and every other one that is
+    not hidden and that the project map does not skip), and ``.localcoder/config.toml`` in the folders above, as far as
+    the search for the project config goes. Only links are read; no other computer is contacted."""
+    from .indexer import _SKIP_DIRS
+    root = os.path.abspath(root)
+    found: dict[str, str] = {}
+
+    def away(path: str) -> bool:
+        """Whether *path* is not to be looked into, noting where it leads."""
+        try:
+            real, target = follow_links(path, root)
+        except (OSError, ValueError):
+            return True
+        share = share_of(target or "")
+        if target and share and not share.startswith(("\\\\.\\", "\\\\?\\")):
+            found[os.path.relpath(path, root).replace(os.sep, "/")] = target
+        return real is None
+
+    def look(folder: str, top: bool) -> None:
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if (entry.is_symlink() or entry.is_junction()) and away(entry.path):
+                        continue
+                    name = entry.name
+                    if (top and (name == ".localcoder" or not name.startswith(".") and name not in _SKIP_DIRS)
+                            and os.path.isdir(entry.path)):
+                        look(entry.path, False)
+        except OSError:
+            return
+
+    look(root, True)
+    folder = root
+    for _ in range(0 if ".localcoder" in found else 10):
+        config = os.path.join(folder, ".localcoder", "config.toml")
+        if away(config) or os.path.isfile(config) or os.path.dirname(folder) == folder:
+            break
+        folder = os.path.dirname(folder)
+    return sorted(found.items())
+
+
+def _listed_entry(entry: os.DirEntry, root: str) -> bool:
+    """Whether *entry* of a folder of the project at *root* is looked at: not a link that leads
+    to another computer."""
+    return (not (entry.is_symlink() or entry.is_junction())
+            or follow_links(entry.path, root, allowed_shares(entry.path))[0] is not None)
 
 
 class _NearPath(type(Path())):
-    """A path through which nothing reaches another computer by a link. Where
-    :func:`real_local` gives none for it, it reads as not being there: ``stat``, ``open``
+    """A path through which nothing reaches another computer by a link, but for the shares
+    allowed for it (:func:`allowed_shares`). Where :func:`follow_links` gives no real path for
+    it, it reads as not being there: ``stat``, ``open``
     and what is built on them raise FileNotFoundError or answer False, a folder lists
     nothing and ``resolve`` follows nothing. Paths made from it are of this class too.
     ``os.scandir`` and ``os.path`` functions given it follow as they always do."""
 
     def _near(self) -> None:
-        if real_local(str(self), os.path.dirname(os.path.abspath(str(self)))) is None:
-            raise FileNotFoundError(errno.ENOENT, "a link leads to another computer", str(self))
+        path = str(self)
+        if follow_links(path, os.path.dirname(os.path.abspath(path)), allowed_shares(path))[0] is None:
+            raise FileNotFoundError(errno.ENOENT, "a link leads to another computer", path)
 
     def _is_near(self) -> bool:
         try:
@@ -228,7 +360,8 @@ class _NearPath(type(Path())):
         return True
 
     def stat(self, *, follow_symlinks: bool = True):
-        self._near()
+        # Without following, only the folders on the way are followed, not this entry.
+        (self if follow_symlinks else self.parent)._near()
         return super().stat(follow_symlinks=follow_symlinks)
 
     def open(self, *args, **kwargs):
@@ -252,6 +385,32 @@ class _NearPath(type(Path())):
 
     def resolve(self, strict: bool = False):
         return super().resolve(strict) if self._is_near() else self.absolute()
+
+
+def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` of *top*, top down, that looks through no link to another computer: such a link
+    is in neither list. A folder that cannot be listed is left out. A folder that is a symlink is
+    entered only with *followlinks*."""
+    folders = [os.fspath(top)]
+    while folders:
+        folder = folders.pop()
+        dirs: list[str] = []
+        names: list[str] = []
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if not _listed_entry(entry, os.fspath(top)):
+                            continue
+                        is_dir = entry.is_dir()
+                    except (OSError, ValueError):       # as os.walk: an entry that cannot be told is a file
+                        is_dir = False
+                    (dirs if is_dir else names).append(entry.name)
+        except OSError:
+            continue
+        yield folder, dirs, names
+        below = [os.path.join(folder, name) for name in reversed(dirs)]
+        folders.extend(path for path in below if followlinks or not os.path.islink(path))
 
 
 def near_path(path) -> Path:
@@ -431,7 +590,7 @@ def _forms_of(raw: str, cwd: Optional[Path]) -> list[str]:
     """:func:`_file_forms` of *raw* taken as it stands."""
     p = Path(raw)
     if not p.is_absolute() and cwd is not None:
-        p = Path(cwd) / p
+        p = near_path(cwd) / p
     forms = [os.path.abspath(p)]
     from localm.pathsafe import is_unc_or_device_path
     try:
@@ -712,7 +871,7 @@ def _opened_forms(value: str, cwd: Optional[Path]) -> list[str]:
         if (is_unc_or_device_path(value)
                 or real_local(os.path.join(str(cwd), value.strip()), str(cwd)) is None):
             return []
-        found = _confine(Path(cwd), value)
+        found = _confine(near_path(cwd), value)
     except (OSError, ValueError):
         return []
     canon = _sg._canon(str(found))

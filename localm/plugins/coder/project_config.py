@@ -79,6 +79,8 @@ KEYS: dict[str, str] = {
 def find_project_config(cwd: Path) -> Path | None:
     """Walk up from cwd looking for .localcoder/config.toml."""
     from .data_guard import near_path
+    from .hook_trust import allow_links
+    allow_links(cwd)
     current = near_path(cwd).resolve()
     for _ in range(10):   # cap the walk
         candidate = current / _CONFIG_NAME

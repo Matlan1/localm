@@ -570,6 +570,7 @@ class _ExecutionMixin:
 
         def says_no(self) -> str: ...
         def _own_check_next(self, brief: bool) -> str: ...
+        def _ask_include(self, file: str, shares: list[str]) -> frozenset: ...
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -1239,8 +1240,10 @@ class _ExecutionMixin:
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
         from ..toolchains import using_context
+        from ..versioncheck import asking_includes
         try:
-            with using_context(self.language_context), telling(self.restricted, self.cwd, call.args):
+            with using_context(self.language_context), telling(self.restricted, self.cwd, call.args), \
+                    asking_includes(self._ask_include):
                 result = self._execute_tool_body(call, interactive)
                 if self.restricted:     # inside: what the call quoted stays
                     result = told_result(result, self.cwd, call.args)
