@@ -284,6 +284,17 @@ class _Runner:
     def is_alive(self):
         return self.alive
 
+    card = None
+
+    def choose(self, runtime_dir):
+        self.shutdown()
+
+    def stop_for_reload(self):
+        self.shutdown()
+
+    def held(self):
+        return None
+
     def ensure_loaded(self, key, runtime_dir, ctx, **kw):
         self.loaded_key, self.loaded_ctx, self.alive = key, dict(ctx), True
         return dict(self.info)

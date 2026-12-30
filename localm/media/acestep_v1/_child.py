@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The ACE-Step v1 worker process. Runs only inside the child spawned by ``V1Runner``.
 
-Protocol: ``req_q`` carries ``("generate", payload)``, ``("probe", None)`` (answered with
-``("ok", {"cpu_reason": why PyTorch sees no GPU, or None})``) and ``("shutdown", None)``;
+Protocol: ``req_q`` carries ``("generate", payload)``, ``("probe", {"cards"})`` (answered with
+``("ok", {"cpu_reason": why PyTorch sees no GPU, or None})``) and ``("shutdown", None)``; ``cards`` in
+the first payload are the variables the process narrows itself with (``card_use.enter``);
 ``resp_q`` carries ``("progress", dict)``, ``("log", str)`` and exactly one final
 ``("ok", dict)``, ``("cancelled", str)``, ``("error", str)`` or ``("budget_refused", str)``
 per command. ``cancel_event`` set by the parent cancels the job in flight.
@@ -11,7 +12,7 @@ per command. ``cancel_event`` set by the parent cancels the job in flight.
 import os
 import queue as _queue
 
-from localm import typedtext
+from localm import card_use, typedtext
 
 from . import V1BudgetRefused, V1Cancelled, V1Error
 from .constants import MIOPEN_FIND_MODE
@@ -68,6 +69,11 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None, job=None) ->
             return
         name, payload = cmd[0], (cmd[1] if len(cmd) > 1 else {})
         typedtext.hand_command(cmd)
+        try:
+            card_use.enter((payload or {}).get("cards"))
+        except RuntimeError as e:
+            resp_q.put(("error", str(e)))
+            continue
         if name == "probe":
             try:
                 resp_q.put(("ok", {"cpu_reason": _probe()}))

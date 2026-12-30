@@ -92,6 +92,18 @@ def _nvidia_cards() -> tuple[list, tuple]:
     return [c for _place, c in cards], (version.value // 1000, version.value % 1000 // 10)
 
 
+def nvidia_ids() -> dict:
+    """``{PCI bus number: UUID}`` of the NVIDIA cards, without those that share a bus number;
+    {} when the driver does not answer. Opens no card. Never raises."""
+    try:
+        cards, _driver = _nvidia_cards()
+    except (OSError, AttributeError) as e:
+        logger.debug("the ids of the NVIDIA cards were not read (%s: %s)", type(e).__name__, e)
+        return {}
+    buses = [c.bus for c in cards]
+    return {c.bus: c.id for c in cards if buses.count(c.bus) == 1}
+
+
 def _entries(value: Optional[str]) -> list:
     return [e.strip() for e in (value or "").split(",") if e.strip()]
 

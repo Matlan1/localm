@@ -649,3 +649,56 @@ def test_only_a_chat_notice_offers_the_model_that_was_unloaded(app, monkeypatch)
     finally:
         load_notices.reset()
     assert got == {"Big": "Small", "an-embedder": None}
+
+
+# ------------------------------------------------------------- restart steps
+
+def test_a_restart_step_reaches_an_open_tab_at_once(app, server, monkeypatch):
+    from localm.inference import http_server as hs
+    from localm.plugins.gui import web
+    from localm.plugins.gui.routes import live
+    monkeypatch.setattr(hs, "restart_step", None)
+    monkeypatch.setattr(web, "_KEEPALIVE_S", 60.0)
+    monkeypatch.setattr(live, "STOP_POLL_S", 60.0)
+    app.state.instance_id = "abc"
+    r = Reader(server.url)
+    r.start()
+    try:
+        assert r.wait_for(lambda: r.frames("stats"))
+        time.sleep(0.5)
+        assert not r.frames("restart")
+
+        hs.restart_step = "parts"
+        livefeed.poke()
+
+        assert r.wait_for(lambda: r.frames("restart"), timeout=3)
+        frame = r.frames("restart")[0][1]
+        assert (frame["step"], frame["instance_id"]) == ("parts", "abc")
+    finally:
+        hs.restart_step = None
+        r.close(expect_drop=True)
+
+
+def test_a_tab_that_connects_during_a_restart_is_told_its_step(app, server, monkeypatch):
+    from localm.inference import http_server as hs
+    monkeypatch.setattr(hs, "restart_step", "card")
+    r = Reader(server.url)
+    r.start()
+    try:
+        assert r.wait_for(lambda: r.frames("restart"))
+        time.sleep(1.0)
+        assert [ev["step"] for _, ev in r.frames("restart")] == ["card"], "said once"
+    finally:
+        r.close()
+
+
+def test_a_server_that_is_stopped_says_so_before_the_stream_ends(app, server):
+    r = Reader(server.url)
+    r.start()
+    assert r.wait_for(lambda: r.frames("stats"))
+
+    server.server.should_exit = True
+
+    assert r.wait_for(lambda: r.frames("restart"))
+    assert r.frames("restart")[0][1]["step"] == "stopping"
+    r.close(expect_drop=True)

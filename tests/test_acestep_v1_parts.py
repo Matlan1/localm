@@ -73,7 +73,7 @@ def registry(monkeypatch):
     import localm.config as cfgmod
     monkeypatch.setattr(cfgmod, "load_registry", lambda: reg)
     monkeypatch.setattr(runner, "check_dependencies", lambda *a, **k: None)
-    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda: None)
+    monkeypatch.setattr(shared, "runtime_cpu_reason", lambda choose_card=None: None)
     monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
     return reg
 

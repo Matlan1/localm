@@ -195,7 +195,22 @@ def cpu_reason(s: dict) -> Optional[str]:
     if isinstance(capacity, dict) and capacity.get("total") == 0:
         return "no GPU was detected on this machine"
     from localm.media.acestep_v1 import shared as v1_shared
-    return v1_shared.runtime_cpu_reason()
+    from localm.discover import media_card
+    return v1_shared.runtime_cpu_reason(media_card)
+
+
+def held(s: dict) -> Optional[tuple]:
+    """``(card, bytes)`` of what the job's engine holds on the card the job runs on, or None. An
+    ACE-Step v1 job of another checkpoint chooses its card anew."""
+    if _engine(s) == "acestep_v1":
+        from localm.media.acestep_v1.shared import runner
+        try:
+            found = _v1_source(s)
+        except ValueError:
+            return None
+        return runner.held() if found is not None and found.source == runner.source else None
+    from localm.media.koboldcpp import server
+    return server.held()
 
 
 def vram_estimate_bytes(s: dict) -> int:
@@ -341,14 +356,14 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
         request["shift"] = float(shift)
     plan = bool(s.get("plan", True))
     t0 = time.monotonic()
-    from localm.discover import listed_gpus
+    from localm.discover import media_card
     from localm.media.koboldcpp.models import default_names, shown_name
     from localm.media.koboldcpp.sampling import REQUEST_KEYS
     try:
         data, backend = music.generate_wav(
             _native(s), s.get("native_runtime") or "auto", request, plan=plan,
             lowvram=bool(s.get("lowvram")), on_progress=say, cancel_check=cancel_check,
-            gpus=listed_gpus)
+            choose_card=media_card)
     except music.Cancelled:
         return False, "Cancelled."
     except (music.ProvisionError, music.ModelError, music.NativeMusicError,
@@ -404,8 +419,7 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
                  acestep_v1: Optional[dict], write_sidecar: bool, on_progress,
                  cancel_check) -> tuple[bool, str]:
     """Generate one track with the ACE-Step v1 torch worker into *out_path*."""
-    from localm.config import load_config
-    from localm.discover import resolve_preferred_device
+    from localm.discover import media_card
     from localm.media.acestep_v1 import V1BudgetRefused, V1Cancelled, V1Error, shared
     from localm.media.acestep_v1.options import SamplerOptions
     from localm.media.acestep_v1 import parts as v1_parts
@@ -450,7 +464,6 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
 
     t0 = time.monotonic()
     try:
-        device_index = resolve_preferred_device(load_config())
         from localm.sysstats import commit_available
         commit_bytes = commit_available()
         with shared.lock:
@@ -458,7 +471,7 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
             try:
                 info = shared.runner.generate(
                     found.source, request, str(out_path), on_event=on_event,
-                    cancel_check=cancel_check, device_index=device_index,
+                    cancel_check=cancel_check, choose_card=media_card,
                     commit_bytes=commit_bytes)
             except V1Cancelled:
                 cancelled = True

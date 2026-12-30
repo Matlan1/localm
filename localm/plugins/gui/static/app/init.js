@@ -436,8 +436,26 @@ export let _reconnectTimer = null;
 // Set once a shut down of the server was requested from this page; the overlay
 // then stays in its "shutdown" form.
 let _shutdownRequested = false;
-// The sentences for what is known about the restart the overlay waits for.
+// The sentences for what is known about the restart the overlay waits for:
+// [pending work or "", changed address].
 let _knownOfRestart = [];
+// The step the server last said the restart is at, or null.
+let _restartStep = null;
+// The page only heard of the restart over the live channel: it comes back as it
+// was, without a reload.
+let _onlyHeard = false;
+
+const _STEP_SENTENCES = {
+  unloading: "reconnect.stepUnloading", card: "reconnect.stepCard",
+  repair: "reconnect.stepRepair", parts: "reconnect.stepParts",
+  rollback: "reconnect.stepRollback", restart: "reconnect.stepRestart",
+  update: "reconnect.stepUpdate", stopping: "reconnect.stepStopping",
+};
+// The steps whose sentence says the pending work itself.
+const _STEPS_SAY_WORK = new Set(["card", "repair", "parts", "rollback", "update"]);
+// The steps that carry the pending work out: once one is said, the work sentence
+// is not said again.
+const _STEPS_DO_WORK = new Set(["card", "repair", "parts", "rollback"]);
 
 /** Show the full-page overlay for a server that does not answer.
  *  *mode* "reconnecting" (default): a spinner, the unreachable text and the
@@ -571,17 +589,22 @@ async function _probeServer() {
 // The overlay's note: *first*, then what is known about the restart, a line each.
 function _sayNote(first) {
   const note = document.querySelector("#reconnect-overlay .reconnect-note");
-  const text = [first, ..._knownOfRestart].filter(Boolean).join("\n");
+  if (_STEPS_DO_WORK.has(_restartStep)) _knownOfRestart = ["", _knownOfRestart[1]];
+  const [work, address] = _knownOfRestart;
+  const workSaid = _STEPS_SAY_WORK.has(_restartStep) && first === t(_STEP_SENTENCES[_restartStep]);
+  const text = [first, workSaid ? "" : work, address].filter(Boolean).join("\n");
   if (note && note.textContent !== text) note.textContent = text;
+  // While LocaLM says its step, the key is not the reason for the wait.
+  const reset = document.querySelector("#reconnect-overlay .reconnect-reset:not(.reconnect-reload)");
+  if (reset) reset.hidden = !!_restartStep && first !== t("reconnect.notBack");
 }
 
 // The sentences for what the restart route said is known (its `wait`).
 function _knownSentences(wait) {
-  const said = [];
-  if (!wait) return said;
+  if (!wait) return [];
   const work = { card: "reconnect.workCard", update: "reconnect.workUpdate",
     repair: "reconnect.workRepair" }[wait.work];
-  if (work) said.push(t(work));
+  const said = [work ? t(work) : ""];
   const to = wait.address;
   if (to) {
     const host = to.host || location.hostname;
@@ -625,7 +648,12 @@ async function _seeRestartWaiting(res) {
 // instance_id does. Passed only by the Settings "Restart server" button.
 //
 // *wait* is what the restart route said is known about this restart (its pending
-// work and a changed address); the overlay says it while it waits.
+// work and a changed address); the overlay says it while it waits. A call with a
+// *wait* key is the one that asked for the restart: its page reloads afterwards.
+//
+// *step* and *heard* come from a restart frame of the live channel: the overlay
+// says the step, and a page that only heard of the restart comes back without a
+// reload, also when the server gives the restart up.
 //
 // *reason* "shutdown" says the server was shut down on request: the overlay
 // says so, offers no key reset and does not poll; every later call on this page
@@ -648,23 +676,42 @@ export function onServerUnreachable(opts) {
   }
   showReconnectOverlay();
   if (_reconnectTimer) {
-    if (opts && opts.wait) { _knownOfRestart = _knownSentences(opts.wait); _sayNote(""); }
+    if (opts && "wait" in opts) _onlyHeard = false;
+    if (opts && opts.wait) _knownOfRestart = _knownSentences(opts.wait);
+    if (opts && opts.step) _restartStep = opts.step;
+    if (opts && (opts.wait || opts.step)) _sayNote(_runningSentence());
     return;
   }
   let downSeen = !!(opts && opts.sawDown);
   const priorInstanceId = opts && opts.priorInstanceId;
   let upPolls = 0;
+  let idlePolls = 0;          // answers of the old server with no restart under way
   _knownOfRestart = _knownSentences(opts && opts.wait);
+  _restartStep = (opts && opts.step) || null;
+  _onlyHeard = !!(opts && opts.heard);
   let silentSince = 0;
-  _sayNote("");
+  _sayNote(_restartStep ? _runningSentence() : "");
+  const done = () => {
+    clearInterval(_reconnectTimer);
+    _reconnectTimer = null;
+    if (_onlyHeard) _showPageAgain();
+    else _serverBack();                        // back up -> clean boot handles 200/401
+  };
   // Asked for by this page, the server answered just now: no headline until a probe says.
   const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
   if (priorInstanceId && headline()) headline().hidden = true;
   const silent = () => {
     silentSince = silentSince || Date.now();
+    if (_restartStep === "stopping") {       // nothing is expected to answer
+      if (headline()) headline().hidden = true;
+      _sayNote(t(_STEP_SENTENCES.stopping));
+      return;
+    }
     const overdue = Date.now() - silentSince >= _RESTART_OVERDUE_MS;
     if (overdue && headline()) headline().hidden = true;   // the 2-minute sentence says it
-    _sayNote(overdue ? t("reconnect.notBack") : "");
+    // An update's restart goes on while nothing answers.
+    const during = _restartStep === "update" ? t(_STEP_SENTENCES.update) : "";
+    _sayNote(overdue ? t("reconnect.notBack") : during);
   };
   _reconnectTimer = setInterval(async () => {
     const probe = await _probeServer();
@@ -685,29 +732,56 @@ export function onServerUnreachable(opts) {
       silentSince = 0;
       if (who.instance_id) {
         if (who.instance_id === priorInstanceId) {          // still the OLD process - keep waiting
-          _sayNote(who.restart_waiting
-            ? t("reconnect.restartWaiting", { reason: who.restart_waiting })
-            : t("reconnect.stillRunning"));
+          if (who.restart_waiting) {
+            idlePolls = 0;
+            _restartStep = null;
+            _sayNote(t("reconnect.restartWaiting", { reason: who.restart_waiting }));
+            return;
+          }
+          if (who.restart_step) { _restartStep = who.restart_step; idlePolls = 0; }
+          else if (_onlyHeard && ++idlePolls >= _UP_POLLS_WITHOUT_DOWN) { done(); return; }
+          _sayNote(_runningSentence());
           return;
         }
         // a different instance_id: this IS the new process
       } else if (++upPolls < _UP_POLLS_WITHOUT_DOWN) {
         return;                                             // no id to compare - bounded fallback
       }
-      clearInterval(_reconnectTimer);
-      _reconnectTimer = null;
-      _serverBack();
+      done();
       return;
     }
     if (!(await serverReachable())) { downSeen = true; silent(); return; }   // still down
     silentSince = 0;
     if (!downSeen && ++upPolls < _UP_POLLS_WITHOUT_DOWN) return;    // may be the OLD process
-    clearInterval(_reconnectTimer);
-    _reconnectTimer = null;
-    _serverBack();                             // back up -> clean boot handles 200/401
+    done();
   }, 3000);
 }
 window.onServerUnreachable = onServerUnreachable;
+
+// What is said while the old server still answers: the step it said, else that it
+// is getting ready.
+function _runningSentence() {
+  return t(_STEP_SENTENCES[_restartStep] || "reconnect.stillRunning");
+}
+
+/** A `restart` frame of the live channel: {step, instance_id}. A page that
+ *  asked for a restart itself (window.__localmAskedRestart) takes it only once its
+ *  own overlay is up. */
+export function onRestartStep(ev) {
+  if (window.__localmAskedRestart && !_reconnectTimer) return;
+  onServerUnreachable({ priorInstanceId: ev.instance_id, step: ev.step, heard: true });
+}
+window.onRestartStep = onRestartStep;
+
+/** The server answers again and this page only heard of its restart: the page is
+ *  shown as it was, with a renewed shell token in open mode and the models read
+ *  again. */
+async function _showPageAgain() {
+  if (SHELL_TOKEN) await renewShellToken(SHELL_TOKEN);
+  unlockUI();
+  setLanguageReloadOpen(true);
+  refreshModels();
+}
 
 /** The server answers again after the reconnect overlay: reload through
  *  reloadApp. When the person chooses to stay (unsaved Settings edits), the
@@ -715,6 +789,7 @@ window.onServerUnreachable = onServerUnreachable;
 async function _serverBack() {
   if (await reloadApp()) return;
   _shutdownRequested = false;
+  window.__localmAskedRestart = false;
   if (SHELL_TOKEN) await renewShellToken(SHELL_TOKEN);
   unlockUI();
   setLanguageReloadOpen(true);

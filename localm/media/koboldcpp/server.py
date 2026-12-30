@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -88,12 +88,15 @@ class ModelSet:
 @dataclass(frozen=True)
 class ServerKey:
     """Everything a running server was started with; a job whose key differs
-    gets a fresh server."""
+    gets a fresh server. ``card`` is the GPU the person chose (``discover.media_card``), ``env``
+    shows the server that card alone (not compared), ``device`` the GPU id on its command line."""
     launcher: str
     backend: str
     models: ModelSet
     lowvram: bool = False
     device: Optional[int] = None
+    card: Optional[int] = None
+    env: Optional[dict] = field(default=None, compare=False)
 
 
 def _free_port() -> int:
@@ -126,10 +129,30 @@ def pci_order_index(index: int, gpus: list) -> Optional[int]:
     return None
 
 
+def running_on(backend: str) -> tuple:
+    """``(card, device, env)`` of the running server of *backend* (:class:`ServerKey`), all None
+    when none runs."""
+    srv = _server
+    if srv is None or srv.key.backend != backend or not srv.alive():
+        return None, None, None
+    return srv.key.card, srv.key.device, srv.key.env
+
+
+def held() -> Optional[tuple]:
+    """``(card, bytes)`` of the models the running server holds on the chosen card, ``bytes`` the
+    size of their files; None without one."""
+    from localm.vram import files_bytes
+    srv = _server
+    if srv is None or srv.key.card is None or not srv.alive():
+        return None
+    models = srv.key.models
+    return srv.key.card, files_bytes([models.text_encoder, models.dit, models.vae, models.lm])
+
+
 def device_for(backend: str, main_gpu_index,
                gpus: Optional[Callable[[], list]] = None) -> Optional[int]:
-    """The GPU id to start KoboldCpp's *backend* on for the configured
-    ``main_gpu_index``, or None for KoboldCpp's own choice: None for the cpu
+    """The GPU id to start KoboldCpp's *backend* on for the chosen card
+    *main_gpu_index*, or None for KoboldCpp's own choice: None for the cpu
     backend, an unset or invalid index, and a CUDA index KoboldCpp cannot take
     (it accepts 0 to 3).
 
@@ -244,6 +267,10 @@ class _Server:
             env[k] = str(self.work_dir)
         env["KCPP_PASSWORD"] = self.password
         env["PYTHONUNBUFFERED"] = "1"
+        for name, value in (self.key.env or {}).items():
+            env.pop(name, None)
+            if value is not None:
+                env[name] = value
         t0 = last_beat = time.monotonic()
         try:
             self.mp = _proc.start(build_argv(self.key, self.port),
@@ -431,7 +458,7 @@ def _acquire(on_progress: Progress, cancel_check: CancelCheck) -> None:
 
 def run(runtime: Runtime, backend: str, models: ModelSet, work_dir: Path, *,
         prepare: bool, request: dict, timeout: float, lowvram: bool = False,
-        device: Optional[int] = None,
+        device: Optional[int] = None, card: Optional[int] = None, env: Optional[dict] = None,
         on_progress: Optional[Progress] = None,
         cancel_check: Optional[CancelCheck] = None) -> bytes:
     """Generate one track and return the WAV bytes KoboldCpp produced.
@@ -442,7 +469,8 @@ def run(runtime: Runtime, backend: str, models: ModelSet, work_dir: Path, *,
     rewriting off; the planned fields (tempo, key, time signature, audio codes)
     are then merged under the caller's own request fields. The planner ends the
     song itself, so the track can be slightly shorter than ``duration``. *device*
-    is the GPU id the server is started on (``device_for``). Raises
+    is the GPU id the server is started on (``device_for``), *card* the chosen GPU and *env* the
+    variables that show it alone (:class:`ServerKey`). Raises
     :class:`StartError` when the server cannot start, :class:`ServerError` for
     any other failure, or :class:`Cancelled`."""
     global _server, _last_used
@@ -451,7 +479,7 @@ def run(runtime: Runtime, backend: str, models: ModelSet, work_dir: Path, *,
     _acquire(say, cancelled)
     try:
         _cancel_idle_timer()
-        key = ServerKey(str(runtime.launcher), backend, models, lowvram, device)
+        key = ServerKey(str(runtime.launcher), backend, models, lowvram, device, card, env)
         if _server is not None and (_server.key != key or not _server.alive()):
             _server.stop()
             _server = None

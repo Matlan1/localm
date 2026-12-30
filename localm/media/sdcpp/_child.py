@@ -451,6 +451,8 @@ def _load_lib(payload):
     from . import _binding as b
     runtime_dir = Path(payload["runtime_dir"])
     extra = [Path(d) for d in payload.get("extra_dirs") or []]
+    from localm import card_use
+    card_use.enter(payload.get("cards"))
     _prepare_environment(runtime_dir)
     _set_rocblas_tensile(extra)
     try:

@@ -34,8 +34,9 @@ from localm.inference.routes._chat_bridge import (
     EndpointMissing, chat_endpoint, collect_body, derived_request, validation_text,
 )
 from localm.inference.tool_calling import (
-    ToolsError, has_tool_history, parse_tool_choice, render_messages, validate_tools,
+    ToolsError, has_tool_history, parse_tool_choice, validate_tools,
 )
+from localm.inference.tool_request import engine_tool_request
 from localm.streaming_response import StreamingResponse
 
 
@@ -154,8 +155,6 @@ def register(app: FastAPI, ctx) -> None:
             return await peer_routing.forward(
                 peer, request, "/v1/messages/count_tokens",
                 body=peer_routing.forward_body(peer, await request.body()))
-        if tools or has_tool_history(messages):
-            messages = render_messages(messages, list(tools), choice)
         engine = None
         if route.routed:
             engine = await _hs.get_engine(route.resolved, activate=False, load=False)
@@ -166,6 +165,10 @@ def register(app: FastAPI, ctx) -> None:
         _hs._pin(engine)
         loop = asyncio.get_running_loop()
         try:
+            if tools or has_tool_history(messages):
+                offered = await loop.run_in_executor(
+                    None, engine_tool_request, engine, list(tools), choice)
+                messages = offered.render(messages)
             exact_count = getattr(engine, "count_messages_tokens_exact", None)
             tokens: Any = (await loop.run_in_executor(None, exact_count, messages)
                            if callable(exact_count) else None)
