@@ -1338,12 +1338,20 @@ function _escapeUnknownTags(token) {
     _tagIsDroppedKeepingText(name) ? m.replace(/</g, "&lt;").replace(/>/g, "&gt;") : m);
 }
 
+// What a reply or a document may not bring: a style element restyles the whole page, and a
+// popover or a command button opens above it, outside the reply's box.
+const _REPLY_HTML = {
+  FORBID_TAGS: ["style"],
+  FORBID_ATTR: ["popover", "popovertarget", "popovertargetaction", "command", "commandfor"],
+};
+
 /** Fill *box* with the sanitised HTML of the Markdown *source*. When marked or
  *  DOMPurify throws, *box* gets *source* as plain text instead, with a note on
  *  the console and in the Recent errors list. Never throws. */
 function _renderMarkdownInto(box, source) {
   try {
-    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source), { walkTokens: _escapeUnknownTags }));
+    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source), { walkTokens: _escapeUnknownTags }),
+      _REPLY_HTML);
   } catch (e) {
     const why = String((e && e.message) || e);
     console.warn("localm: Markdown rendering failed, the text is shown unformatted:", e);
@@ -1390,7 +1398,9 @@ export function renderMarkdown(target, text, opts = {}) {
         if (block.dataset.userset) _rememberThinkChoice(block, block._thinkKey, block.open);
       });
       det.appendChild(sum);
-      det.appendChild(document.createElement("div"));
+      const reasoning = document.createElement("div");
+      reasoning.className = "md-think";
+      det.appendChild(reasoning);
       target.insertBefore(det, target.firstChild);
       if (_thinkChoices.has(think)) {
         det.dataset.userset = "1";

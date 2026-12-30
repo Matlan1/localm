@@ -323,16 +323,20 @@ def push_stamp_warning(job, warning: Optional[str]) -> None:
 def owner_of(media_kind: str, name: str) -> Optional[str]:
     """The recorded owner for *name*, or None when untracked (open mode, or a
     file that never went through `stamp_owner` - a legacy/manually-placed file).
+    A settings file (``<media name>.json``) with no owner of its own has the owner
+    of its media file.
     None is UNRESTRICTED, mirroring jobs' "no recorded owner" semantics. Reads
     under `_LOCK` so it never observes a concurrent writer's half-updated map.
     Includes changes held in memory after a failed index write (see
     `stamp_owner`); never writes. Raises GalleryIndexUnreadable when the index
     exists but cannot be read - `require_owner` turns that into a deny (fail
     closed)."""
-    if _held.tracks(media_kind, name):
-        return _held.owner_of(media_kind, name)
+    media = name[:-len(".json")] if name.lower().endswith(".json") else name
+    if _held.tracks(media_kind, media):
+        return _held.owner_of(media_kind, media)
     with _LOCK:
-        return _read_effective(media_kind).get(name)
+        entries = _read_effective(media_kind)
+    return entries.get(name) or entries.get(media)
 
 
 def rename_owner(media_kind: str, old_name: str, new_name: str) -> Optional[str]:
