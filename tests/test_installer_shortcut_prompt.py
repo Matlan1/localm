@@ -109,13 +109,6 @@ def test_closing_lines_follow_the_choice_and_only_claim_a_real_shortcut(bat):
             pytest.fail(f"ungated claim about a shortcut that may not exist: {s}")
 
 
-def test_shortcut_path_is_not_a_second_guess(bat):
-    """SCPATH must come from what PowerShell actually wrote, not a hardcoded
-    %USERPROFILE%\\Desktop literal that can diverge from a redirected Desktop
-    (OneDrive Known Folder Move, Folder Redirection, a moved Desktop)."""
-    assert "SCPATH=%USERPROFILE%\\Desktop" not in bat
-
-
 def test_cd_bootstrap_precedes_delayed_expansion(bat):
     """`cd /d "%~dp0"` must run BEFORE delayed expansion is enabled: a `!` in
     the install path is silently dropped by cmd's delayed-expansion scanner
@@ -214,7 +207,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         bangdir = tmp_path / "bang!dir"
         bangdir.mkdir()
         extra_setup = (
-            'set "SCPATH=C:\\FakeDesktop\\LocaLM.lnk"\r\nset "RCFLAG=--runtime-contained"\r\n'
+            'set "RCFLAG=--runtime-contained"\r\n'
             'set "PYDIR=C:\\FakePython"\r\nset "CACHEDIR=C:\\FakeCache"\r\n'
             'set "UVDIR=C:\\FakeUv"\r\nset "UVSHARED=--uv-shared-installed"\r\n'
             'set "PATHDIR=C:\\FakeBin"\r\n'
@@ -223,7 +216,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         expected = (
             f'MANIFEST_ARGS --root . --venv "{bangdir}\\.venv" --lib-dir '
             f'"{bangdir}\\runtime\\localm_llama_runtime\\lib" '
-            '--shortcut "C:\\FakeDesktop\\LocaLM.lnk" --runtime-contained '
+            '--runtime-contained '
             '--python-dir "C:\\FakePython" --cache-dir "C:\\FakeCache" --uv-dir "C:\\FakeUv" '
             '--uv-shared-installed '
             '--path-dir "C:\\FakeBin" --command-shim "C:\\FakeBin\\localm.cmd" --path-modified'
@@ -241,7 +234,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         bangdir = tmp_path / "bang!dir"
         bangdir.mkdir()
         extra_setup = (
-            'set "SCPATH=C:\\FakeDesktop\\LocaLM.lnk"\r\nset "RCFLAG="\r\n'
+            'set "RCFLAG="\r\n'
             'set "PYDIR="\r\nset "CACHEDIR="\r\n'
             'set "UVDIR=C:\\FakeUv"\r\nset "UVSHARED="\r\nset "PATHDIR="\r\n'
             'set "CMDSHIM="\r\nset "PATHMOD="\r\n')
@@ -249,7 +242,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         expected = (
             f'MANIFEST_ARGS --root . --venv "{bangdir}\\.venv" --lib-dir '
             f'"{bangdir}\\runtime\\localm_llama_runtime\\lib" '
-            '--shortcut "C:\\FakeDesktop\\LocaLM.lnk"  --python-dir "" --cache-dir "" '
+            ' --python-dir "" --cache-dir "" '
             '--uv-dir "C:\\FakeUv"  --path-dir "" --command-shim "" '
         )
         assert expected in out.stdout, (out.stdout, out.stderr)
@@ -1003,7 +996,7 @@ def test_the_choice_reaches_localm_and_only_a_made_shortcut_counts(bat, tmp_path
         + _shortcut_calls(bat).replace("\r\n", "\n").replace("\n", "\r\n")
         + 'echo MADE=[!SCMADE!]\r\nexit /b 0\r\n', encoding="utf-8", newline="")
 
-    out = subprocess.run(["cmd", "/c", str(probe)], cwd=str(root), capture_output=True, text=True,
+    out = subprocess.run(["cmd", "/c", r".\probe.bat"], cwd=str(root), capture_output=True, text=True,
                          stdin=subprocess.DEVNULL, timeout=60)
 
     assert (root / "argv.txt").read_text(encoding="utf-8") == f"{kind} --root .", (out.stdout, out.stderr)
