@@ -215,6 +215,60 @@ def test_a_model_on_other_cards_still_goes_for_the_number_of_models(choose):
         assert sa.decide_admission(probe, budget, ["elsewhere"], engines).action == said
 
 
+@pytest.mark.parametrize("cap, free, order, said", [
+    (1, 1, ["elsewhere"], "elsewhere"),                 # too many models, and no VRAM either
+    (2, 1, ["elsewhere", "here"], "here"),              # one that gives both goes first
+    (None, 1, ["elsewhere", "here"], "here"), (2, 100, ["elsewhere", "here"], "elsewhere")])
+def test_the_number_of_models_and_the_vram_together(choose, cap, free, order, said):
+    from localm.inference import switch_admission as sa
+    engines = {n: _Moving(n) for n in order}
+    for engine in engines.values():
+        engine._loaded = True
+    budget = sa.LoadBudget(name="new", vram_required=50, headroom=0, resident_cap=cap, pinned=frozenset(),
+                           check_split_fit=False, elsewhere=frozenset({"elsewhere"}))
+    probe = sa.VramProbe(free=free, probe_ok=True, process_scoped=False, shortfall=(), shares_adaptive=False)
+    decision = sa.decide_admission(probe, budget, order, engines)
+    assert (decision.action, decision.victim) == (sa.EVICT_IDLE, said)
+
+
+def test_a_model_whose_cards_are_not_known_makes_room(choose):
+    from localm.inference import residency
+    choose(gpu_split_indices=[0, 1])
+    engine = Engine.__new__(Engine)
+    engine._backend, engine._backend_args = SimpleNamespace(loaded=True, n_gpu_layers=99), {}
+    engine.display_name = "m"
+    engine._kept_load(lambda: None)
+    choose(gpu_split_indices=[2, 3])
+    assert residency.on_other_cards({"m": engine}) == {"m"}
+    choose(gpu_split_indices=[0, 1])
+    engine._backend._gpu_placement_unmatched = True
+    engine._kept_load(lambda: None)
+    choose(gpu_split_indices=[2, 3])
+    assert residency.on_other_cards({"m": engine}) == frozenset()
+
+
+def test_the_search_model_unloads_only_what_lies_on_its_cards(choose, monkeypatch):
+    from localm.plugins.mcpserver.server import EngineCache
+    engines = {n: _Moving(n) for n in ("elsewhere", "here")}
+    choose(gpu_split_indices=[2, 3])
+    for name, engine in engines.items():
+        engine._loaded, engine.loaded_choice = True, ("split", (0, 1) if name == "elsewhere" else (2, 3), ())
+    cache = EngineCache("here", engine_factory=engines.get)
+    cache._engines, cache._lru = dict(engines), list(engines)
+    monkeypatch.setattr(vram, "wait_for_vram_release", lambda *a, **k: (True, 1))
+    assert cache.evict_for_embedder(5) == "unloaded" and list(cache._engines) == ["elsewhere"]
+    assert cache.evict_for_embedder(5) == "already_unloaded" and engines["elsewhere"].loaded
+
+    _install(monkeypatch, dict(engines))
+    engines["here"]._loaded, engines["here"].unloading = True, False
+    for name, engine in engines.items():
+        _seat(name, engine, active=name == "elsewhere")
+    from localm.inference import residency
+    result = asyncio.run(hs.unload_all_models(keep=residency.on_other_cards(engines)))
+    assert result["unloaded_models"] == ["here"] and "skipped_in_use" not in result
+    assert engines["elsewhere"].loaded and hs._active_model_name == "elsewhere"
+
+
 def test_a_model_of_the_mcp_server_moves_too(choose):
     from localm.plugins.mcpserver.server import EngineCache
     engine = _Moving("m")

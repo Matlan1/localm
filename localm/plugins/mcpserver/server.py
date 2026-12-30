@@ -982,9 +982,9 @@ class EngineCache:
                 probe_pending = False
             if not over_cap and vram_ok:
                 return
-            victim = residency.pick_eviction_victim(
-                self._lru, self._engines, requested=name,
-                pinned=pinned if over_cap else pinned | elsewhere)
+            victim = residency.pick_victim_for_room(
+                self._lru, self._engines, requested=name, pinned=pinned, elsewhere=elsewhere,
+                short=not over_cap, over_cap=over_cap)
             if victim is None and not over_cap:
                 shared = residency.pick_shared_eviction_victim(
                     self._shared_to_try(shared_tried))
@@ -1108,7 +1108,8 @@ class EngineCache:
     def evict_for_embedder(self, timeout_s: float) -> str:
         """Unload every loaded resident engine that is neither serving a request
         nor pinned by configuration, waiting for each one's VRAM to come back,
-        so the shared embedder loads with that room. Never waits for a serving
+        so the shared embedder loads with that room; one that lies on none of the chosen graphics
+        cards (``residency.on_other_cards``) stays and counts for nothing here. Never waits for a serving
         engine. Another instance's copy (a peer) holds no VRAM here and is left
         alone.
 
@@ -1129,11 +1130,12 @@ class EngineCache:
                  f"model cache stayed busy for {wait:.0f}s")
             return "error"
         try:
+            elsewhere = residency.on_other_cards(self._engines)
             pinned = residency.pinned_model_names(load_config())
             unloaded = False
             tried: set = set()
             while True:
-                candidates = [n for n in self._lru if n not in tried
+                candidates = [n for n in self._lru if n not in tried and n not in elsewhere
                               and getattr(self._engines.get(n), "loaded", True)]
                 victim = residency.pick_eviction_victim(
                     candidates, self._engines, pinned=pinned)
@@ -1145,7 +1147,7 @@ class EngineCache:
             if unloaded:
                 return "unloaded"
             loaded = [n for n in self._lru
-                      if n in self._engines
+                      if n in self._engines and n not in elsewhere
                       and getattr(self._engines[n], "loaded", True)]
             if any(residency.is_serving(self._engines[n]) for n in loaded):
                 return "in_use"

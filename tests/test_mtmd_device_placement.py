@@ -87,28 +87,15 @@ class TestResolveBackendDeviceName:
                                ("Vulkan1", GPU), ("Vulkan2", GPU)])
         assert mtmd_mod._resolve_backend_device_name(2) == "Vulkan2"
 
-    def test_integrated_gpu_present_refuses(self, monkeypatch):
-        """ggml-vulkan enumerates integrated GPUs and types them IGPU;
-        llama.cpp's llama_prepare_model_devices admits an iGPU ONLY when no
-        discrete GPU was found. So on this registry llama.cpp's device list is
-        ["Vulkan0"] alone - one entry - and index 1 does not name Vulkan1 there,
-        it names nothing at all. Refuse."""
-        _devices(monkeypatch, [("CPU", CPU), ("Vulkan0", GPU), ("Vulkan1", IGPU)])
-        assert mtmd_mod._resolve_backend_device_name(1) is None
-
-    def test_integrated_gpu_first_also_refuses(self, monkeypatch):
-        """Same divergence, opposite direction: with the iGPU enumerated FIRST,
-        llama.cpp's index 0 is the DISCRETE card while this list's index 0 is the
-        integrated one. Every index is wrong, not merely the last."""
-        _devices(monkeypatch, [("CPU", CPU), ("Vulkan0", IGPU), ("Vulkan1", GPU)])
-        assert mtmd_mod._resolve_backend_device_name(1) is None
-
-    def test_accel_device_present_refuses(self, monkeypatch):
-        """llama.cpp skips ACCEL entirely when building model->devices, so an
-        ACCEL entry ahead of a GPU shifts every later index by one."""
-        _devices(monkeypatch, [("CPU", CPU), ("BLAS", ACCEL),
-                               ("Vulkan0", GPU), ("Vulkan1", GPU)])
-        assert mtmd_mod._resolve_backend_device_name(1) is None
+    @pytest.mark.parametrize("devices, name", [
+        ([("Vulkan0", IGPU), ("Vulkan1", GPU), ("Vulkan2", GPU)], "Vulkan2"),
+        ([("Vulkan0", GPU), ("Vulkan1", IGPU), ("Vulkan2", GPU)], "Vulkan2"),
+        ([("BLAS", ACCEL), ("Vulkan0", GPU), ("Vulkan1", GPU)], "Vulkan1"),
+        ([("Vulkan0", GPU), ("Vulkan1", IGPU)], None), ([("Vulkan0", IGPU), ("Vulkan1", GPU)], None)])
+    def test_only_separate_gpus_count(self, monkeypatch, devices, name):
+        """llama.cpp's list leaves out an integrated GPU beside a separate one, and ACCEL always."""
+        _devices(monkeypatch, [("CPU", CPU), *devices])
+        assert mtmd_mod._resolve_backend_device_name(1) == name
 
     def test_index_out_of_range_refuses(self, monkeypatch):
         _devices(monkeypatch, [("CPU", CPU), ("Vulkan0", GPU)])
@@ -141,7 +128,7 @@ class TestResolveBackendDeviceName:
         _devices(monkeypatch, [("CPU", CPU), ("Vulkan0", GPU), ("Vulkan1", IGPU)])
         with caplog.at_level("INFO", logger="localm"):
             assert mtmd_mod._resolve_backend_device_name(1) is None
-        assert any("mixes device types" in r.getMessage() for r in caplog.records), \
+        assert any("out of range" in r.getMessage() for r in caplog.records), \
             f"no reason logged; records were {[r.getMessage() for r in caplog.records]}"
 
 

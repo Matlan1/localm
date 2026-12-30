@@ -33,7 +33,7 @@ class PlanDevice:
     ``device_id`` its PCI bus id when the runtime reports one. ``free`` and
     ``total`` are bytes. ``ratio`` is a pinned split ratio, None for an
     automatic share. ``own_number``: ``index`` is not its number in CUDA or HIP. ``held`` are the
-    bytes of ``free`` that go to the projector, on the one device that gets it."""
+    bytes of ``free`` that go to the projector, on the device that gets it."""
     slot: int
     index: int
     name: str
@@ -110,8 +110,8 @@ class Placement:
     receives them (the output device last). ``n_gpu_layers`` is the value for
     llama.cpp (the number of units on GPUs, ``n_layer + 1`` for every one),
     ``n_cpu_moe`` how many leading blocks keep their routed experts in system
-    RAM, ``fits`` whether every device holds its charge. ``projector`` is the device that also gets
-    the projector, None without one."""
+    RAM, ``fits`` whether every device holds its charge. ``projector`` is the device that gets
+    the projector, None without one; it may hold no unit."""
     loads: list[DeviceLoad]
     n_gpu_layers: int
     n_cpu_moe: int
@@ -283,12 +283,19 @@ def plan_placement(devices: Sequence[PlanDevice], units: ModelUnits, *,
                    n_gpu_layers: Optional[int] = None,
                    n_cpu_moe: Optional[int] = None,
                    projector_on: Optional[int] = None) -> Placement:
-    """:func:`_plan` with the projector of *units*, if any, on one of the devices that get units: the
-    one that leaves the best placement (it fits, the most units on GPUs, the fewest experts in system
-    RAM), among equal ones the ``index`` *projector_on*, else the most room on the fullest device."""
+    """:func:`_plan` with the projector of *units*, if any, on one of the devices: the one that leaves
+    the best placement (it fits, the most units on GPUs, the fewest experts in system RAM), among equal
+    ones the ``index`` *projector_on*, else the most room on the fullest device. A device without room
+    for a unit beside the projector holds it alone, as the first of ``loads``. Where no device has room
+    for it, each is charged with it."""
     def plan(at: Optional[PlanDevice] = None) -> Placement:
         held = [replace(d, held=int(units.projector_bytes)) if d is at else d for d in devices]
-        return _plan(held, units, n_gpu_layers=n_gpu_layers, n_cpu_moe=n_cpu_moe)
+        plan = _plan(held, units, n_gpu_layers=n_gpu_layers, n_cpu_moe=n_cpu_moe)
+        if at is not None and plan.loads and plan.projector is None:
+            alone = DeviceLoad(replace(at, held=int(units.projector_bytes)), reserve=int(units.reserve_bytes))
+            if alone.fits:
+                return replace(plan, loads=[alone, *plan.loads])
+        return plan
 
     def worth(p: Placement) -> tuple:
         return (p.fits, p.n_gpu_layers, -p.n_cpu_moe,
@@ -297,7 +304,8 @@ def plan_placement(devices: Sequence[PlanDevice], units: ModelUnits, *,
         return plan()
     tried = [p for p in map(plan, devices) if p.projector is not None]
     if not tried:
-        return plan()
+        return _plan([replace(d, held=int(units.projector_bytes)) for d in devices], units,
+                     n_gpu_layers=n_gpu_layers, n_cpu_moe=n_cpu_moe)
     best = max(tried, key=worth)
     return next((p for p in tried if p.projector is not None and p.projector.index == projector_on
                  and worth(p)[:3] == worth(best)[:3]), best)

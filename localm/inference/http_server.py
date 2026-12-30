@@ -2276,7 +2276,7 @@ async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
                   "resident models over max_resident_models", mode, budget.name)
         return None
     others = [n for n in _engines_lru
-              if n != budget.name and _is_reusable(_engines.get(n))]
+              if n != budget.name and n not in budget.elsewhere and _is_reusable(_engines.get(n))]
     if switch_admission.experts_in_ram_fit(probe, budget):
         if mode == switch_admission.UNLOAD_ASK and others:
             return switch_admission.unload_choice_confirm(
@@ -2300,20 +2300,22 @@ async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
         return await _switch_wait_busy_before_asking(loop, probe, budget, ask)
     models = [n for n in switch_admission.evictable_residents(budget, _engines_lru, _engines)
               if n in _engines]
+    for_number = [n for n in _engines_lru if n in budget.elsewhere - budget.pinned and _is_reusable(_engines.get(n))
+                  and _engines[n].active_requests == 0] if decision.over_cap else []
     busy = [n for n in models if getattr(_engines[n], "active_requests", 0) != 0]
     shared = await loop.run_in_executor(None, _shared_vram_holds)
     peers = await loop.run_in_executor(None, _peer_model_names)
-    if not (models or shared.holds or shared.unknown or peers):
+    if not (models or for_number or shared.holds or shared.unknown or peers):
         return _KEEP_FREEING
     engines = [_engines[n] for n in models]
     holds = await loop.run_in_executor(
         None, lambda: [_resident_vram_hold(e) for e in engines])
     freed = sum(h for h in holds if h > 0) + sum(h for h in shared.holds if h > 0)
     _dbg.info("switch_engine: unload_for_room=ask, asking before unloading %s%s%s for '%s'",
-              models, " and the shared models" if shared.holds or shared.unknown else "",
+              models + for_number, " and the shared models" if shared.holds or shared.unknown else "",
               f" and {peers}" if peers else "", budget.name)
     return switch_admission.unload_ask_confirm(
-        budget.name, models, freed, shared=bool(shared.holds or shared.unknown),
+        budget.name, models + for_number, freed, shared=bool(shared.holds or shared.unknown),
         peers=peers, busy=busy)
 
 
@@ -2387,12 +2389,14 @@ async def _switch_planned_free_vram(loop, budget: switch_admission.LoadBudget,
         over_cap = residency.exceeds_resident_cap(remaining, budget.name, budget.resident_cap)
         if free >= budget.needed_bytes and not over_cap:
             break
-        victim = residency.pick_eviction_victim(
-            remaining, engines, requested=budget.name,
-            pinned=budget.pinned if free >= budget.needed_bytes else budget.pinned | budget.elsewhere)
+        victim = residency.pick_victim_for_room(
+            remaining, engines, requested=budget.name, pinned=budget.pinned, elsewhere=budget.elsewhere,
+            short=free < budget.needed_bytes, over_cap=over_cap)
         if victim is None:
             break
         remaining.remove(victim)
+        if victim in budget.elsewhere:
+            continue
         hold = await loop.run_in_executor(None, _resident_vram_hold, engines[victim])
         free += max(0, hold)
     return free
@@ -3907,7 +3911,8 @@ def user_unloads(model: str | None) -> None:
         _reload_after = None
 
 
-async def unload_all_models(*, force: bool = False, media: bool = False) -> dict:
+async def unload_all_models(*, force: bool = False, media: bool = False,
+                            keep: frozenset = frozenset()) -> dict:
     """Release every currently-loaded model from GPU/CPU memory and wait until
     VRAM is actually reclaimed (see ``localm.vram.wait_for_vram_release`` - the
     driver-hang guard: otherwise a media model can load on top of a
@@ -3930,6 +3935,8 @@ async def unload_all_models(*, force: bool = False, media: bool = False) -> dict
     (``residency.cancel_all``) and it is unloaded, and a busy embedding,
     reranker or speech model is stopped and unloaded.
     See test_unload_all_never_cancels_a_busy_model_before_asking.
+
+    The chat models named in *keep* stay loaded and are named nowhere in the result.
 
     With *media*, this process's native media runtimes (the image/video worker
     and the music runtime, ``localm.vram.stop_idle_native_media``) are stopped
@@ -3994,7 +4001,7 @@ async def unload_all_models(*, force: bool = False, media: bool = False) -> dict
             loop, _embedder_mod, unloaded_models, skipped_in_use,
             confirm_required=confirm_required, unloaded_other=unloaded_other,
             force=force, cpu_only_names=cpu_only_names,
-            before_vram_release=_before_vram_release)
+            before_vram_release=_before_vram_release, keep=keep)
     except asyncio.CancelledError:
         # The caller stopped waiting: an engine already unloaded above still
         # gets the pointer reset the normal path does below.
@@ -4005,7 +4012,7 @@ async def unload_all_models(*, force: bool = False, media: bool = False) -> dict
     # Update compatibility pointers - but NOT if the active engine was a pinned
     # one left loaded above, since clearing it would strand the in-flight
     # request's active model.
-    if _active_model_name not in skipped_in_use:
+    if _active_model_name not in skipped_in_use and _active_model_name not in keep:
         _reset_active_pointers()
 
     media_left_running: dict[str, str] = {}
@@ -4068,9 +4075,10 @@ async def _unload_engines_and_embedder(loop, _embedder_mod, unloaded_models,
                                        unloaded_other: list,
                                        force: bool = False,
                                        cpu_only_names: frozenset | set = frozenset(),
-                                       before_vram_release=None) -> bool:
+                                       before_vram_release=None,
+                                       keep: frozenset = frozenset()) -> bool:
     """The releasing half of ``unload_all_models``: unload every loaded chat
-    engine that is idle, or every one with *force* (appending to
+    engine not named in *keep* that is idle, or every one with *force* (appending to
     *unloaded_models* / *skipped_in_use* / *confirm_required*), then the
     shared embedding model, the resident reranker and the resident speech
     model (appending their kinds, such as ``"embedding model"``, to
@@ -4088,13 +4096,13 @@ async def _unload_engines_and_embedder(loop, _embedder_mod, unloaded_models,
     free VRAM: a chat engine not named in *cpu_only_names*, and the embedding,
     reranker and speech models."""
     if not force:
-        busy = [e for e in list(_engines.values())
-                if e.loaded and _has_requests_in_flight(e)]
+        busy = [e for n, e in list(_engines.items())
+                if n not in keep and e.loaded and _has_requests_in_flight(e)]
         if busy:
             await asyncio.gather(*(_wait_for_pin_clear(e) for e in busy))
     for name in list(_engines.keys()):
         engine = _engines[name]
-        if not engine.loaded:
+        if name in keep or not engine.loaded:
             continue
         if before_vram_release is not None and name not in cpu_only_names:
             await before_vram_release()
