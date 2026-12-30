@@ -369,3 +369,31 @@ def test_a_sign_in_kept_its_key_stays_signed_in_across_a_later_new_key(client):
     os.environ["LOCALM_API_KEY"] = "the-new-owner-key-0123456789"
 
     assert client.get("/api/session").json()["authed"] is True
+
+
+def test_a_sign_in_whose_key_is_replaced_right_after_its_check_does_not_sign_in(client, monkeypatch):
+    from localm import auth, sessions
+    checked = auth.key_grant
+
+    def replaced_after(*args, **kwargs):
+        grant = checked(*args, **kwargs)
+        monkeypatch.setenv("LOCALM_API_KEY", "the-new-owner-key-0123456789")
+        return grant
+
+    monkeypatch.setattr(auth, "key_grant", replaced_after)
+
+    signed = _login(client)
+
+    assert signed.status_code == 401, signed.text
+    assert not _set_cookies(signed)
+    assert not sessions.any_stored()
+
+
+def test_a_named_key_signs_in(client):
+    from localm import auth
+    device = auth.create_key("phone", ["chat"])["key"]
+
+    signed = _login(client, device)
+
+    assert signed.status_code == 200, signed.text
+    assert client.get("/api/session").json()["authed"] is True

@@ -5356,9 +5356,10 @@ def start_session(request, response, *, key_hash: Optional[str], **snapshot) -> 
     cookie on *response* and delete the cookies of the ended ones. Returns the
     session id. Raises a 503 ``HTTPException``, with no session made, when the
     presented sessions could not be ended or the new one not stored, and a 401
-    one, with the new session ended and no cookie set, when *owner_key_minted*
-    is given and *key_hash* is not that of the owner key in effect after the
-    session was stored. Blocking."""
+    one, with the new session ended and no cookie set, when the key is no longer
+    accepted after the session was stored: with *owner_key_minted*, *key_hash*
+    is not that of the owner key in effect, else the session does not pass the
+    check every request makes. Blocking."""
     from localm import sessions
     presented = _presented_session_cookies(request)
     _own, other = _session_cookie_names(request)
@@ -5377,14 +5378,20 @@ def start_session(request, response, *, key_hash: Optional[str], **snapshot) -> 
         _dbg.warning("could not store a browser login (%s)", e)
         raise HTTPException(503, "The login could not be stored, so this browser was "
                                  "not signed in. Try again.") from e
-    # A session stamped as the owner key's is kept only while that key, read
-    # after the session is stored, is still the owner key.
+    # The key is read again after the session is stored. A session stamped as
+    # the owner key's passes _valid_session without a look at the key, so its
+    # key is compared here.
     if snapshot.get("owner_key_minted"):
         from localm.auth import _hash_key, ct_equal, get_api_key
         owner = get_api_key()
-        if not (owner and key_hash and ct_equal(key_hash, _hash_key(owner))):
-            sessions.revoke(sid)
-            raise HTTPException(401, "Invalid API key")
+        refused = not (owner and key_hash and ct_equal(key_hash, _hash_key(owner)))
+    else:
+        refused = _valid_session(sid) is None
+    if refused:
+        sessions.revoke(sid)
+        from localm.debuglog import logger as _dbg
+        _dbg.warning("a browser login was not kept: its key was replaced or removed meanwhile")
+        raise HTTPException(401, "Invalid API key")
     _set_session_cookie(request, response, sid,
                         [n for n, v in presented.items() if v in ended])
     return sid
