@@ -14,7 +14,7 @@ import pytest
 
 from localm import storekit
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs the POSIX file-size limit")
+cut = pytest.mark.skipif(os.name == "nt", reason="needs the POSIX file-size limit")
 
 
 @contextlib.contextmanager
@@ -39,6 +39,7 @@ def left(folder):
     return sorted(p.name for p in folder.iterdir())
 
 
+@cut
 def test_saving_the_chat_over_an_earlier_one(tmp_path):
     from localm.cli.chat import _save_chat
     chat = tmp_path / "chat.json"
@@ -50,6 +51,7 @@ def test_saving_the_chat_over_an_earlier_one(tmp_path):
     assert left(tmp_path) == ["chat.json"]
 
 
+@cut
 def test_saving_the_coder_history_over_an_earlier_one(tmp_path):
     from localm.plugins.coder.agent.session import _SessionMixin
     history = tmp_path / "conversation.json"
@@ -61,6 +63,7 @@ def test_saving_the_coder_history_over_an_earlier_one(tmp_path):
     assert history.read_bytes() == b'[{"role": "user", "content": "the earlier history"}]'
 
 
+@cut
 def test_the_folders_to_wait_for(tmp_path, monkeypatch):
     from localm import datawait
     importlib.reload(datawait)
@@ -77,6 +80,7 @@ def test_the_folders_to_wait_for(tmp_path, monkeypatch):
     assert datawait._seen(root) == {"/mnt/other": "/mnt"}
 
 
+@cut
 def test_the_chosen_backend(tmp_path):
     from localm.setup_llama import runtime_dir
     assert runtime_dir._record_backend_choice(tmp_path, "cuda", "driver too old")
@@ -88,6 +92,7 @@ def test_the_chosen_backend(tmp_path):
     assert marker.read_bytes() == before
 
 
+@cut
 def test_the_marker_of_an_installed_plugin_and_the_plugins_left_off(tmp_path, monkeypatch):
     from localm.plugins import engine, loadmark
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
@@ -115,3 +120,29 @@ def test_two_timed_names_in_one_second_differ(monkeypatch):
 
     assert len(names) == 20
     assert all(n.startswith("image_20261230_101010_") and n.endswith(".png") for n in names)
+
+
+def test_a_temporary_file_in_the_job_notes_is_no_job(tmp_path):
+    from localm.media import held
+    notes = tmp_path / held._COMFY_NOTES
+    notes.mkdir()
+    (notes / ".file-abc.0123456789abcdef.tmp").write_bytes(b"[")
+    (notes / "job-1").write_text(json.dumps(["http://127.0.0.1:8188", "p1"]), encoding="utf-8")
+
+    assert [p.name for p in held._live_notes(tmp_path)] == ["job-1"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_saving_into_a_pipe_writes_into_it(tmp_path):
+    import threading
+    pipe = tmp_path / "out"
+    os.mkfifo(pipe)
+    got = []
+    reader = threading.Thread(target=lambda: got.append(pipe.read_bytes()), daemon=True)
+    reader.start()
+
+    storekit.save_text(pipe, "a\nb")
+
+    reader.join(10)
+    assert got == [b"a\nb"]
+    assert not pipe.is_file()

@@ -227,9 +227,10 @@ def _drop_ended_notes(session_dir: Path) -> bool:
 
 
 def _live_notes(session_dir: Path) -> list[Path]:
-    """The notes in *session_dir* that are not marked as ended."""
+    """The notes in *session_dir* that are not marked as ended. A temporary file
+    left by a write that was stopped (its name starts with a dot) is no note."""
     d = session_dir / _COMFY_NOTES
-    names = {p.name for p in d.iterdir()} if d.is_dir() else set()
+    names = {p.name for p in d.iterdir() if not p.name.startswith(".")} if d.is_dir() else set()
     return [d / n for n in sorted(names) if not n.endswith(_ENDED) and n + _ENDED not in names]
 
 

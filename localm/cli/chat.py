@@ -1717,11 +1717,10 @@ def _handle_command(
 def _save_chat(messages: list, filepath: str) -> None:
     from rich.markup import escape
 
-    from localm.storekit import replace_file
+    from localm.storekit import save_text
 
     try:
-        text = json.dumps(messages, indent=2, ensure_ascii=False)
-        replace_file(Path(filepath), text.replace("\n", os.linesep).encode("utf-8"))
+        save_text(Path(filepath), json.dumps(messages, indent=2, ensure_ascii=False))
         console.print(f"[green]✓[/green] Saved: {escape(filepath)}", soft_wrap=True)
     except OSError as e:
         reason = e.strerror or type(e).__name__

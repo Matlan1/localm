@@ -59,7 +59,7 @@ JSON_MARKS = {
     'localm/media/sdcpp/runtime.py _require_vc_runtime':
         (1, 'Records the missing Visual C++ files; _vc_known_missing treats an unreadable record as none, so the next install checks again and writes it again.'),
     'localm/media/source_archive.py write_record':
-        (1, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
+        (1, 'Also used by updates of localm: still written in place.'),
     'localm/model_manager/pull.py _start_part':
         (1, 'The old record and partial are removed first, and a torn new record never matches, so the new download just starts from the beginning.'),
     'localm/model_manager/pull.py _write_partial_owner':
@@ -91,7 +91,7 @@ JSON_MARKS = {
     'localm/setup_llama/older_glibc.py adapt_folder':
         (1, 'The record is written into the staging folder of the engine being installed, which is thrown away if the install fails.'),
     'localm/setup_llama/rocm_cpu.py _install_overlay':
-        (1, 'Writes the overlay marker, which installed_cpu_overlay reads as absent when broken so rocm_build_is_current reports the runtime not current and it is provisioned again.'),
+        (1, "If the write fails the build's own CPU backend is put back, and a marker cut short reads as no overlay."),
     'localm/setup_llama/rocm_cpu.py _record_overlay_attempt':
         (1, 'cpu_overlay_failed reads a cut marker as no failed attempt, so rocm_build_is_current is false and the next provision tries the overlay and writes the marker again.'),
     'localm/setup_llama/runtime_dir.py _provisioning_lock':
@@ -107,7 +107,7 @@ JSON_MARKS = {
     'localm/updater.py _install_trust_bridge':
         (1, "Adds the bridge module to an extracted release in the update's work folder, not to the installed one."),
     'localm/updater.py _record_rollback':
-        (2, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
+        (2, 'A record of the update mechanism: still written in place.'),
     'localm/updater_components.py _journal_write':
         (1, 'Appends a line: nothing written before is written over.'),
     'localm/updater_components.py _mark_checked':
@@ -119,11 +119,11 @@ JSON_MARKS = {
     'localm/updater_old_clients.py _tell_old_version':
         (2, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
     'localm/updater_parts.py _swap_deps':
-        (1, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
+        (1, 'A record of the update mechanism: still written in place.'),
     'localm/updater_parts.py note_kept_record':
-        (1, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
+        (1, 'A record of the update mechanism: still written in place.'),
     'localm/updater_runtime.py _write_status':
-        (1, 'Part of the update mechanism, which works without the rest of LocaLM: still written in place.'),
+        (1, 'A record of the update mechanism: still written in place.'),
     'localm/video_gen/comfy.py _write_video_sidecar':
         (1, 'The settings file belongs to the clip that was just saved, and a torn one is listed without settings.'),
     'scripts/bump_tts_bundle.py build_bundle':
@@ -183,6 +183,10 @@ JSON_MARKS = {
 }
 
 NAME_MARKS = {
+    'localm/jobmanager.py _quarantine':
+        (1, 'Only a damaged file is set aside this way; a second damage in the same second replaces that copy.'),
+    'localm/plugins/builtin/jobs/store.py _quarantine_corrupt':
+        (1, 'Only a damaged file is set aside this way; a second damage in the same second replaces that copy.'),
     'localm/bugreport/persistence.py <module>':
         (2, "Opened with 'x', and a number is added until the name is free."),
     'localm/config.py _atomic_write_json':
@@ -256,19 +260,23 @@ def json_writes(source: str) -> list:
     return out
 
 
+def _a_time(code: str) -> bool:
+    return "strftime" in code or "time.time()" in code
+
+
 def clock_names(source: str) -> list:
     """``(function, text)`` for each file name built from a time stamp with nothing
     that differs between two calls in one second."""
     out, seen = [], set()
     for name, scope in _scopes(ast.parse(source)):
         body = list(ast.walk(scope))
-        stamps = {t.id for n in body if isinstance(n, ast.Assign) and "strftime" in ast.unparse(n.value)
+        stamps = {t.id for n in body if isinstance(n, ast.Assign) and _a_time(ast.unparse(n.value))
                   for t in n.targets if isinstance(t, ast.Name)}
         for text in body:
             if not isinstance(text, ast.JoinedStr) or text in seen:
                 continue
             written = ast.unparse(text)
-            stamped = "strftime" in written or any(
+            stamped = _a_time(written) or any(
                 isinstance(v, ast.FormattedValue) and isinstance(v.value, ast.Name) and v.value.id in stamps
                 for v in text.values)
             fixed = "".join(v.value for v in text.values if isinstance(v, ast.Constant))
@@ -338,6 +346,7 @@ def test_the_json_search_finds_the_shape(source, expected):
 @pytest.mark.parametrize("source, found", [
     ("def f(d):\n    return d / f\"{time.strftime('%H%M%S')}.png\"\n", 1),
     ("def f(d):\n    stamp = time.strftime('%H%M%S')\n    return d / f'x-{stamp}.json'\n", 1),
+    ("def f(p):\n    return p.with_name(f'{p.name}.corrupt-{int(time.time())}')\n", 1),
     ("def f(d):\n    return d / f\"{time.strftime('%H%M%S')}_{os.getpid()}.log\"\n", 0),
     ("def f():\n    return f\"at {time.strftime('%H%M%S')}\"\n", 0),
 ])

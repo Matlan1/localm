@@ -110,7 +110,15 @@ def record(folder: Path, root: Path | None = None) -> None:
                 f.write(text)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, root / SEEN)
+            # On Windows the swap is refused while another process reads the list.
+            for attempt in range(20):
+                try:
+                    os.replace(tmp, root / SEEN)
+                    break
+                except PermissionError:
+                    if attempt == 19:
+                        raise
+                    time.sleep(0.05)
         else:
             (root / SEEN).unlink(missing_ok=True)
     except OSError:

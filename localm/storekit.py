@@ -108,6 +108,18 @@ def timed_name(prefix: str, suffix: str) -> str:
     return f"{prefix}{stamp}_{os.urandom(3).hex()}{suffix}"
 
 
+def save_text(path: Path, text: str) -> None:
+    """Write *text* as UTF-8 to the file a person named, lines ended as this system
+    ends them: through :func:`replace_file`, or straight into a path that is there
+    and is no regular file (a pipe, a terminal). Raises OSError."""
+    path = Path(path)
+    data = text.replace("\n", os.linesep).encode("utf-8")
+    if path.exists() and not path.is_file():
+        path.write_bytes(data)
+    else:
+        replace_file(path, data)
+
+
 def _replace_by_rename(target: Path, data: bytes, st: Optional[os.stat_result]) -> None:
     """Write *data* to a new file beside *target* and rename it over *target*
     (*st*: its ``os.stat``, None when it does not exist). Raises ``OSError``;
