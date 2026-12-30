@@ -289,10 +289,13 @@ Diagnostics are technical logs that help to find the cause of a crash or freeze.
 
 Saving a report does not send it. See [bug reports](#3-bug-reports-and-feedback).
 
-If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded keeps
-the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own unless
-**Keep diagnostics** is on. The freeze trace stops as soon as you switch to privacy mode, and what is already in the file stays. After you switch back it is written again if the server started
-in `log` or `full` mode, else from the next start. With `LOCALM_HANG_WATCHDOG=1` it is written in every mode.
+If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded
+keeps the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own
+unless **Keep diagnostics** is on.
+
+The freeze trace stops as soon as you switch to privacy mode, and what is already in the file stays. After you switch back it is
+written again if the server started in `log` or `full` mode, else from the next start. With `LOCALM_HANG_WATCHDOG=1` it is written
+in every mode.
 
 ### Keep diagnostics in privacy mode
 
