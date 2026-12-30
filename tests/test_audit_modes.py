@@ -982,8 +982,9 @@ class TestDetectHome:
 def test_long_texts_inside_lists_and_objects_are_cut_in_the_log():
     from localm.audit import _cut_texts
     long = "x" * 500
-    cut = _cut_texts({"edits": [{"old": long, "n": 3}], "path": long, "flag": True})
-    assert cut == {"edits": [{"old": long[:200], "n": 3}], "path": long[:200], "flag": True}
+    cut = _cut_texts({"edits": [{"old": long, "n": 3}], "path": long, "flag": True, "kept": "x" * 200})
+    said = long[:200] + " [cut, 500 characters in all]"
+    assert cut == {"edits": [{"old": said, "n": 3}], "path": said, "flag": True, "kept": "x" * 200}
 
 
 def test_the_audit_log_writes_the_cut_arguments(tmp_path, monkeypatch):
@@ -996,4 +997,4 @@ def test_the_audit_log_writes_the_cut_arguments(tmp_path, monkeypatch):
     text = "".join(p.read_text(encoding="utf-8") for p in tmp_path.rglob("*.jsonl"))
     entries = [_json.loads(line) for line in text.splitlines()]
     call = next(e for e in entries if "edit_files" in _json.dumps(e))
-    assert "x" * 201 not in _json.dumps(call) and "x" * 200 in _json.dumps(call)
+    assert "x" * 201 not in _json.dumps(call) and "x" * 200 + " [cut, 500 characters in all]" in _json.dumps(call)
