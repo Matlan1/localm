@@ -392,7 +392,7 @@ take files, the whole report goes into the issue when it fits. Otherwise nothing
 | Removed | Not removed |
 |---|---|
 | Your home folder and the account name in it, such as `C:\Users\NAME` | The same name elsewhere, for example in `D:\NAME\localm` |
-| Passwords and tokens in addresses, in the lines `Authorization`, `X-Api-Key` and `Auth-Token`, and in settings written as `name=value` or JSON; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence, or written as `password: x`, `Cookie: x` or `--api-key x`; a saved key shorter than 8 characters |
+| Passwords and tokens in addresses, in the lines `Authorization`, `X-Api-Key`, `Auth-Token`, `password:`, `Cookie:`, `X-Subscription-Token` and `Ocp-Apim-Subscription-Key`, after `--api-key`, and in settings written as `name=value` or JSON; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence; a saved key shorter than 8 characters |
 | Email addresses | The maintainer's address |
 | Machine names in network paths, in `.local`, `.lan` and similar names, and this computer's name | A computer name made of letters only, such as `server`, where it stands in a sentence |
 | Chat text in the log | In a log from an older version, chat text is recognised by its wording only |

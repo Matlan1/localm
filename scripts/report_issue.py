@@ -304,6 +304,13 @@ _HEADER_SECRET_RE = re.compile(
     r"(?i)((?:x-)?(?:api[_-]key|api[_-]token|auth[_-]token)\s*:\s*)"
     r"(?:(?:bearer|basic|digest|negotiate|ntlm)\s+)?\S+"
 )
+# Byte-identical to _LINE_SECRET_RE and _COOKIE_SECRET_RE in localm/bugreport/scrub.py.
+_LINE_SECRET_RE = re.compile(
+    r"(?i)((?<![A-Za-z0-9])(?:(?:password|passwd|x-subscription-token|ocp-apim-subscription-key)[ \t]*:[ \t]*"
+    r"|--api-key[ \t]+)(?!<redacted>)(?=[^\s-]))"
+    r"(?:\"[^\"\r\n]*\"?|'[^'\r\n]*'?|\S+)"
+)
+_COOKIE_SECRET_RE = re.compile(r"(?i)((?<![A-Za-z0-9])(?:set-)?cookie[ \t]*:[ \t]*)(?!<redacted>)(?=\S)[^\r\n]+")
 # An Authorization value under any scheme. Byte-identical to _AUTH_HEADER_RE
 # in localm/bugreport/scrub.py.
 _AUTH_HEADER_RE = re.compile(
@@ -575,6 +582,8 @@ def scrub(text: str) -> str:
     text = _QUERY_SECRET_RE.sub(_query_secret_replacement, text)
     text = _AUTH_HEADER_RE.sub(r"\1<redacted>", text)
     text = _HEADER_SECRET_RE.sub(r"\1<redacted>", text)
+    text = _LINE_SECRET_RE.sub(r"\1<redacted>", text)
+    text = _COOKIE_SECRET_RE.sub(r"\1<redacted>", text)
     text = _JSON_SECRET_RE.sub(r"\1<redacted>", text)
     # API keys anywhere in the text.
     text = _APIKEY_RE.sub("<redacted>", text)

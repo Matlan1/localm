@@ -129,6 +129,16 @@ _CORPUS = [
     "\\\\wsl$\\Ubuntu\\home and \\\\localhost\\c$",
     "comfy at http://" + HOST + ".local:8188 and " + HOST + ".lan, " + HOST + ".home.arpa",
     "config.local.json and github.com stay",
+    # Lines and arguments that name their secret.
+    "password: " + SECRET,
+    "proxy said passwd:'" + SECRET + " two words' then failed",
+    "Cookie: sid=" + SECRET + "; theme=dark; other=" + SECRET,
+    "< Set-Cookie: session=" + SECRET + "; HttpOnly",
+    "X-Subscription-Token: " + SECRET,
+    "Ocp-Apim-Subscription-Key: " + SECRET,
+    "localm serve --api-key " + SECRET + " --port 8642",
+    "localm serve --api-key='" + SECRET + "'",
+    "localm serve --api-key --insecure",
 ]
 
 _IDS = [f"case{i}" for i in range(len(_CORPUS))]
@@ -162,7 +172,7 @@ def test_doubled_backslash_path_keeps_its_structure():
 def test_python_standalone_patterns_are_byte_identical_to_in_app():
     assert ri._USER_ROOT_PATTERN == pathscrub._USER_ROOT_PATTERN
     for name in ("_QUERY_SECRET_RE", "_HEADER_SECRET_RE", "_AUTH_HEADER_RE",
-                 "_JSON_SECRET_RE",
+                 "_JSON_SECRET_RE", "_LINE_SECRET_RE", "_COOKIE_SECRET_RE",
                  "_BEARER_RE", "_APIKEY_RE", "_EMAIL_RE",
                  "_UNC_HOST_RE"):
         assert getattr(ri, name).pattern == getattr(br_scrub, name).pattern, name
