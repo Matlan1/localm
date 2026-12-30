@@ -1423,7 +1423,7 @@ with a second request, after you have read it. [Privacy](privacy.md) says what i
 |---|---|
 | `description` (or `message`), `what_happened` | One of them is required |
 | `what_i_expected` | |
-| `include_log` | `true` adds the end of the log |
+| `include_log` | `true` adds the end of the log to the owner's report; another caller's answer says in `log_left_out` that it is not included |
 | `client` | Facts about the browser. Unknown ones are dropped. |
 | `attachment_ids` | Up to 5 files added before |
 

@@ -3,6 +3,7 @@
 the settings schema nor in the text of a bug report."""
 from __future__ import annotations
 
+from localm.debuglog import logger
 from tests.test_comfy_start_words_by_caller import _bearer, served  # noqa: F401
 
 
@@ -33,3 +34,20 @@ def test_a_bug_report_lists_owner_only_settings_for_the_owner_only(served):  # n
         assert "## Configuration (safe subset)" in text, text
         told = [word for word in ("comfy_launch_cmd", "--owner-flag", "comfy_workdir", "b1234567") if word in text]
         assert len(told) == (4 if who == "owner" else 0), (who, told)
+
+
+def test_a_bug_report_holds_the_server_log_for_the_owner_only(served):  # noqa: F811
+    _app, client, keys, _folder = served
+    logger.warning("owner-only-log-line-zq")
+
+    for who in ("config", "owner"):
+        answer = client.post("/api/bug-report", json={"description": "x", "include_log": True},
+                             headers=_bearer(keys[who]))
+        assert answer.status_code == 200, answer.text
+        text, said = answer.json()["report_markdown"], answer.json().get("log_left_out")
+        if who == "owner":
+            assert "owner-only-log-line-zq" in text and said is None and "is not included" not in text, text
+        else:
+            assert "owner-only-log-line-zq" not in text and "## Recent" not in text, text
+            assert said and said in text, (said, text)
+

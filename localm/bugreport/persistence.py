@@ -10,7 +10,7 @@ import json
 import string
 import threading
 from pathlib import Path
-from typing import Callable, Collection, Optional, Sequence, TypeGuard
+from typing import Callable, Optional, Sequence, TypeGuard
 
 from localm.bugreport.attachments import (
     REPORT_MAX_CHARS, Attachment, AttachmentRefused, load_files, file_line, file_lines,
@@ -348,7 +348,7 @@ def save_user_report(description: str = "", *, summary: str = "",
                      scrub: Optional[Callable[[str], str]] = None,
                      log_pid: Optional[int] = None,
                      attachments: Sequence[Attachment] = (),
-                     left_out_settings: Collection[str] = ()) -> Optional[Path]:
+                     for_owner: bool = True) -> Optional[Path]:
     """Build and save a USER-initiated bug report and return its path.
 
     The shared backend for the GUI "Report a bug" control and the
@@ -384,7 +384,8 @@ def save_user_report(description: str = "", *, summary: str = "",
     *attachments* are the sanitised files the report carries: each is listed by one line
     under ``## Attachments`` and saved in the folder beside the report. Raises
     AttachmentRefused, before anything is written, when they cannot be sent.
-    *left_out_settings* are the config keys the report's settings do not list."""
+    With *for_owner* False the report holds no owner-only setting and none of the
+    server's log (see build_sections)."""
     with _SAVE_REPORT_LOCK:
         description = (description or "").strip()
         what_i_expected = (what_i_expected or "").strip()
@@ -394,7 +395,7 @@ def save_user_report(description: str = "", *, summary: str = "",
                 scrub(summary or ""), scrub(description), scrub(what_i_expected),
                 scrub(what_happened))
         summary = report_title(summary, what_happened, description)
-        context: dict = {"operation": "gui-bug-report", "left_out_settings": left_out_settings}
+        context: dict = {"operation": "gui-bug-report", "for_owner": for_owner}
         if description:
             context["what_i_did"] = description
         if what_i_expected:

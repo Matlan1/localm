@@ -2561,6 +2561,11 @@ export async function refreshPluginCommands() {
     _step("core tab visibility", () => { if (data.core) applyCoreTabVisibility(data.core); });
     // Reveal the bug-report "Send to maintainer" button only when an upload
     // endpoint is configured (otherwise the report is saved-to-file + emailed).
+    _step("bug report log choice", () => {
+      // Only the owner's report carries the server's log.
+      const log = $("bug-include-log");
+      if (log) log.closest("label").hidden = !mayDo("owner");
+    });
     _step("feedback controls", () => {
       const bugUp = $("bug-upload");
       if (bugUp) bugUp.hidden = !data.bugreport_upload;
