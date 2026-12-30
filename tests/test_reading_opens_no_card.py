@@ -306,6 +306,32 @@ def test_a_vulkan_engine_is_asked_itself_and_keeps_its_probe(computer, tmp_path,
     assert "driver_cards" not in sent[0][0]
 
 
+def test_a_vulkan_load_goes_on_the_chosen_card_although_the_list_has_no_free_figure(computer, tmp_path, monkeypatch):
+    """The runtime itself says what its cards have free, by its own numbers; the list of cards is not needed for it."""
+    box = computer([9000, 8000, 7000], kind="vulkan", cfg={"gpu_split_indices": [1]})
+    monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes", staticmethod(lambda: (None, None)))
+    monkeypatch.setattr(discover, "_list_gpus_probe", lambda: [{k: v for k, v in g.items() if k not in ("free", "free_scope")} for g in box.list()])
+    assert [g.get("free") for g in discover.list_gpus()] == [None] * 3
+    b = GgufBackend(str(_gguf(tmp_path / "m.gguf", "llama")), n_gpu_layers=99, n_ctx=512)
+    sent = []
+
+    def start(params, decision, timeout):
+        sent.append(params)
+        return {"n_layers": 32, "kv_bytes_per_token": 0, "supports_images": False}, decision
+    monkeypatch.setattr(b, "_effective_gpu_layers", lambda: 99)
+    monkeypatch.setattr(b, "_check_vram", lambda: None)
+    monkeypatch.setattr(b, "_effective_ctx_max", lambda **k: 512)
+    monkeypatch.setattr(b, "_load_in_worker", start)
+    monkeypatch.setattr(b, "_report_vram_after_load", lambda *a: None)
+
+    assert discover.vram_capacity(llama=True)["free"] == 8000 * MIB, "what a load is planned with"
+    b.load()
+
+    [params] = sent
+    assert params["n_gpu_layers"] == 99 and [d["device_id"] for d in params["gpu_devices"]] == ["0000:42:00.0"]
+    assert b.load_gpu_index == 1 and "driver_cards" not in params
+
+
 # --- the need of a model switch, and the page's estimate ------------------------------------------
 
 
