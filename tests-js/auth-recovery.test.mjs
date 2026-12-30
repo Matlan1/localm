@@ -483,7 +483,7 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
 
   state.down = false;
   await p.poll();
-  assert.equal(said(), "", "the old server answers again: the sentence goes");
+  assert.match(said(), /getting ready to restart/, "the old server answers again");
 });
 
 test("RESTART: while the server says why the new one has not started, the overlay says it",
@@ -516,7 +516,7 @@ test("RESTART: while the server says why the new one has not started, the overla
 
   state.waiting = undefined;
   await p.poll();
-  assert.equal(said(), "");
+  assert.match(said(), /getting ready to restart/);
   state.instanceId = "new-proc";
   await p.poll();
   assert.equal(p.reloadDecisions, 1);
@@ -543,4 +543,68 @@ test("RESTART: a 503 that says the start is waiting opens the overlay by itself"
   assert.notEqual(overlay(), null);
   await p.poll();
   assert.match(overlay().textContent, /No such file or directory/);
+});
+
+/** A booted page whose /whoami is answered by *answer()*, and its overlay's note. */
+async function waiting(answer) {
+  const booted = { done: false };
+  const fetchImpl = async (url) => {
+    if (booted.done && String(url) === "/whoami") return answer();
+    return { ok: true, status: 200, json: async () => ({ instance_id: "old-proc", models: [] }),
+      text: async () => "" };
+  };
+  const { window } = loadApp({ fetchImpl, shellToken: SHELL });
+  await bootSettled(window);
+  booted.done = true;
+  const p = armPoll(window);
+  const said = () => window.document.querySelector("#reconnect-overlay .reconnect-note").textContent;
+  return { window, p, said };
+}
+
+test("RESTART: an address that now leads elsewhere is said, with a Reload button", async () => {
+  const { window, p, said } = await waiting(() => ({ ok: false, status: 0, type: "opaqueredirect" }));
+  window.onServerUnreachable({ priorInstanceId: "old-proc" });
+  await p.poll();
+  await p.poll();
+
+  assert.match(said(), /leads to another one/);
+  assert.equal(window.document.querySelectorAll("#reconnect-overlay .reconnect-reload").length, 1);
+  assert.equal(p.reloadDecisions, 0);
+});
+
+test("RESTART: another program at the address is not taken for LocaLM", async () => {
+  for (const options of [{ priorInstanceId: "old-proc" }, undefined]) {
+    const { window, p, said } = await waiting(() => ({ ok: false, status: 404 }));
+    window.onServerUnreachable(options);
+    for (let i = 0; i < 4; i += 1) await p.poll();
+    assert.match(said(), /Another program answers/);
+    assert.equal(p.reloadDecisions, 0);
+  }
+});
+
+test("RESTART: a proxy's 502 counts as no answer", async () => {
+  const { window, p, said } = await waiting(() => ({ ok: false, status: 502 }));
+  window.onServerUnreachable({ priorInstanceId: "old-proc" });
+  await p.poll();
+
+  assert.equal(said(), "");
+});
+
+test("RESTART: the overlay says what is known beforehand, also while nothing answers", async () => {
+  const { window, p, said } = await waiting(() => { throw new TypeError("failed to fetch"); });
+  window.onServerUnreachable({ priorInstanceId: "old-proc",
+    wait: { work: "update", address: { scheme: "https", host: null, local_only: false } } });
+
+  assert.match(said(), /installs an update/);
+  assert.match(said(), /Afterwards LocaLM is at https:\/\//);
+  await p.poll();
+  assert.match(said(), /installs an update/);
+});
+
+test("RESTART: a restart that ends network access says where LocaLM is then", async () => {
+  const { window, said } = await waiting(() => ({ ok: false, status: 502 }));
+  window.onServerUnreachable({ priorInstanceId: "old-proc",
+    wait: { work: null, address: { scheme: "http", host: "127.0.0.1", local_only: true } } });
+
+  assert.match(said(), /only on the computer it runs on, at http:\/\/127\.0\.0\.1/);
 });
