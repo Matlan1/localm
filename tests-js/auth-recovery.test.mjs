@@ -833,3 +833,11 @@ test("RESTART: work not carried out yet stays said beside the last word", async 
 
   assert.match(said(), /is restarting now\.\n.*is repairing itself/);
 });
+
+test("RESTART: the update's last word stands for the update work, not beside it", async () => {
+  const { window, said, frame } = await heard();
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "update", address: null } });
+  frame("update");
+
+  assert.equal(said(), "LocaLM is restarting and installing an update. This can take a few minutes.");
+});
