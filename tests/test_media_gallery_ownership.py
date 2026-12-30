@@ -92,12 +92,20 @@ def _job_events(client, job_id, headers, timeout=30):
     return events
 
 
+def _settings_of(name):
+    """The settings file of the picture *name*, written beside it."""
+    from localm.config import home_dir
+    path = home_dir() / "gui_images" / f"{name}.json"
+    path.write_text('{"prompt": "a fox"}', encoding="utf-8")
+    return path
+
+
 def test_a_settings_file_belongs_to_the_owner_of_its_picture(tmp_path, monkeypatch):
     app = _gallery_app(tmp_path, monkeypatch, "image")
     a, b = _mk_keys(["image"], ["image"])
     with TestClient(app) as c:
         name = TestImageGalleryOwnership._generate(c, monkeypatch, a)
-        settings = f"{name}.json"
+        settings = _settings_of(name).name
         for asked in (settings, settings.upper()):
             assert c.get(f"/api/imagine/file/{asked}", headers=_h(b)).status_code in (400, 404), asked
             assert c.delete(f"/api/imagine/file/{asked}", headers=_h(b)).status_code in (400, 404), asked
@@ -118,13 +126,14 @@ def test_a_settings_file_cannot_be_renamed_to_that_of_another_picture(tmp_path, 
     with TestClient(app) as c:
         theirs = TestImageGalleryOwnership._generate(c, monkeypatch, a)
         mine = TestImageGalleryOwnership._generate(c, monkeypatch, b)
-        from localm.config import home_dir
-        (home_dir() / "gui_images" / f"{theirs}.json").unlink()
+        slot = _settings_of(theirs)
+        slot.unlink()
+        _settings_of(mine)
 
         renamed = c.post(f"/api/imagine/file/{mine}.json/rename", headers=_h(b), json={"new_name": f"{theirs}.json"})
 
         assert renamed.status_code == 409, renamed.text
-        assert not (home_dir() / "gui_images" / f"{theirs}.json").exists()
+        assert not slot.exists()
 
 
 class TestImageGalleryOwnership:
