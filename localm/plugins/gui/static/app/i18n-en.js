@@ -26,6 +26,7 @@ export const I18N_EN = {
   "startNote.plugin_off": "The plugin {name} ended the start and is turned off.",
   "startNote.files_repaired": "LocaLM replaced damaged files ({names}). The old ones are kept in {folder}.",
   "startNote.packages_repaired": "LocaLM installed damaged or missing packages: {names}.",
+  "startNote.restart_tries": "LocaLM needed {count} attempts to restart.",
   "startNote.turnOn": "Turn on",
 
   // ---- Sidebar navigation ----
@@ -3083,6 +3084,14 @@ export const I18N_EN = {
   "reconnect.newAddress": "After that, LocaLM is available at {url}.",
   "reconnect.onlyLocal": "After that, LocaLM is only available on the computer it runs on: {url}",
   "reconnect.restartWaiting": "LocaLM is restarting. The start has not worked yet: {reason}. It is being tried again.",
+  "reconnect.stepUnloading": "LocaLM is stopping what is running and unloading the models, then it restarts.",
+  "reconnect.stepCard": "LocaLM is setting itself up for another graphics card. This can take a few minutes.",
+  "reconnect.stepRepair": "LocaLM is repairing itself now. This can take a few minutes.",
+  "reconnect.stepParts": "LocaLM is installing new versions of its components. This can take a few minutes.",
+  "reconnect.stepRollback": "The update failed. LocaLM is putting the previous version back.",
+  "reconnect.stepRestart": "LocaLM is restarting now.",
+  "reconnect.stepUpdate": "LocaLM is restarting and installing an update. This can take a few minutes.",
+  "reconnect.stepStopping": "LocaLM is being shut down. This page comes back by itself when LocaLM runs again.",
   "reconnect.reset": "Reset and re-enter key",
   "reconnect.shutDown": "LocaLM was shut down. Start it again, then reload this page.",
   "reconnect.stillDown": "LocaLM is still not running. Start it, then press Reload.",

@@ -8,6 +8,7 @@ time. Frames are single-line JSON ``data:`` events:
   {"type": "stats", "data": {...}}     what /api/stats returns
   {"type": "activity", ...}            what /api/activity returns
   {"type": "load_notices", ...}        what /api/load-notices returns, sent on connect and when it changes
+  {"type": "restart", "step": ...}     what the restart or stop under way is doing
 
 A ``: keepalive`` comment goes out whenever nothing else has for
 ``web._KEEPALIVE_S`` seconds, so a client can tell a quiet server from a dead
@@ -29,7 +30,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 import localm.plugins.gui.web as _web
 from localm import livefeed, portmux
 from localm.executor import get_plugin_executor
-from localm.inference import load_notices
+from localm.inference import http_server, load_notices
 from localm.inference.http_server import _require_auth, require_auth_again
 from localm.plugins.gui.routes.load_notices import notices_for
 from localm.plugins.gui.routes.jobs import activity_snapshot
@@ -86,10 +87,14 @@ def register(app: FastAPI, ctx) -> None:
         the list has a row (running or recently finished) so the ages the client
         shows, computed against the ``now`` of the latest frame, stay current.
 
-        The stream ends when the server is asked to stop, and when the caller's
-        credential stops being accepted (checked every ``AUTH_RECHECK_S``
-        seconds): authentication at connect time alone would let a revoked key
-        keep reading."""
+        A ``restart`` frame carries ``step`` (``http_server.restart_step``) and
+        this server's ``instance_id``, on connect while a step is set and at each
+        new one.
+
+        The stream ends when the server is asked to stop, after a ``restart``
+        frame with the step "stopping", and when the caller's credential stops
+        being accepted (checked every ``AUTH_RECHECK_S`` seconds): authentication
+        at connect time alone would let a revoked key keep reading."""
         async def _stream():
             sub = feed.subscribe()
             loop = asyncio.get_running_loop()
@@ -99,9 +104,19 @@ def register(app: FastAPI, ctx) -> None:
             last_auth = last_sent
             last_notices = None
             woke = True
+            last_step = None
             try:
                 while True:
-                    if portmux.stopping():
+                    stopping = portmux.stopping()
+                    step = "stopping" if stopping else http_server.restart_step
+                    if step != last_step:
+                        last_step = step
+                        if step is not None:
+                            last_sent = loop.time()
+                            yield _frame({
+                                "type": "restart", "step": step,
+                                "instance_id": getattr(request.app.state, "instance_id", None)})
+                    if stopping:
                         return
                     if loop.time() - last_auth >= AUTH_RECHECK_S:
                         last_auth = loop.time()

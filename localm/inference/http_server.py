@@ -6795,6 +6795,7 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     # The teardown lets loads run again when it does not end the process; this
     # one does, so nothing may start one from before the teardown to the exit.
     PROCESS_ENDING.set()
+    _say_step("stopping")
     # A restart that has written its record does not start the server again.
     try:
         from localm import bugreport, restart_record
@@ -6806,6 +6807,7 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
         end_process(0)
     finally:
         PROCESS_ENDING.clear()  # reached only when a test stubs the exit
+        _say_step(None)
 
 
 def _request_shutdown(delay: float = 0.25, *,
@@ -7048,6 +7050,29 @@ _RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0)
 _stops_at_restart: Optional[int] = None
 #: Held while a restart is under way: a second one returns at once.
 _restart_running = threading.Lock()
+#: What the restart or stop under way is doing, said by /api/live and /whoami: "unloading",
+#: "card", "repair", "parts", "rollback", "restart", "update" or "stopping"; None outside one.
+restart_step: Optional[str] = None
+#: Set in the process a restart starts after a refused or died start: how many it took.
+_RESTART_TRIES_ENV = "LOCALM_RESTART_TRIES"
+
+
+def _say_step(step: Optional[str]) -> None:
+    """Set :data:`restart_step` to *step* and wake the open live streams. A step other than
+    "stopping" and None counts only while a restart is under way; "stopping" stays until
+    None. Never waits and never raises."""
+    global restart_step
+    if step == restart_step:
+        return
+    if step not in (None, "stopping") and (restart_step == "stopping"
+                                           or not _restart_running.locked()):
+        return
+    restart_step = step
+    try:
+        from localm import livefeed
+        livefeed.poke()
+    except Exception:
+        _dbg_swallow("the open pages could not be woken for a restart step (non-fatal)")
 
 
 def _do_restart(*, port: Optional[int] = None,
@@ -7067,6 +7092,8 @@ def _do_restart(*, port: Optional[int] = None,
     finally:
         _stops_at_restart = None
         _restart_running.release()
+        if restart_step != "stopping":
+            _say_step(None)
     return True
 
 
@@ -7109,6 +7136,7 @@ def _restart_once(*, port: Optional[int] = None,
         from localm.debuglog import logger as _dbg
         _dbg.info("already restarting, with the setup for another graphics card")
         return
+    _say_step("unloading")
     from localm import bugreport as _guard_state
     armed = instance_id is not None and _guard_state.armed_instance_id() == instance_id
     _note_loaded_model(frozen)
@@ -7290,6 +7318,9 @@ def _restart_once(*, port: Optional[int] = None,
     deferred = _updater.newer_version_installed()
     if not deferred:
         _finish_pending_runtime_update(**({"card": True} if card else {}))
+    # The last word: nothing waits for a page to get it.
+    if update is None:
+        _say_step("restart")
 
     # A plain restart of the same version leaves the crash watchdog watching over it;
     # an update is guarded by the program that carries it out.
@@ -7341,6 +7372,8 @@ def _restart_once(*, port: Optional[int] = None,
 
     if update is not None:
         _hand_off_update(update, port)
+        # An update that was not started restarts this version.
+        _say_step("update" if os.environ.get("LOCALM_UPDATE_PRIMARY") else "restart")
     _execv_restart(port, instance_id, update_steps_done=not deferred, watched=watched,
                    armed=armed)
 
@@ -7391,6 +7424,7 @@ def _finish_pending_runtime_update(card: bool = False) -> bool:
         from localm.inference.backends.llamacpp._loader import probe_daemon_held
         with discover.torch_probes_held(), probe_daemon_held():
             if card:
+                _say_step("card")
                 card_setup.finish()
             return _finish_pending_update_steps()
     except Exception:
@@ -7417,6 +7451,7 @@ def _finish_pending_update_steps() -> bool:
         _dbg.info("runtime update during restart: this version pins another runtime build "
                   "than the installed one; installing it")
     if pending is not None:
+        _say_step("repair" if pending.get("repair") else "parts")
         status = updater_runtime.finish_pending(
             say=lambda m: _dbg.info("runtime update during restart: %s", m))
         if updater_runtime.failed(status):
@@ -7437,6 +7472,7 @@ def _finish_pending_update_steps() -> bool:
                   "versions than the installed ones; installing them")
     if comp_pending is None:
         return False
+    _say_step("repair" if comp_pending.get("repair") else "parts")
     status = updater_components.finish_pending(
         say=lambda m: _dbg.info("component update during restart: %s", m))
     if status is None:
@@ -7460,6 +7496,7 @@ def _roll_back_during_restart() -> bool:
     from localm import _version, updater
     from localm.bugreport import LocalmError
     from localm.debuglog import logger as _dbg
+    _say_step("rollback")
     try:
         updater.rollback_last(say=lambda m: _dbg.info("rollback during restart: %s", m))
         _dbg.info("rollback during restart: localm %s and its parts were put back",
@@ -7602,6 +7639,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 armed = armed and bugreport.armed_instance_id() == instance_id
         procs.ended(os.getpid())
         delays = itertools.chain(_RETRY_DELAYS, itertools.repeat(_RETRY_DELAYS[-1]))
+        tries = 0
         while True:
             # A stop sets its flag before it deletes a record, and the record is written
             # before the flags are read: a stop is seen here, or takes the record with it.
@@ -7618,6 +7656,8 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 # os.execv, not os.execve: on Windows the C runtime's execve crashes this
                 # process when its environment has no "=X:" drive entry.
                 # See test_a_restart_without_drive_entries_starts_the_server_again.
+                tries += 1
+                _set_restart_var(_RESTART_TRIES_ENV, str(tries) if tries > 1 else None)
                 os.execv(sys.executable, _execv_argv(_restart_argv(port)))
                 break  # reached only when the re-exec is stubbed
             except Exception as e:
@@ -7632,6 +7672,7 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                 say = _dbg.warning if reason != restart_waiting else _dbg.debug
                 say("the restart could not start: %s; trying again in %.0f s", e, wait)
                 restart_waiting = reason
+                _say_step(None)
                 # `localm ps` and `localm stop` find the waiting server.
                 try:
                     instances.restore_own(removed)
@@ -11567,6 +11608,11 @@ def run_advertised(app, host: str, port: int, *, mode: str,
     # watchdog inherits os.environ. See
     # test_run_advertised_removes_the_gui_mount_flag_before_serving.
     remount_gui = os.environ.pop(_GUI_MOUNTED_ENV, None) == "1"
+    tries = os.environ.pop(_RESTART_TRIES_ENV, "")
+    if tries.isdigit() and int(tries) > 1:
+        from localm import startnotes
+        startnotes.note("restart_tries", f"the restart took {tries} attempts to start",
+                        count=int(tries))
     app.state.host_header_guard = True
     app.state.tls_certfile = ssl_certfile
     if _is_loopback_host(host):

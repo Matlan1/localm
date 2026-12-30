@@ -208,6 +208,7 @@ function _applyLiveFrame(ev) {
   if (ev.type === "stats") renderHwStats(ev.data);
   else if (ev.type === "activity") _applyActivity(ev);
   else if (ev.type === "load_notices") applyLoadNotices(ev.notices);
+  else if (ev.type === "restart") window.onRestartStep?.(ev);
 }
 
 function _noteLiveFallback(why) {
