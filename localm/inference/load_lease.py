@@ -109,6 +109,12 @@ def lease_root(home: Optional[Path] = None) -> Path:
     return Path(home) / "run" / "gpu-lease"
 
 
+def _discover():
+    """``localm.discover``, imported when a load asks for it."""
+    from localm import discover
+    return discover
+
+
 def lease_keys(cfg: Optional[dict] = None, *, device: Optional[str] = None,
                n_gpu_layers: Optional[int] = None) -> tuple[str, ...]:
     """The lease keys of a load under config *cfg* (default: the current
@@ -120,15 +126,14 @@ def lease_keys(cfg: Optional[dict] = None, *, device: Optional[str] = None,
         return ()
     if n_gpu_layers == 0:
         return ()
-    from localm.discover import llama_settings, settle_gpu_choice
     if cfg is None:
         from localm.config import load_config
-        settle_gpu_choice()
+        _discover().settle_gpu_choice()
         cfg = load_config()
     raw = cfg.get("gpu_split_indices") if isinstance(cfg, dict) else None
     if isinstance(raw, (list, tuple)):
         idx = sorted({i for i in raw if type(i) is int and i >= 0})
-        if idx and llama_settings(cfg, ask=True).get("gpu_split_indices"):
+        if idx and _discover().llama_settings(cfg, ask=True).get("gpu_split_indices"):
             return tuple(f"gpu{i}" for i in idx)
     return (ALL_DEVICES,)
 
@@ -139,7 +144,7 @@ def require_card(*, on_cpu: bool = False, llama: bool = True) -> None:
     llama.cpp runtime uses no GPU. Can take seconds."""
     if on_cpu:
         return
-    from localm import discover
+    discover = _discover()
     if llama and discover.native_backend_has_gpu() is False:
         return
     refused = discover.missing_cards_refusal()
