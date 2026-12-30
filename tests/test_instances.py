@@ -174,7 +174,7 @@ def test_reap_removes_the_empty_entry_read_entry_flags(tmp_path):
     for a non-empty corrupt file) must hold for the empty-file case too - the
     instrumentation is diagnostic-only and must not change what gets cleaned up."""
     instances.run_dir(tmp_path).mkdir(parents=True)
-    bad = instances.run_dir(tmp_path) / "empty.json"
+    bad = instances.run_dir(tmp_path) / "fedcba9876543210.json"
     bad.write_bytes(b"")
     instances.reap_stale(tmp_path, is_alive=lambda e: True)
     assert not bad.exists()
@@ -221,7 +221,7 @@ def test_reap_removes_dead_keeps_live_and_self(tmp_path):
 
 def test_reap_removes_corrupt(tmp_path):
     instances.run_dir(tmp_path).mkdir(parents=True)
-    bad = instances.run_dir(tmp_path) / "corrupt.json"
+    bad = instances.run_dir(tmp_path) / "0123456789abcdef.json"
     bad.write_text("xxx", encoding="utf-8")
     instances.reap_stale(tmp_path, is_alive=lambda e: True)
     assert not bad.exists()
@@ -788,3 +788,18 @@ def test_advertise_isolated_is_invisible(tmp_path):
         assert os.path.isfile(info["path"])
     assert instances.list_entries(tmp_path) == []
     assert not os.path.exists(info["path"])
+
+
+def test_the_reaper_and_the_listing_take_only_server_entries(tmp_path):
+    run = instances.run_dir(tmp_path)
+    run.mkdir(parents=True)
+    others = {"ring_buffer.json": '[{"t": 1}]', "model.json": '{"name": "m", "pid": 1}',
+              "note.json": "{not json", "server-restart.abc.json": '{"instance_id": "abc"}'}
+    for name, text in others.items():
+        (run / name).write_text(text, encoding="utf-8")
+    (run / "0123456789abcdef.json").write_text("{not json", encoding="utf-8")
+
+    instances.reap_stale(tmp_path)
+
+    assert sorted(f.name for f in run.glob("*.json")) == sorted(others)
+    assert instances.list_entries(tmp_path) == []

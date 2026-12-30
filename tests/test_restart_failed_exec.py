@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -85,6 +87,35 @@ def test_a_stop_ends_a_restart_that_keeps_trying(servers):
 
     servers.wait(lambda: servers.who(port) is None, 90, "the server did not stop")
     assert not list((servers.home / "run").glob("server-restart.*.restart"))
+
+
+#: Makes a restarted server slow to start, so that it is listed while it is under way.
+_SLOW_NEW_START = """
+import os, time
+if os.environ.get("LOCALM_RESTART_RECORD"):
+    time.sleep(45)
+"""
+
+
+def test_listing_the_servers_during_a_restart_leaves_it_alone(servers, tmp_path):
+    (tmp_path / "slow").mkdir()
+    (tmp_path / "slow" / "sitecustomize.py").write_text(_SLOW_NEW_START, encoding="utf-8")
+    servers.env["PYTHONPATH"] = str(tmp_path / "slow")
+    port = servers.start()
+    first = servers.who(port)
+    time.sleep(3)
+
+    servers.post(port, "/v1/server/restart")
+    servers.wait(lambda: list((servers.home / "run").glob("server-restart.*")), 60,
+                 "the restart left no record")
+    listed = subprocess.run(
+        [sys.executable, "-P", "-m", "localm", "ps"], env=servers.env, cwd=str(servers.work),
+        capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert listed.returncode == 0
+    instances.reap_stale(servers.home)          # as a second server does when it starts
+    servers.start()
+
+    servers.wait(lambda: servers.who(port) not in (None, first), 180, "no new server came up")
 
 
 # -- the loop itself ------------------------------------------------------------
