@@ -161,7 +161,7 @@ def generate_media(prompt: str, out_path: Path, *, on_progress=None,
     s = prepare_for_job(settings(cfg), cfg)
     return media_config.generate_media(
         sys.modules[__name__], s, prompt, out_path, on_progress=on_progress,
-        before_generate=before_generate, **kwargs)
+        before_generate=before_generate, config=cfg, **kwargs)
 
 
 # --- ComfyUI reference implementation (the default "comfy" backend, I1) ------

@@ -38,6 +38,7 @@ from localm.media import paths as media_paths
 from localm.media import request_inputs
 from localm.media.native_models import check_request
 from localm.plugins.media_config import (
+    PLACEMENT_NEEDS_COMFY,
     media_keep_check, media_session_is_private, range_refusal,
 )
 from localm.pathscrub import map_strings
@@ -271,9 +272,7 @@ async def music(req: MusicRequest, request: Request):
             if notice:
                 job.push({"type": "line", "text": notice})
         elif _cfg.get("comfy_gpu_placement"):
-            job.push({"type": "line", "text":
-                      "Per-component GPU placement applies to ComfyUI only; the native "
-                      "backend loads each model on one GPU."})
+            job.push({"type": "line", "text": PLACEMENT_NEEDS_COMFY})
         if release_other_native_media(job, s, "music").cancelled:
             return False
         swap = decide_media_swap(s)

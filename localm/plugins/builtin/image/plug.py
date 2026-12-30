@@ -58,6 +58,7 @@ from localm.media.native_models import (
     validate_upscaler,
 )
 from localm.plugins.media_config import (
+    PLACEMENT_NEEDS_COMFY,
     keep_check, media_keep_check, media_session_is_private, range_refusal,
 )
 from localm.pathscrub import map_strings
@@ -286,9 +287,7 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
             if notice:
                 job.push({"type": "line", "text": notice})
         elif _cfg.get("comfy_gpu_placement"):
-            job.push({"type": "line", "text":
-                      "Per-component GPU placement applies to ComfyUI only; the native "
-                      "backend loads each model on one GPU."})
+            job.push({"type": "line", "text": PLACEMENT_NEEDS_COMFY})
         if release_other_native_media(job, s, "image").cancelled:
             return False
         swap = decide_media_swap(s)
