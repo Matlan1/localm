@@ -30,7 +30,7 @@ def register_dep_routes(app, manager) -> None:
     async def install_plugin_deps_ep(name: str):
         if not deps_task.host_pip_allowed(app):
             raise HTTPException(
-                403, "While other devices can reach LocaLM, it installs no packages. "
+                403, "While other devices can reach LocaLM, it installs no plugin or model packages. "
                      "On the computer LocaLM runs on, set Bind address to 127.0.0.1 in "
                      "Settings > Server & network, restart, install them, then set it back. If "
                      "the file that starts LocaLM sets the address, change it there; in "

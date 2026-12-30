@@ -525,6 +525,29 @@ def test_a_built_in_media_engine_starts_nothing_without_a_chosen_card(monkeypatc
     assert facade.ensure_available({"backend": "comfy"}) == (True, "ok") and asked == [True]
 
 
+@pytest.mark.parametrize("kind, settings, runs", [
+    ("music", {"native_runtime": "cpu"}, True), ("music", {"native_runtime": "vulkan"}, False),
+    ("music", {"native": {"dit": "v1.safetensors"}, "cpu_reason": "no GPU"}, True),
+    ("image", {"native": {"runtime": "cpu"}}, True), ("image", {"native": {"runtime": "vulkan"}}, False),
+    ("video", {"native": {"runtime": "cpu"}}, True), ("video", {}, False)])
+def test_a_media_job_on_the_processor_runs_without_the_chosen_card(monkeypatch, kind, settings, runs):
+    import importlib
+
+    from localm.media.acestep_v1 import choice, runner
+    from localm.media.koboldcpp import runtime as kobold
+    from localm.media.sdcpp import runtime as sdcpp
+    from localm.plugins import media_config
+    engine = importlib.import_module(f"localm.plugins.builtin.{kind}.backends.native")
+    monkeypatch.setattr(engine, "ensure_available", lambda s, **kw: (True, "ok"))
+    monkeypatch.setattr(sdcpp, "resolve", lambda choice="auto": None)
+    monkeypatch.setattr(kobold, "available_backends", lambda: ["vulkan", "cpu"])
+    monkeypatch.setattr(choice, "is_v1", lambda dit: dit.startswith("v1"))
+    monkeypatch.setattr(runner, "torch_build_has_gpu", lambda: True)
+    monkeypatch.setattr(discover, "missing_cards_refusal", lambda: "Your chosen graphics card is missing: GPU 3.")
+    facade = media_config.make_backend_facade(f"localm.plugins.builtin.{kind}", SimpleNamespace(), kind)
+    assert facade.ensure_available({"backend": "native", **settings})[0] is runs
+
+
 @pytest.mark.parametrize("native, listed, status, cards", [
     ([{"index": 0, "name": "AMD Radeon RX 9070 XT"}], [], "ok", {0: "RX 9070 XT"}),
     (None, [{"index": 0, "name": "NVIDIA GeForce RTX 3060"}], "ok", None),

@@ -5038,12 +5038,34 @@ async def _hang_heartbeat_loop() -> None:
         await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
 
 
-def _stall_trace_writer(path_fn):
+def _trace_gate(ask):
+    """A callable giving *ask*'s answer, asked again only when config.json was
+    written since the last call. Between two writes a call reads no config, so a
+    thread that holds the config does not hold up the caller."""
+    seen: list = []
+
+    def _allowed() -> bool:
+        from localm import config
+        try:
+            st = os.stat(config.CONFIG_FILE)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            stamp = None
+        if not seen or seen[0][0] != stamp:
+            seen[:] = [(stamp, ask())]
+        return seen[0][1]
+    return _allowed
+
+
+def _stall_trace_writer(path_fn, may_write=None):
     """A ``StallWatch`` trace sink appending each stall record to one hang trace
-    file, ``path_fn()`` called once, on the first record."""
+    file, ``path_fn()`` called once, on the first record written. *may_write*,
+    when given, is asked for each record; a record it refuses is not written."""
     state: dict = {}
 
     def _write(text: str) -> None:
+        if may_write is not None and not may_write():
+            return
         path = state.get("path")
         if path is None:
             path = state["path"] = path_fn()
@@ -5080,13 +5102,15 @@ def _write_thread_stacks(fh, loop_thread: Optional[int]) -> None:
 
 
 def _start_hang_watchdog(threshold: float, trace_path, *, poll: float = 1.0,
-                         loop_thread: Optional[int] = None):
+                         loop_thread: Optional[int] = None, may_write=None):
     """Start a plain (NON-async) daemon thread that watches the heartbeat. When
     the event loop has not ticked in `threshold`s it is blocked, so dump ALL
     thread stacks to `trace_path` via faulthandler - the only way to see what a
     fully-wedged loop is stuck in, because this thread runs OUTSIDE the loop.
     Polls every `poll`s (tests lower it for speed). Returns (stop_event, thread)
-    for teardown; the thread OWNS its file and closes it on exit. Each dump
+    for teardown; the thread OWNS its file and closes it on exit. *may_write*,
+    when given, is asked at each stall; while it answers False nothing is
+    written. Each dump
     names what the event loop thread (`loop_thread`, else `_hang_loop_thread`)
     was in and lists that thread first (see _write_thread_stacks).
 
@@ -5123,7 +5147,7 @@ def _start_hang_watchdog(threshold: float, trace_path, *, poll: float = 1.0,
                     # Do not remove this check as redundant.
                     continue
                 lag = time.monotonic() - _hb_monotonic
-                if lag < threshold:
+                if lag < threshold or (may_write is not None and not may_write()):
                     continue
                 now = time.monotonic()
                 # Throttle: a long freeze yields a handful of snapshots, not one/sec.
@@ -6795,6 +6819,15 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         _dbg_swallow("closing coder sessions during shutdown failed "
                      "(non-fatal); a session may not record its end",
                      level="warning")
+    # Browsers this server opened, with their throwaway profiles.
+    try:
+        _browsers = sys.modules.get("localm.browser.session")
+        if _browsers is not None:
+            _browsers.close_all_for_exit()
+    except Exception:
+        _dbg_swallow("closing the browsers during shutdown failed "
+                     "(non-fatal); a browser profile folder may stay",
+                     level="warning")
     # Any ComfyUI instance localm itself launched (image/music/video, each
     # possibly its own api_url) runs in a detached process group so
     # stop_comfy() can kill its whole tree on demand - which also means it
@@ -7323,6 +7356,15 @@ def _restart_once(*, port: Optional[int] = None,
     except Exception:
         _dbg_swallow("closing coder sessions during restart failed "
                      "(non-fatal); a session may not record its end",
+                     level="warning")
+    # Browsers this server opened, with their throwaway profiles.
+    try:
+        _browsers = sys.modules.get("localm.browser.session")
+        if _browsers is not None:
+            _browsers.close_all_for_exit()
+    except Exception:
+        _dbg_swallow("closing the browsers during restart failed "
+                     "(non-fatal); a browser profile folder may stay",
                      level="warning")
     # Any ComfyUI instance localm itself launched runs in a detached process
     # group so stop_comfy() can kill its whole tree on demand - which also
@@ -8127,12 +8169,15 @@ def _make_lifespan():
             hang_watchdog_threshold as _hw_secs,
             hang_trace_path as _hw_path,
         )
-        if (_hw_active() and (_hw_verbose() or _diagnostics_allowed())
-                and "pytest" not in sys.modules):
+        # Whether the freeze trace may be written now, asked again at each write.
+        _may_trace = _trace_gate(lambda: _hw_verbose() or _diagnostics_allowed())
+
+        if _hw_active() and _may_trace() and "pytest" not in sys.modules:
             try:
                 hang_path = _hw_path()
                 hang_stop, hang_thread = _start_hang_watchdog(
-                    _hw_secs(), hang_path, loop_thread=_hang_loop_thread)
+                    _hw_secs(), hang_path, loop_thread=_hang_loop_thread,
+                    may_write=_may_trace)
                 if _hw_verbose():
                     # Explicit opt-in extras: asyncio debug logs any single callback
                     # that hogs the loop past the threshold (names the culprit at a
@@ -8156,9 +8201,10 @@ def _make_lifespan():
             try:
                 from localm.debuglog import freeze_snapshot_path
                 from localm.inference import _stall_watch as _sw
-                may_write = _hw_verbose() or _diagnostics_allowed()
+                may_write = _may_trace()
                 trace_sink = (_stall_trace_writer(
-                    (lambda: hang_path) if hang_path is not None else _hw_path)
+                    (lambda: hang_path) if hang_path is not None else _hw_path,
+                    _may_trace)
                     if may_write else None)
                 stall_watch = _sw.StallWatch(
                     threshold=_hw_secs(),
@@ -8168,6 +8214,7 @@ def _make_lifespan():
                     loop_thread=threading.get_ident(),
                     trace_sink=trace_sink,
                     snapshot_file=freeze_snapshot_path if may_write else None,
+                    may_write=_may_trace,
                     server_activity=lambda: stall_server_activity(
                         getattr(app.state, "jobs", None))).start()
                 _sw.set_active(stall_watch)

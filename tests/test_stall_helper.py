@@ -1212,3 +1212,26 @@ def test_a_freeze_before_the_ticker_s_first_line_is_a_gap():
     finally:
         stop.set()
     assert gaps[0][0] >= began and gaps[0][1] - gaps[0][0] >= 0.5
+
+
+def test_no_snapshot_is_written_once_writing_is_no_longer_allowed(watch, tmp_path):
+    file = tmp_path / "hang_x-snapshot_1.log"
+    allowed = [False]
+    w = watch(snapshot_file=lambda: file, may_write=lambda: allowed[0])
+    time.sleep(3 * _POLL)
+
+    def hold() -> None:
+        t = threading.Thread(target=_hold_gil, args=(1800,))
+        t.start()
+        t.join()
+
+    hold()
+    assert _wait_for(lambda: len(w.records()) == 1)
+    assert w.records()[0]["source"] == "helper"
+    assert not file.exists() or file.read_text(encoding="utf-8") == ""
+
+    allowed[0] = True
+    time.sleep(3 * _POLL)
+    hold()
+    assert _wait_for(lambda: len(w.records()) == 2)
+    assert _wait_for(lambda: file.exists() and "FREEZE SNAPSHOT" in file.read_text(encoding="utf-8"))

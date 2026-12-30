@@ -65,7 +65,7 @@ localm plugin install-deps voice
 localm plugin install-deps --all
 ```
 
-If LocaLM is open to other devices on your network, the page cannot install packages. Use the command on the computer LocaLM runs
+If LocaLM is open to other devices on your network, the page cannot install the Python packages of a plugin. Use the command on the computer LocaLM runs
 on.
 
 To install a plugin without its packages, add `--no-deps`. The setting for all plugins is **Auto-install plugin dependencies** (Advanced view).
