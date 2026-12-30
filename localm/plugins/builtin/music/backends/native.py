@@ -111,6 +111,19 @@ def refusal(*, model_overrides=None, sampler_name=None, scheduler=None,
     return None
 
 
+def on_processor(s: dict) -> bool:
+    """Whether a job of settings *s* runs on the processor: ACE-Step v1 without a GPU build of PyTorch
+    or with a ``cpu_reason``, else the first KoboldCpp build to try is the CPU one. Starts nothing."""
+    if _engine(s) == "acestep_v1":
+        from localm.media.acestep_v1 import runner
+        return bool(s.get("cpu_reason")) or runner.torch_build_has_gpu() is False
+    from localm.media.koboldcpp import music
+    try:
+        return music.backend_order(s.get("native_runtime") or "auto")[0] == "cpu"
+    except music.NativeMusicError:
+        return False
+
+
 def ensure_available(s: dict, on_progress=None) -> tuple[bool, str]:
     """Check the model files are present, then install the runtime when
     needed. Default models are never downloaded here: a missing one fails with
