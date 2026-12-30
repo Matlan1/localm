@@ -28,6 +28,9 @@ import uuid
 import shutil
 from pathlib import Path
 
+# filelock picks its lock class by sys.platform at its first import, which tests change.
+import filelock  # noqa: F401
+
 # Isolate LOCALM_HOME at import time so that any module importing localm.config
 # during collection or execution resolves HOME_DIR to a temporary directory.
 _test_home_dir = tempfile.mkdtemp(prefix="localm_test_home_")
