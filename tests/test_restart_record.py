@@ -586,3 +586,15 @@ def test_a_waiting_server_closed_from_its_console_counts_as_stopped():
     finally:
         successor.close()
         server.kill()
+
+
+def test_the_instance_registry_leaves_a_record_alone(tmp_path):
+    crash_dir = instances.run_dir(tmp_path)
+    crash_dir.mkdir(parents=True, exist_ok=True)
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+
+    instances.reap_stale(tmp_path)
+
+    assert restart_record.read(record) is not None
+    assert instances.list_entries(tmp_path) == []

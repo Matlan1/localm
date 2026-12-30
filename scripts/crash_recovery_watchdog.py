@@ -32,7 +32,7 @@ true, and never follows a transition to a different pid:
   watchdogs both adopting the same replacement would race to relaunch it
   twice on a later crash; retiring on handoff avoids that entirely.
 
-While a restart is under way (``server-restart.<id>.json``, written by
+While a restart is under way (``server-restart.<id>.restart``, written by
 ``localm/restart_record.py``), none of the above applies: it watches the process
 the restart starts, and relaunches it only once that process is provably gone,
 until the record is deleted (the new server is armed, or a person stopped it),
@@ -267,7 +267,7 @@ def read_marker_pid(marker: Path) -> Optional[int]:
 def record_path(crash_dir: Path, instance_id: str) -> Path:
     """Mirrors localm.restart_record.path - pinned by
     test_watchdog_record_path_matches_restart_record."""
-    return crash_dir / f"server-restart.{instance_id}.json"
+    return crash_dir / f"server-restart.{instance_id}.restart"
 
 
 def read_record(record: Path) -> Optional[dict]:

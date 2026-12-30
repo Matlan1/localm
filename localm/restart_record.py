@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The record of a restart that is under way: ``server-restart.<instance id>.json``
+"""The record of a restart that is under way: ``server-restart.<instance id>.restart``
 in the run folder of the data folder.
 
 A server writes it in place of its crash marker before it re-execs itself
@@ -36,7 +36,7 @@ _own: Path | None = None
 
 
 def path(crash_dir, instance_id: str) -> Path:
-    return Path(crash_dir) / f"{_PREFIX}{instance_id}.json"
+    return Path(crash_dir) / f"{_PREFIX}{instance_id}.restart"
 
 
 def read(record) -> dict | None:
@@ -221,7 +221,7 @@ def _delete(record) -> dict | None:
 
 def _records(crash_dir) -> list:
     try:
-        found = sorted(Path(crash_dir).glob(f"{_PREFIX}*.json"))
+        found = sorted(Path(crash_dir).glob(f"{_PREFIX}*.restart"))
     except OSError:
         return []
     return [(record, data) for record in found if (data := read(record)) is not None]

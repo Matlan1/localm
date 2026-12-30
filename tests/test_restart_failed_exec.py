@@ -67,10 +67,12 @@ def test_a_refused_start_is_tried_again_until_it_works(servers):
     assert waiting == "No such file or directory"
     servers.wait(lambda: any(e.get("instance_id") == first for e in _entries(servers)), 30,
                  "`localm ps` does not find the waiting server")
+    instances.reap_stale(servers.home)          # as `localm ps` does
+    assert list((servers.home / "run").glob("server-restart.*.restart"))
     servers.wait(lambda: servers.who(port) not in (None, first), 180, "no new server came up")
 
     assert _get(port, "/v1/config")[0] == 200
-    assert not list((servers.home / "run").glob("server-restart.*.json"))
+    assert not list((servers.home / "run").glob("server-restart.*.restart"))
 
 
 def test_a_stop_ends_a_restart_that_keeps_trying(servers):
@@ -82,7 +84,7 @@ def test_a_stop_ends_a_restart_that_keeps_trying(servers):
     servers.post(port, "/v1/server/shutdown")
 
     servers.wait(lambda: servers.who(port) is None, 90, "the server did not stop")
-    assert not list((servers.home / "run").glob("server-restart.*.json"))
+    assert not list((servers.home / "run").glob("server-restart.*.restart"))
 
 
 # -- the loop itself ------------------------------------------------------------
