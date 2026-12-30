@@ -178,7 +178,7 @@ def test_a_model_unloaded_meanwhile_is_not_loaded_again(load, monkeypatch, when)
 def test_what_localm_loaded_itself_is_not_called_another_program(load, monkeypatch, caplog):
     def own(pc):
         take(3000)(pc)
-        monkeypatch.setattr(embedder, "_EMBEDDER", SimpleNamespace())
+        monkeypatch.setattr(embedder, "_EMBEDDER", SimpleNamespace(model_path="b.gguf"))
     pc = load([8000], (own, CONTEXT), None)
     assert pc.failure is None and [p["n_gpu_layers"] for p in pc.sent] == [32, 20]
     assert pc.said == [] and "since the load began: the embedding model" in caplog.text
@@ -190,7 +190,9 @@ class _Chat:
 
 
 @pytest.mark.parametrize("beside, said", [
-    pytest.param(lambda m: m.setattr(embedder, "_EMBEDDER", object()), ["page"], id="a search model, which keeps its size"),
+    pytest.param(lambda m: m.setattr(embedder, "_EMBEDDER", SimpleNamespace(model_path="b.gguf")), ["page"], id="a search model, which keeps its size"),
+    pytest.param(lambda m: m.setattr(reranker, "_RERANKER", SimpleNamespace(model_path="r.GGUF")), ["page"], id="a rerank model, which does too"),
+    pytest.param(lambda m: m.setattr(reranker, "_RERANKER", SimpleNamespace(model_path="folder")), [], id="a rerank model of PyTorch"),
     pytest.param(lambda m: engines._ENGINES.add(_Chat(False)), ["page"], id="a chat model that is not loaded"),
     pytest.param(lambda m: engines._ENGINES.add(_Chat(True)), [], id="a chat model of any engine"),
     pytest.param(lambda m: m.setattr(speech, "_ENGINE", object()), [], id="a speech model"),
@@ -228,6 +230,15 @@ def test_memory_that_never_stands_still_is_taken_as_it_is_in_the_end(monkeypatch
     monkeypatch.setattr(_disturbed.time, "monotonic", lambda: next(clock))
     turns = iter(range(100, 0, -1))
     assert _disturbed.at_rest(lambda: {0: next(turns) * 1000 * MIB}) == {0: 91_000 * MIB}
+
+
+def test_a_load_given_up_in_the_last_wait_is_not_judged(monkeypatch):
+    monkeypatch.setattr(_disturbed, "STILL_S", 0)
+    asked = iter([False, True])
+    turns = iter([1000, 3000, 3000])
+    with pytest.raises(ModelLoadCancelled):
+        _disturbed.at_rest(lambda: {0: next(turns) * MIB}, lambda: next(asked))
+    assert next(turns) == 3000
 
 
 def test_cards_that_do_not_answer_are_not_waited_for():
@@ -282,6 +293,18 @@ def test_a_cancelled_load_keeps_the_notice_of_an_earlier_failure(engine, again):
         assert [n.code for n in load_notices._NOTICES.values()] == ["again"]
     load_notices.loading_again_ended("Big")
     assert [n.code for n in load_notices._NOTICES.values()] == ["load_failed"] and load_notices._SET_ASIDE == {}
+
+
+def test_an_earlier_failure_whose_cause_is_gone_does_not_come_back(engine):
+    """The settings changed during the second load, so the page dropped the notice that stood in its place."""
+    for text in ("old", "new"):
+        if text == "old":
+            load_notices.record("Big", RuntimeError(text), fingerprint="")
+        engine._note_load_again()
+        assert load_notices.snapshot(lambda m: "other settings") == []
+        assert load_notices._SET_ASIDE.keys() == ({"Big"} if text == "old" else set())
+    load_notices.loading_again_ended("Big")
+    assert load_notices._NOTICES == {} and load_notices._SET_ASIDE == {}
 
 
 @pytest.mark.parametrize("end", [

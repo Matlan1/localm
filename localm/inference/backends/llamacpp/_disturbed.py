@@ -30,18 +30,26 @@ class Before(NamedTuple):
     own: frozenset
 
 
+def _search_model(name: str, model: object) -> str:
+    """*name* for a GGUF *model*, whose memory is given out when it loads; another one for PyTorch's, which
+    takes more as it works; "" for none."""
+    if model is None:
+        return ""
+    return name if str(getattr(model, "model_path", "")).lower().endswith(".gguf") else f"{name} of PyTorch"
+
+
 def own_beside(backend: object = None) -> frozenset:
     """What LocaLM has on the cards beside the model of *backend*: a name for each."""
     from localm.inference import embedder, engine, reranker, speech
     from localm.vram import loaded_native_media_runtimes, other_media_jobs
     comfy = sys.modules.get("localm.media.comfy_client")
-    names = {name: held for name, held in (
-        (_EMBEDDING, getattr(embedder, "_EMBEDDER", None) is not None),
-        (_RERANKER, getattr(reranker, "_RERANKER", None) is not None),
-        ("the speech model", getattr(speech, "_ENGINE", None) is not None),
+    names = {name for name, held in (
+        (_search_model(_EMBEDDING, embedder._EMBEDDER), True),
+        (_search_model(_RERANKER, reranker._RERANKER), True),
+        ("the speech model", speech._ENGINE is not None),
         ("another chat model", engine.others_loaded(backend)),
         ("a picture, music or video job", other_media_jobs() > 0),
-        ("ComfyUI", bool(getattr(comfy, "_spawned_procs", None)))) if held}
+        ("ComfyUI", bool(getattr(comfy, "_spawned_procs", None)))) if held and name}
     return frozenset(names).union(f"the {name}" for name in loaded_native_media_runtimes())
 
 
@@ -56,9 +64,9 @@ def at_rest(read: Callable[[], dict], given_up: Callable[[], bool] = lambda: Fal
     {} when they cannot be read. Raises ModelLoadCancelled once *given_up* says so."""
     until, last = time.monotonic() + AT_MOST_S, read()
     while last and time.monotonic() < until:
+        time.sleep(STILL_S)
         if given_up():
             raise ModelLoadCancelled("the model load was superseded")
-        time.sleep(STILL_S)
         now = read()
         if now.keys() == last.keys() and all(abs(now[i] - free) <= STILL_BYTES for i, free in last.items()):
             return now

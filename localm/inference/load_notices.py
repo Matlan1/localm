@@ -153,7 +153,9 @@ def loading_again(model: str, text: str, *, fingerprint: str) -> None:
     """Keep *text*, that *model* is being loaded once more, until that load ends, and wake the live feed."""
     with _LOCK:
         earlier = _NOTICES.get(model)
-        if earlier is not None and earlier.code != "again":
+        if earlier is None:
+            _SET_ASIDE.pop(model, None)
+        elif earlier.code != "again":
             _SET_ASIDE[model] = earlier
         _NOTICES[model] = Notice(model=model, code="again", reason=text, fix=None, at=time.time(),
                                  fingerprint=fingerprint, momentary=True)
@@ -164,11 +166,11 @@ def loading_again_ended(model: str) -> None:
     """Forget the notice of :func:`loading_again`, when *model* has it; an earlier failure of the
     model that it stood in place of is shown again."""
     with _LOCK:
+        earlier = _SET_ASIDE.pop(model, None)
         notice = _NOTICES.get(model)
         if notice is None or notice.code != "again":
             return
         del _NOTICES[model]
-        earlier = _SET_ASIDE.pop(model, None)
         if earlier is not None:
             _NOTICES[model] = earlier
     livefeed.kick("load notice cleared")
