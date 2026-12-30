@@ -83,6 +83,7 @@ def test_the_launch_timeout_names_the_settings_field_and_an_empty_log(monkeypatc
 
     from localm.config import home_dir
     from tests._popen_scope import ignore_background_threads
+    from tests._thread_sleep import own_thread_only
     home_dir().mkdir(parents=True, exist_ok=True)
     launcher = tmp_path / ("comfyui.bat" if __import__("sys").platform == "win32"
                            else "comfyui.sh")
@@ -94,13 +95,13 @@ def test_the_launch_timeout_names_the_settings_field_and_an_empty_log(monkeypatc
         proc = MagicMock()
         proc.poll.return_value = None
         return proc
-    ticks = {"n": 0}
+    now = [0.0]
 
-    def fake_monotonic():
-        ticks["n"] += 1
-        return 0.0 if ticks["n"] == 1 else 10_000.0
-    monkeypatch.setattr(time_mod, "monotonic", fake_monotonic)
-    monkeypatch.setattr(time_mod, "sleep", lambda s: None)
+    def goes_on(seconds=0.01):
+        now[0] += seconds
+        return now[0]
+    monkeypatch.setattr(time_mod, "monotonic", goes_on)
+    monkeypatch.setattr(time_mod, "sleep", own_thread_only(goes_on))
     with patch("localm.config.load_config", return_value=cfg), \
          patch.object(comfy_client, "_comfy_alive", side_effect=lambda *a, **k: False), \
          patch("subprocess.Popen", ignore_background_threads(fake_popen)):
