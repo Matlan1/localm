@@ -6,7 +6,8 @@ keeps the names of the chosen cards and, of NVIDIA cards, their ids, and :func:`
 with those that are there. With ``gpu_choice_follows`` "card" the saved numbers follow the cards, with
 "number" they stay. ``gpu_choice["news"]`` has an entry for each number that changed, has another card or
 none: ``{"number", "card"}`` and ``before`` (the card's last number), ``was`` (the number's last card) or
-``missing`` (the last number of a card that is not there).
+``missing`` (the last number of a card that is not there). ``gpu_choice["listed"]`` has, for a number, the
+``[id, name]`` of the card in the runtime's list that was chosen by the same number.
 """
 
 import copy
@@ -46,7 +47,8 @@ def _state(cfg: dict) -> dict:
     """``gpu_choice`` of *cfg*, {} when it is not what localm writes there."""
     state = cfg.get("gpu_choice")
     if (isinstance(state, dict) and isinstance(state.get("names"), dict) and isinstance(state.get("ids", {}), dict)
-            and isinstance(state.get("slots", {}), dict)
+            and isinstance(state.get("slots", {}), dict) and isinstance(state.get("listed", {}), dict)
+            and all(isinstance(x, list) and len(x) == 2 for x in state.get("listed", {}).values())
             and all(isinstance(x, dict) and {"number", "card"} < x.keys() for x in state.get("news", []))):
         return dict(state)
     return {}
@@ -57,16 +59,12 @@ def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool, namer
     be told from another. By its id where one was kept and the ids are known: a UUID is the card, a slot
     (``pci:``) is it with the same name. Else by its name, where a card that stood in its slot with that
     name before is another one. A name another *namer* wrote and no card has leaves the slot, without one
-    known the number, unless the id of the card there is another. Kept by an id alone, it is the number
-    while no id of that kind is known."""
+    known the number, unless the id of the card there is another."""
     name, ident = state["names"].get(str(number)), state["ids"].get(str(number))
     if not follow or (name is None and ident is None):
         return number if number in cards else None
     renamed, at = state.get("namer", namer) != namer, None
-    known = ident is not None and any(i[:4] == ident[:4] for i in ids.values())
-    if name is None and not known:
-        return number if number in cards else None
-    if ident is not None and known:
+    if ident is not None and any(i[:4] == ident[:4] for i in ids.values()):
         at = next((n for n, i in ids.items() if i == ident), None)
         if not ident.startswith("pci:"):
             return at
@@ -120,7 +118,7 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
         at = _place(n, cards, ids, state, follow, namer)
         places[n] = None if at in places.values() else at
     free = max([*cards, *chosen], default=-1) + 1
-    news, moved, names, kept_ids = [], {}, {}, {}
+    news, moved, names, kept_ids, listed = [], {}, {}, {}, {}
     for n, at in places.items():
         name, before = state["names"].get(str(n)), last.get(n, n)
         if at is None:
@@ -128,8 +126,9 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
             free += moved[n] == free
             news.append({"number": moved[n], "card": name or "", "missing": before})
         else:
-            moved[n] = at
-            ident = ids.get(at) or (state["ids"].get(str(n)) if at == n and not ids else None)
+            moved[n], ident = at, ids.get(at)
+            if at == n and not ident and str(n) in state.get("listed", {}):
+                listed[str(n)] = state["listed"][str(n)]
             if name is not None and cards[at] != name and not follow and state.get("namer") != RUNTIME:
                 news.append({"number": at, "card": cards[at], "was": name})
             elif at != before:
@@ -147,7 +146,7 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
         said = {x["number"] for x in news}
         news += [x for x in state["news"] if "missing" not in x and x["number"] not in said
                  and x["number"] in moved.values() and cards.get(x["number"]) == x["card"]]
-    cfg["gpu_choice"] = {**state, "news": news, "names": names, "ids": kept_ids, "namer": namer,
+    cfg["gpu_choice"] = {**state, "news": news, "names": names, "ids": kept_ids, "namer": namer, "listed": listed,
                          "slots": {i: cards[n] for n, i in ids.items() if i.startswith("pci:")}}
 
 
@@ -261,26 +260,36 @@ def choose(number: Optional[int], card: str = "", ident: str = "", listed: Optio
         single, before = bool(cfg.get("gpu_split_indices")), _state(cfg)
         cfg.update(gpu_split_indices=[number] if single and number is not None else None, gpu_split_ratios=None,
                    main_gpu_index=None if single else number, gpu_choice=None)
-        if ident and card and before.get("namer") != RUNTIME and before.get("names", {}).get(str(number)) == card:
-            cfg["gpu_choice"] = {"names": {str(number): card}, "ids": {str(number): ident}, "news": []}
+        n = str(number)
+        if (ident and card and before.get("namer") != RUNTIME and before.get("names", {}).get(n) == card
+                and before.get("ids", {}).get(n) in (None, ident)):
+            cfg["gpu_choice"] = {"names": {n: card}, "ids": {}, "news": [], "listed": {n: [ident, card]}}
         elif ident:
-            cfg["gpu_choice"] = {"names": {str(number): card} if card else {}, "ids": {str(number): ident},
+            cfg["gpu_choice"] = {"names": {n: card} if card else {}, "ids": {n: ident},
                                  "news": [], "namer": RUNTIME, "slots": listed or {ident: card}}
         else:
-            cfg["gpu_choice"] = before if before.get("namer") == RUNTIME else None
+            cfg["gpu_choice"] = before
             given(cfg)
-    global _settled, _untold
+    global _untold
     config.update_config(change)
-    _settled, _untold = None, []
+    _untold = []
+
+
+def on_the_list(cfg: dict) -> dict:
+    """``{number: (id, name, whether the runtime gave the name)}`` of the chosen cards in *cfg* that are kept
+    by an id: from the cards' own numbers, else from the runtime's list."""
+    state = _state(cfg)
+    names = state.get("names", {})
+    return {**{n: (i, name, True) for n, (i, name) in state.get("listed", {}).items()},
+            **{n: (i, names.get(n), state.get("namer") == RUNTIME) for n, i in state.get("ids", {}).items()}}
 
 
 def given(cfg: dict) -> None:
-    """The person gave the numbers in *cfg* themself: they count, and of what was kept from the runtime's
-    list only the id of each of them stays."""
-    state = _state(cfg)
-    if state.get("namer") == RUNTIME:
-        ids = {n: i for n, i in state.get("ids", {}).items() if n in map(str, _chosen(cfg))}
-        cfg["gpu_choice"] = {"names": {}, "ids": ids, "news": []} if ids else None
+    """The person gave the numbers in *cfg* themself: they count as they stand. What the runtime's list
+    said of these numbers stays, for the times when only that list tells the cards."""
+    listed = {n: [i, name or ""] for n, (i, name, own) in on_the_list(cfg).items()
+              if own and n in map(str, _chosen(cfg))}
+    cfg["gpu_choice"] = {"names": {}, "ids": {}, "news": [], "listed": listed} if listed else None
 
 
 def answer() -> None:

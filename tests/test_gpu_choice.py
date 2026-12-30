@@ -459,6 +459,9 @@ def test_a_card_that_cannot_be_told_ends_with_a_reading_that_tells_or_another_ch
     from localm.cli.models import config_cmd
     assert CliRunner().invoke(config_cmd, ["main_gpu_index", "1"]).exit_code == 0
     assert discover.missing_cards_refusal() is None, "the person gave the number"
+    pc.save(main_gpu_index=1)
+    assert CliRunner().invoke(config_cmd, ["main_gpu_index", "1"]).exit_code == 0
+    assert (config.load_config()["gpu_choice"] or {}).get("names", {}) == {}, "learned anew from the number"
     gpu_choice.choose(1, B, SLOTS[1])
     assert discover.missing_cards_refusal()
     gpu_choice.choose(0)
@@ -476,7 +479,7 @@ def test_equal_cards_without_slots_are_asked_about_once_for_each_way_they_are_re
         return bool(discover.missing_cards_refusal())
 
     def kept():
-        return config.load_config()["gpu_choice"]["ids"]
+        return {n: ident for n, (ident, _name) in config.load_config()["gpu_choice"]["listed"].items()}
     pc.save(main_gpu_index=1)
     assert not asked() and not asked() and kept() == {}
     gpu_choice.choose(1, B, SLOTS[1], both)
@@ -486,9 +489,12 @@ def test_equal_cards_without_slots_are_asked_about_once_for_each_way_they_are_re
     assert asked() and asked(), "until the person answers"
     gpu_choice.choose(1)
     assert not asked() and not asked() and kept() == {"1": SLOTS[1]}
-    pc.cards, pc.slots = {0: B, 1: A}, {0: SLOTS[1], 1: SLOTS[0]}
-    assert not asked() and config.load_config()["main_gpu_index"] == 0, "it is followed by its slot"
-    pc.cards, pc.slots = {0: B, 1: B}, {}
+    gpu_choice.choose(1)
+    assert not asked() and kept() == {"1": SLOTS[1]}, "the same answer again"
+    pc.slots = {0: SLOTS[1], 1: SLOTS[0]}
+    assert not asked() and config.load_config()["main_gpu_index"] == 1 and kept() == {}, "the last word counts"
+    pc.slots = {}
+    config.update_config(lambda cfg: cfg.update(main_gpu_index=None, gpu_choice=None))
     gpu_choice.choose(1, B, SLOTS[1], both)
     assert asked()
     gpu_choice.choose(0)

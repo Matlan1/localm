@@ -266,16 +266,21 @@ class TestAChosenGpuThatCannotBeUsed:
         assert [c["slot"] for c in cards or []] == (slots or [])
         assert (refused is None) is (bool(slots) or not ids)
 
-    @pytest.mark.parametrize("names, slot", [(("A", "B"), 1), (("B", "A"), None), (("A", "gfx1"), 1), (("B", "B"), 1)])
-    def test_a_slot_with_another_card_while_its_own_stands_elsewhere_is_not_told(self, monkeypatch, names, slot):
+    @pytest.mark.parametrize("choice", [
+        {"names": {"1": "B"}, "ids": {"1": "pci:0b"}}, {"names": {"1": "B"}, "ids": {"1": "pci:0b"}, "namer": "runtime"},
+        {"names": {}, "ids": {}, "listed": {"1": ["pci:0b", "B"]}}])
+    @pytest.mark.parametrize("names, slot, listed", [
+        (("A", "B"), [1], [1]), (("B", "A"), None, []), (("A", "gfx1"), [1], []), (("B", "B"), [1], [1])])
+    def test_a_slot_with_another_card_is_not_the_chosen_one(self, monkeypatch, names, slot, listed, choice):
         from localm import card_code
         monkeypatch.setattr(card_code, "nvidia_ids", lambda: {})
         monkeypatch.setattr(discover, "_runtime_device_registry", lambda: [
             {"index": i, "type": 1, "name": n, "description": n, "device_id": f"0000:0{b}:00.0"} for i, (n, b) in enumerate(zip(names, "ab", strict=True))])
-        cfg = {"gpu_choice": {"names": {"1": "B"}, "ids": {"1": "pci:0b"}, "news": []}}
+        cfg = {"gpu_choice": dict(choice, news=[])}
         with mock.patch("localm.config.load_config", return_value=cfg):
             found = discover._on_the_runtimes_list([1])
-        assert (found and [c["slot"] for c in found]) == (None if slot is None else [slot])
+        slots = None if found is None else [c["slot"] for c in found]
+        assert slots == (listed if "namer" in choice or "listed" in choice else slot)
 
     def test_a_chosen_gpu_that_tells_no_free_memory_is_used(self):
         gpus = [dict(g, free=None) for g in _torch_readings((20.0, False), (20.0, False))]
