@@ -741,10 +741,10 @@ def test_this_versions_restart_marks_the_update_steps_done_with_its_version(monk
         seen.append(os.environ.get("LOCALM_UPDATE_STEPS_DONE"))
         raise OSError("not in a test")
     monkeypatch.setattr(os, "execv", execv)
-    with pytest.raises(OSError):
-        hs._execv_restart(None, None, update_steps_done=True)
-    with pytest.raises(OSError):
-        hs._execv_restart(None, None)
+    from localm import portmux
+    monkeypatch.setattr(portmux, "stop_asked", lambda: bool(seen))
+    hs._execv_restart(None, None, update_steps_done=True)
+    hs._execv_restart(None, None)
     assert seen == [_version.read_version(), None]
     assert "LOCALM_UPDATE_STEPS_DONE" not in os.environ
 

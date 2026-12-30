@@ -549,9 +549,6 @@ class NullAuditLog:
     def episodes_recalled(self, episodes: list) -> None:
         pass
 
-    def reopen(self) -> None:
-        pass
-
     def close(self, end_record: bool = True) -> None:
         pass
 
@@ -693,17 +690,6 @@ class AuditLog:
         except Exception as e:
             logger.warning("AuditLog close failed: %s", e)
 
-    def reopen(self) -> None:
-        """Open the file of a closed log again and go on writing to it, after a
-        "session resumed" record. Nothing when the log is not closed. Raises OSError
-        when the file cannot be opened."""
-        with self._close_lock:
-            if not self._close_started:
-                return
-            self._fh = open(self._path, "a", encoding="utf-8")  # noqa: SIM115
-            self._close_started = False
-        self._write("system", {"msg": "session resumed"})
-
     def _write(self, event_type: str, data: Any) -> None:
         try:
             record = {
@@ -833,8 +819,8 @@ class SessionRecorder:
     WARNING, and the next call tries again.
 
     After :meth:`close`, :meth:`current` returns a NullAuditLog, no transcript
-    and privacy mode, and logs one WARNING if the config then names log or full,
-    until :meth:`reopen`. Thread-safe.
+    and privacy mode, and logs one WARNING if the config then names log or full.
+    Thread-safe.
     """
 
     def __init__(self, surface: str = "server", label: str = "server") -> None:
@@ -847,7 +833,6 @@ class SessionRecorder:
         self._mode = effective_mode(surface)
         self._audit, self._transcript = make_session_recording(
             self._mode, label=label)
-        self._kept: tuple = (self._audit, self._transcript)
 
     def current(self) -> tuple[AuditLogT, Optional[MarkdownTranscript], SessionMode]:
         """``(audit, transcript, mode)`` for the mode in force now. Never raises
@@ -906,31 +891,8 @@ class SessionRecorder:
                 return
             self._closed = True
             old = self._audit
-            self._kept = (self._audit, self._transcript)
             self._audit, self._transcript = NullAuditLog(), None
         old.close(end_record=effective_mode(self._surface) != SessionMode.PRIVACY)
-
-    def reopen(self) -> None:
-        """Record again after :meth:`close`, in the same audit log and transcript.
-        Nothing when the recorder is not closed. When the config now names privacy
-        mode, or the audit log file cannot be opened, nothing is written and privacy
-        mode is in force until a later :meth:`current` opens a new log. Never
-        raises."""
-        with self._lock:
-            if not self._closed:
-                return
-            audit, transcript = self._kept
-            usable = effective_mode(self._surface) != SessionMode.PRIVACY
-            if usable:
-                try:
-                    audit.reopen()
-                except OSError as e:
-                    logger.warning("the audit log could not be opened again: %s", e)
-                    usable = False
-            if not usable:
-                audit, transcript, self._mode = NullAuditLog(), None, SessionMode.PRIVACY
-            self._audit, self._transcript = audit, transcript
-            self._closed = self._warned_closed = False
 
     def for_caller(self, client_id: Optional[str] = None,
                    caller_mode: Optional[str] = None, *,

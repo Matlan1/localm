@@ -463,6 +463,7 @@ _MIDDLEWARE_STACK = (
     ("_BodyStreamCapMiddleware", None),
     ("ConfigReadSlowAnswer", None),
     ("HostHeaderGuard", None),
+    ("BaseHTTPMiddleware", "_restart_waits"),
     ("BaseHTTPMiddleware", "_docs_loopback_only"),
     ("BaseHTTPMiddleware", "_security_headers"),
     ("BaseHTTPMiddleware", "_keyless_network_gate"),

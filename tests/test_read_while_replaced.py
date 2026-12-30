@@ -184,7 +184,8 @@ def test_an_entry_that_cannot_be_read_is_not_deleted(monkeypatch, transient, nam
 
 
 @pytest.mark.parametrize("name,sweep", [
-    ("abc.json", lambda: instances.reap_stale(config.HOME_DIR, is_alive=lambda e: True)),
+    ("0123456789abcdef.json",
+     lambda: instances.reap_stale(config.HOME_DIR, is_alive=lambda e: True)),
     ("abc.hold", lambda: instances.list_hold_markers(config.HOME_DIR)),
 ], ids=["registry entry", "hold marker"])
 def test_an_entry_with_unusable_content_is_still_deleted(name, sweep):
