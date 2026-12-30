@@ -168,7 +168,8 @@ def _load(box, tmp_path, monkeypatch, ask=None, **options):
     """``load()`` of a small file with everything real but the arithmetic of the layers and the model process.
     Returns the backend, what each sizing read as free before and after it measured the model, and the
     parameters of the model process."""
-    b = GgufBackend(str(_gguf(tmp_path / "m.gguf", "llama")), **{"n_gpu_layers": 99, "n_ctx": 512, **options})
+    f = tmp_path / "m.gguf"
+    b = GgufBackend(str(f if f.exists() else _gguf(f, "llama")), **{"n_gpu_layers": 99, "n_ctx": 512, **options})
     seen, sent = [], []
 
     def free():
@@ -292,8 +293,9 @@ def test_the_need_of_a_model_switch_leaves_no_card_opened(computer, tmp_path, mo
 
 
 def _shape(tmp_path):
-    f = tmp_path / "m.gguf"
-    f.write_bytes(b"\0" * 64)
+    f = tmp_path / "shape.gguf"
+    if not f.exists():
+        f.write_bytes(b"\0" * 64)
     return {"model_path": str(f), "n_gpu_layers": 99}
 
 
