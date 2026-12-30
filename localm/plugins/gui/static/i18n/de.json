@@ -2665,6 +2665,7 @@
   "jobs.noRunsHint": "Dieser Job wurde noch nicht ausgeführt - starten Sie ihn mit „Jetzt ausführen“.",
   "jobs.noDetail": "(Fehler ohne nähere Angabe)",
   "jobs.noOutput": "(keine Ausgabe)",
+  "jobs.noWebRight": "Ohne Internet beantwortet: Der Schlüssel dieses Jobs darf es nicht nutzen",
   "jobs.answeredBy": "Beantwortet von {model}",
   "jobs.resultsFailed": "Die Ergebnisse ließen sich nicht laden",
   "jobs.namePlaceholder": "Nächtliche Zusammenfassung",

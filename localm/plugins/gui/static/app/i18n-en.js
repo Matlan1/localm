@@ -2632,6 +2632,7 @@ export const I18N_EN = {
   "jobs.noRunsHint": "This job has not run yet - use Run now to trigger it.",
   "jobs.noDetail": "(error, no detail)",
   "jobs.noOutput": "(no output)",
+  "jobs.noWebRight": "Answered without the web: the key of this job may not use it",
   "jobs.answeredBy": "Answered by {model}",
   "jobs.resultsFailed": "Could not load results",
   "jobs.namePlaceholder": "Nightly digest",

@@ -386,6 +386,10 @@ def run_job(job: Job, *, engine=None) -> dict:
         if search_notes:
             record["web_search"] = " ".join(n["text"] for n in search_notes)
             record["web_notices"] = search_notes
+        if job.task_kind == "chat":
+            from localm.plugins.builtin.jobs.webtool import web_enabled
+            if web_enabled() and not _may_use_web(job):
+                record["no_web"] = True
         return record
     except _Skipped as e:
         return _record("skipped", str(e), None)
@@ -493,6 +497,22 @@ def _unload_engine(eng) -> None:
 #  chat                                                                        #
 # --------------------------------------------------------------------------- #
 
+def _may_use_web(job: Job) -> bool:
+    """Whether *job* may search the web and read pages: a job of the owner, or one
+    whose key holds the ``web`` scope now."""
+    if _created_by_owner(job):
+        return True
+    from localm import scopes as S
+    from localm.auth import scopes_for_key_hash
+    return S.grants(scopes_for_key_hash(job.owner) or set(), S.WEB)
+
+
+def _uses_web(job: Job) -> bool:
+    """Whether a run of the chat job *job* gets the web tool."""
+    from localm.plugins.builtin.jobs.webtool import web_enabled
+    return web_enabled() and _may_use_web(job)
+
+
 def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None) -> str:
     """Run the prompt through the inference engine and return the reply text.
 
@@ -512,7 +532,7 @@ def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None) -> 
     live = _current_live_run()
     with driving_engine(eng):
         return webtool.run_chat_with_web(
-            eng, job.prompt, check=_raise_if_revoked, notes=search_notes,
+            eng, job.prompt, check=_raise_if_revoked, notes=search_notes, allowed=_may_use_web(job),
             stop_requested=None if live is None else live.stop_event.is_set)
 
 
@@ -555,10 +575,8 @@ def _served_engine(job: Job, live, *, notes: Optional[list] = None):
         if bad:
             raise JobError(bad)
     required = []
-    if job.task_kind == "chat":
-        from localm.plugins.builtin.jobs.webtool import web_enabled
-        if web_enabled():
-            required.append("tool_use")
+    if job.task_kind == "chat" and _uses_web(job):
+        required.append("tool_use")
     messages = [{"role": "user", "content": job.prompt or ""}]
     decision = hs.plan_capability_route(job.model or None, messages, required,
                                         pin_model=bool(job.model))
@@ -667,10 +685,8 @@ def _headless_routed_model(job: Job, *, notes: Optional[list] = None) -> Optiona
     from localm.inference import http_server as hs
     current = job.model or _default_chat_model()
     required = []
-    if job.task_kind == "chat":
-        from localm.plugins.builtin.jobs.webtool import web_enabled
-        if web_enabled():
-            required.append("tool_use")
+    if job.task_kind == "chat" and _uses_web(job):
+        required.append("tool_use")
     needs = cr.request_needs(
         [{"role": "user", "content": job.prompt or ""}], required=required)
     decision = cr.plan_route(current, needs, pinned=bool(job.model),

@@ -2878,6 +2878,7 @@
   "jobs.noRunsHint": "Este trabajo aún no se ha ejecutado - lánzalo con Ejecutar ahora.",
   "jobs.noDetail": "(error, sin detalles)",
   "jobs.noOutput": "(sin salida)",
+  "jobs.noWebRight": "Respondido sin la web: la clave de este trabajo no puede usarla",
   "jobs.answeredBy": "Respondido por {model}",
   "jobs.resultsFailed": "No se pudieron cargar los resultados",
   "jobs.namePlaceholder": "Resumen nocturno",
