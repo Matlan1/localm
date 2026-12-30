@@ -447,7 +447,8 @@ class TestGpusCli:
         config.update_config(lambda cfg: cfg.update(
             main_gpu_index=1, gpu_choice={"names": {"1": "RTX 4090"}}))
         gpus = [dict(g, free_scope=FREE_SCOPE_DEVICE) for g in self._GPUS]
-        with patch("localm.discover.list_gpus", return_value=(gpus, GPU_PROBE_OK)):
+        with patch("localm.discover.list_gpus",
+                   lambda return_status=False, **kw: (gpus, GPU_PROBE_OK) if return_status else gpus):
             said = [self._flat(cli_runner.invoke(main, ["gpus"]).output) for _ in range(2)]
         assert "it is GPU 0 now and was GPU 1" in said[0] and "is GPU 0 now" not in said[1]
         assert all("0 RTX 4090 20.0 GB free / 24.0 GB total (configured)" in s for s in said)
