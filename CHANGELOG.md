@@ -177,6 +177,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A GGUF model that fails to load because another program took graphics memory meanwhile is loaded again with what is free then.
 - The note about the text encoder and the VAE on another graphics card names the card by its number in LocaLM.
 - On Windows, a refused request to the local port that gives the page its access no longer ends in a connection error now and then.
+- While an update is being installed, the waiting page no longer also says that LocaLM may have stopped.
 
 ## [0.3.8b1] - 2026-12-30
 
