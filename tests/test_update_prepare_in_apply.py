@@ -91,7 +91,8 @@ def _calls(update: Update) -> int:
 def _started(update: Update, limit_s: float = 30.0) -> list:
     log = update.root / "home" / "started.jsonl"
     deadline = time.monotonic() + limit_s
-    while not log.exists() and time.monotonic() < deadline:
+    # The started program opens the file before it writes its line.
+    while (not log.exists() or not log.read_bytes().endswith(b"\n")) and time.monotonic() < deadline:
         time.sleep(0.1)
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 

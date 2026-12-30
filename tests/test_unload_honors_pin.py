@@ -149,18 +149,24 @@ def test_unload_all_never_cancels_a_busy_model_before_asking(isolated, monkeypat
 
 def test_unload_all_waits_for_every_busy_model_at_once(isolated, monkeypatch):
     """One grace period for all busy models, not one after another."""
-    import time
     real_wait = hs._wait_for_pin_clear
-    monkeypatch.setattr(hs, "_wait_for_pin_clear",
-                        lambda engine, **kw: real_wait(engine, timeout=0.5,
-                                                       poll_interval=0.01))
+    waiting: list = []
+    together: list = []
+
+    async def _wait(engine, **kw):
+        waiting.append(engine)
+        together.append(len(waiting))
+        try:
+            return await real_wait(engine, timeout=0.5, poll_interval=0.01)
+        finally:
+            waiting.remove(engine)
+
+    monkeypatch.setattr(hs, "_wait_for_pin_clear", _wait)
     engines = [_install(f"busy{i}", active=1) for i in range(4)]
-    started = time.monotonic()
     res = asyncio.run(hs.unload_all_models())
-    elapsed = time.monotonic() - started
     assert sorted(res["skipped_in_use"]) == ["busy0", "busy1", "busy2", "busy3"]
     assert all(e.loaded for e in engines)
-    assert elapsed < 1.5, f"the busy models were waited for one after another ({elapsed:.2f}s)"
+    assert max(together) == 4, f"the busy models were waited for one after another ({together})"
 
 
 def test_unload_all_skips_a_model_pinned_after_the_wait(isolated, monkeypatch):
