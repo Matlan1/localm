@@ -124,9 +124,12 @@ def test_a_reply_is_read_only_as_what_the_next_words_answer(home):
     assert model.read[1:] == ["Assistant: Do you like sport?\nUser: Yes, a lot."] and _facts() == []
 
 
+CALL = '{"name": "web_search", "arguments": {"query": "tennis"}}'
+
+
 @pytest.mark.parametrize("call", [
-    '<tool_call>{"name": "web_search", "arguments": {"query": "tennis"}}</tool_call>',
-    '<tool_call>{"name": "web_se', '<|tool_call>call:web_search{query:tennis}', '```tool_call\n{"name": "web_search"}\n```'])
+    f"<tool_call>{CALL}</tool_call>", '<tool_call>{"name": "web_se', "<tool_call>", "<|tool_call>call:web_search{query:tennis}<tool_call|>",
+    f"```tool_call\n{CALL}\n```", f"```json\n{CALL}\n```", CALL, f"<|python_tag|>{CALL}", '<web_search query="tennis"/>'])
 def test_a_round_of_a_search_is_no_answer_and_its_question_is_read_once(home, call):
     """Each round of the page's web search is a request of its own with the same question."""
     question = {"content": "Who won at the weekend?", "mark": "q1"}
@@ -143,6 +146,12 @@ def test_a_round_of_a_search_is_no_answer_and_its_question_is_read_once(home, ca
         assert "tool_call" not in text and "web_se" not in text
         assert text.endswith("User: Who won at the weekend?\nAssistant: Leeds won.\nUser: I was there.")
         assert text.splitlines().count("User: Who won at the weekend?") == 2     # before and after "Let me look."
+
+
+def test_words_beside_a_call_are_an_answer():
+    assert plug._answered(f"<tool_call>{CALL}</tool_call>\nLeeds won.") == "Leeds won."
+    about = "Calls stand in `<tool_call>` tags. They hold JSON."
+    assert plug._answered(about) == about
 
 
 def test_turns_of_the_same_moment_are_not_torn_apart(home):

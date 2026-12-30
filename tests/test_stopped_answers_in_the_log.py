@@ -29,8 +29,8 @@ class _Engine:
     supports_raw_prompt = True
     loaded = True
 
-    def __init__(self, words=("Rust ", "is "), ends=False, refusals=0):
-        self.words, self.ends, self.refusals = words, ends, refusals
+    def __init__(self, words=("Rust ", "is "), ends=False, refusals=0, fails=False):
+        self.words, self.ends, self.refusals, self.fails = words, ends, refusals, fails
 
     def count_messages_tokens(self, messages):
         return 3
@@ -52,6 +52,8 @@ class _Engine:
             self.refusals -= 1
             raise ContextCapacityExceededError("no room")
         yield from self.words
+        if self.fails:
+            raise RuntimeError("boom")
         end = time.monotonic() + 10
         while not self.ends and not stream_stop_requested() and time.monotonic() < end:
             time.sleep(0.005)
@@ -154,6 +156,49 @@ def test_a_stop_in_the_second_try_is_recorded_once(log):
 
 
 @STREAMS
+def test_a_failed_reply_left_at_its_error_is_recorded_as_failed(log, stream):
+    async def drive():
+        reply = stream(_Engine(fails=True), ASKED, "m", asyncio.Semaphore(1), audit=log.recorder)
+        await _until(reply, "boom")
+        await reply.aclose()
+
+    asyncio.run(drive())
+    asked, said, notice = log()
+    assert said[1].startswith("Rust is ") and "boom" in said[1] and notice == ("notice", "error")
+
+
+@STREAMS
+def test_what_follows_a_stop_word_is_not_recorded(log, stream):
+    """The reply is left at the piece that holds the stop word."""
+    async def drive():
+        reply = stream(_Engine(words=("Rust ", "is END secret")), ASKED, "m", asyncio.Semaphore(1),
+                       audit=log.recorder, stop=["END"])
+        await _until(reply, '"is "')
+        await reply.aclose()
+
+    asyncio.run(drive())
+    assert log() == _stopped("Rust is ")
+
+
+def test_a_question_too_long_for_the_model_is_not_recorded_when_left_at_the_refusal(log, monkeypatch):
+    async def nothing_to_compact(engine, messages, request=None):
+        return messages, False, False
+
+    monkeypatch.setattr(hs, "_compact_for_capacity", nothing_to_compact)
+    engine = _Engine()
+    engine.context_capacity = lambda: 2
+
+    async def drive():
+        reply = hs._stream_sse(engine, ASKED, "m", asyncio.Semaphore(1), audit=log.recorder,
+                               prompt_tokens=3, compact=True)
+        await _until(reply, "localm_error")
+        await reply.aclose()
+
+    asyncio.run(drive())
+    assert log() == []
+
+
+@STREAMS
 def test_a_whole_reply_is_recorded_once_also_when_closed_at_its_last_chunk(log, stream):
     async def drive():
         for last in ("[DONE]", '"finish_reason":"stop"' if stream is hs._stream_sse else '"finish_reason": "stop"'):
@@ -209,6 +254,26 @@ def test_a_client_that_leaves_the_server_is_recorded(log, app):
 
     asyncio.run(drive())
     assert log() == _stopped("Rust is ")
+
+
+def test_a_request_that_is_cancelled_before_the_stream_opens_is_recorded(log, app, monkeypatch):
+    found = hs.get_engine
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.3)
+        return await found(*args, **kwargs)
+
+    monkeypatch.setattr(hs, "get_engine", slow)
+
+    async def drive():
+        request = asyncio.ensure_future(_ask_and_leave(app, "never sent"))
+        await asyncio.sleep(0.2)
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+        await _written(log)
+
+    asyncio.run(drive())
+    assert log() == _stopped("")
 
 
 @pytest.mark.parametrize("fails", [False, True])

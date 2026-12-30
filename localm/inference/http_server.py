@@ -8344,8 +8344,12 @@ class _GenerationMeter:
         self.parts: Optional[list] = None
         self.producer: Optional[threading.Thread] = None
         self.recorded = False
-        # Whether the exchange is in the session log.
+        # Whether the exchange is in the session log, or belongs in none.
         self.logged = False
+        # The error text a failed reply ends with.
+        self.error_text = ""
+        # The reply so far, when it is not all of ``parts``.
+        self.shown: Optional[str] = None
 
     def begin(self, engine, prompt_tokens, gen_start: float, parts: list,
               producer: threading.Thread) -> None:
@@ -8411,7 +8415,8 @@ async def _metered_stream(stream: AsyncGenerator[str, None], meter: _GenerationM
     """Yield *stream*'s chunks. When it ends, fails or is closed early, close
     it, then let *meter* record a generation that started but was never
     recorded. A reply to *messages* that is closed early before the stream
-    recorded it (``meter.logged``) goes to *audit* as far as it came."""
+    recorded it (``meter.logged``) goes to *audit* as far as it came, as
+    "stopped", or as "error" with its error text when it had failed."""
     stopped = False
     try:
         async for chunk in stream:
@@ -8425,7 +8430,9 @@ async def _metered_stream(stream: AsyncGenerator[str, None], meter: _GenerationM
         finally:
             meter.abandon()
             if stopped and not meter.logged:
-                _audit_exchange(audit, None, messages, "".join(meter.parts or ()), outcome="stopped")
+                said = "".join(meter.parts or ()) if meter.shown is None else meter.shown
+                _audit_exchange(audit, None, messages, said + meter.error_text,
+                                outcome="error" if meter.error_text else "stopped")
 
 
 def _ttft_ms(gen_start: float, first_token_at: Optional[float]) -> Optional[float]:
@@ -9078,6 +9085,12 @@ def _stream_sse(engine, messages: list, *args, audit=None, **kwargs) -> AsyncIte
         meter, messages, audit)
 
 
+def _shown_text(router: _ReplyRouter) -> str:
+    """The reply *router* has let through, its reasoning in a ``<think>`` block."""
+    reasoning = "".join(router.reasoning)
+    return (f"<think>{reasoning}</think>" if reasoning else "") + "".join(router.content)
+
+
 async def _stream_sse_body(
     engine: Engine,
     messages: list,
@@ -9184,6 +9197,7 @@ async def _stream_sse_body(
                 reply_reserve=_engine_reply_reserve(engine),
                 limit=context_limit_reason(engine, capacity))
         if refusal:
+            meter.logged = True
             if ctx is not None:
                 ctx.outcome = "error"
             err_chunk = ChatChunk.token(refusal, model_id, chunk_id, ts).model_dump(mode="json")
@@ -9347,6 +9361,8 @@ async def _stream_sse_body(
                         events, lp = lp_stream.route(token)
                     else:
                         events, lp = router.feed(token), None
+                    if router.stopped:
+                        meter.shown = _shown_text(router)
                     for data in _events_sse(events, model_id, chunk_id, ts, lp):
                         yield data
                     if router.stopped:
@@ -9396,7 +9412,7 @@ async def _stream_sse_body(
 
     error_text = ""
     if gen_error is not None:
-        error_text = inference_error_text(gen_error, show_path)
+        error_text = meter.error_text = inference_error_text(gen_error, show_path)
         err_chunk = ChatChunk.token(error_text, model_id, chunk_id, ts)
         err_status = backend_error_status(gen_error)
         if err_status is not None and not completion_parts:
@@ -9413,9 +9429,7 @@ async def _stream_sse_body(
 
     streamed = "".join(completion_parts)
     if router.stopped:
-        reasoning_text = "".join(router.reasoning)
-        streamed = (f"<think>{reasoning_text}</think>" if reasoning_text else "") \
-            + "".join(router.content)
+        streamed = _shown_text(router)
     # finish_reason is fixed before the outlet phase; ctx.outcome, the audit
     # record and the terminal frame all carry the same value. A mid-stream
     # error reports "error", never a clean "stop".
@@ -9680,6 +9694,7 @@ async def _stream_sse_completion_body(
                         piece = stopper.feed(token)
                         stopped = stopper.hit
                         emitted.append(piece)
+                        meter.shown = "".join(emitted) if stopped else None
                     completion_parts.append(token)
                     if piece or stopper is None:
                         choice: dict[str, Any] = {"text": piece, "index": 0,
@@ -9723,7 +9738,7 @@ async def _stream_sse_completion_body(
 
     error_text = ""
     if gen_error is not None:
-        error_text = inference_error_text(gen_error, show_path)
+        error_text = meter.error_text = inference_error_text(gen_error, show_path)
         err = {
             "id": chunk_id, "object": "text_completion.chunk",
             "created": ts, "model": model_id,

@@ -1187,11 +1187,17 @@ def _turn(who: str, text: str) -> str:
     return f"{who}: " + "\n".join(re.sub(r"^(?=(?:User|Assistant): )", " ", line) for line in text.splitlines())
 
 
+#: A tool call that has no end, the opening left over from one, and the short form of a search.
+_CALL_REST = re.compile(r"(?:<\|?tool_call\|?>|<\|python_tag\|>|```[ \t]*tool_call)(?:\s*$|\s*(?:\{|<function|call:).*)"
+                        r"|<(?:web_search|fetch_url)\b[^<>]*/>", re.DOTALL)
+
+
 def _answered(reply: str) -> str:
-    """What the assistant says in *reply*: without its reasoning and without a tool call and
-    what follows it, so a round of a search that only asks for a page says nothing."""
+    """What the assistant says in *reply*: without its reasoning and without tool calls, so a
+    round of a search that only asks for a page says nothing."""
+    from localm.plugins.coder.parser import strip_tool_calls
     from localm.textnorm import strip_think
-    return re.split(r"<\|?tool_call|```[ \t]*tool_call|\[TOOL_CALLS\]", strip_think(reply), maxsplit=1)[0].strip()
+    return _CALL_REST.sub("", strip_tool_calls(strip_think(reply), tool_names={"web_search", "fetch_url"})[1]).strip()
 
 
 def _is_turn(rec) -> bool:
