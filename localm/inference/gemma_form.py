@@ -81,7 +81,7 @@ class GemmaArguments:
                 return False
             try:
                 value = json.loads(text[self._text_at - 1:close + 1], strict=False)
-            except ValueError:
+            except (ValueError, RecursionError):
                 self._at = self.bad = close
                 return True
         start, self._text_at, self._at = self._text_at, -1, close + len(self._quote)
@@ -223,7 +223,10 @@ class GemmaCallStream(ToolCallStream):
 
     def _own_call(self, text: str) -> ParsedCall:
         assert self._args is not None
-        return ParsedCall(self._name, json.loads(self._args.written(text)))
+        try:
+            return ParsedCall(self._name, json.loads(self._args.written(text)))
+        except (ValueError, RecursionError):
+            return self._broken_to(text, len(text))
 
     def _broken_to(self, text: str, end: int) -> ParsedCall:
         assert self._args is not None
