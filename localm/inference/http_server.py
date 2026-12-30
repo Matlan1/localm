@@ -8344,6 +8344,8 @@ class _GenerationMeter:
         self.parts: Optional[list] = None
         self.producer: Optional[threading.Thread] = None
         self.recorded = False
+        # Whether the exchange is in the session log.
+        self.logged = False
 
     def begin(self, engine, prompt_tokens, gen_start: float, parts: list,
               producer: threading.Thread) -> None:
@@ -8404,19 +8406,26 @@ class _GenerationMeter:
         task.add_done_callback(_abandoned_metric_tasks.discard)
 
 
-async def _metered_stream(stream: AsyncGenerator[str, None],
-                          meter: _GenerationMeter) -> AsyncIterator[str]:
+async def _metered_stream(stream: AsyncGenerator[str, None], meter: _GenerationMeter,
+                          messages: list, audit) -> AsyncIterator[str]:
     """Yield *stream*'s chunks. When it ends, fails or is closed early, close
     it, then let *meter* record a generation that started but was never
-    recorded."""
+    recorded. A reply to *messages* that is closed early before the stream
+    recorded it (``meter.logged``) goes to *audit* as far as it came."""
+    stopped = False
     try:
         async for chunk in stream:
             yield chunk
+    except (GeneratorExit, asyncio.CancelledError):
+        stopped = True
+        raise
     finally:
         try:
             await stream.aclose()
         finally:
             meter.abandon()
+            if stopped and not meter.logged:
+                _audit_exchange(audit, None, messages, "".join(meter.parts or ()), outcome="stopped")
 
 
 def _ttft_ms(gen_start: float, first_token_at: Optional[float]) -> Optional[float]:
@@ -8883,11 +8892,12 @@ class PrepProgress:
             waiter.cancel()
 
 
-def release_prepared_on_done(task: asyncio.Future, engine_of) -> None:
+def release_prepared_on_done(task: asyncio.Future, engine_of,
+                             on_stop: Callable[[Any], None] = lambda prepared: None) -> None:
     """Unpin the engine a preparation *task* pinned, once it finishes, for a
-    caller that will never stream it. ``engine_of(result)`` returns that
-    engine, or None when the result holds no pin. A failed or cancelled task
-    holds no pin."""
+    caller that will never stream it, after ``on_stop(result)``.
+    ``engine_of(result)`` returns that engine, or None when the result holds no
+    pin. A failed or cancelled task holds no pin and calls nothing."""
     def _release(t: asyncio.Future) -> None:
         if t.cancelled():
             return
@@ -8898,9 +8908,12 @@ def release_prepared_on_done(task: asyncio.Future, engine_of) -> None:
                 _dbg.error("chat request preparation failed after its client left",
                            exc_info=exc)
             return
-        engine = engine_of(t.result())
-        if engine is not None:
-            _unpin(engine)
+        try:
+            on_stop(t.result())
+        finally:
+            engine = engine_of(t.result())
+            if engine is not None:
+                _unpin(engine)
     if task.done():
         _release(task)
     else:
@@ -8946,6 +8959,7 @@ async def stream_after_prep(
     engine_of: Callable[[object], Optional[Engine]],
     headers_of: Callable[[object], dict],
     show_path: Callable[[object], str] = str,
+    on_stop: Callable[[Any], None] = lambda prepared: None,
 ) -> AsyncIterator[str]:
     """SSE body for a chat request whose preparation outlasted
     ``PREP_STATUS_GRACE_S``: a role chunk, a status chunk for every change of
@@ -8962,7 +8976,8 @@ async def stream_after_prep(
     exception's message is rendered by ``inference_error_text`` with
     *show_path* (``path_formatter`` for the caller). A client
     that disconnects before the reply starts leaves the preparation running and
-    sets ``progress.gone``; the pin is released when it finishes."""
+    sets ``progress.gone``; when it finishes, ``on_stop(prepared)`` is called
+    and the pin is released."""
     chunk_id = make_chunk_id()
     ts = int(time.time())
     handed = False
@@ -9024,7 +9039,7 @@ async def stream_after_prep(
     finally:
         if not handed:
             progress.gone.set()
-            release_prepared_on_done(task, engine_of)
+            release_prepared_on_done(task, engine_of, on_stop)
 
 
 def _prep_error_lines(detail: str, status: int, model_id: str, chunk_id: str,
@@ -9054,11 +9069,13 @@ def _prep_error_lines(detail: str, status: int, model_id: str, chunk_id: str,
             "data: [DONE]\n\n"]
 
 
-def _stream_sse(*args, **kwargs) -> AsyncIterator[str]:
-    """:func:`_stream_sse_body`, with its generation metrics recorded even when
-    the client leaves mid-stream."""
+def _stream_sse(engine, messages: list, *args, audit=None, **kwargs) -> AsyncIterator[str]:
+    """:func:`_stream_sse_body`, with its generation metrics and the exchange
+    recorded even when the client leaves mid-stream."""
     meter = _GenerationMeter()
-    return _metered_stream(_stream_sse_body(*args, meter=meter, **kwargs), meter)
+    return _metered_stream(
+        _stream_sse_body(engine, messages, *args, audit=audit, meter=meter, **kwargs),
+        meter, messages, audit)
 
 
 async def _stream_sse_body(
@@ -9420,6 +9437,7 @@ async def _stream_sse_body(
             and pipeline.has("outlet")):
         reply = await pipeline.run_outlet(streamed, messages, ctx)
 
+    meter.logged = True
     _audit_exchange(audit, transcript, messages, reply, outcome=outcome)
     _log_chat_reply(reply, finish_reason=finish_reason)
 
@@ -9463,12 +9481,13 @@ def _final_chunks(model_id: str, chunk_id: str, ts: int, finish_reason: str,
     return lines
 
 
-def _stream_sse_completion(*args, **kwargs) -> AsyncIterator[str]:
-    """:func:`_stream_sse_completion_body`, with its generation metrics recorded
-    even when the client leaves mid-stream."""
+def _stream_sse_completion(engine, messages: list, *args, audit=None, **kwargs) -> AsyncIterator[str]:
+    """:func:`_stream_sse_completion_body`, with its generation metrics and the
+    exchange recorded even when the client leaves mid-stream."""
     meter = _GenerationMeter()
     return _metered_stream(
-        _stream_sse_completion_body(*args, meter=meter, **kwargs), meter)
+        _stream_sse_completion_body(engine, messages, *args, audit=audit, meter=meter, **kwargs),
+        meter, messages, audit)
 
 
 async def _stream_sse_completion_body(
@@ -9723,6 +9742,7 @@ async def _stream_sse_completion_body(
     if (gen_error is None and pipeline is not None and ctx is not None
             and pipeline.has("outlet")):
         reply = await pipeline.run_outlet(streamed, messages, ctx)
+    meter.logged = True
     _audit_exchange(audit, transcript, messages, reply, outcome=outcome)
     _log_chat_reply(reply, finish_reason=("error" if gen_error is not None else "stop"))
 

@@ -58,6 +58,8 @@ The mode decides what LocaLM writes on its own. Folders are inside the [data fol
 | **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; a message or a reply is cut at 2,000 characters, a text of a tool step at 200. Generated images, music and video, each with a `.json` file that holds the prompt. |
 | **Keep everything** (`full`) | The same as `log`, plus a readable Markdown transcript of each session. |
 
+A reply that breaks off, for example when you press Stop, is in the log and the transcript as far as it came, marked `stopped`.
+
 The defaults:
 
 - `privacy` for the chat page, `localm run`, the server and its API, generated media, and the MCP server's own tools.
