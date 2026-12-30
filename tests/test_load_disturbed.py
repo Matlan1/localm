@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm import vram
+from localm import discover, vram
 from localm.inference import embedder, load_notices, reranker, speech
 from localm.inference import engine as engines
 from localm.inference.backends.base import ModelLoadCancelled, NotEnoughMemoryError
@@ -33,8 +33,10 @@ def load(computer, tmp_path, monkeypatch):  # noqa: F811
     for module, held in ((embedder, "_EMBEDDER"), (reranker, "_RERANKER"), (speech, "_ENGINE")):
         monkeypatch.setattr(module, held, None)
 
-    def run(free, *what, cfg=None, cancel=None, typed=None, **box):
+    def run(free, *what, cfg=None, cancel=None, typed=None, smi=False, **box):
         pc = computer(free, cfg=cfg, **box)
+        if smi:
+            monkeypatch.setattr(discover, "nvidia_smi_memory_by_bus", pc.look)
         monkeypatch.setattr(pc, "sent", [], raising=False)
         monkeypatch.setattr(pc, "said", [], raising=False)
         pc.hints = pc.plans = 0
@@ -101,6 +103,13 @@ def test_a_load_another_program_disturbs_is_planned_again_with_what_is_free_then
     assert [p["n_gpu_layers"] for p in pc.sent] == [32, 20], "8000 and 5000 MiB in steps of 250"
     assert pc.said == ["page"] and pc.hints == 0
     assert "Another program took graphics memory while m.gguf was loading" in " ".join(capsys.readouterr().out.split())
+
+
+def test_the_first_load_of_a_process_knows_what_was_free_with_a_vulkan_engine_too(load, monkeypatch):
+    """That engine is asked for its own free memory, so nothing has read the cards before the load."""
+    monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes", staticmethod(lambda: (None, None)))
+    pc = load([8000], (take(3000), CONTEXT), None, kind="vulkan", smi=True)
+    assert pc.plans == 2
 
 
 def test_the_second_load_stays_on_the_chosen_cards_with_their_shares(load):
