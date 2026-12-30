@@ -11,12 +11,172 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-30
+
+### Security
+
+- Coder: the file tools keep to the scope of a session also where they could leave it before. Files outside the project folder were not reachable.
+- **Other keys can no longer remove, replace or find out about your files with keys and passwords in Knowledge.** When such a key deletes a collection, those files stay.
+- **Coder: a session with a shared key stays out of LocaLM's own files** also where it could reach them before. This matters when LocaLM's data folder lies inside the project.
+- A coder session without shell rights, and a scheduled job without them, no longer sees or changes anything in LocaLM's data folder; a job's result says when it was left out.
+- git's output in a coder session with a shared key no longer names the folders above the project; its diff has no summary and shows a conflicted file against this side of the merge.
+- If Hugging Face itself ever forwarded the size check before a download to an unencrypted address or another port of its own, your token would have gone along. It no longer does.
+- A shared key no longer sees the ComfyUI start command, folders or console output; it gets a plain sentence instead.
+- A server key that cannot be sent (a line break, another control character, a character outside Latin-1) is refused without being shown.
+- A coder session without shell rights is no longer told full paths of the computer in errors, events, the audit log or its session answers.
+- A server key that cannot be sent in a request header is no longer printed by commands that talk to a running server; they say once that it cannot be used by programs.
+
 ### Added
+
 - **The coder asks before it reads a project's files from another computer.** One question names the files and the network share, also for a C or C++ include that leads there. Without your yes they are left out, and the coder says which.
-- **`dotnet build` can download the SDK a project needs.** The question about the project's checks says which SDK, and your yes covers it.
+- **The coder asks before `dotnet build` downloads an SDK.** The question about the project's checks says which SDK the project needs, and your yes covers it.
+- **EXL2 models run again, through the ExLlama plugin,** including older uploads whose `config.json` does not say they are EXL2. They load with ExLlamaV3, which the plugin already has. A folder with only a `tokenizer.model` works too; an ExLlama plugin installed before needs its packages installed once more for that.
+- The model families Yi, Granite, MiniCPM, Orion, the first Gemma and the text part of Llava run as EXL2. For other families LocaLM names the family and says it cannot run it yet.
+- **Keys: change what a key in use may do.** Under Settings > Security > Keys & devices, **Change** sets its name, rights and expiry, and the device stays connected. When a key loses a right other than chatting, what it has running ends.
+- **Knowledge: let a key only search, or search and add.** Two new choices for a key under Settings > Security > Keys & devices. One that may add changes and removes only what it added itself.
+- **Each chat now has its own choice whether the model thinks before it answers**, in the list **Thinking** under the message box. In the terminal: `localm run --thinking on`, `off` or `auto`, and `/thinking` during a conversation. A line under a reply says when it did not go as chosen.
+- **You choose who may use a Knowledge collection.** Under **info** of a collection you open it to all keys with access to Knowledge, to selected keys, or only to yourself. It stays hidden from all others, also in the chat, the coder and scheduled jobs. In a terminal: `localm rag access`. After going back to 0.3.7 closed collections are not shown until you update again.
+
+### Changed
+
+- The Models page shows the plain model types again (llm, embedding, lora and so on), an alias is called alias in every language, and the list of first models is called Quick start.
+- **Coder: tools on a project's `always_confirm` list stay on it.** When a tool goes missing from the list during a task, the coder still asks before each use and says so, with one button to put it back and one to stop asking every time.
+- **Coder: a question about a change to `always_confirm` names the tools that no longer ask.** After a yes they are off the list, and no further question follows.
+- **Coder: every question can be allowed for the session, and says why it is asked.** That includes calls after text from outside, calls that reach LocaLM's own data, a project's hooks and tests, git settings that start programs, and stopping a job you keep running.
+- **The coder says at the step itself that a command ran without a question.** Open the step to see why: you allowed it for the session, or the command only reads. The English lines about it are gone from the conversation.
+- **The coder also says at the step when questions are switched off or an MCP server is trusted.** What a sub-agent changed without a question is named in the conversation.
+- **After an edit, the coder looks for mistakes in Python files itself, without ruff.** It names what breaks the file, such as an undefined name, and no longer starts the ruff it finds on your system for that. An unused import is no longer named right after the edit, only at the end of the task where the project is set up for ruff. Ruff no longer sees your other environment variables there.
+- **Coder: your words and LocaLM's own are kept apart.** In the transcript, **You** is only what you typed; test results, lessons, attached files and reminders stand there as **LocaLM to the model**. The session log names them apart too.
+- **The text engine is llama.cpp b13800, on AMD cards under Windows lemonade b1422** (made from the same version). It now supports GLM-5.4 models (text). With sliding-window models such as Gemma, a conversation that grows into a larger context keeps its whole memory of the earlier messages, which matters when you go back and change one (not yet on Intel Macs and on AMD cards under Linux, which keep their build).
+- **Coder: a hook learns that plan mode is on.** The JSON a hook gets has the new entry `plan_mode`. Hooks you trusted keep running while the coder only reads, and the documentation now says so.
+- **Coder: the last line of a task says when checks were removed or switched off in a test that was there before**, whether an edit or a command did it and whether the test ever ran. A test that the coder made and threw away in the same task costs no extra round any more.
+- **Coder: more ways to say "do not run the tests" are heard**, in English, German, Spanish and French, for example "Write a test, but don't run it" or "You must not run any commands". "Fix it and run the tests" lifts such an order again.
+- **Coder: "do not run the tests" counts in German, Spanish and French too.** In common wordings, such as "Führe keine Tests aus", LocaLM starts no test at the end of the task, as in English. The last line on the page now quotes your words, and **Run the tests** is beside it. **run nothing** works with any wording.
+- **LocaLM no longer loads a model at the start unless you chose one.** Until now it loaded the first chat model in the list. If you want one at every start, choose it under Settings > Model > Model at start, or choose "The last one loaded" there. Programs that send no model name need a loaded model. The choice "The first one in the list" is gone; whoever had it starts without a model, too.
+- **A GGUF model that the processor computes, wholly or in part, uses the fast cores of your PC instead of always four threads.** Settings > Engine > "Processor cores for models" takes a number of your own.
+- **After a restart the model that was loaded comes back.** This holds for the Restart button, an update, and a restart by LocaLM itself. If none was loaded, none is afterwards. If it cannot be loaded any more, LocaLM says so and loads no other one.
+- **After a crash the model that was loaded comes back.** If LocaLM crashed or froze while it was loading a model, it starts without that model and says so.
+- **The page of a key shows only what the key may do.** Commands it may not use are not offered, and the microphone says who can allow it instead of "not installed". Such a page has its own language list and starts in the browser's language. New in Settings: **System prompt also for other keys**, off at first.
+- **The waiting page says more while LocaLM restarts.** It tells whether LocaLM is still getting ready, what takes the time, and where it can be reached afterwards, and says so when it cannot tell.
+- **Every open page says what a restart is doing.** Also on another tab or a phone, and such a page comes back without losing what was typed.
+- **An open page loads the new version by itself after an update.** Private chats and text not sent yet are there again afterwards, and a page that would lose something stays as it is.
+- **A background tab gets the new version when you come back to it.** Also on a phone over plain http.
+- A changed choice of graphics cards counts from the next answer, search or picture on, without unloading anything by hand.
+- **Main GPU** is the only graphics card LocaLM uses, for chat models too. **Automatic (all cards)** takes the choice back.
 
 ### Fixed
-- The coder's C and C++ version check no longer stops at an include that a macro names.
+
+- ExLlama models load with `--device auto`. Before, the load failed with that option.
+- On Linux with Vulkan, a very long conversation no longer ends the model once its context has filled the graphics card: LocaLM keeps room for the copy Vulkan makes of the context.
+- When a reply is lost because the graphics card had no memory left, the page says so in plain words instead of showing the text of the crash.
+- The context window LocaLM names when a model has loaded is the one it can really use, and says how much of it the graphics card holds.
+- A project file made for it can no longer stop LocaLM for minutes while the coder reads it.
+- The coder also sees what stands far down in very long project files, for example a linter that is set up there.
+- Very long or repetitive output of a test run, a linter or a model can no longer stop LocaLM for minutes while the coder reads it.
+- A question to Knowledge or memory with a very long word no longer makes the page stand still.
+- Long Chinese lyrics for ACE-Step v1 no longer take many seconds to check.
+- A file filter with many stars no longer makes the page stand still.
+- **A restart that fails no longer leaves traces behind.** Programs LocaLM started after a failed server restart could behave as if they belonged to that restart. The environment is now put back as it was.
+- A program that a background command leaves running is always shown, and Stop ends it, also when it was started through a helper that ended right away.
+- On the Models page, what a model action answers when it cannot be done is said in the page's language.
+- **A server whose restart failed is logged and protected again.** After a failed restart the session log stayed closed, and a later crash was neither reported nor followed by a new start.
+- Converting a model never takes another model's converted copy for it, and a taken file name gets the next free one instead of a refusal.
+- **Privacy mode no longer writes a closing entry to the session log.** After switching to privacy mode, the open session log still got a "session ended" line.
+- **A broken setting or file no longer stops a restart.** A restart, an update or a shortcut start now comes up when your certificate, the start model, the address, the port, the model list or a plugin is broken, and the top of the page says what it does without. A missing data drive is waited for instead of starting with an empty one. A command you type with a mistake still answers at once.
+- **A message keeps the settings of its own chat.** Opening another chat while a model was loading or a web lookup ran sent that chat's system prompt, temperature and other values with it.
+- **Coder: a server started with an ordinary command is listed, can be stopped and ends with the session.** It has the same line as one started in the background, with **Keep running** and **Stop**. Before, it went on unseen after the session and after LocaLM.
+- **A running reply stays in its own chat.** It appeared in another chat you opened while a model was loading, and was missing when you came back to its own. An error message, and the button to answer with another model, now stay with their chat, too.
+- **Privacy mode keeps a reply that is still running.** Switching it on while another chat was open took the answering chat out of the list, and the rest of its reply was lost. The chat now stays in the tab, with its reply and what you had typed there, and is not saved.
+- **The coder no longer asks about a change that would change nothing.** When it cannot read some of the files of a search and replace, the question names them.
+- **The coder continues only conversations of your own LocaLM.** A project folder can no longer bring a "last session" that was never yours. Conversations saved by any released version are still there.
+- **The coder also asks about a project's own programs when you open it in a subfolder.** A linter or Python from the project's environment no longer starts there without the question about the project's own checks.
+- **Privacy mode keeps a message that waits for its chat to load.** Switching it on in that moment lost the message; it now goes back into the message box.
+- **Knowledge: a document you remove stays out when its folder is read again.** **info** lists it with a button to add it; before, the next re-sync brought it back.
+- **Knowledge: a key finds a file with credentials it uploaded with 0.3.6 once it uploads it again.** Until then the file is no longer in that key's list, where it stood without ever being found.
+- **Knowledge: lists, numbers and job results for other keys leave out the owner's files with keys and passwords.**
+- **Knowledge: a folder renamed from `docs` to `Docs` on Windows or a Mac keeps its documents.** Before, the next re-sync added each a second time, brought removed ones back and left outdated text searchable. Collections that hold such doubles are put in order at the next re-sync.
+- **The coder no longer writes the line numbers of its own search results into your files.** When you ask for line numbers in a file, you still get them.
+- **After a failed test, the coder names only the lines of the test file that really changed,** also in long files with many repeated lines.
+- **Before the coder renames or removes something, it also finds uses beside quotation marks, arrows and Chinese text,** and in SQL and PowerShell whatever the capitals.
+- **Memory: it learns only from what you typed.** Test output and reminders from the coding agent's logs no longer count as said by you.
+- Coder: a conversation from the terminal, opened again on the page, shows your messages only, also those you sent while the agent worked.
+- **A damaged file or package no longer keeps LocaLM from starting.** LocaLM puts the release's file back or installs the package again and starts, and a file you changed yourself stays unless it is what is broken. After a failed update step it starts the old version by itself.
+- **Coder: `run_tests` runs only the project's own tests with a jest configuration that lies above the project**, as in a monorepo. The configuration itself works as before.
+- **Coder: Ctrl-C comes back at once when the model server falls silent in the middle of an answer.** Before, the terminal waited until the server spoke again. The reason you give when you refuse a hook or a check of the project now reaches the coder, and a question LocaLM refused to ask no longer stands in the recap as if it had been asked.
+- **Coder: the line at the end of an answer names every file that changed while a command ran**, also one that had edits before or lies in a new folder, under its own name and once. Where a change cannot be seen, the line says so.
+- **Coder: a file that the model names in other capitals is found**, such as `SRC/A.PY` for `src/a.py`, where the disk takes both for the same file. On Windows it was refused as outside the project.
+- **Coder: an answer that a server sends in one piece is read.** With a server that ignores the request to stream, the text and the tool calls were lost and the task ended with "there is no final answer".
+- Coder: two error texts no longer show your API key when the server repeats it in its error.
+- **Coder: what you type as an answer or a note stands under your name** in the transcript, the session log and a conversation you reopen: an answer to a question of the agent, a note on a plan you sent back, a note on a step you refused. The question stands there whole. An answer is also no longer lost when you press Ctrl-C while a later step runs.
+- Coder: "Do not run the tests as root" no longer counts as an order to run no tests.
+- Coder: a message such as "Wait for my signal, then run the tests" no longer starts tests the task had forbidden. Only a message that asks for the tests and says nothing else does.
+- **Reading aloud with a GGUF voice model works on Linux, and on a Mac GGUF models with picture support see pictures.** The engine also takes less disk space on both.
+- **If the model set under "Model at start" was removed, its file is missing or it cannot chat, LocaLM no longer loads another one in its place.** It starts without a model, and the settings, the start notice, the start menu and `localm.bat` say why. Double-clicking `localm.bat` also starts no chat if you chose to start without a model.
+- The official Mistral Small 4 is no longer called unsafe. A chat template that only holds a quoted word in double underscores as a value is not reported as reaching into Python objects; a model marked before is clear after one more scan.
+- `localm key clear` can be run again after it could not remove saved keys or sign browsers out.
+- `localm coder` with input from NUL on Windows no longer ends with "Aborted!" at a question nobody can answer.
+- A write cut short by a full disk or a crash no longer leaves your coder notes file half written.
+- A message with a rare line separator no longer goes missing from the coder's session logs, or from the memory that reads them again.
+- Going back to the version before an update no longer reports success when the record of what the update replaced was damaged.
+- A coder transcript that cannot be written is now reported instead of being lost silently.
+- Coder notes files saved in UTF-16 or the Windows code page no longer stop the session; they are read and kept in their encoding.
+- A failing `nvidia-smi` is now reported as failed instead of being shown as a graphics card named after its error message.
+- **A restart whose new server does not come up is started again.** LocaLM starts it again instead of staying off, a stop you ask for stays a stop, and no second server appears.
+- On Windows, ComfyUI launch commands with quoted values, or a launcher in a folder with `&` in its name, now start as typed.
+- The setup window makes and uninstalls the desktop shortcut correctly when a folder name has accented, Cyrillic or typographic-quote characters.
+- A save cut short by a full disk or power loss no longer destroys an earlier saved chat or coder history; default media file names are unique.
+- **A restart the system refuses is tried again.** LocaLM keeps trying until it starts or you stop it, and the page says why it has not started yet. A full disk no longer makes it drop a restart, and listing the running servers during a restart no longer ends it.
+- `setup.bat` makes the desktop shortcut also in folders with names such as Cyrillic ones.
+- A write cut short during an update or rollback no longer loses the record of its result or of the files of the managed ComfyUI.
+- A shared key is no longer told full folders in the jobs routes or in the model-in-use answers, and a project file in LocaLM's data folder no longer names a project's language.
+- The rollback script and the read-aloud notice name the right place in Settings.
+- Lyrics files, the old chat memory and git ignore files saved as ANSI or UTF-16 no longer end in an error.
+- The coder no longer ends a long task because the model reads files again whose text had been left out of the conversation.
+- A killed ComfyUI update or runtime setup no longer leaves a lock that blocks later runs and updates.
+- A key that is not the owner's is no longer told the address of your ComfyUI, your media pages' ComfyUI settings, or, in a bug report, owner-only settings and the server's log.
+- Log: an answer that breaks off, for example because you press Stop, is in the session log as far as it came, marked `stopped`. Before, neither the question nor the partial answer was recorded. Memory no longer reads a web search request as an answer.
+- A key that is not the owner's is no longer told where your Knowledge documents lie on your disk; it sees each one by its indexed folder's name and the path inside it.
+- A program that uses tools through the API no longer gets a shortened tool call that looks complete when the model breaks it: it gets the call as written, or an error with the Anthropic and Ollama APIs. A reply that repeats the same call or the same few characters over and over now ends, and a long call is no longer cut at 4096 tokens.
+- A key that is not the owner's is no longer told where a lock file lies on your disk.
+- The memory of an API key learns only from chats with that key, and yours only from yours. Under **Settings > Security > Keys & devices** a key can use your memory instead, for example on your own phone, and what a key remembered can be deleted.
+- After a plain `localm gui` start, the model-in-use question names the coder session that uses the model, and the restart for a new graphics card asks before it ends a busy coder session.
+- With several graphics cards, the search model, a reranker and the speech model stay on the cards you chose under **Split across GPUs**, or on **Main GPU** when that is your only choice. Before, one chosen card or Main GPU did not keep them there, and speech always used every card.
+- The programs that run GGUF models, search, reranking and speech see only the cards you chose (NVIDIA with CUDA, AMD with ROCm), so nothing of them lies on another card.
+- A scheduled chat job of an API key without the web right no longer searches the web or reads pages.
+- Removing a job whose saved results cannot be deleted no longer reports success.
+- Another API key can no longer add the copies of your data that an update keeps to Knowledge.
+- A reply can no longer restyle the page or cover its controls; what is wider than a reply scrolls inside it.
+- Another API key can no longer read or delete the settings file of your pictures, videos or songs.
+- A browser signing in at the moment a key is replaced or removed is no longer left signed in.
+- A restricted coder session's search and replace no longer changes the project's memory file.
+- In a partial clone, a git command the coder runs without asking no longer downloads from the remote unless network access is `allow`.
+- Programs that use tools through the API (Codex, opencode, Qwen Code, Home Assistant and others) get commands and code whole from Qwen3-Coder, Qwen3.5 and later and models built on them: these models are now asked for tool calls in the form they were trained on, where quotes and line breaks need no escaping. Values that may be a number or empty arrive as a number, for the tools of the coder's tool servers too.
+- With network access off, updates and repairs no longer download uv.
+- A picture from a web address that stalls no longer keeps the model busy.
+- With several NVIDIA cards, the sidebar shows the load of each card. Before, it read only the first one. On Linux a card of another maker beside them is shown too.
+- With several graphics cards, the page names the card a model lies on, the log names each card with its share of a model, and `localm doctor` and setup name every NVIDIA card.
+- Pictures, video, music and a ComfyUI started by LocaLM use only the graphics cards you choose in Settings, on NVIDIA, AMD and Vulkan. A single ticked card was not passed on to these engines before.
+- With NVIDIA cards, LocaLM reads how much is free without opening a card: it holds no graphics memory while no model is loaded, and takes none on cards you did not choose.
+- Bug reports also remove password and cookie lines, search subscription keys and `--api-key` values.
+- Switching to privacy mode stops the freeze trace at once.
+- In privacy mode, a coder start that fails no longer leaves the command in the shell history.
+- The audit log cuts long nested texts too and says how long they were.
+- Browsers opened by the coder or the server are closed when the run ends or the server stops.
+- A bug-report server that does not store the log gets the whole report in the issue when it fits.
+- With several graphics cards, Hugging Face, EXL2 and EXL3 models use only the cards you chose and are divided by your ratios, EXL2 and EXL3 models in whole layers. EXL2 and EXL3 models used every card before; with nothing chosen they are now divided by what each card has free.
+- Programs that use tools through the API get tool calls from Gemma 4 models more reliably, with commands and code whole: these models are now asked for calls in the form they were trained on. A call that a Gemma 4 model starts while it is still thinking no longer gets lost, in the coder too.
+- OpenAI's Codex works with LocaLM: `/v1/responses` takes tools in groups, leaves out tools that run on OpenAI's servers such as web search instead of refusing the request, and passes on a result that belongs to no call.
+- When a graphics card you chose is missing, nothing starts on another card by itself: LocaLM names the missing card and offers another one or all cards.
+- Two equal graphics cards that change places are no longer mixed up.
+- `localm config main_gpu_index ""` sets Main GPU back to automatic.
+- With several graphics cards, a chat model that reads pictures puts more of itself on the cards: the memory of its picture part is counted once, not on every card.
+- To make room, LocaLM no longer unloads a model that lies on other graphics cards than the chosen ones.
+- With no model loaded, the coder says so before a task is sent and keeps the task and the attached files.
+- **Split media across GPUs (experimental)** also counts in the terminal, for the coder and through MCP.
+- With several graphics cards, moving a model to another card no longer waits for memory on the wrong card.
+- A GGUF model that fails to load because another program took graphics memory meanwhile is loaded again with what is free then.
+- The note about the text encoder and the VAE on another graphics card names the card by its number in LocaLM.
+- On Windows, a refused request to the local port that gives the page its access no longer ends in a connection error now and then.
 
 ## [0.3.8b1] - 2026-12-30
 
