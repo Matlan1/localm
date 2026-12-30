@@ -570,6 +570,8 @@ def test_the_search_model_gets_a_split_and_a_main_card_without_the_old_one(
             return {"dim": 768, "n_ctx": 512}
     monkeypatch.setattr("localm.inference._embedder_runner.EmbedderRunner", Runner)
     monkeypatch.setattr(IsolatedEmbedder, "_check_vram", lambda self: checked.append(1))
+    monkeypatch.setattr(discover, "_native_backend_ggml_names", lambda: ["libggml-cuda.so"])
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     model = tmp_path / "embed.gguf"
     model.write_bytes(b"\0" * (2 * 1024 * 1024))
     readings = _readings(*cards)
