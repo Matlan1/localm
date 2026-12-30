@@ -11,7 +11,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
-## [0.3.8] - 2026-12-30
+## [0.3.8] - 2026-12-31
 
 ### Security
 

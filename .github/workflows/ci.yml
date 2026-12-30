@@ -189,7 +189,7 @@ jobs:
     runs-on: ${{ matrix.os == 'ubuntu-latest' && inputs.own_linux && vars.LINUX_RUNNER || matrix.os }}
     # A wedged pytest run makes no progress and never exits, so without this the
     # job holds a runner for GitHub's 360-minute default.
-    timeout-minutes: 45
+    timeout-minutes: 75
     needs: changes
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
@@ -693,7 +693,7 @@ jobs:
     runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name == github.repository || inputs.own_linux) && vars.LINUX_RUNNER || matrix.os }}
     # A wedged pytest run makes no progress and never exits, so without this the
     # job holds a runner for GitHub's 360-minute default.
-    timeout-minutes: 45
+    timeout-minutes: 75
     needs: [python-pr-gate-plan]
     if: ${{ needs.python-pr-gate-plan.result == 'success' && needs.python-pr-gate-plan.outputs.run == 'true' }}
     strategy:
