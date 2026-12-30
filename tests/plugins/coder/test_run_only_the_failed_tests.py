@@ -11,6 +11,8 @@ import os
 import time
 from pathlib import Path
 
+import shutil
+import subprocess
 import pytest
 
 from localm.plugins.coder.failure_report import failing_ids
@@ -752,33 +754,34 @@ def test_a_gradle_report_that_cannot_be_opened_is_unclear(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("extra, kept", [
     ("--config ../jest.config.js", True), ("-c ../jest.config.js", True), ("--config=../jest.config.js", True),
-    ("--rootdir=..", True), ("--rootdir=.. sum", True), ("--config ../jest.config.js -t sum", True),
-    ("", False), ("sum", False), ("--config jest.config.js", False), ("--config ../jest.config.js --roots src", False),
-    ("--coverage", False),
+    ("--config ../jest.config.js -- sum", True), ("--config ../jest.config.js -t sum", True),
+    ("", False), ("sum", False), ("--config jest.config.js", False), ("--config ../jest.config.js --filter=./own.js", False),
 ])
-def test_jest_looks_for_tests_in_the_project_with_a_configuration_outside_it(tmp_path, programs, extra, kept):
-    app = _put(tmp_path / "app", _js("jest"))
-    shell.tool_run_tests(app, extra_args=extra)
-    words = extra.split()
-    assert programs.ran[0][0] == ["test", "--", "--passWithNoTests", *words, *(["--roots", str(app.resolve())] if kept else [])]
+def test_jest_keeps_to_the_project_with_a_configuration_outside_it(tmp_path, programs, extra, kept):
+    shell.tool_run_tests(_put(tmp_path / "app", _js("jest")), extra_args=extra)
+    assert programs.ran[0][0] == ["test", "--", "--passWithNoTests", *([f"--filter={shell._JEST_FILTER}"] if kept else []), *extra.split()]
 
 
-def test_the_shared_mocks_beside_the_configuration_are_still_found(tmp_path, programs):
-    app = _put(tmp_path / "app", _js("jest"))
-    (tmp_path / "__mocks__").mkdir()
-    shell.tool_run_tests(app, extra_args="--config ../jest.config.js", tests="adds")
-    assert programs.ran[0][0][-5:] == ["-t", "^(adds)$", "--roots", str(app.resolve()), str((tmp_path / "__mocks__").resolve())]
+def test_other_test_tools_get_no_filter(tmp_path, programs):
+    shell.tool_run_tests(_put(tmp_path / "app", _js("vitest run")), extra_args="--config ../vitest.config.js")
+    assert not [word for word in programs.ran[0][0] if word.startswith("--filter")]
 
 
-def test_other_test_tools_get_no_roots(tmp_path, programs):
-    app = _put(tmp_path / "app", _js("vitest run"))
-    shell.tool_run_tests(app, extra_args="--config ../vitest.config.js")
-    assert "--roots" not in programs.ran[0][0]
-
-
-def test_a_folder_that_windows_cannot_pass_on_does_not_stop_the_run(tmp_path, programs, monkeypatch):
-    app = _put(tmp_path / "100%", _js("jest"))
+def test_a_filter_that_windows_cannot_pass_on_does_not_stop_the_run(tmp_path, monkeypatch):
+    words = ["--config", "../jest.config.js"]
+    monkeypatch.setattr(shell, "_JEST_FILTER", "/100%/jest_filter.cjs")
     monkeypatch.setattr(shell.sys, "platform", "win32")
-    assert shell._jest_roots(app, ["--config", "../jest.config.js"]) == []
+    assert shell._jest_stays(tmp_path, words) == []
     monkeypatch.setattr(shell.sys, "platform", "linux")
-    assert shell._jest_roots(app, ["--config", "../jest.config.js"]) == ["--roots", str(app.resolve())]
+    assert shell._jest_stays(tmp_path, words) == ["--filter=/100%/jest_filter.cjs"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_filter_keeps_the_tests_of_the_folder_jest_runs_in(tmp_path):
+    app = _put(tmp_path / "app", {"package.json": "{}", "..x/deep.test.js": "", "a.test.js": ""})
+    files = [app / "a.test.js", app / "..x" / "deep.test.js", tmp_path / "beside.test.js", tmp_path / "app2" / "b.test.js"]
+    ask = "const f = require(process.argv[1]); console.log(JSON.stringify(f(process.argv.slice(2)).filtered))"
+    done = subprocess.run([shutil.which("node"), "-e", ask, shell._JEST_FILTER, *map(str, (file.resolve() for file in files))],
+                          cwd=app, capture_output=True, text=True, timeout=60, check=True)
+    kept = [str(file.resolve()) for file in files[:2]]
+    assert json.loads(done.stdout) == [*kept, *({"test": path} for path in kept)]
