@@ -5997,6 +5997,7 @@ export const I18N_EN = {
   "said.undoneNot": "Not everything could be undone. These files still hold the change: {any}.",
   "said.resumed": "The earlier conversation goes on. Your next message continues it.",
   "said.comfyWaits": "LocaLM is waiting for ComfyUI ({count} s).",
+  "said.comfyMoves": "Other graphics cards were chosen, so ComfyUI starts again on them.",
   "said.noRoomForPackages": "The disk of the data folder needs {need} of free space and has {free}. Nothing was downloaded.",
   "said.cardMissing": "Your chosen graphics card is missing: {any}. Nothing was started on another card.",
   "said.cardsMissing": "Your chosen graphics cards are missing: {any}. Nothing was started on another card.",

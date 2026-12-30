@@ -315,6 +315,8 @@ class HFReranker:
 
     # Set by stop(): no request starts or restarts the worker afterwards.
     _stopped: bool = False
+    # The cards chosen when it was loaded (card_use.choice), None on the CPU.
+    loaded_choice: Optional[tuple] = None
 
     def __init__(self, path: str, device: Optional[str] = None) -> None:
         from localm.inference.backends.hf import HFBackend
@@ -462,6 +464,18 @@ def _busy(model) -> bool:
     return (isinstance(active, int) and active > 0) or _RESIDENT_REQUESTS > 0
 
 
+def _resident(key: tuple):
+    """The resident model when it is the one of *key* and is used as it is: no other graphics cards
+    were chosen since it was loaded (``card_use.moved``), or a request holds it; else None. Call with
+    _LOCK held."""
+    from localm import card_use
+    if _RERANKER is None or _RERANKER_KEY != key:
+        return None
+    if _busy(_RERANKER) or not card_use.moved(getattr(_RERANKER, "loaded_choice", None)):
+        return _RERANKER
+    return None
+
+
 def _release_failed(failed, reason: str) -> None:
     """Drop *failed* as the resident reranker when it still is, and latch its
     file as a failed load with *reason*."""
@@ -501,6 +515,7 @@ def _get_resident(path: str, purpose: str):
     ``_EMBED``), loading it first. A different resident model with requests in
     flight is waited for, up to ``_REPLACE_WAIT_S`` and holding no lock, before
     it is replaced. See :func:`get_reranker` and :func:`get_embedding_model`.
+    An idle resident model is loaded anew once other graphics cards were chosen.
     From the placement check until the load has returned it holds the GPU load
     lease; raises :class:`~localm.inference.load_lease.LoadBusyError`, latching
     nothing, when the lease or the engine's load lock is still held elsewhere
@@ -512,8 +527,8 @@ def _get_resident(path: str, purpose: str):
     file_key = _file_key(path)
     key = (file_key, purpose)
     with _LOCK:
-        if _RERANKER is not None and _RERANKER_KEY == key:
-            return _RERANKER
+        if (kept := _resident(key)) is not None:
+            return kept
         failed = _latched_failure(file_key)
         if failed is not None:
             raise RerankerUnavailableError(failed)
@@ -521,14 +536,23 @@ def _get_resident(path: str, purpose: str):
         while (_RERANKER is not None and _RERANKER_KEY != key and _RESIDENT_REQUESTS > 0
                and time.monotonic() < deadline):
             _IDLE.wait(timeout=max(0.0, deadline - time.monotonic()))
-        if _RERANKER is not None and _RERANKER_KEY == key:
-            return _RERANKER
+        if (kept := _resident(key)) is not None:
+            return kept
     from localm.inference import load_lease
     load_lease.require_card(on_cpu=emb._explicit_embedder_gpu_layers(load_config()) == 0, llama=not hf_folder)
-    lease = load_lease.acquire(
-        load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
-        purpose="loading a reranker")
+    with _LOCK:
+        moving = _RERANKER if _RERANKER_KEY == key else None
     try:
+        lease = load_lease.acquire(
+            load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
+            purpose="loading a reranker", timeout=0 if moving is not None else None)
+    except load_lease.LoadBusyError:
+        if moving is not None:
+            return moving       # it moves with a later call
+        raise
+    try:
+        from localm import card_use
+        chosen = None if emb._explicit_embedder_gpu_layers(load_config()) == 0 else card_use.choice()
         hf_device: Optional[str] = None
         pooling: object = emb.POOLING_AUTO
         file_refusal = None if hf_folder else emb._embedder_file_refusal(path)
@@ -558,8 +582,8 @@ def _get_resident(path: str, purpose: str):
         from localm.inference.engine import _LOAD_LOCK
         with load_lease.bounded(_LOAD_LOCK, what="loading a reranker"):
             with _LOCK:
-                if _RERANKER is not None and _RERANKER_KEY == key:
-                    return _RERANKER
+                if (kept := _resident(key)) is not None:
+                    return kept
                 failed = _latched_failure(file_key)
                 if failed is not None:
                     raise RerankerUnavailableError(failed)
@@ -593,6 +617,7 @@ def _get_resident(path: str, purpose: str):
                             gpu_fallback_reason=placement_reason)
                 except Exception as e:
                     raise _failed_load(path, file_key, e) from e
+                loaded.loaded_choice = chosen
                 _RERANKER = loaded
                 _RERANKER_KEY = key
                 load_notices.loaded(Path(path).name)

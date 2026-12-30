@@ -350,10 +350,10 @@ def test_ensure_comfy_timeout_message_includes_the_launch_log_tail(monkeypatch, 
     calls = {"n": 0}
 
     def fake_monotonic():
+        # Each call is far past the one before: a deadline is over at once, so the
+        # poll loop body runs zero times.
         calls["n"] += 1
-        # 1st call sets the deadline (0 + wait_seconds); every call after must
-        # already be past it, so the poll loop body runs zero times.
-        return 0.0 if calls["n"] == 1 else 10_000.0
+        return calls["n"] * 10_000.0
 
     monkeypatch.setattr(time_mod, "monotonic", fake_monotonic)
     monkeypatch.setattr(time_mod, "sleep", lambda s: None)

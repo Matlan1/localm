@@ -1326,6 +1326,9 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         interrupted = False
         try:
             with native_console_paused():
+                follow = getattr(engine, "follow_choice", None)
+                if callable(follow):
+                    follow()
                 for token in router.chat_stream(engine, messages, **interactive_opts):
                     if first_at is None:
                         first_at = _time.monotonic()

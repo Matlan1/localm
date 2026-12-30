@@ -5568,6 +5568,7 @@
   "said.undoneNot": "No se pudo deshacer todo. Estos archivos aún contienen el cambio: {any}.",
   "said.resumed": "La conversación anterior continúa. Tu próximo mensaje la sigue.",
   "said.comfyWaits": "LocaLM espera a ComfyUI ({count} s).",
+  "said.comfyMoves": "Se eligieron otras tarjetas gráficas, por eso ComfyUI se reinicia en ellas.",
   "said.noRoomForPackages": "El disco de la carpeta de datos necesita {need} libres y tiene {free}. No se ha descargado nada.",
   "said.cardMissing": "Falta la tarjeta gráfica que elegiste: {any}. No se ha iniciado nada en otra tarjeta.",
   "said.cardsMissing": "Faltan las tarjetas gráficas que elegiste: {any}. No se ha iniciado nada en otra tarjeta.",

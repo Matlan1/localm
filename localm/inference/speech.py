@@ -283,6 +283,8 @@ class SpeechEngine:
     _stopped: bool = False
     n_gpu_layers: int = 0
     projector_on_gpu: bool = False
+    # The cards chosen when it was loaded (card_use.choice), None on the CPU.
+    loaded_choice: Optional[tuple] = None
 
     def __init__(self, model: SpeechModel, *, n_gpu_layers: int,
                  n_ctx: Optional[int] = None, n_threads: Optional[int] = None) -> None:
@@ -442,10 +444,22 @@ class SpeechEngine:
                 return False
 
 
+def _resident(key: tuple) -> Optional[SpeechEngine]:
+    """The resident engine when it runs, is the one of *key* and is used as it is: no other graphics
+    cards were chosen since it was loaded (``card_use.moved``), or a request holds it; else None. Call
+    with _LOCK held."""
+    from localm import card_use
+    if _ENGINE is None or _ENGINE_KEY != key or not _ENGINE.alive:
+        return None
+    if _ENGINE.active_requests > 0 or not card_use.moved(getattr(_ENGINE, "loaded_choice", None)):
+        return _ENGINE
+    return None
+
+
 def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
                claim: bool = False) -> SpeechEngine:
     """The resident engine for *model*, loading it first (and releasing a
-    different resident one). With *claim*, one request is counted against the
+    different resident one, or an idle one once other graphics cards were chosen). With *claim*, one request is counted against the
     engine under the module lock, so no release can close it in between; the
     caller then calls ``release()``.
 
@@ -461,10 +475,10 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
     from localm.inference.backends.llamacpp.mtmd_gen import SpeechUnavailable
     key = _file_key(model)
     with _LOCK:
-        if _ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive:
+        if (kept := _resident(key)) is not None:
             if claim:
-                _ENGINE.claim()
-            return _ENGINE
+                kept.claim()
+            return kept
         _raise_latched(key)
     if on_progress is not None:
         on_progress({"stage": "loading"})
@@ -472,21 +486,35 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
     from localm.inference import load_lease
     configured = load_config().get("n_gpu_layers", 99)
     load_lease.require_card(on_cpu=configured == 0)
-    lease = load_lease.acquire(
-        load_lease.lease_keys(n_gpu_layers=configured if type(configured) is int else None),
-        purpose="loading a speech model")
+    with _LOCK:
+        moving = _ENGINE if _ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive else None
+    try:
+        lease = load_lease.acquire(
+            load_lease.lease_keys(n_gpu_layers=configured if type(configured) is int else None),
+            purpose="loading a speech model", timeout=0 if moving is not None else None)
+    except load_lease.LoadBusyError:
+        if moving is None:
+            raise
+        with _LOCK:             # it moves with a later call
+            if _ENGINE is not moving:
+                raise
+            if claim:
+                moving.claim()
+            return moving
     try:
         from localm.inference.backends.llamacpp.mtmd_gen import DEFAULT_N_CTX
+        from localm import card_use
+        chosen = None if configured == 0 else card_use.choice()
         ngl, reason = _choose_gpu_layers(model, DEFAULT_N_CTX)
         if reason is not None:
             logger.warning("speech placement: %s", reason)
         from localm.inference.engine import _LOAD_LOCK
         with load_lease.bounded(_LOAD_LOCK, what="loading a speech model"):
             with _LOCK:
-                if _ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive:
+                if (kept := _resident(key)) is not None:
                     if claim:
-                        _ENGINE.claim()
-                    return _ENGINE
+                        kept.claim()
+                    return kept
                 _raise_latched(key)
                 current = _ENGINE
                 if current is not None and current.alive and current.active_requests > 0:
@@ -507,6 +535,7 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
                         raise SpeechUnavailable(reason_text) from e
                     raise SpeechUnavailableError(reason_text) from e
                 _ENGINE_KEY = key
+                _ENGINE.loaded_choice = chosen
                 _livefeed.kick("speech model loaded")
                 logger.info("speech model ready: %s (%d Hz, projector on %s)", model.name,
                             _ENGINE.sample_rate, "GPU" if _ENGINE.projector_on_gpu else "CPU")

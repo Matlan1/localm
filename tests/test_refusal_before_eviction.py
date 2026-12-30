@@ -237,10 +237,10 @@ def test_no_await_separates_a_due_check_from_the_detach_that_follows_it():
     import inspect
     lines = inspect.getsource(hs._switch_engine_leased).splitlines()
     detaches = [i for i, line in enumerate(lines) if "_switch_detach_victim(name, resident" in line]
-    assert len(detaches) == 2
+    assert len(detaches) == 3
     for at in detaches:
         start = next(i for i in range(at, -1, -1)
-                     if "_context_grow_due(" in lines[i] or "_placement_heal_due(" in lines[i])
+                     if any(f"{due}(" in lines[i] for due in ("_context_grow_due", "_placement_heal_due", "_cards_moved")))
         between = [line for line in lines[start:at] if "await " in line and not line.lstrip().startswith("#")]
         assert between == [], f"an await sits between the due check and the detach at line {at}: {between}"
 

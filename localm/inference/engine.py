@@ -498,6 +498,12 @@ def describe_gpu_placement(placement: dict) -> str:
     return text
 
 
+def _uses_choice(device: Optional[str], layers: Optional[int]) -> bool:
+    """Whether a load goes on the graphics cards the person chose: not on the CPU, by *device* or with
+    no *layers* on a GPU (None: not known), and not on a card *device* names."""
+    return layers != 0 and str(device or "").strip().lower() in ("", "auto", "cuda")
+
+
 class Engine:
     """
     High-level wrapper: loads a backend and streams chat completions.
@@ -513,6 +519,10 @@ class Engine:
     # The reserved context window a reload of this engine did not reach
     # (http_server.grow_context_window); growth to it or more is not tried again.
     context_grow_failed: Optional[int] = None
+    # The cards chosen when the model was loaded (card_use.choice), None where it uses none of them.
+    loaded_choice: Optional[tuple] = None
+    # The choice this model was not moved for, though it is not the one it was loaded for.
+    move_refused: Optional[tuple] = None
 
     def __init__(
         self,
@@ -604,8 +614,8 @@ class Engine:
                                      n_gpu_layers=args.get("n_gpu_layers"))
 
     def require_card(self, *, as_it_is: bool = False) -> None:
-        """``load_lease.require_card`` for the next :meth:`load`: not on the CPU, by its arguments
-        or by the layers its backend puts on a GPU. A backend that was loaded before is built anew
+        """``load_lease.require_card`` for the next :meth:`load`, when it goes on the chosen cards
+        (:func:`_uses_choice`). A backend that was loaded before is built anew
         for that load, with the layers the settings have now; with *as_it_is* the backend is loaded
         as it is."""
         from localm.inference import load_lease
@@ -614,8 +624,7 @@ class Engine:
         layers = getattr(self._backend, "n_gpu_layers", None)
         if isinstance(layers, int) and args and not (as_it_is or getattr(self, "_backend_fresh", True)):
             layers = _wanted_gpu_layers(args.get("n_gpu_layers"), device, load_config())
-        load_lease.require_card(on_cpu=layers == 0 or str(device or "").strip().lower() == "cpu",
-                                llama=isinstance(layers, int))
+        load_lease.require_card(on_cpu=not _uses_choice(device, layers), llama=isinstance(layers, int))
 
     def _load_guard(self, *, as_it_is: bool = False):
         """The GPU load lease, then the load lock, each waited for at most
@@ -640,6 +649,52 @@ class Engine:
                 return
             self._kept_load(self._load_locked)
 
+    def cards_moved(self, own: int = 0) -> bool:
+        """Whether the person chose other cards since this model was loaded and no request beyond
+        *own* holds it, so that its next use loads it there. Reads the settings only."""
+        from localm import card_use
+        if self.move_refused is not None and not card_use.moved(self.loaded_choice):
+            self.move_refused = None
+        return (self.loaded and card_use.moved(self.loaded_choice)
+                and (self.move_refused is None or card_use.moved(self.move_refused))
+                and getattr(self, "active_requests", 0) <= own)
+
+    def may_move(self) -> bool:
+        """Whether :meth:`preflight` lets this loaded model be loaded anew on the cards chosen now. When it
+        refuses, the model stays for this choice (``move_refused``)."""
+        from localm import card_use
+        try:
+            if not Path(self.model_path).exists():
+                raise FileNotFoundError(f"{Path(self.model_path).name} is not there any more")
+            self.preflight()
+            return True
+        except Exception as exc:
+            logger.info("%s stays on its graphics cards: %s", self.display_name, exc)
+            self.move_refused = card_use.choice()
+            return False
+
+    def follow_choice(self) -> None:
+        """Load this model anew on the cards chosen now when it lies on others (:meth:`cards_moved`).
+        It stays where it is while another load holds the GPU, and when its files or the settings refuse
+        the load (:meth:`may_move`). Raises ``ChosenCardMissingError`` before anything is unloaded, and
+        what :meth:`load` raises."""
+        if not self.cards_moved():
+            return
+        from localm.inference import load_lease
+        self.require_card()
+        if not self.may_move():
+            return
+        try:
+            keys = load_lease.acquire(self._lease_keys(), timeout=0, purpose=f"loading {self.display_name}")
+        except load_lease.LoadBusyError as exc:
+            logger.info("%s stays on its graphics cards for now: %s", self.display_name, exc)
+            return
+        try:
+            self.unload()
+            self.load()
+        finally:
+            load_lease.release(keys)
+
     def _kept_load(self, body: Callable[[], None]) -> None:
         """Run *body*, a load of this model made under the load guard, and keep its
         outcome: a failure other than a cancel becomes this model's load notice, a
@@ -647,6 +702,8 @@ class Engine:
         live feed."""
         self.loading = True
         before = self._notice_parts()
+        from localm import card_use
+        chosen = card_use.choice()
         try:
             body()
         except ModelLoadCancelled:
@@ -655,6 +712,10 @@ class Engine:
             self._note_failed_load(exc, self._failed_load_fingerprint(before))
             raise
         else:
+            device = (getattr(self, "_backend_args", None) or {}).get("device")
+            self.loaded_choice = (chosen if _uses_choice(device, getattr(self._backend, "n_gpu_layers", None))
+                                  else None)
+            self.move_refused = None
             load_notices.loaded(self.display_name)
         finally:
             self.loading = False

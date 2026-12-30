@@ -5568,6 +5568,7 @@
   "said.undoneNot": "Tout n'a pas pu être annulé. Ces fichiers contiennent encore la modification : {any}.",
   "said.resumed": "La conversation précédente reprend. Votre prochain message la poursuit.",
   "said.comfyWaits": "LocaLM attend ComfyUI ({count} s).",
+  "said.comfyMoves": "D'autres cartes graphiques ont été choisies, ComfyUI redémarre donc sur celles-ci.",
   "said.noRoomForPackages": "Le disque du dossier de données doit avoir {need} libres et en a {free}. Rien n'a été téléchargé.",
   "said.cardMissing": "La carte graphique que vous avez choisie est absente : {any}. Rien n'a été lancé sur une autre carte.",
   "said.cardsMissing": "Les cartes graphiques que vous avez choisies sont absentes : {any}. Rien n'a été lancé sur une autre carte.",
