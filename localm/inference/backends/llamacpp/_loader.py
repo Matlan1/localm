@@ -1447,10 +1447,10 @@ class measuring:
         self._entered = True
         return True
 
-    def __exit__(self, *exc) -> bool:
+    def __exit__(self, *exc) -> None:
         global _block
         if not self._entered or _block is None:
-            return False
+            return
         try:
             if _block.depth == 1:
                 leave_cards(now=True)
@@ -1460,7 +1460,6 @@ class measuring:
                 if not _block.depth:
                     _block = None
                 _BLOCK_CHANGED.notify_all()
-        return False
 
 
 def reading_of_block(read):
@@ -1546,7 +1545,7 @@ def _spawn_probe_daemon(cards: Optional[dict] = None):
         selfcmd.module_argv("localm.inference.backends.llamacpp._vram_probe",
                             python=interpreter_for_localm_children(), flags=("-u",)),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        text=True, bufsize=1, **({"env": env} if cards else {}))
+        text=True, bufsize=1, env=env if cards else None)
 
 
 def _readline_with_timeout(stream, timeout: float) -> Optional[str]:
@@ -1598,10 +1597,9 @@ def gpu_memory_isolated() -> Optional[tuple]:
     def _parse(line: str):
         free_s, total_s = line.split()
         return int(free_s), int(total_s)
-    try:
-        return _probe_roundtrip("q\n", _parse, opens=True)
-    finally:
-        leave_cards()
+    answer = _probe_roundtrip("q\n", _parse, opens=True)
+    leave_cards()
+    return answer if isinstance(answer, tuple) else None
 
 
 def gpu_devices_isolated() -> Optional[list]:
@@ -1620,10 +1618,9 @@ def gpu_devices_isolated() -> Optional[list]:
                 for d in devs):
             raise ValueError("device inventory reply has the wrong shape")
         return devs
-    try:
-        return _probe_roundtrip("devices\n", _parse, opens=True)
-    finally:
-        leave_cards()
+    answer = _probe_roundtrip("devices\n", _parse, opens=True)
+    leave_cards()
+    return answer if isinstance(answer, list) else None
 
 
 def adapter_budgets_isolated() -> Optional[list]:
