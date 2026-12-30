@@ -201,6 +201,19 @@ def _say_comfy_left_running(api_url: str, what: str) -> None:
                   "free its VRAM.")
 
 
+def _lyrics_text(path: str) -> str:
+    """The words of the lyrics file *path*, in whichever encoding it is saved; exit 2
+    when it is no text."""
+    from rich.markup import escape
+
+    from .. import textfile
+    loaded = textfile.load(Path(path).read_bytes())
+    if loaded is None:
+        console.print(f"[red]{escape(path)} is not a text file.[/red]")
+        sys.exit(2)
+    return textfile.line_feeds(loaded.text)
+
+
 def _refuse_unsaved_private(explicit: bool) -> None:
     """Exit 2, before anything runs, when the result could only be thrown away:
     privacy mode keeps no media, no output path was given and nobody is at the
@@ -556,7 +569,7 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, va
     from ..config import load_config
     _refuse_unsaved_private(bool(out))
     music_backend = _media_plugin("music", "backend")
-    lyr = Path(lyrics).read_text(encoding="utf-8") if lyrics else None
+    lyr = _lyrics_text(lyrics) if lyrics else None
     kwargs = {k: v for k, v in
               (("seed", seed), ("steps", steps), ("cfg", cfg), ("shift", shift),
                ("sampler_name", sampler), ("lyrics_strength", lyrics_strength))

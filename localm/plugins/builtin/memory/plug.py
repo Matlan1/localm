@@ -46,6 +46,7 @@ from typing import Annotated, Literal, NamedTuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from localm import textfile
 from localm.cancellation import Cancelled
 
 _router = APIRouter()
@@ -387,7 +388,10 @@ def _read_memory() -> str:
     if not p.is_file():
         return ""
     try:
-        return p.read_text(encoding="utf-8")
+        loaded = textfile.load(p.read_bytes())
+        if loaded is None:
+            raise OSError(f"{p} is not a text file")
+        return textfile.line_feeds(loaded.text)
     except OSError as e:
         from localm.debuglog import logger
         logger.warning(

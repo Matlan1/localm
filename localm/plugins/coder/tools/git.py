@@ -17,6 +17,8 @@ import re
 from pathlib import Path
 from typing import IO, Callable, Optional
 
+from localm import textfile
+
 from .. import near_git
 from ..data_guard import real_local
 from .base import (
@@ -472,6 +474,15 @@ PRIVATE_PROJECT_PATHS = (
 )
 
 
+def _ignore_file_text(path: Path) -> Optional[str]:
+    """The characters of the ignore file *path*, "" when there is none, None when it is
+    in an encoding git does not read (UTF-16) or is no text. Raises OSError."""
+    loaded = textfile.load(path.read_bytes() if path.exists() else b"")
+    if loaded is None or loaded.codec.startswith("utf-16"):
+        return None
+    return loaded.text
+
+
 def ensure_private_state_ignored(project: Path) -> None:
     """Make git ignore localm's own session files in *project*.
 
@@ -487,14 +498,16 @@ def ensure_private_state_ignored(project: Path) -> None:
         wanted.append("/" + name + ("/" if name == "sessions" else ""))
     ignore = folder / ".gitignore"
     folder.mkdir(parents=True, exist_ok=True)
-    text = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
+    text = _ignore_file_text(ignore)
+    if text is None:
+        raise OSError(f"git cannot read {ignore}: it is not saved as UTF-8 or ANSI text")
     have = {line.strip() for line in text.splitlines()}
     missing = [w for w in wanted if w not in have]
     if not missing:
         return
     sep = "" if (not text or text.endswith("\n")) else "\n"
-    with ignore.open("a", encoding="utf-8", newline="") as fh:
-        fh.write(sep + "".join(m + "\n" for m in missing))
+    with ignore.open("ab") as fh:
+        fh.write((sep + "".join(m + "\n" for m in missing)).encode("utf-8"))
 
 
 def _unstage_private(cwd: Path) -> Optional[str]:
@@ -722,15 +735,14 @@ def _ensure_locally_ignored(repo: Path, rel: str) -> None:
         return
     exclude = repo / ".git" / "info" / "exclude"
     try:
-        existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-        if rel in existing.splitlines():
+        existing = _ignore_file_text(exclude)
+        # A file git cannot read either is left as it is.
+        if existing is None or rel in existing.splitlines():
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)
         sep = "" if (not existing or existing.endswith("\n")) else "\n"
-        exclude.write_text(
-            f"{existing}{sep}# added by localm coder parallel dispatch\n{rel}\n",
-            encoding="utf-8",
-        )
+        with exclude.open("ab") as fh:
+            fh.write(f"{sep}# added by localm coder parallel dispatch\n{rel}\n".encode())
     except OSError:
         # Cosmetic only: without this the child worktree merely shows as untracked
         # in the user's git status. Never worth failing a dispatch over.
