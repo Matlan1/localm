@@ -1696,7 +1696,7 @@ class _LoopMixin:
                     in_view = [m.get("content") for m in self._messages if m.get("role") == "user"]
                     match = max((response_similarity(fp, prev_fp)
                                  for prev_fp, prev_sig, _ in history if prev_sig == sig), default=0.0)
-                    if (match >= _REPEAT_SIMILARITY and sig and sig not in self._asked_again
+                    if (match >= _REPEAT_SIMILARITY and sig not in self._asked_again
                             and not any(prev_sig == sig and (answer is None or answer in in_view)
                                         for _, prev_sig, answer in history)):
                         self._asked_again.add(sig)
