@@ -560,7 +560,7 @@ class SessionTests:
     def keep(self, rel: str, held: Optional[bytes] = None, was: Optional[dict] = None) -> None:
         """Keep what the file *rel* holds, *held* when it is read already, with its size and time: those in *was*, else the
         present ones. The write tools call it before they change a file."""
-        path, state = Path(os.path.normpath(self.cwd / rel)), {} if was is None else was
+        path, state = near_path(os.path.normpath(self.cwd / rel)), {} if was is None else was
         with contextlib.suppress(OSError, ValueError):       # it is not there, or not in the project
             rel = path.relative_to(os.path.normpath(self.cwd)).as_posix()
             if was is None:
@@ -1266,7 +1266,7 @@ def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]
     def text_of(rel: str) -> str:
         if rel not in texts:
             try:
-                with open(cwd / rel, encoding="utf-8", errors="replace") as handle:
+                with near_path(cwd / rel).open(encoding="utf-8", errors="replace") as handle:
                     texts[rel] = handle.read()
             except OSError:
                 texts[rel] = ""

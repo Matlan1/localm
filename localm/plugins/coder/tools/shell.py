@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Union
 
 from localm.pathsafe import is_unc_or_device_path
-from ..data_guard import near_path
+from ..data_guard import allowed_shares, follow_links, near_path
 from .. import languages
 from ..languages.getting import comes_from
 from ..pyenv import find_any_python, find_project_python
@@ -1696,6 +1696,8 @@ def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
     def check(folder: Path, word: str) -> None:
         place = re.sub(r"[/\\]?\.\.\.$", "", word.split("::")[0]) or "."
         named = os.path.abspath(folder / place)
+        if not is_unc_or_device_path(word) and follow_links(named, str(cwd), allowed_shares(named))[0] is None:
+            raise ValueError(f"The test path '{word}' leads to another computer and is not read.")
         if place.startswith("..") or is_unc_or_device_path(word) or os.path.exists(named):
             _project_path(cwd, named, word)
 
