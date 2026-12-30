@@ -6562,16 +6562,28 @@ def cards_env(cards: list, gpus: list, maker: Optional[str] = None) -> Optional[
     return env
 
 
-def comfy_env(config: Optional[dict] = None) -> Optional[dict]:
+def comfy_env(config: Optional[dict] = None, *, names: Optional[list] = None) -> Optional[dict]:
     """The environment that shows a ComfyUI only the cards of :func:`visible_device_order`, None
-    when no device should be named."""
+    when no device should be named. *names*, when given, receives what LocaLM calls each of them, in that order:
+    ``GPU 2 (RTX A4000)``, the name alone where the card has no number in the settings."""
     from localm.config import load_config
     cfg = config if config is not None else load_config()
     if not _device_choice_configured(cfg):
         return None
     devices = listed_gpus()
     order = visible_device_order(cfg, gpus=devices)
-    return cards_env(order, devices) if order else None
+    env = cards_env(order, devices) if order else None
+    if env is not None and names is not None:
+        names[:] = _in_the_settings([g for i in order or () for g in devices if g.get("index") == i])
+    return env
+
+
+def _in_the_settings(cards: list) -> list:
+    """What LocaLM calls each of *cards*, entries of a ``list_gpus`` reading, by its number in the settings."""
+    natives = native_gpu_devices() or [] if _native_gpu_index_space_is_opaque() else None
+    shown = [card if natives is None else _same_card(card, natives) for card in cards]
+    return [str(card.get("name")) if entry is None else card_names([{"index": entry["index"], "name": card.get("name")}])
+            for card, entry in zip(cards, shown, strict=True)]
 
 
 @dataclass(frozen=True)

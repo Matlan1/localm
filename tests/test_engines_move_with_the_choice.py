@@ -532,7 +532,8 @@ def test_a_comfyui_of_a_localm_that_has_ended_moves_too(comfy, choose, monkeypat
     monkeypatch.setattr(comfy_client, "_launched_choice", {})
     monkeypatch.setattr(comfy_client, "spawned_pid", lambda u: held.get(u))
     monkeypatch.setattr(comfy_client, "_remember_spawned", lambda u, proc: held.update({u: proc}))
-    record = {"api_url": comfy.url, "pid": 7, "cards": card_use.choice()}
+    record = {"api_url": comfy.url, "pid": 7, "cards": card_use.choice(), "names": ["GPU 0 (A4000)"]}
+    monkeypatch.setattr(comfy_client, "_launched_names", {comfy.url: ["GPU 5 (of an earlier one)"]})
     monkeypatch.setattr(rec, "read_record", lambda u: record)
     monkeypatch.setattr(rec, "owner_alive", lambda r: alive)
     monkeypatch.setattr(rec, "adopt", lambda r: (state, 7 if state == rec.MATCH else None))
@@ -541,6 +542,7 @@ def test_a_comfyui_of_a_localm_that_has_ended_moves_too(comfy, choose, monkeypat
     choose(main_gpu_index=1)
     comfy.ensure()
     assert comfy.done == (["stop", "start"] if moves else [])
+    assert not moves or comfy_client.shown_card_names(comfy.url) == ["GPU 0 (A4000)"]
 
 
 @pytest.mark.parametrize("cards", [("split", (0, 2), (3, 1)), ("main", (1, "GPU-a")), ("split", ((0, "GPU-a"), 2), ()), (), None])

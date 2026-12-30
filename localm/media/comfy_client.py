@@ -325,7 +325,8 @@ def resolve_media_placement(config: Optional[dict], api_url: str):
     # card, declines with a stated reason, never a graph ComfyUI would reject.
     cap = probe_placement_capability(api_url)
     plan = plan_media_placement(cfg, gpu_options=cap.gpu_options) if cap.available else None
-    return plan, media_split_notice(cfg, placement=plan, capability=cap)
+    return plan, media_split_notice(cfg, placement=plan, capability=cap,
+                                    names=shown_card_names(api_url) if plan else ())
 
 
 # ---------------------------------------------------------------------------
@@ -1299,10 +1300,10 @@ _LAUNCHER_READ_BYTES = 256 * 1024
 _COMMENT_LINE = re.compile(r"\s*(#|::|@?rem\b)", re.I)
 
 
-def _names_a_card(launch_cmd: str, workdir: Optional[str]) -> bool:
+def _names_a_card(launch_cmd: str, workdir: Optional[str],
+                  ways: tuple = ("--cuda-device", "--default-device", "CUDA_VISIBLE_DEVICES")) -> bool:
     """Whether the start command of a ComfyUI, or a script it starts (a path of its own or in
-    *workdir*), names a card for it outside comment lines: ``--cuda-device``, ``--default-device`` or
-    CUDA_VISIBLE_DEVICES."""
+    *workdir*), names a card for it outside comment lines, in one of the *ways*."""
     import shlex
 
     from localm.debuglog import logger
@@ -1320,7 +1321,7 @@ def _names_a_card(launch_cmd: str, workdir: Optional[str]) -> bool:
                 text += "\n".join(line for line in script.splitlines() if not _COMMENT_LINE.match(line))
             except OSError as e:
                 logger.debug("the ComfyUI start script %s could not be read: %s", word, e)
-    return any(name in text for name in ("--cuda-device", "--default-device", "CUDA_VISIBLE_DEVICES"))
+    return any(name in text for name in ways)
 
 
 # Common ComfyUI launcher scripts, in priority order. A user's own
@@ -1491,7 +1492,7 @@ def _discover():
     return discover
 
 
-def comfy_child_env(cfg: Optional[dict] = None) -> dict:
+def comfy_child_env(cfg: Optional[dict] = None, *, names: Optional[list] = None) -> dict:
     """The environment for a ComfyUI process localm SPAWNS. Starts from the AMD/ROCm
     launch env (or the inherited env), and layers on three things when they apply:
 
@@ -1507,12 +1508,13 @@ def comfy_child_env(cfg: Optional[dict] = None) -> dict:
       ``CUDA_VISIBLE_DEVICES`` itself.
 
     Every card stays visible when the user configured no split and no main GPU, or when no
-    torch-visible device can be named honestly. Never writes anything to disk."""
+    torch-visible device can be named honestly. *names*, when given, receives the names of the cards it is
+    shown (``discover.comfy_env``). Never writes anything to disk."""
     base = _amd_rocm_launch_env()
 
     shown = None
     try:
-        shown = _discover().comfy_env(cfg)
+        shown = _discover().comfy_env(cfg, names=names)
     except Exception as e:
         # Do NOT silently spawn with no device: the swap gate reads combined free
         # VRAM while the model lands on one card. The launch is not failed over it -
@@ -2473,6 +2475,18 @@ def push_not_running(job, said: str) -> None:
 # api_url -> the choice of cards (card_use.choice) the ComfyUI launched there by this process has, None
 # when its start command names a card itself.
 _launched_choice: dict[str, Optional[tuple]] = {}
+# api_url -> what LocaLM calls each card that ComfyUI was shown, in the order it counts them.
+_launched_names: dict[str, list] = {}
+
+
+def shown_card_names(api_url: str) -> list:
+    """What LocaLM calls each card the ComfyUI at *api_url* counts, in its order (``gpu:0`` first), as they were when a
+    LocaLM process started it. [] for one LocaLM did not start, and where it is not known."""
+    from localm.media import comfy_launch_record as rec
+    if spawned_pid(api_url) is not None and api_url in _launched_names:
+        return list(_launched_names[api_url])
+    record = rec.read_record(api_url)
+    return list(record.get("names") or []) if record is not None and rec.adopt(record)[0] == rec.MATCH else []
 
 
 def _cards_moved(api_url: str) -> bool:
@@ -2495,6 +2509,7 @@ def _cards_moved(api_url: str) -> bool:
             return False
         _remember_spawned(api_url, handle)
         _launched_choice[api_url] = since
+        _launched_names[api_url] = list(record.get("names") or [])
     return True
 
 
@@ -2813,9 +2828,14 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     began = _t.time()
     from localm import card_use
     try:
-        _launched_choice[api_url] = None if _names_a_card(launch_cmd, workdir) else card_use.choice()
+        names: list = []
+        own_card = _names_a_card(launch_cmd, workdir)
+        _launched_choice[api_url] = None if own_card else card_use.choice()
+        child_env = comfy_child_env(cfg, names=names)
+        reorders = own_card or _names_a_card(launch_cmd, workdir, ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"))
+        _launched_names[api_url] = [] if reorders else names
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
-                         env=comfy_child_env(cfg),
+                         env=child_env,
                          stdout=launch_out,
                          stderr=subprocess.STDOUT,
                          **_popen_kw)
@@ -2823,7 +2843,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         from localm.media import comfy_launch_record
         _proc_pid = getattr(proc, "pid", None)
         _record_outcomes[api_url] = (
-            _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid, _launched_choice[api_url]))
+            _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid, _launched_choice[api_url],
+                                                         _launched_names[api_url]))
         def _ended() -> Optional[ComfyNotRunning]:
             """Why ComfyUI cannot come up when its start file has stopped, else None. Code 0 and a
             start file that left a program running say nothing: ComfyUI may still come up."""
