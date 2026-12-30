@@ -27,9 +27,7 @@ def cards(monkeypatch):
     """``cards(free per card in GB, uuids=True, **choice)``: a computer with these equal cards."""
     monkeypatch.setattr(card_use, "_entered", False)
     monkeypatch.setattr(_hf_worker, "_CARDS", None)
-    modules = dict(sys.modules)
-    modules.pop("torch", None)
-    monkeypatch.setattr(sys, "modules", modules)
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
     for name in (CUDA, HIP):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
