@@ -3219,7 +3219,7 @@ class _ExecutionMixin:
                                    cancel=self._cancel_check,
                                    on_start=self._hook_status(interactive),
                                    permit=self._hook_permit(interactive),
-                                   project_dir=self._hook_project_dir(hooks))
+                                   project_dir=self._hook_project_dir(hooks), plan_mode=self.plan_mode)
         if reason is None:
             return None
         from localm.textguard import compose, untrusted_span
@@ -3249,7 +3249,7 @@ class _ExecutionMixin:
                                 cancel=self._cancel_check,
                                 on_start=self._hook_status(interactive),
                                 permit=self._hook_permit(interactive),
-                                project_dir=self._hook_project_dir(hooks))
+                                project_dir=self._hook_project_dir(hooks), plan_mode=self.plan_mode)
         for w in report.warnings:
             _agent.print_warning(w, to_stderr=not interactive)
             self._emit("info", text=w)
