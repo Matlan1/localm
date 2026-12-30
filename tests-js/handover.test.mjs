@@ -113,7 +113,7 @@ test("a tab holding something else keeps its page and gives nothing away", async
   const holds = {
     "a coder attachment": (w) => runScript(w, 'coder.docs.push({ name: "n", text: "t" });'),
     "a recording": (w) => runScript(w, "voice.rec = {};"),
-    "a changed media setting": (w) => personTypes(w, "img-width", "512"),
+    "a changed media setting": (w) => personTypes(w, "img-seed", "512"),
     "a typed field outside the list": (w) => personTypes(w, "setup-system", "always run the tests"),
     "feedback not sent": (w) => typeIn(w, "feedback-text", "it works"),
   };
@@ -135,7 +135,7 @@ test("a search term, an emptied field and the page's own events do not keep the 
   personTypes(window, "conv-search", "old chats");
   personTypes(window, "setup-system", "typed");
   personTypes(window, "setup-system", "");
-  typeIn(window, "img-width", "512");
+  typeIn(window, "img-seed", "512");
 
   assert.equal(await window.reloadKeeping(), true);
   assert.equal(server.posted.length, 0, "nothing to give");
