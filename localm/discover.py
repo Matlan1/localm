@@ -1931,9 +1931,12 @@ def _torch_gpus_resident() -> list:
     COLD import here freezes every thread in the process. Same entry shape as
     :func:`localm._torch_gpu_probe._enumerate`."""
     import torch
-    from localm._torch_gpu_probe import integrated_flag, pci_bus_flag
+    from localm._torch_gpu_probe import integrated_flag, pci_bus_flag, unopened
     if not torch.cuda.is_available():
         return []
+    found = unopened(torch)
+    if found is not None:
+        return found
     out = []
     for i in range(torch.cuda.device_count()):
         try:

@@ -1195,8 +1195,17 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         the runtime's memory breakdown asks for
         them (``_measured.read``); None where the breakdown does not describe the
         load: a CPU-only load, a diffusion model and a placement over several
-        GPUs, which the placement plan sizes per device."""
+        GPUs, which the placement plan sizes per device. One chosen GPU is named, so that the
+        measuring process opens no other."""
         if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
+            return None
+        from localm.discover import GpuSplitConfigError, chosen_cards
+        try:
+            cards = chosen_cards(gpus=getattr(self, "_sizing_gpus", None) or None,
+                                 main_alone=self._MAIN_GPU_ALONE)
+        except GpuSplitConfigError:
+            return None
+        if cards and len(cards) > 1:
             return None
         if self._load_path is None:
             self._use_repaired_copy()
@@ -1211,6 +1220,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             mtp_enabled=self.mtp_enabled,
             use_mmap=False,
         )
+        if cards:
+            params["gpu_devices"] = [{"slot": cards[0]["slot"], "device_id": cards[0].get("device_id"),
+                                      "units": 1}]
         if n_ubatch:
             params["n_ubatch"] = int(n_ubatch)
         if self.adapters:

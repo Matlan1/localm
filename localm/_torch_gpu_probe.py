@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import sys
+from typing import Optional
 
 
 def integrated_flag(torch, index: int):
@@ -48,6 +49,18 @@ def pci_bus_flag(torch, index: int):
     return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def unopened(torch) -> Optional[list]:
+    """The entries of a CUDA build of *torch* from ``nvidia_look.cards``, which opens no card; None on
+    another build, or when that does not answer for every device torch counts."""
+    if not getattr(torch.version, "cuda", None):
+        return None
+    from localm import nvidia_look
+    found = nvidia_look.cards()
+    if found is None or len(found) != torch.cuda.device_count():
+        return None
+    return [{k: c[k] for k in ("index", "name", "total", "free", "integrated", "pci_bus_id")} for c in found]
+
+
 def _enumerate() -> list:
     """torch's CUDA/HIP device list, or [] when torch cannot answer.
 
@@ -58,6 +71,9 @@ def _enumerate() -> list:
     import torch
     if not torch.cuda.is_available():
         return []
+    found = unopened(torch)
+    if found is not None:
+        return found
     out = []
     for i in range(torch.cuda.device_count()):
         try:

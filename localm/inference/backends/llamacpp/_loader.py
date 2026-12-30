@@ -1122,6 +1122,9 @@ def native_device_inventory() -> Optional[list]:
     (``"0000:2d:00.0"``), present only when the build exports that call and
     the backend knows the id.
 
+    The devices of a CUDA build are read through ``nvidia_look.cards`` where that answers, which opens
+    no card; every other device is opened to be asked for its memory and its id.
+
     Calls ``load_lib()`` and per-device native queries IN-PROCESS: the memory
     query shares ``gpu_memory()``'s abort risk (see its RISK docstring), so
     call this ONLY from a process whose crash is acceptable - in practice the
@@ -1157,6 +1160,7 @@ def native_device_inventory() -> Optional[list]:
         n = int(cnt())
     except Exception:
         return None
+    unopened: Optional[dict] = None
     for i in range(n):
         try:
             dev = get(i)
@@ -1172,6 +1176,15 @@ def native_device_inventory() -> Optional[list]:
                     desc = raw_d.decode("utf-8", "replace") if raw_d else ""
                 except Exception:
                     desc = ""   # optional nicety - the name below still identifies it
+            if name.startswith("CUDA"):
+                if unopened is None:
+                    from localm import nvidia_look
+                    unopened = {f"CUDA{c['index']}": c for c in nvidia_look.cards() or []}
+                card = unopened.get(name)
+                if card is not None:
+                    out.append({"index": len(out), "name": name, "description": desc, "type": dev_type,
+                                "free": card["free"], "total": card["total"], "device_id": card["device_id"]})
+                    continue
             free = total = 0
             if mem_fn is not None:
                 try:
