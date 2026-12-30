@@ -220,7 +220,8 @@ function _movedNode() {
   const gone = _setup.moved.filter((x) => "missing" in x), other = _setup.moved.filter((x) => !("missing" in x));
   if (gone.length) {
     card.append(el("h4", "", tn("gpuMissing.some.title", gone.length)),
-      el("p", "load-notice-reason", tn("gpuMissing.some.text", gone.length, { cards: _list(gone.map(_goneCard)) })));
+      el("p", "load-notice-reason", tn("gpuMissing.some.text", gone.length, {
+        cards: _list(gone.map(_goneCard)), others: _list((_setup.others || []).map((n) => `GPU ${n}`)) })));
   }
   if (other.length) {
     card.append(el("h4", "", t("gpuMoved.title")), ...other.map((x) => el("p", "load-notice-reason",
@@ -244,7 +245,8 @@ function _missingNode() {
   card.append(el("h4", "", tn("gpuMissing.title", gone.length)), el("p", "load-notice-reason",
     tn("gpuMissing.text", gone.length, { cards: _list(gone.map(_goneCard)) })));
   if (there.length === 1) {
-    actions.appendChild(_button("useCard", t("gpuMissing.useOne", { card: _thereCard(there[0]) }), "btn-primary",
+    actions.appendChild(_button("useCard", t("gpuMissing.useOne", {
+      card: `GPU ${there[0].number}${there[0].name ? ` (${there[0].name})` : ""}` }), "btn-primary",
       () => there[0].number));
   } else {
     if (there.length) {

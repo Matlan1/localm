@@ -3269,7 +3269,7 @@ def missing_cards_refusal() -> Optional[str]:
 
 
 def gpu_choice_lines() -> list:
-    """What a terminal says about GPU numbers that changed, once (:func:`settle_gpu_choice`)."""
+    """What a terminal says about chosen GPUs that changed or are missing, once (:func:`settle_gpu_choice`)."""
     settle_gpu_choice()
     return gpu_choice.lines()
 

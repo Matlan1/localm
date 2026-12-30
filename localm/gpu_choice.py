@@ -140,6 +140,13 @@ def missing(cfg: Optional[dict] = None) -> tuple[list, bool]:
     return found, len(found) == len(counts)
 
 
+def others(cfg: Optional[dict] = None) -> list:
+    """The numbers of the ticked cards that are there."""
+    cfg = cfg or config.load_config()
+    gone = {x["number"] for x in _state(cfg).get("news", []) if "missing" in x}
+    return [n for n in cfg.get("gpu_split_indices") or [] if n not in gone]
+
+
 def card_text(news: dict) -> str:
     """The missing card of *news* by its name and its last number: ``RTX A4000 (GPU 2)``."""
     return f"{news['card']} (GPU {news['missing']})" if news["card"] else f"GPU {news['missing']}"

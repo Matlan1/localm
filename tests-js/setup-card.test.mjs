@@ -459,8 +459,8 @@ test("without any chosen card the page offers another one or all, and starts not
 test("a single card that is there is offered by its name, none leaves the way to all", async () => {
   const one = await page(quiet({ moved: [...GONE, { number: 4, card: "", missing: 4 }], choose: THERE.slice(0, 1) }));
   assert.match(one.box().textContent, /^Your chosen graphics cards are missing.*your RTX A4000 \(GPU 1\) and GPU 4 and cannot find them\./);
-  assert.deepEqual(buttons(one.box()), ["Use GPU 0: RTX 4090 (24 GB)"]);
-  await one.press("Use GPU 0: RTX 4090 (24 GB)");
+  assert.deepEqual(buttons(one.box()), ["Use GPU 0 (RTX 4090)"]);
+  await one.press("Use GPU 0 (RTX 4090)");
   assert.deepEqual(one.posts, [{ card: 0 }]);
   assert.deepEqual(buttons((await page(quiet({ moved: GONE, choose: [] }))).box()), ["Use all cards"]);
 });
@@ -474,8 +474,8 @@ test("a choice that cannot be saved is said, and the notice stays", async () => 
 });
 
 test("one of several chosen cards is missing: said once, with OK", async () => {
-  const p = await page(quiet({ moved: [...GONE, { number: 0, card: "RTX 3060", before: 1 }], choose: null }));
-  assert.match(p.box().textContent, /^One of your chosen graphics cards is missing.*your RTX A4000 \(GPU 1\) and goes on with the others.*other numbers now/);
+  const p = await page(quiet({ moved: [...GONE, { number: 0, card: "RTX 3060", before: 1 }], choose: null, others: [0, 3] }));
+  assert.match(p.box().textContent, /^One of your chosen graphics cards is missing.*your RTX A4000 \(GPU 1\) and goes on with the others you chose: GPU 0 and GPU 3\..*other numbers now/);
   assert.deepEqual(buttons(p.box()), ["OK"]);
   await p.press("OK");
   assert.deepEqual(p.posts, [{ moved: true }]);

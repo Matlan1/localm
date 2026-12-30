@@ -208,8 +208,8 @@ def test_the_terminal_says_it_once_and_the_page_until_it_is_read(pc):
     assert discover.gpu_choice_lines() == [] and len(gpu_choice.unseen()) == 1
     pc.cards = {0: C, 1: A}
     gpu_choice._settled = None
-    assert discover.gpu_choice_lines() == [f"Your graphics cards have other numbers now. GPU 0 is your {C} now and "
-                                 f"was your {B}. Main GPU and Split across GPUs choose the card."]
+    assert discover.gpu_choice_lines() == [
+        f"Your chosen graphics card is missing: {B} (GPU 0). When it is back, LocaLM uses it again."]
 
 
 def test_a_load_uses_the_number_the_card_has_now(pc):
@@ -258,7 +258,7 @@ def test_the_other_chosen_cards_go_on_without_the_missing_one(pc):
     pc.cards = {0: A, 1: B}
     gpu_choice._settled = None
     assert discover.missing_cards_refusal() is None
-    assert gpu_choice.unseen() == [{"number": 2, "card": C, "missing": 2}]
+    assert gpu_choice.unseen() == [{"number": 2, "card": C, "missing": 2}] and gpu_choice.others() == [1]
     assert discover.gpu_choice_lines() == [
         f"Your chosen graphics card is missing: {C} (GPU 2). When it is back, LocaLM uses it again."]
     gpu_choice.answer()
@@ -288,6 +288,21 @@ def test_another_card_or_every_card_in_place_of_the_missing_ones(pc, settings, n
     gpu_choice.choose(number)
     assert pc.start() == (main, split, []) and config.load_config()["gpu_split_ratios"] is None
     assert discover.missing_cards_refusal() is None
+
+
+@pytest.mark.parametrize("settings, key", [
+    (dict(main_gpu_index=1), "main_gpu_index"), (dict(gpu_split_indices=[1], main_gpu_index=0), "gpu_split_indices")])
+def test_the_terminal_names_the_commands_that_choose_another_card(pc, settings, key):
+    from localm.cli import missing_cards
+    pc.save(**settings)
+    assert missing_cards.lines() == [] and missing_cards.commands() == ""
+    pc.cards, pc.runtime = {0: A}, ["another"]
+    said = (f"Use another card: localm config {key} <number> (localm gpus lists them). "
+            f'Use all cards: localm config {key} ""')
+    assert missing_cards.lines() == [
+        f"Your chosen graphics card is missing: {B} (GPU 1). When it is back, LocaLM uses it again.", said]
+    assert missing_cards.lines() == [] and missing_cards.commands() == said
+    assert settings_schema.validate_update({key: ""}) == {key: None}
 
 
 @pytest.mark.parametrize("path, said", [("/v1/chat/completions", "error"), ("/api/models/load", "detail")])

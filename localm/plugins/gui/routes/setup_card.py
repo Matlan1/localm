@@ -144,9 +144,9 @@ def register(app: FastAPI, ctx) -> None:
     @app.get("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.MODELS_READ))])
     async def setup_card_state(request: Request):
         """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last, moved,
-        comparing, choose}``. While ``comparing``, ``moved`` may still get news. ``choose`` (owner only)
+        comparing, choose, others}``. While ``comparing``, ``moved`` may still get news. ``choose`` (owner only)
         has the cards that are there (``discover.cards_to_choose``) while every chosen one is missing,
-        else it is null.
+        else it is null. ``others``: the numbers of the ticked cards that are there.
         ``judged`` is False until the cards and parts were looked at, in the background;
         ``ends`` (what a restart would end) is the owner's only."""
         def answer() -> dict:
@@ -159,7 +159,7 @@ def register(app: FastAPI, ctx) -> None:
                 last = {**last, "detail": show(last["detail"])}
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
             gone = owner and gpu_choice.missing()[1]
-            return {"choose": discover.cards_to_choose() if gone else None,
+            return {"choose": discover.cards_to_choose() if gone else None, "others": gpu_choice.others(),
                     "owner": owner, "judged": found is not None, "comparing": comparing,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
                     "driver": seen.get("driver", ""), "moved": gpu_choice.unseen() if owner else [],
