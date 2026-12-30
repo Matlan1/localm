@@ -470,8 +470,8 @@ def test_the_hold_does_not_change_windows(linux, drm, monkeypatch):
     assert sysstats._gpu_util_current() == 42.0
 
 
-def test_nvidia_smi_load_still_wins_where_it_answers(linux, drm, monkeypatch):
-    amd(drm, busy=42)
+def test_nvidia_smi_load_still_wins_over_graphics_inside_the_processor(linux, drm, monkeypatch):
+    amd_apu(drm, busy=42)
     import subprocess
     done = MagicMock(returncode=0, stdout="17\n")
     monkeypatch.setattr(subprocess, "run", MagicMock(return_value=done))
@@ -487,7 +487,7 @@ def test_per_card_loads_are_read_even_where_nvidia_smi_answers(linux, drm, monke
     monkeypatch.setattr(subprocess, "run", MagicMock(return_value=done))
     monkeypatch.setattr(sysprog, "require", lambda name: "/usr/bin/nvidia-smi")
     _probe_load()
-    assert sysstats._gpu_util() == {"gpu": {"percent": 17.0}}
+    assert sysstats._gpu_util() == {"gpu": {"percent": 63.0}}, "the busiest card"
     assert sysstats._card_load(3) == 63.0
 
 

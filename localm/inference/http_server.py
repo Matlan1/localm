@@ -401,41 +401,36 @@ def _loaded_gpu_index(name: Optional[str]) -> Optional[int]:
 
 def loaded_card(name: Optional[str]) -> Optional[dict]:
     """``{"index", "name"}`` of the one card loaded model *name* lies on, on a computer with
-    several; None on one card and when it is not recorded. ``name`` is "" when the runtime
-    numbers the cards its own way."""
-    from localm.discover import _native_gpu_index_space_is_opaque, last_known_gpus
+    several; None on one card and when it is not recorded. ``name`` is "" when the runtime or
+    the last reading numbers the cards its own way."""
+    from localm.discover import _native_gpu_index_space_is_opaque, _own_numbering, last_known_gpus
     index, cards = _loaded_gpu_index(name), last_known_gpus()
     if index is None or len(cards) < 2:
         return None
     card = next((g for g in cards if g.get("index") == index), {})
-    return {"index": index, "name": "" if _native_gpu_index_space_is_opaque() else card.get("name") or ""}
+    other = _native_gpu_index_space_is_opaque() or any(_own_numbering(g) for g in cards)
+    return {"index": index, "name": "" if other else card.get("name") or ""}
 
 
 def _loaded_gpu_indices() -> Optional[list]:
-    """Every GPU the loaded chat models lie on, or None when one of them does not say
-    where it lies or none is loaded."""
+    """Every GPU the loaded chat models lie on, [] when all of them lie on the CPU, or
+    None when one of them does not say where it lies or none is loaded."""
     cards: set = set()
     loaded = [e for e in list(_engines.values()) if getattr(e, "loaded", False)]
     for engine in loaded:
         backend = getattr(engine, "_backend", None)
         split = getattr(backend, "applied_gpu_split", None)
+        alone = getattr(backend, "load_gpu_index", None)
+        placement = getattr(engine, "gpu_placement", None)
+        if isinstance(placement, dict) and placement.get("gpu_layers_offloaded") == 0:
+            continue
         if isinstance(split, dict):
             cards.update(d["index"] for d in split["devices"])
-        elif type(getattr(backend, "load_gpu_index", None)) is int:
-            cards.add(backend.load_gpu_index)
+        elif type(alone) is int:
+            cards.add(alone)
         else:
             return None
-    return sorted(cards) or None
-
-
-def _peer_on_gpus(peer: dict, gpus: set) -> bool:
-    """Whether the models of *peer* (another instance's :func:`_gpu_status`) may lie on one of
-    *gpus*. A peer that names no list is judged by its ``gpu_index``, one that names
-    neither may."""
-    cards = peer.get("gpu_indices")
-    if isinstance(cards, list) and cards:
-        return not gpus.isdisjoint(c for c in cards if type(c) is int)
-    return peer.get("gpu_index") is None or peer.get("gpu_index") in gpus
+    return sorted(cards) if loaded else None
 
 
 def _loaded_model_identities() -> list:
@@ -462,7 +457,8 @@ def _gpu_status() -> Optional[dict]:
     ``{instance_id, pid, port, host, scheme, root_dir, model, models,
     vram_estimate_bytes, gpu_index, gpu_indices, media}``: ``gpu_index`` the card of the
     active model or the main one, ``gpu_indices`` every card the loaded models lie on (all this
-    instance may load on when a model does not say where it lies). None when this instance does not
+    instance may load on when a model does not say where it lies, ``gpu_index`` alone when they
+    lie on the CPU). None when this instance does not
     coordinate (``_gpu_coord`` unset: a plain test app or an ``--isolated`` run).
 
     Blocking: sizes the loaded model files and may probe the GPU driver for the
@@ -482,6 +478,9 @@ def _gpu_status() -> Optional[dict]:
         gpu_index = _loaded_gpu_index(model)
         if gpu_index is None:
             gpu_index = _current_gpu_index()
+        cards = _loaded_gpu_indices()
+        if cards is None:
+            cards = sorted(_load_gpu_indices(gpus=[]))
         return {
             "instance_id": coord["instance_id"],
             "pid": _os.getpid(),
@@ -493,7 +492,7 @@ def _gpu_status() -> Optional[dict]:
             "models": _loaded_model_identities(),
             "vram_estimate_bytes": vram_bytes,
             "gpu_index": gpu_index,
-            "gpu_indices": _loaded_gpu_indices() or sorted(_load_gpu_indices()),
+            "gpu_indices": cards or [gpu_index],
             "media": loaded_native_media_runtimes(),
         }
     except Exception as e:
@@ -502,13 +501,14 @@ def _gpu_status() -> Optional[dict]:
         return None
 
 
-def _load_gpu_indices() -> set:
+def _load_gpu_indices(gpus: Optional[list] = None) -> set:
     """Every device whose free VRAM this instance's next model load can actually
     USE - the whole configured split when one resolves to 2+ devices, else the
     GPUs llama.cpp's default split spreads a GGUF load over
     (``discover.implicit_split_gpus`` on the last reading, the devices
     ``_switch_probe_vram`` sums), else the one device ``_current_gpu_index``
-    names. Never probes beyond ``resolve_gpu_split``'s own reading.
+    names. Never probes beyond ``resolve_gpu_split``'s own reading, which *gpus* replaces
+    ([]: the configured numbers are taken unchecked, without a probe).
 
     NOT ``{_current_gpu_index()}``: that is an IDENTITY answer ("which one device
     is primary"), and resolve_main_gpu_index(None) returns 0 for an unconfigured
@@ -524,7 +524,7 @@ def _load_gpu_indices() -> set:
         from localm.discover import implicit_split_gpus, llama_settings, resolve_gpu_split
         cfg = llama_settings(load_config())
         pairs = resolve_gpu_split(cfg.get("gpu_split_indices"),
-                                  cfg.get("gpu_split_ratios"))
+                                  cfg.get("gpu_split_ratios"), gpus=gpus)
         if len(pairs) >= 2:
             return {idx for idx, _ratio in pairs}
         kept = implicit_split_gpus(cfg)
@@ -599,7 +599,7 @@ def _attempt_cooperative_unload(*, needed_bytes: Optional[int] = None,
     if asked is not None:
         holders = [p for p in holders if p.get("instance_id") not in asked]
     my_gpus = _load_gpu_indices()
-    holders = [p for p in holders if _peer_on_gpus(p, my_gpus)]
+    holders = [p for p in holders if gpu_registry.lies_on(p, my_gpus)]
     if not holders:
         return False
 
@@ -2321,7 +2321,7 @@ def _peer_model_names() -> list:
         return []
     my_gpus = _load_gpu_indices()
     return [f"'{peer.get('model')}' (port {peer.get('port')})" for peer in peers
-            if peer.get("model") and _peer_on_gpus(peer, my_gpus)]
+            if peer.get("model") and gpu_registry.lies_on(peer, my_gpus)]
 
 
 def _same_model_peer_names(name: str) -> list:
@@ -2767,7 +2767,7 @@ def _peer_vram_holds() -> Optional[list]:
     for peer in peers:
         if not peer.get("model"):
             continue
-        if not _peer_on_gpus(peer, my_gpus):
+        if not gpu_registry.lies_on(peer, my_gpus):
             continue
         estimate = peer.get("vram_estimate_bytes")
         out.append(estimate if type(estimate) is int and estimate > 0 else 0)

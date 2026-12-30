@@ -1177,13 +1177,14 @@ _GPU_UTIL_HOLD_S = 60.0                  # Linux: how long the last figure stand
                                          # source stops answering
 
 
-def _linux_gpu_load() -> tuple:
+def _linux_gpu_load(inside: bool) -> tuple:
     """``(busiest card's load or None, {bus number: load})`` of the Linux cards,
-    from the drivers' own files (:mod:`localm.linux_gpus`). Never raises."""
+    from the drivers' own files (:mod:`localm.linux_gpus`). With *inside* False the graphics
+    inside the processor are left out of the first part. Never raises."""
     try:
         from localm import discover, linux_gpus
         cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), memory=False)
-        return linux_gpus.whole_machine_load(cards), linux_gpus.card_loads(cards)
+        return linux_gpus.whole_machine_load(cards, inside=inside), linux_gpus.card_loads(cards)
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("_gpu_util: the Linux driver files could not be read (%s: %s)",
@@ -1269,7 +1270,7 @@ def _gpu_util_probe() -> None:
     except Exception:
         pass
     if sys.platform.startswith("linux"):
-        driver_pct, driver_loads = _linux_gpu_load()
+        driver_pct, driver_loads = _linux_gpu_load(inside=not every)
         loads = {**driver_loads, **(loads or {})}
         if driver_pct is not None:
             every.append(driver_pct)

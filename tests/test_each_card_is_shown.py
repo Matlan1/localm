@@ -9,7 +9,7 @@ import pytest
 
 from localm import discover, sysprog, sysstats
 from localm.inference import http_server as hs
-from tests.test_linux_gpus import GB, amd
+from tests.test_linux_gpus import GB, amd, amd_apu
 from tests.test_linux_stats import _probe_load, drm, linux  # noqa: F401
 
 SMI = "00000000:41:00.0, 3\n00000000:42:00.0, 80\n00000000:43:00.0, [N/A]\n"
@@ -58,6 +58,24 @@ def test_a_card_of_another_maker_is_shown_beside_the_nvidia_card(linux, drm, mon
     assert other["name"]
 
 
+def test_the_load_of_graphics_inside_the_processor_does_not_replace_the_card_s(linux, drm, monkeypatch):  # noqa: F811
+    amd_apu(drm, 1, "0000:05:00.0", busy=73)
+    _probe_load()
+    assert sysstats._gpu_util() == {"gpu": {"percent": 73.0}}, "the only graphics of the computer"
+    _smi_says(monkeypatch, "00000000:41:00.0, 5\n")
+    _probe_load()
+    assert sysstats._gpu_util() == {"gpu": {"percent": 5.0}}
+
+
+def test_the_page_is_sent_a_change_of_one_card_s_load():
+    from localm.livefeed import display_key
+
+    def key(load, name="RTX A4000"):
+        return display_key({"gpu": {"percent": 80}, "vram": {"devices": [{"index": 0, "name": name, "gpu_percent": load}]}})
+    assert key(3) != key(60) and key(3) != key(3, "RTX A5000")
+    assert key(3.1) == key(3.2)
+
+
 def test_graphics_inside_the_processor_get_no_row(linux, monkeypatch):  # noqa: F811
     inside = {"index": 0, "name": "Radeon Graphics", "total": GB, "free": GB, "pci_bus_id": 5, "integrated": True}
     monkeypatch.setattr(discover, "_linux_driver_gpus", lambda *a: [inside])
@@ -81,16 +99,22 @@ def _engine(**backend):
     return SimpleNamespace(loaded=True, _backend=SimpleNamespace(**backend))
 
 
+def _on_the_cpu():
+    return SimpleNamespace(loaded=True, _backend=SimpleNamespace(), gpu_placement={"gpu_layers_offloaded": 0})
+
+
 @pytest.mark.parametrize("engines, cards", [
     ({"a": _engine(applied_gpu_split={"devices": [{"index": 0}, {"index": 2}]}), "b": _engine(load_gpu_index=3)}, [0, 2, 3]),
     ({"a": _engine(load_gpu_index=3), "b": _engine()}, [0, 1, 2, 3]),
+    ({"a": _engine(load_gpu_index=3), "b": _on_the_cpu()}, [3]),
+    ({"b": _on_the_cpu()}, [0]),
     ({}, [0, 1, 2, 3]),
 ])
 def test_another_localm_is_told_every_card_of_the_loaded_models(monkeypatch, engines, cards):
     monkeypatch.setattr(hs, "_engines", engines)
     monkeypatch.setattr(hs, "_gpu_coord", {"instance_id": "me"})
     monkeypatch.setattr(hs, "_current_gpu_index", lambda: 0)
-    monkeypatch.setattr(hs, "_load_gpu_indices", lambda: {0, 1, 2, 3})
+    monkeypatch.setattr(hs, "_load_gpu_indices", lambda gpus=None: {0, 1, 2, 3})
     assert hs._gpu_status()["gpu_indices"] == cards
 
 
@@ -98,7 +122,7 @@ def test_another_localm_is_told_every_card_of_the_loaded_models(monkeypatch, eng
     ({"gpu_index": 0, "gpu_indices": [0, 2]}, True),
     ({"gpu_index": 2, "gpu_indices": [0, 1]}, False),
     ({"gpu_index": 2}, True), ({"gpu_index": 0}, False), ({}, True),
-    ({"gpu_index": 0, "gpu_indices": "2"}, False),
+    ({"gpu_index": 0, "gpu_indices": "2"}, False), ({"gpu_index": 2, "gpu_indices": []}, False),
 ])
 def test_the_other_localm_is_asked_when_it_lies_on_a_card_of_this_load(monkeypatch, peer, may):
     from localm import gpu_registry
@@ -109,6 +133,23 @@ def test_the_other_localm_is_asked_when_it_lies_on_a_card_of_this_load(monkeypat
     assert bool(hs._peer_vram_holds()) is may
 
 
+def test_what_holds_the_card_is_told_for_every_card_of_a_model(monkeypatch):
+    from localm import gpu_registry, vram
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    peer = {"model": "m", "port": 9001, "gpu_index": 0, "gpu_indices": [0, 1]}
+    monkeypatch.setattr(vram, "loaded_native_media_runtimes", lambda: [])
+    monkeypatch.setattr(gpu_registry, "list_gpu_peers", lambda **k: [peer])
+    monkeypatch.setattr(gpu_registry, "own_status", lambda: None)
+    for card, named in ((1, True), (2, False)):
+        monkeypatch.setattr(discover, "resolve_load_gpu_index", lambda *a, _c=card, **k: _c)
+        assert ("port 9001" in VramSizingMixin()._vram_holder_hint()) is named
+        said = SimpleNamespace(push=lambda line: None)
+        settings = {"backend": "native", "vram_estimate_bytes": 9 * GB}
+        assert bool(vram.note_other_vram_holders(
+            said, settings, "image", read_reading=lambda: (GB, True, discover.FREE_SCOPE_DEVICE),
+            gpu_index=card)) is named
+
+
 @pytest.mark.parametrize("cards, own_numbers, shown", [
     (3, False, {"index": 1, "name": "RTX A4000"}), (3, True, {"index": 1, "name": ""}), (1, False, None)])
 def test_the_page_is_told_the_one_card_of_a_model(monkeypatch, cards, own_numbers, shown):
@@ -117,6 +158,13 @@ def test_the_page_is_told_the_one_card_of_a_model(monkeypatch, cards, own_number
     monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: own_numbers)
     assert hs.loaded_card("m") == shown
     assert hs.loaded_card("n") is None
+
+
+def test_no_name_from_a_reading_with_other_numbers(monkeypatch):
+    monkeypatch.setattr(hs, "_engines", {"m": _engine(load_gpu_index=1)})
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
+    monkeypatch.setattr(discover, "last_known_gpus", lambda: [_nvidia(i, numbering="nvidia-smi") for i in range(3)])
+    assert hs.loaded_card("m") == {"index": 1, "name": ""}
 
 
 # --- the terminal and setup ---------------------------------------------------------------------

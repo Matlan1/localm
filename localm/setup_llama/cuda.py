@@ -728,7 +728,7 @@ def check_staged_cuda_runtime(target: Path, allow_no_gpu: bool = False) -> tuple
             "(docker run --gpus all ...), or set LOCALM_ALLOW_NO_GPU=1 to start "
             "without GPU acceleration.",
         ]
-    gpu = info.names or "NVIDIA GPU"
+    gpu = info.gpu_name or "NVIDIA GPU"
     pick = _image_pick(info, line)
     if pick is None or not info.driver_runs(pick.needs):
         other = next((IMAGE_TAG_FOR_LINE[o] for o in IMAGE_TAG_FOR_LINE if o != line

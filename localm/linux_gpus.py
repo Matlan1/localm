@@ -911,7 +911,8 @@ def card_loads(cards: list) -> dict:
     return {bus: c.busy for bus, c in unique_bus_cards(cards).items() if c.busy is not None}
 
 
-def whole_machine_load(cards: list) -> Optional[float]:
-    """The load of the busiest card that reports one, or None."""
-    loads = [c.busy for c in cards if c.busy is not None]
+def whole_machine_load(cards: list, *, inside: bool = True) -> Optional[float]:
+    """The load of the busiest card that reports one, or None. With *inside* False the
+    graphics inside the processor do not count."""
+    loads = [c.busy for c in cards if c.busy is not None and (inside or c.integrated is not True)]
     return max(loads) if loads else None
