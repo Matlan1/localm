@@ -25,13 +25,13 @@ def _noun(hooks) -> str:
     return "Tool hooks and MCP servers"
 
 
-def _show_hooks(hooks, new_only: bool = False) -> None:
+def _show_hooks(hooks, new_only: bool = False, links: bool = True) -> None:
     where = hooks.config_path if hooks.has_commands() else hooks.trust_path.parent
     noun = "Project settings" if new_only else _noun(hooks)
     console.print(f"[bold]{noun}[/bold] in {markup_safe(str(where))}:")
     lines = [] if new_only else [*hooks.describe(), *hooks.describe_mcp(),
-                                 *hooks.describe_project(), *hooks.describe_own(False)]
-    waiting = hooks.describe_own(True)
+                                 *hooks.describe_project(), *hooks.describe_own(False, links)]
+    waiting = hooks.describe_own(True, links)
     for line in lines:
         console.print(f"  {markup_safe(line)}")
     if lines and waiting and not hooks.untrusted():
@@ -40,15 +40,15 @@ def _show_hooks(hooks, new_only: bool = False) -> None:
         console.print(f"  {markup_safe(line)}")
 
 
-def _remember(hooks) -> bool:
-    """Trust *hooks* and record it. Returns True when the record was written;
-    on a failure the hooks stay trusted for this session and the failure is
-    reported."""
+def _remember(hooks, links: bool = True) -> bool:
+    """Trust *hooks* and record it, with *links* the project's links to another computer too.
+    Returns True when the record was written; on a failure the hooks stay trusted for this
+    session and the failure is reported."""
     from ..hook_trust import TrustStoreUnreadable
     try:
-        hooks.remember_trust()
+        hooks.remember_trust(links)
     except (OSError, TrustStoreUnreadable) as e:
-        hooks.trust_for_session()
+        hooks.trust_for_session(links)
         print_warning(f"{_noun(hooks)} are trusted for this session only: the trust "
                       f"record could not be saved ({e}).")
         return False
@@ -118,7 +118,7 @@ def ask_trust(hooks, checks: Sequence[str] = ()) -> str:
     prompt counts as "no". When the rest of the project is trusted or needs no trust, the
     question is about the own items alone."""
     rest = hooks.needs_trust() and not hooks.trusted
-    _show_hooks(hooks, new_only=not rest)
+    _show_hooks(hooks, new_only=not rest, links=False)
     if checks:
         downloads = [line for line in checks if isinstance(line, project_checks.Download)]
         console.print("This project's own checks, run after tasks that change files: "
@@ -148,7 +148,7 @@ def ask_trust(hooks, checks: Sequence[str] = ()) -> str:
         refused = "no MCP server is started"
         if hooks.has_hooks():
             refused += "; calls a pre_tool_use hook checks are refused"
-    if rest and hooks.has_commands() and (hooks.has_project_items() or hooks.own):
+    if rest and hooks.has_commands() and (hooks.has_project_items() or hooks.describe_own(True, False)):
         refused += "; the project settings and files listed are not used"
     verb = "Run them?" if rest and hooks.has_commands() else "Use them?"
     try:
@@ -185,7 +185,9 @@ def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool,
                          ) -> Optional[tuple[bool, bool]]:
     """Settle the project's trust before the session's settings are resolved,
     so the answer covers its ``auto_approve``, ``verify``, ``model`` and
-    ``mode`` and the files the agent reads at startup.
+    ``mode`` and the files the agent reads at startup. Links to another computer
+    are asked about first, by themselves, so that what they hold is part of the
+    question that follows; ``trust_flag`` trusts them too.
 
     Nothing to do when nothing needs trust, it is already trusted, or the
     project config cannot be read (resolving the settings reports that).
@@ -197,51 +199,63 @@ def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool,
     have no answer yet, and the answer covers them: returned as
     ``(run, keep)`` for project_checks.settle, else None. *typed_verify* is the
     check command the person gave."""
+    hooks = _project_hooks(work_dir)
+    if hooks is not None and hooks.links_unanswered():
+        if trust_flag:
+            if _remember(hooks):
+                print_success(f"{_noun(hooks)} in {hooks.trust_path.parent} trusted.")
+        elif can_prompt:
+            ask_links_now(work_dir)
+        hooks = _project_hooks(work_dir)
+    if hooks is None:
+        return None
+    if trust_flag:
+        refused = any(item.record is not None and not hooks.allowed(name)
+                      for name, item in hooks.own.items())
+        if (hooks.unanswered() or refused) and _remember(hooks):
+            print_success(f"{_noun(hooks)} in {hooks.trust_path.parent} trusted.")
+        return None
+    if not can_prompt or not hooks.unanswered(links=False):
+        return None
+    checks = _checks_to_list(hooks, work_dir, typed_verify) if list_checks else []
+    choice = ask_trust(hooks, checks)
+    if choice == "always":
+        if _remember(hooks, links=False):
+            print_success(f"{_noun(hooks)} trusted and remembered until they change.")
+    elif choice == "session":
+        hooks.trust_for_session(links=False)
+        print_info(f"{_noun(hooks)} trusted for this session.")
+    else:
+        hooks.refuse()
+    return (choice != "no", choice == "always") if checks else None
+
+
+def _project_hooks(work_dir):
+    """The ToolHooks of *work_dir*, None also when its config cannot be read."""
     from ..hooks import ToolHooks
     from ..project_config import ProjectConfigUnreadable
     try:
-        hooks = ToolHooks.load(work_dir)
+        return ToolHooks.load(work_dir)
     except ProjectConfigUnreadable:
         return None
-    if hooks is None or not hooks.unanswered():
-        return None
-    reads_more = hooks.links_unanswered()
-    said = None
-    if trust_flag:
-        choice = "always"
-        if _remember(hooks):
-            print_success(f"{_noun(hooks)} in {hooks.trust_path.parent} trusted.")
-    elif not can_prompt:
-        return None
-    else:
-        checks = _checks_to_list(hooks, work_dir, typed_verify) if list_checks else []
-        choice = ask_trust(hooks, checks)
-        if choice == "always":
-            if _remember(hooks):
-                print_success(f"{_noun(hooks)} trusted and remembered until they change.")
-        elif choice == "session":
-            hooks.trust_for_session()
-            print_info(f"{_noun(hooks)} trusted for this session.")
-        else:
-            hooks.refuse()
-        said = (choice != "no", choice == "always") if checks else None
-    if reads_more and choice != "no":
-        # What the links lead to can be read now; what it holds is settled too.
-        return settle_project_trust(
-            work_dir, trust_flag=trust_flag, can_prompt=can_prompt,
-            list_checks=list_checks and said is None, typed_verify=typed_verify) or said
-    return said
+
+
+def ask_links_now(work_dir) -> None:
+    """Ask at the terminal about the links of *work_dir* to another computer and record the
+    answer; an interrupted question counts as no."""
+    from ..display import ask_links
+    from ..hook_trust import answer_links, links_question
+    question = links_question(work_dir)
+    if question is None:
+        return
+    if line := answer_links(work_dir, *(ask_links(question) or (False, False))):
+        print_warning(line)
 
 
 def settle_links(work_dir) -> None:
     """Settle the trust of the project at *work_dir* before any of it is read, when its
     links to another computer have no answer yet."""
-    from ..hooks import ToolHooks
-    from ..project_config import ProjectConfigUnreadable
-    try:
-        hooks = ToolHooks.load(work_dir)
-    except ProjectConfigUnreadable:
-        return
+    hooks = _project_hooks(work_dir)
     if hooks is not None and hooks.links_unanswered():
         settle_project_trust(work_dir, trust_flag=False, can_prompt=True)
 
@@ -271,6 +285,8 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
         if hooks.needs_trust() and not hooks.trusted and hooks.claim_untrusted_report():
             print_warning(hooks.untrusted_message(), to_stderr=True)
         return
+    if not hooks.unanswered(links=False):
+        return
     checks = []
     if agent.checks_asker is not None and project_checks.stand(agent, "tests")[0] == "open":
         checks = _checks_to_list(hooks, agent.cwd, agent.typed_verify)
@@ -278,12 +294,12 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
     if checks:
         project_checks.settle(agent, choice != "no", choice == "always")
     if choice == "always":
-        remembered = _remember(hooks)
+        remembered = _remember(hooks, links=False)
         if remembered:
             print_success(f"{_noun(hooks)} trusted and remembered until they change.")
         _start_mcp(agent, remembered=remembered)
     elif choice == "session":
-        hooks.trust_for_session()
+        hooks.trust_for_session(links=False)
         print_info(f"{_noun(hooks)} trusted for this session.")
         _start_mcp(agent, remembered=False)
     else:
@@ -291,6 +307,12 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
             hooks.revoke()
             hooks.claim_untrusted_report()
             print_warning(_declined_message(hooks))
+
+
+def _forget_links(agent) -> bool:
+    """Forget what was answered about files of the session's project on another computer."""
+    from ..hook_trust import forget_links
+    return forget_links(agent.cwd)
 
 
 def handle_hooks_command(arg: str, agent) -> None:
@@ -301,6 +323,9 @@ def handle_hooks_command(arg: str, agent) -> None:
     running until it ends)."""
     hooks = getattr(agent, "_tool_hooks", None)
     if hooks is None or not (hooks.needs_trust() or hooks.own):
+        if arg.strip().lower() == "forget" and _forget_links(agent):
+            print_info("This project is no longer trusted: its settings and files are not used.")
+            return
         if getattr(agent, "restricted", False):
             print_info("Tool hooks never run and MCP servers never start in a "
                        "restricted session.")
@@ -321,9 +346,7 @@ def handle_hooks_command(arg: str, agent) -> None:
         hooks.revoke()
         try:
             forget_trust(hooks.trust_path)
-            for item in hooks.own.values():
-                if item.record is not None:
-                    forget_trust(item.record)
+            _forget_links(agent)
         except (OSError, TrustStoreUnreadable) as e:
             print_warning(f"Could not update the trust record ({e}); the hooks "
                           "are stopped for this session only.")

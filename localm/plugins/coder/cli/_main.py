@@ -585,8 +585,9 @@ def main(
     agent.verify_off = bool(no_verify)
     agent.typed_verify = verify_cmd if session_verify else None
     if asks_about_jobs and not task:
-        from ..display import ask_project_checks
+        from ..display import ask_links, ask_project_checks
         agent.checks_asker = ask_project_checks
+        agent.links_asker = ask_links
         if checks_said is not None:
             project_checks.settle(agent, *checks_said)
 

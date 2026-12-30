@@ -300,6 +300,98 @@ def allow_links(cwd: Path) -> None:
     allow_shares(str(cwd), [share_of(target) for _, target in links] if yes else [])
 
 
+class LinksQuestion(NamedTuple):
+    """The question before files are read from another computer: *first* is the first linked file
+    or, with *include*, the C or C++ file whose include names the *shares*; *more* counts the
+    other linked files."""
+    first: str
+    more: int
+    shares: list[str]
+    include: bool = False
+
+
+def links_question(cwd: Path) -> LinksQuestion | None:
+    """The question about the links of *cwd* to another computer, None when there are none or
+    they have an answer."""
+    from .data_guard import far_links, share_of
+    from .hooks import display_safe
+    links = far_links(str(cwd))
+    if not links or own_decision(_links_record(cwd), f"{LINKS}:{config_key(cwd)}",
+                                 _links_item(cwd, links)) is not None:
+        return None
+    return LinksQuestion(display_safe(links[0][0]), len(links) - 1,
+                         list(dict.fromkeys(share_of(target) for _, target in links)))
+
+
+def link_shares(cwd: Path) -> set[str]:
+    """The shares, in lower case, that links of the project at *cwd* lead to."""
+    from .data_guard import far_links, share_of
+    return {share_of(target).lower() for _, target in far_links(str(cwd))}
+
+
+def answer_links(cwd: Path, read: bool, keep: bool) -> str:
+    """Record the answer to links_question for *cwd*, kept with *keep*, else for this process,
+    and apply it. Returns what to tell the user when it could not be kept, else ""."""
+    from .data_guard import far_links
+    links = far_links(str(cwd))
+    if not links:
+        return ""
+    said = _answer(_links_record(cwd), f"{LINKS}:{config_key(cwd)}",
+                   _links_item(cwd, links).digest, read, keep)
+    allow_links(cwd)
+    return said
+
+
+def _include_name(cwd: Path, share: str) -> str:
+    return f"include:{config_key(cwd)}:{share.lower()}"
+
+
+def include_decision(cwd: Path, share: str) -> bool | None:
+    """The answer about reading from *share*, which only an include of the project at *cwd* names:
+    True, False, or None when there is none."""
+    return own_decision(_links_record(cwd), _include_name(cwd, share), OwnItem(share.lower(), []))
+
+
+def answer_include(cwd: Path, shares: list[str], read: bool, keep: bool) -> str:
+    """Record the answer about *shares* for the includes of the project at *cwd*, as answer_links does."""
+    said = [_answer(_links_record(cwd), _include_name(cwd, share), share.lower(), read, keep)
+            for share in shares]
+    return next(filter(None, said), "")
+
+
+def forget_links(cwd: Path) -> bool:
+    """Forget the answers about links and includes of the project at *cwd* that lead to another
+    computer. Returns True when a kept record was removed. Raises like forget_trust."""
+    return forget_trust(_links_record(cwd))
+
+
+def _table(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _answer(record: Path, name: str, digest: str, yes: bool, keep: bool) -> str:
+    """Record the answer *yes* about the item *name* with *digest* under *record*, for this process
+    and, with *keep*, in the store: a yes under ``own``, a no under ``refused``. Returns what to
+    tell the user when it could not be kept, else ""."""
+    set_session_decision(record, digest, yes, name=name)
+    if not keep:
+        return ""
+    try:
+        with _locked():
+            entries = _load_strict()
+            entry = dict(_table(entries.get(config_key(record))))
+            said, unsaid = ("own", "refused") if yes else ("refused", "own")
+            entry[said] = {**_table(entry.get(said)), name: digest}
+            if name in _table(entry.get(unsaid)):
+                entry[unsaid] = {k: v for k, v in entry[unsaid].items() if k != name}
+            entries[config_key(record)] = entry
+            _write(entries)
+    except (OSError, TrustStoreUnreadable) as e:
+        logger.warning("coder project trust: an answer about %s could not be kept (%s)", record, e)
+        return f"Your answer holds for this session only: it could not be saved ({e})."
+    return ""
+
+
 def left_out_line(cwd: Path) -> str:
     """The line naming the links of the project at *cwd* to another computer that are not
     followed, "" when there are none."""
@@ -372,10 +464,14 @@ def own_items(cwd: Path, config: Path | None, raw: dict) -> dict[str, OwnItem]:
 
 def own_decision(path: Path, name: str, item: OwnItem) -> bool | None:
     """Whether the user said yes to *item* of the project recorded under *path*: this
-    process's answer, else a kept yes, else None."""
+    process's answer, else a kept yes or no, else None."""
     said = session_decision(path, item.digest, name=name)
-    kept = (_record(path) or {}).get("own") if said is None else None
-    return True if isinstance(kept, dict) and kept.get(name) == item.digest else said
+    if said is not None:
+        return said
+    record = _record(path) or {}
+    if _table(record.get("own")).get(name) == item.digest:
+        return True
+    return False if _table(record.get("refused")).get(name) == item.digest else None
 
 
 def own_allowed(cwd: Path, name: str) -> bool:
@@ -474,11 +570,14 @@ def set_session_decision(path: Path, digest: str, trusted: bool,
         _SESSION[config_key(path) + (name and "|" + name)] = (digest, guard, bool(trusted))
 
 
-def clear_session_decision(path: Path) -> None:
-    """Drop this process's decisions for *path*, those about its own items included."""
+def clear_session_decision(path: Path, links: bool = True) -> None:
+    """Drop this process's decisions for *path*, those about its own items included; without
+    *links* those about links and includes that lead to another computer stay."""
     key = config_key(path)
+    kept = () if links else (f"{key}|{LINKS}:", f"{key}|include:")
     with _SESSION_LOCK:
-        for entry in [k for k in _SESSION if k == key or k.startswith(key + "|")]:
+        for entry in [k for k in _SESSION
+                      if (k == key or k.startswith(key + "|")) and not k.startswith(kept)]:
             del _SESSION[entry]
 
 
@@ -686,13 +785,16 @@ def remember_trust(config_path: Path, digest: str, guard: str | None = None,
                 **{name: item.digest for name, item in (own or {}).items()}}
         if kept:
             entry["own"] = kept
+        refused = {name: said for name, said in _table(_table(old).get("refused")).items()
+                   if name not in (own or {})}
+        if refused:
+            entry["refused"] = refused
         entries[config_key(config_path)] = entry
         for name, item in (own or {}).items():
             if item.record is not None and config_key(item.record) != config_key(config_path):
-                other = entries.get(config_key(item.record))
-                other = dict(other) if isinstance(other, dict) else {}
-                held = other.get("own")
-                other["own"] = {**(held if isinstance(held, dict) else {}), name: item.digest}
+                other = dict(_table(entries.get(config_key(item.record))))
+                other["own"] = {**_table(other.get("own")), name: item.digest}
+                other["refused"] = {k: v for k, v in _table(other.get("refused")).items() if k != name}
                 entries[config_key(item.record)] = other
         _write(entries)
 

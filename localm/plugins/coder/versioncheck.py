@@ -16,6 +16,8 @@ definitions are read from ``compile_commands.json``."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import difflib
 import json
 import os
@@ -481,6 +483,22 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
     return {share for share in found if share.lower() not in allowed}
 
 
+# Asks about the shares that only an include names, during a tool call of a session: called
+# with the file's name and the shares, it gives back those the check may open, in lower case.
+_INCLUDES: contextvars.ContextVar[Optional[Callable[[str, list[str]], frozenset]]] = contextvars.ContextVar(
+    "coder_include_asker", default=None)
+
+
+@contextlib.contextmanager
+def asking_includes(ask: Callable[[str, list[str]], frozenset]):
+    """Let the version checks within the block ask with *ask* (_INCLUDES)."""
+    token = _INCLUDES.set(ask)
+    try:
+        yield
+    finally:
+        _INCLUDES.reset(token)
+
+
 def _c_family_note(language: str, path: Path, text: str,
                    ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
     lang = ctx.language(language, path)
@@ -500,11 +518,19 @@ def _c_family_note(language: str, path: Path, text: str,
     if os.name == "nt":
         # A macro the compile command defines can name a share for an include.
         defined = "".join(f"#define {flag[2:]}\n" for flag in extra if flag.startswith("-D"))
-        shares = _shares_reached(
-            [text, defined, *([before] if before else [])], path.parent,
-            [Path(flag[len(prefix):]) for flag in extra
-             for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)],
-            ctx.cwd, language == "cpp", allowed_shares(str(path)))
+        def reached(allowed: frozenset) -> Optional[set[str]]:
+            return _shares_reached(
+                [text, defined, *([before] if before else [])], path.parent,
+                [Path(flag[len(prefix):]) for flag in extra
+                 for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)],
+                ctx.cwd, language == "cpp", allowed)
+
+        allowed = allowed_shares(str(path))
+        shares, ask = reached(allowed), _INCLUDES.get()
+        # What a file on a share that was just allowed includes is looked at too.
+        while shares and ask and (more := ask(path.name, sorted(shares)) - allowed):
+            allowed |= more
+            shares = reached(allowed)
         if shares is None or shares:
             why = (f"an include in it, or in a file it includes, leads to another computer "
                    f"({', '.join(sorted(shares))}), and the compiler would open it" if shares else

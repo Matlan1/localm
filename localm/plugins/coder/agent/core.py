@@ -344,6 +344,9 @@ class Agent(
         self.checks_sdks: dict[str, list] = {}      # what the question of each answer named as downloads
         self.checks_asker: Any = None
         self.checks_unanswered = False
+        # Who is asked whether files may be read from another computer, on the top agent:
+        # a callable hook_trust.LinksQuestion -> (read, keep) or None; None: nobody to ask.
+        self.links_asker: Any = None
         self.verify_max_retries = verify_max_retries
         # /goal in cli/repl.py routes each plain-text message through
         # cli/goal.py's _run_goal_loop instead of a single chat() turn, using
@@ -1033,6 +1036,7 @@ class Agent(
         """Bring the project's trust-gated files and the project notes in line with
         its current trust, and, in a session that said what the model is given of
         the notes, say a change. Returns whether anything was re-read."""
+        self._ask_links()
         applied = self._apply_project_files(interactive)
         applied = self._apply_own_items() or applied
         applied = self._sync_notes() or applied
@@ -1043,6 +1047,61 @@ class Agent(
                 print_info(notes[2])
             self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return applied
+
+    def _ask_links(self) -> None:
+        """Ask about links of the current folder to another computer that have no answer, where
+        somebody can be asked, and after a yes read the project again."""
+        if self.parent is not None or self.restricted or self.links_asker is None:
+            return
+        from ..hook_trust import answer_links, links_question
+        question = links_question(self.cwd)
+        if question is None:
+            return
+        with self.counted_question():
+            said = self.links_asker(question)
+        if said is None:
+            return
+        if line := answer_links(self.cwd, *said):
+            _agent.print_warning(line)
+            self._emit("info", text=line)
+        if said[0]:
+            self._reload_project()
+
+    def _reload_project(self) -> None:
+        """Read the current folder's project again: its hooks, demands, languages, instructions,
+        notes, skills and, unless the check command was typed or switched off, its check."""
+        self._init_tool_hooks(self.cwd)
+        self._follow_project()
+        if self._system_override is None:
+            self._custom_instructions = _agent.load_custom_instructions(self.cwd)
+        hooks = self._tool_hooks
+        self._project_trust_loaded = bool(hooks is not None and hooks.trusted)
+        self._load_notes()
+        self._init_skill_tools(self.cwd)
+        if not (self.verify_off or self.typed_verify):
+            from ..verify import detect_verify_command
+            self.verify_cmd = detect_verify_command(self.cwd, self.language_context)
+        self._rebuild_system_prompt()
+        self._restart_record()
+
+    def _ask_include(self, file: str, shares: list[str]) -> frozenset:
+        """Of *shares*, which includes of *file* name, those the C and C++ version check may open,
+        in lower case: those the user said yes to for such an include, asking about the ones
+        without an answer where somebody can be asked. A share that a link of the project leads
+        to is not asked about here."""
+        from ..hook_trust import LinksQuestion, answer_include, include_decision, link_shares
+        from ..hooks import display_safe
+        root = self._root_agent()
+        linked = link_shares(root.cwd)
+        waiting = [share for share in shares
+                   if share.lower() not in linked and include_decision(root.cwd, share) is None]
+        if waiting and root.links_asker is not None:
+            with self.counted_question():
+                said = root.links_asker(LinksQuestion(display_safe(file), 0, waiting, True))
+            if said is not None and (line := answer_include(root.cwd, waiting, *said)):
+                _agent.print_warning(line)
+                self._emit("info", text=line)
+        return frozenset(share.lower() for share in shares if include_decision(root.cwd, share))
 
     def _say_left_out(self, interactive: bool) -> None:
         """Say, once for each folder of the session, which links to another computer were

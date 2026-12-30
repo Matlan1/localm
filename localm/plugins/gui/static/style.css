@@ -1434,6 +1434,7 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .ask-args dd { margin: 0; max-height: 320px; overflow: auto; font-family: var(--mono); white-space: pre-wrap; }
 .ask-offer { padding-bottom: 8px; }
 .ask-say, .ask-offer .web-ask-say { margin: 0; padding: 8px 12px 0; line-height: 18px; }
+.ask-share { color: var(--accent); }
 .plan-body { max-height: 50vh; overflow: auto; padding: 8px 12px; }
 .ask .buttons { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; margin: 0; padding: 8px 12px; }
 .ask .buttons :is(.btn-primary, .btn-secondary) { min-height: 28px; padding: 5px 12px; font-size: 12.5px; line-height: 16px; border-radius: 8px; }

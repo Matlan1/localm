@@ -89,6 +89,7 @@ function waitingText(waiting, now) {
   const oldest = Math.min(...waiting.map((e) => e.at || now));
   const time = formatCoderElapsed((now - oldest) / 1000);
   if (waiting.length === 1) {
+    if (waiting[0].kind === "links") return tn("coder.state.waitingMany", 1, { time });
     return waiting[0].kind === "plan"
       ? t("coder.state.waitingPlan", { time })
       : waiting[0].kind === "checks" ? t("coder.checks.waiting", { time })
@@ -1403,6 +1404,29 @@ export function buildChecksCard(s, ev) {
       el("p", "ask-say", t("coder.checks.trust"))], buttons, { kind: "checks" });
 }
 
+/** The question whether files may be read from another computer: links of the
+ *  project (args.first, and args.more others) or, with args.include, an include
+ *  in the file args.first, leading to args.shares. The box that keeps the answer
+ *  is offered only where it can be kept (args.can_remember). */
+export function buildLinksCard(s, ev) {
+  const args = ev.args || {};
+  const [keep, keepLine] = askBox(t("coder.checks.remember"), !!args.can_remember);
+  const answer = (approved) => giveAnswer(s, ev, { approved, remember: keep.checked });
+  const buttons = el("div", "buttons");
+  buttons.append(askButton("btn-primary", t("coder.links.read"), () => answer(true)),
+    askButton("btn-secondary", t("coder.links.dontRead"), () => answer(false)));
+  const first = seen(args.first || "");
+  const sentence = args.include ? t("coder.links.include", { file: first })
+    : args.more ? tn("coder.links.many", args.more, { first }) : t("coder.links.one", { first });
+  const title = t("coder.links.title");
+  const box = el("div", "ask-say");
+  box.append(keepLine);
+  return askCard(s, ev, "links-card", title,
+    [el("p", "ask-say", sentence), ...(args.shares || []).map((share) => el("p", "ask-say ask-share", seen(share))),
+      el("p", "ask-say", t("coder.links.body")), ...(args.can_remember ? [box] : [])],
+    buttons, { kind: "links", line: title });
+}
+
 /** What the call *ev* does, or did with its *end*, in a few words. */
 function stepLine(ev, end = null) {
   const { key, what } = stepWords({ call: { tool: ev.tool, args: ev.args, diff: ev.diff }, end });
@@ -1422,6 +1446,7 @@ export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
   if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
   if (ev.tool === "project_checks") return buildChecksCard(s, ev);
+  if (ev.tool === "project_links") return buildLinksCard(s, ev);
   const { title, band, rest, labels, note } = askWords(ev);
   // What only the question says: who asks, a warning, who gets the search words.
   const said = [];

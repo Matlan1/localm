@@ -546,6 +546,7 @@ class CoderSession:
         self.agent.turn_limit_asker = self._ask_turn_limit
         self.agent.turn_limit_reader = FOR_PAGE
         self.agent.checks_asker = self._ask_project_checks
+        self.agent.links_asker = self._ask_links
         self.agent.verify_off = self.verify_off
         self.agent.typed_verify = None if restricted else verify
         self._say_project_notes()
@@ -899,16 +900,26 @@ class CoderSession:
 
     def _ask_project_checks(self, names: list[str]) -> Optional[tuple[bool, bool]]:
         """Ask the browser whether the project's own checks *names* may run (the
-        asker protocol of project_checks.py). Returns ``(run, keep)``, or None
-        when the question ended without an answer: the task was stopped, the
-        session closed, or a configured coder_confirm_timeout ran out."""
+        asker protocol of project_checks.py), as _ask_to_allow does."""
         from .project_checks import Download
         downloads = [line for line in names if isinstance(line, Download)]
+        return self._ask_to_allow("project_checks", {
+            "checks": [name for name in names if name not in downloads],
+            **({"downloads": downloads} if downloads else {})})
+
+    def _ask_links(self, question) -> Optional[tuple[bool, bool]]:
+        """Ask the browser whether files may be read from another computer
+        (hook_trust.LinksQuestion), as _ask_to_allow does."""
+        return self._ask_to_allow("project_links", question._asdict())
+
+    def _ask_to_allow(self, tool: str, args: dict) -> Optional[tuple[bool, bool]]:
+        """Put the yes or no question *tool* with *args* on a card, with a box that
+        keeps the answer where the session may keep one. Returns ``(yes, keep)``, or
+        None when the question ended without an answer: the task was stopped, the
+        session closed, or a configured coder_confirm_timeout ran out."""
         pending = _PendingConfirm(
-            id=uuid.uuid4().hex[:8], tool="project_checks",
-            args={"checks": [name for name in names if name not in downloads],
-                  "can_remember": self.principal is None,
-                  **({"downloads": downloads} if downloads else {})}, diff=None)
+            id=uuid.uuid4().hex[:8], tool=tool,
+            args={**args, "can_remember": self.principal is None}, diff=None)
         self._register_pending(pending)
         self._push({"type": "confirm_request", "confirm_id": pending.id, "tool": pending.tool,
                     "args": pending.args, "diff": None, "agent": None, "exact": True})
@@ -1668,8 +1679,8 @@ class CoderSession:
         search question only: what an approval switches on. An approval without
         it keeps no choice, and that search asks Wikipedia only.
 
-        ``remember`` applies to the project-checks question only: the answer, yes
-        or no, is kept for the folder. Ignored in a session the owner did not
+        ``remember`` applies to the project-checks and project-links questions only:
+        the answer, yes or no, is kept for the folder. Ignored in a session the owner did not
         start."""
         with self._lock:
             pending = self._pending.get(confirm_id)
@@ -1678,12 +1689,13 @@ class CoderSession:
             # A plan approval and a turn-limit question are never made automatic.
             pending.always = bool(approved and always_allow and pending.boxed)
             if (approved and always_allow and not pending.exact
-                    and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks")):
+                    and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks",
+                                             "project_links")):
                 self.allowed_tools.add(pending.tool)
             pending.approved = approved
             pending.search_choice = (search_choice or "") if (
                 pending.search_offer and approved) else ""
-            if pending.tool == "project_checks":
+            if pending.tool in ("project_checks", "project_links"):
                 pending.run_checks = bool(approved)
                 pending.remember = bool(remember) and self.principal is None
             if pending.tool == "turn_limit" and approved and extend_by is not None:

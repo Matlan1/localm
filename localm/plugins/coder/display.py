@@ -770,6 +770,28 @@ def confirm_search() -> str:
         return ""
 
 
+def ask_links(question) -> tuple[bool, bool] | None:
+    """Ask at the terminal whether files may be read from another computer
+    (hook_trust.LinksQuestion). Returns ``(read, keep)``, or None when the prompt
+    ended without an answer."""
+    shares = ", ".join(question.shares)
+    more = f" and {question.more} more" if question.more else ""
+    first = (f"{question.first} includes a file from another computer: {shares}." if question.include
+             else f"This project has links to another computer: {question.first}{more} ({shares}).")
+    for text in (first, "To read them, this computer connects to that one, and Windows signs in "
+                        "there with your account."):
+        console.print(_sanitized_text(text, style="yellow"))
+    prompt = _sanitized_text("Read them? [y] this session, [a] always (until they change), "
+                             "[N] no (they are left out): ", style="yellow")
+    try:
+        typed = console.input(prompt).strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        _prompt_ended.set(PROMPT_NO_ANSWER)
+        return None
+    return {"y": (True, False), "yes": (True, False), "a": (True, True),
+            "always": (True, True)}.get(typed, (False, False))
+
+
 def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
     """Ask at the terminal whether the project's checks *names* may run. Returns
     ``(run, keep)``, or None when the prompt ended without an answer (/exit,

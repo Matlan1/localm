@@ -526,20 +526,26 @@ class ToolHooks:
         return any(item.record is not None and own_decision(item.record, name, item) is None
                    for name, item in self.own.items())
 
-    def describe_own(self, waiting: bool) -> list[str]:
-        """One line per own item that is held back (*waiting*) or in use, by display_safe."""
-        return [display_safe(line) for name, item in self.own.items()
+    def _own(self, links: bool) -> dict:
+        """``own``, without *links* leaving out the project's links to another computer, which
+        have a question of their own."""
+        return {name: item for name, item in self.own.items() if links or item.record is None}
+
+    def describe_own(self, waiting: bool, links: bool = True) -> list[str]:
+        """One line per own item (_own) that is held back (*waiting*) or in use, by display_safe."""
+        return [display_safe(line) for name, item in self._own(links).items()
                 if self.allowed(name) is not waiting for line in item.lines]
 
     def untrusted(self) -> bool:
         """Whether nothing of the project is trusted, own items only without the rest."""
         return not (self.trusted if self.needs_trust() else self.describe_own(False))
 
-    def unanswered(self) -> bool:
-        """Whether the project is not trusted or an own item has no answer yet."""
+    def unanswered(self, links: bool = True) -> bool:
+        """Whether the project is not trusted or an own item (_own) has no answer yet."""
         from .hook_trust import own_decision
         return self.needs_trust() and not self.trusted or any(
-            own_decision(item.record or self.trust_path, name, item) is None for name, item in self.own.items())
+            own_decision(item.record or self.trust_path, name, item) is None
+            for name, item in self._own(links).items())
 
     def shown_digest(self) -> str:
         """The digest of everything a yes covers, own items included."""
@@ -560,10 +566,10 @@ class ToolHooks:
         specs = self.pre if event == PRE else self.post
         return any(s.matches(tool) for s in specs)
 
-    def trust_for_session(self) -> None:
-        """Trust these hooks and the rest of the project for this process."""
+    def trust_for_session(self, links: bool = True) -> None:
+        """Trust these hooks and the rest of the project (_own) for this process."""
         from .hook_trust import set_session_decision
-        for name, item in self.own.items():
+        for name, item in self._own(links).items():
             set_session_decision(item.record or self.trust_path, item.digest, True, name=name)
         if self.trust_source == "store":
             return
@@ -596,19 +602,19 @@ class ToolHooks:
         self.trust_source = "store" if stored else None
         return self.trusted
 
-    def remember_trust(self) -> None:
-        """Trust these hooks now and record it for later sessions. Raises
-        OSError or TrustStoreUnreadable when the record cannot be written; the
+    def remember_trust(self, links: bool = True) -> None:
+        """Trust these hooks and the rest of the project (_own) now and record it for later
+        sessions. Raises OSError or TrustStoreUnreadable when the record cannot be written; the
         hooks are trusted for this session either way."""
         from .hook_trust import clear_session_decision, remember_trust
         self.trusted = True
         self.trust_source = "session"
         self.revoked = False
-        clear_session_decision(self.trust_path)
-        for item in self.own.values():
+        clear_session_decision(self.trust_path, links)
+        for item in self._own(links).values():
             if item.record is not None:
                 clear_session_decision(item.record)
-        remember_trust(self.trust_path, self.digest, self.guard, self.own)
+        remember_trust(self.trust_path, self.digest, self.guard, self._own(links))
         self.trust_source = "store"
 
     def claim_untrusted_report(self) -> bool:

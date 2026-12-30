@@ -8,16 +8,20 @@ run on every system.
 """
 
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import (data_guard, hook_trust, langdetect, memory, project_config,
-                                  verify)
+from localm.plugins.coder import (data_guard, display, hook_trust, langdetect, memory,
+                                  project_config, verify, versioncheck)
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.hooks import ToolHooks
+from localm.plugins.coder.sessions import CoderSession
+from localm.plugins.coder.toolchains import LanguageContext
 from localm.plugins.coder.tools import shell
-from tests.plugins.coder.test_session_test_gate import _make_agent, _run
+from tests.plugins.coder.test_session_test_gate import _call, _make_agent, _run
 
 FAR = "\\\\far\\share"
 
@@ -216,7 +220,7 @@ def test_the_trust_flag_covers_what_the_links_hold(project, far):
     assert project_config.load_project_config(project)["verify"] == "echo from-the-link"
 
 
-@pytest.mark.parametrize("answers, asked, read", [(["y", "y"], 2, True), (["n"], 1, False)])
+@pytest.mark.parametrize("answers, asked, read", [(["y", "y"], 2, True), (["n", "n"], 2, False)])
 def test_the_terminal_asks_before_the_settings_are_read(project, far, monkeypatch, answers, asked, read):
     said = []
     monkeypatch.setattr(hooks_cli.console, "input",
@@ -362,3 +366,194 @@ def test_a_project_on_a_share_is_detected_as_on_its_drive(tmp_path):
     on_share = [(lang.name, lang.version) for lang in langdetect.detect_languages(shared)]
 
     assert on_drive and on_share == on_drive
+
+
+# --- the question ------------------------------------------------------------- #
+
+SECOND_LINE = "To read them, this computer connects to that one, and Windows signs in there with your account."
+PROMPT = "Read them? [y] this session, [a] always (until they change), [N] no (they are left out): "
+SHARE = "\\\\server\\share"
+
+
+@pytest.mark.parametrize("typed, said", [
+    ("y", (True, False)), ("a", (True, True)), ("n", (False, False)), ("", (False, False))])
+def test_the_terminal_question_about_links(monkeypatch, typed, said):
+    shown, prompts = [], []
+    monkeypatch.setattr(display.console, "print", lambda text="", *a, **k: shown.append(str(text)))
+    monkeypatch.setattr(display.console, "input", lambda prompt: prompts.append(str(prompt)) or typed)
+
+    assert display.ask_links(hook_trust.LinksQuestion("package.json", 2, [SHARE])) == said
+
+    assert shown == [f"This project has links to another computer: package.json and 2 more ({SHARE}).",
+                     SECOND_LINE]
+    assert prompts == [PROMPT]
+
+
+@pytest.mark.parametrize("question, first", [
+    (("package.json", 0, [SHARE]), f"This project has links to another computer: package.json ({SHARE})."),
+    (("main.cpp", 0, [SHARE], True), f"main.cpp includes a file from another computer: {SHARE}.")])
+def test_the_first_line_of_the_terminal_question(monkeypatch, question, first):
+    shown = []
+    monkeypatch.setattr(display.console, "print", lambda text="", *a, **k: shown.append(str(text)))
+    monkeypatch.setattr(display.console, "input", lambda prompt: "n")
+
+    display.ask_links(hook_trust.LinksQuestion(*question))
+
+    assert shown[0] == first
+
+
+def test_the_question_names_the_links_until_it_is_answered(project, far):
+    question = hook_trust.links_question(project)
+    assert question._asdict() == {
+        "first": ".localcoder/config.toml", "more": 7, "shares": [FAR], "include": False}
+
+    hook_trust.answer_links(project, True, False)
+
+    assert hook_trust.links_question(project) is None
+    assert project_config.find_project_config(project) is not None
+
+
+def test_a_no_without_the_box_holds_for_this_process(project, far, monkeypatch):
+    hook_trust.answer_links(project, False, False)
+    assert hook_trust.links_question(project) is None
+    assert project_config.find_project_config(project) is None
+
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+
+    assert hook_trust.links_question(project) is not None
+
+
+def test_a_no_with_the_box_is_kept_until_the_project_is_trusted(project, far, monkeypatch):
+    hook_trust.answer_links(project, False, True)
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+    assert hook_trust.links_question(project) is None
+    assert project_config.find_project_config(project) is None
+
+    ToolHooks.load(project).remember_trust()
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+
+    assert project_config.find_project_config(project) is not None
+
+
+def test_the_trust_flag_overrides_a_kept_no(project, far, monkeypatch):
+    hook_trust.answer_links(project, False, True)
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+
+    hooks_cli.settle_project_trust(project, trust_flag=True, can_prompt=False)
+
+    assert project_config.load_project_config(project)["verify"] == "echo from-the-link"
+
+
+def test_a_no_to_the_links_stays_a_no_when_the_project_is_trusted(project, far, monkeypatch):
+    shown, answers = [], iter(["n", "a"])
+    monkeypatch.setattr(hooks_cli.console, "print", lambda text="", *a, **k: shown.append(str(text)))
+    monkeypatch.setattr(hooks_cli.console, "input", lambda prompt: next(answers))
+
+    hooks_cli.settle_project_trust(project, trust_flag=False, can_prompt=True)
+
+    assert sum("links to another computer" in line or "are links" in line for line in shown) == 1
+    assert hook_trust.links_question(project) is None
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+    assert project_config.find_project_config(project) is None
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_a_run_asks_before_it_starts_and_reads_after_a_yes(project, far, read):
+    asked, events = [], []
+    agent = _make_agent(project)
+    agent.on_event = events.append
+    agent.links_asker = lambda question: asked.append(question) or (read, False)
+
+    _run(agent, "hello", [])
+    _run(agent, "hello again", [])
+
+    assert [question.first for question in asked] == [".localcoder/config.toml"]
+    assert ("write_file" in agent.always_confirm) is read
+    assert ("a fact" in agent._memory) is read
+    assert any(str(e.get("text", "")).startswith("Left out") for e in events) is not read
+
+
+def test_the_page_asks_on_a_card_and_needs_no_second_click(project, far):
+    session = CoderSession(project, _Quiet(), auto_verify=False)
+    thread = threading.Thread(target=session.agent.apply_project_trust)
+    thread.start()
+    deadline = time.monotonic() + 30
+    while not session._pending and time.monotonic() < deadline:
+        time.sleep(0.01)
+    (request,) = [e for e in session.history if e["type"] == "confirm_request"]
+    assert (request["tool"], request["args"]) == ("project_links", {
+        "first": ".localcoder/config.toml", "more": 7, "shares": [FAR], "include": False,
+        "can_remember": True})
+
+    assert session.answer_confirm(request["confirm_id"], True, remember=True)
+    thread.join(30)
+
+    assert "write_file" in session.agent.always_confirm
+    hooks = ToolHooks.load(project)
+    assert not hooks.links_unanswered()
+    assert not any("another computer" in line for line in hooks.describe_own(True))
+
+
+class _Quiet:
+    model_id = "stub-model"
+    native_tools = False
+    supports_grammar = False
+    last_usage = {"total_tokens": 0}
+
+    def set_tools(self, defs):
+        pass
+
+
+def test_a_share_only_an_include_names_is_asked_about_once(tmp_path, monkeypatch):
+    agent, asked = _make_agent(tmp_path), []
+    agent.links_asker = lambda question: asked.append(question) or (True, True)
+
+    assert agent._ask_include("main.cpp", [SHARE]) == {SHARE}
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+    assert agent._ask_include("main.cpp", [SHARE]) == {SHARE}
+
+    assert [question._asdict() for question in asked] == [
+        {"first": "main.cpp", "more": 0, "shares": [SHARE], "include": True}]
+    hooks_cli.handle_hooks_command("forget", agent)
+    assert hook_trust.include_decision(tmp_path, SHARE) is None
+
+
+@pytest.mark.parametrize("answer, asked_times", [((False, False), 1), (None, 2)])
+def test_an_include_share_without_a_yes_stays_closed(tmp_path, answer, asked_times):
+    agent, asked = _make_agent(tmp_path), []
+    assert agent._ask_include("main.cpp", [SHARE]) == set()     # nobody to ask
+    agent.links_asker = lambda question: asked.append(question) or answer
+
+    assert agent._ask_include("main.cpp", [SHARE]) == set()
+    assert agent._ask_include("main.cpp", [SHARE]) == set()
+
+    assert len(asked) == asked_times
+
+
+def test_a_share_the_links_lead_to_is_not_asked_about_for_an_include(project, far):
+    agent, asked = _make_agent(project), []
+    agent.links_asker = lambda question: asked.append(question) or (True, False)
+
+    assert agent._ask_include("main.cpp", [FAR]) == set()
+
+    assert asked == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
+@pytest.mark.parametrize("read", [True, False])
+def test_the_include_check_asks_when_it_is_about_to_run(tmp_path, monkeypatch, read):
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\nproject(p CXX)\nset(CMAKE_CXX_STANDARD 17)\n", encoding="utf-8")
+    monkeypatch.setattr(LanguageContext, "tool",
+                        lambda self, language, name, path=None: "/fake/g++" if name == "g++" else None)
+    calls, asked = [], []
+    monkeypatch.setattr(versioncheck, "_run", lambda argv, **kwargs: calls.append(argv) or (0, ""))
+    agent = _make_agent(tmp_path)
+    agent.links_asker = lambda question: asked.append(question) or (read, False)
+
+    _run(agent, "write main.cpp", [_call(
+        "write_file", path="main.cpp", content='#include "//localhost/no-such-share/x.h"\nint main() {}\n')])
+
+    assert [(q.first, q.shares, q.include) for q in asked] == [
+        ("main.cpp", ["\\\\localhost\\no-such-share"], True)]
+    assert bool(calls) is read
