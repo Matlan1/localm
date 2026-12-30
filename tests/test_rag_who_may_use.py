@@ -321,11 +321,11 @@ def test_a_folder_that_cannot_be_moved_leaves_it_as_it_is(kb, monkeypatch):
         r = kb.ask("owner", "PUT", "/kb/access", who="owner")
         assert r.status_code == 409 and "Nothing was changed" in r.json()["detail"]
     assert kb.ask("owner", "GET", "/kb").json()["access"]["who"] == "all" and kb.found("finds", "marmalade") == 1
-    kb.access("owner")
+    kb.access("keys", "adds")
     with monkeypatch.context() as m:
         m.setattr(store.os, "rename", refused)
         assert kb.ask("owner", "PUT", "/kb/access", who="all").status_code == 409
-    assert kb.found("finds", "marmalade") == 404
+    assert (kb.found("finds", "marmalade"), kb.found("adds", "marmalade")) == (404, 1)
 
 
 class PowerCut(BaseException):
@@ -372,7 +372,7 @@ def test_nothing_is_loaded_for_a_key_without_access(kb, monkeypatch):
     loaded = []
     monkeypatch.setattr(Collection, "_load", lambda self, **k: loaded.append(self.name))
     for method, at, body in (("GET", "", {}), ("GET", "/gone", {}), ("POST", "/query", {"query": "x"}), ("POST", "/reembed", {}),
-                             ("POST", "/repair", {}), ("POST", "/remove-doc", {"path": "x"}), ("POST", "/remove-gone", {}), ("DELETE", "", {})):
+                             ("POST", "/repair", {"embed": False}), ("POST", "/remove-doc", {"path": "x"}), ("POST", "/remove-gone", {"docs": []}), ("DELETE", "", {})):
         assert kb.ask("full", method, "/kb" + at, **body).status_code == 404, at
     assert loaded == []
 

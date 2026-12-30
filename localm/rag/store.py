@@ -158,7 +158,11 @@ def check_collection_name(name: str) -> str:
     return name
 
 
-def _check_name(name: str, base: Optional[Path] = None) -> str:
+# Internal alias for the call sites here and in localm/rag/_store/.
+_check_name = check_collection_name
+
+
+def _own_name(name: str, base: Optional[Path] = None) -> str:
     """``check_collection_name``; of a short name Windows gives a collection's folder
     (``HOLIDA~1``), the collection's own name."""
     name = check_collection_name(name)
@@ -258,7 +262,7 @@ def delete_collection(name: str, base: Optional[Path] = None,
     underneath it."""
     import shutil
     base = base or rag_dir()
-    name = _check_name(name, base)
+    name = _own_name(name, base)
     if not (collection_dir(name, base) / "meta.json").is_file():
         return False
     # Bounds the in-process half too: refuses after the same budget instead of
@@ -379,7 +383,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         in the process-wide collection cache. *load* False reads nothing: the
         instance is empty until a method that loads under the collection's
         lock (``add_paths``, ``add_uploads``, ...) runs."""
-        self.name = _check_name(name, base)
+        self.name = _own_name(name, base)
         self._base = base or rag_dir()
         self.dir = collection_dir(self.name, self._base)
         # The key whose request or job writes to it, None for the owner (``_write_lock``).
