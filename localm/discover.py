@@ -5536,8 +5536,7 @@ def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None,
     with one card, when the cards cannot be matched and when the only choice is graphics inside the
     processor. Raises GpuSplitConfigError when such graphics are one of several gpu_split_indices.
     Blocks."""
-    from localm.config import load_config
-    cfg = llama_settings(config if config is not None else load_config(), gpus)
+    cfg = llama_settings(config, gpus)
     main = cfg.get("main_gpu_index")
     ticked = cfg.get("gpu_split_indices")
     if not ticked:
