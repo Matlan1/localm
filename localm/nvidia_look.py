@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import sys
 import uuid
 from typing import Callable, Optional
@@ -22,7 +23,14 @@ class _Memory(ctypes.Structure):
 
 
 def _library(windows: str, linux: str) -> ctypes.CDLL:
-    return ctypes.WinDLL(windows) if sys.platform == "win32" else ctypes.CDLL(linux)   # type: ignore[attr-defined]
+    if sys.platform != "win32":
+        return ctypes.CDLL(linux)
+    try:
+        return ctypes.WinDLL(windows)       # type: ignore[attr-defined]
+    except OSError:
+        # Older drivers have NVML only in their own folder.
+        folder = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or ""
+        return ctypes.WinDLL(os.path.join(folder, "NVIDIA Corporation", "NVSMI", windows))  # type: ignore[attr-defined]
 
 
 def _asker(lib) -> Callable:

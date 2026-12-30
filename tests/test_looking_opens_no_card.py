@@ -149,6 +149,12 @@ def registry(monkeypatch):
     return opened
 
 
+def test_cards_llama_cpp_divides_itself_are_asked_there(driver, registry, monkeypatch):
+    driver()
+    monkeypatch.setenv("GGML_CUDA_DEVICES", "3")
+    assert [x["free"] // GB for x in _loader.native_device_inventory()] == [1, 1, 1]
+
+
 def test_the_list_of_the_llama_cpp_cards_opens_none(driver, registry):
     d = driver()
     assert [(x["index"], x["name"], x["free"] // GB, x["device_id"]) for x in _loader.native_device_inventory()] == [
@@ -160,21 +166,16 @@ def test_the_list_of_the_llama_cpp_cards_opens_none(driver, registry):
 
 
 @pytest.mark.parametrize("chosen, named", [
-    (None, None), ([{"slot": 2, "device_id": "0000:42:00.0", "index": 1, "units": 5}],
+    (None, None),
+    ([{"slot": 2, "index": 1, "units": 5, "ratio": 3}, {"slot": 0, "index": 0, "units": 9, "ratio": 1}],
+     [{"slot": 2, "device_id": None, "units": 3}, {"slot": 0, "device_id": None, "units": 1}]),
+    ([{"slot": 2, "device_id": "0000:42:00.0", "index": 1, "units": 5}],
                    [{"slot": 2, "device_id": "0000:42:00.0", "units": 1}]),
 ])
-def test_the_measuring_process_is_told_the_one_chosen_card(monkeypatch, tmp_path, chosen, named):
+def test_the_measuring_process_is_told_the_chosen_cards(monkeypatch, tmp_path, chosen, named):
     model = tmp_path / "m.gguf"
     model.write_bytes(b"x")
     monkeypatch.setattr(discover, "chosen_cards", lambda **k: chosen)
     backend = GgufBackend(str(model), n_ctx=512, n_gpu_layers=99)
     monkeypatch.setattr(backend, "_use_repaired_copy", lambda: None)
     assert backend._measure_params(99, 0, 512).get("gpu_devices") == named
-
-
-def test_several_chosen_cards_are_not_measured_as_one(monkeypatch, tmp_path):
-    model = tmp_path / "m.gguf"
-    model.write_bytes(b"x")
-    backend = GgufBackend(str(model), n_ctx=512, n_gpu_layers=99)
-    monkeypatch.setattr(discover, "chosen_cards", lambda **k: [{"slot": 0}, {"slot": 1}])
-    assert backend._measure_params(99, 0, 512) is None

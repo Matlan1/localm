@@ -1176,7 +1176,7 @@ def native_device_inventory() -> Optional[list]:
                     desc = raw_d.decode("utf-8", "replace") if raw_d else ""
                 except Exception:
                     desc = ""   # optional nicety - the name below still identifies it
-            if name.startswith("CUDA"):
+            if name.startswith("CUDA") and not os.environ.get("GGML_CUDA_DEVICES"):
                 if unopened is None:
                     from localm import nvidia_look
                     unopened = {f"CUDA{c['index']}": c for c in nvidia_look.cards() or []}
