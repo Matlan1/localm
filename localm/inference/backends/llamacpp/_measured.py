@@ -202,7 +202,7 @@ def read(params: dict, n_ctx: int, *, fetch: Optional[Callable] = None
     what is kept or else from the probe daemon (*fetch*, default
     ``_loader.breakdown_isolated``). ``(None, reason)`` when the runtime cannot
     answer; the reason names the check that failed or that no answer came
-    (:data:`LOAD_RUNS`: another thread loads a model, whose plan a measurement would disturb).
+    (:data:`LOAD_RUNS`: another thread loads a model; that answer is not remembered).
     Blocks for the duration of a model handle load, so not for an event loop
     thread."""
     key = _key(params, n_ctx)
@@ -226,6 +226,10 @@ def read(params: dict, n_ctx: int, *, fetch: Optional[Callable] = None
     with _loader.measuring() as allowed:
         if not allowed:
             return None, LOAD_RUNS
+        with _LOCK:
+            found = _KEPT.get(key)
+        if found is not None:
+            return found, ""
         answer = fetch(dict(params, n_ctx=int(n_ctx), n_ctx_max=int(n_ctx)), [int(n_ctx)])
     with _LOCK:
         STATS["reads"] += 1

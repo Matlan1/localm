@@ -1588,7 +1588,7 @@ def test_prewarm_starts_every_probe_and_survives_a_failure(monkeypatch):
     assert calls == ["cpu", "vram", "gpu"]
 
 
-class TestNvidiaSmiUsedByBus:
+class TestNvidiaSmiMemoryByBus:
     """The nvidia-smi source of the meter's torch-free refresh, run against a
     real stand-in executable."""
 
@@ -1606,27 +1606,27 @@ class TestNvidiaSmiUsedByBus:
             exe.chmod(0o755)
         monkeypatch.setattr(sysprog, "find", lambda name: str(exe))
 
-    def test_every_board_is_keyed_by_its_pci_bus_with_total_and_used(
+    def test_every_board_is_keyed_by_its_pci_bus_with_total_and_free(
             self, monkeypatch, tmp_path):
         self._smi(monkeypatch, tmp_path,
-                  "00000000:01:00.0, 20000\n0000:2D:00.0, 8192\n")
-        assert sysstats._nvidia_smi_free_by_bus() == {
-            1: 20000 * 1024 ** 2, 0x2D: 8192 * 1024 ** 2}
+                  "00000000:01:00.0, 24564, 20000\n0000:2D:00.0, 8192, 8192\n")
+        assert sysstats._nvidia_smi_memory_by_bus() == {
+            1: (24564 * 1024 ** 2, 20000 * 1024 ** 2), 0x2D: (8192 * 1024 ** 2, 8192 * 1024 ** 2)}
 
     def test_a_malformed_line_does_not_hide_the_others(self, monkeypatch, tmp_path):
         self._smi(monkeypatch, tmp_path,
-                  "garbage\n00000000:01:00.0, [N/A]\n00000000:03:00.0, 40\n")
-        assert sysstats._nvidia_smi_free_by_bus() == {
-            3: 40 * 1024 ** 2}
+                  "garbage\n00000000:01:00.0, [N/A], 1\n00000000:03:00.0, 100, 40\n")
+        assert sysstats._nvidia_smi_memory_by_bus() == {
+            3: (100 * 1024 ** 2, 40 * 1024 ** 2)}
 
     def test_a_failing_nvidia_smi_answers_nothing(self, monkeypatch, tmp_path):
-        self._smi(monkeypatch, tmp_path, "00000000:01:00.0, 40\n", rc=9)
-        assert sysstats._nvidia_smi_free_by_bus() == {}
+        self._smi(monkeypatch, tmp_path, "00000000:01:00.0, 100, 40\n", rc=9)
+        assert sysstats._nvidia_smi_memory_by_bus() == {}
 
     def test_no_nvidia_smi_answers_nothing(self, monkeypatch):
         from localm import sysprog
         monkeypatch.setattr(sysprog, "find", lambda name: None)
-        assert sysstats._nvidia_smi_free_by_bus() == {}
+        assert sysstats._nvidia_smi_memory_by_bus() == {}
 
 
 _METER_STUB_TORCH = '''
@@ -1750,7 +1750,7 @@ class TestMeterTorchSpawns:
         from localm import gpu_usage
         self._meter(monkeypatch, tmp_path)
         monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
-        monkeypatch.setattr(sysstats, "_nvidia_smi_free_by_bus", lambda: {})
+        monkeypatch.setattr(sysstats, "_nvidia_smi_memory_by_bus", lambda: {})
         first = self._round()
         assert self._spawns() == 1
         rounds_inside = int(sysstats._VRAM_UNCOVERED_INTERVAL_S // 10) - 1
@@ -1765,7 +1765,7 @@ class TestMeterTorchSpawns:
         from localm import discover, gpu_usage
         self._meter(monkeypatch, tmp_path)
         monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
-        monkeypatch.setattr(sysstats, "_nvidia_smi_free_by_bus", lambda: {})
+        monkeypatch.setattr(sysstats, "_nvidia_smi_memory_by_bus", lambda: {})
         first = self._round()
         assert first["vram"]["used"] == 2 * GB
         assert self._round() == first
@@ -1784,7 +1784,7 @@ class TestMeterTorchSpawns:
         from localm import discover, gpu_usage
         self._meter(monkeypatch, tmp_path)
         monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
-        monkeypatch.setattr(sysstats, "_nvidia_smi_free_by_bus", lambda: {})
+        monkeypatch.setattr(sysstats, "_nvidia_smi_memory_by_bus", lambda: {})
         first = self._round()
         shape = []
         real = sysstats._cheap_vram
@@ -1802,8 +1802,8 @@ class TestMeterTorchSpawns:
         self._meter(monkeypatch, tmp_path)
         monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
         board = {"used": 3 * GB}
-        monkeypatch.setattr(sysstats, "_nvidia_smi_free_by_bus",
-                            lambda: {3: 8 * GB - board["used"]})
+        monkeypatch.setattr(sysstats, "_nvidia_smi_memory_by_bus",
+                            lambda: {3: (8 * GB, 8 * GB - board["used"])})
         assert self._round()["vram"]["used"] == 2 * GB, "the first reading is the probe's"
         assert self._round()["vram"]["used"] == 3 * GB
         board["used"] = 6 * GB
@@ -1849,7 +1849,7 @@ class TestMeterTorchSpawns:
         from localm import gpu_usage
         self._meter(monkeypatch, tmp_path)
         monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
-        monkeypatch.setattr(sysstats, "_nvidia_smi_free_by_bus", lambda: {})
+        monkeypatch.setattr(sysstats, "_nvidia_smi_memory_by_bus", lambda: {})
         self._round()
         devices = [{"index": 0, "name": "G", "total": 8 * GB, "free": 6 * GB,
                     "free_scope": FREE_SCOPE_DEVICE}]

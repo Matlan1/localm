@@ -27,7 +27,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from localm.debuglog import logger
 from localm.rocm_paths import rocm_runtime_dirs
@@ -1689,8 +1689,8 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
     """``{"read": {n_ctx: {buffer type: [model, context, compute]}}, "why": str}``:
     the memory a main context of each of *n_ctxs* cells would hold for the load
     described by *params* (the worker parameters ``GgufBackend._load_native``
-    builds; ``cards`` is the environment that shows the daemon the cards of the load,
-    ``discover.shown_cards``), read by the probe daemon from a handle of the model loaded without
+    builds; ``cards`` are those of the load: ``env``, what shows them to the daemon,
+    ``discover.shown_cards``, and ``index``, their numbers), read by the probe daemon from a handle of the model loaded without
     allocating (the "breakdown" request, ``GgufWorker.measure_breakdowns``).
     ``read`` holds the contexts that were read, ``why`` the first reason one
     was not. ``None`` when the daemon cannot answer this call (no daemon, no
@@ -1710,7 +1710,7 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
                 "why": answer["why"]}
     from ._measured import _identity
     params = dict(params)
-    cards = params.pop("cards", None)
+    cards = params.pop("cards", None) or {}
     try:
         request = "breakdown " + json.dumps({"params": params,
                                              "n_ctxs": [int(n) for n in n_ctxs],
@@ -1725,16 +1725,25 @@ def breakdown_isolated(params: dict, n_ctxs: list) -> Optional[dict]:
     if card is not None and not _PROBE_ON_CARD and card["free"] < _measured.opened_card_bytes():
         _PROBE_LAST_ERROR = NO_ROOM_REASON
         return None
-    early = discover.driver_free() if discover.reads_from_driver() and not _PROBE_ON_CARD else {}
-    answer = _probe_roundtrip(request, _parse, timeout=_BREAKDOWN_TIMEOUT, cards=cards, opens=True)
+    opened = cards.get("index")
+    early = _driver_free_of(opened) if not _PROBE_ON_CARD else {}
+    answer = _probe_roundtrip(request, _parse, timeout=_BREAKDOWN_TIMEOUT, cards=cards.get("env"), opens=opened or True)
     if early and isinstance(answer, dict) and early.keys() == _PROBE_FREE_BEFORE.keys() and all(
             abs(free - _PROBE_FREE_BEFORE[i]) <= 16 * 1024 ** 2 for i, free in early.items()):
-        _measured.note_opened_card(_PROBE_FREE_BEFORE, discover.driver_free())
+        _measured.note_opened_card(_PROBE_FREE_BEFORE, _driver_free_of(opened))
     return answer if isinstance(answer, dict) else None
 
 
+def _driver_free_of(cards: Optional[list]) -> dict:
+    """``discover.driver_free`` of the cards with the numbers *cards* (None: every card), {} where
+    the drivers are not asked (``discover.reads_from_driver``)."""
+    discover = _discover()
+    found = discover.driver_free() if discover.reads_from_driver() else {}
+    return {i: free for i, free in found.items() if cards is None or i in cards}
+
+
 def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None, *,
-                     cards: Optional[dict] = None, opens: bool = False) -> Optional[object]:
+                     cards: Optional[dict] = None, opens: Union[bool, list] = False) -> Optional[object]:
     """One request/reply round-trip against the long-lived probe daemon
     (spawning or respawning it as needed), entirely under ``_PROBE_LOCK`` so
     concurrent callers cannot interleave writes/reads on the shared pipe.
@@ -1743,7 +1752,8 @@ def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None, *,
 
     The daemon that answers sees the cards of the environment *cards* (None: all of them); one
     that sees others is ended first, unless *cards* is :data:`_ANY_CARDS`. *opens* says that
-    the request may open a card, which :func:`leave_cards` then ends the daemon for.
+    the request may open a card, with a list which ones (their numbers), which
+    :func:`leave_cards` then ends the daemon for.
 
     *parse* maps a non-ERR reply line to the caller's result; a *parse* raise
     means protocol DESYNC - the daemon is killed and cleared so the NEXT call
@@ -1761,8 +1771,7 @@ def _probe_roundtrip(request: str, parse, timeout: Optional[float] = None, *,
         stop_probe_daemon()
     before: dict = {}
     if opens and not _PROBE_ON_CARD and _loaded_lib is None:
-        discover = _discover()
-        before = discover.driver_free() if discover.reads_from_driver() else {}
+        before = _driver_free_of(opens if isinstance(opens, list) else None)
     with _PROBE_LOCK:
         _PROBE_LAST_ERROR = ""
         if _PROBE_HOLDS > 0:

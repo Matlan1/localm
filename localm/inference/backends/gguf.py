@@ -70,18 +70,21 @@ def _mtp_status_kind(status) -> str:
 
 
 def _driver_cards_for_worker(gpu_layers: int, gpus: list, chosen: Optional[list],
-                             card: Optional[dict]) -> list:
+                             card: Optional[dict], shown: bool = True) -> list:
     """The ``discover.list_gpus`` entries of the cards the model process loads on, in the order
     it counts them, whose free memory it reads from their drivers, so that it starts no
     probe daemon of its own: the *chosen* ones (``gpu_devices`` entries, whose PCI id each
     takes along) of the reading *gpus*, else the one card *card* (``discover.load_card_reading``)
-    of the load. [] for a load without layers on a GPU, where the runtime bounds its cards
-    itself and when one of them is not in the reading or does not report its memory."""
+    of the load. *shown*: whether the process sees only the chosen ones, counted from 0. [] for a load without layers on a GPU, where the runtime bounds its cards
+    itself, for several cards that are not *shown* alone, and when one of them is not in the reading or
+    does not report its memory."""
     from .llamacpp._sizing import _discover_module
     if gpu_layers == 0 or not _discover_module().reads_from_driver():
         return []
     if not chosen:
         return [card["card"]] if card is not None else []
+    if len(chosen) > 1 and not shown:
+        return []
     by_index = {g.get("index"): g for g in gpus}
     cards = [dict(by_index.get(d.get("index")) or {}, device_id=d.get("device_id")) for d in chosen]
     return cards if all(isinstance(c.get("free"), int) and not c.get("integrated") for c in cards) else []
@@ -1260,7 +1263,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["gpu_devices"] = [{"slot": c["slot"], "device_id": c.get("device_id"),
                                       "units": c.get("ratio") or 1} for c in seen]
             if shown:
-                params["cards"] = shown
+                params["cards"] = {"env": shown, "index": [c["index"] for c in cards]}
         if n_ubatch:
             params["n_ubatch"] = int(n_ubatch)
         if self.adapters:
@@ -1532,11 +1535,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             vram_margin=self.vram_margin,
             vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
-        driver_cards = _driver_cards_for_worker(
-            gpu_layers, vram_before if vram_before_status == GPU_PROBE_OK else [], gpu_devices,
-            self._card_reading() if gpu_layers != 0 else None)
-        if driver_cards:
-            params["driver_cards"] = driver_cards
         if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
             params["ctx_auto"] = True
             params["ctx_vram_window"] = int(self.ctx_vram_window)
@@ -1564,6 +1562,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["gpu_devices"] = seen
             params["main_gpu"] = next(s["slot"] for s, d in zip(seen, gpu_devices, strict=True)
                                       if d["slot"] == main_slot)
+        driver_cards = _driver_cards_for_worker(
+            gpu_layers, vram_before if vram_before_status == GPU_PROBE_OK else [], gpu_devices,
+            self._card_reading() if gpu_layers != 0 else None, shown=bool(params.get("cards")))
+        if driver_cards:
+            params["driver_cards"] = driver_cards
         if self.is_diffusion:
             for key in ("diffusion_steps", "diffusion_max_tokens"):
                 value = cfg.get(key)
@@ -1600,8 +1603,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             )
             # cancel_event aborts the load mid-flight if superseded, relayed to the
             # child over its control queue.
-            from localm.inference.backends.llamacpp._loader import leave_cards
+            from localm.inference.backends.llamacpp._loader import forget_readings, leave_cards
             end_shared_gpu_reading()
+            forget_readings()
             if gpu_layers != 0 and not leave_cards(now=True) and self._may_size_again:
                 raise _CardsNotFreeAgain
             meta, mmap_decision = self._load_in_worker(params, mmap_decision, timeout)

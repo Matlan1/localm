@@ -899,18 +899,18 @@ def _cards_not_listed(listed: list) -> list:
     return rows
 
 
-def _nvidia_smi_free_by_bus() -> dict[int, int]:
-    """:func:`localm.discover.nvidia_smi_free_by_bus`: the free bytes of every board
-    nvidia-smi lists, by PCI bus."""
-    from localm.discover import nvidia_smi_free_by_bus
-    return nvidia_smi_free_by_bus()
+def _nvidia_smi_memory_by_bus() -> dict[int, tuple[int, int]]:
+    """:func:`localm.discover.nvidia_smi_memory_by_bus`: every board nvidia-smi
+    lists, by PCI bus, as ``(total_bytes, free_bytes)``."""
+    from localm.discover import nvidia_smi_memory_by_bus
+    return nvidia_smi_memory_by_bus()
 
 
 def _fresh_device_readings(devices: list) -> list | None:
     """:func:`localm.discover.fresh_device_readings` of *devices*, with
-    nvidia-smi read through :func:`_nvidia_smi_free_by_bus`."""
+    nvidia-smi read through :func:`_nvidia_smi_memory_by_bus`."""
     from localm.discover import fresh_device_readings
-    return fresh_device_readings(devices, nvidia_smi=_nvidia_smi_free_by_bus)
+    return fresh_device_readings(devices, nvidia_smi=_nvidia_smi_memory_by_bus)
 
 
 def _cheap_vram(fresh: list) -> dict:

@@ -994,7 +994,7 @@ def _reset_gpu_probe_cache() -> None:
     global _gpu_last_good, _gpu_probe_inflight, _gpu_probe_epoch
     global _gpu_probe_done, _gpu_probe_result, _isolated_torch_unavailable
     global _runtime_devices_kept, _runtime_total_kept
-    _runtime_devices_kept, _runtime_total_kept = (None, []), (None, 0)
+    _runtime_devices_kept, _runtime_total_kept = (None, [], 0.0), (None, 0)
     global _isolated_torch_broken_warned, _child_stderr_cap_reported
     global _isolated_torch_unanswered, _torch_round_unanswered
     global _isolated_torch_retry_wait, _isolated_torch_retry_at
@@ -2771,8 +2771,8 @@ def _kept_torch_gpus(*, torch_was_asked: bool = False) -> list | None:
     return fresh
 
 
-def nvidia_smi_free_by_bus() -> dict[int, int]:
-    """``{pci_bus_number: free_bytes}`` for every board nvidia-smi
+def nvidia_smi_memory_by_bus() -> dict[int, tuple[int, int]]:
+    """``{pci_bus_number: (total_bytes, free_bytes)}`` for every board nvidia-smi
     lists, or ``{}`` when nvidia-smi is absent, fails or times out. Whole-board
     figures, counting every process and what the driver keeps for itself. A bus number
     two boards share names neither and is left out. Never raises."""
@@ -2784,7 +2784,7 @@ def nvidia_smi_free_by_bus() -> dict[int, int]:
         return {}
     try:
         proc = subprocess.Popen(
-            [smi, "--query-gpu=pci.bus_id,memory.free",
+            [smi, "--query-gpu=pci.bus_id,memory.total,memory.free",
              "--format=csv,noheader,nounits"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -2801,22 +2801,22 @@ def nvidia_smi_free_by_bus() -> dict[int, int]:
         if proc.returncode != 0:
             logger.debug("nvidia-smi free VRAM: exited with %s", proc.returncode)
             return {}
-        boards: dict[int, int] = {}
+        boards: dict[int, tuple[int, int]] = {}
         shared: set[int] = set()
         for line in out.strip().splitlines():
             parts = [p.strip() for p in line.split(",")]
-            if len(parts) < 2:
+            if len(parts) < 3:
                 continue
             bus = _pci_bus_number(parts[0])
             try:
-                free = int(parts[1]) * 1024 ** 2
+                total, free = int(parts[1]) * 1024 ** 2, int(parts[2]) * 1024 ** 2
             except ValueError:
                 continue
             if bus is not None:
                 if bus in boards:
                     shared.add(bus)
-                boards[bus] = free
-        return {bus: free for bus, free in boards.items() if bus not in shared}
+                boards[bus] = (total, free)
+        return {bus: memory for bus, memory in boards.items() if bus not in shared}
     except Exception as e:
         logger.debug("nvidia-smi free VRAM: query failed: %s", e)
         return {}
@@ -2826,11 +2826,12 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
                           linux_cards: list | None = None) -> list | None:
     """Copies of *devices* (a list_gpus() reading) with each device's ``free`` and
     ``free_scope`` re-read from sources that never import torch, or None when any
-    device that reports ``free`` has no such source, or none reports ``free``.
+    device that reports ``free`` has no such source, or none reports ``free``. A part of
+    an NVIDIA card (MIG) has none: nvidia-smi names the whole board.
 
     Sources, in order: nvidia-smi for an NVIDIA card, matched
     on the device's ``pci_bus_id`` (*nvidia_smi*, default
-    :func:`nvidia_smi_free_by_bus`), the Windows ADL/PDH device-global reading
+    :func:`nvidia_smi_memory_by_bus`), the Windows ADL/PDH device-global reading
     (:func:`localm.gpu_usage.device_global_used_bytes`), nvidia-smi for any other
     device, then on Linux the drivers' own files matched
     on the same bus number (*linux_cards*, default
@@ -2845,9 +2846,13 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
     free: dict = {}
     boards: Optional[dict] = None
     if any(gpu_usage.gpu_is_nvidia(d) for d in wanted):
-        boards = (nvidia_smi or nvidia_smi_free_by_bus)()
-        free.update({d["index"]: boards[d["pci_bus_id"]] for d in wanted
-                     if gpu_usage.gpu_is_nvidia(d) and d.get("pci_bus_id") in boards})
+        boards = (nvidia_smi or nvidia_smi_memory_by_bus)()
+        for d in wanted:
+            if gpu_usage.gpu_is_nvidia(d) and d.get("pci_bus_id") in boards:
+                board, left = boards[d["pci_bus_id"]]
+                if board > int(d["total"]) * 1.2:
+                    return None
+                free[d["index"]] = left
     if any(d["index"] not in free for d in wanted):
         try:
             used = dict(gpu_usage.device_global_used_bytes(fresh))
@@ -2858,12 +2863,12 @@ def fresh_device_readings(devices: list, *, nvidia_smi=None,
                      if d["index"] not in free and d["index"] in used})
     if any(d["index"] not in free for d in wanted):
         if boards is None:
-            boards = (nvidia_smi or nvidia_smi_free_by_bus)()
+            boards = (nvidia_smi or nvidia_smi_memory_by_bus)()
         for d in wanted:
             bus = d.get("pci_bus_id")
             if (d["index"] not in free and isinstance(bus, int)
                     and not isinstance(bus, bool) and bus in boards):
-                free[d["index"]] = boards[bus]
+                free[d["index"]] = boards[bus][1]
     if any(d["index"] not in free for d in wanted) and sys.platform.startswith("linux"):
         for d in wanted:
             if d["index"] in free:
@@ -2909,8 +2914,8 @@ def driver_free() -> dict:
 _runtime_total_kept: tuple = (None, 0)
 
 
-# ``(runtime and environment, devices)`` of the last :func:`runtime_devices` answer.
-_runtime_devices_kept: tuple = (None, [])
+# ``(runtime and environment, devices, when)`` of the last :func:`runtime_devices` answer.
+_runtime_devices_kept: tuple = (None, [], 0.0)
 
 
 def _runtime_loader():
@@ -2922,17 +2927,17 @@ def _runtime_loader():
 def runtime_devices() -> list:
     """The installed llama.cpp runtime's own devices (``_loader.gpu_devices_isolated``) for what
     does not change about them. Asked once where asking opens a card (:func:`reads_from_driver`),
-    then without ``free``; [] when it does not answer. Blocks."""
+    then without ``free``; [] when it does not answer or lists none, and then asked again after
+    :data:`_CUDA_NUMBERS_RETRY` seconds. Blocks."""
     global _runtime_devices_kept
     _loader = _runtime_loader()
     if not reads_from_driver():
         return list(_loader.gpu_devices_isolated() or [])
     key = (_loader.runtime_identity(), _device_visibility_env())
-    if _runtime_devices_kept[0] != key:
-        found = _loader.gpu_devices_isolated()
-        if not found:
-            return []
-        _runtime_devices_kept = (key, [{k: v for k, v in d.items() if k != "free"} for d in found])
+    kept, devices, at = _runtime_devices_kept
+    if kept != key or (not devices and time.monotonic() - at > _CUDA_NUMBERS_RETRY):
+        found = _loader.gpu_devices_isolated() or []
+        _runtime_devices_kept = (key, [{k: v for k, v in d.items() if k != "free"} for d in found], time.monotonic())
     return [dict(d) for d in _runtime_devices_kept[1]]
 
 

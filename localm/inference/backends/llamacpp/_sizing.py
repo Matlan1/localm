@@ -4704,6 +4704,13 @@ class VramSizingMixin:
         spread over two or more GPUs, a GPU split is configured, VRAM cannot be
         read, or the model's bytes cannot be counted. Reads the GGUF header and
         may take a GPU and a RAM reading; must not run on an event loop thread."""
+        from localm.inference.backends.llamacpp import _loader
+        with _loader.measuring():
+            return self._predict_placement(free_vram, total_vram, ram_available, ram_total)
+
+    def _predict_placement(self, free_vram: Optional[int], total_vram: Optional[int],
+                           ram_available: Optional[int], ram_total: Optional[int]) -> Optional[dict]:
+        """:meth:`predict_placement` inside its measuring block."""
         if self._gpu_split_configured():
             return None
         if free_vram is None:

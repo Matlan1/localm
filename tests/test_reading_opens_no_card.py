@@ -91,7 +91,7 @@ class _Box:
             self.late -= 1
         elif self.leaving:
             self.leaving = {}
-        return {c["pci_bus_id"]: self.free(c) for c in self.cards}
+        return {c["pci_bus_id"]: (c["total"], self.free(c)) for c in self.cards}
 
     def list(self):
         self.events.append("list")
@@ -131,9 +131,9 @@ def computer(monkeypatch, tmp_path):
         monkeypatch.setattr(discover, "_llama_engine", lambda: None)
         monkeypatch.setattr(discover, "_native_backend_ggml_names", lambda: [lib])
         monkeypatch.setattr(discover, "_list_gpus_probe", box.list)
-        monkeypatch.setattr(discover, "nvidia_smi_free_by_bus", lambda: box.look() if box.kind == "cuda" else {})
+        monkeypatch.setattr(discover, "nvidia_smi_memory_by_bus", lambda: box.look() if box.kind == "cuda" else {})
         monkeypatch.setattr(discover, "_linux_used_by_bus", lambda bus, cards: next(
-            (c["total"] - box.look()[bus] for c in box.cards if c["pci_bus_id"] == bus and box.kind == "hip"), None))
+            (c["total"] - box.look()[bus][1] for c in box.cards if c["pci_bus_id"] == bus and box.kind == "hip"), None))
         monkeypatch.setattr(discover, "_windows_largest_adapter_registry_entry", lambda: (
             {"index": 0, "name": box.cards[0]["name"], "total": box.cards[0]["total"]} if platform == "win32" else None))
         monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: (
@@ -253,10 +253,38 @@ def test_a_load_is_sized_once_more_when_the_memory_does_not_come_back(computer, 
     assert len(sent) == 1
 
 
+def test_another_program_on_a_card_that_is_not_chosen_does_not_delay_the_load(computer, tmp_path, monkeypatch):
+    box = computer([9000, 8000], cfg={"gpu_split_indices": [1]})
+    end = _Daemon.kill
+
+    def kill(daemon):
+        box.cards[0]["own"] -= 500 * MIB
+        end(daemon)
+    monkeypatch.setattr(_Daemon, "kill", kill)
+
+    _b, seen, _sent = _load(box, tmp_path, monkeypatch)
+
+    assert seen == [(8000, 8000)]
+
+
+def test_after_a_failed_load_the_card_is_read_anew(computer, tmp_path, monkeypatch):
+    box = computer([9000])
+    found = []
+
+    def fail():
+        box.cards[0]["own"] = 1000 * MIB
+        raise RuntimeError("Failed to create llama context")
+    monkeypatch.setattr(GgufBackend, "_load_failure_vram_hint", lambda self: found.append(self._free_vram_bytes() // MIB) or "")
+    with pytest.raises(Exception, match="context"):
+        _load(box, tmp_path, monkeypatch, ask=fail)
+    assert found == [1000]
+
+
 def test_a_load_on_the_processor_leaves_the_probe_of_another_thread_alone(computer, tmp_path, monkeypatch):
     box = computer([9000])
-    _loader.gpu_devices_isolated()
-    monkeypatch.setattr(_loader, "_PROBE_ON_CARD", True)
+    with patch.object(_loader, "leave_cards"):
+        _loader.gpu_devices_isolated()
+    assert _loader._PROBE_PROC.poll() is None and _loader._PROBE_ON_CARD
     box.events.clear()
     b = GgufBackend(str(_gguf(tmp_path / "m.gguf", "llama")), n_gpu_layers=0)
     monkeypatch.setattr(b, "_effective_gpu_layers", lambda: 0)
@@ -290,6 +318,16 @@ def test_the_need_of_a_model_switch_leaves_no_card_opened(computer, tmp_path, mo
 
     assert needs[0] > 4500 * MIB and "breakdown" in box.events
     assert box.events[-1] == "end" and box.opened == {}
+
+
+def test_what_a_load_would_do_is_measured_in_one_process(computer, tmp_path, monkeypatch):
+    box = computer([9000])
+    b = GgufBackend(str(_gguf(tmp_path / "m.gguf", "llama")), n_gpu_layers=99, n_ctx=512)
+    monkeypatch.setattr(b, "_predict_placement", lambda *a: [b._measured_read(99, 0, n) for n in (512, 1024, 2048)])
+
+    assert None not in b.predict_placement()
+
+    assert box.events.count("breakdown") == 3 and box.events.count("start") == 1 and box.opened == {}
 
 
 def _shape(tmp_path):
@@ -340,6 +378,17 @@ def test_two_that_measure_wait_for_each_other(computer, tmp_path):
     second.join(10)
     thread.join(10)
     assert "breakdown" in box.events and box.opened == {}
+
+
+def test_who_waited_takes_what_the_other_measured(computer, tmp_path):
+    box = computer([9000])
+    with _loader.measuring():
+        second = threading.Thread(target=lambda: _measured.read(_shape(tmp_path), 4096))
+        second.start()
+        second.join(0.2)
+        assert _measured.read(_shape(tmp_path), 4096)[0] is not None
+    second.join(10)
+    assert not second.is_alive() and box.events.count("breakdown") == 1
 
 
 def test_a_block_that_ends_with_an_error_lets_the_next_one_in(computer):
@@ -412,7 +461,7 @@ def _a100(**more):
 
 
 def test_what_the_driver_keeps_for_itself_is_not_counted_twice(monkeypatch):
-    lines = "00000000:07:00.0, 16000\n"
+    lines = "00000000:07:00.0, 81920, 16000\n"
     monkeypatch.setattr("localm.sysprog.find", lambda name: name)
     monkeypatch.setattr("subprocess.Popen", lambda *a, **k: SimpleNamespace(
         communicate=lambda timeout: (lines, ""), returncode=0, kill=lambda: None))
@@ -427,7 +476,7 @@ def test_an_nvidia_card_on_windows_goes_by_its_driver_and_not_by_the_counters(mo
     monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {0: 1000 * MIB})
     monkeypatch.setattr(gpu_usage, "source_is_warm", lambda: True)
 
-    assert discover.fresh_device_readings([card], nvidia_smi=lambda: {7: 5000 * MIB})[0]["free"] == 5000 * MIB
+    assert discover.fresh_device_readings([card], nvidia_smi=lambda: {7: (81920 * MIB, 5000 * MIB)})[0]["free"] == 5000 * MIB
     assert discover.fresh_device_readings([card], nvidia_smi=dict)[0]["free"] == (81152 - 1000) * MIB
     listed = [dict(card, free=5000 * MIB)]
     discover._apply_device_global_free(listed)
@@ -436,7 +485,13 @@ def test_an_nvidia_card_on_windows_goes_by_its_driver_and_not_by_the_counters(mo
 
 def test_a_free_figure_above_the_size_of_the_card_is_cut(monkeypatch):
     monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
-    assert discover.fresh_device_readings([_a100()], nvidia_smi=lambda: {7: 81920 * MIB})[0]["free"] == 81152 * MIB
+    assert discover.fresh_device_readings([_a100()], nvidia_smi=lambda: {7: (81920 * MIB, 81920 * MIB)})[0]["free"] == 81152 * MIB
+
+
+def test_a_part_of_an_nvidia_card_is_not_given_the_memory_of_the_whole_board(monkeypatch):
+    monkeypatch.setattr(gpu_usage, "device_global_used_bytes", lambda gpus: {})
+    part = _a100(total=9856 * MIB, free=600 * MIB)
+    assert discover.fresh_device_readings([part], nvidia_smi=lambda: {7: (81920 * MIB, 72000 * MIB)}) is None
 
 
 @pytest.mark.parametrize("change", [{"integrated": True}, {"free": None}, {"free_scope": discover.FREE_SCOPE_PROCESS}])
@@ -464,6 +519,16 @@ def test_the_meter_asks_an_amd_runtime_for_its_cards_once(computer):
         shown = sysstats._shape_vram({"total": 16 * 1024 * MIB}, discover.GPU_PROBE_OK)
         assert [d["total"] for d in shown["vram"]["devices"]] == [16 * 1024 * MIB] * 2
     assert box.events.count("devices") == 1 and box.opened == {}
+
+
+def test_the_meter_asks_a_runtime_without_cards_once_a_minute(computer, monkeypatch):
+    box = computer([], kind="hip", platform="win32", listed=False)
+    now = [100.0]
+    monkeypatch.setattr(discover, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    assert [discover.runtime_devices() for _ in range(3)] == [[]] * 3 and box.events.count("devices") == 1
+    now[0] += discover._CUDA_NUMBERS_RETRY + 1
+    discover.runtime_devices()
+    assert box.events.count("devices") == 2
 
 
 # --- the model process ----------------------------------------------------------------------------
@@ -508,6 +573,8 @@ def test_the_cards_reach_the_model_process_in_its_own_order(computer):
     assert [(c["index"], c["device_id"]) for c in told(99, gpus, chosen, None)] == [(2, "0000:43:00.0"), (0, "0000:41:00.0")]
     assert told(0, gpus, chosen, None) == [] == told(99, gpus, None, None)
     assert told(99, gpus, [*chosen, {"index": 5}], None) == []
+    assert told(99, gpus, chosen, None, shown=False) == []
+    assert len(told(99, gpus, chosen[:1], None, shown=False)) == 1
 
 
 # --- a chosen card that is missing ----------------------------------------------------------------

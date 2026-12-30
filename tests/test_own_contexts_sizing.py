@@ -89,7 +89,7 @@ def test_the_model_switch_figure_starts_the_probe_daemon_too(tmp_path, monkeypat
 def driver(monkeypatch):
     """Torch does not answer (the native runtime is loaded); the driver knows the
     card on PCI bus 8 and the daemon must not be needed."""
-    state = SimpleNamespace(daemon_asked=0, boards={8: 11888 * MIB})
+    state = SimpleNamespace(daemon_asked=0, boards={8: (12288 * MIB, 11888 * MIB)})
 
     def ask():
         state.daemon_asked += 1
@@ -97,7 +97,7 @@ def driver(monkeypatch):
 
     monkeypatch.setattr(sizing, "_driver_cards", [])
     monkeypatch.setattr(_loader, "gpu_memory_isolated", ask)
-    monkeypatch.setattr(discover, "nvidia_smi_free_by_bus", lambda: dict(state.boards))
+    monkeypatch.setattr(discover, "nvidia_smi_memory_by_bus", lambda: dict(state.boards))
     monkeypatch.setattr("localm.gpu_usage.device_global_used_bytes", lambda gpus: {})
     monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes",
                         staticmethod(lambda: (None, None)))
@@ -133,9 +133,9 @@ def test_a_model_process_without_a_card_handed_over_asks_the_daemon(driver):
 
 
 def test_a_bus_number_two_boards_share_names_neither(monkeypatch):
-    lines = "00000001:08:00.0, 40\n00000002:08:00.0, 90\n00000000:09:00.0, 70\n"
+    lines = "00000001:08:00.0, 100, 40\n00000002:08:00.0, 100, 90\n00000000:09:00.0, 100, 70\n"
     monkeypatch.setattr("localm.sysprog.find", lambda name: name)
     monkeypatch.setattr("subprocess.Popen", lambda *a, **k: SimpleNamespace(
         communicate=lambda timeout: (lines, ""), returncode=0, kill=lambda: None))
 
-    assert discover.nvidia_smi_free_by_bus() == {9: 70 * MIB}
+    assert discover.nvidia_smi_memory_by_bus() == {9: (100 * MIB, 70 * MIB)}
