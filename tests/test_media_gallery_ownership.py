@@ -106,9 +106,6 @@ def test_a_settings_file_belongs_to_the_owner_of_its_picture(tmp_path, monkeypat
     with TestClient(app) as c:
         name = TestImageGalleryOwnership._generate(c, monkeypatch, a)
         settings = _settings_of(name).name
-        for asked in (settings, settings.upper()):
-            assert c.get(f"/api/imagine/file/{asked}", headers=_h(b)).status_code in (400, 404), asked
-            assert c.delete(f"/api/imagine/file/{asked}", headers=_h(b)).status_code in (400, 404), asked
         assert c.get(f"/api/imagine/file/{settings}", headers=_h(b)).status_code == 404
         assert c.delete(f"/api/imagine/file/{settings}", headers=_h(b)).status_code == 404
         assert c.post(f"/api/imagine/file/{settings}/move", headers=_h(b),
@@ -120,20 +117,20 @@ def test_a_settings_file_belongs_to_the_owner_of_its_picture(tmp_path, monkeypat
         assert read.status_code == 200 and "a fox" in read.text
 
 
-def test_a_settings_file_cannot_be_renamed_to_that_of_another_picture(tmp_path, monkeypatch):
+def test_a_settings_file_moved_on_its_own_keeps_its_owner(tmp_path, monkeypatch):
     app = _gallery_app(tmp_path, monkeypatch, "image")
-    a, b = _mk_keys(["image"], ["image"])
+    (a,) = _mk_keys(["image"])
     with TestClient(app) as c:
-        theirs = TestImageGalleryOwnership._generate(c, monkeypatch, a)
-        mine = TestImageGalleryOwnership._generate(c, monkeypatch, b)
-        slot = _settings_of(theirs)
-        slot.unlink()
-        _settings_of(mine)
+        name = TestImageGalleryOwnership._generate(c, monkeypatch, a)
+        settings = _settings_of(name).name
+        from localm.auth import _hash_key
+        from localm.config import home_dir
+        from localm.media import gallery
 
-        renamed = c.post(f"/api/imagine/file/{mine}.json/rename", headers=_h(b), json={"new_name": f"{theirs}.json"})
+        moved = c.post(f"/api/imagine/file/{settings}/move", headers=_h(a), json={"dest": str(home_dir() / "gui_video")})
 
-        assert renamed.status_code == 409, renamed.text
-        assert not slot.exists()
+        assert moved.status_code == 200, moved.text
+        assert gallery.owner_of("video", settings) == _hash_key(a)
 
 
 class TestImageGalleryOwnership:

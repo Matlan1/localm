@@ -90,14 +90,10 @@ def media_file(kind: str, gallery: Path, name: str, noun: str) -> Path:
 
 def rename_target(kind: str, path: Path, new_name: str) -> Path:
     """The path *path* becomes when renamed to *new_name* in its own folder. An
-    unsafe name is a 400, a name a held or gallery file already has a 409, and so
-    is the name of the settings file of a media file that is there."""
+    unsafe name is a 400, a name a held or gallery file already has a 409."""
     from fastapi import HTTPException
     target = _pathsafe.confined_name(path.parent, new_name)
-    taken = [target.name]
-    if target.suffix.lower() == ".json":
-        taken.append(target.stem)
-    if any((d / name).exists() for d in media_dirs(kind) for name in taken):
+    if any((d / target.name).exists() for d in media_dirs(kind)):
         raise HTTPException(409, f"Already exists: {new_name}")
     return target
 

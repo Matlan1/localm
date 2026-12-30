@@ -3429,8 +3429,10 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 }
 
 /* Nothing in a reply or a document is drawn outside its own box, a fixed or
- * absolute element included. */
-.md-main, .think-block > div { contain: paint; }
+ * absolute element included; what is wider than the box scrolls in it. */
+.md-main, .md-think { contain: paint; overflow-x: auto; overflow-y: hidden; }
+/* Room for the focus outline of a link at the edge of a reply. */
+.md-main { padding: 0 3px; margin: 0 -3px; }
 
 /* Shown in place of a reply body that rendered to nothing visible (e.g. a tiny
  * model emitting only an empty ```code fence) - a plain note instead of a blank

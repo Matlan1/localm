@@ -238,11 +238,21 @@ test("a reply cannot bring a style element, and its own style attributes stay", 
   assert.match(target.querySelector("span[style]").getAttribute("style"), /color:\s*red/);
 });
 
-test("the boxes a reply is drawn in contain what is in them", () => {
+test("a reply cannot open anything above the page", () => {
+  const win = loadRealPipeline();
+  const target = render(win, '<button popovertarget="p" popovertargetaction="show">open</button>'
+    + '<div popover id="p">over everything</div>\n\n'
+    + '<button command="show-modal" commandfor="d">ask</button><dialog id="d">type your key</dialog>');
+  const brought = target.querySelectorAll("[popover], [popovertarget], [popovertargetaction], [command], [commandfor]");
+  assert.equal(brought.length, 0, target.innerHTML);
+  assert.match(target.textContent, /over everything/);
+});
+
+test("the boxes a reply is drawn in contain what is in them and scroll what is wider", () => {
   const win = loadRealPipeline();
   const target = render(win, "<think>why</think>Because.");
   const css = fs.readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf8");
-  const rule = css.match(/^([^{}\n]+)\{\s*contain:\s*paint;\s*\}/m);
+  const rule = css.match(/^([^{}\n]+)\{\s*contain:\s*paint;\s*overflow-x:\s*auto;\s*overflow-y:\s*hidden;\s*\}/m);
   assert.ok(rule, "style.css has no containment rule for reply boxes");
   const boxes = target.querySelectorAll(rule[1].trim());
   assert.equal(boxes.length, 2, target.innerHTML);
