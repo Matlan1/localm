@@ -466,6 +466,10 @@ def main(
             work_dir, model, max_turns, max_tokens, temperature, seed, yes,
             interactive_confirm, mode, ci, provider))
     _warn_if_url_leaves_machine(session_mode, provider, url)
+    # Every exit from here on cleans the history.
+    if session_mode == SessionMode.PRIVACY:
+        click.get_current_context().call_on_close(
+            lambda: clear_shell_history_traces(task=task or ""))
     language_context = _resolve_languages(
         work_dir, languages, toolchains, ci,
         interactive=(not task and not ci and terminal_answers()))
@@ -752,8 +756,6 @@ def main(
             print_info(f"Session transcript saved → {md_path}")
         elif agent.transcript_error:
             print_warning(f"The session transcript could not be written: {agent.transcript_error}")
-        if session_mode == SessionMode.PRIVACY:
-            clear_shell_history_traces(task=task or "")
         if patch_lost:
             sys.exit(2 if ci else 1)
 

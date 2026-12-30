@@ -55,7 +55,7 @@ The mode decides what LocaLM writes on its own. Folders are inside the [data fol
 | Mode | What is saved |
 |---|---|
 | **Keep nothing** (`privacy`) | Nothing from your conversations: no chat history, no log, no transcript, no new [memory](memory.md). See the [exceptions](#what-privacy-mode-does-not-cover). |
-| **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; a message or a reply is cut at 2,000 characters, a text of a tool step at 200. Generated images, music and video, each with a `.json` file that holds the prompt. |
+| **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; a message or a reply is cut at 2,000 characters, a text of a tool step at 200, and the log says how long such a text was. Generated images, music and video, each with a `.json` file that holds the prompt. |
 | **Keep everything** (`full`) | The same as `log`, plus a readable Markdown transcript of each session. |
 
 A reply that breaks off, for example when you press Stop, is in the log and the transcript as far as it came, marked `stopped`.
@@ -298,9 +298,13 @@ Diagnostics are technical logs that help to find the cause of a crash or freeze.
 
 Saving a report does not send it. See [bug reports](#3-bug-reports-and-feedback).
 
-If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded keeps
-the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own unless
-**Keep diagnostics** is on. The freeze trace follows the mode the server started with.
+If you switch to privacy mode while the server runs, the file with the last activity is deleted. A model that is already loaded
+keeps the crash trace it started with. A private request on a server in `log` or `full` mode leaves no diagnostics of its own
+unless **Keep diagnostics** is on.
+
+The freeze trace stops as soon as you switch to privacy mode, and what is already in the file stays. After you switch back it is
+written again if the server started in `log` or `full` mode, else from the next start. With `LOCALM_HANG_WATCHDOG=1` it is written
+in every mode.
 
 ### Keep diagnostics in privacy mode
 
@@ -312,7 +316,8 @@ localm gui --keep-diagnostics
 ```
 
 For `serve` and `run`, set the environment variable `LOCALM_KEEP_DIAGNOSTICS=1`. `localm run --no-server` writes a debug log only with
-`--debug`. The debug log, crash trace and freeze trace change at the next server start, the rest at once.
+`--debug`. The debug log and crash trace change at the next server start. The freeze trace
+starts at the next server start and stops at once. The rest changes at once.
 
 ### What is in these files
 
@@ -394,14 +399,14 @@ asks first, and the default is no.
 - The debug log, if there is one, up to 4 million characters.
 
 The issue text holds up to 60,000 characters. The rest, the freeze lists and the log go with it as public files. If the server cannot
-take files, the whole report goes into the issue when it fits. Otherwise nothing is sent.
+take or store files, the whole report goes into the issue when it fits. Otherwise nothing is sent.
 
 ### What is removed
 
 | Removed | Not removed |
 |---|---|
 | Your home folder and the account name in it, such as `C:\Users\NAME` | The same name elsewhere, for example in `D:\NAME\localm` |
-| Passwords and tokens in addresses, in the lines `Authorization`, `X-Api-Key` and `Auth-Token`, and in settings written as `name=value` or JSON; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence, or written as `password: x`, `Cookie: x` or `--api-key x`; a saved key shorter than 8 characters |
+| Passwords and tokens in addresses, in the lines `Authorization`, `X-Api-Key`, `Auth-Token`, `password:`, `Cookie:`, `X-Subscription-Token` and `Ocp-Apim-Subscription-Key`, after `--api-key`, and in settings written as `name=value` or JSON; bearer tokens; `sk-` keys; your saved OpenAI, Anthropic and search keys | A secret in a plain sentence; a saved key shorter than 8 characters |
 | Email addresses | The maintainer's address |
 | Machine names in network paths, in `.local`, `.lan` and similar names, and this computer's name | A computer name made of letters only, such as `server`, where it stands in a sentence |
 | Chat text in the log | In a log from an older version, chat text is recognised by its wording only |

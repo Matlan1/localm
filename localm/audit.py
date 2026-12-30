@@ -557,6 +557,23 @@ class NullAuditLog:
 #  AuditLog  (log + full modes - JSONL writer)
 # ---------------------------------------------------------------------------
 
+def _cut(text: str, limit: int = 200) -> str:
+    """*text*, or its first *limit* characters followed by a note that it was cut and how
+    long it was."""
+    return text if len(text) <= limit else f"{text[:limit]} [cut, {len(text)} characters in all]"
+
+
+def _cut_texts(value):
+    """*value* with every text in it, also inside lists and objects, cut by :func:`_cut`."""
+    if isinstance(value, str):
+        return _cut(value)
+    if isinstance(value, dict):
+        return {k: _cut_texts(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_cut_texts(v) for v in value]
+    return value
+
+
 # Module-level so tests can patch it (e.g. patch("localm.audit._SESSIONS_DIR"))
 from localm.config import HOME_DIR as _HOME_DIR
 
@@ -655,17 +672,16 @@ class AuditLog:
         })
 
     def tool_call(self, name: str, args: dict) -> None:
-        safe_args = {k: (str(v)[:200] if isinstance(v, str) else v) for k, v in args.items()}
-        self._write("tool_call", {"name": name, "args": safe_args})
+        self._write("tool_call", {"name": name, "args": _cut_texts(args)})
 
     def tool_result(self, name: str, ok: bool, summary: str) -> None:
-        self._write("tool_result", {"name": name, "ok": ok, "summary": summary[:200]})
+        self._write("tool_result", {"name": name, "ok": ok, "summary": _cut(summary)})
 
     def notice(self, kind: str, message: str) -> None:
         """Record a session-level condition that is neither a turn nor a tool call
         - a self-review that crashed, a scope that does not confine shell
         execution. ``kind`` groups them for later reading."""
-        self._write("notice", {"kind": kind, "message": str(message)[:500]})
+        self._write("notice", {"kind": kind, "message": _cut(str(message), 500)})
     def episodes_recalled(self, episodes: list) -> None:
         """Record WHICH past lessons were injected into this session (id + the
         lesson text, which the injected prompt already carries verbatim into the
@@ -674,7 +690,7 @@ class AuditLog:
         self._write("episodes_recalled", {"episodes": [
             {"id": str(e.get("id", ""))[:64],
              "outcome": str(e.get("outcome", ""))[:32],
-             "lesson": str(e.get("lesson", ""))[:200]}
+             "lesson": _cut(str(e.get("lesson", "")))}
             for e in (episodes or [])]})
 
     def close(self, end_record: bool = True) -> None:
