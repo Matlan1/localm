@@ -410,6 +410,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .hw-stats > span { white-space: nowrap; }
 /* The name of a card wraps when the column is too narrow for it. */
 .hw-stats > [data-metric="gpu"] { white-space: normal; }
+#model-split-line { font-size: 11px; color: var(--text-dim); margin-top: 4px; }
 #sidebar-unload-btn { width: 100%; margin-top: 6px; padding: 5px 8px; font-size: 12px; }
 #media-runtimes button { width: 100%; margin-top: 4px; padding: 4px 8px; font-size: 12px; }
 /* Subtle VRAM-fullness tint, shown ONLY when a trustworthy used/total is known
