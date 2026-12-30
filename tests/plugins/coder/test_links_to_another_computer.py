@@ -435,13 +435,16 @@ def test_a_no_with_the_box_is_kept_until_the_project_is_trusted(project, far, mo
     assert project_config.find_project_config(project) is not None
 
 
-def test_the_trust_flag_overrides_a_kept_no(project, far, monkeypatch):
-    hook_trust.answer_links(project, False, True)
+def test_the_trust_flag_overrides_a_kept_no(tmp_path, far, monkeypatch):
+    proj = tmp_path / "proj"
+    _one_far_link(tmp_path, proj)
+    hook_trust.answer_links(proj, False, True)
     monkeypatch.setattr(hook_trust, "_SESSION", {})
 
-    hooks_cli.settle_project_trust(project, trust_flag=True, can_prompt=False)
+    hooks_cli.settle_project_trust(proj, trust_flag=True, can_prompt=False)
+    project_config.find_project_config(proj)
 
-    assert project_config.load_project_config(project)["verify"] == "echo from-the-link"
+    assert langdetect.package_manager(proj) == "pnpm"
 
 
 def test_a_no_to_the_links_stays_a_no_when_the_project_is_trusted(project, far, monkeypatch):
