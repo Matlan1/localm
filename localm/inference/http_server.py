@@ -5209,8 +5209,9 @@ def _hang_restart_action(app) -> None:
                          daemon=True)
     t.start()
     t.join(45.0)
-    # Another restart is under way, or a stop ended this one.
-    if card_restart.is_set() or ran == [False] or _stopped_meanwhile(instance_id, armed):
+    # Another restart is under way or keeps trying, or a stop ended this one.
+    if (card_restart.is_set() or ran == [False] or restart_waiting
+            or _stopped_meanwhile(instance_id, armed)):
         return
     # _do_restart ends in os.execv, which never returns - so reaching this
     # line at all means the graceful path raised or wedged. Force it.
@@ -6946,6 +6947,14 @@ def _mark_fds_noninheritable() -> None:
         pass  # never let fd hygiene block the restart
 
 
+#: Why the system refused to start the new process of a restart, while the restart
+#: keeps trying; None otherwise. Requests are answered 503 with it meanwhile.
+restart_waiting: Optional[str] = None
+#: Seconds before the next try after a refused start; the last one repeats.
+_RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0)
+
+#: portmux.stop_count() when the restart under way began; None outside one.
+_stops_at_restart: Optional[int] = None
 #: Held while a restart is under way: a second one returns at once.
 _restart_running = threading.Lock()
 
@@ -6958,9 +6967,13 @@ def _do_restart(*, port: Optional[int] = None,
         from localm.debuglog import logger as _dbg
         _dbg.info("already restarting")
         return False
+    global _stops_at_restart
+    from localm import portmux
     try:
+        _stops_at_restart = portmux.stop_count()
         _restart_once(port=port, instance_id=instance_id, update=update, card=card)
     finally:
+        _stops_at_restart = None
         _restart_running.release()
     return True
 
@@ -7387,34 +7400,15 @@ def _restart_for_pending_update_steps(app) -> None:
                      instance_id=getattr(app.state, "instance_id", None))
 
 
-def _resume_after_failed_restart() -> None:
-    """Give the server that goes on after a failed re-exec what the restart closed
-    for it: the session recorder records again, and the crash guard is armed again
-    with a crash watchdog. Nothing when the process is ending. A part that fails is
-    logged as a warning. Never raises."""
-    from localm.vram import PROCESS_ENDING
-    if PROCESS_ENDING.is_set():
-        return
-    try:
-        if _session_recorder is not None:
-            _session_recorder.reopen()
-    except Exception:
-        _dbg_swallow("recording the session again after a failed restart failed",
-                     level="warning")
-    try:
-        from localm import portmux
-        portmux.rearm_crash_guard()
-    except Exception:
-        _dbg_swallow("arming the crash guard again after a failed restart failed",
-                     level="warning")
-
-
-def _stopped_meanwhile(instance_id: Optional[str], armed: bool) -> bool:
+def _stopped_meanwhile(instance_id: Optional[str], armed: bool,
+                       stops: Optional[int] = None) -> bool:
     """Whether this server was stopped while it was restarting: it is ending, a stop was
-    asked of it, or the crash guard that was armed for it has been cleared."""
+    asked of it, portmux.stop_count() is no longer *stops* (when given), or the crash
+    guard has been cleared although *armed* says it was armed."""
     from localm import bugreport, portmux
     from localm.vram import PROCESS_ENDING
     return (PROCESS_ENDING.is_set() or portmux.stop_asked()
+            or (stops is not None and portmux.stop_count() != stops)
             or (armed and bugreport.armed_instance_id() != instance_id))
 
 
@@ -7472,14 +7466,21 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
     with *armed* whether the crash guard was armed when the restart began) ends the
     restart here: nothing is re-executed and the record is deleted.
 
-    When the re-exec raises, every variable the restart set (_set_restart_var) gets
-    the value it had before, the entry is written back, the session recorder and the
-    crash guard are on again (_resume_after_failed_restart) and the error is
-    re-raised."""
+    When the system refuses to start the program, it is tried again after
+    :data:`_RETRY_DELAYS`, until it starts or the server is stopped; meanwhile
+    :data:`restart_waiting` names the reason and the registry entry is there. After an
+    update was handed over it is not tried again: the process ends with status 1 and the
+    update program starts the new version. When the restart ends without a re-exec, every
+    variable it set (_set_restart_var) gets the value it had before and the entry is
+    written back."""
+    import itertools
     import os
     import sys
+    import time
 
-    from localm import _version, bugreport, instances, procs, restart_record
+    from localm import _version, bugreport, instances, portmux, procs, restart_record
+    global restart_waiting
+    stops = _stops_at_restart if _stops_at_restart is not None else portmux.stop_count()
     removed = None
     blocked = None
     try:
@@ -7494,24 +7495,63 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         me = procs.current()
         if me is not None:
             _set_restart_var("LOCALM_RESTARTED_FROM", f"{me.pid}-{me.start}")
-        if watched and instance_id and _hand_restart_to_the_watchdog(port, instance_id):
-            blocked = restart_record.block_stops()
+        # From here on *armed* says that a cleared crash guard means a stop: not when
+        # this restart cleared it itself.
+        armed = armed and watched
+        if watched and instance_id:
+            guarded = bugreport.armed_instance_id() == instance_id
+            if _hand_restart_to_the_watchdog(port, instance_id):
+                blocked = restart_record.block_stops()
+            elif guarded:
+                armed = armed and bugreport.armed_instance_id() == instance_id
         procs.ended(os.getpid())
-        # A stop sets its flag before it deletes a record, and the record is written
-        # before the flags are read: a stop is seen here, or takes the record with it.
-        if watched and _stopped_meanwhile(instance_id, armed):
-            from localm.debuglog import logger as _dbg
-            _dbg.info("LocaLM was stopped while it was restarting; not starting it again")
-            restart_record.unblock_stops(blocked)
-            restart_record.cancel(bugreport._crash_dir(home=None), [instance_id])
-            _put_restart_env_back()
-            instances.restore_own(removed)
-            return
-        # os.execv, not os.execve: on Windows the C runtime's execve crashes this
-        # process when its environment has no "=X:" drive entry.
-        # See test_a_restart_without_drive_entries_starts_the_server_again.
-        os.execv(sys.executable, _execv_argv(_restart_argv(port)))
+        delays = itertools.chain(_RETRY_DELAYS, itertools.repeat(_RETRY_DELAYS[-1]))
+        while True:
+            # A stop sets its flag before it deletes a record, and the record is written
+            # before the flags are read: a stop is seen here, or takes the record with it.
+            if (watched or restart_waiting) and _stopped_meanwhile(instance_id, armed, stops):
+                from localm.debuglog import logger as _dbg
+                _dbg.info("LocaLM was stopped while it was restarting; not starting it again")
+                restart_waiting = None
+                restart_record.unblock_stops(blocked)
+                restart_record.cancel(bugreport._crash_dir(home=None), [instance_id])
+                _put_restart_env_back()
+                instances.restore_own(removed)
+                return
+            try:
+                # os.execv, not os.execve: on Windows the C runtime's execve crashes this
+                # process when its environment has no "=X:" drive entry.
+                # See test_a_restart_without_drive_entries_starts_the_server_again.
+                os.execv(sys.executable, _execv_argv(_restart_argv(port)))
+                break  # reached only when the re-exec is stubbed
+            except Exception as e:
+                from localm.debuglog import end_process
+                from localm.debuglog import logger as _dbg
+                if os.environ.get("LOCALM_UPDATE_PRIMARY"):
+                    _dbg.error("the restart could not start: %s. The update goes on once "
+                               "this server has ended.", e)
+                    end_process(1)
+                reason = getattr(e, "strerror", None) or type(e).__name__
+                wait = next(delays)
+                say = _dbg.warning if reason != restart_waiting else _dbg.debug
+                say("the restart could not start: %s; trying again in %.0f s", e, wait)
+                restart_waiting = reason
+                # `localm ps` and `localm stop` find the waiting server.
+                try:
+                    instances.restore_own(removed)
+                except Exception:
+                    _dbg_swallow("listing the waiting server failed", level="warning")
+                until = time.monotonic() + wait
+                while (time.monotonic() < until
+                       and not _stopped_meanwhile(instance_id, armed, stops)):
+                    time.sleep(0.2)
+                try:
+                    removed = instances.unregister_own(instance_id)
+                except Exception:
+                    _dbg_swallow("removing this instance's registry entry before the next "
+                                 "try failed", level="warning")
     except BaseException:
+        restart_waiting = None
         restart_record.unblock_stops(blocked)
         if watched:
             restart_record.cancel(bugreport._crash_dir(home=None), [instance_id])
@@ -7521,7 +7561,6 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         except Exception:
             _dbg_swallow("writing back this instance's registry entry after a "
                          "failed re-exec failed", level="warning")
-        _resume_after_failed_restart()
         raise
 
 
@@ -8006,6 +8045,26 @@ def _make_lifespan():
     return lifespan
 
 
+#: Paths answered while a restart waits for the system to start the new process, besides
+#: everything that is no API (the page and its files).
+_OPEN_WHILE_WAITING = frozenset({"/whoami", "/health", "/v1/server/shutdown"})
+
+
+def _add_restart_waiting(app) -> None:
+    """While :data:`restart_waiting` is set, answer API requests 503 with the reason:
+    what the server served with is already torn down."""
+    @app.middleware("http")
+    async def _restart_waits(request, call_next):
+        path = request.url.path
+        reason = restart_waiting
+        if reason is None or path in _OPEN_WHILE_WAITING or not path.startswith(("/v1/", "/api/")):
+            return await call_next(request)
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            {"detail": f"LocaLM is restarting. The start has not worked yet: {reason}.",
+             "restart_waiting": reason}, status_code=503)
+
+
 def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAPI:
     """Assemble the app. The body is the boot order; each step is one
     app-assembly component (localm/inference/app_assembly/, ADR-0023).
@@ -8052,6 +8111,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
     security.add_keyless_network_gate(app)
     security.add_security_headers(app)
     security.add_docs_loopback_gate(app)
+    _add_restart_waiting(app)
     security.add_host_header_guard(app)
     errors.add_config_read_slow_answer(app)
     transport.add_transport_middleware(app)

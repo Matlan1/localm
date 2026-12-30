@@ -296,14 +296,13 @@ def test_localm_stop_ends_a_restart_that_is_still_starting(tmp_path, monkeypatch
 def server(tmp_path, monkeypatch, crash_dir):
     from localm.inference import http_server as hs
     monkeypatch.setattr(bugreport, "_crash_dir", lambda home=None: crash_dir)
-    monkeypatch.setattr(hs, "_resume_after_failed_restart", lambda: None)
     monkeypatch.setattr(hs, "_restart_env_before", {})
     monkeypatch.setattr(instances, "unregister_own", lambda iid: None)
     monkeypatch.setattr(instances, "restore_own", lambda removed: None)
     return hs
 
 
-def test_the_record_is_written_for_the_re_exec_and_dropped_when_it_is_refused(server, crash_dir, monkeypatch):
+def test_the_record_is_written_for_the_re_exec_and_dropped_when_a_stop_ends_it(server, crash_dir, monkeypatch):
     seen = {}
 
     def execv(exe, argv):
@@ -312,10 +311,11 @@ def test_the_record_is_written_for_the_re_exec_and_dropped_when_it_is_refused(se
         seen["marker"] = (crash_dir / "server-crash.abc.marker").exists()
         raise OSError(2, "No such file or directory")
     monkeypatch.setattr(os, "execv", execv)
+    from localm import portmux
+    monkeypatch.setattr(portmux, "stop_asked", lambda: bool(seen))
     _marker(crash_dir)
     server._set_restart_env()
-    with pytest.raises(OSError):
-        server._execv_restart(8642, "abc", watched=True)
+    server._execv_restart(8642, "abc", watched=True)
     assert seen["marker"] is False
     assert seen["record"]["variables"]["LOCALM_RESTART_IN_PROGRESS"]
     assert not restart_record.path(crash_dir, "abc").exists()
@@ -559,3 +559,42 @@ def test_a_routed_stop_of_a_server_still_starting_ends_the_restart(crash_dir, mo
     restart_record.take_over(GUI)
     portmux.request_stop()
     assert not record.exists()
+
+
+def test_a_record_whose_server_still_waits_is_not_left_over(crash_dir, monkeypatch):
+    monkeypatch.delenv(restart_record.ENV, raising=False)
+    monkeypatch.setattr(restart_record, "_own", None)
+    _marker(crash_dir, pid=os.getpid())
+    record = _hand_over(crash_dir)
+    data = restart_record.read(record)
+    restart_record.write(record, {**data, "at": time.time() - 600})
+
+    assert restart_record.leftovers(crash_dir) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="console stop codes are Windows'")
+def test_a_waiting_server_closed_from_its_console_counts_as_stopped():
+    code = ("import ctypes, sys; sys.stdin.readline(); "
+            "ctypes.windll.kernel32.ExitProcess(0xC000013A)")
+    server = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+    successor = _load_wd()._Successor(server.pid, None, time.time())
+    try:
+        assert not successor.stopped_by_a_person()
+        server.communicate(b"\n", timeout=60)
+        assert successor.stopped_by_a_person()
+    finally:
+        successor.close()
+        server.kill()
+
+
+def test_the_instance_registry_leaves_a_record_alone(tmp_path):
+    crash_dir = instances.run_dir(tmp_path)
+    crash_dir.mkdir(parents=True, exist_ok=True)
+    _marker(crash_dir)
+    record = _hand_over(crash_dir)
+
+    instances.reap_stale(tmp_path)
+
+    assert restart_record.read(record) is not None
+    assert instances.list_entries(tmp_path) == []

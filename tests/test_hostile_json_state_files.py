@@ -62,7 +62,7 @@ def test_hostile_registry_entry_does_not_hide_the_others(doc, tmp_path):
     run = instances.run_dir(tmp_path)
     run.mkdir(parents=True)
     (run / "bad.json").write_text(doc, encoding="utf-8")
-    (run / "good.json").write_text(json.dumps({"pid": 1}), encoding="utf-8")
+    (run / "good.json").write_text(json.dumps({"instance_id": "good", "pid": 1}), encoding="utf-8")
     assert [e["pid"] for e in instances.list_entries(tmp_path)] == [1]
 
 

@@ -962,8 +962,8 @@ _RESTART_NAMES = ("LOCALM_RESTART_IN_PROGRESS", "LOCALM_RESTART_GUI_MOUNTED",
 @pytest.mark.parametrize("held", [None, "kept"], ids=["unset before", "set before"])
 def test_a_failed_restart_leaves_the_environment_as_it_was(monkeypatch, held, gui_mounted):
     """A restart with an update to hand over, whose exec fails: the exec got every
-    variable of the restart, and the server that goes on has its environment from
-    before the restart."""
+    variable of the restart, and the process ends with its environment from before the
+    restart."""
     from localm import instances, procs, updater_handoff
     monkeypatch.setattr(http_server, "_engine", None)
     monkeypatch.setattr(http_server, "_restart_ui", None)
@@ -985,7 +985,10 @@ def test_a_failed_restart_leaves_the_environment_as_it_was(monkeypatch, held, gu
         raise OSError("not in a test")
     monkeypatch.setattr(os, "execv", execv)
 
-    with pytest.raises(OSError):
+    from localm import debuglog
+    monkeypatch.setattr(debuglog, "end_process", sys.exit)
+
+    with pytest.raises(SystemExit):
         http_server._do_restart(update=SimpleNamespace(
             id="update-1", new="9.9.9", processes=[], watch=None))
 
@@ -1015,8 +1018,10 @@ def test_a_restart_sets_both_variables_and_a_failed_exec_puts_the_environment_ba
         raise OSError("not in a test")
     monkeypatch.setattr(os, "execv", execv)
 
-    with pytest.raises(OSError):
-        http_server._execv_restart(None, None, update_steps_done=True)
+    from localm import portmux
+    monkeypatch.setattr(portmux, "stop_asked", lambda: bool(seen))
+
+    http_server._execv_restart(None, None, update_steps_done=True)
 
     assert seen == {"LOCALM_RESTARTED_FROM": "11-22",
                     "LOCALM_UPDATE_STEPS_DONE": _version.read_version()}

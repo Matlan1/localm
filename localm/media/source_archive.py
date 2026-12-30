@@ -236,12 +236,19 @@ def write_record(folder: Path, repo: str, commit: str, files: list[str],
     """Write *folder*'s :data:`SOURCE_RECORD`: where its tree came from and the
     files it holds. *git_head* is the commit the ``.git`` folder in *folder*
     had checked out when the record was written, for a tree that is also a git
-    checkout (see :func:`tree_commit`)."""
+    checkout (see :func:`tree_commit`).
+
+    Where the system refuses a new file or the swap (PermissionError), the record
+    is written into the file instead. Raises OSError."""
     data = {"repo": repo, "commit": commit, "files": sorted(files)}
     if git_head is not None:
         data["git_head"] = git_head
-    (Path(folder) / SOURCE_RECORD).write_text(json.dumps(data, indent=1) + "\n",
-                                              encoding="utf-8")
+    from localm.updater import _write_json_atomic
+    path = Path(folder) / SOURCE_RECORD
+    try:
+        _write_json_atomic(path, data)
+    except PermissionError:
+        path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
 
 
 def read_record(folder: Path) -> Optional[dict]:

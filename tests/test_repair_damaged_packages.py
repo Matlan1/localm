@@ -245,3 +245,24 @@ def test_the_terminal_names_the_users_own_package_without_offering_the_repair(pa
         said = " ".join(capsys.readouterr().out.split()).lower()
         assert "not from localm: files of these packages are missing: mine" in said
         assert "parts that differ" not in said and "repair:" not in said
+
+
+def test_a_repair_stands_when_its_note_cannot_be_written(install, monkeypatch):
+    root, site = install
+    DAMAGE["a file is gone"](site)
+    found = updater_parts.damaged(root, updater_components)
+    monkeypatch.setattr(updater_parts, "_keep_different", lambda *_a: "alpha is another file now")
+    real = updater._write_json_atomic
+
+    def refused(path, obj):
+        if path.name == updater_parts.REPAIR_STATUS:
+            raise PermissionError("held by another program")
+        real(path, obj)
+
+    monkeypatch.setattr(updater, "_write_json_atomic", refused)
+    said = []
+
+    result = updater_parts._reinstall_deps(root, runner=None, say=said.append, found=found)
+
+    assert result == "reinstalled alpha"
+    assert "alpha is another file now" in said

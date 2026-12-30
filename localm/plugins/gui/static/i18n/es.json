@@ -3304,6 +3304,7 @@
   "reconnect.reload": "Recargar",
   "reconnect.unreachable": "LocaLM no responde. Puede que se esté iniciando o que esté cerrado. Se sigue intentando...",
   "reconnect.notBack": "LocaLM no ha vuelto desde hace 2 minutos. Se sigue intentando.",
+  "reconnect.restartWaiting": "LocaLM se está reiniciando. El arranque todavía no ha funcionado: {reason}. Se sigue intentando.",
   "reconnect.reset": "Cerrar sesión e introducir la clave de nuevo",
   "reconnect.shutDown": "LocaLM se ha apagado. Vuelve a iniciarlo y luego recarga esta página.",
   "reconnect.stillDown": "LocaLM todavía no está en marcha. Inícialo y luego pulsa «Recargar».",

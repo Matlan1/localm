@@ -108,8 +108,10 @@ class TestStopAndRestartRemoveTheEntry:
         monkeypatch.setattr(http_server, "_engine", None)
         monkeypatch.setattr(os, "execv", lambda exe, argv, env=None: (_ for _ in ()).throw(
             OSError("exec format error")))
-        with pytest.raises(OSError):
-            http_server._do_restart(instance_id=iid)
+        from localm import portmux
+        asked = iter([False])
+        monkeypatch.setattr(portmux, "stop_asked", lambda: next(asked, True))
+        http_server._do_restart(instance_id=iid)
         entry = instances.read_entry(path)
         assert entry is not None and entry["instance_id"] == iid, (
             "a server still running after a failed restart is no longer listed")
