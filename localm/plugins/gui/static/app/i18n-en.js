@@ -3274,7 +3274,7 @@ export const I18N_EN = {
 
   // Settings > schema fields: Chat
   "settings.field.chatSystemPrompt.label": "Default system prompt",
-  "settings.field.chatSystemPromptForKeys.short": "Chats with a key that cannot open Settings start with it too.",
+  "settings.field.chatSystemPromptForKeys.short": "Chats with a key without Settings start with it too.",
   "settings.field.chatSystemPromptForKeys.help": "On: chats on the page with a key that cannot open Settings start with this prompt too, and whoever has the key can read it. Other programs send their own.",
   "settings.field.chatSystemPromptForKeys.label": "System prompt also for other keys",
   "settings.field.chatSystemPrompt.help": "Instructions every new chat starts with. The \"System prompt\" of a chat replaces them; leave that blank to use these. Empty means none.",

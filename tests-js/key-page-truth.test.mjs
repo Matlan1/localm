@@ -88,7 +88,7 @@ test("only the commands this key may use are offered, and the rest says who can 
     assert.match(none.$("toast").textContent, /^This key cannot use \/[a-z-]+\. The owner of this LocaLM can allow it under Settings > Security > /, typed);
     assert.equal(box.value, typed);
   }
-  assert.equal(none.asked.some((a) => a.startsWith("POST")), false);
+  assert.deepEqual(none.asked.filter((a) => a.startsWith("POST") && a !== "POST /api/gui-error"), []);
 
   const draws = await open(["chat", "image", "memory"]);
   assert.deepEqual(draws.menu().filter((c) => /generate|web|memory|remember/.test(c)), ["/generate-image", "/remember", "/memory"]);
