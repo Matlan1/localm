@@ -78,9 +78,15 @@ def test_a_long_name_is_shortened_and_comes_back_whole(home, stream):  # noqa: F
 
 def test_a_name_with_half_a_character_is_no_server_error(home):  # noqa: F811
     broken = {"type": "function_call", "call_id": "c", "namespace": "\ud800" + "g" * 40, "name": "x" * 40, "arguments": "{}"}
-    body = json.dumps({"model": "resp-model", "input": [{"role": "user", "content": "go"}, broken]})
-    r = Served(["ok"]).client.post("/v1/responses", content=body, headers={"Content-Type": "application/json"})
-    assert r.status_code < 500, r.text
+    served = Served(["ok"])
+
+    def post(**body):
+        return served.client.post("/v1/responses", content=json.dumps({"model": "resp-model", **body}),
+                                  headers={"Content-Type": "application/json"})
+    first = post(input=[{"role": "user", "content": "half \ud83d"}, broken])
+    assert first.status_code == 200, first.text
+    assert post(input="and now?", previous_response_id=first.json()["id"]).status_code == 200
+    assert "half" in str(served.messages)
 
 
 def test_an_output_that_answers_no_call_is_told_as_a_result_with_its_name(home):  # noqa: F811

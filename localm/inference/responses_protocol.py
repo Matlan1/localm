@@ -818,7 +818,7 @@ class ResponseStore:
         """Store *conversation* under *response_id* for *principal*. Returns
         whether it is kept: False when its JSON is larger than the byte bound, or
         when making room dropped it."""
-        data = json.dumps(conversation, ensure_ascii=False).encode("utf-8")
+        data = json.dumps(conversation, ensure_ascii=False).encode("utf-8", "surrogatepass")
         if len(data) > self._max_bytes:
             return False
         now = time.monotonic()
