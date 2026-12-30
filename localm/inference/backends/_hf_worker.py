@@ -29,6 +29,7 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -151,24 +152,53 @@ def _show_cards(cards: Optional[list], env: Optional[dict]) -> None:
     _CARDS = list(cards)
 
 
-def _weight_bytes(model_path: str) -> int:
-    """Bytes the weights of *model_path* take on a GPU, at most: floating-point ones count as bfloat16, and
-    a checkpoint that may be expanded as expanded. 0 when they cannot be sized."""
-    from localm.inference.backends import _hf_fp8
-    if _hf_fp8.quant_method(model_path) == "compressed-tensors":
-        return _hf_fp8.compressed_expanded_bytes(model_path, _hf_fp8.BF16_BYTES) or 0
-    return _hf_fp8.expanded_bf16_bytes(model_path) or 0
+# Quantizers of transformers that take a tenth off every max_memory they are given (adjust_max_memory).
+_SHRINKING_QUANTIZERS = frozenset({"bitsandbytes", "quanto", "torchao", "bitnet"})
+_LAYER = re.compile(r"^(?:[^.]+\.)*?\d+(?=\.)")
 
 
-def _layer_count(model_path: str) -> int:
-    """``num_hidden_layers`` of the model's ``config.json``, or 32."""
+def _quantizer(model_path: str) -> Optional[str]:
+    """The quantization method of *model_path*'s ``config.json``, ``"bitsandbytes"`` for a configuration
+    that names none, None for a model that is not quantized."""
     try:
         config = json.loads((Path(model_path) / "config.json").read_text(encoding="utf-8"))
-        text = config.get("text_config")
-        n = (text if isinstance(text, dict) else config).get("num_hidden_layers")
+        settings = config.get("quantization_config")
     except (OSError, ValueError, AttributeError, RecursionError):
-        return 32
-    return n if isinstance(n, int) and n > 0 else 32
+        return None
+    if not isinstance(settings, dict):
+        return None
+    return str(settings.get("quant_method") or "bitsandbytes").strip().lower()
+
+
+def _weight_sizes(model_path: str, native_fp8: bool = False) -> tuple[int, int]:
+    """``(all, the largest piece)`` of the bytes the weights of *model_path* take on a GPU, a piece being
+    one layer or a tensor outside the layers. Floating-point tensors count as bfloat16, those of an FP8
+    checkpoint that stays FP8 (*native_fp8*) and of any other quantized one as they are stored.
+    ``(0, 0)`` when they cannot be sized."""
+    import math
+    from localm.inference.backends import _hf_fp8
+    method = _quantizer(model_path)
+    stored = native_fp8 or method not in (None, _hf_fp8.FP8_QUANT_METHOD, "compressed-tensors")
+    pieces: dict = {}
+    try:
+        for path in _hf_fp8.weight_files(model_path):
+            for name, info in _hf_fp8._safetensors_header(path).items():
+                if name == "__metadata__":
+                    continue
+                begin, end = info["data_offsets"]
+                size = end - begin if stored else math.prod(info["shape"]) * _hf_fp8._INT_ITEMSIZE.get(
+                    str(info["dtype"]), _hf_fp8.BF16_BYTES)
+                layer = _LAYER.match(name)
+                key = layer.group() if layer else name
+                pieces[key] = pieces.get(key, 0) + size
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        logger.debug("hf load: the weights of %s could not be sized: %s", model_path, e)
+        return 0, 0
+    total = sum(pieces.values())
+    if method == "compressed-tensors":
+        whole = _hf_fp8.compressed_expanded_bytes(model_path, _hf_fp8.BF16_BYTES) or 0
+        return whole, max(pieces.values(), default=0) * whole // total if total else 0
+    return total, max(pieces.values(), default=0)
 
 
 def _require_torch():
@@ -617,7 +647,7 @@ def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[
     With *model_path* the devices of a multi-device placement are filled one after another
     (``"sequential"``), each up to its share: ``gpu_split_ratios``, without them what it has free
     (``card_use.divide``). ``"auto"`` with the free memory of each stays where the weights cannot be
-    sized or the shares cannot hold them.
+    sized or the shares cannot hold them, and for a quantized checkpoint without ``gpu_split_ratios``.
 
     A device in a multi-device placement keeps ``vram_overhead_mb`` free (the
     per-device reserve the GGUF backend charges, for the KV cache and the
@@ -634,6 +664,7 @@ def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[
     from localm.config import load_config
     from localm.discover import (resolve_gpu_split, resolve_main_gpu_index,
                                  single_gpu_index)
+    from localm.inference.backends import _hf_fp8
     cfg = config if config is not None else load_config()
 
     headroom = int(0.5e9)   # kept free on the one device of a one-device placement
@@ -669,15 +700,19 @@ def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[
         order = list(budgets)
         typed = [shares.get(i) for i in order]
         given: Optional[list] = [s for s in typed if s] if all(typed) else None
-        need = _weight_bytes(model_path) if model_path else 0
-        caps = None
-        if need:
+        caps, need = None, 0
+        method = _quantizer(model_path) if model_path else None
+        if model_path and (method is None or given):
+            native = (method == _hf_fp8.FP8_QUANT_METHOD and _hf_fp8.native_blocker(torch, "cuda", order) is None
+                      and _hf_fp8.triton_blocker() is None)
+            need, largest = _weight_sizes(model_path, native)
+            kept = 0.9 if method in _SHRINKING_QUANTIZERS else 1.0
             from localm.card_use import divide
-            caps = divide(need, [budgets[i] for i in order], given,
-                          2 * need // _layer_count(model_path or ""))
+            caps = divide(need, [int(budgets[i] * kept) for i in order], given, 2 * largest)
+            caps = caps and [int(cap / kept) for cap in caps]
         if caps is None and given:
-            logger.warning("gpu_split_ratios are not applied to this model: %s", "the shares leave a GPU "
-                           "without the room for its part" if need else "its weights could not be sized")
+            logger.warning("gpu_split_ratios are not applied to this model: %s", "a GPU has not the room "
+                           "for its part" if need else "its weights could not be sized")
         return {"device_map": "auto" if caps is None else "sequential",
                 "max_memory": {**(budgets if caps is None else dict(zip(order, caps, strict=True))),
                                "cpu": _cpu_budget()}}
@@ -701,8 +736,9 @@ def _cuda_device_map(torch, config: Optional[dict] = None, model_path: Optional[
             "for enough devices (only %s usable); falling back to the "
             "default device_map", sorted(max_memory))
 
-    single = (0 if _CARDS and len(_CARDS) == 1 else None if _CARDS
-              else single_gpu_index(cfg.get("gpu_split_indices")))
+    if _CARDS and len(_CARDS) > 1:
+        return {"device_map": "auto"}      # over the chosen GPUs, the only ones here
+    single = 0 if _CARDS else single_gpu_index(cfg.get("gpu_split_indices"))
     if single is not None or cfg.get("main_gpu_index") is not None:
         idx = (single if single is not None
                else resolve_main_gpu_index(cfg.get("main_gpu_index")))

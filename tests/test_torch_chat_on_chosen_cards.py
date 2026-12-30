@@ -109,6 +109,7 @@ def test_the_shares_follow_a_runtime_that_numbers_the_cards_itself(cards, monkey
     (28, [20, 20], [1, 2], [10, 20]),
     (30, [9, 9, 9], None, None),                     # no room
     (30, [5, 28, 2], [1, 1, 1], None),               # a card without the room for its part
+    (4, [0.5, 9, 9], None, None),                    # a card an engine would pass over
     (0, [9, 9], None, None),
     (30, [0, 0], None, None),
 ])
@@ -118,12 +119,20 @@ def test_the_part_of_each_card(need, free, shares, caps):
 
 # --- Transformers -------------------------------------------------------------------------------
 
-def _model(folder: Path, gib: float) -> Path:
-    """A model folder of ten layers whose one weight takes *gib* GiB (a header, no data)."""
-    size = int(gib * GB)
-    header = json.dumps({"w": {"dtype": "BF16", "shape": [size // 2], "data_offsets": [0, size]}}).encode()
+def _model(folder: Path, gib: float, *, layers=10, extra=0.0, dtype="BF16", quantized=None) -> Path:
+    """A model folder of *layers* equal layers of *gib* GiB together, two tensors each, and one more
+    tensor of *extra* GiB (a header, no data)."""
+    width = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "U8": 1}[dtype]
+    entries, at = {}, 0
+    for name, part in [(f"model.layers.{i}.{x}.weight", gib / layers / 2) for i in range(layers) for x in "ab"] + (
+            [("model.embed.weight", extra)] if extra else []):
+        size = int(part * GB) // width * width
+        entries[name] = {"dtype": dtype, "shape": [size // width], "data_offsets": [at, at + size]}
+        at += size
+    header = json.dumps(entries).encode()
     (folder / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
-    (folder / "config.json").write_text(json.dumps({"num_hidden_layers": 10}), encoding="utf-8")
+    config = {"num_hidden_layers": layers, **({"quantization_config": quantized} if quantized is not None else {})}
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
     return folder
 
 
@@ -152,6 +161,43 @@ def test_a_transformers_model_is_divided_over_the_cards_it_sees(cards, monkeypat
     kwargs, keep = _hf_worker._placement(_torch(*free), str(_model(tmp_path, 10)), "cuda", None)
     assert (kwargs["device_map"], _gpu_parts(kwargs), keep) == (map_kind, pytest.approx(parts, abs=0.1), False)
     assert kwargs["max_memory"]["cpu"] > 0
+
+
+@pytest.mark.parametrize("shares, free, model, map_kind, parts", [
+    # quantized: divided by typed shares alone, sized as stored, with the tenth its quantizer takes off
+    (None, (9.5, 9.5), dict(gib=15, quantized={"quant_method": "bitsandbytes"}), "auto", {0: 9.5, 1: 9.5}),
+    (None, (9.5, 9.5), dict(gib=15, quantized={"load_in_4bit": True}), "auto", {0: 9.5, 1: 9.5}),
+    ([3, 1], (20, 20), dict(gib=10, dtype="U8", quantized={"quant_method": "bitsandbytes"}), "sequential", {0: 10.6, 1: 20.0}),
+    ([3, 1], (20, 20), dict(gib=10, dtype="U8", quantized={"quant_method": "gptq"}), "sequential", {0: 9.5, 1: 20.0}),
+    # FP8 stays FP8 on a card that has it, else it is expanded
+    ([1, 1], (20, 20), dict(gib=10, dtype="F8_E4M3", quantized={"quant_method": "fp8"}), "sequential", {0: 7.0, 1: 20.0}),
+    # stored larger than it is loaded
+    (None, (15, 5), dict(gib=20, dtype="F32"), "sequential", {0: 9.5, 1: 5.0}),
+    # one tensor larger than a card's part
+    (None, (0.8, 0.8, 0.8, 0.8), dict(gib=0.6, layers=24, extra=0.5), "auto", {0: 0.8, 1: 0.8, 2: 0.8, 3: 0.8}),
+])
+def test_no_card_is_given_less_than_a_piece_it_has_to_hold(cards, monkeypatch, tmp_path, shares, free, model, map_kind, parts):
+    from localm.inference.backends import _hf_fp8
+    cards(*free)
+    monkeypatch.setattr(_hf_fp8, "native_blocker", lambda *a: None)
+    monkeypatch.setattr(_hf_fp8, "triton_blocker", lambda: None)
+    monkeypatch.setattr(_hf_worker, "_CARDS", [{"index": i, "share": shares and shares[i]} for i in range(len(free))])
+    kwargs = _hf_worker._cuda_device_map(_torch(*free), model_path=str(_model(tmp_path, **model)))
+    assert (kwargs["device_map"], _gpu_parts(kwargs)) == (map_kind, pytest.approx(parts, abs=0.1))
+
+
+def test_an_fp8_model_that_is_expanded_counts_twice(tmp_path):
+    folder = str(_model(tmp_path, 10, dtype="F8_E4M3", quantized={"quant_method": "fp8"}))
+    assert [round(x / GB, 1) for x in _hf_worker._weight_sizes(folder)] == [20.0, 2.0]
+    assert [round(x / GB, 1) for x in _hf_worker._weight_sizes(folder, True)] == [10.0, 1.0]
+
+
+def test_chosen_cards_that_do_not_answer_are_not_counted_by_the_settings(cards, monkeypatch):
+    cards(9, 9, main_gpu_index=1)
+    monkeypatch.setattr(_hf_worker, "_CARDS", [{"index": 2, "share": None}, {"index": 1, "share": None}])
+    torch = _torch(9, 9)
+    torch.cuda.mem_get_info.side_effect = RuntimeError("driver gone")
+    assert _hf_worker._cuda_device_map(torch) == {"device_map": "auto"}
 
 
 def test_shares_that_cannot_be_kept_are_named(cards, monkeypatch, caplog, tmp_path):

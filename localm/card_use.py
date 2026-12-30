@@ -47,12 +47,13 @@ def entered() -> bool:
 def divide(need: int, free: list, shares: Optional[list], spare: int) -> Optional[list]:
     """How many bytes of a model of *need* bytes each card may take when an engine fills them one after
     another: its part of *need* by *shares*, without them by *free* (the bytes each has to give),
-    and *spare* for the piece that no longer fits; the last card all it has. None when the cards cannot hold the
-    model that way: then each may take all it has."""
+    and *spare* for the piece that no longer fits, at least twice the largest piece; the last card all it
+    has. None when the cards cannot hold the model that way or one has less than *spare*: an engine goes
+    past such a card. Then each may take all it has."""
     parts = shares or free
     total = sum(parts)
     if need <= 0 or total <= 0:
         return None
     caps = [min(have, int(need * part / total) + spare) for have, part in zip(free, parts, strict=True)]
     caps[-1] = free[-1]
-    return caps if sum(caps) >= need + spare * len(caps) else None
+    return caps if min(caps[:-1], default=spare) >= spare and sum(caps) >= need + spare * len(caps) else None
