@@ -359,7 +359,7 @@ def test_a_memory_that_is_in_use_is_told(home, server, monkeypatch):
     _fill(anna)
 
     def held(self, **more):
-        raise CollectionLockedError("in use")
+        raise CollectionLockedError("chat", None, 1.0)
     monkeypatch.setattr(MemoryStore, "clear", held)
     assert _memories(server, key_id, "delete").status_code == 409
 
