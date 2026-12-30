@@ -115,8 +115,10 @@ A download can lead to one more host. The message that refuses it names the host
 
 Searches and page reads are refused for `localhost`, private addresses such as `192.168.x.x`, link-local addresses and other
 addresses that are not public. A public address is not refused, also when it belongs to this computer or to a device in your home
-network, as IPv6 addresses often do. LocaLM looks a name up once, checks the addresses and connects only to those. It also checks
-every redirect of a page. This keeps a web page from sending the model to `localhost` or to a private address such as your router's.
+network, as IPv6 addresses often do.
+
+LocaLM looks a name up once, checks the addresses and connects only to those. It also checks every redirect of a page. This keeps
+a web page from sending the model to `localhost` or to a private address such as your router's.
 
 Searches, page reads and model downloads from a web address go straight to the site. They do not use a proxy set in `HTTP_PROXY` or
 `HTTPS_PROXY`.
