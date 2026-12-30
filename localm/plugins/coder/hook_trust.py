@@ -423,14 +423,19 @@ def _answer(record: Path, name: str, digest: str, yes: bool, keep: bool, cwd: Pa
     return ""
 
 
-def left_out_line(cwd: Path) -> str:
-    """The line naming the links of the project at *cwd* to another computer that are not
-    followed, "" when there are none."""
+def left_out(cwd: Path) -> list[str]:
+    """The links of the project at *cwd* to another computer that are not followed, each as
+    display_safe shows it."""
     from .data_guard import allowed_shares, far_links, share_of
     from .hooks import display_safe
     allow_links(cwd)
-    names = [display_safe(name) for name, target in far_links(str(cwd))
-             if share_of(target).lower() not in allowed_shares(os.path.join(str(cwd), name))]
+    return [display_safe(name) for name, target in far_links(str(cwd))
+            if share_of(target).lower() not in allowed_shares(os.path.join(str(cwd), name))]
+
+
+def left_out_line(cwd: Path, names: list[str] | None = None) -> str:
+    """The line naming the *names* of left_out(cwd), "" when there are none."""
+    names = left_out(cwd) if names is None else names
     if not names:
         return ""
     why = "they are links" if len(names) > 1 else "it is a link"

@@ -35,11 +35,25 @@ test("the card names the checks and offers to keep the answer, box ticked", () =
   assert.equal(card.querySelector("input[type=checkbox]").checked, true);
 });
 
-test("the card says what a check downloads first", () => {
+test("the card says in its own words what a check downloads first, and from where", () => {
   const { window } = app();
-  const line = "dotnet build first downloads the SDK Some.Sdk 1.2.3 from nuget.org.";
-  const card = window.buildConfirmCard(session(), request({ downloads: [line] }));
-  assert.ok([...card.querySelectorAll(".ask-say")].some((p) => p.textContent === line));
+  for (const [own_sources, from] of [[false, "nuget.org"], [true, "the project's package sources"]]) {
+    const card = window.buildConfirmCard(session(), request({ downloads: [{ sdks: "Some.Sdk 1.2.3", own_sources }] }));
+    const line = `dotnet build first downloads the SDK Some.Sdk 1.2.3 from ${from}.`;
+    assert.ok([...card.querySelectorAll(".ask-say")].some((p) => p.textContent === line), line);
+  }
+});
+
+test("the page says in its own words which files were left out", () => {
+  const { window } = app();
+  const s = { ...session(), feedEl: window.document.createElement("div") };
+  for (const [names, count, say] of [
+    ["package.json", 1, "Left out, because it is a link to another computer: package.json."],
+    ["a, b", 2, "Left out, because they are links to another computer: a, b."],
+  ]) {
+    window.handleCoderEvent(s, { type: "info", code: "links_left_out", names, count, text: "raw" });
+    assert.equal(s.feedEl.lastElementChild.textContent, say);
+  }
 });
 
 test("a session that cannot keep the answer offers no box and posts none", async () => {

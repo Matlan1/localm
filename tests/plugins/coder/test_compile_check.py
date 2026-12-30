@@ -728,6 +728,17 @@ def test_the_question_says_the_download_and_a_yes_covers_it(sdk_project, monkeyp
     assert len(asked) == 1 and asked[0][-1] == _LINE and ran == ["dotnet build", "dotnet build"]
 
 
+def test_the_page_card_gets_the_download_as_parts(sdk_project, monkeypatch):
+    from localm.plugins.coder.sessions import CoderSession
+    root, _ = sdk_project
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    page = SimpleNamespace(_ask_to_allow=lambda tool, args: args)
+
+    args = CoderSession._ask_project_checks(page, ["npm test", *project_checks.download_lines(root)])
+
+    assert args == {"checks": ["npm test"], "downloads": [{"sdks": "Some.Custom.Sdk 1.2.3", "own_sources": False}]}
+
+
 @pytest.mark.parametrize("net, builds, why", [
     ("allow", ["dotnet build"], ""), ("off", [], "and network access is off")])
 def test_the_network_setting_decides_the_download_without_a_line(sdk_project, monkeypatch, net, builds, why):

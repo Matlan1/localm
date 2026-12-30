@@ -40,7 +40,11 @@ class NoRunOrder(str):
 
 
 class Download(str):
-    """A line of the question that says what a check downloads first."""
+    """A line of the question that says what a check downloads first. ``sdks`` names them and
+    ``own_sources`` is True when they come from the project's package sources, else from nuget.org."""
+
+    sdks = ""
+    own_sources = False
 
 
 def downloads(cwd: Path, files=()) -> list[str]:
@@ -59,8 +63,12 @@ def download_lines(cwd: Path, files=()) -> list[str]:
     from .hooks import display_safe
     from .predone_checks import sdk_source
     sdks = downloads(cwd, files)
-    return [Download(display_safe(f"dotnet build first downloads the SDK {', '.join(sdks)} from "
-                                  f"{sdk_source(Path(cwd))}."))] if sdks else []
+    if not sdks:
+        return []
+    source = sdk_source(Path(cwd))
+    line = Download(display_safe(f"dotnet build first downloads the SDK {', '.join(sdks)} from {source}."))
+    line.sdks, line.own_sources = display_safe(", ".join(sdks)), source != "nuget.org"
+    return [line]
 
 
 def download_refusal(agent, sdks: list[str]) -> str:

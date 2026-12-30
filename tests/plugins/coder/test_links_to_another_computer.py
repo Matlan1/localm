@@ -254,9 +254,11 @@ def test_a_run_says_once_which_files_were_left_out(project, far, yes):
     _run(agent, "hello", [])
     _run(agent, "hello again", [])
 
-    said = [e["text"] for e in events if str(e.get("text", "")).startswith("Left out")]
-    assert said == ([] if yes else [
+    said = [e for e in events if str(e.get("text", "")).startswith("Left out")]
+    assert [e["text"] for e in said] == ([] if yes else [
         f"Left out, because they are links to another computer: {', '.join(LINKED)}."])
+    assert [(e["code"], e["names"], e["count"]) for e in said] == (
+        [] if yes else [("links_left_out", ", ".join(LINKED), len(LINKED))])
 
 
 def test_a_scheduled_job_says_what_it_left_out(project, far, monkeypatch, tmp_path):

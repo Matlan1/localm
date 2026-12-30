@@ -1165,11 +1165,11 @@ class Agent(
         if self.parent is not None or self.cwd in looked:
             return
         looked.add(self.cwd)
-        from ..hook_trust import left_out_line
-        if line := left_out_line(self.cwd):
-            self.links_left_out = line
+        from ..hook_trust import left_out, left_out_line
+        if names := left_out(self.cwd):
+            line = self.links_left_out = left_out_line(self.cwd, names)
             _agent.print_warning(line, to_stderr=not interactive)
-            self._emit("info", text=line)
+            self._emit("info", text=line, code="links_left_out", names=", ".join(names), count=len(names))
 
     def _take_project_demands(self) -> None:
         """Let the tools that must always ask in the current folder's project ask, in place

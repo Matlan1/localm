@@ -908,7 +908,8 @@ class CoderSession:
         downloads = [line for line in names if isinstance(line, Download)]
         return self._ask_to_allow("project_checks", {
             "checks": [name for name in names if name not in downloads],
-            **({"downloads": downloads} if downloads else {})})
+            **({"downloads": [{"sdks": line.sdks, "own_sources": line.own_sources} for line in downloads]}
+               if downloads else {})})
 
     def _ask_links(self, question) -> Optional[tuple[bool, bool]]:
         """Ask the browser whether files may be read from another computer
