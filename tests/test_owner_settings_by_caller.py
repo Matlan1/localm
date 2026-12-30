@@ -3,7 +3,7 @@
 the settings schema nor in the text of a bug report."""
 from __future__ import annotations
 
-from localm.debuglog import logger
+from localm.debuglog import install_ring_buffer, logger
 from tests.test_comfy_start_words_by_caller import _bearer, served  # noqa: F401
 
 
@@ -38,6 +38,7 @@ def test_a_bug_report_lists_owner_only_settings_for_the_owner_only(served):  # n
 
 def test_a_bug_report_holds_the_server_log_for_the_owner_only(served):  # noqa: F811
     _app, client, keys, _folder = served
+    install_ring_buffer()   # the recent activity a server keeps
     logger.warning("owner-only-log-line-zq")
 
     for who in ("config", "owner"):
