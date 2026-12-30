@@ -97,3 +97,21 @@ def test_an_ordinary_file_is_read_as_before(project, far):
 
     assert (near / "plain.txt").read_text(encoding="utf-8") == "here"
     assert [p.name for p in near.glob("plain*")] == ["plain.txt"]
+
+
+def test_a_project_with_links_of_its_own_is_read_as_before(tmp_path, far):
+    proj, beside = tmp_path / "proj", tmp_path / "beside"
+    (proj / "real" / "src").mkdir(parents=True)
+    beside.mkdir()
+    (proj / "real" / "package.json").write_text(FILES["package.json"], encoding="utf-8")
+    (beside / "pyproject.toml").write_text(FILES["pyproject.toml"], encoding="utf-8")
+    _link(proj / "package.json", proj / "real" / "package.json")
+    _link(proj / "pyproject.toml", beside / "pyproject.toml")
+    _link(proj / "src", proj / "real" / "src", is_dir=True)
+    langdetect._cache.clear()
+
+    assert {lang.name for lang in langdetect.detect_languages(proj)} >= {"javascript", "python"}
+    assert langdetect.package_manager(proj) == "pnpm"
+    near = data_guard.near_path(proj)
+    assert (near / "src").is_dir()
+    assert (near / "package.json").read_text(encoding="utf-8") == FILES["package.json"]
