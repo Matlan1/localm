@@ -101,10 +101,10 @@ class Command:
         _wake.set()
 
 
-def pending() -> bool:
-    """Whether a command that ended has not been looked at yet."""
+def pending(owner: Any = ANY) -> bool:
+    """Whether a command of *owner* (default: of any run) that ended has not been looked at yet."""
     with _lock:
-        return bool(_ended)
+        return any(owner is ANY or c.owner == owner for c in _ended)
 
 
 def _follow() -> None:

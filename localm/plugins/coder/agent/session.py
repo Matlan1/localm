@@ -196,6 +196,7 @@ class _SessionMixin:
         _session_tests: Any
         _failure_signature: dict
         def _data_hidden(self) -> Optional[Callable[[Path], bool]]: ...
+        _changed_files: dict[str, dict]
 
         def _init_tool_hooks(self, cwd: Path) -> None: ...
         def _follow_project(self) -> None: ...
@@ -289,6 +290,7 @@ class _SessionMixin:
         self._request_text = ""
         self._error_trace.clear()
         self._shell_baseline_captured = False
+        self._by_commands, self._files_seen, self._unrecorded, self._looks = {}, None, [], 2
         # The docs search_tools returned lived in the dropped conversation.
         with self._activated_lock:
             self._activated_tools = frozenset()
@@ -500,6 +502,10 @@ class _SessionMixin:
         self._session_allowed, self._always = set(), set()
         load_custom_instructions = _agent.load_custom_instructions
         moved = Path(cwd).resolve() != Path(self.cwd).resolve()
+        if moved:           # what commands changed there is named with its whole path, but for a file in the new folder
+            there, files = Path(cwd).resolve(), {Path(self.cwd).resolve() / f: f for f in {*self._by_commands} - {*self._changed_files}}
+            self._by_commands = {(f.relative_to(there) if f.is_relative_to(there) else f).as_posix(): self._by_commands[was] for f, was in files.items()}
+            self._files_seen, self._looks, self._shell_baseline_captured, self._git_baseline = None, 2, False, None
         self.cwd = cwd
         self._project_map = self._build_project_map(cwd)
         # An explicit --system override persists across a cwd change; otherwise

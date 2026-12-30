@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from localm.plugins.coder import leftovers
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
     FINISHED, NO_CHANGE, NOT_FINISHED, REASONS, STOPPED, TESTS_FAIL, Facts, Order, Said, decide, no_run_order, order_after,
@@ -464,9 +465,10 @@ def test_what_someone_else_changed_is_not_this_tasks_change(tmp_path):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     agent, _, _ = _go(tmp_path, [_sh("git status"), "Clean.", "It adds.", "It adds."], "is the tree clean?",
                       files=files)
+    leftovers.settle()
     (tmp_path / "calc.py").write_text(_WRONG, encoding="utf-8")
     answer = agent.run_task("what does calc.py do?")
-    assert agent._changed_by_commands(set()) == ["calc.py"]
+    assert agent._changed_by_commands(set()) == []
     assert agent.last_run_ok and "[tests" not in answer and agent._session_tests.last_run is None
     assert not any(t.startswith("[tests] ") for t in _texts(agent, "user"))
 

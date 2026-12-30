@@ -1037,6 +1037,10 @@ class _LoopMixin:
         _git_baseline: frozenset | None
 
         def _git_status_map(self) -> dict[str, str] | None: ...
+        def _look_at_files(self, ran: bool = False) -> bool: ...
+        _unrecorded: list[str]
+        _by_commands: dict[str, object]
+        _files_seen: dict[str, object] | None
 
         @property
         def stop_pending(self) -> bool: ...
@@ -3907,14 +3911,14 @@ class _LoopMixin:
             parts = [f"{len(changed)} file(s) changed: {names}"]
         else:
             parts = []
-        by_commands = self._changed_by_commands({f["path"] for f in changed})
+        by_commands = self._changed_by_commands({f["path"] for f in self._written_files(keep_gone=True)})
         if by_commands:
             shown = ", ".join(by_commands[:_MAX_RECORD_PATHS])
             more = len(by_commands) - _MAX_RECORD_PATHS
-            parts.append(f"{len(by_commands)} file(s) changed by commands: {shown}"
+            parts.append(f"{len(by_commands)} file(s) changed while commands ran: {shown}"
                          + (f" and {more} more" if more > 0 else ""))
-        elif self._shell_baseline_captured and self._writing_commands:
-            parts.append(f"{self._writing_commands} command(s) ran whose file "
+        if self._unrecorded:
+            parts.append(f"{len(self._unrecorded)} command(s) ran whose file "
                          "changes are not recorded")
         if not parts:
             parts = ["no files changed"]
@@ -3995,16 +3999,17 @@ class _LoopMixin:
                       if (self.cwd / p).exists())
 
     def _changed_by_commands(self, known: set) -> list[str]:
-        """Paths a shell command of this session changed, from the git work
-        tree before its first command and now: without the *known* paths the
-        write tools recorded and without caches a test run leaves. Empty when no
-        command ran or the folder is no git work tree."""
-        if not self._shell_baseline_captured or self._git_baseline is None:
-            return []
-        current = self._git_status_map()
+        """Paths that changed while a shell command of this session ran (``_look_at_files``),
+        without the *known* ones the write tools recorded and without caches. Where the last look
+        told nothing, with those that are new in ``git status`` since the first command."""
+        if self._shell_baseline_captured and self._files_seen is not None:
+            self._look_at_files()
+        names = {*self._by_commands}
+        if self._files_seen is None and self._shell_baseline_captured and self._git_baseline is not None:
+            names |= set(self._git_status_map() or ()) - self._git_baseline
         found = []
-        for path in sorted(set(current or ()) - self._git_baseline):
-            if any(part in _CACHE_DIRS for part in path.split("/")):
+        for path in sorted(names):
+            if path not in self._by_commands and any(part in _CACHE_DIRS for part in path.split("/")):
                 continue
             if path in known or (path.endswith("/")
                                  and any(k.startswith(path) for k in known)):
