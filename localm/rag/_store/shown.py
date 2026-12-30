@@ -20,8 +20,9 @@ logger = logging.getLogger("localm.rag")
 # Used for the short codes when the secret cannot be kept on disk.
 _THIS_RUN = secrets.token_hex(16).encode()
 
-# Where an absolute path starts in a text: a drive, a UNC prefix, ``~`` or a ``/`` root.
-_PATH_START = re.compile(r"""(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\\s]|(?<![\w.])~[\\/]|(?:(?<=[\s'"(=:\[])|^)/(?=[^/\s])""")
+# Where an absolute path starts in a text: a drive, a UNC prefix, ``~``, a ``/`` root, or a
+# ``\`` root with a folder below it.
+_PATH_START = re.compile(r"""(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\\s]|(?<![\w.])~[\\/]|(?:(?<=[\s'"(=:\[])|^)(?:/(?=[^/\s])|\\(?=[^\\\s/'"]+\\))""")
 
 
 def is_within(path: str, folder: str) -> bool:
