@@ -99,16 +99,15 @@ class QwenToolRequest(ToolRequest):
 
     def prompt(self, tools: list[Tool], choice: ToolChoice) -> str:
         return "\n".join([
-            "# Tools", "",
-            "These functions can be called, one JSON object per line:",
             *tool_lines(tools), "",
-            "To call one, write exactly this, with a parameter block for each argument:", "",
-            QWEN3_CODER_XML.placeholder("FUNCTION_NAME", filled=True).replace("PARAM>", "NAME>"),
+            "For each function call, write one block in exactly this form:",
+            QWEN3_CODER_XML.render_call("FUNCTION_NAME", {
+                "PARAMETER_NAME": "value", "ANOTHER_PARAMETER": "a value can have\nseveral lines"}),
             "",
-            "A value stands on its own lines between its tags, just as it is: no quotes "
-            "around it, nothing escaped. Lists and objects are written as JSON. Required "
-            "parameters must be there. Several calls follow one another, each in its own "
-            "<tool_call> block.",
+            "Write each value exactly as it is, without quotes around it and without escaping; "
+            "a list or an object is written as JSON. Give every required parameter.", "",
+            "When a function can find out or do what the user asks, call it. Never make up what "
+            "it would return.",
             *choice_lines(choice)])
 
     def write_call(self, call: dict[str, Any]) -> str:

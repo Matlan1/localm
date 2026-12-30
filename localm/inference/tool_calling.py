@@ -161,9 +161,6 @@ def parse_tool_choice(choice: Any, tools: list[Tool]) -> ToolChoice:
 def tools_prompt(tools: list[Tool], choice: ToolChoice) -> str:
     """The system-prompt section that describes *tools* and the call format."""
     lines = [
-        "# Tools", "",
-        "You may call one or more functions to assist with the user query.", "",
-        "You are provided with function signatures within <tools></tools> XML tags:",
         *tool_lines(tools), "",
         "For each function call, return a json object with function name and arguments "
         "within <tool_call></tool_call> XML tags:",
@@ -175,8 +172,13 @@ def tools_prompt(tools: list[Tool], choice: ToolChoice) -> str:
 
 
 def tool_lines(tools: list[Tool]) -> list[str]:
-    """*tools* one per line as JSON, between ``<tools>`` and ``</tools>``."""
-    lines = ["<tools>"]
+    """The heading of the section and *tools*, one per line as JSON."""
+    lines = [
+        "# Tools", "",
+        "You may call one or more functions to assist with the user query.", "",
+        "You are provided with function signatures within <tools></tools> XML tags:",
+        "<tools>",
+    ]
     for t in tools:
         fn: dict[str, Any] = {"name": t.name}
         if t.description:
