@@ -40,7 +40,7 @@ In a chat, on the page or in `localm run`, type `/generate-music` and the style 
 | Started from | Kept in |
 |---|---|
 | The Music page, a chat | **History** on the Music page (`gui_music` in the [data folder](data.md)) |
-| `localm music` | The file you name with `-o`, otherwise `music_<date>_<time>.wav` in the current folder |
+| `localm music` | The file you name with `-o`, otherwise `music_<date>_<time>_<random>.wav` in the current folder |
 
 In privacy mode, the default, songs are not kept. The page lists them below the result instead of in **History** and deletes them
 when localm stops, so download or move the ones you want. `localm music` without `-o` asks whether to save the result. See [privacy](privacy.md).

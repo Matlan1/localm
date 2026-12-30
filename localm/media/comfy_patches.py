@@ -138,7 +138,9 @@ PATCHES: tuple[ComfyPatch, ...] = (FUNC_PATCH,)
 
 def _atomic_write(target: Path, text: str) -> None:
     """Write *text* to *target* through ``storekit.replace_file``, lines ended as
-    this system ends them: the file holds all of it, or what it held before."""
+    this system ends them. The file holds all of it or what it held before, except
+    that a process killed while replace_file writes in place can leave it cut
+    short."""
     from localm.storekit import replace_file
     replace_file(target, text.replace("\n", os.linesep).encode("utf-8"))
 

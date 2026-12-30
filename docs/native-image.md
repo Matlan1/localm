@@ -48,7 +48,7 @@ localm setup-sdcpp --status
 | Started from | Kept in |
 |---|---|
 | The Images page, a chat | **History** on the Images page (`gui_images` in the [data folder](data.md)) |
-| `localm image` | The file you name with `-o`, otherwise `image_<date>_<time>.png` in the current folder |
+| `localm image` | The file you name with `-o`, otherwise `image_<date>_<time>_<random>.png` in the current folder |
 
 In privacy mode, the default, images are not kept. The page lists them below the result instead of in **History** and deletes them
 when localm stops, so download or move the ones you want. `localm image` without `-o` asks whether to save the result. In `localm run`, `/save-media` keeps the last one.
