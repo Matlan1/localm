@@ -8,6 +8,7 @@
 import { showFolderAnswer } from "../app/schedule-answers.js";
 import { foldShownRuns, populateSetupModels, readScheduleCards, refreshDormant, revealOldestPending } from "../app/coder.js";
 import { $, authHeaders } from "../app/helpers.js";
+import { mayDo } from "../app/remedies.js";
 import { refreshPerfEstimate, refreshPluginCommands } from "../app/settings-perf.js";
 import { refreshImageHistory } from "./images.js";
 import { refreshKnowledgePage } from "./knowledge.js";
@@ -21,7 +22,7 @@ import { refreshWorkflowPanel } from "./workflow.js";
 /** Fire-and-forget prime of the backend ComfyUI readiness cache on media-module
  *  open. The result is not read here. */
 function warmComfyStatus() {
-  fetch("/v1/comfy/status", { headers: authHeaders() }).catch(() => {});
+  if (mayDo("readSettings")) fetch("/v1/comfy/status", { headers: authHeaders() }).catch(() => {});
 }
 
 window.onViewShown = (name) => {

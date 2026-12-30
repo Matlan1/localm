@@ -17,6 +17,7 @@ import { $, authHeaders, confirmDanger, copyText, el, fetchImageURL, openModal, 
 import { onLanguageReload, t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { pickDirectory } from "./picker.js";
+import { NOT_ASKED, mayDo } from "./remedies.js";
 import { pluginReadable } from "./settings-perf.js";
 
 /* Every fetch below spells its path as a template literal starting with "/"
@@ -611,7 +612,7 @@ export async function refreshReloadToggle(plugin, checkboxId) {
   const box = $(checkboxId);
   if (!box) return;
   try {
-    const r = await fetch("/v1/media/config", { headers: authHeaders() });
+    const r = mayDo("readSettings") ? await fetch("/v1/media/config", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) return;                       // leave the last known state alone
     const data = await r.json();
     const entry = (data.plugins || []).find((p) => p.plugin === plugin);

@@ -13,8 +13,8 @@ const DE = JSON.parse(readFileSync(new URL("../localm/plugins/gui/static/i18n/de
 // The right each route needs that a page start, a language change or a poll may ask for.
 const NEEDS = [[/^\/api\/(load-notices|setup-card|gpus|vram-estimate|media\/runtimes)/, "models:read"],
   [/^\/api\/models\/pulls\/interrupted/, "models:write"], [/^\/api\/plugins/, "plugins:read"],
-  [/^\/api\/(start-notes|backend|integrity|update\/|instances|uploads|doctor|runtime)/, "config:read"],
-  [/^\/v1\/(config\/schema|keys|media|plugins)/, "config:read"],
+  [/^\/api\/(start-notes|backend|integrity|update\/|instances|uploads|doctor|runtime|comfy)/, "config:read"],
+  [/^\/v1\/(config\/schema|keys|media|plugins|comfy)/, "config:read"],
   [/^\/api\/(image|imagine)\//, "image"], [/^\/api\/music\//, "music"], [/^\/api\/video\//, "video"],
   [/^\/api\/voice\//, "voice"], [/^\/api\/memory/, "memory"], [/^\/api\/rag\//, "rag"]];
 const PLUGINS = ["chat", "image", "music", "video", "web", "memory", "voice", "rag"];
@@ -60,6 +60,7 @@ for (const rights of [["chat"], ["chat", "models:read"], ["chat", "config:read"]
     assert.deepEqual(refused, []);
     window.document.dispatchEvent(new window.Event("visibilitychange"));
     await window.refreshModels();
+    if (rights.includes("image")) window.showView("images");
     await wait(100);
     assert.deepEqual(refused, []);
     assert.equal($("key-language").hidden, false);
