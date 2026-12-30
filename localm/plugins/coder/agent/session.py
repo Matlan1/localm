@@ -650,11 +650,10 @@ class _SessionMixin:
     def save_history(self, path: Path) -> None:
         """Write the conversation as JSON to *path*, creating its folder."""
         import json as _json
+        from localm.storekit import save_text
+
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            _json.dumps([sent(m) for m in self._messages], indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        save_text(path, _json.dumps([sent(m) for m in self._messages], indent=2, ensure_ascii=False))
 
     #: Why ``close`` could not write the transcript, else None.
     transcript_error: Optional[str] = None

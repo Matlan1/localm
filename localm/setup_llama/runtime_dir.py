@@ -230,8 +230,8 @@ def _record_backend_choice(target: Path, requested: Optional[str],
             path.unlink(missing_ok=True)
             return True
         why = " ".join(str(reason or "").split())[:_CHOICE_REASON_MAX] or None
-        path.write_text(json.dumps({"requested": requested, "reason": why}),
-                        encoding="utf-8")
+        from localm.storekit import replace_file
+        replace_file(path, json.dumps({"requested": requested, "reason": why}).encode("utf-8"))
         return True
     except OSError as e:
         logger.debug("could not update %s: %s", path, e)
