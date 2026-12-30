@@ -195,31 +195,36 @@ def test_each_llama_cpp_process_is_narrowed_before_its_model(monkeypatch, gpu, v
             os.environ.pop(name, None)
 
 
-# --- the search model, a reranker and speech lie on one card ----------------------------------
+# --- the search model, a reranker and speech lie on the chosen cards ----------------------------
 
-@pytest.mark.parametrize("cfg, free, need, cards", [
-    ({"gpu_split_indices": [1]}, (15, 15, 15), 1, [1]),
-    ({"gpu_split_indices": [2]}, (15, 15, 1), 4, [2]),
-    ({"main_gpu_index": 1}, (15, 3, 15), 4, [1]),
-    ({"gpu_split_indices": [2, 0]}, (9, 15, 12), 1, [2]),
-    ({"gpu_split_indices": [0, 2], "main_gpu_index": 0}, (9, 15, 12), 1, [0]),
-    ({"gpu_split_indices": [0, 2], "main_gpu_index": 0}, (2, 15, 12), 4, [2]),
-    ({}, (9, 15, 12, 14), 1, [1]),
-    ({}, (3, 5, 2), 6, [0, 1, 2]),
-    ({"gpu_split_indices": [2, 0]}, (3, 15, 4), 6, [2, 0]),
+@pytest.mark.parametrize("cfg, cards", [
+    ({"gpu_split_indices": [1]}, [(1, 5 * 1024)]),
+    ({"main_gpu_index": 1}, [(1, 5 * 1024)]),
+    ({"gpu_split_indices": [2, 0]}, [(2, 12 * 1024), (0, 9 * 1024)]),
+    ({"gpu_split_indices": [2, 0], "main_gpu_index": 1}, [(2, 12 * 1024), (0, 9 * 1024)]),
+    ({"gpu_split_indices": [2, 0], "gpu_split_ratios": [1, 3]}, [(2, 1), (0, 3)]),
+    ({"gpu_split_indices": [7, 0]}, [(0, 9 * 1024)]),
 ])
-def test_a_small_model_goes_whole_on_one_allowed_card(cfg, free, need, cards):
-    with _computer(free, cfg):
-        got = discover.small_model_cards(need * GIB)
-    assert [d["index"] for d in got] == cards
-    if len(cards) > 1:
-        assert [d["units"] for d in got] == [free[c] * 1024 for c in cards], "by what each has free"
+def test_the_chosen_cards_and_what_each_gets(cfg, cards):
+    with _computer((9, 5, 12), cfg):
+        assert [(d["index"], d["units"]) for d in discover.chosen_cards(main_alone=True)] == cards
 
 
-@pytest.mark.parametrize("cfg, free", [({}, (15,)), ({"gpu_split_indices": [7]}, (15, 15, 15))])
-def test_one_card_or_one_that_is_not_there_changes_nothing(cfg, free):
+@pytest.mark.parametrize("cfg, free", [({}, (15, 15, 15)), ({"gpu_split_indices": [0]}, (15,)), ({"gpu_split_indices": [7]}, (15, 15, 15))])
+def test_without_a_choice_the_engine_divides_over_every_card(cfg, free):
     with _computer(free, cfg):
-        assert discover.small_model_cards(GIB) is None
+        assert discover.chosen_cards(main_alone=True) is None
+
+
+def test_main_gpu_beside_other_choices_does_not_count_alone_for_a_chat_model():
+    with _computer(cfg={"main_gpu_index": 1}):
+        assert discover.chosen_cards() is None
+
+
+@pytest.mark.parametrize("cfg, lead", [({}, 2), ({"main_gpu_index": 0}, 0), ({"main_gpu_index": 1}, 2)])
+def test_what_lies_on_one_card_goes_on_main_gpu_or_the_emptiest(cfg, lead):
+    with _computer(cfg=cfg):
+        assert discover.leading_card([_device(0, free=5), _device(2, free=9)])["index"] == lead
 
 
 def _embedder(tmp_path, monkeypatch, **computer):
@@ -246,15 +251,17 @@ def test_the_search_model_is_handed_the_chosen_card_and_no_split(tmp_path, monke
     assert got["gpu_split_ratios"] is None and "main_gpu" not in got
 
 
-def test_the_search_model_on_a_computer_with_one_card_is_loaded_as_before(tmp_path, monkeypatch):
-    got = _embedder(tmp_path, monkeypatch, free=(15,))
+@pytest.mark.parametrize("free", [(15,), (15, 15, 15)])
+def test_the_search_model_without_a_choice_is_loaded_as_before(tmp_path, monkeypatch, free):
+    got = _embedder(tmp_path, monkeypatch, free=free)
     assert "cards" not in got and "gpu_devices" not in got
 
 
-def test_chosen_cards_too_small_for_the_search_model_are_named(tmp_path, monkeypatch):
-    with mock.patch.object(discover, "small_model_cards", return_value=[_device(1, total=100)]), \
-            pytest.raises(RuntimeError, match=r"GPU 1 \(RTX A4000\)"):
-        _embedder(tmp_path, monkeypatch)
+def test_the_search_model_is_divided_over_the_chosen_cards_only(tmp_path, monkeypatch):
+    got = _embedder(tmp_path, monkeypatch, free=(9, 5, 12), cfg={"gpu_split_indices": [2, 0]})
+    assert got["cards"] == {CUDA: "2,0"}
+    assert [(d["slot"], d["device_id"], d["units"]) for d in got["gpu_devices"]] == [
+        (0, _bus(2), 12 * 1024), (1, _bus(0), 9 * 1024)]
 
 
 def test_speech_is_handed_the_chosen_card(tmp_path, monkeypatch):
@@ -275,6 +282,13 @@ def test_speech_is_handed_the_chosen_card(tmp_path, monkeypatch):
         got.clear()
         speech.SpeechEngine(model, n_gpu_layers=0)
         assert "cards" not in got
+    with _computer(cfg={"gpu_split_indices": [2, 0], "main_gpu_index": 0}):
+        speech.SpeechEngine(model, n_gpu_layers=99)
+        assert got["cards"] == {CUDA: "2,0"} and got["main_gpu"] == 1, "its second file goes on the main card"
+    got.clear()
+    with _computer():
+        speech.SpeechEngine(model, n_gpu_layers=99)
+        assert "cards" not in got and "gpu_devices" not in got
 
 
 @pytest.mark.parametrize("module, make", [

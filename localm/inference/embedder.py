@@ -1576,9 +1576,6 @@ class IsolatedEmbedder(VramSizingMixin):
     loaded_spec: Optional[str] = None
     # The installed runtime the worker was started with; None before a load.
     _runtime: Optional[list] = None
-    # The cards the next load goes on (discover.small_model_cards), None where llama.cpp's
-    # own placement stands: one card, or cards that cannot be matched.
-    _cards: Optional[list] = None
 
     @property
     def english_only(self) -> bool:
@@ -1635,32 +1632,18 @@ class IsolatedEmbedder(VramSizingMixin):
         self._reload()
 
     def _preflight_vram(self) -> None:
-        """Choose the cards of the load (``_cards``) and refuse one that cannot fit
-        BEFORE spawning a child: RuntimeError when the chosen cards together are too small.
+        """Refuse a load that cannot fit BEFORE spawning a child.
 
-        Without chosen cards a multi-GPU split gets its own per-device check:
+        A multi-GPU split gets its own per-device check:
         VramSizingMixin._check_vram() budgets the split's COMBINED capacity
         (see _split_free_total_bytes), so one device's proportional share can
         be individually short while the aggregate passes. The single-GPU case
         uses _check_vram()."""
         from localm.config import load_config
-        from localm.discover import (applied_split_device_count, card_names, gpu_split_shortfall,
-                                     left_out_note, llama_settings, small_model_cards)
-        self._cards = None
+        from localm.discover import (applied_split_device_count, gpu_split_shortfall,
+                                     left_out_note, llama_settings)
         if self.gpu_fallback_reason is None and self.n_gpu_layers != 0:
             left_out_note()
-            try:
-                need = int(Path(self.model_path).stat().st_size * 1.2)
-            except OSError:
-                need = 0
-            self._cards = small_model_cards(need)
-            if self._cards:
-                if sum(d["total"] for d in self._cards) < need:
-                    raise RuntimeError(
-                        f"Not enough VRAM on {card_names(self._cards)} to load the embedding model "
-                        f"(it needs ~{need // 1024 ** 2} MB).")
-                logger.info("embedder: %s goes on %s", Path(self.model_path).name, card_names(self._cards))
-                return
         cfg = llama_settings(load_config())
         # applied_split_device_count (loader truth), NOT split_device_count: on
         # the vulkan build list_gpus() is blind to the real split devices, so
@@ -1707,14 +1690,16 @@ class IsolatedEmbedder(VramSizingMixin):
         # child, which must not probe for it. Skipped when this embedder is
         # CPU-bound anyway (cpu_only, or zero GPU layers).
         from localm.config import load_config
-        from localm.discover import (SplitPlacement, configured_split_placement,
+        from localm.discover import (SplitPlacement, card_names, chosen_cards, configured_split_placement,
                                      default_split_main_gpu, last_gpu_reading, llama_settings,
                                      resolve_auto_split_ratios, shown_cards, single_gpu_placement)
         cpu_only = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
         auto_ratios = None
         placement = None
         main_gpu = None
-        if not cpu_only and not self._cards:
+        # The cards the person chose; None where llama.cpp divides the model over every card.
+        cards = None if cpu_only else chosen_cards(main_alone=True)
+        if not cpu_only and not cards:
             # wait_for_inflight: loads run off the event loop, so a
             # heartbeat-probe collision joins instead of declining auto into
             # the equal fallback.
@@ -1743,8 +1728,9 @@ class IsolatedEmbedder(VramSizingMixin):
             params["gpu_split_ratios"] = placement.mapping
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
-        if self._cards and not cpu_only:
-            params["gpu_devices"], params["cards"] = shown_cards(self._cards)
+        if cards:
+            logger.info("embedder: %s goes on %s", Path(self.model_path).name, card_names(cards))
+            params["gpu_devices"], params["cards"] = shown_cards(cards)
         threads = cpu_threads.from_config(load_config())
         if threads:
             params[cpu_threads.SETTING] = threads

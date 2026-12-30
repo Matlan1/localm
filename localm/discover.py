@@ -5516,43 +5516,39 @@ def shown_cards(devices: list) -> tuple[list, Optional[dict]]:
     return [{**d, "slot": k} for k, d in enumerate(devices)], env
 
 
-def chosen_card(config: Optional[dict] = None, gpus: Optional[list] = None) -> Optional[dict]:
-    """The ``gguf_split_devices`` entry of the only card in gpu_split_indices, None when
-    another number of cards is chosen or the card cannot be matched. Raises GpuSplitConfigError for
-    graphics inside the processor. Blocks."""
-    from localm.config import load_config
-    split = llama_settings(config if config is not None else load_config(), gpus).get("gpu_split_indices")
-    if not isinstance(split, (list, tuple)) or len(split) != 1:
-        return None
-    devices, reason = gguf_split_devices(config, gpus=gpus, wait_for_inflight=True, least=1)
-    if not devices:
-        logger.info("gpu_split_indices=%r: the card is not matched (%s)", split, reason)
-        return None
-    return devices[0]
+def by_share(devices: list) -> list:
+    """*devices* (``gguf_split_devices`` entries) with their ``units``: the ratio of each, else its
+    free memory in MiB."""
+    return [{**d, "units": d.get("ratio") or max(1, d["free"] >> 20)} for d in devices]
 
 
-def small_model_cards(need: int, config: Optional[dict] = None) -> Optional[list]:
-    """The cards of a model that needs *need* bytes and is not divided while one card holds it
-    (search model, reranker, speech), as ``gguf_split_devices`` entries with their ``units``:
-    main_gpu_index when it holds the model, else the card with the most free memory; every allowed card,
-    by its free memory, when none holds it alone. Allowed are the cards of gpu_split_indices, else
-    main_gpu_index, else all. None on a computer with one card and when the cards cannot be matched.
-    Raises GpuSplitConfigError for graphics inside the processor. Blocks."""
+def chosen_cards(config: Optional[dict] = None, *, gpus: Optional[list] = None,
+                 main_alone: bool = False) -> Optional[list]:
+    """The cards the person chose for a llama.cpp load, as ``gguf_split_devices`` entries with their
+    ``units`` (:func:`by_share`): those of gpu_split_indices that are present, in that order; with
+    *main_alone*, main_gpu_index where no others are chosen. None when nothing is chosen, on a computer
+    with one card and when the cards cannot be matched. Raises GpuSplitConfigError for graphics
+    inside the processor. Blocks."""
     from localm.config import load_config
-    cfg = llama_settings(config if config is not None else load_config())
+    cfg = llama_settings(config if config is not None else load_config(), gpus)
     main = cfg.get("main_gpu_index")
-    if not cfg.get("gpu_split_indices") and main is not None:
+    if not cfg.get("gpu_split_indices"):
+        if not main_alone or main is None:
+            return None
         cfg = dict(cfg, gpu_split_indices=[main], gpu_split_ratios=None)
-    devices, reason = gguf_split_devices(cfg, wait_for_inflight=True, least=1)
+    devices, reason = gguf_split_devices(cfg, gpus=gpus, wait_for_inflight=True, least=1)
     if not devices:
-        logger.debug("small model: the cards are not matched (%s)", reason)
+        logger.info("the chosen cards %r are not matched: %s", cfg.get("gpu_split_indices"), reason)
         return None
-    best = max(devices, key=lambda d: d["free"])
-    lead = next((d for d in devices if d["index"] == main), best)
-    one = lead if lead["free"] >= need else best
-    if one["free"] >= need or len(devices) == 1:
-        return [{**one, "units": 1}]
-    return [{**d, "units": max(1, d["free"] >> 20)} for d in devices]
+    return by_share(devices)
+
+
+def leading_card(devices: list, config: Optional[dict] = None) -> dict:
+    """The one of *devices* for what lies on a single card: main_gpu_index, else the one with the
+    most free memory."""
+    from localm.config import load_config
+    main = (config if config is not None else load_config()).get("main_gpu_index")
+    return max(devices, key=lambda d: (d["index"] == main, d["free"]))
 
 
 def card_names(devices: list) -> str:

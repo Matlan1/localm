@@ -205,9 +205,9 @@ localm config gpu_split_indices ""
 localm config gpu_split_ratios ""
 ```
 
-Some things run on a single card: the part of a chat model that reads images, the search model, a reranker, the speech model, LocaLM's own
-ComfyUI, and music. The search model, a reranker and the speech model take one of the cards you listed, else the card with the most free memory. To
-choose that card:
+The search model, a reranker and the speech model use the cards you listed too, else the main card below, else every card.
+
+Some things run on a single card: the part of a chat model that reads images, LocaLM's own ComfyUI, and music. To choose that card:
 
 ```bash
 localm config main_gpu_index 1

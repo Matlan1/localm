@@ -1293,9 +1293,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # function-scoped imports so the resolvers stay patchable.
         # wait_for_inflight=True requires running off the event loop.
         from localm.config import load_config
-        from localm.discover import (chosen_card, configured_split_placement,
-                                     default_split_main_gpu, fit_main_gpu, llama_settings,
-                                     native_backend_has_gpu, shown_cards,
+        from localm.discover import (by_share, chosen_cards, configured_split_placement,
+                                     default_split_main_gpu, fit_main_gpu, leading_card,
+                                     llama_settings, native_backend_has_gpu, shown_cards,
                                      resolve_auto_split_ratios, resolve_gpu_split,
                                      load_gpu_total as load_gpu_total_of,
                                      single_gpu_index, single_gpu_placement)
@@ -1322,17 +1322,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                               if d.device.index == chosen_main), None)
             if main_slot is None:
                 main_slot = max(placed, key=lambda d: d.device.free - d.need).device.slot
-        elif gpu_layers != 0 and gpu_placement is None and self._gpu_placement_cards:
-            # The layer sizes are not known: the same cards, by their shares or free memory.
-            gpu_devices = [{**d, "units": d["ratio"] or max(1, d["free"] >> 20)} for d in self._gpu_placement_cards]
-            main = load_config().get("main_gpu_index")
-            main_slot = max(gpu_devices, key=lambda d: (d["index"] == main, d["free"]))["slot"]
-        elif gpu_layers != 0 and gpu_placement is None and not getattr(self, "_gpu_placement_unmatched", False):
-            # One chosen card beside others: handed over as the list it is, like a split.
-            one = chosen_card(gpus=vram_before if vram_before_status == GPU_PROBE_OK else None)
-            if one is not None:
-                gpu_devices = [{**one, "units": 1}]
-                main_slot, self.load_gpu_index = one["slot"], one["index"]
+        elif gpu_layers != 0 and gpu_placement is None:
+            # One chosen card, or a model whose layer sizes are not known: the cards themselves,
+            # divided by their shares or free memory.
+            gpu_devices = by_share(getattr(self, "_gpu_placement_cards", [])) or chosen_cards(
+                gpus=vram_before if vram_before_status == GPU_PROBE_OK else None)
+            if gpu_devices:
+                main_slot = leading_card(gpu_devices)["slot"]
+                if len(gpu_devices) == 1:
+                    self.load_gpu_index = gpu_devices[0]["index"]
         saved = load_config()
         planned = llama_settings(saved, vram_before)
         configured = planned.get("gpu_split_indices")
