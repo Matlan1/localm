@@ -1328,8 +1328,14 @@ def _operand_ok(tok: str, current: str, root: str, root_real: str) -> bool:
     try:
         if _dotdot_after_link(path, root):
             return False
-        hits = glob.glob(path) if any(ch in tok for ch in "*?") else [path]
-        return all(_real_inside(p, root, root_real) for p in hits)
+        from .data_guard import allowed_shares, far_links, follow_links
+        wild = any(ch in tok for ch in "*?")
+        # A wildcard of the command may match a link to another computer.
+        if wild and far_links(root) and not allowed_shares(root):
+            return False
+        hits = glob.glob(path) if wild else [path]
+        return all(follow_links(p, root, allowed_shares(p))[0] is not None and _real_inside(p, root, root_real)
+                   for p in hits)
     except (OSError, ValueError, RecursionError):
         return False
 

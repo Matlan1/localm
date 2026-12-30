@@ -195,6 +195,9 @@ class _Trace:
             trace.note("start", program)
             if kwargs.get("cwd") is not None:
                 trace.note("start in", kwargs["cwd"])
+            # The project's .git is a link: any git run in the project reads behind it.
+            if os.path.basename(os.fsdecode(program)).lower().startswith("git"):
+                trace.note("git in the project", os.path.join(os.fsdecode(kwargs.get("cwd") or os.getcwd()), ".git"))
             return real_init(popen, args, *a, **kwargs)
 
         monkeypatch.setattr(subprocess.Popen, "__init__", init)
@@ -263,7 +266,10 @@ def test_a_task_with_its_checks_and_tests_reaches_nothing_behind_a_refused_link(
 
     _run(agent, "write new.py with a function f, and test it", [
         _call("write_file", path="new.py", content="def f():\n    return 1\n"), _call("read_file", path="package.json"),
-        _call("list_dir", path="."), _call("search_files", pattern="fact")])
+        _call("list_dir", path="."), _call("search_files", pattern="fact"), _call("search_files", pattern="**/*.py"),
+        _call("tree", path="."), _call("grep", pattern="fact"), _call("outline_file", path="main.py"),
+        _call("find_references", symbol="f"), _call("read_file", path=".venv/pyvenv.cfg"), _call("git_status"),
+        _call("run_shell", command="echo package.*"), _call("run_tests")])
     with patch.object(agent, "_call_llm", return_value="Done."):
         agent.run_tests_now()
 
