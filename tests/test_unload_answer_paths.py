@@ -4,6 +4,7 @@ the owner only."""
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -62,7 +63,7 @@ def busy(tmp_path, monkeypatch, close_coder_sessions):
                             ("_inference_sems", {"m": asyncio.Semaphore(1)}), ("_active_model_name", "m")):
             monkeypatch.setattr(hs, name, value)
         monkeypatch.setattr(hs, "_engine", hs._engines["m"])
-        yield client, shared
+        yield client, shared, json.dumps(str(root.resolve()))[1:-1]
 
 
 ROUTES = [("/v1/models/unload?model=m", None), ("/v1/models/unload?media=false", None),
@@ -72,9 +73,9 @@ ROUTES = [("/v1/models/unload?model=m", None), ("/v1/models/unload?media=false",
 
 @pytest.mark.parametrize("url, body", ROUTES)
 def test_only_the_owner_is_told_the_whole_folder(busy, url, body):
-    client, shared = busy
+    client, shared, root = busy
     for key, whole in ((shared, False), (OWNER, True)):
         said = client.post(url, headers={"Authorization": f"Bearer {key}"}, json=body)
         assert said.status_code == 200, said.text
         assert "a coder session in" in said.text, said.text
-        assert ("above-the-project" in said.text) is whole, said.text
+        assert (root in said.text) is whole, said.text

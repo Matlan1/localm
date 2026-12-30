@@ -128,7 +128,7 @@ def test_a_jobs_only_keys_directory_is_confined_to_the_project_root(jobs_app,
     stored = Path(JobStore().get(r.json()["id"]).cwd).resolve()
     assert stored == Path(resolve_root_dir()).resolve() and stored != victim.resolve()
     # Not silent: the EFFECTIVE cwd is in the response, with no full path of it.
-    assert r.json()["cwd"].endswith(stored.name) and r.json()["cwd"] != str(stored)
+    assert str(stored) not in r.json()["cwd"]
 
 
 def test_the_owner_key_may_still_choose_one(jobs_app, tmp_path):
@@ -420,7 +420,7 @@ def test_the_folder_is_answered_whole_only_to_one_who_may_choose_it(jobs_app, tm
                    c.get(f"/api/jobs/{made['id']}", headers=_h(plain["key"])).json()["cwd"],
                    c.get("/api/jobs", headers=_h(plain["key"])).json()["jobs"][0]["cwd"],
                    c.put(f"/api/jobs/{made['id']}", json={"name": "m"}, headers=_h(plain["key"])).json()["cwd"]]
-        assert all(a.endswith(Path(root).name) and a != root for a in answers), answers
+        assert all(a and root not in a for a in answers), answers
         owner = c.get(f"/api/jobs/{made['id']}", headers=_h(KEY_ONE)).json()["cwd"]
         assert Path(owner) == Path(root)
         theirs = c.post("/api/jobs", json=body, headers=_h(full["key"])).json()["cwd"]

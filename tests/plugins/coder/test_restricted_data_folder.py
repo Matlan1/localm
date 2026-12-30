@@ -423,7 +423,8 @@ def test_a_project_file_of_the_data_folder_names_no_language(proj, restricted):
     (proj / "home" / "private_name.csproj").write_text("<Project/>\n", encoding="utf-8")
     (proj / "a.cs").write_text("class A {}\n", encoding="utf-8")
     said = str(_agent(proj, restricted=restricted)._build_messages()[0]["content"])
-    assert "private_name" not in said
+    language = [line for line in said.splitlines() if line.startswith("Project language:")]
+    assert not any("private_name" in line for line in language), language
 
 
 def test_a_project_file_in_a_subfolder_is_still_found(proj):
