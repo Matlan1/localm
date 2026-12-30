@@ -172,6 +172,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - `localm config main_gpu_index ""` sets Main GPU back to automatic.
 - With several graphics cards, a chat model that reads pictures puts more of itself on the cards: the memory of its picture part is counted once, not on every card.
 - To make room, LocaLM no longer unloads a model that lies on other graphics cards than the chosen ones.
+- With no model loaded, the coder says so before a task is sent and keeps the task and the attached files.
 
 ## [0.3.7] - 2026-12-26
 
