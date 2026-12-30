@@ -347,9 +347,12 @@ class _NearPath(type(Path())):
     nothing and ``resolve`` follows nothing. Paths made from it are of this class too.
     ``os.scandir`` and ``os.path`` functions given it follow as they always do."""
 
-    def _near(self) -> None:
+    def _near(self, follow_symlinks: bool = True) -> None:
+        """Raises FileNotFoundError where the path cannot be followed. Without
+        *follow_symlinks* a link to another computer as the last part raises nothing."""
         path = str(self)
-        if follow_links(path, os.path.dirname(os.path.abspath(path)), allowed_shares(path))[0] is None:
+        real, away = follow_links(path, os.path.dirname(os.path.abspath(path)), allowed_shares(path))
+        if real is None and (follow_symlinks or away is None):
             raise FileNotFoundError(errno.ENOENT, "a link leads to another computer", path)
 
     def _is_near(self) -> bool:
@@ -360,8 +363,10 @@ class _NearPath(type(Path())):
         return True
 
     def stat(self, *, follow_symlinks: bool = True):
-        # Without following, only the folders on the way are followed, not this entry.
-        (self if follow_symlinks else self.parent)._near()
+        # Without following, a link to another computer is still seen as a link.
+        if not follow_symlinks:
+            self.parent._near()
+        self._near(follow_symlinks)
         return super().stat(follow_symlinks=follow_symlinks)
 
     def open(self, *args, **kwargs):
