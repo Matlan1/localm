@@ -187,6 +187,8 @@ _KERNEL_ROUTES = {
     ("api", "POST", "/v1/keys"): ("scope:keys:admin",),
     ("api", "DELETE", "/v1/keys/{key_id}"): ("scope:keys:admin",),
     ("api", "PATCH", "/v1/keys/{key_id}"): ("scope:keys:admin",),
+    ("api", "GET", "/v1/keys/{key_id}/memory"): ("scope:keys:admin",),
+    ("api", "DELETE", "/v1/keys/{key_id}/memory"): ("scope:keys:admin",),
     ("api", "DELETE", "/v1/keys/{key_id}/provider-keys"): ("scope:keys:admin",),
     # routes/gpu.py
     ("api", "POST", "/v1/instances/cooperate-unload"): (),

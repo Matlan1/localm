@@ -1164,8 +1164,10 @@ Scope: `keys:admin`.
 |---|---|
 | `GET /v1/keys` | Lists the keys, never their values |
 | `POST /v1/keys` | Makes a key |
-| `PATCH /v1/keys/{key_id}` | Lets a key chat with `{"chat": true}`, or stops it with `false`. Or changes its `name`, its `scopes` (the whole list; with `scopes_before` only if it still holds just those) and its expiry (`expires_in` seconds, or `"expires": null` for never). When it loses a scope other than `chat`, what runs under it ends. Owner or `admin` only. |
-| `DELETE /v1/keys/{key_id}` | Removes a key |
+| `PATCH /v1/keys/{key_id}` | Lets a key chat with `{"chat": true}`, or stops it with `false`. Or changes its `name`, its `scopes` (the whole list; with `scopes_before` only if it still holds just those) and its expiry (`expires_in` seconds, or `"expires": null` for never), or whose `memory` it uses. When it loses a scope other than `chat`, what runs under it ends. Owner or `admin` only. |
+| `DELETE /v1/keys/{key_id}` | Removes a key. With `?forget=true` also what its own memory holds. |
+| `GET /v1/keys/{key_id}/memory` | How many `entries` the key's own memory holds. Owner or `admin` only. |
+| `DELETE /v1/keys/{key_id}/memory` | Deletes them for good. Owner or `admin` only. |
 | `DELETE /v1/keys/{key_id}/provider-keys` | Deletes the Claude and OpenAI keys this key saved for itself. Owner only. |
 
 ```bash
@@ -1183,6 +1185,7 @@ The answer has the new key in `key`. It is shown only this once.
 | `fs_access` | `host` lets the key browse this computer's files. Default `none`. |
 | `rag_roots` | The only folders the key may use for Knowledge |
 | `owner_provider_keys` | `true` lets it use your Claude and OpenAI keys, at your cost |
+| `memory` | `own` (default) gives the key a [memory](memory.md) of its own, `owner` lets it use yours. Owner or `admin` only. |
 
 - Only the owner can grant `admin`, `plugins:admin`, `keys:admin`, `config:write`, `coder:full`, `fs_access` and `rag_roots`. In
   open mode these are refused too, so make an owner key first.

@@ -1121,7 +1121,7 @@ localm key list
 | `create NAME` | Makes a key with limited rights and prints it once |
 | `list` | Lists these keys with their IDs, and whether they can chat |
 | `chat ID on`, `chat ID off` | Lets a key chat, or stops it. Its phone or browser stays signed in. |
-| `change ID` | Changes the name, the rights or the expiry of a key. Its phone or browser stays signed in. |
+| `change ID` | Changes the name, the rights, the expiry or the memory of a key. Its phone or browser stays signed in. |
 | `rm ID` | Revokes one |
 | `clear` | Removes all keys |
 
@@ -1136,6 +1136,7 @@ localm key list
 | `--rag-root FOLDER` | `create` | Limits Knowledge to [this folder](rag.md#per-key-folder-scoping). Repeatable. | no own limit |
 | `--allow-privileged` | `create`, `change` | Permits privileged scopes | refused |
 | `--allow-owner-provider-keys` | `create` | Lets the coding agent of this key use your OpenAI and Anthropic keys, at your cost. Cannot be changed later. | |
+| `--memory WHOSE` | `create`, `change` | `own` gives the key a [memory](memory.md) of its own. `owner` lets it use yours, for example for your own phone. | `own` |
 | `-y`, `--yes` | `rm`, `clear` | Does not ask | asks |
 
 - Privileged scopes (`admin`, `keys:admin`, `plugins:admin`, `config:write`, `coder:full`) are refused by `key create` unless you add

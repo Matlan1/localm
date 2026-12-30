@@ -123,10 +123,18 @@ def move(store: Path, source: str, at: float, *, keep_marks: bool = False, asked
 
 
 def move_all(store: Path) -> None:
-    """Everything up to now is read, in every source the memory has read before."""
+    """Everything up to now is read, in every source the memory has read before, and is
+    left out of the summaries of conversations, too (:func:`cleared`)."""
     for source in _load(store) or {}:
         move(store, source, _now())
     pass_over(store, UNREAD, READ, OFF)
+    _change(store, "cleared", at=_now())
+
+
+def cleared(store: Path) -> float:
+    """When the memory in the file *store* was erased (ms), 0 when it never was."""
+    at = (_load(store) or {}).get("cleared", {}).get("at")
+    return float(at) if isinstance(at, (int, float)) else 0.0
 
 
 def pass_over(store: Path, *states: int) -> None:

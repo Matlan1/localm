@@ -806,7 +806,7 @@ def _run_memory(job: Job, *, engine=None) -> str:
     try:
         with driving_engine(eng):
             result = synthesize_memory(complete, principal=principal, by_itself=memory_learns(),
-                                       owner_chats=principal is None)
+                                       owner_chats=_memory_of(job, chosen=False) is None)
     except BackgroundYield:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
@@ -1105,15 +1105,11 @@ def _created_by_owner(job: Job) -> bool:
     return False
 
 
-def _memory_of(job: Job) -> Optional[str]:
-    """Whose chat memory *job* works on, as ``http_server.memory_principal`` answers it for
-    the creating key: None (the owner's) for a job of the owner or of an ADMIN key, else that
-    key's own. A key that cannot be read counts as one without ADMIN."""
-    if _created_by_owner(job):
-        return None
-    from localm import scopes as S
-    from localm.auth import scopes_for_key_hash
-    return None if S.ADMIN in (scopes_for_key_hash(job.owner) or ()) else job.owner
+def _memory_of(job: Job, *, chosen: bool = True) -> Optional[str]:
+    """Whose chat memory *job* works on: None (the owner's) for a job of the owner, else
+    what ``auth.memory_of`` says of the creating key (*chosen* as there)."""
+    from localm.auth import memory_of
+    return None if _created_by_owner(job) else memory_of(job.owner, chosen=chosen)
 
 
 def _payer(job: Job):

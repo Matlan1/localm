@@ -229,7 +229,7 @@ def test_a_stop_is_not_taken_for_a_failed_memory_call(call):
 
 
 @pytest.mark.parametrize("part", ["prune", "store"])
-def test_a_stop_leaves_the_episode_steps_of_a_memory_pass(part, monkeypatch):
+def test_a_stop_leaves_the_episode_steps_of_a_memory_pass(part, monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from localm.plugins.builtin.memory import plug as memory_plug
@@ -245,7 +245,7 @@ def test_a_stop_leaves_the_episode_steps_of_a_memory_pass(part, monkeypatch):
                 SimpleNamespace(all=lambda: [episode]), stopped)
         else:
             monkeypatch.setattr(memory_plug, "_home", stopped)
-            memory_plug._store_episodes(None, None, embed_fn=None)
+            memory_plug._store_episodes(SimpleNamespace(path=tmp_path / "m.jsonl"), None, embed_fn=None)
 
 
 def test_a_reply_nobody_sees_is_streamed_when_asked(tmp_path):

@@ -58,7 +58,7 @@ NOT_AN_EXPLANATION = {
     "settings.feedback.reviewHelp", "settings.perf.backendLabel", "settings.recentErrors.empty",
     "settings.companion.installHint", "settings.companion.pairingHelp",
     "settings.parts.help", "settings.parts.lastSteps",
-    "settings.integrity.notChecked", "settings.integrity.repairStops", "settings.update.versionLabel",
+    "settings.keys.memory.before", "settings.integrity.notChecked", "settings.integrity.repairStops", "settings.update.versionLabel",
 }
 
 

@@ -92,6 +92,12 @@ def _chat_path(principal: str | None = None) -> Path:
 
 
 def _ctx_principal(ctx) -> str | None:
+    """Whose memory the caller of a chat-pipeline ctx uses (``auth.memory_of``)."""
+    from localm.auth import memory_of
+    return memory_of(_ctx_key(ctx))
+
+
+def _ctx_key(ctx) -> str | None:
     """The memory-namespace principal for a chat-pipeline ctx, mirroring
     memory_principal() on the request-based paths: an ADMIN-scoped (owner) caller
     collapses to the shared "owner" namespace (None -> principal_of maps to
@@ -112,8 +118,9 @@ def _ctx_principal(ctx) -> str | None:
 def _request_principal(request: Request | None) -> str | None:
     """The principal-resolution half of the request/store snippet shared by
     every /api/memory* route."""
+    from localm.auth import memory_of
     from localm.inference.http_server import memory_principal
-    return memory_principal(request) if request is not None else None
+    return memory_of(memory_principal(request)) if request is not None else None
 
 
 def _request_store(request: Request | None):
@@ -603,7 +610,7 @@ def _rendered_text(store) -> str:
 
 @_router.get("/api/memory")
 async def memory_get(request: Request = None):
-    from localm.inference.http_server import path_formatter as _path_formatter
+    from localm.inference.http_server import memory_principal, path_formatter as _path_formatter
     from localm.memory import MAX_TEXT_LEN
     writable = _persist_enabled()
 
@@ -622,7 +629,7 @@ async def memory_get(request: Request = None):
         # touching the sidecar.
         return {"text": _rendered_text(store), "writable": writable,
                 "recall": _recall_enabled() and (writable or _recall_in_privacy("chat")),
-                "learning": learning_from(_request_principal(request)),
+                "learning": learning_from(memory_principal(request) if request is not None else None),
                 "items": [_item(r) for r in store.all()], "limit": MAX_TEXT_LEN,
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
@@ -1053,10 +1060,14 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
     if req.messages and not said:
         return {"status": "skipped", "reason": "nothing_new", "added": 0}
     nothing_new = {"status": "ask", "reason": "already_read", "added": 0}
+    from localm.inference.http_server import memory_principal
+    from localm.memory import key_code
+    owner = request is None or memory_principal(request) is None
 
     def _look() -> list:
         with _one_pass(principal):
-            return _unread(_chat_store(principal), said, set(req.read), req.again, principal is None)
+            return _unread(_chat_store(principal), said, set(req.read), req.again, owner,
+                           key_code(principal))
 
     if said and not await _off_loop(_look, embedder_bound=False):
         return nothing_new
@@ -1100,7 +1111,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
                                     conversation=conversation, again=req.again,
-                                    owner_chats=principal is None)
+                                    owner_chats=owner)
         if res.get("reason") == "nothing_new":
             return {**res, "status": "ask", "reason": "already_read"}
         path, read = _chat_path(principal), [mark for mark, _turn in taken]
@@ -1199,10 +1210,12 @@ def _turn(who: str, text: str) -> str:
 
 #: The tools of a web search. Any other call stays: the coding agent asks its questions with one.
 _WEB_CALLS = {"web_search", "fetch_url"}
-#: A call of one of them that has no end or cannot be read, the opening left over from one, and its short form.
+#: A call of one of them that has no end or cannot be read, the opening left over from one, its short
+#: form, and the facts of the memory when the model repeats them.
 _CALL_REST = re.compile(r"(?:<\|?tool_call\|?>|<\|python_tag\|>|```[ \t]*tool_call)\s*"
                         r"(?:$|(?:\{|<function|call:)[^<\w]*(?:name\W*)?(?:web_|fetch_|\w{0,8}$).*?(?:</tool_call>|$))"
-                        r"|<(?:web_search|fetch_url)\b[^<>]*/>", re.DOTALL)
+                        r"|<(?:web_search|fetch_url)\b[^<>]*/>"
+                        r"|<remembered_facts>.*?(?:</remembered_facts>|$)", re.DOTALL)
 
 
 def _answered(reply: str) -> str:
@@ -1215,14 +1228,15 @@ def _answered(reply: str) -> str:
     return _CALL_REST.sub("", "".join(s for s in split_response(said, calls) if isinstance(s, str))).strip()
 
 
-def _is_turn(rec) -> bool:
+def _is_turn(rec, whose: str = "") -> bool:
     """Whether *rec*, a line of a session log, is a message or a reply the memory may read:
-    not one of another program's web page (``page``) and none a server wrote for the coding
-    agent (``coder``), whose own log holds what was typed."""
+    one for the memory *whose* (``memory.key_code``), not one of another program's web page
+    (``page``) and none a server wrote for the coding agent (``coder``), whose own log holds what was typed."""
     if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
         return False
     data = rec.get("data")
-    return not (isinstance(data, dict) and (data.get("page") or data.get("coder")))
+    data = data if isinstance(data, dict) else {}
+    return (data.get("by") or "") == whose and not (data.get("page") or data.get("coder"))
 
 
 def _was_learned(principal: str | None, marks: list) -> None:
@@ -1243,14 +1257,15 @@ def _was_learned(principal: str | None, marks: list) -> None:
     position.note(store.path, unread.keys() & set(read), position.READ, anew=True)
 
 
-def _unread(store, turns: list, read: set, again: bool, owner: bool = False) -> list[tuple]:
+def _unread(store, turns: list, read: set, again: bool, owner: bool = False,
+            whose: str = "") -> list[tuple]:
     """``(mark, turn)`` for those of the user *turns* (``protocol.user_turns``) whose mark is
     not in *read* and, unless *again*, that the memory has not learned from: neither the button
     nor a pass over the session logs and, for the *owner*, the saved chats. Of a turn that was read before the user went on in it,
     only the messages after that are left."""
     from localm.memory import position
     if not again:
-        read = read | position.marks(store.path, "logs") | _read_in_logs(store)
+        read = read | position.marks(store.path, "logs") | _read_in_logs(store, whose=whose)
         if owner:
             read |= _marks_in_chats(store, position.READ)
     left = []
@@ -1262,8 +1277,8 @@ def _unread(store, turns: list, read: set, again: bool, owner: bool = False) -> 
     return left
 
 
-def _read_in_logs(store, *, or_silent: bool = False) -> set:
-    """The marks of the user turns in the session logs which a pass has read, and with
+def _read_in_logs(store, *, or_silent: bool = False, whose: str = "") -> set:
+    """The marks of the user turns for the memory *whose* in the session logs which a pass has read, and with
     *or_silent* also of those said while the memory did not learn by itself. A log that
     cannot be read now counts as not read."""
     from localm.jsonl import split_jsonl
@@ -1284,7 +1299,7 @@ def _read_in_logs(store, *, or_silent: bool = False) -> set:
         for line in lines:
             try:
                 rec = json.loads(line)
-                if rec["type"] != "user" or not _is_turn(rec):
+                if rec["type"] != "user" or not _is_turn(rec, whose):
                     continue
                 learn = rec["data"].get("learn") is not False
                 if was_read(rec["t"], learn) or (or_silent and not learn):
@@ -1294,9 +1309,9 @@ def _read_in_logs(store, *, or_silent: bool = False) -> set:
     return marks
 
 
-def _stay_silent(messages) -> None:
+def _stay_silent(messages, by: str = "") -> None:
     """A message that is sent again stays (``learn``) what the newest line of the session logs
-    with its mark says; when a log cannot be read, the memory does not learn from it again."""
+    with its mark for the memory *by* says; when a log cannot be read, the memory does not learn from it again."""
     from localm.inference.protocol import is_user_written, user_turns
     from localm.jsonl import split_jsonl
     from localm.memory.position import mark
@@ -1307,7 +1322,8 @@ def _stay_silent(messages) -> None:
         known = mark((turn := user_turns(messages)[-1]).text, turn.reply)
         for path in sorted((_home() / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
             for line in reversed(split_jsonl(path.read_bytes().decode("utf-8", "replace"))):
-                if known in line and (data := json.loads(line)["data"]).get("mark") == known and not data.get("page"):
+                if known in line and (data := json.loads(line)["data"]).get("mark") == known \
+                        and not data.get("page") and (data.get("by") or "") == by:
                     last["learn"] = data.get("learn") is not False
                     return
     except (OSError, ValueError, LookupError, AttributeError, RecursionError) as e:
@@ -1379,9 +1395,10 @@ def _portion(turns: list, max_chars: int = 8000) -> tuple:
     return "\n".join(pieces), len(pieces)
 
 
-def _recent_sessions_text(max_chars: int = 8000) -> str:
+def _recent_sessions_text(max_chars: int = 8000, whose: str = "") -> str:
     """User+assistant content from the newest session JSONL logs (written only in
-    log/full mode), newest file first, capped to *max_chars*. Empty when none.
+    log/full mode) for the memory *whose*, newest file first, capped to *max_chars*.
+    Empty when none.
     Prioritises the most recent turns within each file."""
     from localm.jsonl import split_jsonl
     sdir = _home() / "sessions"
@@ -1408,7 +1425,7 @@ def _recent_sessions_text(max_chars: int = 8000) -> str:
                 rec = json.loads(line)
             except (ValueError, TypeError, RecursionError):
                 continue
-            if not _is_turn(rec):
+            if not _is_turn(rec, whose):
                 continue
             data = rec.get("data") or {}
             content = data.get("content", "") if isinstance(data, dict) else ""
@@ -1447,8 +1464,9 @@ _LONGEST_TURN_CHARS = _CONVERSATION_USER_CHARS + _BEFORE_A_TURN_CHARS + 100
 
 
 def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSet = frozenset(),
-                          earlier: Callable[[], AbstractSet] = frozenset, by_itself: bool = False) -> tuple:
-    """``(text, at, more)``: the oldest user turns of the session logs that were written after
+                          earlier: Callable[[], AbstractSet] = frozenset, by_itself: bool = False,
+                          whose: str = "") -> tuple:
+    """``(text, at, more)``: the oldest user turns for the memory *whose* in the session logs that were written after
     *after* (ms since 1970) and not in the future, each with the end of the reply right before
     it, at most *max_chars* together, the turns of a log beside each other; the time up to which
     that is everything; and whether more is left. The text is "" when the user said nothing new.
@@ -1480,7 +1498,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
                 rec = json.loads(line)
             except (ValueError, TypeError, RecursionError):
                 continue
-            if not _is_turn(rec):
+            if not _is_turn(rec, whose):
                 continue
             t, data = rec.get("t"), rec.get("data")
             at = float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else min(changed, now)
@@ -1565,13 +1583,11 @@ def skipped_because(reason: str | None) -> str:
     return f"Nothing was learned: {why}."
 
 
-_PASS_LOCKS: dict[str, _threading.RLock] = {}
-
-
 def _one_pass(principal: str | None) -> _threading.RLock:
     """Held by whoever reads conversations for the memory of *principal*, from the look at
     what is new until it is kept as read: the button, the automatic pass and a job."""
-    return _PASS_LOCKS.setdefault(str(_chat_path(principal)), _threading.RLock())
+    from localm.memory import one_pass
+    return one_pass(_chat_path(principal))
 
 
 def _one_at_a_time(run):
@@ -1616,20 +1632,20 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     if not _persist_enabled():
         logger.debug("memory synthesis skipped: privacy mode active")
         return {"status": "skipped", "reason": "privacy", "added": 0}
-    from localm.memory import position, run_consolidation
-    store = _chat_store(principal)
+    from localm.memory import key_code, position, run_consolidation
+    store, whose = _chat_store(principal), key_code(principal)
     sessions, places, more = (conversation or "").strip()[-max_chars:], [], False
     if not sessions and again:
         sessions = _recent_chats_text(store, max_chars) if owner_chats else ""
-        older = _recent_sessions_text(max_chars=max_chars - len(sessions) - 1)
+        older = _recent_sessions_text(max_chars=max_chars - len(sessions) - 1, whose=whose)
         sessions = "\n".join(filter(None, (older, sessions)))
     elif not sessions:
         sessions, read_to, more = _unread_sessions_text(
             position.read_up_to(store.path, "logs", _LOADED_MS), max_chars=max_chars,
             known=(known := position.marks(store.path, "logs")),
-            earlier=lambda: known | _read_in_logs(store, or_silent=by_itself) | (
+            earlier=lambda: known | _read_in_logs(store, or_silent=by_itself, whose=whose) | (
                 _marks_in_chats(store, position.UNREAD, position.READ, position.OFF) if owner_chats else set()),
-            by_itself=by_itself)
+            by_itself=by_itself, whose=whose)
         places.append(("logs", sessions, read_to, more))
         room = max_chars - len(sessions) - 1
         if owner_chats and room > _LONGEST_TURN_CHARS:
@@ -1680,7 +1696,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
                                    model_answered=bool(sessions) and (
                                        res.get("status") != "error"
                                        or res.get("reason") == "unreadable_reply"),
-                                   allowed=_persist_enabled, by_itself=by_itself, chats=saved)
+                                   allowed=_persist_enabled, by_itself=by_itself, chats=saved, whose=whose)
                    for saved in ((False, True) if owner_chats else (False,)))
     pruned = _prune_trivial_episodes(store, complete, allowed=_persist_enabled)
     # Backfill vectors for records stored before an embedder was available, so
@@ -1777,10 +1793,11 @@ def _write_episodic_watermark(store, mtime: float, stems=(), failures=None, chat
                        "checked again next run: %s", e)
 
 
-def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False) -> str:
-    """User+assistant content of ONE session file, chronological, capped (keeping the
-    most recent turns). Assistant reasoning (<think>) is stripped so a summary never
-    ingests scratchpad. Empty when the file has no usable turns. *by_itself* leaves out what
+def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False,
+                  whose: str = "", after: float = 0.0) -> str:
+    """User+assistant content of ONE session file for the memory *whose*, said after *after* (ms),
+    chronological, capped (keeping the most recent turns). Assistant reasoning (<think>) is
+    stripped so a summary never ingests scratchpad. Empty when the file has no usable turns. *by_itself* leaves out what
     was said while the memory did not learn by itself, and the replies to it."""
     try:
         raw = path.read_text(encoding="utf-8")
@@ -1796,7 +1813,7 @@ def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False)
             rec = json.loads(line)
         except (ValueError, TypeError, RecursionError):
             continue
-        if not _is_turn(rec):
+        if not _is_turn(rec, whose) or after and not (isinstance(rec.get("t"), (int, float)) and rec["t"] > after):
             continue
         data = rec.get("data")
         data = data if isinstance(data, dict) else {}
@@ -1860,9 +1877,10 @@ class _Talk(NamedTuple):
     names: list = []
 
 
-def _logged_talks(by_itself: bool) -> list[_Talk]:
+def _logged_talks(by_itself: bool, whose: str = "", after: float = 0.0) -> list[_Talk]:
     logs = _home() / "sessions"
-    return [_Talk(f.stem, lambda f=f: f.stat().st_mtime, lambda f=f: _session_text(f, by_itself=by_itself))
+    return [_Talk(f.stem, lambda f=f: f.stat().st_mtime, lambda f=f: _session_text(
+        f, by_itself=by_itself, whose=whose, after=after))
             for f in (logs.glob("*.jsonl") if logs.is_dir() else ())]
 
 
@@ -1967,7 +1985,8 @@ def _own_summary(store, record) -> bool:
 
 
 def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
-                    model_answered=False, allowed=lambda: True, by_itself=False, chats=False) -> int:
+                    model_answered=False, allowed=lambda: True, by_itself=False, chats=False,
+                    whose: str = "") -> int:
     """Store one EPISODIC summary PER NEW session file (past the watermark), or, with
     *chats*, per saved chat of the owner in which something was said since, so N
     sessions become N episodes instead of collapsing into <=1 blob summary. Each
@@ -2009,7 +2028,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         from difflib import SequenceMatcher
 
         from localm.inference.background_generation import BackgroundYield
-        from localm.memory import ConsolidationModelError, MemoryRecord, summarize_session
+        from localm.memory import ConsolidationModelError, MemoryRecord, position, summarize_session
         now = _time.time() if now is None else now
         watermark = _read_episodic_watermark(store, chats)
         wm_stems = _read_episodic_stems(store, chats)     # stems already done AT watermark (tie-safe)
@@ -2019,7 +2038,8 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         # watermark mtime but its stem was not yet summarised. Sorted by (mtime, stem)
         # for a total, stable oldest-first order even when mtimes tie.
         new_files = sorted(
-            (f for f in (_saved_talks(store, by_itself) if chats else _logged_talks(by_itself))
+            (f for f in (_saved_talks(store, by_itself) if chats
+                          else _logged_talks(by_itself, whose, position.cleared(store.path)))
              if chats or f.last() > watermark
              or (f.last() == watermark and f.stem not in wm_stems)),
             key=lambda p: (p.last(), p.stem))
@@ -2058,7 +2078,6 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
 
         def _keep_place() -> None:
             if summed:
-                from localm.memory import position
                 position.summed(store.path, summed)
             _write_episodic_watermark(store, newest, newest_stems, failures, chats)
 
@@ -2204,22 +2223,24 @@ def _request_stop() -> None:
     _stop.set()
 
 
-def _auto_marker() -> Path:
-    return _memory_root() / ".auto_consolidate"
+def _auto_marker(principal: str | None = None) -> Path:
+    """Holds when the memory of *principal* last learned by itself."""
+    from localm.memory import key_code
+    return _memory_root() / "-".join(filter(None, (".auto_consolidate", key_code(principal))))
 
 
-def _auto_last_run() -> float:
+def _auto_last_run(principal: str | None = None) -> float:
     """Epoch of the last auto-consolidation, persisted so the debounce survives a
     restart. 0.0 when never run or unreadable (treated as 'due')."""
     try:
-        return float(_auto_marker().read_text(encoding="utf-8").strip())
+        return float(_auto_marker(principal).read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return 0.0
 
 
-def _auto_stamp(now: float) -> None:
+def _auto_stamp(now: float, principal: str | None = None) -> None:
     try:
-        m = _auto_marker()
+        m = _auto_marker(principal)
         m.parent.mkdir(parents=True, exist_ok=True)
         m.write_text(str(now), encoding="utf-8")
     except OSError as e:
@@ -2288,13 +2309,13 @@ def _auto_consolidate_bg(principal: str | None = None) -> None:
         import time as _time
         now = _time.time()
         _auto_stamp(now - (_auto_interval() - MEMORY_AUTO_RETRY_AFTER)
-                    if deferred else now)
+                    if deferred else now, principal)
         with _auto_lock:
             _auto_running = False
 
 
 def learning_from(principal: str | None) -> str:
-    """What the memory of *principal* learns from by itself: "logs" (all that is said to this
+    """What the memory of the key *principal* learns from by itself: "logs" (all that is said to this
     server) or "saved" (the owner's saved chats, the terminal and the coder); or why it does
     not: "privacy", "recall_off", "grow_off", "not_kept" (what this key says is not kept)."""
     if not _persist_enabled():
@@ -2344,10 +2365,11 @@ def _note_said(messages, ctx, *, at_the_end: bool = False) -> None:
     learned from: when the message comes, and once more *at_the_end* of its answer, when the
     server's log is written. Whether the memory learned by itself is said in the message
     (``learn``), as it was when it came."""
+    from localm.memory import key_code
     try:
         if not at_the_end:
-            _stay_silent(messages)
-        if getattr(ctx, "state", None) is not None and _ctx_principal(ctx) is None \
+            _stay_silent(messages, key_code(_ctx_principal(ctx)))
+        if getattr(ctx, "state", None) is not None and _ctx_key(ctx) is None \
                 and ctx.state.get("client_id") != "coder" and _persist_enabled():
             _note_where(messages, ctx, at_the_end)
     except Exception as e:
@@ -2411,12 +2433,12 @@ def _maybe_auto_consolidate(principal: str | None = None) -> None:
     with _auto_lock:
         if _auto_running or _stop.is_set():
             return
-        if now - _auto_last_run() < interval:
+        if now - _auto_last_run(principal) < interval:
             return
         _auto_running = True
         # Stamp immediately so a burst of concurrent turns cannot each spawn a pass
         # before the first finishes (the finally-stamp refreshes it).
-        _auto_stamp(now)
+        _auto_stamp(now, principal)
     from localm.config import home_bound
     _threading.Thread(target=home_bound(lambda: _auto_consolidate_bg(principal),
                                         name="memory auto-consolidate"),

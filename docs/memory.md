@@ -163,8 +163,13 @@ Facts you stored earlier are prepared for the new model in the background.
 - If the archive cannot be written, nothing is dropped. Memory then learns nothing new until it can be written again, and LocaLM
   says so.
 - A fact you delete yourself is not in the archive.
-- You, the owner, have one memory. Each other API key has its own, but [learning](#how-it-learns-by-itself) reads the same logs for all.
-  Only your own memory learns from your saved chats, never that of another key.
+- You, the owner, have one memory. Each other API key has its own, which learns only from chats with that key. For your own phone or
+  second computer, choose **My memory** for its key in **Settings > Security > Keys & devices**: it then uses yours
+  and adds to it, and whoever has the key can ask for what it holds.
+- Only your own memory learns from your saved chats, never that of another key.
+- Before LocaLM 0.3.8, the memory of a key could also learn from other people's chats. To delete what it remembered, press **Change** at
+  the key, then **Delete what it remembered**. It only comes back if you or the holder of the key let LocaLM read old conversations
+  once more.
 
 ## Privacy
 
@@ -206,7 +211,8 @@ This deletes your facts, the archive and the suggestions, and checks that they a
 - saved chats and the session logs in `sessions/`. LocaLM does not learn from them again by itself, but the button in `/memory` can.
   Delete those files too if you want them gone.
 - the memory of other API keys. It is in `memory/chat/` in the [data folder](data.md), next to yours, in files whose names do not show
-  the key. To delete the memory of all keys, run `localm memory clear`, stop LocaLM and delete `memory/`.
+  the key. To delete that of one key, press **Change** at the key in **Settings > Security > Keys & devices**. To delete the memory
+  of all keys, run `localm memory clear`, stop LocaLM and delete `memory/`.
 
 ## The coding agent's memory
 
