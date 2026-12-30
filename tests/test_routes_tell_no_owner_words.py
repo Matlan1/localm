@@ -185,6 +185,8 @@ EXCEPTIONS: dict[tuple[str, str], Row] = {
     **_unreached("Fetches a remote image, which the settings leave off.",
                  "GET /api/image-proxy"),
     **_unreached("Serves the TLS certificate, and TLS is off.", "GET /localm-ca.crt"),
+    **_unreached("The route itself refuses anyone but the owner and an admin key.",
+                 "GET /v1/keys/{key_id}/memory"),
     **_unreached("Answers only while instances coordinate, which is off.",
                  "GET /v1/instances/status"),
 }
