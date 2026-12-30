@@ -1259,7 +1259,7 @@ def _shorten_tail(line: str, width: int = 160) -> str:
 def _quote_line(line: str) -> str:
     """*line* of a file or of the call's text as a message quotes it: cut to its
     end (``_shorten_tail``), in backticks (``said_paths.quoted``)."""
-    return quoted(f"{_quote_line(line)}")
+    return quoted(f"`{_shorten_tail(line)}`")
 
 
 def _call_markup_tail(text: str) -> str:
