@@ -1411,7 +1411,13 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         cfg = llama_settings(None, vram_before)
         _display_ratios = auto_ratios if auto_ratios else cfg.get("gpu_split_ratios")
         _pairs = resolve_gpu_split(cfg.get("gpu_split_indices"), _display_ratios)
-        if gpu_devices is not None:
+        if gpu_devices is not None and gpu_placement is None:
+            shares = sum(d["units"] for d in gpu_devices)
+            self.applied_gpu_split = {
+                "source": "pinned" if all(d["ratio"] for d in gpu_devices) else "auto",
+                "devices": [{"index": d["index"], "share": d["units"] / shares} for d in gpu_devices],
+            } if len(gpu_devices) >= 2 else None
+        elif gpu_devices is not None:
             units = sum(d.units for d in placed) or 1
             pinned = all(d.device.ratio is not None for d in placed)
             self.applied_gpu_split = {

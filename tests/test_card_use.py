@@ -395,10 +395,13 @@ def test_a_chat_model_over_two_of_four_cards_sees_those_two_in_order(tmp_path):
 def test_a_model_whose_layers_cannot_be_read_stays_on_the_chosen_cards(tmp_path, monkeypatch, ratios, units):
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
     monkeypatch.setattr(VramSizingMixin, "_placement_units", lambda self, kv_tokens=None: None)
-    _, got = _chat(tmp_path, {"free": (9, 15, 15)}, gpu_split_indices=[2, 0], gpu_split_ratios=ratios)
+    backend, got = _chat(tmp_path, {"free": (9, 15, 15)}, gpu_split_indices=[2, 0], gpu_split_ratios=ratios)
     assert got["cards"] == {CUDA: "2,0"}
     assert [(d["device_id"], d["units"]) for d in got["gpu_devices"]] == [(_bus(2), units[0]), (_bus(0), units[1])]
     assert got["main_gpu"] == 0
+    shown = backend.applied_gpu_split
+    assert shown["source"] == ("pinned" if ratios else "auto")
+    assert [(d["index"], d["share"]) for d in shown["devices"]] == [(2, units[0] / sum(units)), (0, units[1] / sum(units))]
 
 
 def test_a_model_whose_layers_cannot_be_read_is_loaded_as_before_without_a_choice(tmp_path, monkeypatch):
