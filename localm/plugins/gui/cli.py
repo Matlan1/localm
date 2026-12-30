@@ -893,7 +893,7 @@ def _note_ended_load(model: str, registry) -> None:
     from localm import startnotes
     name = model if model in registry else Path(model).name
     startnotes.note("start_model_ended",
-                    f"localm stopped working while it loaded the model {name}; it is not loaded again",
+                    f"localm went down while loading the model {name}, so it is not loaded again",
                     model=name)
 
 
