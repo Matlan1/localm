@@ -3884,7 +3884,8 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
 class GpuSplitConfigError(RuntimeError):
     """A configured ``gpu_split_indices`` names a GPU llama.cpp does not load
     on, proven against the runtime's own device list. The message says which
-    GPU and what to change."""
+    GPU and what to change, *card* names the GPU."""
+    card: str = ""
 
 
 class SplitPlacement(NamedTuple):
@@ -5565,7 +5566,7 @@ def _on_the_runtimes_list(chosen: list) -> Optional[list]:
     if not gpus:
         return None
     buses = [_bus_of(d) for d in gpus]
-    slot_of = {b: s for s, b in enumerate(buses) if b is not None and buses.count(b) == 1}
+    slot_of: dict[int | str, int] = {b: s for s, b in enumerate(buses) if b is not None and buses.count(b) == 1}
     for bus, ident in nvidia_ids().items():
         if bus in slot_of:
             slot_of[ident] = slot_of[bus]
@@ -5659,22 +5660,26 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
                         raise _integrated_gpu_refusal(i, by_index[i])
             if len(kept) < 2 and not told:
                 return None, "fewer than two discrete GPUs"
-            slots, reason = (None, "") if told else _llama_slots(kept, readings)
-            if slots is None and not told:
-                return None, reason
-            candidates = told or [
-                {"slot": slots[g["index"]][0], "index": g["index"],
-                 "name": str(g.get("name") or f"GPU {g['index']}"),
-                 "free": g.get("free"), "total": g.get("total"),
-                 "device_id": slots[g["index"]][1], "own_number": _own_numbering(g)}
-                for g in kept]
+            if told:
+                candidates = told
+            else:
+                slots, reason = _llama_slots(kept, readings)
+                if slots is None:
+                    return None, reason
+                candidates = [
+                    {"slot": slots[g["index"]][0], "index": g["index"],
+                     "name": str(g.get("name") or f"GPU {g['index']}"),
+                     "free": g.get("free"), "total": g.get("total"),
+                     "device_id": slots[g["index"]][1], "own_number": _own_numbering(g)}
+                    for g in kept]
         by_index = {c["index"]: c for c in candidates}
+        picked: list[dict] = []
         if chosen:
             unknown = [i for i in chosen if i not in by_index]
             if unknown:
                 logger.warning("the chosen GPU(s) %s are not present; "
                                "the others are used", unknown)
-            seen, picked = set(), []
+            seen = set()
             for pos, i in enumerate(chosen):
                 if i in by_index and i not in seen:
                     seen.add(i)
