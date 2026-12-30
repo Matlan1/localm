@@ -14,7 +14,7 @@ import { emptyState, iconEl } from "./icons.js";
 import { showSavedThinking, thinkingChoice } from "./chat-thinking.js";
 import { announcedLoadingModel, modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal } from "./memory-window.js";
-import { askReasonText, lostToFullCard, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { commandAllowed, askReasonText, lostToFullCard, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
@@ -4491,7 +4491,7 @@ export function buildEmptyHint() {
     : modelCache.models.length ? "chat.empty.noModel" : "";
   div.appendChild(document.createTextNode(without ? t(without)
     : t("chat.empty.blurb", { model: model || t("chat.empty.yourModel") })));
-  const tip = el("div", "", t("chat.empty.tip"));
+  const tip = el("div", "", t(commandAllowed("generate-image") ? "chat.empty.tip" : "chat.empty.tipCommands"));
   tip.style.marginTop = "10px";
   tip.style.fontSize = "13px";
   div.appendChild(tip);

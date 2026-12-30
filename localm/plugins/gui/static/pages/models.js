@@ -5091,8 +5091,11 @@ if (unloadAllBtn) {
 // applyDiscSource() re-derives the search placeholder. The three Settings
 // lists redrawn alongside it are fetched the same way (onViewShown, dispatch.js).
 onLanguageReload(() => {
-  refreshModelsPage();
-  applyDiscSource();
+  if (mayDo("readModels")) {
+    refreshModelsPage();
+    applyDiscSource();
+  }
+  if (!mayDo("readSettings")) return;
   refreshInstancesCard();
   refreshUploadsList();
   runtimeUpdateCheck();

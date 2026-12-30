@@ -143,6 +143,7 @@ Values for every new chat. You can change most of them for a single chat in its 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
 | **Default system prompt**<br>`chat_system_prompt` | Instructions every new chat starts with. The "System prompt" of a chat replaces them; leave that blank to use these. Empty means none. | none | at once |
+| **System prompt also for other keys**<br>`chat_system_prompt_for_keys` | On: chats on the page with a key that cannot open Settings start with this prompt too, and whoever has the key can read it. Other programs send their own. | `off` | at once |
 | **Thinking**<br>`thinking` | Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coder. Choices: As each model does by itself (`auto`), On (`on`), Off (`off`). | `auto` | at once |
 | **Temperature**<br>`temperature` | Randomness of replies. Lower is more focused; higher is more varied and creative. | `0.8` (0 to 2) | at once |
 | **Top-p (nucleus sampling)**<br>`top_p` | Picks only from the most likely tokens whose probabilities add up to this share. 1 turns it off. | `0.95` (0 to 1) | at once |

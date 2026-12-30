@@ -83,6 +83,7 @@ export const I18N_EN = {
   "sidebar.feedback": "feedback",
   "sidebar.feedbackTitle": "Report a bug, send feedback or suggest something",
   "sidebar.theme": "theme",
+  "sidebar.language": "Language",
   "sidebar.toggleTheme": "Toggle light/dark",
   "sidebar.unloadModel": "unload model",
   "sidebar.unloadModelTitle":
@@ -253,6 +254,7 @@ export const I18N_EN = {
   "chat.empty.blurb": "Chat with {model}. Everything stays on this machine.",
   "chat.empty.noModel": "No model is loaded. You can choose one in the sidebar. Everything stays on this machine.",
   "chat.empty.tip": "Type / for commands - /generate-image creates images locally.",
+  "chat.empty.tipCommands": "Type / for commands.",
   "chat.empty.yourModel": "your local model",
   "chat.export": "export",
   "chat.exportTitle": "Save this conversation",
@@ -2883,6 +2885,7 @@ export const I18N_EN = {
   "chat.web.search": "Search the web",
   "chat.web.retry": "Try again",
   "voice.notInstalledReason": "Dictation is not installed. Turn on the voice plugin on the Plugins page (needs the [voice] extra).",
+  "voice.dictation": "dictation",
   "voice.micReadyTitle": "Dictate - click to record, click again to insert the transcript into the message box",
   "voice.micDownloadSuffix": "Click the mic to download it now (one-time; changes no settings).",
   "voice.downloadConfirm": "Download the Whisper \"{model}\" speech model once now? This changes no settings; transcription runs fully offline afterwards.",
@@ -3025,6 +3028,7 @@ export const I18N_EN = {
   "chat.noModelToast": "No model loaded - load a model on the sidebar before chatting.",
   "chat.noModelLimited": "No model is loaded. The owner of this LocaLM can load one.",
   "chat.notAllowed": "This key may not chat. The owner of this LocaLM can allow it under {settings} > {security} > {keys}. You do not have to pair this device again.",
+  "key.cannot": "This key cannot use {what}. The owner of this LocaLM can allow it under {settings} > {security} > {keys}.",
   "chat.webStillRunning": "A web request is still running - wait for its result before sending",
   "chat.nothingToExport": "Nothing to export",
   "chat.nothingToCompact": "Nothing to summarise yet",
@@ -3271,6 +3275,9 @@ export const I18N_EN = {
 
   // Settings > schema fields: Chat
   "settings.field.chatSystemPrompt.label": "Default system prompt",
+  "settings.field.chatSystemPromptForKeys.short": "Chats with a key without Settings start with it too.",
+  "settings.field.chatSystemPromptForKeys.help": "On: chats on the page with a key that cannot open Settings start with this prompt too, and whoever has the key can read it. Other programs send their own.",
+  "settings.field.chatSystemPromptForKeys.label": "System prompt also for other keys",
   "settings.field.chatSystemPrompt.help": "Instructions every new chat starts with. The \"System prompt\" of a chat replaces them; leave that blank to use these. Empty means none.",
   "settings.field.chatSystemPrompt.short": "Instructions every new chat starts with.",
   "settings.field.temperature.label": "Temperature",
@@ -4822,6 +4829,7 @@ export const I18N_EN = {
 
   // ---- Settings > Appearance ----
   "appearance.language": "Interface language",
+  "appearance.language.helpKey": "The language of this page. With this key it is kept in this browser only.",
   "appearance.language.help":
     "The language the interface is shown in. Saved on the server, so it follows this instance to every browser that connects to it. Parts of the app that are not translated yet stay in English.",
   "appearance.language.help.short": "Language of this app, on every device.",

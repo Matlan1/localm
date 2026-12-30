@@ -191,6 +191,7 @@ def register(app: FastAPI, ctx) -> None:
                         "settings": granted(scopes.CONFIG_WRITE),
                         "models": granted(scopes.MODELS_WRITE),
                         "web": granted(scopes.WEB),
+                        "keys": granted(scopes.KEYS_ADMIN),
                         "plugins": granted(scopes.PLUGINS_ADMIN)},
                 "network_bind": not _web._is_loopback_host(bind_host),
                 # Whether to offer the sandboxed artifact preview canvas to this

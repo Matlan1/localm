@@ -503,6 +503,10 @@ CORE_FIELDS: list = [
                  "Instructions every new chat starts with. The \"System prompt\" of a chat "
                  "replaces them; leave that blank to use these. Empty means none.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("chat_system_prompt_for_keys", Widget.TOGGLE, "System prompt also for other keys",
+                 "On: chats on the page with a key that cannot open Settings start with this "
+                 "prompt too, and whoever has the key can read it. Other programs send their own.",
+                 group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("thinking", Widget.SELECT, "Thinking",
                  "Whether a model thinks before it answers. Off is faster, on helps with hard "
                  "questions. Only for models that can do it. Counts in chats, not in the coder.",

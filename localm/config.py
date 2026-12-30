@@ -1001,6 +1001,8 @@ DEFAULT_CONFIG: dict = {
     # Default system prompt for chat. The GUI's per-chat System prompt field
     # OVERRIDES this when set; a blank field inherits this. Empty by default.
     "chat_system_prompt": "",
+    # Whether chats on the page with a key that cannot read the settings start with it too.
+    "chat_system_prompt_for_keys": False,
     # Whether a model thinks before it answers in localm's own chats: "auto" (as each
     # model does by itself), "on" or "off".
     "thinking": "auto",

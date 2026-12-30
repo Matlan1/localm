@@ -117,6 +117,8 @@
               data-i18n-title="sidebar.feedbackTitle" data-i18n="sidebar.feedback"><span class="btn-ic" data-icon="send"></span>feedback</button>
       <button class="btn-secondary theme-btn" id="theme-toggle" title="Toggle light/dark"
               data-i18n-title="sidebar.toggleTheme" data-i18n="sidebar.theme"><span class="btn-ic" data-icon="theme"></span>theme</button>
+      <label id="key-language" class="key-language" hidden><span data-i18n="sidebar.language">Language</span>
+        <select id="key-lang-select"></select></label>
     </div>
   </aside>
 
@@ -1039,7 +1041,7 @@
               <!-- Options are the LANGUAGES registry (app/i18n.js), each named in its
                    own language, and are filled in by renderLanguagePicker(). -->
               <select id="lang-select"></select>
-              <div class="sub" data-i18n="appearance.language.help">The language the interface is shown in. Saved on the server, so it
+              <div class="sub" id="lang-help" data-i18n="appearance.language.help">The language the interface is shown in. Saved on the server, so it
               follows this instance to every browser that connects to it. Parts of the app that are
               not translated yet stay in English.</div>
 

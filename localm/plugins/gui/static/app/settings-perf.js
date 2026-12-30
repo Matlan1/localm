@@ -11,14 +11,14 @@ import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, cha
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { hasThinking, noteThinking, parseThinkingHeader } from "./chat-thinking.js";
 import { fitTable } from "./table-fit.js";
-import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
-import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, selectedModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
+import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn, showLanguageList } from "./i18n.js";
+import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, selectedModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick, refreshEmptyHint } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
-import { mayDo, pageText, setRights } from "./remedies.js";
+import { NOT_ASKED, keyCannotText, mayDo, pageText, setRights } from "./remedies.js";
 
 /* ================================================================ */
 /*  Settings: performance sliders (GPU layers + context) + VRAM est  */
@@ -82,7 +82,7 @@ export async function refreshPerfEstimate({ reseed = true, measure = false } = {
   try {
     const q = new URLSearchParams({ n_ctx: _perfCtxValue(ctx), n_gpu_layers: gl.value });
     if (measure) q.set("measure", "true");
-    const r = await fetch("/api/vram-estimate?" + q.toString(), { headers: authHeaders() });
+    const r = mayDo("readModels") ? await fetch("/api/vram-estimate?" + q.toString(), { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) { out.textContent = t("settings.perf.estimateUnavailable"); return; }
     const d = await r.json();
     if (!d.model || !d.model_bytes) {
@@ -357,7 +357,7 @@ export async function refreshBackendInfo() {
   const choiceEl = $("perf-backend-choice");
   if (!row || !valueEl || !hint) return;
   try {
-    const r = await fetch("/api/backend", { headers: authHeaders() });
+    const r = mayDo("readSettings") ? await fetch("/api/backend", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) {
       row.hidden = true; hint.hidden = true;
       if (warnEl) warnEl.hidden = true;
@@ -463,7 +463,7 @@ export async function refreshMainGpuSelector() {
   const row = $("perf-gpu-select-row"), sel = $("perf-main-gpu");
   if (!row || !sel) return;
   try {
-    const r = await fetch("/api/gpus", { headers: authHeaders() });
+    const r = mayDo("readModels") ? await fetch("/api/gpus", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) { row.hidden = true; syncIndexSpaceHint(); return; }
     const data = await r.json();
     const gpus = data.gpus || [];
@@ -632,7 +632,7 @@ export async function refreshGpuSplitCheckboxes() {
   const row = $("perf-gpu-split-row"), list = $("perf-gpu-split-list");
   if (!row || !list) return;
   try {
-    const r = await fetch("/api/gpus", { headers: authHeaders() });
+    const r = mayDo("readModels") ? await fetch("/api/gpus", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) { row.hidden = true; syncIndexSpaceHint(); return; }
     const data = await r.json();
     const gpus = data.gpus || [];
@@ -2548,6 +2548,8 @@ export async function refreshPluginCommands() {
     caps.knowledge = data.knowledge ?? "all";
     setRights(data);
     _step("chat boxes", syncChatRights);
+    _step("empty chat", refreshEmptyHint);
+    _step("language list", showLanguageList);
     // The rail comes first, from the plugins whose tab needs no client module, so
     // nothing below can keep an entry such as Coder from appearing.
     _step("render the sidebar", renderNav);
@@ -2584,16 +2586,18 @@ export async function refreshPluginCommands() {
       const upBlock = $("app-update-block");
       if (upBlock) {
         upBlock.hidden = !data.update_available;
-        if (data.update_available) maybeAutoUpdateCheck();
+        if (data.update_available && mayDo("readSettings")) maybeAutoUpdateCheck();
       }
       // The rollback sub-block is probed UNCONDITIONALLY, not under update_available:
       // a backup left by an earlier update outlives the proxy configuration that
       // block is gated on, and the probe is a read-only local check that reveals
       // nothing when there is no backup (the overwhelmingly common case).
-      if (typeof window.__localmRollbackCheck === "function") window.__localmRollbackCheck();
-      if (typeof window.__localmOldBackupCheck === "function") window.__localmOldBackupCheck();
-      if (typeof window.__localmPartsCheck === "function") window.__localmPartsCheck();
-      if (typeof window.__localmIntegrityCheck === "function") window.__localmIntegrityCheck();
+      if (mayDo("readSettings")) {
+        if (typeof window.__localmRollbackCheck === "function") window.__localmRollbackCheck();
+        if (typeof window.__localmOldBackupCheck === "function") window.__localmOldBackupCheck();
+        if (typeof window.__localmPartsCheck === "function") window.__localmPartsCheck();
+        if (typeof window.__localmIntegrityCheck === "function") window.__localmIntegrityCheck();
+      }
       const isSec = $("sec-issues");
       if (isSec) isSec.hidden = !data.issues_available;
     });
@@ -2618,9 +2622,20 @@ export function maybeAutoUpdateCheck() {
   if (typeof window.__localmUpdateCheck === "function") window.__localmUpdateCheck();
 }
 
-/** A "/cmd needs the X plugin" hint when *cmd* belongs to a known first-party
- *  plugin that is not active, else null (handle it normally). */
+/** Whether the key in use has no right to plugin *name*: the server lists only those it may use. */
+export const keyLacks = (name) => !mayDo("owner") && !pluginState.some((p) => p && p.name === name);
+
+// The chat commands that use a plugin.
+const COMMAND_PLUGIN = { "generate-image": "image", "generate-music": "music", "generate-video": "video",
+  web: "web", remember: "memory", memory: "memory" };
+
+/** Whether the key in use may use the chat command *cmd*. */
+export const commandAllowed = (cmd) => !COMMAND_PLUGIN[cmd] || !keyLacks(COMMAND_PLUGIN[cmd]);
+
+/** Why the chat command *cmd* is not carried out: this key may not use it, or it "needs the
+ *  X plugin", a known first-party one that is not active. Null: handle it normally. */
 export function pluginSuggestion(cmd) {
+  if (!commandAllowed(cmd)) return keyCannotText("/" + cmd);
   if (!pluginCommands.suggest) return null;
   // Some composer slash commands differ from the plugin's declared command name
   // (the menu offers /web, but the web plugin declares "search-web"). Alias them

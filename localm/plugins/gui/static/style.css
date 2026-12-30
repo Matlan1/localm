@@ -331,7 +331,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   color: var(--text-dim);
   margin-bottom: 6px;
 }
-#model-select {
+#model-select, #key-lang-select {
   width: 100%;
   background: var(--bg-input);
   color: var(--text);
@@ -340,7 +340,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   padding: 7px 8px;
   font-size: 13px;
 }
-#model-select:focus { outline: none; border-color: var(--accent); }
+#model-select:focus, #key-lang-select:focus { outline: none; border-color: var(--accent); }
 #model-status {
   margin-top: 7px;
   font-size: 12px;
@@ -3371,6 +3371,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 
 /* theme button */
 .theme-btn { width: 100%; margin-top: 8px; }
+#model-box .key-language { margin: 8px 0 0; }
 
 /* slash command menu */
 
