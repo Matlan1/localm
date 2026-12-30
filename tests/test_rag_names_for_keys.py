@@ -282,3 +282,34 @@ def test_what_add_says_to_a_key_about_a_missing_file_holds_no_folder(shared):
     r = kb.ask("full", "POST", "/shared/add", paths=[str(root / "never.md")], embed=False)
 
     assert r.status_code in (400, 403) and SECRET not in r.text, r.text
+
+
+def _refused_by_the_disk(path):
+    def fail(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", path)
+    return fail
+
+
+def test_a_job_that_breaks_tells_a_key_no_path(shared, monkeypatch):
+    kb, root = shared
+    path = str((root / "old.md").resolve())
+    monkeypatch.setattr(Collection, "add_paths", _refused_by_the_disk(path))
+
+    started = kb.ask("full", "POST", "/shared/add", paths=[str(root)], embed=False)
+    lines = kb.client.get(f"/api/jobs/{started.json()['job_id']}/events", headers=kb.header("full")).text
+
+    assert "job error: [Errno 13] Permission denied" in lines and SECRET not in lines, lines
+
+
+def test_a_scheduled_re_sync_that_breaks_tells_a_key_no_path(shared, monkeypatch):
+    from localm.plugins.builtin.jobs import runner
+    from localm.plugins.builtin.jobs.store import Job
+    kb, root = shared
+    monkeypatch.setattr(Collection, "resync", _refused_by_the_disk(str((root / "old.md").resolve())))
+    job = Job(name="j", task_kind="rag", collection="shared", schedule_kind="interval", schedule=60,
+              owner=kb.hash_of("full"))
+
+    record = runner.run_job(job)
+
+    assert record["status"] == "error" and "PermissionError" in record["error"], record
+    assert SECRET not in str(record), record

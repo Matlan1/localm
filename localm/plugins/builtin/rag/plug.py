@@ -886,20 +886,17 @@ def _log_progress(text: str) -> None:
         logger.debug("rag index progress (document identity withheld)")
 
 
-class _JobForKey:
-    """*job* of a key other than the owner's: every text line goes through *said*
-    (``told_for``)."""
+def _tell_a_key(job, said) -> None:
+    """Send every text line of *job*, the job manager's own too, through *said*
+    (``told_for``): *job* belongs to a key other than the owner's."""
+    push = job.push
 
-    def __init__(self, job, said):
-        self._job, self._said = job, said
-
-    def __getattr__(self, attr: str):
-        return getattr(self._job, attr)
-
-    def push(self, event: dict) -> None:
+    def push_told(event: dict) -> None:
         if isinstance(event.get("text"), str):
-            event = {**event, "text": self._said(event["text"])}
-        self._job.push(event)
+            event = {**event, "text": said(event["text"])}
+        push(event)
+
+    job.push = push_told
 
 
 def _job_progress(job, coll):
@@ -1361,7 +1358,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
             # Another key is told names from the folders it sent, which all these files lie in.
             sent = [str(p) for p in paths]
             names, name_of = {p: plain_name(p, [p]) for p in sent}, namer(sent)
-            job = _JobForKey(job, lambda text: told_a_key(text, names))
+            _tell_a_key(job, lambda text: told_a_key(text, names))
         try:
             result = coll.add_paths(
                 paths, embed_fn=embed_fn, classify_fn=self_classify,
@@ -1481,6 +1478,8 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     jobs = _require_jobs(request)
 
     def _index(job):
+        if who["sender"] is not None:
+            _tell_a_key(job, coll.told_for(who["sender"])[1])
         job.progress(phase="uploading", done=0, total=len(uploads), unit="files",
                      total_bytes=upload_bytes_total)
         try:
@@ -1645,6 +1644,8 @@ async def rag_reembed(name: str, request: Request):
     from localm.rag import CollectionLockedError
 
     def _run(job):
+        if not owner:
+            _tell_a_key(job, coll.told_for(sender)[1])
         try:
             result = coll.reembed(
                 embed_fn=self_embed,
@@ -1751,7 +1752,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     def _run(job):
         from localm.rag import CollectionLockedError
         if not owner:
-            job = _JobForKey(job, said)
+            _tell_a_key(job, said)
         if upload_only:
             job.push({"type": "line", "text": (
                 f"{upload_only} document(s) here were added via upload and "

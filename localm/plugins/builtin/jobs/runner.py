@@ -404,7 +404,11 @@ def run_job(job: Job, *, engine=None) -> dict:
         _log_failure(job, e)
         if isinstance(e, _Explained):
             return _record("error", "", str(e))
-        return _record("error", "", f"{type(e).__name__}: {e}")
+        text = f"{type(e).__name__}: {e}"
+        if job.task_kind == "rag" and not _created_by_owner(job):
+            from localm.rag._store.shown import told_a_key
+            text = told_a_key(text, {})
+        return _record("error", "", text)
     finally:
         if live is not None:
             with _LIVE_RUNS_LOCK:
