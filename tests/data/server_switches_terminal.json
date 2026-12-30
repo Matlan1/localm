@@ -12,6 +12,7 @@
  "localm/install_manifest.py": 1,
  "localm/media/comfy_client.py": 1,
  "localm/media/koboldcpp/runtime.py": 1,
+ "localm/media/managed_comfy.py": 1,
  "localm/media/sdcpp/pairing.py": 3,
  "localm/media/sdcpp/runtime.py": 1,
  "localm/model_manager/pull.py": 9,
