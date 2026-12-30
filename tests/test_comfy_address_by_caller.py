@@ -15,12 +15,14 @@ from tests.test_comfy_start_words_by_caller import PAGES, _bearer, _fresh, _outc
 ADDRESS = "127.0.0.1:1"
 
 
-@pytest.mark.parametrize("outcome", ["up", "nothing to launch"])
+@pytest.mark.parametrize("outcome", ["up", "ends"])
 @pytest.mark.parametrize("plugin", PAGES)
 def test_only_the_owner_is_told_the_address(served, monkeypatch, plugin, outcome):  # noqa: F811
     _app, client, keys, folder = served
-    _outcome(monkeypatch, "up", folder)
-    monkeypatch.setattr("localm.media.comfy_client._comfy_alive", lambda *a, **k: outcome == "up")
+    # "ends": no ComfyUI answers, and the program a launch starts ends at once.
+    _outcome(monkeypatch, outcome, folder)
+    if outcome == "up":
+        monkeypatch.setattr("localm.media.comfy_client._comfy_alive", lambda *a, **k: True)
     prefix = PAGES[plugin][0]
     for method, route in (("GET", "comfy-models"), ("POST", "comfy-launch"), ("GET", "comfy-inputs")):
         owner = client.request(method, f"/api/{prefix}/{route}", headers=_bearer(keys["owner"]))
