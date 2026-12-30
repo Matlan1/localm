@@ -94,6 +94,10 @@ def write_record(api_url: str, pid: Optional[int], cards: Optional[tuple] = None
     return False, reason
 
 
+def _as_tuples(x: object) -> object:
+    return tuple(map(_as_tuples, x)) if isinstance(x, list) else x
+
+
 def _parse(text: str) -> Optional[dict]:
     try:
         data = json.loads(text)
@@ -112,7 +116,7 @@ def _parse(text: str) -> Optional[dict]:
             "owner_create_time": float(data["owner_create_time"]),
         }
         if isinstance(cards := data.get("cards"), list):
-            record["cards"] = tuple(tuple(x) if isinstance(x, list) else x for x in cards)
+            record["cards"] = _as_tuples(cards)
     except (KeyError, TypeError, ValueError):
         return None
     if not record["api_url"] or record["pid"] <= 0:
