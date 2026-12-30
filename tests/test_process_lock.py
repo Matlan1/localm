@@ -66,10 +66,12 @@ def test_another_process_excludes_and_a_killed_one_frees_at_once(tmp_path):
     (424242, [424242], True),
     (424242, [7], False),
     (None, [424242], False),
-    (os.getpid(), [os.getpid()], False),
+    ("its own", "its own", False),
 ])
 def test_an_old_lock_folder(tmp_path, monkeypatch, owner, running, held):
     from localm import procs
+    if owner == "its own":
+        owner, running = os.getpid(), [os.getpid()]
     monkeypatch.setattr(procs, "list", lambda *a, **k: [SimpleNamespace(pid=pid) for pid in running])
     folder = tmp_path / "thing.lock"
     folder.mkdir()
