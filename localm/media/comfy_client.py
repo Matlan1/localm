@@ -1300,10 +1300,10 @@ _LAUNCHER_READ_BYTES = 256 * 1024
 _COMMENT_LINE = re.compile(r"\s*(#|::|@?rem\b)", re.I)
 
 
-def _names_a_card(launch_cmd: str, workdir: Optional[str]) -> bool:
+def _names_a_card(launch_cmd: str, workdir: Optional[str],
+                  ways: tuple = ("--cuda-device", "--default-device", "CUDA_VISIBLE_DEVICES")) -> bool:
     """Whether the start command of a ComfyUI, or a script it starts (a path of its own or in
-    *workdir*), names a card for it outside comment lines: ``--cuda-device``, ``--default-device`` or
-    CUDA_VISIBLE_DEVICES."""
+    *workdir*), names a card for it outside comment lines, in one of the *ways*."""
     import shlex
 
     from localm.debuglog import logger
@@ -1321,7 +1321,7 @@ def _names_a_card(launch_cmd: str, workdir: Optional[str]) -> bool:
                 text += "\n".join(line for line in script.splitlines() if not _COMMENT_LINE.match(line))
             except OSError as e:
                 logger.debug("the ComfyUI start script %s could not be read: %s", word, e)
-    return any(name in text for name in ("--cuda-device", "--default-device", "CUDA_VISIBLE_DEVICES"))
+    return any(name in text for name in ways)
 
 
 # Common ComfyUI launcher scripts, in priority order. A user's own
@@ -2509,6 +2509,7 @@ def _cards_moved(api_url: str) -> bool:
             return False
         _remember_spawned(api_url, handle)
         _launched_choice[api_url] = since
+        _launched_names[api_url] = list(record.get("names") or [])
     return True
 
 
@@ -2831,7 +2832,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         own_card = _names_a_card(launch_cmd, workdir)
         _launched_choice[api_url] = None if own_card else card_use.choice()
         child_env = comfy_child_env(cfg, names=names)
-        _launched_names[api_url] = [] if own_card else names
+        reorders = own_card or _names_a_card(launch_cmd, workdir, ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"))
+        _launched_names[api_url] = [] if reorders else names
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
                          env=child_env,
                          stdout=launch_out,

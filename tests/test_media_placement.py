@@ -785,9 +785,10 @@ def test_a_record_written_before_the_names_were_kept_has_none(two_cards, started
     assert cc.shown_card_names(URL) == []
 
 
-@pytest.mark.parametrize("command, names", [("python main.py", ["GPU 0 (A100)", "GPU 2 (A100)"]), ("python main.py --cuda-device 1", [])])
+@pytest.mark.parametrize("command, names", [
+    ("python main.py", ["GPU 0 (A100)", "GPU 2 (A100)"]), ("python main.py --cuda-device 1", []), ("start.sh", [])])
 def test_the_start_of_comfyui_keeps_the_names_of_the_cards_it_is_shown(two_cards, monkeypatch, tmp_path, command, names):
-    """An argument that names a card makes ComfyUI choose itself, so nothing is known of its order."""
+    """An argument or a script that names cards makes ComfyUI choose itself, so nothing is known of its order."""
     import os
 
     from localm import procs
@@ -797,6 +798,7 @@ def test_the_start_of_comfyui_keeps_the_names_of_the_cards_it_is_shown(two_cards
     def env(config, *, names):
         names[:] = ["GPU 0 (A100)", "GPU 2 (A100)"]
         return dict(os.environ)
+    (tmp_path / "start.sh").write_text("export HIP_VISIBLE_DEVICES=1,0\npython main.py\n", encoding="utf-8")
     running = MagicMock(pid=os.getpid(), returncode=None, poll=lambda: None)
     monkeypatch.setattr(cc, "comfy_child_env", env)
     monkeypatch.setattr(procs, "start", lambda *a, **k: running)
