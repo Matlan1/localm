@@ -528,7 +528,7 @@ class _JsonBody:
             self.bad = i
 
 
-_AFTER_CALL = re.compile(r"[\s}]*")
+_AFTER_CALL = re.compile(r"^[\s}]+")
 _CALL_NAME = re.compile(r'\s*"([A-Za-z0-9_.-]{1,64})"')
 _ARGUMENTS = ("arguments", "parameters", "args")
 _ELLIPSIS = "..."
@@ -547,7 +547,8 @@ class ToolCallStream:
     block, one with ``{...}`` for its arguments too, is text, released when its closing
     tag arrives. A JSON object or list of objects that opens the reply or follows a
     call, the way some models answer without the tags, is a call when each object is
-    one; otherwise it is text, released when its closing bracket arrives. Calls to a function not in *names* stay text.
+    one; otherwise it is text, released when its closing bracket arrives. Calls to a
+    function not in *names* stay text.
 
     After each ``feed`` or ``finish``, ``spans`` holds one ``(start, end)`` per
     text event that call returned, in order: the offsets, in the whole stream
@@ -608,7 +609,7 @@ class ToolCallStream:
                 self._new_segment()
                 continue
             if self._skip_tag:
-                rest = self._buf[_AFTER_CALL.match(self._buf).end():]
+                rest = _AFTER_CALL.sub("", self._buf, count=1)
                 if rest and not rest.startswith(CLOSE_TAG) and CLOSE_TAG.startswith(rest):
                     return events
                 self._skip(len(self._buf) - len(rest))
