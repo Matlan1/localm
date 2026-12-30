@@ -10,9 +10,9 @@
 "use strict";
 
 // --- ES module imports ---
-import { $, authHeaders, toast } from "./helpers.js";
+import { $, authHeaders, safeStorageGet, safeStorageSet, toast } from "./helpers.js";
 import { I18N_EN } from "./i18n-en.js";
-import { pageText } from "./remedies.js";
+import { mayDo, pageText } from "./remedies.js";
 
 /* ================================================================ */
 /*  Language registry                                                */
@@ -306,33 +306,54 @@ export async function setLanguage(id) {
   return true;
 }
 
-/** Apply the language recorded in the server config. */
+// The language a person whose key cannot change settings chose in this browser.
+const LANGUAGE_CHOICE_KEY = "localm.languageChoice";
+
+/** The first language of this browser that LocaLM has, "" for none. */
+const browserLanguage = () => (navigator.languages || [navigator.language])
+  .map((tag) => String(tag).slice(0, 2).toLowerCase()).find(isKnownLanguage) || "";
+
+/** Apply the language recorded in the server config. With a key that cannot change
+ *  settings: the one chosen in this browser, else the browser's own, else the recorded. */
 export async function syncLanguageFromConfig() {
   try {
     const r = await fetch("/v1/config", { headers: authHeaders() });
-    if (!r.ok) return;
-    const cfg = await r.json();
-    if (cfg && typeof cfg.language === "string" && cfg.language !== _language) {
-      await applyLanguage(cfg.language);
-    }
+    const recorded = r.ok ? (await r.json())?.language : "";
+    const want = mayDo("settings") ? recorded
+      : safeStorageGet(LANGUAGE_CHOICE_KEY) || browserLanguage() || recorded;
+    if (want && typeof want === "string" && want !== _language) await applyLanguage(want);
   } catch { /* ignored */ }
   renderLanguagePicker();
 }
 
-/** Fill the Settings > Appearance language select. Each option is named in its
- *  own language, so it stays readable whatever the interface is set to. */
+/** Apply *id*, chosen in one of the lists, and keep it: in the server config, or in this
+ *  browser with a key that cannot change settings. */
+async function chooseLanguage(id) {
+  if (mayDo("settings")) { await setLanguage(id); return; }
+  if (await applyLanguage(id)) safeStorageSet(LANGUAGE_CHOICE_KEY, id);
+  renderLanguagePicker();
+}
+
+/** Show the list at the foot of the sidebar to a key that cannot change settings. */
+export function showLanguageList() {
+  $("key-language").hidden = mayDo("settings");
+}
+
+/** Fill the language lists of Settings > Appearance and of the sidebar. Each option is
+ *  named in its own language, so it stays readable whatever the interface is set to. */
 export function renderLanguagePicker() {
-  const sel = $("lang-select");
-  if (!sel) return;
-  sel.replaceChildren();
-  for (const lang of LANGUAGES) {
-    const opt = document.createElement("option");
-    opt.value = lang.id;
-    opt.textContent = lang.label;
-    sel.appendChild(opt);
+  for (const sel of [$("lang-select"), $("key-lang-select")]) {
+    if (!sel) continue;
+    sel.replaceChildren();
+    for (const lang of LANGUAGES) {
+      const opt = document.createElement("option");
+      opt.value = lang.id;
+      opt.textContent = lang.label;
+      sel.appendChild(opt);
+    }
+    sel.value = currentLanguage();
+    sel.onchange = () => chooseLanguage(sel.value);
   }
-  sel.value = currentLanguage();
-  sel.onchange = () => setLanguage(sel.value);
 }
 
 const _booted = storedLanguage();

@@ -17,6 +17,7 @@ import { $, authHeaders, confirmDanger, copyText, el, fetchImageURL, openModal, 
 import { onLanguageReload, t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { pickDirectory } from "./picker.js";
+import { pluginReadable } from "./settings-perf.js";
 
 /* Every fetch below spells its path as a template literal starting with "/"
    (`/api/${cfg.slug}/...`, never `${cfg.api}/...`). */
@@ -380,7 +381,7 @@ export function createGallery(cfg) {
   // The grid, bulk bar and empty state are painted from fetched data, not
   // marked up in index.html, so they are re-fetched and redrawn when the
   // interface language changes.
-  onLanguageReload(refresh);
+  onLanguageReload(() => { if (pluginReadable(cfg.slug === "imagine" ? "image" : cfg.slug)) refresh(); });
 
   return { refresh, render, showDetail, state, ctx };
 }

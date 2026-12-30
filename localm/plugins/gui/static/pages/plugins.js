@@ -8,7 +8,7 @@ import { onLanguageReload, pluginLabel, t, tn, tOr } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { refreshPluginCommands } from "../app/settings-perf.js";
-import { pageText } from "../app/remedies.js";
+import { mayDo, pageText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Plugins page                                                     */
@@ -497,6 +497,7 @@ $("plugin-install").onclick = async () => {
 // up in index.html, so both are re-fetched and redrawn when the interface
 // language changes.
 onLanguageReload(() => {
+  if (!mayDo("readPlugins")) return;
   renderCatalogPlugins();
   refreshPluginsPage();
 });

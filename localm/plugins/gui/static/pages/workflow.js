@@ -6,6 +6,7 @@
 import { $, authHeaders, confirmDanger, el, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
+import { pluginReadable } from "../app/settings-perf.js";
 import { workflowPanelHooks } from "../app/workflow-fields.js";
 import { MEDIA_PLUGIN_ORDER } from "./settings.js";
 
@@ -317,6 +318,6 @@ if (showMmprojCheckbox) {
 // index.html, so re-fetch and redraw whichever ones are on the page when the
 // interface language changes.
 onLanguageReload(() => {
-  for (const media of MEDIA_PLUGIN_ORDER) refreshWorkflowPanel(media);
+  for (const media of MEDIA_PLUGIN_ORDER) if (pluginReadable(media)) refreshWorkflowPanel(media);
 });
 

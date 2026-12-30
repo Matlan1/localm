@@ -8,7 +8,7 @@ import { activeSession, exportCoderSession, openFilesModal, switchActiveSessionM
 import { $, authHeaders, autoGrow, checkModelsBeforeGenerate, createMissingModelOffer, el, jobStatusWord, nearBottom, openModal, renderMarkdown, streamJob, toast } from "./helpers.js";
 import { t } from "./i18n.js";
 import { openMemoryModal } from "./memory-window.js";
-import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, WEB_DENIED_NOTE, askWebServices, lookupOutcomeNote, needsWebChoice, nextSourceId, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion, webCallOutcomeEvent, webServices } from "./settings-perf.js";
+import { GROUNDING_PAGE_BACKED, applyPersona, commandAllowed, exportConversation, WEB_DENIED_NOTE, askWebServices, lookupOutcomeNote, needsWebChoice, nextSourceId, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion, webCallOutcomeEvent, webServices } from "./settings-perf.js";
 
 /* ================================================================ */
 /*  Slash commands                                                   */
@@ -378,7 +378,7 @@ export function attachSlashMenu(textarea, commands, execute) {
     const rest = value.slice(1);
     if (rest.includes(" ")) { close(); return; }
     const typed = rest.toLowerCase();
-    visible = commands.filter((c) => c.cmd.startsWith(typed));
+    visible = commands.filter((c) => c.cmd.startsWith(typed) && commandAllowed(c.cmd));
     if (!visible.length) { close(); return; }
     selected = Math.min(selected, visible.length - 1);
     menu.replaceChildren();
@@ -423,7 +423,7 @@ export function attachSlashMenu(textarea, commands, execute) {
 }
 
 /** Intercept "/cmd arg" on submit. Returns true when handled (not for the model).
- *  The "needs the X plugin" hint is given only to the chat composer
+ *  pluginSuggestion() is asked only for the chat composer
  *  (*execute* is execChatCommand), for the command an alias stands for. A command
  *  that is not carried out goes back into *box*, the message box it was typed in. */
 export function handleSlashSubmit(text, execute, box = null) {

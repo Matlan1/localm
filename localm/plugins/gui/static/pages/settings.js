@@ -19,7 +19,7 @@ import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
-import { checkText, pageText, failureText } from "../app/remedies.js";
+import { mayDo, checkText, pageText, failureText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -2080,6 +2080,7 @@ export function buildSettingsNav() {
 // The nav labels are built from the catalog, so they are redrawn when the
 // interface language changes.
 onLanguageReload(() => {
+  if (!mayDo("readSettings")) return;
   buildSettingsNav();
   if ($("key-scopes")) buildKeyBoxes();
   // The schema-driven fields (CORE_FIELDS label/help, section headings) are

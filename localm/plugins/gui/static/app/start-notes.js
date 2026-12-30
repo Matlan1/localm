@@ -10,6 +10,7 @@
 // --- ES module imports ---
 import { $, authHeaders, el, reloadApp, toast } from "./helpers.js";
 import { hasKey, onLanguageReload, t } from "./i18n.js";
+import { NOT_ASKED, mayDo } from "./remedies.js";
 
 let _notes = [];
 const _closed = new Set();
@@ -64,7 +65,7 @@ async function turnOn(name, button) {
 /** Read the notes and show them. A read that fails or is refused keeps what is shown. */
 export async function loadStartNotes() {
   try {
-    const r = await fetch("/api/start-notes", { headers: authHeaders() });
+    const r = mayDo("readSettings") ? await fetch("/api/start-notes", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) return;
     _notes = (await r.json()).notes || [];
   } catch {

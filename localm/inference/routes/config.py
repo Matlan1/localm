@@ -182,6 +182,9 @@ def register(app: FastAPI, ctx) -> None:
                 "memory_enabled": cfg.get("memory_enabled", True) is not False,
                 "chat_tool_grammar": cfg.get("chat_tool_grammar", True) is not False,
                 "thinking": cfg.get("thinking") or "auto",
+                "language": cfg.get("language") or "en",
+                "chat_system_prompt": (cfg.get("chat_system_prompt") or "")
+                if cfg.get("chat_system_prompt_for_keys") is True else "",
                 **await _engine_facts(request)}
 
     @app.get("/v1/config", dependencies=[

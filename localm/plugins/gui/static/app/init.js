@@ -9,10 +9,11 @@
 import { chat, clearSignedOutChats, dropSignedOut, connectStore, convUI, ingestSharedFiles, refreshCtxLimit, renderChat, renderConvList, syncConversations } from "./chat.js";
 import { populateSetupModels, reattachSessions } from "./coder.js";
 import { $, SHELL_TOKEN, authHeaders, confirmDangerAsync, el, instanceCacheTrusted, refreshCsrf, reloadApp, safeStorageGet, sentPreviousShellToken, sentShellToken, setShellToken, toast } from "./helpers.js";
-import { setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
+import { onLanguageReload, setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
+import { keyCannotText } from "./remedies.js";
 import { syncLogoStyleFromConfig } from "./logo.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
-import { capsLoaded, capsReady, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
+import { capsLoaded, capsReady, keyLacks, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
 import { CORE_VIEWS, VIEWS, showView } from "./tabs.js";
 import { boundedFetch } from "./watch.js";
 
@@ -645,10 +646,10 @@ async function _serverBack() {
   setLanguageReloadOpen(true);
 }
 
-/** Grey the chat microphone as "voice plugin not installed". */
+/** Grey the chat microphone: this key may not dictate, or the voice plugin is not installed. */
 function markVoiceNotInstalled() {
   voice.available = false;
-  voice.reason = t("voice.notInstalledReason");
+  voice.reason = keyLacks("voice") ? keyCannotText(t("voice.dictation")) : t("voice.notInstalledReason");
   voice.canDownload = false;
   const mic = $("chat-mic");
   if (mic) { mic.classList.add("unavailable"); mic.title = voice.reason; }
@@ -785,7 +786,6 @@ window.bootAuthProbe = bootAuthProbe;
   if (shouldShowInstallGate()) showInstallGate();
   // Authenticated (or open/loopback mode): load the app.
   syncLogoStyleFromConfig();   // reconcile the wordmark with the shared config
-  syncLanguageFromConfig();    // reconcile the interface language with the shared config
   // R25: hide the startup overlay once the model list resolves (the app is usable)
   // or fails - never leave it stuck over the shell.
   const modelsReady = refreshModels().then(() => populateSetupModels());
@@ -820,7 +820,12 @@ window.bootAuthProbe = bootAuthProbe;
   // wait for the plugin tabs' view sections to exist before it can land on one.
   const clientPluginsReady = loadClientPlugins();
   refreshPluginCommands();
-  capsReady.then(() => { if (window.__localmLocked === false) setLanguageReloadOpen(true); });
+  capsReady.then(() => {
+    syncLanguageFromConfig();   // reconcile the interface language with the shared config, or this browser's choice
+    startHwStats();   // live CPU/RAM/VRAM/GPU readout in the status bar
+    setupPerfCard();  // Settings: GPU-layers/context sliders + live VRAM estimate
+    if (window.__localmLocked === false) setLanguageReloadOpen(true);
+  });
   setInterval(refreshModels, 30000);
   // A tab brought back to the front re-reads the model at once: a model loaded
   // or unloaded from another tab or the API is shown without waiting for the poll.
@@ -833,8 +838,6 @@ window.bootAuthProbe = bootAuthProbe;
     if (e.key === "localm.conversations") syncConversations();
     if (e.key === "localm.signedOut" && e.newValue) dropSignedOut({ clear: true });
   });
-  startHwStats();   // live CPU/RAM/VRAM/GPU readout in the status bar
-  setupPerfCard();  // Settings: GPU-layers/context sliders + live VRAM estimate
   // The resolved ctx ceiling only exists once a model has loaded - keep the
   // compaction threshold in sync as models load or switch.
   setInterval(refreshCtxLimit, 30000);
@@ -1027,6 +1030,7 @@ window.addEventListener("focus", () => {
 window.addEventListener("localm:plugins-changed", () => {
   if (window.__localmLocked === false) runPluginProbes();
 });
+onLanguageReload(() => { if (keyLacks("voice")) markVoiceNotInstalled(); });
 // R50: a plugin toggled in ANOTHER tab bumps a shared localStorage rev; the
 // storage event fires in every OTHER same-origin tab, so we re-sync nav/commands
 // promptly. A tab parked on the now-disabled plugin's page is redirected to chat

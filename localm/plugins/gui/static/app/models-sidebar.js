@@ -9,7 +9,7 @@ import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
-import { pageText } from "./remedies.js";
+import { NOT_ASKED, mayDo, pageText } from "./remedies.js";
 import { onSetupCard, pollSetupCard, setupCardKey, setupCardNode } from "./setup-card.js";
 import { loadStartNotes } from "./start-notes.js";
 
@@ -332,7 +332,7 @@ export function applyLoadNotices(list) {
 /** Read GET /api/load-notices and show it. A read that fails keeps what is shown. */
 export async function pollLoadNotices() {
   try {
-    const r = await fetch("/api/load-notices", { headers: authHeaders() });
+    const r = mayDo("readModels") ? await fetch("/api/load-notices", { headers: authHeaders() }) : NOT_ASKED;
     if (!r.ok) return;
     applyLoadNotices((await r.json()).notices);
   } catch { /* transient - keep the notices shown */ }
@@ -1485,7 +1485,7 @@ function _renderLoadBanner() {
       : "chat.modelLoadingBanner", { model: loading }) : "";
   }
   banner.hidden = !loading && !_conversion;
-  _refreshEmptyHint();
+  refreshEmptyHint();
   _releaseLoadWaiters();
 }
 
@@ -1528,7 +1528,7 @@ export function waitForModelLoad(signal) {
 
 /** Redraw the empty chat page when it is what the chat area shows and would now say
  *  something else, so it names the model that is active now, or that there is none. */
-function _refreshEmptyHint() {
+export function refreshEmptyHint() {
   const box = $("chat-messages");
   const hint = box && box.children.length === 1 && box.firstElementChild;
   if (!hint || !hint.classList.contains("empty-hint")) return;
@@ -1562,7 +1562,7 @@ function _setActive(model, previous = modelCache.active) {
  *  unload to "" included, unlike `localm:model-switched`. */
 function _publishActiveChange(previous) {
   if (modelCache.active === previous) return;
-  _refreshEmptyHint();
+  refreshEmptyHint();
   window.dispatchEvent(new CustomEvent("localm:active-model-changed",
     { detail: { model: modelCache.active } }));
 }
@@ -1803,14 +1803,15 @@ let _mediaUnloading = false;
 
 /** Read GET /api/media/runtimes and show the native media runtimes this server
  *  holds loaded (see renderMediaRuntimes). A server without the route (404)
- *  shows none. Any other failed read keeps the list as it was and logs one
+ *  and a key without the right show none. Any other failed read keeps the list as it was and logs one
  *  console warning per page. Does nothing while an unload runs. Never throws. */
 export async function refreshMediaRuntimes() {
   if (!document.getElementById("media-runtimes") || _mediaUnloading) return;
   let rows;
   try {
-    const r = await fetch("/api/media/runtimes", { headers: authHeaders() });
-    if (r.status === 404) rows = [];
+    const r = mayDo("readModels") && !modelCache.limited
+      ? await fetch("/api/media/runtimes", { headers: authHeaders() }) : NOT_ASKED;
+    if (r.status === 404 || r === NOT_ASKED) rows = [];
     else if (!r.ok) throw new Error("HTTP " + r.status);
     else {
       const d = await r.json();

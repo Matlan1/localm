@@ -10,7 +10,7 @@
 // --- ES module imports ---
 import { $, authHeaders, confirmDangerAsync, el, okToQuit, toast } from "./helpers.js";
 import { currentLanguage, hasKey, onLanguageReload, t, tn } from "./i18n.js";
-import { partsText } from "./remedies.js";
+import { NOT_ASKED, mayDo, partsText } from "./remedies.js";
 
 const POLL_MS = 2000;
 // The mark of this tab that a setup was asked for here and its end was not told yet.
@@ -31,7 +31,7 @@ export async function pollSetupCard() {
   clearTimeout(_timer);
   let next = null;
   try {
-    const r = await fetch("/api/setup-card", { headers: authHeaders() });
+    const r = mayDo("readModels") ? await fetch("/api/setup-card", { headers: authHeaders() }) : NOT_ASKED;
     if (r.ok) next = await r.json();
   } catch { /* transient */ }
   if (next) {
