@@ -1058,14 +1058,25 @@ class Agent(
             self._ask_links()
             self._keep_project_mode()
 
+    #: Whether the session's mode was named on the command line, which the project's does not change.
+    mode_given: bool = False
+
     def _keep_project_mode(self) -> None:
         """Lower the session to the mode that the current folder's project pins, when the
-        project has links to another computer and that mode records less. What is written
-        already stays."""
+        project config is read through a link to another computer and that mode records less,
+        unless the mode was named on the command line. What is written already stays."""
         from localm.audit import NullAuditLog, mode_at_least_as_private, project_mode, unregister_coder_session_mode
 
-        from ..data_guard import far_links
-        if not far_links(str(self.cwd)):
+        from ..data_guard import follow_links
+        from ..project_config import ProjectConfigUnreadable, find_project_config
+        if self.mode_given:
+            return
+        try:
+            config = find_project_config(self.cwd)
+        except ProjectConfigUnreadable:
+            return
+        # A config behind a link is found only once the user said yes to the link.
+        if config is None or follow_links(str(config), str(self.cwd))[1] is None:
             return
         pinned = project_mode(self.cwd)
         if pinned is None or mode_at_least_as_private(self.mode, pinned):

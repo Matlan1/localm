@@ -1269,6 +1269,7 @@ class _LoopMixin:
         leaves the order and the end of the last one as they were."""
         if not self.cwd.is_dir():
             raise FileNotFoundError(f"The project folder is no longer there: {self.cwd}")
+        self._start_run()
         order, last = self._no_run_order, (self._run_end, self._broke_off)
         self._no_run_order, self._only_tests, self._checks_refused = Order(), True, False
         self._checks_declined = {}

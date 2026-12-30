@@ -575,6 +575,7 @@ def main(
         # does not exit with it still in flight on a daemon thread.
         agent.reflect_in_background = False
         agent.share_child_events = True
+    agent.mode_given = mode is not None
     agent.job_host = _job_host(backend, provider, own_server=force_new)
     agent.job_questions = asks_about_jobs
     if asks_about_jobs and not yes:

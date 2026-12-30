@@ -202,6 +202,33 @@ class _Trace:
         return "\n".join(f"{kind} {os.path.relpath(path, self.proj)}  <- {site}" for (kind, site), path in sorted(self.hits.items()))
 
 
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_local_config_keeps_the_mode_the_session_was_given(tmp_path, far, typed):  # noqa: F811
+    proj = tmp_path / "proj"
+    (proj / ".localcoder").mkdir(parents=True)
+    (proj / ".localcoder" / "config.toml").write_text('mode = "privacy"\n', encoding="utf-8")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "notes.txt").write_text("x", encoding="utf-8")
+    _link(proj / "notes.txt", tmp_path / "elsewhere" / "notes.txt")
+    agent = _agent(proj)
+    agent.mode_given = typed
+
+    agent._start_run()
+
+    assert agent.mode == SessionMode.LOG
+
+
+def test_run_the_tests_now_is_not_ended_by_a_stop_left_from_before(tmp_path):
+    agent = _agent(tmp_path)
+    _run(agent, "hello", [])
+    agent.request_stop()
+
+    with patch.object(agent, "_call_llm", return_value="Done."):
+        agent.run_tests_now()
+
+    assert not agent._user_stopped
+
+
 @pytest.fixture()
 def traced(tmp_path, far, monkeypatch):  # noqa: F811
     proj = _project(tmp_path)
