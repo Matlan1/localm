@@ -679,7 +679,7 @@ async function heard() {
   const { window } = setup;
   const shown = () => window.document.querySelector("#reconnect-overlay").style.display !== "none";
   const frame = (step) => window.onRestartStep(
-    { type: "restart", step, instance_id: "old-proc", version: "1.0.0" });
+    { type: "restart", step, instance_id: "old-proc" });
   const poll = async () => { await setup.p.poll(); await settle(30); };
   return { ...setup, state, shown, frame, poll };
 }
@@ -694,22 +694,17 @@ test("RESTART: a tab that only heard of a restart says the step and comes back a
 
   assert.ok(!shown(), "the page is shown again, not reloaded");
   assert.equal(window.__localmLocked, false);
-  assert.doesNotMatch(window.document.querySelector("#start-notes").textContent, /version/);
 });
 
-test("RESTART: after another version answers, a listening tab comes back and says so", async () => {
+test("RESTART: a listening tab comes back without a reload when another version answers too", async () => {
   const { window, state, shown, frame, poll } = await heard();
   window.document.querySelector("#chat-input").value = "half a sentence";
   frame("update");
   state.who = { instance_id: "new-proc", version: "1.0.1" };
   await poll();
 
-  assert.ok(!shown(), "the page is shown again, not reloaded");
+  assert.ok(!shown());
   assert.equal(window.document.querySelector("#chat-input").value, "half a sentence");
-  const notes = window.document.querySelector("#start-notes");
-  assert.equal(notes.hidden, false);
-  assert.match(notes.textContent, /runs version 1\.0\.1.*from the version before/);
-  assert.match(notes.querySelector("button").textContent, /Reload/);
 });
 
 test("RESTART: the tab that asked reloads although a step frame came first", async () => {

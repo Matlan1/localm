@@ -3336,7 +3336,6 @@
   "reconnect.stepRestart": "LocaLM se está reiniciando ahora.",
   "reconnect.stepUpdate": "LocaLM se reinicia e instala una actualización. Puede tardar unos minutos.",
   "reconnect.stepStopping": "LocaLM se está cerrando. Esta página vuelve sola cuando LocaLM funcione de nuevo.",
-  "reconnect.otherVersion": "LocaLM funciona ahora con la versión {version}. Esta página sigue siendo la de la versión anterior.",
   "reconnect.reset": "Cerrar sesión e introducir la clave de nuevo",
   "reconnect.shutDown": "LocaLM se ha apagado. Vuelve a iniciarlo y luego recarga esta página.",
   "reconnect.stillDown": "LocaLM todavía no está en marcha. Inícialo y luego pulsa «Recargar».",

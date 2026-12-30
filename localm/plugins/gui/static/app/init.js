@@ -12,7 +12,6 @@ import { $, SHELL_TOKEN, authHeaders, confirmDangerAsync, el, instanceCacheTrust
 import { onLanguageReload, setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
 import { keyCannotText, mayDo } from "./remedies.js";
 import { syncLogoStyleFromConfig } from "./logo.js";
-import { showPageOutdated } from "./start-notes.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
 import { capsLoaded, capsReady, keyLacks, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
 import { CORE_VIEWS, VIEWS, showView } from "./tabs.js";
@@ -690,16 +689,13 @@ export function onServerUnreachable(opts) {
   _knownOfRestart = _knownSentences(opts && opts.wait);
   _restartStep = (opts && opts.step) || null;
   _onlyHeard = !!(opts && opts.heard);
-  const priorVersion = opts && opts.version;
-  let newVersion = null;
   let silentSince = 0;
   _sayNote(_restartStep ? _runningSentence() : "");
   const done = () => {
     clearInterval(_reconnectTimer);
     _reconnectTimer = null;
-    if (_onlyHeard) {
-      _showPageAgain(priorVersion && newVersion && newVersion !== priorVersion ? newVersion : "");
-    } else _serverBack();                      // back up -> clean boot handles 200/401
+    if (_onlyHeard) _showPageAgain();
+    else _serverBack();                        // back up -> clean boot handles 200/401
   };
   // Asked for by this page, the server answered just now: no headline until a probe says.
   const headline = () => document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
@@ -748,7 +744,6 @@ export function onServerUnreachable(opts) {
           return;
         }
         // a different instance_id: this IS the new process
-        newVersion = who.version;
       } else if (++upPolls < _UP_POLLS_WITHOUT_DOWN) {
         return;                                             // no id to compare - bounded fallback
       }
@@ -769,26 +764,23 @@ function _runningSentence() {
   return t(_STEP_SENTENCES[_restartStep] || "reconnect.stillRunning");
 }
 
-/** A `restart` frame of the live channel: {step, instance_id, version}. A page that
+/** A `restart` frame of the live channel: {step, instance_id}. A page that
  *  asked for a restart itself (window.__localmAskedRestart) takes it only once its
  *  own overlay is up. */
 export function onRestartStep(ev) {
   if (window.__localmAskedRestart && !_reconnectTimer) return;
-  onServerUnreachable({ priorInstanceId: ev.instance_id, step: ev.step, heard: true,
-    version: ev.version });
+  onServerUnreachable({ priorInstanceId: ev.instance_id, step: ev.step, heard: true });
 }
 window.onRestartStep = onRestartStep;
 
 /** The server answers again and this page only heard of its restart: the page is
  *  shown as it was, with a renewed shell token in open mode and the models read
- *  again. *otherVersion*, when the new server runs another version, is said above
- *  the page with a Reload button. */
-async function _showPageAgain(otherVersion) {
+ *  again. */
+async function _showPageAgain() {
   if (SHELL_TOKEN) await renewShellToken(SHELL_TOKEN);
   unlockUI();
   setLanguageReloadOpen(true);
   refreshModels();
-  if (otherVersion) showPageOutdated(otherVersion);
 }
 
 /** The server answers again after the reconnect overlay: reload through

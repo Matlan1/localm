@@ -3091,7 +3091,6 @@ export const I18N_EN = {
   "reconnect.stepRestart": "LocaLM is restarting now.",
   "reconnect.stepUpdate": "LocaLM is restarting and installing an update. This can take a few minutes.",
   "reconnect.stepStopping": "LocaLM is being shut down. This page comes back by itself when LocaLM runs again.",
-  "reconnect.otherVersion": "LocaLM now runs version {version}. This page is still from the version before.",
   "reconnect.reset": "Reset and re-enter key",
   "reconnect.shutDown": "LocaLM was shut down. Start it again, then reload this page.",
   "reconnect.stillDown": "LocaLM is still not running. Start it, then press Reload.",
