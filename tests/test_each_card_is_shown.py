@@ -163,6 +163,16 @@ def test_the_page_is_told_the_one_card_of_a_model(monkeypatch, cards, own_number
     assert hs.loaded_card("n") is None
 
 
+@pytest.mark.parametrize("cards, shown", [(1, None), (2, {"index": 1, "name": "RTX A4000"})])
+def test_graphics_inside_the_processor_do_not_make_a_second_card(monkeypatch, cards, shown):
+    inside = {"index": 0, "name": "Radeon Graphics", "integrated": True}
+    monkeypatch.setattr(hs, "_engines", {"m": _engine(load_gpu_index=1)})
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
+    monkeypatch.setattr(discover, "last_known_gpus",
+                        lambda: [inside, *(_nvidia(i + 1, integrated=False) for i in range(cards))])
+    assert hs.loaded_card("m") == shown
+
+
 def test_no_name_from_a_reading_with_other_numbers(monkeypatch):
     monkeypatch.setattr(hs, "_engines", {"m": _engine(load_gpu_index=1)})
     monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)

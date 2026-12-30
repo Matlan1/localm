@@ -401,11 +401,12 @@ def _loaded_gpu_index(name: Optional[str]) -> Optional[int]:
 
 def loaded_card(name: Optional[str]) -> Optional[dict]:
     """``{"index", "name"}`` of the one card loaded model *name* lies on, on a computer with
-    several; None on one card and when it is not recorded. ``name`` is "" when the runtime or
+    several; None on one card, also beside graphics inside the processor, and when it is not
+    recorded. ``name`` is "" when the runtime or
     the last reading numbers the cards its own way."""
     from localm.discover import _native_gpu_index_space_is_opaque, _own_numbering, last_known_gpus
     index, cards = _loaded_gpu_index(name), last_known_gpus()
-    if index is None or len(cards) < 2:
+    if index is None or sum(g.get("integrated") is not True for g in cards) < 2:
         return None
     card = next((g for g in cards if g.get("index") == index), {})
     other = _native_gpu_index_space_is_opaque() or any(_own_numbering(g) for g in cards)
