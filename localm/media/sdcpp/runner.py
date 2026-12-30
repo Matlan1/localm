@@ -51,8 +51,9 @@ def _ctx_model_name(ctx: dict) -> str:
 
 
 class SdRunner:
-    """One isolated sd.cpp worker. ``loaded_key`` names the model set it holds
-    and ``loaded_ctx`` is the context fields it was loaded with."""
+    """One isolated sd.cpp worker. ``loaded_key`` names the model set it holds,
+    ``loaded_ctx`` is the context fields it was loaded with and ``card`` the GPU the person
+    chose that it runs on, None for the runtime's own choice."""
 
     def __init__(self) -> None:
         self._proc = None
@@ -64,6 +65,7 @@ class SdRunner:
         self.loaded_key: Optional[Any] = None
         self.load_info: Optional[dict] = None
         self.loaded_ctx: Optional[dict] = None
+        self.card: Optional[int] = None
         self._attention_rate: Optional[dict] = None
 
     def is_alive(self) -> bool:
@@ -95,6 +97,16 @@ class SdRunner:
     def pid(self) -> Optional[int]:
         proc = self._proc
         return None if proc is None else proc.pid
+
+    def _chosen(self, runtime_dir):
+        """The ``discover.MediaCard`` for the runtime in *runtime_dir*. The card of the running
+        worker stays while it is one of the chosen ones."""
+        from localm.discover import media_card
+        from .runtime import card_engine
+        folder = Path(runtime_dir)
+        engine = card_engine(folder)
+        return media_card("" if engine is None else folder.name.rpartition("-")[2],
+                          self.card if self.is_alive() else None, engine=engine)
 
     def _spawn(self) -> None:
         from localm._mp_spawn import ensure_spawn_uses_venv_python
@@ -260,17 +272,23 @@ class SdRunner:
                       timeout: float = LOAD_TIMEOUT,
                       on_event: Optional[EventCallback] = None,
                       cancel_check: Optional[Callable[[], bool]] = None) -> dict:
-        """Hold the model set *ctx* (identified by *key*) in a live worker,
-        spawning or replacing the worker when it holds something else.
+        """Hold the model set *ctx* (identified by *key*) in a live worker on the
+        chosen card (:meth:`_chosen`), spawning or replacing the worker when it holds
+        something else or lies on another card.
         Returns the load info (model version, capabilities, devices)."""
-        if self.is_alive() and self.loaded_key == key and self.load_info is not None:
+        chosen = self._chosen(runtime_dir)
+        if (self.is_alive() and self.loaded_key == key and self.load_info is not None
+                and self.card == chosen.index):
             return self.load_info
         self.shutdown()
+        if chosen.kept:
+            chosen = self._chosen(runtime_dir)
         self._spawn()
+        self.card = chosen.index
         try:
             info = self._request("load", {"runtime_dir": str(runtime_dir),
                                           "extra_dirs": [str(d) for d in extra_dirs or []],
-                                          "ctx": ctx},
+                                          "cards": chosen.env, "ctx": ctx},
                                  timeout, on_event=on_event, cancel_check=cancel_check)
         except BaseException:
             self.shutdown(grace=0)
@@ -321,12 +339,14 @@ class SdRunner:
         """Upscale one image with an ESRGAN model (*params*: ``model_path``,
         ``image`` as ``{"width", "height", "channel", "data"}``, optional
         ``tile_size``). Starts a worker holding no diffusion model when none is
-        running. Returns ``{"width", "height", "channel", "data", "scale"}``;
+        running on the chosen card (:meth:`_chosen`). Returns ``{"width", "height", "channel", "data", "scale"}``;
         raises :class:`SdCancelled` or :class:`SdWorkerError`."""
-        if not self.is_alive():
-            self.shutdown(grace=0)
+        chosen = self._chosen(runtime_dir)
+        if not self.is_alive() or self.card != chosen.index:
+            self.shutdown()
             self._spawn()
-        payload = dict(params, runtime_dir=str(runtime_dir),
+            self.card = chosen.index
+        payload = dict(params, runtime_dir=str(runtime_dir), cards=chosen.env,
                        extra_dirs=[str(d) for d in extra_dirs or []])
         result = self._request("upscale_image", payload, timeout,
                                on_event=on_event, cancel_check=cancel_check)
@@ -371,6 +391,7 @@ class SdRunner:
         self.loaded_key = None
         self.load_info = None
         self.loaded_ctx = None
+        self.card = None
         self._attention_rate = None
 
     def shutdown(self, grace: float = 5.0) -> bool:

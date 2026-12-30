@@ -341,14 +341,14 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
         request["shift"] = float(shift)
     plan = bool(s.get("plan", True))
     t0 = time.monotonic()
-    from localm.discover import listed_gpus
+    from localm.discover import media_card
     from localm.media.koboldcpp.models import default_names, shown_name
     from localm.media.koboldcpp.sampling import REQUEST_KEYS
     try:
         data, backend = music.generate_wav(
             _native(s), s.get("native_runtime") or "auto", request, plan=plan,
             lowvram=bool(s.get("lowvram")), on_progress=say, cancel_check=cancel_check,
-            gpus=listed_gpus)
+            choose_card=media_card)
     except music.Cancelled:
         return False, "Cancelled."
     except (music.ProvisionError, music.ModelError, music.NativeMusicError,
@@ -450,7 +450,7 @@ def _generate_v1(s: dict, tags: str, out_path: Path, *, lyrics: Optional[str],
 
     t0 = time.monotonic()
     try:
-        device_index = resolve_preferred_device(load_config())
+        device_index = resolve_preferred_device(load_config(), keep=shared.runner.card)
         from localm.sysstats import commit_available
         commit_bytes = commit_available()
         with shared.lock:

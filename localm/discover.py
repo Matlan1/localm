@@ -5972,27 +5972,16 @@ def _device_choice_configured(cfg: dict) -> bool:
 
 
 def resolve_preferred_device(config: Optional[dict] = None, *,
-                            gpus: Optional[list] = None) -> Optional[int]:
-    """The device a media workload should DEFAULT to, with every OTHER card left
-    VISIBLE. ``None`` when nothing is configured, or when no torch-visible device can
-    be named honestly.
+                            gpus: Optional[list] = None,
+                            keep: Optional[int] = None) -> Optional[int]:
+    """The one card a media workload runs on: the only ``gpu_split_indices`` entry; of
+    several, *keep* (the card its model lies on now) when it is one of them, else the one
+    with the MOST live free VRAM; without a split, ``main_gpu_index``. ``None`` when
+    nothing is configured, or when no torch-visible device can be named honestly. The
+    cards a ComfyUI sees beside it: :func:`visible_device_order`.
 
-    NEVER use this to MASK the other cards away: ComfyUI core ships per-component GPU
-    PLACEMENT - ``SelectModelDevice``/``SelectCLIPDevice``/``SelectVAEDevice``
-    (``comfy_extras/nodes_multigpu.py``, registered at ``nodes.py:2440``), which call
-    ``deepclone_multigpu`` to rehome a component onto another card with independent
-    weights. Masking to one device (ComfyUI's ``--cuda-device``, or a bare
-    ``CUDA_VISIBLE_DEVICES=N``) deletes the other cards from torch's view and turns
-    every one of those nodes into a silent no-op. Prefer ComfyUI's ``--default-device``,
-    which reorders rather than masks (``main.py:69-76``), or :func:`visible_device_order`
-    for an install we cannot pass argv to.
-
-    The predicate here is PREFERENCE, not exclusivity: "which card should lead", not
-    "which card is the only one". It is NOT :func:`resolve_main_gpu_index`, which
-    answers IDENTITY ("which device is primary") and resolves an unset value to
-    device 0 - using that here would silently pick card 0 and ignore the split. On
-    a configured split this is a CAPACITY-informed choice: the split device with
-    the MOST live free VRAM.
+    It is NOT :func:`resolve_main_gpu_index`, which resolves an unset value to
+    device 0 - using that here would silently pick card 0 and ignore the split.
 
     INDEX SPACE (this is load-bearing): the answer is always a TORCH device index,
     because media runs on torch (ComfyUI), and :func:`list_gpus` enumerates via
@@ -6022,6 +6011,8 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
         pairs = resolve_gpu_split(split, cfg.get("gpu_split_ratios"), gpus=devices)
         if len(pairs) >= 2:
             visible = [idx for idx, _ in pairs if idx in by_index]
+            if keep in visible:
+                return keep
             measured = [(idx, by_index[idx]["free"]) for idx in visible
                         if by_index[idx].get("free") is not None]
             if measured:
@@ -6050,9 +6041,12 @@ def resolve_preferred_device(config: Optional[dict] = None, *,
                 "default.",
                 split)
             return None
-        # A split was configured but did not resolve to 2+ detected devices.
-        # resolve_gpu_split() has already WARNED about the dropped indices; fall
-        # through to the main-index answer below rather than guess a device.
+        # One chosen device, or one left of several (resolve_gpu_split() has already
+        # WARNED about the dropped indices). With none left the main-index answer below
+        # stands.
+        left = [i for i in dict.fromkeys(split) if i in by_index]
+        if len(left) == 1:
+            return left[0]
     if main is None:
         return None
     idx = resolve_main_gpu_index(main, gpus=devices)
@@ -6118,16 +6112,10 @@ def hf_gpu_order(config: Optional[dict] = None, *,
 
 def visible_device_order(config: Optional[dict] = None, *,
                          gpus: Optional[list] = None) -> Optional[list]:
-    """Every torch-visible device index with the PREFERRED one FIRST, or ``None`` when
-    no device should be named.
-
-    For a ComfyUI localm cannot pass argv to: the user's OWN install, started by their
-    own launcher (possibly ZLUDA-wrapped), where the child env is the only lever. This
-    mirrors exactly what ComfyUI's own ``--default-device`` does at ``main.py:69-76`` -
-    it REORDERS ``CUDA_VISIBLE_DEVICES``/``HIP_VISIBLE_DEVICES`` so the chosen device
-    leads, leaving the rest visible - rather than what ``--cuda-device`` does at
-    ``main.py:78-81``, which masks them away and silently disables core's
-    ``Select*Device`` placement nodes.
+    """The cards a ComfyUI started by localm sees: the chosen ones
+    (``gpu_split_indices``, else ``main_gpu_index``) with the PREFERRED one FIRST, or
+    ``None`` when no device should be named. ComfyUI's ``Select*Device`` nodes place
+    components on these and on no other card (:func:`comfy_env`).
 
     Every index is torch-visible by construction (:func:`resolve_preferred_device` and
     :func:`list_gpus` share torch's index space), so this never emits a native-backend
@@ -6151,9 +6139,88 @@ def visible_device_order(config: Optional[dict] = None, *,
     chosen = resolve_preferred_device(cfg, gpus=devices)
     if chosen is None:
         return None
-    rest = sorted(g.get("index") for g in devices
-                  if g.get("index") is not None and g.get("index") != chosen)
-    return [chosen] + rest
+    listed = {g.get("index") for g in devices}
+    ticked = [i for i in cfg.get("gpu_split_indices") or () if i in listed]
+    return list(dict.fromkeys([chosen, *ticked]))
+
+
+def cards_env(cards: list, gpus: list, maker: Optional[str] = None) -> Optional[dict]:
+    """The environment that shows a program only *cards* (indices of the ``list_gpus``
+    reading *gpus*), in that order; it counts them from 0. *maker* is ``"cuda"``, ``"rocm"``, or
+    None for a program that may be either.
+
+    NVIDIA cards are named by their UUID, which holds in every device order. Where the driver gives
+    none, and for ROCm, each card is named by its place in the value this process has. A None value
+    is a variable to remove. None, with a warning, when that value has no such place."""
+    from localm.card_use import entries
+    if maker != "rocm":
+        from localm.card_code import nvidia_ids
+        ids, bus_of = nvidia_ids(), {g.get("index"): g.get("pci_bus_id") for g in gpus}
+        named = [ids.get(bus_of.get(c)) for c in cards]
+        if named and all(named):
+            return {"CUDA_VISIBLE_DEVICES": ",".join(named)}
+    names = {"cuda": ["CUDA_VISIBLE_DEVICES"], "rocm": ["HIP_VISIBLE_DEVICES"]}.get(
+        maker or "", ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"])
+    outside = [entries("CUDA_VISIBLE_DEVICES")] if maker == "cuda" else [
+        entries("HIP_VISIBLE_DEVICES"), entries("CUDA_VISIBLE_DEVICES")]
+    now = next((e for e in outside if e), [])
+    if now and max(cards) >= len(now):
+        logger.warning("the visible cards %s have no place for each of the cards %s; the program sees "
+                       "every card", ",".join(now), cards)
+        return None
+    env: dict = dict.fromkeys(names, ",".join(now[c] if now else str(c) for c in cards))
+    if maker == "rocm" and not outside[0] and outside[1]:
+        env["CUDA_VISIBLE_DEVICES"] = None
+    return env
+
+
+def comfy_env(config: Optional[dict] = None) -> Optional[dict]:
+    """The environment that shows a ComfyUI only the cards of :func:`visible_device_order`, None
+    when no device should be named."""
+    from localm.config import load_config
+    cfg = config if config is not None else load_config()
+    if not _device_choice_configured(cfg):
+        return None
+    devices = list_gpus()
+    order = visible_device_order(cfg, gpus=devices)
+    return cards_env(order, devices) if order else None
+
+
+class MediaCard(NamedTuple):
+    """The card of a media engine: its ``index`` in the reading *listed*, None for the engine's own
+    choice; ``env`` shows the engine that card alone (:func:`cards_env`). ``kept``: the engine's
+    process lies on it already and nothing was read."""
+    index: Optional[int] = None
+    env: Optional[dict] = None
+    listed: tuple = ()
+    kept: bool = False
+
+
+def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaCard:
+    """The card the person chose for a media engine of *maker* (``"cuda"``, ``"rocm"``,
+    ``"vulkan"``), never one *engine* (``card_code.Engine``) cannot compute on. *keep*: the card its
+    running process lies on, which stays while it is one of the chosen cards. A Vulkan engine
+    gets no ``env``: it numbers and shows its cards itself. Blocks."""
+    from localm.config import load_config
+    cfg = load_config()
+    chosen = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
+    if chosen == [None] or maker not in ("cuda", "rocm", "vulkan"):
+        return MediaCard()
+    if keep is not None and keep in chosen:
+        return MediaCard(keep, kept=True)
+    gpus = list_gpus()
+    if engine is not None:
+        from localm.card_code import unfit_cards
+        out = {c.bus for c in unfit_cards(engine, ask=True)}
+        gpus = [g for g in gpus if g.get("pci_bus_id") not in out] or gpus
+    index = resolve_preferred_device(cfg, gpus=gpus)
+    if maker == "vulkan":
+        return MediaCard(chosen[0] if index is None else index, listed=tuple(gpus))
+    if index is None:
+        return MediaCard(listed=tuple(gpus))
+    logger.info("%s media engine: GPU %d (%s)", maker, index,
+                next((g.get("name") for g in gpus if g.get("index") == index), "?"))
+    return MediaCard(index, cards_env([index], gpus, maker), tuple(gpus))
 
 
 def comfy_gpu_option(device_index: int, config: Optional[dict] = None, *,
@@ -6167,9 +6234,7 @@ def comfy_gpu_option(device_index: int, config: Optional[dict] = None, *,
     1. localm's own device index (``list_gpus()`` -> ``torch.cuda`` enumeration of the
        UNMASKED box). This is what ``gpu_split_indices`` and ``main_gpu_index`` mean.
     2. The VISIBLE ORDER we impose (:func:`visible_device_order`), written into
-       ``CUDA_VISIBLE_DEVICES``/``HIP_VISIBLE_DEVICES`` either by ComfyUI's own
-       ``--default-device`` (``main.py:69-76``) or by us for a ComfyUI we cannot pass
-       argv to.
+       ``CUDA_VISIBLE_DEVICES``/``HIP_VISIBLE_DEVICES`` (:func:`comfy_env`).
     3. ComfyUI's ``gpu:N`` widget value, which is a POSITION, not a device id:
        ``get_gpu_device_options`` (``model_management.py:246-257``) emits
        ``gpu:{i} for i in range(len(get_all_torch_devices()))``, and
@@ -6177,9 +6242,9 @@ def comfy_gpu_option(device_index: int, config: Optional[dict] = None, *,
 
     So ``gpu:N`` means "the Nth entry of the visible order", and the mapping is
     DERIVABLE rather than guessable precisely because localm is the one that imposes
-    that order. This is the whole reason we must never mask: masking collapses the
-    order to one entry and ``get_gpu_device_options`` then emits no ``gpu:N`` at all
-    (it gates on ``len(devices) > 1``), so every placement node silently no-ops.
+    that order. With one chosen card the order has one entry and
+    ``get_gpu_device_options`` emits no ``gpu:N`` at all (it gates on
+    ``len(devices) > 1``), so everything stays on that card.
 
     Returns ``None`` when no order is established (nothing configured, or no
     torch-visible device) or when *device_index* is not in it, rather than guessing a
@@ -6214,7 +6279,7 @@ def plan_media_placement(config: Optional[dict] = None, *,
 
     v1 policy - no free-VRAM read (the live free number is not yet trustworthy, and
     per-component byte sizes do not exist): keep the big model on the preferred card (the
-    first visible position, where ``--default-device`` already put the most-free card;
+    first visible position, where :func:`comfy_env` already put the most-free card;
     ``"model": None`` means "no injection", so the GGUF UNet is never moved off its
     loader default and needs no factory patch), and offload the smaller CLIP text-encoder
     and VAE to the SECOND visible card. That is the concrete win (the FLUX T5-XXL encoder

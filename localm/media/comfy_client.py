@@ -1466,49 +1466,29 @@ def comfy_child_env(cfg: Optional[dict] = None) -> dict:
       already sets it. A CUDA (NVIDIA) torch build ignores it.
     - ONLY when the shim is enabled, PREPENDS the localm-owned shim dir to PYTHONPATH
       (preserving any pre-existing PYTHONPATH).
-    - ONLY for a USER'S OWN ComfyUI, ORDERS ``CUDA_VISIBLE_DEVICES``/
-      ``HIP_VISIBLE_DEVICES`` so the preferred card leads and EVERY OTHER CARD STAYS
-      VISIBLE.
+    - SHOWS it only the cards the person chose, the preferred one first
+      (``discover.comfy_env``), for the managed instance and for a user's own ComfyUI
+      alike. ComfyUI's placement nodes (``SelectModelDevice``/``SelectCLIPDevice``/
+      ``SelectVAEDevice``) then choose among these. An argument of the launch command that
+      names a card (``--cuda-device``, ``--default-device``) makes ComfyUI write
+      ``CUDA_VISIBLE_DEVICES`` itself.
 
-    ORDER, NEVER MASK. A bare ``CUDA_VISIBLE_DEVICES=<one id>`` deletes the other
-    cards from torch's view and silently disables ComfyUI core's per-component
-    placement nodes
-    (``SelectModelDevice``/``SelectCLIPDevice``/``SelectVAEDevice``,
-    ``comfy_extras/nodes_multigpu.py``, registered ``nodes.py:2440``): a ``gpu:1`` that
-    no longer exists is a no-op. So the full ordered list is emitted ("1,0,2"), exactly
-    what ComfyUI's own ``--default-device`` writes at ``main.py:69-76``, rather than
-    the single id ``--cuda-device`` writes at ``main.py:78-81``.
-
-    The ENV here, the ARGV for the managed instance: for a managed ComfyUI localm
-    builds the command itself, so it passes ``--default-device`` (see
-    ``managed_comfy_launch_cmd``). A user's own ComfyUI is started by THEIR launcher -
-    often a .bat, possibly ZLUDA-wrapped - which localm never rewrites, so the child
-    env is the only lever. Both routes end in the same place: those two env vars.
-    Setting both mirrors ComfyUI itself, which matters on the ZLUDA/ROCm path where
-    CUDA is emulated over HIP. NOT set for the managed instance, so its device has
-    exactly ONE source of truth (the argv).
-
-    No device order is set when the user configured no split and no main GPU, or when no
-    torch-visible device can be named honestly: ``visible_device_order()`` returns None
-    rather than the launch being pinned to an invented card
-    (which would also hide a second GPU the user later adds). Never writes anything
-    to disk."""
+    Every card stays visible when the user configured no split and no main GPU, or when no
+    torch-visible device can be named honestly. Never writes anything to disk."""
     base = _amd_rocm_launch_env()
 
-    order = None
+    shown = None
     try:
-        from localm.media.managed_comfy import managed_comfy_active
-        if not managed_comfy_active(cfg):
-            from localm.discover import visible_device_order
-            order = visible_device_order(cfg)
+        from localm.discover import comfy_env
+        shown = comfy_env(cfg)
     except Exception as e:
         # Do NOT silently spawn with no device: the swap gate reads combined free
         # VRAM while the model lands on one card. The launch is not failed over it -
         # that would break a working single-GPU setup - so this is surfaced as a
         # note and the launch continues.
         from localm.debuglog import logger
-        logger.warning("could not resolve a GPU device order for the ComfyUI child env "
-                       "(%s); launching without one. On a multi-GPU box the media VRAM "
+        logger.warning("could not resolve the chosen GPUs for the ComfyUI child env "
+                       "(%s); it sees every card. On a multi-GPU box the media VRAM "
                        "check may not match the card ComfyUI uses.", e)
 
     shim_on = func_shim_enabled(cfg)
@@ -1523,12 +1503,7 @@ def comfy_child_env(cfg: Optional[dict] = None) -> dict:
             env["PYTHONPATH"] = prev
         else:
             env["PYTHONPATH"] = shim + (os.pathsep + prev if prev else "")
-    if order:
-        # The FULL order, not order[0]: every card stays visible, the preferred one
-        # merely leads.
-        visible = ",".join(str(i) for i in order)
-        env["CUDA_VISIBLE_DEVICES"] = visible
-        env["HIP_VISIBLE_DEVICES"] = visible
+    env.update(shown or {})
     return env
 
 

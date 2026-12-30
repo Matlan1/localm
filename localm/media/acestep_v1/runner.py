@@ -93,7 +93,7 @@ def check_request(request: dict) -> None:
 class V1Runner:
     """One isolated ACE-Step v1 worker. ``loaded_key`` names the checkpoint it holds;
     *worker_job* is the picklable callable the worker runs for each job in place of the
-    engine."""
+    engine. ``card`` is the GPU of the last job of the running worker (``device_index``)."""
 
     def __init__(self, worker_job: Optional[Callable] = None) -> None:
         self.worker_job = worker_job
@@ -103,6 +103,7 @@ class V1Runner:
         self._resp_q = None
         self._cancel = None
         self._survivors: list = []
+        self.card: Optional[int] = None
 
     def is_alive(self) -> bool:
         proc = self._proc
@@ -272,6 +273,7 @@ class V1Runner:
         assert self._req_q is not None and self._cancel is not None
         self._cancel.clear()
         self._req_q.put(("generate", payload))
+        self.card = device_index
         try:
             return self._wait(timeout, on_event, cancel_check)
         except BaseException:
