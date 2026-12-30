@@ -5591,10 +5591,12 @@ def _on_the_runtimes_list(chosen: list) -> Optional[list]:
     """The entries of :func:`gguf_split_devices` for the GPU numbers *chosen* where the reading has
     numbers of its own (:func:`_own_numbering`), from the runtime's list by the id ``gpu_choice`` keeps
     of each. A GPU whose id is not in the list is left out with a warning, [] when none is there; None
-    when one has no such id."""
+    when one has no such id, or its slot has a card of another name now and another slot one of its own."""
     from localm.card_code import nvidia_ids
     from localm.config import load_config
-    kept = (load_config().get("gpu_choice") or {}).get("ids") or {}
+    from localm.runtime_choice import short_card
+    choice = load_config().get("gpu_choice") or {}
+    kept, names = choice.get("ids") or {}, choice.get("names") or {}
     if not all(kept.get(str(n)) for n in chosen):
         return None
     gpus = _registry_gpus(_runtime_device_registry() or [])
@@ -5605,12 +5607,15 @@ def _on_the_runtimes_list(chosen: list) -> Optional[list]:
     for bus, ident in nvidia_ids().items():
         if bus in slot_of:
             slot_of[ident] = slot_of[bus]
+    there = [short_card(str(g.get("description") or g.get("name") or "")) for g in gpus]
     found = {}
     for n in dict.fromkeys(chosen):
         ident = str(kept[str(n)])
         slot = slot_of.get(int(ident[4:], 16) if ident.startswith("pci:") else ident)
         if slot is None:
             logger.warning("the chosen GPU %s (%s) is not on the runtime's list", n, ident)
+        elif ident.startswith("pci:") and there[slot] != names.get(str(n)) in there:
+            return None
         else:
             found[n] = slot
     return [{"slot": s, "index": n, "name": str(gpus[s].get("description") or gpus[s].get("name") or f"GPU {n}"),
