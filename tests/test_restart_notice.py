@@ -95,11 +95,12 @@ def test_the_restart_route_says_it(monkeypatch):
     asked = []
     monkeypatch.setattr(hs, "_request_restart", lambda *a, **kw: asked.append(kw))
     monkeypatch.setattr(hs, "_restart_notice", lambda app, **kw: {"work": "update", "address": None})
-    monkeypatch.setattr(hs, "require_scope", lambda scope: (lambda: None))
+    monkeypatch.setenv("LOCALM_API_KEY", "owner-key-0123456789")
     app = hs.create_app(None)
 
     with TestClient(app, base_url="http://127.0.0.1") as client:
-        said = client.post("/v1/server/restart").json()
+        said = client.post("/v1/server/restart",
+                           headers={"Authorization": "Bearer owner-key-0123456789"}).json()
 
     assert said == {"restarting": True, "wait": {"work": "update", "address": None}}
     assert len(asked) == 1

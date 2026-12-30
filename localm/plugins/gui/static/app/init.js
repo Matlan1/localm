@@ -584,7 +584,7 @@ function _offerReload() {
   if (!panel || panel.querySelector(".reconnect-reload")) return;
   const again = el("button", "reconnect-reset reconnect-reload", t("reconnect.reload"));
   again.type = "button";
-  again.onclick = () => location.reload();
+  again.onclick = () => reloadApp();
   panel.appendChild(again);
 }
 
