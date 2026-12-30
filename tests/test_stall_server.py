@@ -105,3 +105,27 @@ def test_the_report_of_the_run_names_all_three_places(run):
     for func in ("hold_gil_in_a_c_call", "block_the_event_loop", "loop_in_python"):
         assert f"in {func}" in text, (func, text)
     assert [f.read_bytes() for f in files] == before
+
+
+def test_a_switch_to_privacy_mode_stops_the_freeze_trace_of_a_running_server(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({
+        "mode": "log", "keep_diagnostics": False, "update_url": "",
+        "bugreport_upload_url": ""}), encoding="utf-8")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("LOCALM_") and k != "PYTEST_CURRENT_TEST"}
+    env.update(LOCALM_HOME=str(tmp_path), LOCALM_HANG_WATCHDOG_SECS="2",
+               LOCALM_CRASH_WATCHDOG="off", LOCALM_PEER_DETECTION="off",
+               LOCALM_HANG_RECOVERY="surface")
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "tests" / "_freeze_server.py"), str(port), "switch"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=240,
+        encoding="utf-8", errors="replace")
+    said = {row["mode"]: row for row in (
+        json.loads(line) for line in out.stdout.splitlines() if line.startswith("{"))}
+    assert set(said) == {"privacy", "log"}, (out.returncode, out.stdout[-1500:], out.stderr[-3000:])
+    assert said["privacy"]["recorded"] and said["log"]["recorded"], said
+    assert said["privacy"]["written"] == [], said["privacy"]["written"]
+    assert said["log"]["written"], said

@@ -440,7 +440,9 @@ class StallWatch:
     before its first tick. *loop_thread* is the event loop thread's ident.
     *trace_sink*, when given, receives the text of each recorded GIL or system
     stall. *snapshot_file*, when given, returns the path of the file the helper
-    writes its snapshots to while the server is frozen.
+    writes its snapshots to while the server is frozen. *may_write*, when given,
+    is asked with each sign of life; while it answers False the helper writes
+    no snapshot.
     *server_activity*, when given, returns what the server is working on (see
     ``_stall_evidence.render``); it is called on the keeper thread when a stall
     is recorded."""
@@ -451,6 +453,7 @@ class StallWatch:
                  trace_sink: Optional[Callable[[str], None]] = None,
                  snapshot_file: Optional[Callable[[], object]] = None,
                  server_activity: Optional[Callable[[], dict]] = None,
+                 may_write: Optional[Callable[[], bool]] = None,
                  poll: float = 1.0) -> None:
         self.threshold = threshold
         self.poll = poll
@@ -459,7 +462,7 @@ class StallWatch:
         self._trace_sink = trace_sink
         self._server_activity = server_activity
         self._link = HelperLink(threshold=threshold, poll=poll, loop_thread=loop_thread,
-                                file=snapshot_file)
+                                file=snapshot_file, may_write=may_write)
         self._probe = _ev.ScheduleProbe()
         self._gpu = _ev.GpuReader()
         self._samples: collections.deque = collections.deque(maxlen=16)

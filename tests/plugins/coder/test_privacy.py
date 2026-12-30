@@ -484,3 +484,40 @@ def test_ci_follows_the_configured_mode(configured, flag, expected, tmp_path, mo
     mode = _main._resolve_session_config(tmp_path, "m", 40, None, None, None, False, False,
                                          flag, True, None)[4]
     assert mode.value == expected
+
+
+@pytest.mark.parametrize("mode, cleaned", [("privacy", 1), ("log", 0)])
+def test_a_coder_start_that_fails_early_still_cleans_the_history_in_privacy_mode(tmp_path, monkeypatch, mode, cleaned):
+    from click.testing import CliRunner
+    from localm.plugins.coder.cli import _main
+    from localm.plugins.engine import PluginManager
+
+    def no_backend(*args, **kwargs):
+        raise SystemExit(2)
+
+    calls = []
+    monkeypatch.setattr(PluginManager, "is_active", lambda self, name: True)
+    monkeypatch.setattr(_main, "_build_backend", no_backend)
+    monkeypatch.setattr(_main, "clear_shell_history_traces", lambda **kwargs: calls.append(kwargs))
+
+    result = CliRunner().invoke(_main.main, ["--cwd", str(tmp_path), "--mode", mode, "do it"])
+
+    assert result.exit_code == 2, result.output
+    assert len(calls) == cleaned
+    assert all(c == {"task": "do it"} for c in calls)
+
+
+def test_finishing_a_run_closes_the_browser_it_opened(monkeypatch):
+    from unittest.mock import MagicMock
+    from localm.plugins.coder import runner
+    from localm.plugins.coder.tools import browser
+
+    closed = []
+    monkeypatch.setattr(browser, "close_for_owner", closed.append)
+    monkeypatch.setattr(runner, "warn_sensitive_changes", lambda agent: None)
+    agent = MagicMock(job_owner="run-7")
+
+    runner.finish_agent(agent)
+
+    assert closed == ["run-7"]
+    agent.close.assert_called_once()

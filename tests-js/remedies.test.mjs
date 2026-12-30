@@ -432,7 +432,7 @@ test("somebody who may not press the button reads the sentence without it", asyn
   assert.match(scoped.pageText("Network access is off. Turn it on in Settings > Server & network > Network access, "
     + "or run: localm config net_mode ask."), /off\. Only the person who runs this LocaLM can fix this\.$/);
   const shared = (await page("en", ALL, true)).__p;
-  assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no packages\..*"Install dependencies" beside voice/);
+  assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no plugin or model packages\..*"Install dependencies" beside voice/);
   const scopedAndShared = (await page("en", { ...NONE, plugins: true }, true)).__p;
   assert.match(scopedAndShared.pageText(packages), /Only the person who runs this LocaLM can fix this\.$/);
 });
