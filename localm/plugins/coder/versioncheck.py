@@ -361,7 +361,7 @@ def _gcc_errors(output: str) -> list[tuple[int, str]]:
 # comments, outside raw strings, character and string literals and numbers.
 _TRIGRAPHS = {"??=": "#", "??/": "\\", "??'": "^", "??(": "[", "??)": "]", "??!": "|", "??<": "{", "??>": "}", "??-": "~"}
 _LINE_SPLICE = re.compile(r"\\[ \t\f\v]*\r?\n")
-_COMMENT = r"""(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"""
+_COMMENT = r"""(?P<comment>//[^\n]*|/\*(?:.*?\*/|.*))"""
 # A raw string without its end takes the rest of the text (the group "open").
 _RAW = r"""|(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\((?:.*?\)(?P=mark)"|(?P<open>.*)))"""
 _OTHERS = (r"""|(?P<quoted>"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)"""
