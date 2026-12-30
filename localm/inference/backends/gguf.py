@@ -1263,7 +1263,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         #
         # Skipped for a CPU-only load (gpu_layers == 0): nothing is placed on a
         # GPU, and this would otherwise be the first VRAM touch of the process.
-        from localm.discover import GPU_PROBE_OK, list_gpus
+        from localm.discover import (GPU_PROBE_OK, chosen_cards, configured_split_placement,
+                                     default_split_main_gpu, fit_main_gpu, leading_card,
+                                     list_gpus, llama_settings,
+                                     load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
+                                     resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
+                                     single_gpu_index, single_gpu_placement)
 
         def _read_before():
             try:
@@ -1304,12 +1309,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # function-scoped imports so the resolvers stay patchable.
         # wait_for_inflight=True requires running off the event loop.
         from localm.config import load_config
-        from localm.discover import (chosen_cards, configured_split_placement,
-                                     default_split_main_gpu, fit_main_gpu, leading_card,
-                                     llama_settings, native_backend_has_gpu, shown_cards,
-                                     resolve_auto_split_ratios, resolve_gpu_split,
-                                     load_gpu_total as load_gpu_total_of,
-                                     single_gpu_index, single_gpu_placement)
         self._split_fit_note = ""
         self._fit_source_index = {}
         self.load_gpu_index = None
