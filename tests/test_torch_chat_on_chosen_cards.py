@@ -226,6 +226,14 @@ def test_the_part_of_each_card_of_an_exllama_model(cards, tmp_path, shares, free
     assert w._parts(_torch(*free)) == (None if parts is None else pytest.approx(parts, abs=0.01))
 
 
+def test_a_card_that_does_not_answer_stops_no_exllama_model(cards, tmp_path, caplog):
+    cards(9, 9)
+    torch = _torch(9, 9)
+    torch.cuda.mem_get_info.side_effect = RuntimeError("driver gone")
+    assert exl_worker.ExllamaWorker(str(tmp_path), 256, need_bytes=GB)._parts(torch) is None
+    assert "driver gone" in caplog.text
+
+
 def test_the_exllama_process_narrows_itself_before_its_packages(cards, monkeypatch, tmp_path):
     cards(9, 9)
     seen = []

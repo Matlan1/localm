@@ -257,14 +257,20 @@ class ExllamaWorker:
     def _parts(self, torch) -> Optional[list]:
         """GiB each visible card may take (ExLlamaV3's ``use_per_device``): its part of the model by the
         typed shares, without them by what it has free. None, for ExLlamaV3's own filling of one card
-        after the other, with one card and when the parts cannot hold the model."""
+        after the other, with one card, when the parts cannot hold the model and when the free memory
+        of a card cannot be read."""
         count = torch.cuda.device_count()
         if self.device or count < 2 or not self.need_bytes:
             return None
         from localm.card_use import divide
         shares = [c.get("share") for c in self.cards] if len(self.cards) == count else []
         given: Optional[list] = [s for s in shares if s] if shares and all(shares) else None
-        free = [max(0, int(torch.cuda.mem_get_info(i)[0]) - _CARD_RESERVE) for i in range(count)]
+        try:
+            free = [max(0, int(torch.cuda.mem_get_info(i)[0]) - _CARD_RESERVE) for i in range(count)]
+        except Exception as e:  # noqa: BLE001
+            logger.warning("exllama worker: the free memory of a GPU could not be read (%s: %s); the GPUs "
+                           "are filled one after another", type(e).__name__, e)
+            return None
         caps = divide(int(self.need_bytes), free, given, _PART_SPARE + self.need_bytes // 20)
         if caps is None and given:
             logger.warning("exllama worker: gpu_split_ratios are not applied: the shares leave a GPU "
