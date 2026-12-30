@@ -408,6 +408,7 @@ class HFReranker:
         this reranker is no longer the resident one."""
         from localm.inference import load_lease
         from localm.inference.engine import _LOAD_LOCK
+        load_lease.require_card(on_cpu=getattr(self, "device", None) == "cpu", llama=False)
         with load_lease.held(load_lease.lease_keys(device=getattr(self, "device", None)),
                              purpose="restarting a reranker"), \
                 load_lease.bounded(_LOAD_LOCK, what="restarting a reranker"):
@@ -538,9 +539,17 @@ def _get_resident(path: str, purpose: str):
         if (kept := _resident(key)) is not None:
             return kept
     from localm.inference import load_lease
-    lease = load_lease.acquire(
-        load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
-        purpose="loading a reranker")
+    load_lease.require_card(on_cpu=emb._explicit_embedder_gpu_layers(load_config()) == 0, llama=not hf_folder)
+    with _LOCK:
+        moving = _RERANKER if _RERANKER_KEY == key else None
+    try:
+        lease = load_lease.acquire(
+            load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
+            purpose="loading a reranker", timeout=0 if moving is not None else None)
+    except load_lease.LoadBusyError:
+        if moving is not None:
+            return moving       # it moves with a later call
+        raise
     try:
         from localm import card_use
         chosen = None if emb._explicit_embedder_gpu_layers(load_config()) == 0 else card_use.choice()

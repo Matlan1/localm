@@ -318,7 +318,13 @@ def make_backend_facade(package: str, comfy_ref: SimpleNamespace,
         return bool(getattr(resolve(s), capability, False))
 
     def ensure_available(s: dict, *args, **kwargs) -> tuple[bool, str]:
-        return resolve(s).ensure_available(s, *args, **kwargs)
+        impl = resolve(s)
+        if not getattr(impl, "NEEDS_COMFY_SERVER", False):
+            from localm.discover import missing_cards_refusal
+            refused = missing_cards_refusal()
+            if refused:
+                return False, refused
+        return impl.ensure_available(s, *args, **kwargs)
 
     def free_vram(s: dict, *args, **kwargs) -> bool:
         return resolve(s).free_vram(s, *args, **kwargs)

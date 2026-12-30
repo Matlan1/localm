@@ -1140,10 +1140,14 @@ def _handover_exit(job: Any) -> None:
             _handover_cv.notify_all()
 
 
-def media_jobs_in_flight() -> int:
-    """How many media jobs of this process are running (:func:`media_handover_job`)."""
+_this_thread = threading.local()     # .job: this thread runs a media job
+
+
+def other_media_jobs() -> int:
+    """How many media jobs of this process are running (:func:`media_handover_job`) beside the one of
+    this thread, if it runs one."""
     with _handover_cv:
-        return _handover_jobs
+        return _handover_jobs - bool(getattr(_this_thread, "job", False))
 
 
 def media_handover_job(fn: Callable[[Any], Any]) -> Callable[[Any], Any]:
@@ -1155,9 +1159,11 @@ def media_handover_job(fn: Callable[[Any], Any]) -> Callable[[Any], Any]:
     def wrapper(job: Any) -> Any:
         if not _handover_enter(job):
             return False
+        _this_thread.job = True
         try:
             return fn(job)
         finally:
+            _this_thread.job = False
             _handover_exit(job)
     return wrapper
 

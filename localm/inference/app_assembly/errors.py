@@ -96,11 +96,12 @@ def add_config_read_slow_answer(app: FastAPI) -> None:
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    """Install the eight handlers. The response of each is pinned by
+    """Install the nine handlers. The response of each is pinned by
     tests/test_create_app_characterization.py, the load-busy 503 by
     tests/test_load_lease.py, and the slow-read 503 by
     tests/test_config_reads_off_the_loop.py."""
     from localm.config import ConfigLockTimeout, ConfigReadSlow
+    from localm.inference.backends.base import ChosenCardMissingError
     from localm.inference.load_lease import LoadBusyError
     from localm.memory import FactTooLong
     from localm.storekit import StoreFileBusy
@@ -108,6 +109,12 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConfigReadSlow)
     async def _config_read_slow(request, exc):  # noqa: ANN001 - framework signature
         return read_slow_response(request.method, request.url.path, exc)
+
+    @app.exception_handler(ChosenCardMissingError)
+    async def _chosen_card_missing(request, exc):  # noqa: ANN001 - framework signature
+        from localm import livefeed
+        livefeed.kick("load notice")
+        return JSONResponse(status_code=409, content=error_body(request.url.path, 409, str(exc)))
 
     @app.exception_handler(LoadBusyError)
     async def _load_busy(request, exc):  # noqa: ANN001 - framework signature

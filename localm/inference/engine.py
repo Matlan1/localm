@@ -493,14 +493,12 @@ def describe_gpu_placement(placement: dict) -> str:
     return text
 
 
-def _card_choice(args: dict) -> Optional[tuple]:
-    """``card_use.choice()``, None for backend arguments *args* that name the CPU or a card."""
-    from localm import card_use
-    device = args.get("device")
-    if args.get("n_gpu_layers") == 0 or (
-            isinstance(device, str) and device.strip().lower() not in ("", "auto", "cuda")):
-        return None
-    return card_use.choice()
+def _uses_choice(engine) -> bool:
+    """Whether *engine* goes on the graphics cards the person chose: not on the CPU, by its arguments or
+    by the layers its backend puts on a GPU, and not on a card its arguments name."""
+    device = (getattr(engine, "_backend_args", None) or {}).get("device")
+    return (getattr(getattr(engine, "_backend", None), "n_gpu_layers", None) != 0
+            and str(device or "").strip().lower() in ("", "auto", "cuda"))
 
 
 class Engine:
@@ -610,10 +608,18 @@ class Engine:
         return load_lease.lease_keys(device=args.get("device"),
                                      n_gpu_layers=args.get("n_gpu_layers"))
 
+    def require_card(self) -> None:
+        """``load_lease.require_card`` for this engine's next load, when it goes on the chosen cards."""
+        from localm.inference import load_lease
+        load_lease.require_card(on_cpu=not _uses_choice(self),
+                                llama=isinstance(getattr(self._backend, "n_gpu_layers", None), int))
+
     def _load_guard(self):
         """The GPU load lease, then the load lock, each waited for at most
-        ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it."""
+        ``load_lease.LOAD_WAIT_TIMEOUT_S``; raises ``LoadBusyError`` past it, and first
+        ``ChosenCardMissingError`` (:meth:`require_card`)."""
         from localm.inference import load_lease
+        self.require_card()
         if not hasattr(self, "_load_lock"):
             self._load_lock = _LOAD_LOCK
         return load_lease.load_guard(self._load_lock, self._lease_keys(),
@@ -635,8 +641,8 @@ class Engine:
         """Whether the person chose other cards since this model was loaded and no request beyond
         *own* holds it, so that its next use loads it there. Reads the settings only."""
         from localm import card_use
-        return (self.loaded and getattr(self, "active_requests", 0) <= own
-                and card_use.moved(self.loaded_choice))
+        return (self.loaded and card_use.moved(self.loaded_choice)
+                and getattr(self, "active_requests", 0) <= own)
 
     def _kept_load(self, body: Callable[[], None]) -> None:
         """Run *body*, a load of this model made under the load guard, and keep its
@@ -645,7 +651,8 @@ class Engine:
         live feed."""
         self.loading = True
         before = self._notice_parts()
-        chosen = _card_choice(getattr(self, "_backend_args", None) or {})
+        from localm import card_use
+        chosen = card_use.choice()
         try:
             body()
         except ModelLoadCancelled:
@@ -654,7 +661,7 @@ class Engine:
             self._note_failed_load(exc, self._failed_load_fingerprint(before))
             raise
         else:
-            self.loaded_choice = chosen
+            self.loaded_choice = chosen if _uses_choice(self) else None
             load_notices.loaded(self.display_name)
         finally:
             self.loading = False
