@@ -17,8 +17,8 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import (_ARCHIVES, _ONLY_KEYS, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
-                      only_for_owner, opened_block, senders, tidy_left_out, with_only_keys)
+from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
+                      only_for_owner, opened_block, senders, tidy_left_out)
 
 # What a key other than the owner's gets of a document: no hash, size or time.
 _OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
@@ -37,10 +37,6 @@ class _CollectionIntrospection:
             ...
 
         def hidden_from(self, sender: Optional[str]) -> set:
-            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
-            ...
-
-        def told_only_keys(self) -> dict:
             """Provided by ``_CollectionLeftOut`` (leftout.py)."""
             ...
 
@@ -109,8 +105,6 @@ class _CollectionIntrospection:
             # legitimately absent).
             "vector_degrade_reason": self.vector_degrade_reason,
             "vector_dim": self._vec_dim,
-            # Of a closed collection: the keys that may use it besides the owner.
-            **self.told_only_keys(),
         }
 
     def vector_dim(self) -> Optional[int]:
@@ -162,7 +156,6 @@ class _CollectionIntrospection:
                 "n_missing": stats["n_missing"] - sum(1 for d in kept_back if d.get("missing")),
                 "n_chunks": stats["n_chunks"] - sum(d.get("chunks") or 0 for d in kept_back),
                 "n_roots": len(cls._folders_for(meta, sender))}
-        told.pop("only_keys", None)
         if opened:
             told.update(created=opened["at"], name=opened["name"], corrupt=False,
                         chunks_bad_lines=0, vector_degrade_reason=None)
@@ -183,15 +176,17 @@ class _CollectionIntrospection:
 
     @classmethod
     def is_there_for(cls, name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
-        """``is_shown_to(sender)`` of the collection *name* from meta.json alone, and False
-        while it is being closed to that key. When it cannot be read: True for an open
-        collection, False for a closed one."""
+        """``is_shown_to(sender)`` of the collection *name* without loading it; True for a name
+        no collection can have, and what ``may_use`` says when its meta.json cannot be read."""
         if sender is None:
             return True
+        try:
+            name = _st._own_name(name, base)
+        except ValueError:
+            return True
         found = cls._peek_meta(name, base)
-        if found is None:
-            return not _st.is_closed(name, base)
-        return not _st.is_closing_to(name, sender, base) and _CollectionLeftOut._shown_in(found[2], sender)
+        return _st.may_use(name, sender, base) and (
+            found is None or _CollectionLeftOut._shown_in(found[2], sender))
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
@@ -240,7 +235,7 @@ class _CollectionIntrospection:
             return None
         if not isinstance(meta, dict):
             return None
-        return checked_name, coll_dir, with_only_keys(meta, coll_dir)
+        return checked_name, coll_dir, meta
 
     @classmethod
     def _stats_from_meta(cls, checked_name: str, coll_dir: Path,
@@ -278,7 +273,6 @@ class _CollectionIntrospection:
             # Absent when the cache does not carry this field; the collection
             # then falls back to the cold load-and-backfill path below once.
             "vector_dim": cache.get("vector_dim"),
-            **({"only_keys": meta[_ONLY_KEYS]} if _ONLY_KEYS in meta else {}),
         }
 
     @classmethod
@@ -303,6 +297,8 @@ class _CollectionIntrospection:
         if found is None:
             return None
         checked_name, coll_dir, meta = found
+        if not _st.may_use(checked_name, sender, base):
+            return {}
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
         if stats and sender is not None and _CollectionLeftOut._hidden_in(meta, ""):
             others = meta[_STATS_CACHE_KEY].get("others")

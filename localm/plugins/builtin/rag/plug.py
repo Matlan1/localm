@@ -901,14 +901,14 @@ def _job_progress(job, coll):
     numbers in a single call - rather than a second, independent computation here
     that could drift from the line a viewer reads.
 
-    Raises ``jobmanager.JobCancelled`` once the job was cancelled, or the collection *coll*
-    is being closed to the key it was started with, which ends the
+    Raises ``jobmanager.JobCancelled`` once the job was cancelled, or the key it was
+    started with may not use the collection *coll* any more, which ends the
     run: an index being written is finished first, otherwise nothing of the run is
     saved."""
-    from localm.rag.store import is_closing_to
+    from localm.rag.store import may_use
 
     def _cb(text: str, *, phase=None, done=None, total=None, unit=None) -> None:
-        if is_closing_to(coll.name, coll.for_key):
+        if not may_use(coll.name, coll.for_key):
             job.cancel()
         job.raise_if_cancelled()
         if text:
@@ -1047,7 +1047,7 @@ async def rag_collections(request: Request):
     from localm import auth, scopes
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
-    from localm.rag.store import is_closing_to
+    from localm.rag.store import only_keys
     from localm.inference.http_server import effective_rag_roots
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
@@ -1068,7 +1068,7 @@ async def rag_collections(request: Request):
                      for coll in [Collection.load_and_maybe_backfill(n)]})
         peeked.update(fresh)
     if not owner:
-        names = [n for n in names if peeked[n] and not is_closing_to(n, sender)]
+        names = [n for n in names if peeked[n]]
         names.sort(key=lambda n: peeked[n]["name"])
         for n in names:
             del peeked[n]["docs"]
@@ -1081,7 +1081,7 @@ async def rag_collections(request: Request):
     for n in names:
         peeked[n]["dim_mismatch"] = _dim_mismatch(peeked[n], active_dim)
         if owner:
-            peeked[n].update(_access(peeked[n].pop("only_keys", None), keys))
+            peeked[n].update(_access(only_keys(n), keys))
     return {"collections": [peeked[n] for n in names]}
 
 
@@ -1138,7 +1138,8 @@ async def rag_detail(name: str, request: Request):
     if sender is not None:
         peeked["name"] = name
     else:
-        peeked.update(_access(peeked.pop("only_keys", None), auth.keys_for(scopes.RAG_SEARCH)))
+        from localm.rag.store import only_keys
+        peeked.update(_access(only_keys(peeked["name"]), auth.keys_for(scopes.RAG_SEARCH)))
     # Best-effort, never a load.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
@@ -1170,19 +1171,20 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
     import localm.inference.http_server as _hs
     from localm import auth, scopes
     from localm.rag import set_access
+    from localm.rag.store import only_keys
     if not _hs.caller_is_operator(request):
         raise HTTPException(403, "Only the owner sets who may use a collection.")
-    _get_collection_unloaded(name)
+    name = _get_collection_unloaded(name).name
     keys = auth.keys_for(scopes.RAG_SEARCH)
-    if unknown := set(req.keys) - {k["id"] for k in keys.values()}:
+    held = only_keys(name) or ()
+    if unknown := set(req.keys) - {k["id"] for h, k in keys.items() if k["holds"] or h in held}:
         raise HTTPException(400, f"No key with Knowledge has this id: {', '.join(sorted(unknown))}")
     only = None if req.who == "all" else [h for h, k in keys.items() if req.who == "keys" and k["id"] in req.keys]
     try:
         await _write_off_loop(lambda: set_access(name, only))
     except OSError as e:
-        raise HTTPException(409, f"Nothing was changed for '{name}': its folder could not be moved, "
-                                 f"another program may have one of its files open ({e.strerror or e}).") from e
-    return _access(only, keys)
+        raise HTTPException(409, f"Nothing was changed for '{name}': the choice could not be saved ({e.strerror or e}).") from e
+    return _access(only_keys(name), keys)
 
 
 @_add_router.delete("/api/rag/collections/{name}")

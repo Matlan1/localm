@@ -176,16 +176,15 @@ Every key with a right to Knowledge can use every collection, also a new one. Yo
 
 - **All keys with access to Knowledge**
 - **Only me**
-- **Selected keys only**: all are ticked first, and you take out the others
+- **Selected keys only**, and tick them
 
 The choice is there when you have such a key. In a terminal it is `localm rag access NAME` with `--everyone`, `--only-me` or
 `--key KEYNAME`.
 
 The collection stays hidden from all other keys: in the list, a search, a chat, the coder and a scheduled job. This holds at
-once. What such a key is adding right now stops at its next step, and text that is already in a chat stays there. While something
-of yours is still being added, LocaLM waits for it a moment, and says so if the collection could not be closed. If a key wants to make a
+once. What such a key is adding right now stops at its next step, and text that is already in a chat stays there. If a key wants to make a
 collection with that name, it is told that the name is not available. A key you make later gets such a collection only when you
-tick it, and if its file is damaged, only you can use it.
+tick it, and if the file that says who may use it is damaged, only you can.
 
 Two kinds of keys reach every collection: those with `admin`, and those with `coder:full`, which can read every file on this
 computer through commands.

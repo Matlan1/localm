@@ -880,7 +880,7 @@ def _run_rag(job: Job) -> str:
     Privacy: a collection is explicit user data and is written in every session
     mode; this path adds no session trace of its own."""
     from localm.rag import Collection, CollectionLockedError, NotThere
-    from localm.rag.store import indexing_policy, is_closing_to
+    from localm.rag.store import indexing_policy, may_use
 
     name = (job.collection or "").strip()
     if not name:
@@ -917,7 +917,7 @@ def _run_rag(job: Job) -> str:
     def _progress(t, **_) -> None:
         if live is not None:
             live.raise_if_ended()
-        if is_closing_to(coll.name, sender):
+        if not may_use(coll.name, sender):
             raise JobRefused(none)
         lines.append(t)
 

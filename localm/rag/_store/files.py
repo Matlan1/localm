@@ -17,7 +17,7 @@ from localm.rag import store as _st
 from .cache import (_COLLECTION_CACHE, _Snapshot, _cache_key, _copy_json,
                     _files_changing, _freeze_snapshot)
 from .commit import StagedSave, finish_save, read_current
-from .leftout import tidy_left_out, with_only_keys
+from .leftout import tidy_left_out
 from .sidecar import _REJECTED_VECTORS
 from .types import ProgressFn
 from .vecfile import (counted_vectors_json_pieces, load_vectors_json,
@@ -123,7 +123,6 @@ class _CollectionFiles:
         self.corrupt = False
         self.chunks_bad_lines = 0
         meta_corrupt = self._read_meta()
-        self._meta = with_only_keys(self._meta, self.dir)
         self._read_chunks()
         self._read_vectors()
         self._bm25 = None

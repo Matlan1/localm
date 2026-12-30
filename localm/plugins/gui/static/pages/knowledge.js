@@ -1283,7 +1283,7 @@ function paintAccess(box, name, access, pick = access.who) {
       refreshKnowledgePage();
     } catch (e) {
       toast(t("knowledge.access.failed", { message: e.message }), true);
-      if (box.isConnected) kbInfoModal(name);
+      if (box.isConnected && $("modal").style.display !== "none") kbInfoModal(name);
       return;
     }
     if (now) paintAccess(box, name, now, who);

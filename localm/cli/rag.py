@@ -286,6 +286,7 @@ def rag_list():
     from .. import auth, scopes
     from ..rag import Collection, collection_names
     from ..rag._store.indexing import count_noun
+    from ..rag.store import only_keys
     console = Console()
     names = collection_names()
     if not names:
@@ -294,13 +295,13 @@ def rag_list():
         return
     keys = auth.keys_for(scopes.RAG_SEARCH)
     for n in names:
-        s = Collection(n, cache=False).stats()
+        s, only = Collection(n, cache=False).stats(), only_keys(n)
         retrieval = "hybrid" if s["has_vectors"] else "BM25"
         marker = ("  [yellow](corrupt index - run 'localm rag repair')[/yellow]"
                   if s.get("corrupt") else "")
         console.print(f"[cyan]{escape(n)}[/cyan]  {count_noun(s['n_docs'], 'doc')} · "
                       f"{count_noun(s['n_chunks'], 'chunk')} · {retrieval}"
-                      f"{'' if 'only_keys' not in s else ' · ' + escape(_who(s['only_keys'], keys))}{marker}")
+                      f"{'' if only is None else ' · ' + escape(_who(only, keys))}{marker}")
 
 
 def _who(only_keys, keys: dict) -> str:
@@ -323,6 +324,7 @@ def rag_access(collection, everyone, only_me, names):
 
     from .. import auth, scopes
     from ..rag import Collection, set_access
+    from ..rag.store import only_keys
     console = Console()
     if everyone + only_me + bool(names) > 1:
         raise click.UsageError("Use one of --everyone, --only-me and --key.")
@@ -340,12 +342,11 @@ def rag_access(collection, everyone, only_me, names):
         _require_collection(console, coll, collection)
         try:
             if everyone or only_me or names:
-                set_access(collection, None if everyone else only, on_wait=lambda t: console.print(f"  [dim]{escape(t)}[/dim]"))
+                set_access(collection, None if everyone else only)
         except OSError as e:
-            console.print(f"[red]Nothing was changed: the folder of '{escape(collection)}' could not be moved, "
-                          f"another program may have one of its files open ({escape(str(e))}).[/red]")
+            console.print(f"[red]Nothing was changed: the choice could not be saved ({escape(str(e))}).[/red]")
             sys.exit(1)
-        console.print(escape(f"{collection}: {_who(Collection(collection, cache=False).stats().get('only_keys'), keys)}"))
+        console.print(escape(f"{collection}: {_who(only_keys(coll.name), keys)}"))
 
 
 
