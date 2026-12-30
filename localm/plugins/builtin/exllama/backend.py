@@ -252,7 +252,7 @@ class ExllamaBackend(BaseBackend):
         meta = self._runner.spawn_and_load(
             {"model_path": self.model_path, "fmt": self._fmt,
              "cache_tokens": cache_tokens, "device": self._device,
-             "cards": cards, "cards_env": env, "need_bytes": self.full_offload_vram_bytes(),
+             "cards": cards, "cards_env": env,
              "packages": str(folder) if (folder := packages_folder()) else None},
             timeout=HFBackend._load_timeout_seconds())
         capacity = meta.get("context_capacity") or cache_tokens
