@@ -1323,12 +1323,16 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             gpu_devices = [{"slot": d.device.slot, "index": d.device.index, "device_id": d.device.device_id,
                             "own_number": d.device.own_number, "units": d.units} for d in placed]
             self._fit_source_index = {d.device.slot: d.device.index for d in placed}
-            # The vision projector's GPU: the configured main_gpu_index when the
-            # placement uses it, else the placed GPU with the most memory left.
+            # The vision projector's GPU: the one it was planned on, without a projector
+            # the configured main_gpu_index when the placement uses it, else the
+            # placed GPU with the most memory left.
+            planned_on = gpu_placement.projector
             chosen_main = load_config().get("main_gpu_index")
             main_slot = next((d.device.slot for d in placed
                               if d.device.index == chosen_main), None)
-            if main_slot is None:
+            if planned_on is not None:
+                main_slot = planned_on.slot
+            elif main_slot is None:
                 main_slot = max(placed, key=lambda d: d.device.free - d.need).device.slot
         elif gpu_layers != 0 and gpu_placement is None:
             # One chosen card, or a model whose layer sizes are not known: the cards themselves,

@@ -2762,6 +2762,34 @@ class TestUnloadPolicy:
         assert res["free_mb"] == (10 * GB - NEED) // MB
         assert a.loaded and not b.loaded
 
+    @pytest.mark.parametrize("policy, cap, asks", [("never", None, False), ("ask", None, False), ("ask", 1, True)])
+    def test_a_model_on_other_cards_is_named_only_for_the_number_of_models(self, monkeypatch, policy, cap, asks):
+        a, b, env = self._setup(monkeypatch, policy)
+        monkeypatch.setattr(hs.residency, "on_other_cards", lambda engines: frozenset({"model-a"}))
+        monkeypatch.setattr(hs.residency, "resident_cap", lambda cfg=None: cap)
+
+        res = self._switch(env)
+
+        assert (res.get("unloaded") == ["model-a"]) is asks and a.loaded and a.unload_calls == 0
+
+    def test_both_reasons_are_named_in_one_question(self, monkeypatch):
+        import localm.config as cfg
+        real = cfg.load_config
+        monkeypatch.setattr("localm.config.load_config",
+                            lambda *a, **k: {**real(*a, **k), "unload_for_room": "ask"})
+        here, elsewhere, new = (GatedEngine(n) for n in ("here", "elsewhere", "model-b"))
+        env = _install(monkeypatch, {"here": here, "elsewhere": elsewhere, "model-b": new},
+                       reading=lambda: {"total": 10 * GB, "free": 1 * GB if here.loaded else 10 * GB})
+        _seat("elsewhere", elsewhere)
+        _seat("here", here, active=True)
+        monkeypatch.setattr(hs.residency, "on_other_cards", lambda engines: frozenset({"elsewhere"}))
+        monkeypatch.setattr(hs.residency, "resident_cap", lambda cfg=None: 2)
+        monkeypatch.setattr(hs, "_resident_vram_hold", lambda engine: 9 * GB)
+
+        res = self._switch(env)
+
+        assert res["reason"] == "unload_ask" and res["unloaded"] == ["here", "elsewhere"]
+
     def test_never_with_keep_others_loads_beside(self, monkeypatch):
         a, b, env = self._setup(monkeypatch, "never")
 

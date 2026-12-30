@@ -521,6 +521,8 @@ class Engine:
     context_grow_failed: Optional[int] = None
     # The cards chosen when the model was loaded (card_use.choice), None where it uses none of them.
     loaded_choice: Optional[tuple] = None
+    # False when the chosen cards could not be matched for the load, so that it may lie on others too.
+    placed_by_choice = True
     # The choice this model was not moved for, though it is not the one it was loaded for.
     move_refused: Optional[tuple] = None
 
@@ -716,6 +718,7 @@ class Engine:
             self.loaded_choice = (chosen if _uses_choice(device, getattr(self._backend, "n_gpu_layers", None))
                                   else None)
             self.move_refused = None
+            self.placed_by_choice = not getattr(self._backend, "_gpu_placement_unmatched", False)
             load_notices.loaded(self.display_name)
         finally:
             self.loading = False

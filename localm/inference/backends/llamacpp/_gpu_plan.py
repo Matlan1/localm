@@ -20,7 +20,7 @@ Pure functions only: no probing, no native calls.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence
 
 
@@ -32,7 +32,8 @@ class PlanDevice:
     ``index`` the GPU number the user sees (``localm gpus``, the GUI),
     ``device_id`` its PCI bus id when the runtime reports one. ``free`` and
     ``total`` are bytes. ``ratio`` is a pinned split ratio, None for an
-    automatic share. ``own_number``: ``index`` is not its number in CUDA or HIP."""
+    automatic share. ``own_number``: ``index`` is not its number in CUDA or HIP. ``held`` are the
+    bytes of ``free`` that go to the projector, on the device that gets it."""
     slot: int
     index: int
     name: str
@@ -41,6 +42,7 @@ class PlanDevice:
     device_id: Optional[str] = None
     ratio: Optional[float] = None
     own_number: bool = False
+    held: int = 0
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,8 @@ class ModelUnits:
     ``kv_per_token[il]`` is the KV bytes one more token of context adds to the
     layer. ``output_bytes`` is the output layer's weights and ``logits_bytes``
     the logits of one batch, both on the output device. ``reserve_bytes`` is
-    charged to every device that is used (driver context and compute buffer)
+    charged to every device that is used (driver context and compute buffer),
+    ``projector_bytes`` to the one that also gets the vision or audio projector,
     and ``spread_bytes`` (a draft model split the same way) is shared among
     them by the units they hold."""
     layer_bytes: Sequence[int]
@@ -65,6 +68,7 @@ class ModelUnits:
     logits_bytes: int
     reserve_bytes: int
     spread_bytes: int = 0
+    projector_bytes: int = 0
 
     @property
     def n_layer(self) -> int:
@@ -91,7 +95,7 @@ class DeviceLoad:
 
     @property
     def need(self) -> int:
-        return self.weights + self.kv + self.output_bytes + self.logits + self.reserve
+        return self.weights + self.kv + self.output_bytes + self.logits + self.reserve + self.device.held
 
     @property
     def fits(self) -> bool:
@@ -106,7 +110,8 @@ class Placement:
     receives them (the output device last). ``n_gpu_layers`` is the value for
     llama.cpp (the number of units on GPUs, ``n_layer + 1`` for every one),
     ``n_cpu_moe`` how many leading blocks keep their routed experts in system
-    RAM, ``fits`` whether every device holds its charge."""
+    RAM, ``fits`` whether every device holds its charge. ``projector`` is the device that gets
+    the projector, None without one; it may hold no unit."""
     loads: list[DeviceLoad]
     n_gpu_layers: int
     n_cpu_moe: int
@@ -116,6 +121,10 @@ class Placement:
     @property
     def full_offload(self) -> bool:
         return self.n_gpu_layers >= self.n_layer + 1
+
+    @property
+    def projector(self) -> Optional[PlanDevice]:
+        return next((ld.device for ld in self.loads if ld.device.held), None)
 
     @property
     def tensor_split(self) -> list[int]:
@@ -201,7 +210,7 @@ def _rooms(ordered: Sequence[PlanDevice], units: ModelUnits) -> list[int]:
     """Bytes each device can give to units: free memory less the reserve and
     its share of *spread_bytes* (charged as if every device were used)."""
     spread = -(-int(units.spread_bytes) // max(1, len(ordered)))
-    return [d.free - int(units.reserve_bytes) - spread for d in ordered]
+    return [d.free - d.held - int(units.reserve_bytes) - spread for d in ordered]
 
 
 def _pack(gpu_units: list, rooms: Sequence[int], fill: float) -> Optional[list[int]]:
@@ -272,7 +281,39 @@ def _fit(devices: Sequence[PlanDevice], units: ModelUnits, n_cpu_moe: int,
 
 def plan_placement(devices: Sequence[PlanDevice], units: ModelUnits, *,
                    n_gpu_layers: Optional[int] = None,
-                   n_cpu_moe: Optional[int] = None) -> Placement:
+                   n_cpu_moe: Optional[int] = None,
+                   projector_on: Optional[int] = None) -> Placement:
+    """:func:`_plan` with the projector of *units*, if any, on one of the devices: the one that leaves
+    the best placement (it fits, the most units on GPUs, the fewest experts in system RAM), among equal
+    ones the ``index`` *projector_on*, else the most room on the fullest device. A device without room
+    for a unit beside the projector holds it alone, as the first of ``loads``. Where no device has room
+    for it, each is charged with it."""
+    def plan(at: Optional[PlanDevice] = None) -> Placement:
+        held = [replace(d, held=int(units.projector_bytes)) if d is at else d for d in devices]
+        plan = _plan(held, units, n_gpu_layers=n_gpu_layers, n_cpu_moe=n_cpu_moe)
+        if at is not None and plan.loads and plan.projector is None:
+            alone = DeviceLoad(replace(at, held=int(units.projector_bytes)), reserve=int(units.reserve_bytes))
+            if alone.fits:
+                return replace(plan, loads=[alone, *plan.loads])
+        return plan
+
+    def worth(p: Placement) -> tuple:
+        return (p.fits, p.n_gpu_layers, -p.n_cpu_moe,
+                min(((ld.device.free - ld.need) / max(1, ld.device.free) for ld in p.loads), default=0.0))
+    if units.projector_bytes <= 0:
+        return plan()
+    tried = [p for p in map(plan, devices) if p.projector is not None]
+    if not tried:
+        return _plan([replace(d, held=int(units.projector_bytes)) for d in devices], units,
+                     n_gpu_layers=n_gpu_layers, n_cpu_moe=n_cpu_moe)
+    best = max(tried, key=worth)
+    return next((p for p in tried if p.projector is not None and p.projector.index == projector_on
+                 and worth(p)[:3] == worth(best)[:3]), best)
+
+
+def _plan(devices: Sequence[PlanDevice], units: ModelUnits, *,
+          n_gpu_layers: Optional[int] = None,
+          n_cpu_moe: Optional[int] = None) -> Placement:
     """Place a model over *devices* (two or more), in their order: the first
     device gets the first units placed on a GPU.
 
@@ -325,8 +366,7 @@ def _spread(devices: Sequence[PlanDevice], units: ModelUnits, n_cpu_moe: int,
     """The units spread over every device by free memory, fit or not."""
     ordered = _order(devices)
     gpu_units = _gpu_units(units, n_cpu_moe, n_gpu_layers)
-    pinned = [PlanDevice(d.slot, d.index, d.name, d.free, d.total, d.device_id,
-                         ratio=float(max(1, d.free)), own_number=d.own_number) for d in ordered]
+    pinned = [replace(d, ratio=float(max(1, d.free))) for d in ordered]
     counts = _pack_ratios(gpu_units, pinned)
     loads = _charge(ordered, counts, gpu_units, units)
     return Placement(loads, len(gpu_units), n_cpu_moe, units.n_layer,

@@ -7,7 +7,6 @@ The model and the projector are real GGUF files built byte by byte; the
 sizing runs for real against them and only the VRAM readings are patched.
 """
 
-import dataclasses
 import os
 from unittest.mock import patch
 
@@ -170,41 +169,32 @@ def _devices(*frees):
             for i, f in enumerate(frees)]
 
 
-def test_a_load_over_two_gpus_charges_the_whole_projector_to_each_device(tmp_path):
+def test_a_load_over_two_gpus_charges_the_projector_to_one_device(tmp_path):
     from localm.inference.backends.llamacpp._gpu_plan import plan_placement
     model, projector = _two_gpu_model(tmp_path), _projector(tmp_path)
     plain, vision = _units(model), _units(model, projector)
     assert vision.spread_bytes == plain.spread_bytes
-    assert vision.reserve_bytes == plain.reserve_bytes + _charge(projector)
+    assert (vision.reserve_bytes, plain.projector_bytes) == (plain.reserve_bytes, 0)
+    assert vision.projector_bytes == _charge(projector)
     plan = plan_placement(_devices(10**7, 10**7), vision,
                           n_gpu_layers=vision.n_layer + 1, n_cpu_moe=0)
     assert len(plan.loads) == 2
-    assert all(d.reserve == OVERHEAD + _charge(projector) for d in plan.loads)
+    assert all(d.reserve == OVERHEAD for d in plan.loads)
+    assert sorted(d.device.held for d in plan.loads) == [0, _charge(projector)]
+    assert plan.need == sum(d.weights + d.kv + d.output_bytes + d.logits + OVERHEAD for d in plan.loads) + _charge(projector)
 
 
-def test_a_placement_never_leaves_a_device_short_of_the_projector(tmp_path):
+def test_layers_that_fit_beside_one_projector_all_go_on_the_gpus(tmp_path):
     from localm.inference.backends.llamacpp._gpu_plan import plan_placement
     units = _units(_two_gpu_model(tmp_path), _projector(tmp_path))
-    # Every layer fits the two devices with half the projector on each, but not
-    # with the whole projector on each of them.
-    charge = _charge_of(units)
     unit_bytes = [w + kv for w, kv in zip(units.layer_bytes, units.layer_kv, strict=True)]
     unit_bytes.append(units.output_bytes + units.logits_bytes)
-    total, largest = sum(unit_bytes), max(unit_bytes)
-    assert largest < charge // 2
-    free = (total + 2 * OVERHEAD + charge) // 2 + largest
-    assert 2 * free < total + 2 * (OVERHEAD + charge)
-    halves = plan_placement(_devices(free, free), dataclasses.replace(
-        units, reserve_bytes=OVERHEAD + charge // 2))
-    assert halves.full_offload and halves.fits
+    total, charge = sum(unit_bytes), units.projector_bytes
+    free = (total + 2 * OVERHEAD + charge) // 2 + max(unit_bytes)
+    assert 2 * free < total + 2 * (OVERHEAD + charge), "not with the projector on each of them"
     plan = plan_placement(_devices(free, free), units)
-    assert plan.fits and plan.loads and not plan.full_offload
+    assert plan.fits and plan.full_offload and plan.projector is not None
     assert all(d.need <= d.device.free for d in plan.loads)
-    assert all(d.reserve >= _charge_of(units) for d in plan.loads)
-
-
-def _charge_of(units) -> int:
-    return units.reserve_bytes - OVERHEAD
 
 
 def test_the_implicit_split_fit_charges_the_whole_projector_to_each_device(tmp_path):

@@ -46,17 +46,35 @@ def entered() -> bool:
 
 def choice() -> tuple:
     """The cards the person chose, as the settings have them now, to compare a running engine with:
-    ``("split", cards, shares)``, without ticked cards ``("main", card)``, () for none. A card is its id
-    where ``gpu_choice`` keeps one, else its number."""
+    ``("split", cards, shares)``, without ticked cards ``("main", card)``, () for none. A card is its
+    number, or ``(number, id)`` where ``gpu_choice`` keeps an id of it."""
     from localm.config import load_config
     cfg = load_config()
     kept = cfg.get("gpu_choice")
     ids = kept.get("ids") if isinstance(kept, dict) else None
     ids = ids if isinstance(ids, dict) else {}
+
+    def card(number: int) -> object:
+        return (number, ids[str(number)]) if ids.get(str(number)) else number
     split, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
     if isinstance(split, list) and split:
-        return ("split", tuple(ids.get(str(n), n) for n in split), tuple(cfg.get("gpu_split_ratios") or ()))
-    return () if main is None else ("main", ids.get(str(main), main))
+        return ("split", tuple(card(n) for n in split), tuple(cfg.get("gpu_split_ratios") or ()))
+    return () if main is None else ("main", card(main))
+
+
+def _same_card(a: object, b: object) -> bool:
+    """Whether *a* and *b*, cards of a :func:`choice`, are one card: by their ids when both have one of the
+    same kind (a UUID, a slot), else by their numbers. A reading that leaves out the ids changes no card."""
+    (one, its), (two, other) = ((x if isinstance(x, tuple) else (x, "")) for x in (a, b))
+    return its == other if its and other and its[:4] == other[:4] else one == two
+
+
+def _same_choice(a: tuple, b: tuple) -> bool:
+    if a[:1] != b[:1] or a[2:] != b[2:]:
+        return False
+    if a[:1] != ("split",):
+        return a[1:] == b[1:] or (bool(a[1:]) and bool(b[1:]) and _same_card(a[1], b[1]))
+    return len(a[1]) == len(b[1]) and all(map(_same_card, a[1], b[1]))
 
 
 def moved(since: object) -> bool:
@@ -66,10 +84,17 @@ def moved(since: object) -> bool:
         return False
     from localm.config import ConfigReadSlow
     try:
-        return choice() != since
+        return not _same_choice(choice(), since)
     except (ConfigReadSlow, OSError) as e:
         logger.debug("the chosen graphics cards could not be read: %s", e)
         return False
+
+
+def apart(since: object) -> bool:
+    """Whether an engine started with the :func:`choice` *since* lies on none of the cards ticked now."""
+    now = choice()
+    return (isinstance(since, tuple) and since[:1] == now[:1] == ("split",)
+            and not any(_same_card(a, b) for a in since[1] for b in now[1]))
 
 
 def divide(need: int, free: list, shares: Optional[list], spare: int,

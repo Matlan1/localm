@@ -1291,10 +1291,9 @@ class VramSizingMixin:
         routed-expert bytes, its KV cache for *kv_tokens* tokens (default
         ``_plan_kv_tokens()``) and per
         token, the recurrent state of the blocks that keep one, the output
-        layer and the logits of one batch, ``_VRAM_OVERHEAD_BYTES`` and the
-        whole projector (:meth:`_projector_vram_bytes`, which goes on one
-        device the plan cannot know) per device, and a draft model or MoE cache
-        shared among the devices. MTP / nextn
+        layer and the logits of one batch, ``_VRAM_OVERHEAD_BYTES`` per device,
+        the projector (:meth:`_projector_vram_bytes`), which goes on one device,
+        and a draft model or MoE cache shared among the devices. MTP / nextn
         blocks are charged only with MTP enabled, as their draft context. None
         when the header cannot be read. Never raises."""
         try:
@@ -1356,8 +1355,8 @@ class VramSizingMixin:
                 layer_bytes=layer_bytes, expert_bytes=expert_bytes,
                 layer_kv=layer_kv, kv_per_token=kv_per_token,
                 output_bytes=int(output), logits_bytes=int(logits),
-                reserve_bytes=(int(self._VRAM_OVERHEAD_BYTES) + self._projector_vram_bytes()
-                               + self._planned_copy_bytes()),
+                reserve_bytes=int(self._VRAM_OVERHEAD_BYTES) + self._planned_copy_bytes(),
+                projector_bytes=self._projector_vram_bytes(),
                 spread_bytes=int(self._draft_model_vram_bytes()) + self._moe_cache_charge())
         except Exception as e:
             from localm.debuglog import logger as _dbg
@@ -1402,7 +1401,7 @@ class VramSizingMixin:
         if _loader.native_lib_loaded():
             return None
         from localm.debuglog import logger as _dbg
-        from localm.discover import gguf_split_devices
+        from localm.discover import gguf_split_devices, llama_settings
         devices, reason = gguf_split_devices(
             gpus=getattr(self, "_sizing_gpus", None) or None, wait_for_inflight=True)
         from localm.discover import listed_gpu_order
@@ -1441,14 +1440,15 @@ class VramSizingMixin:
             want_layers = int(self.n_gpu_layers)
         configured_moe = int(getattr(self, "n_cpu_moe", 0) or 0)
         want_moe = configured_moe if (configured_moe > 0 or not auto) else None
+        projector_on = llama_settings(gpus=getattr(self, "_sizing_gpus", None)).get("main_gpu_index")
         placement = plan_placement(plan_devices, units, n_gpu_layers=want_layers,
-                                   n_cpu_moe=want_moe)
+                                   n_cpu_moe=want_moe, projector_on=projector_on)
         if ((not placement.full_offload or not placement.fits)
                 and self._plan_kv_tokens() > int(self.n_ctx)):
             small = self._placement_units(kv_tokens=int(self.n_ctx))
             if small is not None:
                 fallback = plan_placement(plan_devices, small, n_gpu_layers=want_layers,
-                                          n_cpu_moe=want_moe)
+                                          n_cpu_moe=want_moe, projector_on=projector_on)
                 if ((fallback.fits, fallback.n_gpu_layers)
                         > (placement.fits, placement.n_gpu_layers)):
                     _dbg.info("GPU placement for %s: the reserved %s-token window does "
@@ -1567,7 +1567,7 @@ class VramSizingMixin:
         n_ctx_max = getattr(self, "n_ctx_max", None)
         if not getattr(self, "ctx_auto", False):
             return n_ctx_max
-        share = -(-embedder_ctx_reservation_bytes() // max(1, len(placement.loads)))
+        share = -(-embedder_ctx_reservation_bytes() // max(1, sum(d.units > 0 for d in placement.loads)))
         tokens = placement.max_ctx(self.n_ctx, reserve_each=share,
                                    extra_per_token=self._engine_copy_per_token())
         if tokens is None:
@@ -1604,7 +1604,7 @@ class VramSizingMixin:
         gb = 1024 ** 3
         parts = []
         for d in placement.loads:
-            extra = " + output" if d.output else ""
+            extra = (" + output" if d.output else "") + (" + projector" if d.device.held else "")
             parts.append(f"GPU {d.device.index} ({d.device.name}): "
                          f"{len(d.layers)} layers{extra}, {d.need / gb:.1f} of "
                          f"{d.device.free / gb:.1f} GB free")
@@ -2673,16 +2673,16 @@ class VramSizingMixin:
         return False
 
     def _split_load_cards(self) -> list[str]:
-        """The GPUs the loaded model's weights are on, when there are two or
-        more: the device buffer names of llama.cpp's load report
-        (``weight_placement``), else the placement this load was given
-        (``gpu_devices``). [] for a load on one GPU or none."""
+        """The GPUs of this load, when there are two or more: the device buffer
+        names of llama.cpp's load report (``weight_placement``), or the placement
+        this load was given (``gpu_devices``) where that names more, as with a GPU
+        that holds the projector alone. [] for a load on one GPU or none."""
         llm = getattr(self, "_llm", None)
         placed = getattr(llm, "weight_placement", None) or []
         names = sorted({str(b.get("backend")) for b in placed
                         if not b.get("is_ram") and b.get("mib", 0) > 0})
-        if not placed:
-            devices = getattr(self, "gpu_devices", None) or []
+        devices = getattr(self, "gpu_devices", None) or []
+        if not placed or len(devices) > len(names):
             names = ["llama.cpp device %s" % d.get("slot") for d in devices]
         return names if len(names) >= 2 else []
 
@@ -2742,7 +2742,7 @@ class VramSizingMixin:
                 return None
             cards = [name for name, figures in target.items()
                      if not is_host_buffer(name) and any(figures)]
-            if len(cards) < 2:
+            if not cards or max(len(cards), len(getattr(self, "gpu_devices", None) or [])) < 2:
                 return None
             kv_in_ram = getattr(llm, "_offload_kqv", True) is False
             current = max(int(current_ctx), self.n_ctx)

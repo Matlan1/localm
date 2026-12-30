@@ -203,7 +203,7 @@ def test_abandoned_eviction_is_cancelled_when_its_caller_gives_up(hsclean):
     worker is released."""
     ran: list = []
 
-    async def _fake_unload():
+    async def _fake_unload(*, keep):
         await asyncio.get_running_loop().run_in_executor(None, lambda: ran.append("step"))
         return {"status": "unloaded"}
 

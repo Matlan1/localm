@@ -18,7 +18,7 @@ from localm.inference.engine import Engine
 from localm.media import comfy_client
 from tests.test_gpu_load_placement_reporting import _FakeEngine
 from tests.test_switch_engine_transition_matrix import (  # noqa: F401
-    _fresh_switch_state, _install, _seat)
+    GB, _fresh_switch_state, _install, _seat)
 
 
 @pytest.fixture
@@ -51,6 +51,29 @@ def test_other_shares_are_another_choice_and_the_main_card_does_not_count_beside
     assert not card_use.moved(since)
     choose(gpu_split_ratios=[3, 1])
     assert card_use.moved(since)
+
+
+KEPT = [{"1": "GPU-b", "2": "GPU-c"}, {"1": "pci:0b", "2": "pci:0c"}, {}]
+
+
+@pytest.mark.parametrize("now", KEPT)
+@pytest.mark.parametrize("then", KEPT)
+def test_a_reading_that_leaves_the_ids_out_changes_no_card(choose, then, now):
+    keep = lambda ids: {"names": {}, "news": [], "ids": ids}  # noqa: E731
+    for settings in (dict(main_gpu_index=1), dict(gpu_split_indices=[1, 2])):
+        choose(**settings, gpu_choice=keep(then))
+        since = card_use.choice()
+        choose(gpu_choice=keep(now))
+        assert not card_use.moved(since) and not card_use.apart(since)
+    choose(gpu_split_indices=[2, 1])
+    assert card_use.moved(since) and not card_use.apart(since)
+    choose(gpu_split_indices=[1])
+    assert card_use.moved(since) and not card_use.apart(since), "one card less"
+    choose(gpu_split_indices=[0, 3])
+    assert card_use.moved(since) and card_use.apart(since)
+    if then and now is then:
+        choose(gpu_split_indices=[1, 2], gpu_choice=keep({n: i[:-1] + "x" for n, i in now.items()}))
+        assert card_use.moved(since) and card_use.apart(since), "other cards under the same numbers"
 
 
 def test_a_card_with_a_new_number_is_the_same_choice(choose):
@@ -174,6 +197,109 @@ def test_a_model_that_cannot_be_loaded_anew_is_used_as_it_is(choose, monkeypatch
     choose(main_gpu_index=0)
     ask()
     assert len(engine.done) == asked, "it lies there"
+
+
+def test_only_a_model_on_a_card_the_new_one_needs_is_unloaded(choose, monkeypatch):
+    choose(gpu_split_indices=[0, 1])
+    elsewhere, here, new = _Moving("elsewhere"), _Moving("here"), _Moving("new")
+    here.loaded_choice = ("split", (2, 3), ())
+    env = _install(monkeypatch, {"elsewhere": elsewhere, "here": here, "new": new},
+                   reading=lambda: {"total": 10 * GB, "free": 1 * GB if here.loaded else 10 * GB})
+    _seat("elsewhere", elsewhere)
+    _seat("here", here, active=True)
+    choose(gpu_split_indices=[3, 2])
+    asyncio.run(hs.switch_engine("new", env.factory, force=True))
+    assert (elsewhere.done, here.done, new.loaded) == ([], ["unload"], True)
+
+
+def test_the_mcp_server_unloads_no_model_on_other_cards(choose, monkeypatch):
+    from localm.plugins.mcpserver.server import EngineCache
+    choose(gpu_split_indices=[0, 1])
+    models = {n: _Moving(n) for n in ("elsewhere", "here", "new")}
+    cache = EngineCache(None, engine_factory=models.__getitem__)
+    monkeypatch.setattr(cache, "resolve_model", lambda name: name)
+    monkeypatch.setattr(cache, "_fits_alongside", lambda name, need: True)
+    for name in ("elsewhere", "here"):
+        cache.get(name)
+        models[name]._loaded = True
+    models["here"].loaded_choice = ("split", (2, 3), ())
+    choose(gpu_split_indices=[2, 3])
+    monkeypatch.setattr(cache, "_fits_alongside", lambda name, need: not models["here"].loaded)
+    cache.get("new")
+    assert models["elsewhere"].done == [] and models["here"].done == ["unload"]
+
+
+@pytest.mark.parametrize("since, now, apart", [
+    (("split", (0, 1), ()), [2, 3], True), (("split", (0, 1), ()), [1, 2], False),
+    (("main", 0), [2, 3], False), ((), [2, 3], False), (None, [2, 3], False), (("split", (0,), ()), None, False)])
+def test_cards_that_have_none_in_common(choose, since, now, apart):
+    choose(gpu_split_indices=now)
+    assert card_use.apart(since) is apart
+
+
+def test_a_model_on_other_cards_still_goes_for_the_number_of_models(choose):
+    from localm.inference import switch_admission as sa
+    engines = {"elsewhere": _Moving("elsewhere")}
+    engines["elsewhere"]._loaded = True
+    for free, cap, said in ((100, 1, sa.EVICT_IDLE), (1, None, sa.EXHAUSTED)):
+        budget = sa.LoadBudget(name="new", vram_required=50, headroom=0, resident_cap=cap, pinned=frozenset(),
+                               check_split_fit=False, elsewhere=frozenset({"elsewhere"}))
+        probe = sa.VramProbe(free=free, probe_ok=True, process_scoped=False, shortfall=(), shares_adaptive=False)
+        assert sa.decide_admission(probe, budget, ["elsewhere"], engines).action == said
+
+
+@pytest.mark.parametrize("cap, free, order, said", [
+    (1, 1, ["elsewhere"], "elsewhere"),                 # too many models, and no VRAM either
+    (2, 1, ["elsewhere", "here"], "here"),              # one that gives both goes first
+    (None, 1, ["elsewhere", "here"], "here"), (2, 100, ["elsewhere", "here"], "elsewhere")])
+def test_the_number_of_models_and_the_vram_together(choose, cap, free, order, said):
+    from localm.inference import switch_admission as sa
+    engines = {n: _Moving(n) for n in order}
+    for engine in engines.values():
+        engine._loaded = True
+    budget = sa.LoadBudget(name="new", vram_required=50, headroom=0, resident_cap=cap, pinned=frozenset(),
+                           check_split_fit=False, elsewhere=frozenset({"elsewhere"}))
+    probe = sa.VramProbe(free=free, probe_ok=True, process_scoped=False, shortfall=(), shares_adaptive=False)
+    decision = sa.decide_admission(probe, budget, order, engines)
+    assert (decision.action, decision.victim) == (sa.EVICT_IDLE, said)
+
+
+def test_a_model_whose_cards_are_not_known_makes_room(choose):
+    from localm.inference import residency
+    choose(gpu_split_indices=[0, 1])
+    engine = Engine.__new__(Engine)
+    engine._backend, engine._backend_args = SimpleNamespace(loaded=True, n_gpu_layers=99), {}
+    engine.display_name = "m"
+    engine._kept_load(lambda: None)
+    choose(gpu_split_indices=[2, 3])
+    assert residency.on_other_cards({"m": engine}) == {"m"}
+    choose(gpu_split_indices=[0, 1])
+    engine._backend._gpu_placement_unmatched = True
+    engine._kept_load(lambda: None)
+    choose(gpu_split_indices=[2, 3])
+    assert residency.on_other_cards({"m": engine}) == frozenset()
+
+
+def test_the_search_model_unloads_only_what_lies_on_its_cards(choose, monkeypatch):
+    from localm.plugins.mcpserver.server import EngineCache
+    engines = {n: _Moving(n) for n in ("elsewhere", "here")}
+    choose(gpu_split_indices=[2, 3])
+    for name, engine in engines.items():
+        engine._loaded, engine.loaded_choice = True, ("split", (0, 1) if name == "elsewhere" else (2, 3), ())
+    cache = EngineCache("here", engine_factory=engines.get)
+    cache._engines, cache._lru = dict(engines), list(engines)
+    monkeypatch.setattr(vram, "wait_for_vram_release", lambda *a, **k: (True, 1))
+    assert cache.evict_for_embedder(5) == "unloaded" and list(cache._engines) == ["elsewhere"]
+    assert cache.evict_for_embedder(5) == "already_unloaded" and engines["elsewhere"].loaded
+
+    _install(monkeypatch, dict(engines))
+    engines["here"]._loaded, engines["here"].unloading = True, False
+    for name, engine in engines.items():
+        _seat(name, engine, active=name == "elsewhere")
+    from localm.inference import residency
+    result = asyncio.run(hs.unload_all_models(keep=residency.on_other_cards(engines)))
+    assert result["unloaded_models"] == ["here"] and "skipped_in_use" not in result
+    assert engines["elsewhere"].loaded and hs._active_model_name == "elsewhere"
 
 
 @pytest.fixture
@@ -417,7 +543,7 @@ def test_a_comfyui_of_a_localm_that_has_ended_moves_too(comfy, choose, monkeypat
     assert comfy.done == (["stop", "start"] if moves else [])
 
 
-@pytest.mark.parametrize("cards", [("split", (0, 2), (3, 1)), ("main", "GPU-a"), (), None])
+@pytest.mark.parametrize("cards", [("split", (0, 2), (3, 1)), ("main", (1, "GPU-a")), ("split", ((0, "GPU-a"), 2), ()), (), None])
 def test_the_launch_record_keeps_the_choice(choose, cards):
     import os
 

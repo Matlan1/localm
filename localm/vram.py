@@ -497,7 +497,7 @@ def _evict_via_server_loop(_hs, loop, timeout_s: float) -> str:
 
     async def _tracked_unload():
         holder["task"] = asyncio.current_task()
-        return await _hs.unload_all_models()
+        return await _hs.unload_all_models(keep=_hs.residency.on_other_cards(_hs._engines))
 
     fut = None
     try:
