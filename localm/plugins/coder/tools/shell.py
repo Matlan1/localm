@@ -1244,8 +1244,10 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     ``package.json`` without a ``test`` script and Python seen only weakly
     (see :func:`_python_evidence`) are used only when nothing else fits; a
     Python language choice counts any Python evidence as strong."""
+    from ..data_guard import near_path
     from ..testrunners import (NotRunnable, build_plan, chosen_kinds, preferred_order,
                                present_kinds)
+    cwd = near_path(cwd)
     build = present_kinds(cwd)
     python = _python_evidence(cwd)
     if python == "weak" and "python" in chosen_kinds(cwd):
