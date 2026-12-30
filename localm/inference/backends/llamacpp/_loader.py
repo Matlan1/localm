@@ -27,7 +27,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 from localm.debuglog import logger
 from localm.rocm_paths import rocm_runtime_dirs
@@ -1124,7 +1124,8 @@ def native_device_inventory() -> Optional[list]:
     the backend knows the id.
 
     The devices of a CUDA build are read through ``nvidia_look.cards`` where that answers, which opens
-    no card; every other device is opened to be asked for its memory and its id.
+    no card, and of several CUDA devices none is opened when it does not: ``free``, or both figures, are 0
+    then. Every other device is opened to be asked for its memory and its id.
 
     Calls ``load_lib()`` and per-device native queries IN-PROCESS: the memory
     query shares ``gpu_memory()``'s abort risk (see its RISK docstring), so
@@ -1182,9 +1183,13 @@ def native_device_inventory() -> Optional[list]:
                     from localm import nvidia_look
                     unopened = {f"CUDA{c['index']}": c for c in nvidia_look.cards() or []}
                 card = unopened.get(name)
+                if card is None and _several_cuda_devices(n, get, name_fn):
+                    out.append({"index": len(out), "name": name, "description": desc, "type": dev_type,
+                                "free": 0, "total": 0})
+                    continue
                 if card is not None:
                     out.append({"index": len(out), "name": name, "description": desc, "type": dev_type,
-                                "free": card["free"], "total": card["total"], "device_id": card["device_id"]})
+                                "free": card["free"] or 0, "total": card["total"], "device_id": card["device_id"]})
                     continue
             free = total = 0
             if mem_fn is not None:
@@ -1205,6 +1210,11 @@ def native_device_inventory() -> Optional[list]:
             # One unreadable device must not lose the others.
             continue
     return out
+
+
+def _several_cuda_devices(count: int, get: Callable, name_of: Callable) -> bool:
+    """Whether more than one of the *count* registered devices is a CUDA one."""
+    return sum((name_of(get(i)) or b"").startswith(b"CUDA") for i in range(count)) > 1
 
 
 class _GgmlDevCaps(ctypes.Structure):

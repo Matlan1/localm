@@ -2831,6 +2831,8 @@ class VramSizingMixin:
                 d = by_name.get(name)
                 if d is None or not isinstance(d.get("total"), int) or d["total"] <= 0:
                     return None
+                if name.startswith("CUDA") and not d.get("free"):
+                    return None
                 found[name] = d
             pci = {n: str(d.get("device_id") or "") for n, d in found.items()}
             free = {n: max(0, int(d["free"])) for n, d in found.items()}
