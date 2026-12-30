@@ -241,12 +241,14 @@ class _NearPath(type(Path())):
 
     def glob(self, pattern: str, **kwargs):
         if not self._is_near():
-            return iter(())
+            return
         first, _, rest = str(pattern).replace("\\", "/").partition("/")
         if not rest:
-            return super().glob(first, **kwargs)
-        return (found for folder in super().glob(first, **kwargs) if folder.is_dir()
-                for found in folder.glob(rest, **kwargs))
+            yield from super().glob(first, **kwargs)
+            return
+        for folder in super().glob(first, **kwargs):
+            if folder.is_dir():
+                yield from folder.glob(rest, **kwargs)
 
     def resolve(self, strict: bool = False):
         return super().resolve(strict) if self._is_near() else self.absolute()
