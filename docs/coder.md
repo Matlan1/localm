@@ -321,6 +321,8 @@ On the page, the last line of a task says what the tests say:
 - `Task finished · tests pass, with changes in test_calc.py:4 after a failed test run: check that they are what you asked for`.
   After the first failed test run, LocaLM names every test file that existed then and reads differently at the end, whether a test
   in it failed or not, and also a source file with tests in it. Without a line number, a command changed the file.
+- `Task finished · tests pass, but checks were removed or switched off in test_calc.py`. A test file that was there before the task
+  has fewer checks now, or a test in it no longer runs. Checks that moved to another test file do not count.
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
@@ -540,9 +542,9 @@ command = ["ruff", "check", "--quiet", "."]
 `matcher` is a regular expression for the whole tool name; `*` matches every tool. `timeout` is in seconds, 60 by default and 600 at
 most. A command written as text runs in the shell, a list runs directly.
 
-The command runs in the project folder and gets JSON on standard input: `event`, `tool`, `args`, `cwd` and `project_dir`. After the
-tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_CODER_HOOK_EVENT`, `LOCALM_CODER_TOOL` and
-`LOCALM_CODER_PROJECT_DIR` are set.
+The command runs in the project folder and gets JSON on standard input: `event`, `tool`, `args`, `cwd`, `project_dir` and
+`plan_mode`. After the tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_CODER_HOOK_EVENT`,
+`LOCALM_CODER_TOOL` and `LOCALM_CODER_PROJECT_DIR` are set.
 
 | Exit code | Before the tool | After the tool |
 |---|---|---|
@@ -552,6 +554,8 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 
 - A complaint of a `post_tool_use` hook is repeated at the end of the answer, unless the same hook has accepted the file since or the
   file is gone.
+- In [plan mode](#plan-first) the agent only reads, and the hooks you trusted still run before and after each tool it uses. `plan_mode`
+  is then `true`, so a hook can leave its work out.
 - If a project has a `pre_tool_use` hook you did not trust, the tools it matches are refused.
 - If file edits run without asking and commands do not, you are asked before each hook run, until you allow exactly this hook for the
   session. A single task without `--yes` has nobody to ask, so the hook is refused.

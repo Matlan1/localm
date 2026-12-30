@@ -55,7 +55,9 @@ DATA_DIRS = frozenset({
     "skills", "app-window", "runtimes", "voices", "tmp", "locks", "pending-pulls", "envs",
     "plugin-load",
 })
-DATA_ENTRIES = frozenset({DATA_MARKER}) | DATA_FILES | DATA_DIRS
+# The files of the lock of the managed ComfyUI, this version's and the folder of 0.3.7.
+_LOCK_ENTRIES = frozenset({"comfyui.update.flock", "comfyui.update.lock"})
+DATA_ENTRIES = frozenset({DATA_MARKER}) | DATA_FILES | DATA_DIRS | _LOCK_ENTRIES
 _DATA_PATTERNS = ("comfy-launch-*.log", "comfy-launched-*.json")
 
 # The entries of the data folder that hold a key, the settings or the scheduled

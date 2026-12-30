@@ -56,6 +56,7 @@ from ..tools.base import (
     restricted_write_refusal,
 )
 from ..tools.diagnostics import DIAGNOSED_TOOLS
+from ..tools.rag import KNOWLEDGE_TOOLS
 from ..audit import SessionMode
 from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
@@ -548,6 +549,9 @@ class _SessionFilter:
         return "\n[LocaLM's data folder is not part of this session, left out]"
 
 
+_DECLINED = "the user declined to run it"
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -591,6 +595,7 @@ class _ExecutionMixin:
         always_confirm: set
         confirm_handler: Any
         may_choose_search: bool
+        knowledge_key: Any
         schedules: Any
         _search_lock: Any
         _project_map: Any
@@ -615,8 +620,11 @@ class _ExecutionMixin:
                                  tool: str) -> None: ...
         _lenient_denials: int
         _writing_commands: int
+        _unrecorded: list[str]
+        def _look_at_files(self, ran: bool = False) -> bool: ...
         _answered_with_example: set
         _loose_answers: dict
+        _checks_declined: dict[str, str]
         _always: set[tuple]
         _project_confirm: frozenset
         _lists_lock: Any
@@ -2146,6 +2154,10 @@ class _ExecutionMixin:
             self._shell_baseline_captured = True
             self._writing_commands = 0
             self._git_baseline = self._git_status_paths()
+        watched = call.name in _SHELL_EXEC_TOOLS or self._shell_baseline_captured and (
+            call.name == "run_tests" or call.name.startswith(("mcp_", "plugin_")))
+        if watched:
+            self._look_at_files()
 
         # Inject hidden runtime args into specific tools, AFTER the copy so a
         # model-supplied "_parent_agent" cannot win.
@@ -2169,6 +2181,10 @@ class _ExecutionMixin:
         if (call.name in ("search_replace", "git_status", "git_diff", "git_log")
                 or call.name in DIAGNOSED_TOOLS):
             args["_restricted"] = self.restricted
+        # Whose Knowledge is searched. Injected after the copy, so a model-supplied
+        # "_key" cannot win.
+        if call.name in KNOWLEDGE_TOOLS:
+            args["_key"] = self.knowledge_key
         # In patch mode the read tools see the session's captured writes; outside
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
@@ -2239,10 +2255,12 @@ class _ExecutionMixin:
 
         if snapshots and not result.ok:
             self._drop_unchanged_undo_entries(undo_call_id)
+        shown = watched and self._look_at_files(ran=True)
         if call.name in _SHELL_EXEC_TOOLS:
             from .loop import _may_write_files
             if _may_write_files(call, self.cwd):
                 self._writing_commands += 1
+                self._unrecorded += [] if shown else [call.name]
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)
@@ -3119,7 +3137,9 @@ class _ExecutionMixin:
                 return prompt_end_phrase(ended)
             if consume_unanswered():
                 return "nobody answered the approval request before it timed out"
-            return "the user declined to run it"
+            if said := consume_reject_reason():
+                self.note_answer(said)
+            return _DECLINED + (f": {said}" if said else "")
         return _permit
 
     def _stopped_by_switch(self, call: ToolCall, tool_def, interactive: bool) -> Optional[ToolResult]:
@@ -3149,6 +3169,8 @@ class _ExecutionMixin:
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         refused = refusal(self, check, label, interactive)
+        if refused and refused.startswith(_DECLINED):
+            self._checks_declined[check] = refused
         # The switch may have been turned on while that asked.
         return NoRunOrder(self.says_no()) if refused is None and self.run_nothing else refused
 
@@ -3214,7 +3236,7 @@ class _ExecutionMixin:
                                    cancel=self._cancel_check,
                                    on_start=self._hook_status(interactive),
                                    permit=self._hook_permit(interactive),
-                                   project_dir=self._hook_project_dir(hooks))
+                                   project_dir=self._hook_project_dir(hooks), plan_mode=self.plan_mode)
         if reason is None:
             return None
         from localm.textguard import compose, untrusted_span
@@ -3244,7 +3266,7 @@ class _ExecutionMixin:
                                 cancel=self._cancel_check,
                                 on_start=self._hook_status(interactive),
                                 permit=self._hook_permit(interactive),
-                                project_dir=self._hook_project_dir(hooks))
+                                project_dir=self._hook_project_dir(hooks), plan_mode=self.plan_mode)
         for w in report.warnings:
             _agent.print_warning(w, to_stderr=not interactive)
             self._emit("info", text=w)
@@ -3254,11 +3276,12 @@ class _ExecutionMixin:
         for said in self._hook_objections.take(report, call.name, files, bool(wrote or not files)):
             self._emit("info", text=said)
             _agent.print_warning(said, to_stderr=not interactive)
-        if not report.feedback:
+        declined = [w for w in report.warnings if f"{_DECLINED}: " in w]      # with a reason for the model
+        if not report.feedback and not declined:
             return result
         from dataclasses import replace
         from localm.textguard import compose, untrusted_span
-        parts: list = [result.output]
+        parts: list = [result.output, *(part for text in declined for part in ("\n\n", untrusted_span(text)))]
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)

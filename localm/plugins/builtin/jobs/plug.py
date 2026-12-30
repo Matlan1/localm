@@ -354,7 +354,8 @@ def _check_rag_job_confinement(task_kind, collection, request: Request) -> None:
         return
     from localm.inference.http_server import caller_is_operator, principal_id
     sender = None if caller_is_operator(request) else principal_id(request)
-    if coll.exists() and not Collection.confined_to(name, key_roots, sender=sender):
+    if (coll.exists() and Collection.is_there_for(name, sender)
+            and not Collection.confined_to(name, key_roots, sender=sender)):
         raise HTTPException(
             403, "This key's RAG access is confined to specific folders, and "
             "this collection includes documents from outside them.")
@@ -398,6 +399,17 @@ def _job_dict(job: Job) -> dict:
     return d
 
 
+def _answered_job(job: Job, request: Request) -> dict:
+    """``_job_dict`` of *job* as this caller is answered: its folder whole for a
+    caller who may choose one (``_caller_can_allow_shell``), else scrubbed
+    (``http_server.path_formatter``)."""
+    d = _job_dict(job)
+    if d.get("cwd") and not _caller_can_allow_shell(request):
+        from localm.inference.http_server import path_formatter
+        d["cwd"] = path_formatter(request)(d["cwd"])
+    return d
+
+
 def _running_state(job: Job):
     """None, or ``{"seconds", "stopping"}`` while this process runs *job* or
     is still recording the result of its run."""
@@ -436,7 +448,7 @@ async def list_jobs(request: Request):
     # Only the caller's OWN jobs (an admin/owner sees all, jobs with no owner
     # included), so one jobs key cannot enumerate another principal's scheduled jobs.
     from localm.inference.http_server import job_owner_ok
-    return {"jobs": [_job_dict(j) for j in _store().list()
+    return {"jobs": [_answered_job(j, request) for j in _store().list()
                      if job_owner_ok(request, _owner_in_force(j))],
             "scheduler_warning": _scheduler.tick_error() if _scheduler else None}
 
@@ -486,12 +498,12 @@ async def create_job(req: JobCreate, request: Request):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     await run_in_threadpool(_store().add, job)
-    return _job_dict(job)
+    return _answered_job(job, request)
 
 
 @_router.get("/api/jobs/{job_id}")
-async def get_job(job: Job = Depends(owned_job)):
-    return _job_dict(job)
+async def get_job(request: Request, job: Job = Depends(owned_job)):
+    return _answered_job(job, request)
 
 
 @_router.put("/api/jobs/{job_id}")
@@ -546,7 +558,7 @@ async def update_job(job_id: str, req: JobUpdate, request: Request,
         raise HTTPException(404, f"No such job: {job_id}") from exc
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return _job_dict(job)
+    return _answered_job(job, request)
 
 
 @_router.delete("/api/jobs/{job_id}")

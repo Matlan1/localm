@@ -480,7 +480,9 @@ def asks_for_change(text: str) -> bool:
                     continue
                 if prev in _CHANGE_NOUN_CONTEXT:
                     continue
-                if word == "code" and k != first:
+                if word in _CHANGE_AT_START and k != first and not (
+                        word != "code" and prev in ("and", "then") and not _ASKING.intersection(words[:k])
+                        and (words[first] not in _LOOKING or words[k + 1:k + 2] and words[k + 1] in _THINGS)):
                     continue
                 if k == first and _is_statement_subject(words[k + 1:]):
                     continue
@@ -632,8 +634,15 @@ _CHANGE_VERBS = frozenset({
     "implement", "write", "create", "add", "build", "make", "fix", "change",
     "update", "modify", "edit", "refactor", "rewrite", "generate", "code",
     "develop", "extend", "replace", "insert", "apply", "port", "convert",
-    "finish", "complete", "rename",
+    "finish", "complete", "rename", "delete", "remove", "drop", "bump",
 })
+# Those that tell to change something only where a clause starts, or, but for "code", after "and"
+# or "then" ("read a.py and remove the flag"), in a clause that asks nothing (_ASKING). In one
+# that starts with a word of _LOOKING a word that points at a thing has to follow (_THINGS).
+_CHANGE_AT_START = frozenset({"code", "delete", "remove", "drop", "bump"})
+_ASKING = frozenset({"how", "what", "where", "which", "who", "why", "when", "whether", "if"})
+_LOOKING = frozenset({"list", "explain", "show", "describe", "compare", "tell", "check", "find", "review", "look", "search", "summarize", "summarise"})
+_THINGS = frozenset({"the", "a", "an", "this", "that", "these", "those", "it", "them", "all", "any", "every", "its", "my", "our", "unused"})
 # Words right before a change word that make it a noun, a participle of a
 # description or part of a question ("the update", "was added", "where users
 # create").
@@ -958,6 +967,7 @@ class _LoopMixin:
         _abort_write_loop: tuple | None
         _breakers_nudged: set
         _reads_seen: dict
+        _recent_finals: list[tuple]
         _write_window: Any
         _changed_files: dict
         _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
@@ -985,6 +995,7 @@ class _LoopMixin:
                         summarise: bool = True) -> bool: ...
 
         _loose_answers: dict
+        _checks_declined: dict[str, str]
         _loose_unasked: dict
         _loose_refused: set
         _refused_quotations: list
@@ -1037,6 +1048,10 @@ class _LoopMixin:
         _git_baseline: frozenset | None
 
         def _git_status_map(self) -> dict[str, str] | None: ...
+        def _look_at_files(self, ran: bool = False) -> bool: ...
+        _unrecorded: list[str]
+        _by_commands: dict[str, object]
+        _files_seen: dict[str, object] | None
 
         @property
         def stop_pending(self) -> bool: ...
@@ -1250,6 +1265,7 @@ class _LoopMixin:
             raise FileNotFoundError(f"The project folder is no longer there: {self.cwd}")
         order, last = self._no_run_order, (self._run_end, self._broke_off)
         self._no_run_order, self._only_tests, self._checks_refused = Order(), True, False
+        self._checks_declined = {}
         try:
             return self._with_kept_report(self._loop(interactive=interactive, again=True))
         except Exception:
@@ -1441,6 +1457,7 @@ class _LoopMixin:
         if self.parent is None:
             self._look_at_list(begin=True)
         self._checks_refused = self._hooks_left_out = False
+        self._checks_declined = {}
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
@@ -1498,6 +1515,7 @@ class _LoopMixin:
         self._abort_write_loop = None
         self._breakers_nudged = set()      # per-run: see _breaker_trip
         self._reads_seen = {}              # per-run: see _unchanged_read
+        self._asked_again = set()          # per-run: calls made again after their answer was gone
         self._refused_quotations = []
         self._denied_unconfirmed = []      # per-run: see Agent.denied_unconfirmed
         self._reply_limit = None           # per-run: see _raise_reply_limit
@@ -1665,29 +1683,7 @@ class _LoopMixin:
                     response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
-                # ---- repeated-scaffold breaker ---------------------------
-                # Counts a turn whose response is SIMILAR (not identical) to any
-                # turn in a bounded history AND whose tool-call signature matches
-                # that turn's. Both conditions must hold. Matching against the
-                # whole history, not just the previous turn, also catches an
-                # A-B-A-B alternation.
-                fp = (response or "").strip()
-                sig = " | ".join(
-                    f"{c.name}({sorted((c.args or {}).items())!r})" for c in calls)
-                if fp:
-                    history = getattr(self, "_recent_finals", None)
-                    if history is None:
-                        history = self._recent_finals = []
-                    match = max((response_similarity(fp, prev_fp)
-                                 for prev_fp, prev_sig in history
-                                 if prev_sig == sig), default=0.0)
-                    if match >= _REPEAT_SIMILARITY:
-                        self._repeat_response_count += 1
-                    else:
-                        self._repeat_response_count = 0
-                    history.append((fp, sig))
-                    del history[:-_REPEAT_HISTORY_MAX]
-                    self._last_response_fp = fp
+                self._count_repeat(response, calls)
                 stops, repeat_nudge = self._repeat_breaker(response, calls)
                 if stops:
                     final_response = repeat_nudge
@@ -1923,6 +1919,8 @@ class _LoopMixin:
                 combined = compose_join("\n\n", result_blocks)
                 self._answer_provider_batch(asked, combined, result_blocks)
                 self._add_user(combined)
+                if (response or "").strip():
+                    self._recent_finals[-1] = (*self._recent_finals[-1][:2], combined)
 
                 if breaker_msg is not None:
                     final_response = (self._checks_at_refusals(breaker_msg, interactive, st)
@@ -2977,7 +2975,8 @@ class _LoopMixin:
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
-            if project_checks.verify_declined(self) or self._root_agent()._refused_tests:
+            if (project_checks.verify_declined(self) or self._root_agent()._refused_tests
+                    or ("tests" if self.verify_cmd is None else "verify") in self._checks_declined):
                 how = "re-read the changed files to check for mistakes"
             elif self.verify_cmd is not None:
                 from ..verify import command_text
@@ -2992,6 +2991,8 @@ class _LoopMixin:
                 f"[self-verification] You changed code files ({files}) "
                 "but have not verified them. Before giving your final "
                 f"answer: {how}. Then give your final answer."
+                + "".join(f" The project's own check ({check}) did not run because {why}."
+                          for check, why in self._checks_declined.items() if ": " in why)
             )
             if interactive:
                 print_info(
@@ -3790,7 +3791,7 @@ class _LoopMixin:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
         # A new file that no write tool wrote may be left behind by a build.
-        by_check = tuple(self._changed_by_checks[self._checks_counted_from:])
+        by_check, taken = tuple(self._changed_by_checks[self._checks_counted_from:]), [f for f in tests.taken() if f not in tests.deleted()]
         of_checks = {file for *_, files in by_check for file in files}
         delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) and f not in of_checks for f in changed))
         answer, request = getattr(st, "answer", ""), self._last_user_request or ""
@@ -3802,12 +3803,12 @@ class _LoopMixin:
         written = [f["path"] for f in self._files_changed_this_task(st)]
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
-                     tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
+                     tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()) - tests.thrown_away())),
                      cut,
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
-                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
+                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file() and f not in taken), tuple(taken),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
@@ -3907,14 +3908,14 @@ class _LoopMixin:
             parts = [f"{len(changed)} file(s) changed: {names}"]
         else:
             parts = []
-        by_commands = self._changed_by_commands({f["path"] for f in changed})
+        by_commands = self._changed_by_commands({f["path"] for f in self._written_files(keep_gone=True)})
         if by_commands:
             shown = ", ".join(by_commands[:_MAX_RECORD_PATHS])
             more = len(by_commands) - _MAX_RECORD_PATHS
-            parts.append(f"{len(by_commands)} file(s) changed by commands: {shown}"
+            parts.append(f"{len(by_commands)} file(s) changed while commands ran: {shown}"
                          + (f" and {more} more" if more > 0 else ""))
-        elif self._shell_baseline_captured and self._writing_commands:
-            parts.append(f"{self._writing_commands} command(s) ran whose file "
+        if self._unrecorded:
+            parts.append(f"{len(self._unrecorded)} command(s) ran whose file "
                          "changes are not recorded")
         if not parts:
             parts = ["no files changed"]
@@ -3979,9 +3980,13 @@ class _LoopMixin:
                     f"{file} ({why[file]})" if why.get(file) else file for file in result["unrun"]))
         if tests.uncovered:
             parts.append("no test found for: " + ", ".join(tests.uncovered))
+        own = tests.thrown_away()
         for rel, removed in tests.weakened().items():
-            gone = "" if (self.cwd / rel).is_file() else f"{rel} failed and is no longer there"
-            parts.append(f"{gone or changed_after_failing([rel])}: {'; '.join(removed[:3])}")
+            there, n = (self.cwd / rel).is_file(), tests.failures.get(rel, 0)
+            count = f" ({n} test{'s'[:n != 1]})" if n else ""
+            if there or rel in tests.deleted():
+                parts.append(f"{rel} was made in this task, failed{count} and is no longer there" if rel in own else
+                             f"{changed_after_failing([rel]) if there else rel + ' failed'}{count}{'' if there else ' and is no longer there'}: {'; '.join(removed[:3])}")
         return parts
 
     def untested_files(self) -> list[str]:
@@ -3995,16 +4000,17 @@ class _LoopMixin:
                       if (self.cwd / p).exists())
 
     def _changed_by_commands(self, known: set) -> list[str]:
-        """Paths a shell command of this session changed, from the git work
-        tree before its first command and now: without the *known* paths the
-        write tools recorded and without caches a test run leaves. Empty when no
-        command ran or the folder is no git work tree."""
-        if not self._shell_baseline_captured or self._git_baseline is None:
-            return []
-        current = self._git_status_map()
+        """Paths that changed while a shell command of this session ran (``_look_at_files``),
+        without the *known* ones the write tools recorded and without caches. Where the last look
+        told nothing, with those that are new in ``git status`` since the first command."""
+        if self._shell_baseline_captured and self._files_seen is not None:
+            self._look_at_files()
+        names = {*self._by_commands}
+        if self._files_seen is None and self._shell_baseline_captured and self._git_baseline is not None:
+            names |= set(self._git_status_map() or ()) - self._git_baseline
         found = []
-        for path in sorted(set(current or ()) - self._git_baseline):
-            if any(part in _CACHE_DIRS for part in path.split("/")):
+        for path in sorted(names):
+            if path not in self._by_commands and any(part in _CACHE_DIRS for part in path.split("/")):
                 continue
             if path in known or (path.endswith("/")
                                  and any(k.startswith(path) for k in known)):
@@ -4409,7 +4415,8 @@ class _LoopMixin:
             return None
         if self._session_tests.baseline:
             self._session_tests.look()
-        weakened = self._session_tests.weakened()
+        own = self._session_tests.thrown_away()
+        weakened = {rel: lost for rel, lost in self._session_tests.weakened().items() if rel not in own}
         if not weakened or weakened == self._session_tests.asked:
             return None
         st.weakened_refused, self._session_tests.asked = True, weakened
@@ -4880,7 +4887,7 @@ class _LoopMixin:
                 told.update((f.requirement, f.evidence) for f in advice)
                 msg = (f"{len(checked)} requirement(s) of the task are not met; "
                        f"asking for a fix (round {rounds.asked})")
-                self._emit("info", text=msg)
+                self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
                 if interactive:
                     _agent.print_warning(f"({msg})")
                 return (False, "")
@@ -4891,7 +4898,7 @@ class _LoopMixin:
             self._add_gate_feedback(response, requirements_feedback(advice))
             msg = (f"{len(advice)} requirement(s) of the task may not be met; "
                    "the model was told once")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")
@@ -4943,6 +4950,28 @@ class _LoopMixin:
         nudges += self.__dict__.get("_breaker_nudges", ())
         self.__dict__["_breaker_nudges"] = []
         return nudges
+
+    def _count_repeat(self, response: str, calls: list) -> None:
+        """Count the reply *response* with *calls* in ``_repeat_response_count`` when it repeats one of the newest replies
+        (``_REPEAT_HISTORY_MAX``), else set the count back to 0: its words are SIMILAR (not identical) and its calls the
+        same, which also catches an A-B-A-B alternation. Calls whose answer has left the conversation may be made again
+        once in a run without counting."""
+        fp = (response or "").strip()
+        if not fp:
+            return
+        sig = " | ".join(f"{c.name}({sorted((c.args or {}).items())!r})" for c in calls)
+        history = self._recent_finals
+        match = max((response_similarity(fp, prev_fp) for prev_fp, prev_sig, _ in history if prev_sig == sig), default=0.0)
+        in_view = [m.get("content") for m in self._messages if m.get("role") == "user"]
+        if (match >= _REPEAT_SIMILARITY and sig not in self._asked_again
+                and not any(prev_sig == sig and (answer is None or answer in in_view)
+                            for _, prev_sig, answer in history)):
+            self._asked_again.add(sig)
+            match = 0.0
+        self._repeat_response_count = self._repeat_response_count + 1 if match >= _REPEAT_SIMILARITY else 0
+        history.append((fp, sig, None))
+        del history[:-_REPEAT_HISTORY_MAX]
+        self._last_response_fp = fp
 
     def _repeat_breaker(self, response: str, calls: list) -> tuple[bool, str]:
         """``(stops, text)`` of the repeated-response breaker for the reply

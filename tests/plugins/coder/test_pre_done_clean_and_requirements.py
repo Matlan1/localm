@@ -478,7 +478,8 @@ def _advice_agent(tmp_path, reply):
 def test_a_model_finding_goes_back_once_and_never_fails_the_run(tmp_path):
     reply = ('{"results": [{"id": 1, "status": "unmet", "hunk": "", '
              '"why": "helper returns a list"}]}')
-    agent = _advice_agent(tmp_path, reply)
+    agent, seen = _advice_agent(tmp_path, reply), []
+    agent.on_event = seen.append
     result, _ = _run(agent, _REQ_TASK, [
         _call("write_file", path="mod.py", content="def helper():\n    return []\n"),
         "Done.",
@@ -487,6 +488,8 @@ def test_a_model_finding_goes_back_once_and_never_fails_the_run(tmp_path):
     sent = [str(m.get("content", "")) for m in agent._messages
             if "[requirements]" in str(m.get("content", ""))]
     assert len(sent) == 1 and "advice" in sent[0]
+    [doubts] = [e["doubts"] for e in seen if e.get("doubts")]
+    assert len(doubts) == 1 and "helper returns a list" in doubts[0]
     assert agent.backend.chat.call_count == 1
     assert "[requirements not met]" not in result
     assert agent._last_run_ok is not False

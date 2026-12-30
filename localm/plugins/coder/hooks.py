@@ -18,7 +18,8 @@ Each hook gets one JSON object on stdin, ASCII-only (other characters are
 ``\\uXXXX`` escapes)::
 
     {"event": "pre_tool_use", "tool": "write_file", "args": {...},
-     "cwd": "<session folder>", "project_dir": "<folder holding .localcoder>"}
+     "cwd": "<session folder>", "project_dir": "<folder holding .localcoder>",
+     "plan_mode": false}
 
 and a ``post_tool_use`` hook also gets ``"ok"`` (whether the tool succeeded),
 ``"output"`` (the tool's output, at most _PAYLOAD_OUTPUT_CAP characters) and
@@ -681,15 +682,15 @@ class ToolHooks:
         return lines
 
     def _payload(self, event: str, tool: str, args: dict, cwd: Path,
-                 project_dir: Path) -> dict:
+                 project_dir: Path, plan_mode: bool) -> dict:
         return {"event": event, "tool": tool, "args": args, "cwd": str(cwd),
-                "project_dir": str(project_dir)}
+                "project_dir": str(project_dir), "plan_mode": plan_mode}
 
     def run_pre(self, tool: str, args: dict, cwd: Path,
                 cancel: Optional[Callable[[], bool]] = None,
                 on_start: Optional[Callable[[HookSpec], None]] = None,
                 permit: Optional[Callable[[HookSpec], Optional[str]]] = None,
-                project_dir: Optional[Path] = None,
+                project_dir: Optional[Path] = None, plan_mode: bool = False,
                 ) -> Optional[str]:
         """Run the matching pre hooks. Returns None when the call may proceed,
         else the reason it is blocked. Only for trusted hooks: the caller checks
@@ -697,9 +698,10 @@ class ToolHooks:
 
         *permit*, when given, is asked before each hook runs and returns None
         to run it or the reason it may not; a hook that may not run blocks the
-        call. *project_dir* overrides the folder the hooks run in."""
+        call. *project_dir* overrides the folder the hooks run in. Each hook
+        reads in its payload whether *plan_mode* is on."""
         run_dir = Path(project_dir) if project_dir is not None else self.project_dir
-        payload = self._payload(PRE, tool, args, cwd, run_dir)
+        payload = self._payload(PRE, tool, args, cwd, run_dir, plan_mode)
         for spec in self.pre:
             if not spec.matches(tool):
                 continue
@@ -730,15 +732,15 @@ class ToolHooks:
                  cancel: Optional[Callable[[], bool]] = None,
                  on_start: Optional[Callable[[HookSpec], None]] = None,
                  permit: Optional[Callable[[HookSpec], Optional[str]]] = None,
-                 project_dir: Optional[Path] = None,
+                 project_dir: Optional[Path] = None, plan_mode: bool = False,
                  ) -> PostHookReport:
         """Run the matching post hooks. Only for trusted hooks: the caller
-        checks ``trusted`` first. *permit* and *project_dir* as for run_pre; a
+        checks ``trusted`` first. The options are those of run_pre; a
         hook *permit* refuses is skipped with a warning."""
         report = PostHookReport()
         text = str(output or "")
         run_dir = Path(project_dir) if project_dir is not None else self.project_dir
-        payload = self._payload(POST, tool, args, cwd, run_dir)
+        payload = self._payload(POST, tool, args, cwd, run_dir, plan_mode)
         payload["ok"] = bool(ok)
         payload["output"] = text[:_PAYLOAD_OUTPUT_CAP]
         payload["output_truncated"] = len(text) > _PAYLOAD_OUTPUT_CAP

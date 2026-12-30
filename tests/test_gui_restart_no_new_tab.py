@@ -161,6 +161,7 @@ def test_restart_env_round_trip(monkeypatch, recorded, expected):
     _resolve_gui_launch_mode reads."""
     from localm.inference import http_server
     monkeypatch.setattr(http_server, "_restart_ui", None)
+    monkeypatch.setattr(http_server, "_model_at_restart", None)
     monkeypatch.setenv("LOCALM_RESTART_IN_PROGRESS", "1")
     monkeypatch.delenv("LOCALM_RESTART_IN_PROGRESS")
     monkeypatch.setattr("localm.appface.native_window_available", lambda: False)

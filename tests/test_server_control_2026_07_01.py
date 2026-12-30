@@ -18,7 +18,7 @@ from localm.inference import http_server
 def test_do_restart_marks_fds_non_inheritable(monkeypatch):
     calls = []
 
-    class _Stop(Exception):
+    class _Stop(BaseException):
         pass
 
     monkeypatch.setattr(os, "set_inheritable", lambda fd, inh: calls.append((fd, inh)))
@@ -51,7 +51,7 @@ def test_hang_restart_forced_fallback_marks_fds_non_inheritable(monkeypatch):
     most (see PortInUseError / restart_grace_window in localm.config)."""
     calls = []
 
-    class _Stop(Exception):
+    class _Stop(BaseException):
         pass
 
     def _graceful_fails(**kw):

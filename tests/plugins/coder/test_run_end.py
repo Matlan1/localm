@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from localm.plugins.coder import leftovers
+from localm.plugins.coder import predone_checks  # noqa: F401  (it takes files_state over at its first import)
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
     FINISHED, NO_CHANGE, NOT_FINISHED, REASONS, STOPPED, TESTS_FAIL, Facts, Order, Said, decide, no_run_order, order_after,
@@ -50,6 +52,11 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
     (Facts(not_tested="pytest is not installed"), FINISHED, "[not tested: pytest is not installed]"),
     (Facts(tests_pass=True, deleted=("test_a.py",)), FINISHED, "[failed and is no longer there: test_a.py]"),
     (Facts(tests_pass=True, weaker=("test_a.py",)), FINISHED, "[tests pass, but test_a.py was changed after it failed]"),
+    (Facts(tests_pass=True, taken=("a.py",)), FINISHED, "[tests pass, but checks were removed or switched off in a.py]"),
+    (Facts(tests_pass=True, taken=("a", "b", "c", "d"), weaker=("e",)), FINISHED,
+     "[tests pass, but checks were removed or switched off in a, b, c and 1 more, and e was changed after it failed]"),
+    (Facts(red=("test_a",), taken=("a.py",)), TESTS_FAIL, "[tests fail: test_a]"),
+    (Facts(taken=("a.py",)), FINISHED, "[checks were removed or switched off in a.py]"),
     (Facts(tests_pass=True, weaker=("a", "b")), FINISHED, "[tests pass, but a and b were changed after they failed]"),
     (Facts(tests_pass=True, weaker=("a", "b", "c", "d", "e")), FINISHED,
      "[tests pass, but a, b, c and 2 more were changed after they failed]"),
@@ -464,9 +471,10 @@ def test_what_someone_else_changed_is_not_this_tasks_change(tmp_path):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     agent, _, _ = _go(tmp_path, [_sh("git status"), "Clean.", "It adds.", "It adds."], "is the tree clean?",
                       files=files)
+    leftovers.settle()
     (tmp_path / "calc.py").write_text(_WRONG, encoding="utf-8")
     answer = agent.run_task("what does calc.py do?")
-    assert agent._changed_by_commands(set()) == ["calc.py"]
+    assert agent._changed_by_commands(set()) == []
     assert agent.last_run_ok and "[tests" not in answer and agent._session_tests.last_run is None
     assert not any(t.startswith("[tests] ") for t in _texts(agent, "user"))
 
@@ -851,7 +859,7 @@ def test_the_parts_a_page_gets():
     red = Said("a in t.py (was already failing before this task)", tests=["a"], old=True, stale=False)
     ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), named=("u.py:2",), not_tested=reason("uncovered", "a", "b", "c", "d")))
     assert ended.tests() == {
-        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [], "touched": [],
+        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [], "taken": [], "touched": [],
         "passed": False, "unnamed": False, "answer": "", "left": [], "named": ["u.py:2"], "no_job": False, "unneeded": [], "by_check": [], "not_built": False, "not_checked": [], "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
     assert decide(Facts()).tests()["why"] is None
 
@@ -869,10 +877,10 @@ _REMOVE = f'"{_PY}" -c "import os; os.remove(\'test_calc.py\')"'
 _OTHER = "def test_two():\n    assert True\n"
 
 
-@pytest.mark.parametrize("replies, task, gone, weaker, note", [
+@pytest.mark.parametrize("replies, task, gone, taken, note", [
     ([_RUN, _write(_TEST.replace("assert add(1, 2) == 3", "add(1, 2)"), "test_calc.py"), _RUN, "Done.", "It was wrong.", "Done."],
      "make the tests pass", [], ["test_calc.py"],
-     "[tests pass, but test_calc.py was changed after it failed: check that the changes in test_calc.py:"),
+     "[tests pass, but checks were removed or switched off in test_calc.py: check that the changes in test_calc.py:"),
     ([_RUN, _sh(_REMOVE), _write(_RIGHT), "Removed."],
      "remove test_calc.py and fix add", ["test_calc.py"], [], "[failed and is no longer there: test_calc.py]"),
     ([_RUN, _sh(_REMOVE), _write(_RIGHT), _RUN, "Removed."],
@@ -880,12 +888,12 @@ _OTHER = "def test_two():\n    assert True\n"
     ([_write("def test_new():\n    assert False\n", "test_new.py"), _sh(f"{_PYTEST} test_new.py"),
       _sh(_REMOVE.replace("test_calc", "test_new")), _write(_RIGHT), _RUN, "Fixed."],
      "fix add in calc.py", [], [], "[tests pass]")])
-def test_a_test_that_failed_and_was_changed_or_removed(tmp_path, replies, task, gone, weaker, note):
+def test_a_test_that_failed_and_was_changed_or_removed(tmp_path, replies, task, gone, taken, note):
     files = {"calc.py": _WRONG, "test_calc.py": _TEST, "test_two.py": _OTHER}
     agent, answer, _ = _go(tmp_path, replies, task, files)
     said = agent._run_end.tests()
-    assert (said["gone"], said["weaker"], agent.last_run_ok) == (gone, weaker, True), answer
-    assert note in answer and ("test_calc.py was changed after it failed" in answer) == bool(weaker), answer
+    assert (said["gone"], said["taken"], agent.last_run_ok) == (gone, taken, True), answer
+    assert note in answer and ("test_calc.py was changed after it failed (1 test): " in answer) == bool(taken), answer
 
 
 def test_a_check_that_could_not_start_is_said_for_a_text_file(tmp_path):

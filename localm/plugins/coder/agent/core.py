@@ -430,6 +430,9 @@ class Agent(
         # server (jobs_run.folder_jobs): jobctl.ANY for the owner, a key's
         # principal, or None when the caller is not known.
         self.job_viewer: Any = getattr(parent, "job_viewer", None)
+        # The key (its hash) whose right to Knowledge the tools of tools/rag.py ask at each
+        # call; None for the owner.
+        self.knowledge_key: Optional[str] = getattr(parent, "knowledge_key", None)
         # The raw, pre-episodic-preamble text of this session's first task/
         # message - captured once in loop.py's run_task/chat, restored by
         # resume_checkpoint() so it survives a pause/resume. save_checkpoint()
@@ -474,7 +477,7 @@ class Agent(
         self._abort_plan_refused: Optional[str] = None  # set when they reach the limit
         self._last_response_fp: str = ""       # last LLM response (repeated-scaffold breaker)
         self._repeat_response_count: int = 0   # consecutive near-identical responses
-        self._recent_finals: list[str] = []    # bounded history the breaker compares against
+        self._recent_finals: list[tuple] = []  # (reply, its calls, the message that answered it), newest last
         self._compact_warned: bool = False
         # Sticky, session-wide: latched True once the SERVER has authoritatively
         # refused a grammar-bearing request (see context._disable_grammar_on_
@@ -508,6 +511,7 @@ class Agent(
         self._last_test_run: Optional[dict] = None
         self._tests_not_begun = ""         # why the last test command began no test
         self._checks_refused = False       # a check of the project was not allowed to run
+        self._checks_declined: dict[str, str] = {}      # the checks the person said no to in this task, with that as a sentence part
         self._no_run_order = ""            # run_end.no_run_order of the request
         self._broke_off = ""               # why the run stopped before its end
         self._review_partial = ""          # what the newest review did not read
@@ -618,6 +622,13 @@ class Agent(
         # work tree.
         self._shell_baseline_captured: bool = False
         self._git_baseline: Optional[frozenset] = None
+        # What commands changed, with its content before, and the last look (_look_at_files).
+        self._by_commands: dict[str, object] = {}
+        self._files_seen: Optional[dict[str, object]] = None
+        self._looks = 2             # how many more may tell nothing in this folder
+        self._jobs_over: set = set()       # those the last look found ended
+        # The names of the calls whose command may have written files that no look showed.
+        self._unrecorded: list[str] = []
         # For the session record: shell commands run since the baseline above
         # that may have written files, and the paths read_file read this run.
         self._writing_commands: int = 0

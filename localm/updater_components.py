@@ -1166,13 +1166,39 @@ def clear_pending() -> None:
         pass
 
 
+def _replace_json(path: Path, obj) -> None:
+    """Write *obj* as JSON to *path*: it holds all of it, or what it held before. A
+    swap another program refuses for a moment is tried again for one second.
+    Raises OSError."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(obj))
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(20):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            # Gone after the swap; else left behind, and written over next time.
+            pass
+
+
 def _write_status(status: dict, root: Optional[Path] = None,
                   version: Optional[str] = None) -> None:
     import time
     status = dict(status, root=str(Path(root).resolve()) if root else None, version=version,
                   at=time.time())
     try:
-        (_updates_dir() / STATUS_FILE).write_text(json.dumps(status), encoding="utf-8")
+        _replace_json(_updates_dir() / STATUS_FILE, status)
     except OSError as e:
         _warn("update: could not record the component update result: %s", e)
 

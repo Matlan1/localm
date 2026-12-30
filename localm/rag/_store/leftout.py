@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
+from localm.rag import store as _st
 from localm.debuglog import logger as _log
 from localm.models_folder import secret_entries_in
 
@@ -34,6 +35,7 @@ from .names import Names
 _LEFT_OUT = "left_out"
 _ARCHIVES = "archive_keys"
 _CHOSEN_KEYS = "chosen_keys"
+
 _REMOVED = "removed"
 
 # Set in the docs entry of a file a key other than the owner's uploaded, and of
@@ -110,6 +112,20 @@ def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optiona
             or not source.startswith("upload:") and is_own_secret(source)):
         return "key"
     return "inside" if archive and (archive["in"] or archive["no_text"]) else None
+
+
+class NotThere(ValueError):
+    """The collection is not there for the key that writes to it, or was deleted."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"No such collection: {name}")
+
+
+class NameTaken(ValueError):
+    """A key asked for a collection with the name of one it may not use."""
+
+    def __init__(self) -> None:
+        super().__init__("This name is not available.")
 
 
 class NotYours(ValueError):
@@ -487,6 +503,8 @@ class _CollectionLeftOut:
 
     if TYPE_CHECKING:
         dir: Path
+        name: str
+        _base: Path
         _meta: dict
         _chunks: list
 
@@ -537,10 +555,11 @@ class _CollectionLeftOut:
                 and only_for_owner(source, entry, archives.get(source)) == "key"}
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
-        """Whether the collection is there for the key *sender*: not when it holds only
+        """Whether the collection is there for the key *sender*: not when only other keys
+        may use it (``may_use``), not when it holds only
         documents that key is not shown, and not when it is empty and a key deleted it,
         unless a key made one of this name since."""
-        return self._shown_in(self._meta, sender)
+        return _st.may_use(self.name, sender, self._base) and self._shown_in(self._meta, sender)
 
     @classmethod
     def _shown_in(cls, meta: dict, sender: Optional[str]) -> bool:

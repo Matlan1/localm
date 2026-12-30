@@ -290,6 +290,14 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_test_tool_table.py": (
         ("localm/plugins/coder/*.py",),
         "searches every module of the coder for a second list of test tools"),
+    "tests/test_saving_is_safe.py": (
+        ("localm/*.py", "localm/*.pyw", "installer/*.py", "installer/*.pyw", "scripts/*.py",
+         "scripts/*.pyw", "docker/*.py"),
+        "searches all product and script code for unsafe saves and names made from the time alone"),
+    "tests/test_commands_are_not_glued.py": (
+        ("localm/*.py", "localm/*.pyw", "installer/*.py", "installer/*.pyw", "scripts/*.py",
+         "scripts/*.pyw", "docker/*.py", "launcher.pyw", "localm.py", "hatch_build.py"),
+        "searches all product and script code for commands put together or split by hand"),
     "tests/test_coder_patterns_stay_fast.py": (
         ("localm/plugins/coder/*.py",),
         "looks at every search pattern in the modules of the coder"),
@@ -372,8 +380,10 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_outbound_call_sites_contract.py": (_LOCALM_PY, "classifies every outbound call site under localm/"),
     "tests/test_one_server_switch_path.py": (_LOCALM_PY, "checks every localm module for a second server switch path"),
     "tests/test_session_mode_sentinel.py": (_LOCALM_PY, "scans every localm .py for session-mode writes"),
-    "tests/test_settings_place_names.py": (_LOCALM_PY + ("docs/*", "README.md"),
-                                           "checks the Settings places every localm .py and docs page names"),
+    "tests/test_settings_place_names.py": (_LOCALM_PY + ("docs/*", "README.md", "scripts/*.py",
+                                           "localm/plugins/builtin/*/static/*.js",
+                                           "localm/plugins/gui/static/app/remedies.js"),
+                                           "checks the Settings places every localm .py, script, page script and docs page names"),
     "tests/test_fault_trace_threads.py": (_LOCALM_PY, "walks the AST of every localm .py for faulthandler calls"),
     "tests/test_media_backend_capabilities.py": (_LOCALM_PY, "checks which localm modules reach the media generators"),
     "tests/test_no_bare_uv_command.py": (_LOCALM_PY, "scans every localm .py for a bare uv command"),
@@ -512,6 +522,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_shard.py": "lists the test files of a folder in tmp_path",
     "tests/test_tests_since.py": "reads run results with tests/_shard.py, which lists no folder for that",
     "tests/test_rollback_standalone.py": "lists the update backup folder of an install in tmp_path",
+    "tests/test_update_records_survive_a_cut_write.py": "loads scripts.rollback_update, whose listing reads the updates folder in tmp_path",
     "tests/test_update_watchdog.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_all_or_nothing.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_bugreport_email_redaction.py": "the report script lists home/logs, which is not tracked",

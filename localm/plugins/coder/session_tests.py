@@ -324,6 +324,14 @@ def lines_only_in(text: str, other: str, rel: str, what: str) -> list[str]:
     return found
 
 
+def _switches_off_old(text: str, before: str, rel: str) -> bool:
+    """Whether a line that is new in *text*, that of the test file *rel*, switches off a test of *before*: the assertion
+    that follows it stood there too, or it is on that line itself."""
+    new, old, lines = set(lines_only_in(text, before, rel, "switches_off")), _matching(before, rel, "asserts"), text.split("\n")
+    below = [_matching("\n".join(lines[n:]), rel, "asserts")[:1] for n, line in enumerate(lines) if _squash(line) in new]
+    return any(not found or found[0] in old or found[0] in new for found in below)
+
+
 def changed_lines(text: str, before: str, rel: str) -> list[int]:
     """The numbers of the lines of *text*, that of the test file *rel*, that are not in *before*, and of the one that stands where
     lines were only taken out, the last one at the end. Blanks at the end of a line and empty lines do not count."""
@@ -445,6 +453,10 @@ def _may_skip(folder: Path, rel: str) -> bool:
                     p.strip("./") for p in re.findall(r"[^\s\"',\[\]]+", paths.group(1)))))
 
 
+# How many bytes of test files a task keeps from before its first change.
+_MOST_KEPT = 100_000_000
+# In how many changed test files the end of a task looks for checks that are gone.
+_MOST_COMPARED = 500
 # Stands for the files as they are when a test run is recorded.
 _NOW: dict = {"": ()}
 
@@ -467,6 +479,9 @@ class SessionTests:
         self.baseline: dict[str, str] = {}
         self.red: Optional[dict] = None    # the files as they were when the first run that failed began
         self.kept: dict[tuple, bytes] = {}       # what a file held, by its path and its size and time then
+        self.before: dict[tuple, bytes] = {}     # the same of every test file when the task began
+        self.failures: dict[str, int] = {}       # how many tests of a file failed in its last run
+        self.made: set[str] = set()              # files with a failed test that no look saw when the task began and one did since
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
         self.unproven: list[str] = []      # what the green runs are not known to cover
@@ -488,7 +503,7 @@ class SessionTests:
 
     def reset(self, same: bool = False) -> None:
         """Start the record of a new task; that of a further round of the *same* one keeps how the files were and what failed."""
-        names = ("job_starts", "whole", *(("start", "red", "kept", "baseline", "failed_before", "asked") if same else ()))
+        names = ("job_starts", "whole", "before", *(("start", "red", "kept", "baseline", "failed_before", "asked", "made", "failures") if same else ()))
         held, lost = {name: getattr(self, name) for name in names}, self.lost.union(*(red.failing for red in self.runs.values())) if same else set()
         self.__init__(self.cwd, self.written)
         vars(self).update(held, lost=lost)
@@ -499,12 +514,43 @@ class SessionTests:
         if self.start is None:
             found = self.look()
             self.start = found if self.start is None else self.start
+            tests, held = [(rel, was) for rel, was in self.start.items() if test_file_kind(rel)], self.before
+            self.before = {}
+            for rel, was in tests if sum(was[0] for _, was in tests) <= _MOST_KEPT else ():
+                with contextlib.suppress(OSError):
+                    self.before[rel, was] = held.get((rel, was)) or (self.cwd / rel).read_bytes()
+
+    def taken(self) -> list[str]:
+        """The test files of before the task that have fewer assertions now, or more lines that switch off a test they had. What stands in another changed file now went there, and one table of cases (``parametrize``) can hold
+        many. Compares with the last ``look``; none when more than ``_MOST_COMPARED`` changed."""
+        if sum(self.now.get(rel) != was for rel, was in self.before) > _MOST_COMPARED:
+            return []
+        texts = {rel: (_read(held), self._text(rel)) for (rel, was), held in self.before.items() if self.now.get(rel) != was}
+        texts |= {rel: (_read(self.kept.get((rel, (self.start or {}).get(rel)), b"")), self._text(rel)) for rel in self.changed() if texts and rel not in texts and is_code(rel)}
+        came, found = {}, []
+        for what in ("asserts", "switches_off"):
+            came[what] = {rel: Counter(lines_only_in(text, was, rel, what)) for rel, (was, text) in texts.items()}
+            came[what][""] = sum(came[what].values(), Counter())
+        for rel in sorted(rel for rel, was in self.before if rel in texts and self.now.get(rel) != was):
+            was, text = texts[rel]
+            left = {what: sum(max(0, n - came[what][""][line] + came[what][rel][line])
+                              for line, n in Counter(lines_only_in(was, text, rel, what)).items()) - came[what][rel].total() for what in came}
+            fewer = left["asserts"] > 0 and (
+                text.count("parametrize") <= was.count("parametrize") or not _matching(text, rel, "asserts"))
+            if fewer or left["switches_off"] < 0 and _switches_off_old(text, was, rel):
+                found.append(rel)
+        return found
+
+    def thrown_away(self) -> set[str]:
+        """The test files that failed, were made in this task (``made``), and are gone again."""
+        return {rel for rel in self.made if rel not in (self.start or {}) and not (self.cwd / rel).is_file()}
 
     def look(self) -> dict:
         """The files as they are now (``files_state``), with every file but a
         document the write tools wrote; only these when the folder is too large."""
         found = files_state(self.cwd) if self.whole else None
         self.whole, found = found is not None, found or {}
+        self.listed = set(found)
         for rel in self.written():
             _add_file(found, self.cwd, rel, _NO_DOCUMENT)
         self.now = found
@@ -523,14 +569,22 @@ class SessionTests:
                 if self.red is not None and rel not in self.red and rel not in self.now and rel not in self.look():       # git ignores it
                     self.red[rel] = state[rel]
 
-    def _failed(self, began: Optional[dict], named: Iterable[str]) -> None:
+    def _failed(self, began: Optional[dict], named: Iterable[str], tests: set[str]) -> None:
         """Keep what the test files hold that a failed run *named*, at the first one also those the task changed and the files *began* it began with."""
-        files = set(named)
+        files, by_file = set(named), Counter(name.split("::", 1)[0] for name in tests)
+        whole = len(tests) if len(files) == 1 and not any(map(_IN_FILE.match, tests)) else 0      # names without a file
+        self.failures.update({rel: by_file[rel] or whole for rel in files})
         if self.red is None:
             self.red = dict(self.now if began is None else began)
             files.update(f for f in self.changed() if _is_test(f) or test_file_kind(f, self.cwd))
         for rel in files:
             self.keep(rel)
+        self._note_made(files)
+
+    def _note_made(self, files: Iterable[str]) -> None:
+        """Keep those of *files*, which failed, that the last ``look`` saw in the project and the start of the task did not have."""
+        if self.whole and self.start is not None:
+            self.made |= {rel for rel in files if rel in self.listed and rel not in self.start}
 
     def moved(self, since: Optional[dict], code: bool = False) -> list[str]:
         """The files that differ between *since* and the last ``look``, with
@@ -762,7 +816,7 @@ class SessionTests:
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
             named = {f for f in in_names if (self.cwd / f).is_file()} or new.files | shown or self._files_of(new)
-            self._failed(began, named)
+            self._failed(began, named, new.single)
             for rel in sorted(named):
                 self.baseline.setdefault(rel, self._text(rel))
         new.early = bool(early)
@@ -830,6 +884,9 @@ class SessionTests:
             self._take(run)
         self.left.update(other.left)
         self.lost |= other.lost
+        self.made |= other.made
+        self._note_made(other.baseline)
+        self.failures.update(other.failures)
         for rel, text in other.baseline.items():
             self.baseline.setdefault(rel, text)
         self.red = other.red if self.red is None else self.red
@@ -1094,13 +1151,13 @@ class SessionTests:
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
-            if code:
-                self._failed(began, hit)
-            for rel in hit if code else ():
-                self.baseline.setdefault(rel, self._text(rel))
             new = TestRun("", {}, "", "failed" if code else "passed", f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
                           failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
             self._count(new)
+            if code:
+                self._failed(began, hit, new.single)
+            for rel in hit if code else ():
+                self.baseline.setdefault(rel, self._text(rel))
             self._take(new)
             for rel in () if code or self.left else hit:
                 if not changed_lines(self._text(rel), self.baseline.get(rel, ""), rel):

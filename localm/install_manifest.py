@@ -1848,6 +1848,9 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
     lock = lib_dir.with_name(lib_dir.name + ".setup.lock")
     if lib_ok and lock.is_dir():
         items.append(_Item(lock, "lib", "warn", "left by an interrupted runtime download"))
+    lock_file = lib_dir.with_name(lib_dir.name + ".setup.flock")
+    if lib_ok and lock_file.is_file():
+        items.append(_Item(lock_file, "lib", "remove"))
 
     # Scratch files setup.bat keeps in the clone while it runs, and the files that
     # name the running processes.

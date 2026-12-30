@@ -176,10 +176,17 @@ class _CollectionIntrospection:
 
     @classmethod
     def is_there_for(cls, name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
-        """``is_shown_to(sender)`` of the collection *name* from meta.json alone; True when
-        that cannot be read."""
-        found = cls._peek_meta(name, base) if sender is not None else None
-        return found is None or _CollectionLeftOut._shown_in(found[2], sender)
+        """``is_shown_to(sender)`` of the collection *name* without loading it; True for a name
+        no collection can have, and what ``may_use`` says when its meta.json cannot be read."""
+        if sender is None:
+            return True
+        try:
+            name = _st._own_name(name, base)
+        except ValueError:
+            return True
+        found = cls._peek_meta(name, base)
+        return _st.may_use(name, sender, base) and (
+            found is None or _CollectionLeftOut._shown_in(found[2], sender))
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
@@ -214,10 +221,10 @@ class _CollectionIntrospection:
         the caller falls back to the real ``Collection(name)``, which carries
         the corrupt-meta.json recovery."""
         try:
-            checked_name = _st._check_name(name)
+            checked_name = _st._own_name(name, base)
         except ValueError:
             return None
-        coll_dir = (base or _st.rag_dir()) / checked_name
+        coll_dir = _st.collection_dir(checked_name, base)
         meta_path = coll_dir / "meta.json"
         if not meta_path.is_file():
             return None
@@ -290,6 +297,8 @@ class _CollectionIntrospection:
         if found is None:
             return None
         checked_name, coll_dir, meta = found
+        if not _st.may_use(checked_name, sender, base):
+            return {}
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
         if stats and sender is not None and _CollectionLeftOut._hidden_in(meta, ""):
             others = meta[_STATS_CACHE_KEY].get("others")
@@ -397,12 +406,12 @@ class _CollectionIntrospection:
         returns a fully loaded, fully correct ``Collection`` without writing a
         cache."""
         base = base or _st.rag_dir()
-        checked_name = _st._check_name(name)
-        coll_dir = base / checked_name
+        checked_name = _st._own_name(name, base)
         try:
             with collection_write_lock(
-                    lock_path_for(coll_dir), collection=checked_name,
+                    lock_path_for(base / checked_name), collection=checked_name,
                     op="a stats-cache backfill", timeout=0):
+                coll_dir = _st.collection_dir(checked_name, base)
                 try:
                     finish_save(coll_dir)
                     finished = True

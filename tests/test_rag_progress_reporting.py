@@ -100,7 +100,7 @@ class TestJobProgressWrapperForwardsReembedNumbers:
         from localm.plugins.builtin.rag.plug import _job_progress
 
         job = _job()
-        cb = _job_progress(job)
+        cb = _job_progress(job, Collection("kb", load=False))
         cb("re-embedding 2/5", phase="re-embedding", done=2, total=5, unit="chunks")
 
         lines = [e for e in job._history if e.get("type") == "line"]
@@ -117,7 +117,7 @@ class TestJobProgressWrapperForwardsReembedNumbers:
         from localm.plugins.builtin.rag.plug import _job_progress
 
         job = _job()
-        cb = _job_progress(job)
+        cb = _job_progress(job, Collection("kb", load=False))
         cb("indexed foo.txt (3 chunks)")
 
         assert not _progress_events(job), (
@@ -137,7 +137,7 @@ class TestReembedProgressReachesARealJobEndToEnd:
         c = _collection(tmp_path, [f"chunk {i}" for i in range(4)], dim=8)
         job = _job()
 
-        c.reembed(embed_fn=_embedder(16), batch=1, on_progress=_job_progress(job))
+        c.reembed(embed_fn=_embedder(16), batch=1, on_progress=_job_progress(job, c))
 
         pcts = [e["pct"] for e in _progress_events(job)]
         assert pcts == [25.0, 50.0, 75.0, 100.0], (

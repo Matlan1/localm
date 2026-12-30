@@ -104,10 +104,11 @@ def peer_server(whoami: dict, *, status: Optional[dict] = "derive",
 
 
 def enable_detection(monkeypatch, *ports: int) -> None:
-    """Turn peer detection on for this test, scanning only *ports*."""
+    """Turn peer detection on for this test, scanning only *ports*: no port range, so
+    that a server something else runs on this machine is not found."""
     monkeypatch.setenv("LOCALM_PEER_DETECTION", "on")
-    monkeypatch.setattr("localm.config.PORT_RANGE", (min(ports), max(ports)))
-    monkeypatch.setattr("localm.gpu_registry.EXTRA_PEER_PORTS", ())
+    monkeypatch.setattr("localm.config.PORT_RANGE", (1, 0))
+    monkeypatch.setattr("localm.gpu_registry.EXTRA_PEER_PORTS", tuple(ports))
 
 
 def localm_whoami(instance_id: str, **extra) -> dict:

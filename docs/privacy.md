@@ -127,7 +127,7 @@ when, and with which models.
 | `config.json`, `registry.json`, `auth.*`, `sessions.json`, `model_source_credentials.json`, `tls/` | Settings, model list, keys, browser sign-ins, certificates. While **Model at start** is "The last one loaded", the settings hold the name of that model; choosing something else removes it. |
 | `model_meta.json`, `runtime_breakdowns.json`, `vram_margins.json` | Size and memory needs of models you loaded. Deleting `vram_margins.json` resets the learned video memory margins. |
 | `activity/` | Work that is running, such as a download, and the id of the key that started it. In privacy mode the entry goes when the work ends, unless **Keep diagnostics** is on. |
-| `run/` | The running server, locks, and the address and job id of a running [private ComfyUI job](#when-comfyui-makes-the-media) |
+| `run/` | The running server, locks, during a restart the name of the loaded model, and the address and job id of a running [private ComfyUI job](#when-comfyui-makes-the-media) |
 | `cache/` | Downloads, compiled code for your graphics card, converted music models |
 | `coder-hook-trust.json`, `coder-job-choices.json`, `coder-schedule-choices.json` | Which projects you trust, and your answers about background jobs and about jobs the coding agent schedules, with the folders they are for |
 | `launcher.json` | Your last choices in the launcher window, with the model and the project folder for the coding agent |

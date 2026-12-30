@@ -490,6 +490,16 @@ def test_an_empty_decline_on_an_imperative_request_keeps_climbing(tmp_path):
 # --------------------------------------------------------------------------- #
 
 _READ_REQUESTS = (
+    "Show me where users are deleted",
+    "Why was the check removed?",
+    "Show me how drag and drop works in ui.js",
+    "Show me how to stop the server and remove the lock in srv.py",
+    "Show me which calls open and delete a file in fs.py",
+    "Find out why requests drop in server.py",
+    "Review the last version bump in setup.py",
+    "Check whether users can add or remove items in cart.py",
+    "List the add and remove functions in cart.py",
+    "do not delete anything, only read a.py",
     "Show me the code that loads the config",
     "Find where the session file is created",
     "List the functions that were added in utils.py",
@@ -523,6 +533,15 @@ _READ_REQUESTS = (
 
 _CHANGE_REQUESTS = (
     "implement add and sub in calc.py",
+    "delete the old helper in utils.py",
+    "please remove the print in calc.py",
+    "drop the unused import",
+    "bump the version to 1.2",
+    "Read a.py and remove the flag",
+    "Read a.py then delete b.py",
+    "Run the tests and remove dead code",
+    "Find the dead code in calc.py and delete it",
+    "can you delete old.py?",
     "start implementing all the features",
     "Find the bug and fix it",
     "please add a flag to cli.py",

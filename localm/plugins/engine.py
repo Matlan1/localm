@@ -171,8 +171,9 @@ def _write_store_install(dest: Path, src: Path) -> None:
     OSError when either file cannot be written."""
     import shutil
     shutil.copyfile(Path(src) / "plugin.toml", Path(dest) / "plugin.toml")
-    (Path(dest) / _PLUGIN_MARKER).write_text(
-        json.dumps({"source": "store", "package": True}), encoding="utf-8")
+    from localm.storekit import replace_file
+    replace_file(Path(dest) / _PLUGIN_MARKER,
+                 json.dumps({"source": "store", "package": True}).encode("utf-8"))
 
 
 class UninstallResult(NamedTuple):

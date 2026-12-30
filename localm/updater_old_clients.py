@@ -709,6 +709,7 @@ def _tell_old_version(home, root, *, old: str, note: str) -> Optional[str]:
     *home* (``runtime-update.json``, ``components-update.json``), under localm *old*,
     where localm 0.3.3 to 0.3.4b4 show it in Settings and ``localm doctor`` reads it.
     Returns why it could not be written, None when it was."""
+    from localm.updater import _write_json_atomic
     updates = Path(home) / "updates"
     now = time.time()
     try:
@@ -718,12 +719,10 @@ def _tell_old_version(home, root, *, old: str, note: str) -> Optional[str]:
         except (OSError, ValueError, RecursionError):
             st = None
         if isinstance(st, dict):
-            runtime.write_text(json.dumps(dict(st, note=note, version=old, at=now)),
-                               encoding="utf-8")
-        (updates / "components-update.json").write_text(json.dumps(
-            {"state": "rolled_back", "components": [], "note": note, "error": None,
-             "root": str(Path(root).resolve()), "version": old, "at": now}),
-            encoding="utf-8")
+            _write_json_atomic(runtime, dict(st, note=note, version=old, at=now))
+        _write_json_atomic(updates / "components-update.json",
+                           {"state": "rolled_back", "components": [], "note": note, "error": None,
+                            "root": str(Path(root).resolve()), "version": old, "at": now})
     except OSError as e:
         return str(e)
     return None

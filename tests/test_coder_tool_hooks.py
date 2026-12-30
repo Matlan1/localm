@@ -291,6 +291,20 @@ def test_pre_hook_exit_2_blocks_with_stderr_as_the_reason(tmp_path):
     assert payload["args"] == {"path": "out.txt", "content": "hello"}
 
 
+def test_each_hook_reads_whether_plan_mode_is_on(tmp_path):
+    pre, post = (_py_hook(tmp_path, name, "record(payload)\n") for name in ("pre", "post"))
+    proj = _project(tmp_path, _hooks_toml(PRE, pre, matcher="*") + _hooks_toml(POST, post, matcher="*"))
+    (proj / "a.txt").write_text("a", encoding="utf-8")
+    agent = _trusted_agent(proj)
+    read = ToolCall(name="read_file", args={"path": "a.txt"}, raw="", start=0, end=0)
+    for on in (False, True):
+        agent.set_plan_mode(on)
+        assert agent._execute_tool(read, interactive=False).ok
+    assert not agent._execute_tool(_write_call(), interactive=False).ok
+    for name in ("pre", "post"):
+        assert [(p["tool"], p["plan_mode"]) for p in _log(tmp_path, name)] == [("read_file", False), ("read_file", True)]
+
+
 def test_pre_hook_exit_0_lets_the_call_run(tmp_path):
     argv = _py_hook(tmp_path, "pre", "record(payload)\n")
     proj = _project(tmp_path, _hooks_toml(PRE, argv))

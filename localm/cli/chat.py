@@ -1448,16 +1448,15 @@ def _cmd_generate_media(label: str, arg: str, engine, console, home_dir) -> None
     if not arg:
         console.print(f"[dim]Usage: /{label} <{spec['arg']}>[/dim]")
         return
-    import time as _t
-
     from ..audit import SessionMode, effective_mode, privacy_keeps
     from ..plugins.lookup import PluginUnavailable, plugin_api
+    from ..storekit import timed_name
     try:
         media_backend = plugin_api(spec["plugin"], "backend")
     except PluginUnavailable as e:
         console.print(f"[yellow]{escape(str(e))}[/yellow]")
         return
-    name = f"{_t.strftime('%Y%m%d_%H%M%S')}_cli{spec['ext']}"
+    name = timed_name("", f"_cli{spec['ext']}")
 
     def _unload_chat() -> None:
         console.print("[dim]Freeing VRAM (chat model unloads, "
@@ -1718,9 +1717,10 @@ def _handle_command(
 def _save_chat(messages: list, filepath: str) -> None:
     from rich.markup import escape
 
+    from localm.storekit import save_text
+
     try:
-        with open(filepath, "w", encoding="utf-8") as f:
-            json.dump(messages, f, indent=2, ensure_ascii=False)
+        save_text(Path(filepath), json.dumps(messages, indent=2, ensure_ascii=False))
         console.print(f"[green]✓[/green] Saved: {escape(filepath)}", soft_wrap=True)
     except OSError as e:
         reason = e.strerror or type(e).__name__

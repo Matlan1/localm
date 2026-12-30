@@ -504,7 +504,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         }
 
     @app.post("/api/models/load", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
-    async def gui_load_model(req: LoadModelRequest):
+    async def gui_load_model(req: LoadModelRequest, request: Request):
         from localm.model_manager.registry import (chat_load_refusal_off_loop,
                                                    embedding_load_prompt,
                                                    set_model_type)
@@ -554,10 +554,11 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             raise HTTPException(500, f"Failed to load {req.model}: {e}") from e
         # A switch_model that does not report a status (a minimal/legacy callable)
         # still counts as a successful load of the requested model.
-        return result if result is not None else {"status": "loaded", "model": req.model}
+        return (_hs.answer_for(request, result) if result is not None
+                else {"status": "loaded", "model": req.model})
 
     @app.post("/api/models/unload", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
-    async def gui_unload_model(req: UnloadModelRequest):
+    async def gui_unload_model(req: UnloadModelRequest, request: Request):
         """Release model(s) from GPU/CPU memory. With no `model` (or an empty
         POST body), unloads everything - the GUI's global "Unload all"
         button, which also stops this server's idle native media runtimes
@@ -568,8 +569,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         user_unloads(req.model or None)
         if req.model:
             _require_registered(req.model)
-            return await unload_one_model(req.model, force=req.force)
-        return await unload_all_models(force=req.force, media=True)
+            return _hs.answer_for(request, await unload_one_model(req.model, force=req.force))
+        return _hs.answer_for(request, await unload_all_models(force=req.force, media=True))
 
     @app.post("/api/embedding/warmup",
               dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])

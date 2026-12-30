@@ -341,6 +341,23 @@ def _cut(sockets: list) -> None:
             logger.debug("coder: shutting down a left call's socket failed: %r", e)
 
 
+def _cut_when_closed(resp: Any, sockets: list) -> None:
+    """Have *resp*, the reply that came over *sockets*, shut down its connection when it is closed
+    before its end (the TLS socket with https), and close it on another thread: closing waits
+    for a thread that reads it, for as long as the server is silent."""
+    close = resp.close
+
+    def cut_and_close() -> None:
+        vars(resp).pop("close", None)       # ends the circle that keeps the reply in memory
+        if getattr(resp, "_content_consumed", True):
+            close()
+            return
+        own = getattr(getattr(getattr(resp, "raw", None), "_sock_shutdown", None), "__self__", None)
+        _cut(sockets if own is None else [own])
+        threading.Thread(target=close, name="coder-http-close", daemon=True).start()
+    resp.close = cut_and_close
+
+
 def _interruptible_call(fn: Callable[[], Any]) -> Any:
     """``fn()``. On the main thread it runs on a worker thread while the main
     thread waits in ``_INTERRUPT_SLICE_S`` slices, so Ctrl+C (which Windows
@@ -361,6 +378,8 @@ def _interruptible_call(fn: Callable[[], Any]) -> Any:
         _recording.sockets = sockets
         try:
             value = fn()
+            if hasattr(value, "close") and not getattr(value, "_content_consumed", True):
+                _cut_when_closed(value, sockets)
             with lock:
                 box["value"] = value
                 left = box.get("left", False)

@@ -33,6 +33,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from pathlib import Path
 from contextvars import ContextVar
@@ -191,11 +192,52 @@ def get_api_key() -> Optional[str]:
     return _read_key_file()
 
 
+# True once this process has said that the configured key cannot be sent.
+_unsendable_said = False
+
+
+def sendable_api_key() -> Optional[str]:
+    """The key of ``get_api_key()`` when a client can send it in a request
+    header, else None. For a key that cannot be sent, the first call of a process
+    says so in a warning (stderr and the log) that names where the key comes
+    from, never the key. What the server accepts is unchanged."""
+    key = get_api_key()
+    return _as_sent(key) if key else None
+
+
+def _as_sent(key: str) -> Optional[str]:
+    """*key*, the configured one, as ``sendable_api_key`` gives it."""
+    global _unsendable_said
+    from localm.model_source_credentials import header_key
+    try:
+        return header_key(key)
+    except ValueError:
+        if not _unsendable_said:
+            _unsendable_said = True
+            env = os.environ.get(ENV_VAR)
+            source = ENV_VAR if env and env.strip() else "the key file auth.key in LocaLM's data folder"
+            logger.warning("%s", _why_unsendable(key, source))
+        return None
+
+
+def _why_unsendable(key: str, source: str) -> str:
+    """What is said of *key*, from *source*, which cannot be sent. Never the key."""
+    cannot = "Programs, LocaLM's own commands included, cannot send it."
+    if "\r" in key or "\n" in key:
+        return (f"The API key from {source} holds a line break. {cannot} "
+                "It cannot be typed into the browser's sign-in field either.")
+    if any(c != "\t" and unicodedata.category(c) == "Cc" for c in key):
+        return f"The API key from {source} holds a control character. {cannot}"
+    return (f"The API key from {source} holds a character outside Latin-1. "
+            f"Signing in with it in the browser works; {cannot[0].lower()}{cannot[1:]}")
+
+
 def resolve_bearer_token(instance_token: Optional[str] = None) -> Optional[str]:
     """The bearer credential value (if any) a self-call or management client
     should present: the owner key (env, else the persisted ``auth.key``) if
     one is configured, else *instance_token* in OPEN (keyless) mode, else
-    None.
+    None. None too for a configured key that cannot be sent in a header
+    (``sendable_api_key``).
 
     This is the precedence every self-authenticated caller of localm's own
     HTTP surface needs and none may skip: ``_origin_guard``'s open-mode gate
@@ -218,7 +260,7 @@ def resolve_bearer_token(instance_token: Optional[str] = None) -> Optional[str]:
     """
     key = get_api_key()
     if key:
-        return key
+        return _as_sent(key)
     return instance_token or None
 
 
@@ -1512,6 +1554,15 @@ def is_owner_identity(key_hash: Optional[str]) -> bool:
         return False
     return (ct_equal(key_hash, _hash_key(owner))
             or ct_equal(key_hash, _legacy_owner_identity(owner)))
+
+
+def keys_for(scope: str) -> dict:
+    """``{sha256: key}`` of all named keys, each as ``list_keys`` has it with ``holds``:
+    whether it holds *scope*, but not everything (ADMIN)."""
+    from localm import scopes
+    hashes = {r.get("id"): r.get("hash") for r in _load_keystore()}
+    return {hashes.get(k["id"]): {**k, "holds": scopes.grants(set(k["scopes"]), scope) and scopes.ADMIN not in k["scopes"]}
+            for k in list_keys()}
 
 
 def key_hash_of(key_id: str) -> Optional[str]:

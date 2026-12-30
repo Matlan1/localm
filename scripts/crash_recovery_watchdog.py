@@ -32,7 +32,7 @@ true, and never follows a transition to a different pid:
   watchdogs both adopting the same replacement would race to relaunch it
   twice on a later crash; retiring on handoff avoids that entirely.
 
-While a restart is under way (``server-restart.<id>.json``, written by
+While a restart is under way (``server-restart.<id>.restart``, written by
 ``localm/restart_record.py``), none of the above applies: it watches the process
 the restart starts, and relaunches it only once that process is provably gone,
 until the record is deleted (the new server is armed, or a person stopped it),
@@ -63,6 +63,11 @@ environment variable, set on the relaunched child so its own next watchdog
 inherits it, mirroring localm.inference._hang_alarm's in-process restart
 history but threaded across real process boundaries instead of an execv.
 
+With ``--listen`` the server tells it on standard input which model it has loaded, one
+line of JSON at each change (:class:`_Told`); the server it starts after a crash gets the
+last one in LOCALM_RESTART_MODEL. The end of the input means nothing: a re-exec closes it
+while the server lives on.
+
 This does not touch privacy mode: it writes no new persistent file by default
 (--log-file is opt-in, mirroring update_watchdog.py), never reads or logs
 request/chat content, and a relaunch is an action on an already-running
@@ -83,6 +88,7 @@ import os
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -109,6 +115,8 @@ _HISTORY_ENV = "LOCALM_CRASH_WATCHDOG_HISTORY"
 #: Names the record of a restart to the process that restart starts.
 _RECORD_ENV = "LOCALM_RESTART_RECORD"
 _RECORD_POLL_S = 0.2
+#: What a server had loaded, for the one started after it (localm.inference.http_server).
+_MODEL_ENV = "LOCALM_RESTART_MODEL"
 #: Exit codes of a Windows process ended by Ctrl+C, Ctrl+Break or its console closing.
 _CONSOLE_STOPS = (0xC000013A, 0x40010004, 0x40010008)
 #: A child of this watchdog that a stop signal ended (POSIX): SIGHUP, SIGINT, SIGTERM.
@@ -267,7 +275,7 @@ def read_marker_pid(marker: Path) -> Optional[int]:
 def record_path(crash_dir: Path, instance_id: str) -> Path:
     """Mirrors localm.restart_record.path - pinned by
     test_watchdog_record_path_matches_restart_record."""
-    return crash_dir / f"server-restart.{instance_id}.json"
+    return crash_dir / f"server-restart.{instance_id}.restart"
 
 
 def read_record(record: Path) -> Optional[dict]:
@@ -293,6 +301,30 @@ def record_to_marker(crash_dir: Path, instance_id: str, record: Path,
         _log(log_path, f"{marker.name} cannot be written: {e}")
 
 
+class _Told:
+    """The last whole line the server wrote to the file descriptor *fd*, read on a thread
+    of its own. It reads the descriptor and no file object: a buffered one, still reading
+    when this program ends, makes Python end with a crash."""
+
+    def __init__(self, fd: int) -> None:
+        self._line = ""
+        threading.Thread(target=self._read, args=(fd,), daemon=True).start()
+
+    def _read(self, fd: int) -> None:
+        rest = b""
+        try:
+            while data := os.read(fd, 65536):
+                *lines, rest = (rest + data).split(b"\n")
+                for line in filter(None, map(bytes.strip, lines)):
+                    self._line = line.decode("ascii")
+        except (OSError, ValueError):
+            pass
+
+    def env(self) -> dict:
+        """The variable the next server learns it from; empty when nothing was told."""
+        return {_MODEL_ENV: self._line} if self._line else {}
+
+
 class _Successor:
     """The process a restart turns the server *pid* (started at *start*) into. On POSIX
     the re-exec keeps the pid; on Windows it is a new process below *pid*, which exists
@@ -303,6 +335,8 @@ class _Successor:
         self.since = int(since * 10_000_000) + _FILETIME_EPOCH
         self.below: dict = {}    # {pid: start} found below the server since the restart
         self.handles: dict = {}  # {pid: handle}, which keeps a pid from being reused
+        if sys.platform == "win32":
+            self._hold(pid)      # a server that waits to start again is stopped too
 
     def alive(self) -> bool:
         """False only when the process is provably gone."""
@@ -1132,7 +1166,7 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
        poll_interval: float, grace_s: float, request_timeout: float,
        log_path: Optional[Path], procs_dir: Optional[Path] = None,
        server_start: Optional[str] = None, procs_here: Optional[str] = None,
-       up_for: float = 0.0, restarted: bool = False) -> int:
+       up_for: float = 0.0, restarted: bool = False, told: Optional[_Told] = None) -> int:
     """Watch exactly one pid/instance until ONE of the module's conditions holds, then
     return - this watchdog never follows a transition to a new pid. Whatever
     replaces the watched instance (a relaunch this call performs, or an
@@ -1283,7 +1317,8 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
         f"{marker.name} is still present - the process died without a "
         "clean shutdown. Relaunching.")
     new_os_pid = relaunch(relaunch_argv, restart_history=restart_history,
-                          now_epoch=now, log_path=log_path)
+                          now_epoch=now, log_path=log_path,
+                          extra_env=told.env() if told else None)
     if new_os_pid is None:
         return EXIT_RELAUNCH_FAILED
     _log(log_path,
@@ -1313,6 +1348,8 @@ def main(argv=None) -> int:
     ap.add_argument("--up-for", type=float, default=0.0)
     ap.add_argument("--restarted", action="store_true",
                     help="A restart started the watched server.")
+    ap.add_argument("--listen", action="store_true",
+                    help="The server tells its loaded model on standard input.")
     ap.add_argument("--request-timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT_S)
     ap.add_argument("--log-file", type=Path, default=None)
     ap.add_argument("--procs-dir", type=Path, default=None,
@@ -1340,7 +1377,8 @@ def main(argv=None) -> int:
               poll_interval=args.poll_interval, grace_s=args.grace,
               request_timeout=args.request_timeout, log_path=args.log_file,
               procs_dir=args.procs_dir, server_start=args.server_start,
-              procs_here=args.procs_here, up_for=args.up_for, restarted=args.restarted)
+              procs_here=args.procs_here, up_for=args.up_for, restarted=args.restarted,
+              told=_Told(0) if args.listen else None)
 
 
 if __name__ == "__main__":

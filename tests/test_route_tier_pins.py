@@ -306,6 +306,7 @@ _RAG_PLUGIN_ROUTES = {
     ('api', 'GET', '/api/rag/collections/{name}'): ('scope:rag:search',),
     ('api', 'POST', '/api/rag/collections/{name}/add'): ('scope:rag:add',),
     ('api', 'POST', '/api/rag/collections/{name}/look'): ('scope:rag',),
+    ('api', 'PUT', '/api/rag/collections/{name}/access'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/query'): ('scope:rag:search',),
     ('api', 'POST', '/api/rag/collections/{name}/reembed'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/remove-doc'): ('scope:rag:add',),

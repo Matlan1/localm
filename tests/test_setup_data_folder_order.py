@@ -101,9 +101,10 @@ def test_shortcut_and_global_command_are_recorded_before_plugin_setup(script, pl
     it outside the install folder is already in the install record."""
     text = (ROOT / script).read_text(encoding="utf-8")
     at = text.index(plugins)
+    made = {"--shortcut": r"-m localm\.winshortcut"} if script == "setup.bat" else {}
     for flag in ("--shortcut", "--command-shim"):
         hits = [m.start() for m in re.finditer(
-            r"install_manifest record(?:[^\n]|\\\r?\n)*?" + flag, text)]
+            made.get(flag, r"install_manifest record(?:[^\n]|\\\r?\n)*?" + flag), text)]
         assert any(h < at for h in hits), f"{script} records {flag} only after plugin setup"
 
 

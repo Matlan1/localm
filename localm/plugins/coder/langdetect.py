@@ -427,9 +427,12 @@ def _c_family(root: Path, names: set[str]) -> list[ProjectLanguage]:
 def _dotnet(root: Path, entries: list[Path]) -> list[ProjectLanguage]:
     projects = [p for p in entries if p.suffix in (".csproj", ".fsproj")]
     if not projects:
+        from . import data_guard
+        inside_data = data_guard.in_data_folder(root)
         try:
             for sub in sorted(root.iterdir()):
-                if sub.is_dir() and sub.name not in _SKIP_DIRS and not sub.name.startswith("."):
+                if (sub.is_dir() and sub.name not in _SKIP_DIRS and not sub.name.startswith(".")
+                        and (inside_data or not data_guard.in_data_folder(sub))):
                     projects.extend(sorted(p for p in sub.iterdir()
                                            if p.suffix in (".csproj", ".fsproj")))
                 if len(projects) >= 8:

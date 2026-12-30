@@ -1886,3 +1886,10 @@ def test_a_shared_uv_is_recorded_and_survives_a_later_record(tmp_path):
 def test_a_record_without_a_shared_uv_has_an_empty_one(tmp_path):
     im.record(tmp_path, venv=str(tmp_path / ".venv"))
     assert im.load(tmp_path)["uv_exe"] == ""
+
+
+def test_the_files_of_the_comfyui_lock_are_localm_data():
+    from localm.media import managed_comfy
+    lock = managed_comfy._update_lock_path()
+    for name in (lock.name, lock.name.removesuffix(".lock") + ".flock"):
+        assert im.is_data_entry(name), name

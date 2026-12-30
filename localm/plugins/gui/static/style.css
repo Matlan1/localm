@@ -3186,6 +3186,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .kb-left-out:empty { display: none; }
 .kb-left-out > span { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
 .kb-left { margin: 12px 0; }
+.kb-left .key-scope { padding: 3px 0; }
+.kb-access-keys { margin: 0 0 6px 22px; }
 .kb-left > b { display: block; margin: 14px 0 6px; }
 .kb-left-head > b, .kb-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .kb-file-name { min-width: 45%; }

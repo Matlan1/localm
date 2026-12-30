@@ -1058,7 +1058,7 @@ def test_live_server_hang_trace(world, tmp_path):
     for iid, pid, started in (("a", LIVE_PID, "2026-10-09T10:00:00"),
                               ("b", CRASH_PID, "2026-10-09T11:00:00")):
         (home / "run" / f"{iid}.json").write_text(json.dumps(
-            {"pid": pid, "started": started, "port": 1}), encoding="utf-8")
+            {"instance_id": iid, "pid": pid, "started": started, "port": 1}), encoding="utf-8")
         _write_hang(home / "logs", pid, label=f"0x000{iid}")
     world.live_pids.add(LIVE_PID)
     trace = bugreport.live_server_hang_trace(home)

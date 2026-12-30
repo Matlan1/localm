@@ -283,21 +283,70 @@ def rag_list():
     from localm.console import SafeConsole as Console
     from rich.markup import escape
 
+    from .. import auth, scopes
     from ..rag import Collection, collection_names
     from ..rag._store.indexing import count_noun
+    from ..rag.store import only_keys
     console = Console()
     names = collection_names()
     if not names:
         console.print("[dim]No collections yet. "
                       "Create one:  localm rag add <name> <path>[/dim]")
         return
+    keys = auth.keys_for(scopes.RAG_SEARCH)
     for n in names:
-        s = Collection(n, cache=False).stats()
+        s, only = Collection(n, cache=False).stats(), only_keys(n)
         retrieval = "hybrid" if s["has_vectors"] else "BM25"
         marker = ("  [yellow](corrupt index - run 'localm rag repair')[/yellow]"
                   if s.get("corrupt") else "")
         console.print(f"[cyan]{escape(n)}[/cyan]  {count_noun(s['n_docs'], 'doc')} · "
-                      f"{count_noun(s['n_chunks'], 'chunk')} · {retrieval}{marker}")
+                      f"{count_noun(s['n_chunks'], 'chunk')} · {retrieval}"
+                      f"{'' if only is None else ' · ' + escape(_who(only, keys))}{marker}")
+
+
+def _who(only_keys, keys: dict) -> str:
+    """Who may use a collection with the list *only_keys*, in words."""
+    if only_keys is None:
+        return "every key with Knowledge"
+    return ", ".join(["only you", *(f"key '{keys[h]['name']}'" for h in only_keys if h in keys)])
+
+
+@rag_group.command("access")
+@click.argument("collection")
+@click.option("--everyone", is_flag=True, help="Every key with Knowledge may use it.")
+@click.option("--only-me", is_flag=True, help="No other key may use it.")
+@click.option("--key", "names", multiple=True, metavar="NAME",
+              help="Only this key (its name or ID), besides you. Repeat it for more keys.")
+def rag_access(collection, everyone, only_me, names):
+    """Show or set which keys may use a collection."""
+    from localm.console import SafeConsole as Console
+    from rich.markup import escape
+
+    from .. import auth, scopes
+    from ..rag import Collection, set_access
+    from ..rag.store import only_keys
+    console = Console()
+    if everyone + only_me + bool(names) > 1:
+        raise click.UsageError("Use one of --everyone, --only-me and --key.")
+    keys = auth.keys_for(scopes.RAG_SEARCH)
+    only: list = []
+    for name in names:
+        found = [h for h, k in keys.items() if k["holds"] and name in (k["id"], k["name"])]
+        if len(found) != 1:
+            ids = ", ".join(keys[h]["id"] for h in found)
+            raise click.UsageError(f"{len(found)} keys are called '{name}'. Their IDs: {ids}" if found
+                                   else f"No key with Knowledge has this name: {name}")
+        only += found
+    with _refuse_if_locked(console), _refuse_bad_path(console):
+        coll = Collection(collection, load=False)
+        _require_collection(console, coll, collection)
+        try:
+            if everyone or only_me or names:
+                set_access(collection, None if everyone else only)
+        except OSError as e:
+            console.print(f"[red]Nothing was changed: the choice could not be saved ({escape(str(e))}).[/red]")
+            sys.exit(1)
+        console.print(escape(f"{collection}: {_who(only_keys(coll.name), keys)}"))
 
 
 
@@ -709,11 +758,11 @@ def _cli_rag_embed_fn(url):
 
     def _embed(texts: list) -> list:
         from localm import tls as _tls
-        from localm.auth import get_api_key
+        from localm.auth import sendable_api_key
         headers = {}
-        # get_api_key() reads the env var, else the persisted <home>/auth.key,
+        # sendable_api_key() reads the env var, else the persisted <home>/auth.key,
         # where a `localm key generate` / launcher-keyed server keeps it.
-        key = get_api_key()
+        key = sendable_api_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
         from localm.http_ssl import send

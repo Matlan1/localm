@@ -300,7 +300,8 @@ def test_an_indexing_jobs_progress_stops_a_cancelled_run(mgr, tmp_path):
     reading = []
 
     def work(job):
-        tell = _job_progress(job)
+        coll = Collection("c", base=base, load=False, cache=False)
+        tell = _job_progress(job, coll)
 
         def on_progress(text, **kw):
             if "reading" in text:
@@ -309,8 +310,7 @@ def test_an_indexing_jobs_progress_stops_a_cancelled_run(mgr, tmp_path):
                     job.cancel()
             tell(text, **kw)
 
-        Collection("c", base=base, load=False, cache=False).add_paths(
-            [docs], on_progress=on_progress)
+        coll.add_paths([docs], on_progress=on_progress)
         return True
 
     job = mgr.start_fn("rag-index", work)
