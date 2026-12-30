@@ -171,11 +171,9 @@ def mlx_quantized_refusal(config: dict) -> Optional[str]:
 
 
 _UNSUPPORTED_QUANT_METHODS = {
+    "exl2": ("EXL2", "ExLlamaV3"),
     "exl3": ("EXL3", "ExLlamaV3"),
 }
-
-_EXL2_REFUSAL = ("This version of LocaLM cannot run EXL2 models. Use the same model as "
-                 "EXL3 or GGUF.")
 
 # ``quantization_config.quant_method`` values the bundled transformers loader maps
 # to a quantizer (``AUTO_QUANTIZATION_CONFIG_MAPPING``), plus ``bitsandbytes``,
@@ -203,8 +201,8 @@ def _quant_method_label(method: str) -> str:
 
 def unsupported_quant_method_refusal(config: dict) -> Optional[str]:
     """The reason a HuggingFace folder with this ``config.json`` uses a
-    quantization localm cannot load, or None. EXL2 gets a sentence saying this version
-    does not run it, EXL3 one naming the runtime that does; any other ``quant_method`` string the loader
+    quantization localm cannot load, or None. EXL2 and EXL3 get a sentence naming
+    the runtime that does run them; any other ``quant_method`` string the loader
     has no quantizer for gets a sentence naming the method. A config without a
     non-empty string ``quant_method``, or one flagged ``load_in_4bit`` /
     ``load_in_8bit``, gets no verdict."""
@@ -215,8 +213,6 @@ def unsupported_quant_method_refusal(config: dict) -> Optional[str]:
     if (not isinstance(method, str) or not method.strip()
             or qconf.get("load_in_4bit") or qconf.get("load_in_8bit")):
         return None
-    if method.lower() == "exl2":
-        return _EXL2_REFUSAL
     named = _UNSUPPORTED_QUANT_METHODS.get(method.lower())
     if named is not None:
         label, runtime = named
@@ -324,6 +320,10 @@ def hf_folder_refusal(folder: Path) -> Optional[str]:
     config = _read_config(folder)
     if config is None:
         return None
+    if "quantization_config" not in config:
+        from .exl_layout import runtime_format
+        if runtime_format(folder) == "exl2":
+            config = {**config, "quantization_config": {"quant_method": "exl2"}}
     return mlx_quantized_refusal(config) or unsupported_quant_method_refusal(config)
 
 

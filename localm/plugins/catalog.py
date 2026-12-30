@@ -80,7 +80,7 @@ CATALOG: tuple = (
     CatalogEntry("tts", "Text-to-speech (neural voices) for reading replies aloud"),
     CatalogEntry("mcp", "Expose your local models to MCP clients"),
     CatalogEntry("jobs", "Scheduled recurring tasks"),
-    CatalogEntry("exllama", "Run EXL3 models with ExLlama (NVIDIA GPU, Linux x86-64). "
+    CatalogEntry("exllama", "Run EXL2 and EXL3 models with ExLlama (NVIDIA GPU, Linux x86-64). "
                  "Downloads its own PyTorch: 3.1 GB, 5.6 GB on disk",
                  opt_in=True, needs_nvidia_linux=True, needs_driver="580", needs_capability=(7, 5)),
 )
