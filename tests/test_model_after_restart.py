@@ -11,6 +11,7 @@ import localm.inference.http_server as hs
 from localm import _version, startnotes
 from localm.config import load_registry, update_config
 from tests.test_gui_cli_startup_characterization import _FakeEngine, gui  # noqa: F401
+from tests.test_restart_failed_exec import quiet  # noqa: F401
 
 
 @pytest.fixture
@@ -78,6 +79,24 @@ def test_a_load_that_the_restart_ends_is_told(server, monkeypatch):
     assert hs._do_restart() is True
     hs._put_restart_env_back()
     assert [(t["model"], t["loaded"]) for t in map(json.loads, told)] == [("alpha", True)]
+
+
+def test_a_start_that_was_refused_is_told_the_model_at_the_next_try(server, quiet, monkeypatch):  # noqa: F811
+    _listed("alpha")
+    server(active="alpha")
+    hs._note_loaded_model()
+    server()
+    tried = []
+
+    def execv(*args):
+        tried.append(json.loads(os.environ[hs.RESTART_MODEL_ENV])["model"])
+        if len(tried) < 3:
+            raise OSError(2, "No such file or directory")
+    monkeypatch.setattr(os, "execv", execv)
+    hs._set_restart_env()
+    hs._execv_restart(8642, "abc")
+    hs._put_restart_env_back()
+    assert tried == ["alpha"] * 3 and hs.RESTART_MODEL_ENV not in os.environ
 
 
 def test_a_restart_goes_on_when_the_model_cannot_be_told(server, monkeypatch, caplog):
