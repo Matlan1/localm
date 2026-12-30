@@ -1302,7 +1302,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Skipped for a CPU-only load (gpu_layers == 0): nothing is placed on a
         # GPU, and this would otherwise be the first VRAM touch of the process.
         from localm.discover import (GPU_PROBE_OK, chosen_cards, configured_split_placement,
-                                     default_split_main_gpu, fit_main_gpu, leading_card,
+                                     default_split_main_gpu, end_shared_gpu_reading, fit_main_gpu, leading_card,
                                      list_gpus, llama_settings, main_gpu_of_its_own,
                                      load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
@@ -1600,7 +1600,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             )
             # cancel_event aborts the load mid-flight if superseded, relayed to the
             # child over its control queue.
-            from localm.discover import end_shared_gpu_reading
             from localm.inference.backends.llamacpp._loader import leave_cards
             end_shared_gpu_reading()
             if gpu_layers != 0 and not leave_cards(now=True) and self._may_size_again:

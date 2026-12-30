@@ -180,8 +180,8 @@ def opened_card_bytes() -> int:
         found = sorted(_OPENED.get(_opened_key(), []))
     if found:
         return max(RUNTIME_CONTEXT_BYTES, found[(len(found) - 1) // 2] + OPENED_CARD_SLACK_BYTES)
-    from localm import discover
-    cuda = any("cuda" in n for n in discover._native_backend_ggml_names())
+    from . import _loader
+    cuda = any("cuda" in n for n in _loader._discover()._native_backend_ggml_names())
     return CUDA_CONTEXT_BYTES if cuda else RUNTIME_CONTEXT_BYTES
 
 
