@@ -13,7 +13,7 @@ import pytest
 from localm.inference import http_server
 from localm.inference.json_schema_grammar import schema_to_grammar
 from localm.inference.tool_calling import (
-    CLOSE_TAG, OPEN_TAG, RUN as RUN_LENGTH, ToolCallStream, ToolChoice, render_messages, runs_on,
+    CLOSE_TAG, OPEN_TAG, RUN as RUN_LENGTH, RunWatch, ToolCallStream, ToolChoice, render_messages,
     tool_grammar, validate_tools,
 )
 from tests._gbnf_matcher import Grammar
@@ -91,8 +91,8 @@ def test_whole_calls_fit_both_grammars(case):
 
 def test_the_way_out_keeps_keys_numbers_and_choices():
     _strict, out = grammars()
-    for bad in ('a", "zz": 1', 'a", "zz', 'a", "$x": 1', 'a", " cmd": 1', 'a", "\u00e9": 1', 'a", "-x": 1', 'a", "\\\\"q": 1',
-                'a", "n": x', 'a", "mode": "maybe"', 'a", "mode": "on"x'):
+    for bad in ('a", "zz": 1', 'a", "zz', 'a", "$x": 1', 'a", " cmd": 1', 'a", "\u00e9": 1', 'a", "-x": 1',
+                'a", "\\"q": 1', 'a", "-\\"q": 1', 'a", "n": x', 'a", "mode": "maybe"', 'a", "mode": "on"x'):
         assert not begins(out, HEAD + bad), bad
 
 
@@ -196,6 +196,25 @@ def test_a_broken_call_of_a_tool_that_was_not_offered_stays_text():
     assert "".join(v for _, v in read(text)) == text
 
 
+@pytest.mark.parametrize("blank", ["\u00a0", "\u3000", "\n\u2003"])
+@pytest.mark.parametrize("step", [None, 1])
+def test_any_white_space_may_stand_around_a_call(blank, step):
+    text = OPEN_TAG + blank + '{"name": "run", "arguments": {"cmd": "ls"}}' + blank + CLOSE_TAG
+    [(kind, call)] = read(text, step)
+    assert kind == "call" and not call.broken and call.arguments == {"cmd": "ls"}
+
+
+def test_arguments_as_a_string_are_read_without_the_last_brace():
+    [(_, call)] = read(OPEN_TAG + '{"name": "run", "arguments": "{\\"cmd\\": \\"ls\\"}"' + CLOSE_TAG)
+    assert not call.broken and call.arguments == {"cmd": "ls"}
+
+
+@pytest.mark.parametrize("step", [None, 1])
+def test_a_placeholder_for_the_arguments_stays_text(step):
+    text = f'It is {OPEN_TAG}{{"name": "run", "arguments": {{...}}}}{CLOSE_TAG}. Two parts.'
+    assert "".join(v for _, v in read(text, step)) == text
+
+
 @pytest.mark.parametrize(("text", "names"), [
     (HEAD + 'a"}}\n' + HEAD + 'b"}}' + CLOSE_TAG, ["a", "b"]),
     (HEAD + 'a"}}\n{"name": "run", "arguments": {"cmd": "b"}}' + CLOSE_TAG, ["a", "b"]),
@@ -231,11 +250,24 @@ def test_a_reply_that_describes_the_form_stays_text():
     assert "".join(v for k, v in read(text)) == text
 
 
-def test_what_counts_as_one_piece_over_and_over():
+@pytest.mark.parametrize("step", [1, 7, 255, 256, 257, 5000, 20000])
+@pytest.mark.parametrize("lead", ["", "Title:", "x" * 300 + "y", "ab" * 900 + "c"])
+def test_a_run_is_full_at_the_same_character_whatever_the_pieces(step, lead):
+    def full(text):
+        watch = RunWatch()
+        for i in range(0, len(text), step):
+            at = watch.feed(text[i:i + step])
+            if at >= 0:
+                return i + at
+        return -1
+
     for unit in ("0", " ", "\\n", "ab-", "0123456789abcdef"):
-        assert runs_on("x" + unit * RUN_LENGTH) and not runs_on((unit * RUN_LENGTH)[:RUN_LENGTH - 1])
-    assert runs_on(" \n\t  \n" * 1000 + " " * 50)
-    assert not runs_on("0123456789abcdefg" * 500)
+        text = lead + unit * RUN_LENGTH
+        assert full(text) == len(lead) + RUN_LENGTH
+        assert full(text[:len(lead) + RUN_LENGTH - 1]) == -1
+        assert full(text[:len(lead) + RUN_LENGTH - 1] + "z" + unit * 40) == -1
+    assert full(lead + " \n\t  \n" * 1000) == len(lead) + RUN_LENGTH
+    assert full(lead + "0123456789abcdefg" * 500) == -1
 
 
 # ------------------------------------------------------------------ history
@@ -390,6 +422,24 @@ def test_one_piece_over_and_over_ends_the_reply_wherever_it_is(home, stream, sta
     else:
         assert got == calls
     assert served.produced < 120 or stream
+
+
+@pytest.mark.parametrize(("reply", "limit"), [
+    ("Title " + "-" * 4300, False), ("Title " + "-" * 4300, True), (HEAD + "0" * 4300, True),
+    (HEAD + "ls" + END + " So: " + "-" * 4300, True), ("Title " + "-" * 4000, False),
+    ("Title " + "-" * 4000, True), (HEAD + "0" * 4000, True)])
+def test_a_reply_ends_alike_streamed_and_whole(home, reply, limit):  # noqa: F811
+    def ask(stream):
+        served = Served([reply[i:i + 7] for i in range(0, len(reply), 7)],
+                        finish="length" if limit else "stop")
+        return served.chat(tools=[RUN], stream=stream)
+
+    whole = ask(False).json()["choices"][0]
+    streamed = ask(True)
+    assert finish_of(streamed) == whole["finish_reason"]
+    assert "".join(d.get("content") or "" for d in deltas(streamed)) == (whole["message"]["content"] or "")
+    assert ([c["function"]["arguments"] for d in deltas(streamed) for c in d.get("tool_calls") or []]
+            == [c["function"]["arguments"] for c in whole["message"].get("tool_calls") or []])
 
 
 def test_without_tools_one_piece_over_and_over_is_left_alone(home):  # noqa: F811

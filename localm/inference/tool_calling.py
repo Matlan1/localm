@@ -489,9 +489,14 @@ class _JsonBody:
             i += 1
         self._pos = i
 
+    @property
+    def empty(self) -> bool:
+        """Whether the innermost open object holds nothing yet."""
+        return self._want == "first"
+
     def _outside(self, ch: str, i: int) -> None:
         want, top = self._want, len(self._stack) == 1
-        if ch in " \t\r\n":
+        if ch in " \t\r\n" or not self._stack and ch.isspace():
             return
         if ch == '"' and want in ("value", "first", "key"):
             self._string = True
@@ -523,8 +528,10 @@ class _JsonBody:
             self.bad = i
 
 
+_AFTER_CALL = re.compile(r"[\s}]*")
 _CALL_NAME = re.compile(r'\s*"([A-Za-z0-9_.-]{1,64})"')
 _ARGUMENTS = ("arguments", "parameters", "args")
+_ELLIPSIS = "..."
 
 
 class ToolCallStream:
@@ -537,10 +544,10 @@ class ToolCallStream:
     that is still open at the closing tag or the end of the reply once its name is
     written, is a broken call (``ParsedCall.broken``) unless its arguments are whole;
     ``broken`` is then true: the reply ends there and nothing more is read. Any other
-    block is text, released when its closing tag arrives. A JSON object or list of objects that opens the reply or
-    follows a call, the way some models answer without the tags, is a call when
-    each object is one; otherwise it is text, released when its closing bracket
-    arrives. Calls to a function not in *names* stay text.
+    block, one with ``{...}`` for its arguments too, is text, released when its closing
+    tag arrives. A JSON object or list of objects that opens the reply or follows a
+    call, the way some models answer without the tags, is a call when each object is
+    one; otherwise it is text, released when its closing bracket arrives. Calls to a function not in *names* stay text.
 
     After each ``feed`` or ``finish``, ``spans`` holds one ``(start, end)`` per
     text event that call returned, in order: the offsets, in the whole stream
@@ -558,6 +565,7 @@ class ToolCallStream:
         self._bare_checked = False
         self._value_end = _ValueEnd()
         self._body = _JsonBody()
+        self._no_call_to = 0
         self.broken = False
         self.spans: list[tuple[int, int]] = []
 
@@ -600,7 +608,7 @@ class ToolCallStream:
                 self._new_segment()
                 continue
             if self._skip_tag:
-                rest = self._buf.lstrip(" \t\r\n}")
+                rest = self._buf[_AFTER_CALL.match(self._buf).end():]
                 if rest and not rest.startswith(CLOSE_TAG) and CLOSE_TAG.startswith(rest):
                     return events
                 self._skip(len(self._buf) - len(rest))
@@ -655,6 +663,7 @@ class ToolCallStream:
                 self._skip(start + len(OPEN_TAG))
                 self._in_call = True
                 self._body = _JsonBody()
+                self._no_call_to = 0
                 continue
             hold = _held_prefix(self._buf, OPEN_TAG)
             release = self._buf[:len(self._buf) - hold]
@@ -695,8 +704,8 @@ class ToolCallStream:
         lead = text.lstrip()
         if not lead:
             return None, -1
-        past = 0
-        if lead[0] == "{":
+        past = self._no_call_to
+        if lead[0] == "{" and not past:
             state.scan(text)
             past = next((i for i in (state.end, state.close, state.bad) if i is not None), -1)
             if past < 0:
@@ -705,17 +714,25 @@ class ToolCallStream:
                 call = self._whole(text[:past]) or self._call_to(text, past)
             elif state.close is not None:
                 call = self._call_to(text, past)
+            elif self._args_at() is None:
+                call = None
             else:
+                if state.empty and _ELLIPSIS.startswith(text[past:past + 3]):
+                    if len(text) < past + 3:
+                        return None, -1
+                    call = None
+                else:
+                    call = self._call_to(text, past + 1)
                 past += 1
-                call = self._call_to(text, past) if self._args_at() is not None else None
             if call is not None:
                 return call, past
+            self._no_call_to = past
         close = text.find(CLOSE_TAG, past)
         return None, -1 if close < 0 else close + len(CLOSE_TAG)
 
     def _whole(self, text: str) -> Optional[ParsedCall]:
         try:
-            return _as_call(json.loads(text), self.names)
+            return _as_call(json.loads(text.strip()), self.names)
         except (ValueError, RecursionError):
             return None
 
@@ -739,6 +756,8 @@ class ToolCallStream:
         raw = text[at[0]:end if at[1] is None else at[1]].strip() if at is not None else ""
         try:
             args = json.loads(raw)
+            if isinstance(args, str):
+                args = json.loads(args)
         except (ValueError, RecursionError):
             args = None
         if isinstance(args, dict):
@@ -758,15 +777,41 @@ class ToolCallStream:
 # A reply whose last RUN characters are blank or one short unit over and over.
 RUN = 4096
 _RUN_UNIT = 16
+_RUN_STEP = 256
+_RUN_PROBE = 64
 
 
-def runs_on(tail: str) -> bool:
-    """Whether *tail*, the end of a reply, is ``RUN`` characters or more of white
-    space or of one unit of at most ``_RUN_UNIT`` characters repeated."""
-    tail = tail[-RUN:]
-    if len(tail) < RUN:
-        return False
-    return not tail.strip() or any(tail[p:] == tail[:-p] for p in range(1, _RUN_UNIT + 1))
+class RunWatch:
+    """Finds the place where a stream has written ``RUN`` characters of white space or
+    of one unit of at most ``_RUN_UNIT`` characters repeated, whatever the pieces it
+    arrives in."""
+
+    def __init__(self) -> None:
+        self._tail = ""
+
+    def feed(self, text: str) -> int:
+        """The index in *text* just past the character that makes the run full, or -1."""
+        for at in range(0, len(text), _RUN_STEP):
+            end = self._full(text[at:at + _RUN_STEP])
+            if end >= 0:
+                return at + end
+        return -1
+
+    def _full(self, piece: str) -> int:
+        before, seen = self._tail, self._tail + piece
+        self._tail = seen[-(RUN - 1):]
+        if len(seen) < RUN:
+            return -1
+        probe = before[-_RUN_PROBE:]
+        units = [p for p in range(1, _RUN_UNIT + 1) if probe[p:] == probe[:-p]]
+        blank = not probe.strip()
+        if not units and not blank:
+            return -1
+        for end in range(max(RUN, len(before) + 1), len(seen) + 1):
+            run = seen[end - RUN:end]
+            if blank and not run.strip() or any(run[p:] == run[:-p] for p in units):
+                return end - len(before)
+        return -1
 
 
 def whole_arguments(arguments: Any) -> Optional[dict[str, Any]]:

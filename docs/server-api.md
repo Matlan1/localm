@@ -503,8 +503,9 @@ Send the assistant message with its `tool_calls` back, followed by one `tool` me
   one. The call then comes with `arguments` as far as they were written, which do not parse as a JSON object, and the reply
   ends with it (`finish_reason` `"tool_calls"`, or `"length"` at the limit). A program that sees this can answer with a `tool`
   message that says so; the model then writes the call again.
-- A reply ends at the 8th identical call, at 64 calls, and when it writes one short piece over and over for 4096 characters.
-  The calls up to there are sent.
+- A reply ends at the 8th identical call, at 64 calls, and when it writes blanks or one short piece (at most 16 characters)
+  over and over for 4096 characters. The calls up to there are sent; a reply that ends this way without a call has
+  `finish_reason` `"length"`.
 - With a forced call the model does not reason first.
 - `stop` applies to the text, not to calls. A call after a stop sequence is dropped.
 - A call to a function you did not offer stays in the text.

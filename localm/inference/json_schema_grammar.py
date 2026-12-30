@@ -118,7 +118,7 @@ _OUT_PRIMITIVES: dict[str, str] = {
     "out-o": "[^,}< \\t\\n\\r\\x00] | out-tag",
     "out-key": '[^" \\t\\n\\r\\x00]',
     "out-mark": "[" + "".join(f"\\x{ord(c):02X}" for c in _OUT_MARKS) + "]",
-    "out-rest": '[^"\\x00]* "\\"" out-ws [^: \\t\\n\\r\\x00]',
+    "out-rest": '([^"\\\\\\x00] | "\\\\" [^\\x00])* "\\"" out-ws [^: \\t\\n\\r\\x00]',
     "tail-k": ('out-ws ((out-o | "," out-ws (out-key | "\\"" out-mark out-rest)) '
                'out-any)?'),
     "tail-o": 'out-ws ((out-o | "," out-ws (out-key | "\\"" out-rest)) out-any)?',

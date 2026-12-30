@@ -66,7 +66,7 @@ from localm.inference.engine import Engine
 from localm.inference.inference_gate import InferenceGate, exclusively, set_capacity
 from localm.inference.routing_latch import RoutingLatch
 from localm.inference.stop_sequences import StopFilter, apply_stop_matched
-from localm.inference.tool_calling import RUN, ToolCallStream, runs_on
+from localm.inference.tool_calling import RunWatch, ToolCallStream
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
@@ -10397,7 +10397,7 @@ class _ReplyRouter:
     A broken call (``ParsedCall.broken``), the call that reaches
     ``max_tool_calls``, the ``_MAX_SAME_CALL``-th call of one tool with the same
     arguments, the ``_MAX_CALLS``-th call and, with tools, one short piece written
-    over and over (``tool_calling.runs_on``, wherever in the reply) end the reply:
+    over and over (``tool_calling.RunWatch``, wherever in the reply) end the reply:
     ``stopped`` is then true, and ``calls_ended`` says why unless it was
     ``max_tool_calls``. Set ``cut`` before ``flush`` when the token limit ended the
     reply; ``finish_reason`` gives the reason to report.
@@ -10424,9 +10424,7 @@ class _ReplyRouter:
         self.calls_ended = ""
         self.cut = False
         self._run_on = False
-        self._tail = ""
-        self._fed = 0
-        self._next_look = RUN
+        self._runs = RunWatch() if tool_names else None
         self.calls: list = []
         self.content: list[str] = []
         self.reasoning: list[str] = []
@@ -10450,22 +10448,15 @@ class _ReplyRouter:
         return self._stop.matched if self._stop is not None else None
 
     def feed(self, token: str) -> list:
-        content, reasoning = self._think.feed(token)
+        full = self._runs.feed(token) if self._runs is not None and not self.stopped else -1
+        content, reasoning = self._think.feed(token if full < 0 else token[:full])
         self._note_answer()
         out = self._route(content, reasoning, final=False)
-        if self._tools is not None and not self.stopped and self._runs_on(token):
+        if full >= 0 and not self.stopped:
             out += self.flush()
             self._run_on = True
             self.calls_ended = self.calls_ended or "one piece over and over"
         return out
-
-    def _runs_on(self, token: str) -> bool:
-        self._tail = (self._tail + token)[-RUN:]
-        self._fed += len(token)
-        if self._fed < self._next_look:
-            return False
-        self._next_look = self._fed + RUN // 8
-        return runs_on(self._tail)
 
     def finish_reason(self, reason: str) -> str:
         """The finish reason of the reply, *reason* being the backend's."""
