@@ -314,6 +314,8 @@ On the page, the last line of a task says what the tests say:
 - `Task finished · tests pass, with changes in test_calc.py:4 after a failed test run: check that they are what you asked for`.
   After the first failed test run, LocaLM names every test file that existed then and reads differently at the end, whether a test
   in it failed or not, and also a source file with tests in it. Without a line number, a command changed the file.
+- `Task finished · tests pass, but checks were removed or switched off in test_calc.py`. A test file that was there before the task
+  has fewer checks now, or a test in it no longer runs. Checks that moved to another test file do not count.
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
