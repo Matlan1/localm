@@ -211,7 +211,8 @@ def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
     followed with *mapped*), and both are None when the links go in a circle. The drives and
     shares of :func:`_near_drives`, those in *allowed* (lower case) and the one a project folder
     holding *path* lies on itself (:func:`project_path`) are followed."""
-    near = _near_drives(root) | _own_shares(path)
+    near = _near_drives(root)
+    allowed = allowed | _own_shares(path)
 
     def away(one: str) -> bool:
         return _leads_away(one, near, mapped) and share_of(one).lower() not in allowed
