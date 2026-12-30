@@ -310,8 +310,8 @@ def register(app: FastAPI, ctx) -> None:
             if (model not in load_registry() and model != _hs._default_model_name
                     and model not in _hs._engines):
                 raise HTTPException(404, f"Model not registered: {model}")
-            return await _hs.unload_one_model(model, force=force)
-        return await _hs.unload_all_models(force=force, media=media)
+            return _hs.answer_for(request, await _hs.unload_one_model(model, force=force))
+        return _hs.answer_for(request, await _hs.unload_all_models(force=force, media=media))
 
     @app.post("/v1/models/rename",
               dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])

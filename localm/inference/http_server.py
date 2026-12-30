@@ -6168,6 +6168,16 @@ def path_formatter(request: Request) -> Callable[[object], str]:
     return show
 
 
+def answer_for(request: Request, answer):
+    """*answer*, a response body, with the paths in its texts as this caller is
+    shown them: unchanged for the local operator, else scrubbed
+    (``path_formatter``)."""
+    if caller_is_operator(request):
+        return answer
+    from localm.pathscrub import map_strings
+    return map_strings(answer, path_formatter(request))
+
+
 def principal_id(request: Request) -> Optional[str]:
     """A stable, opaque per-key identity for the CURRENT caller, or None in open
     mode. It is the same SHA-256 the keystore stores
