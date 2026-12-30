@@ -121,13 +121,16 @@ def test_size_and_number_are_bounded(client, monkeypatch):
 def test_nothing_of_it_reaches_the_disk_or_the_log(client, caplog, monkeypatch):
     monkeypatch.setenv("LOCALM_MODE", "full")
     caplog.set_level(logging.DEBUG)
+    lines = []          # the route's own log calls, whatever level the logger is at
+    monkeypatch.setattr(handover.logger, "debug", lambda msg, *args: lines.append(msg % args))
     ident = _keep(client).json()["id"]
     client.post(f"/api/handover/{ident}", headers=_as())
     client.delete(f"/api/handover/{ident}", headers=_as())
 
-    said = [f"{r.name} {r.levelname}: {r.getMessage()[:600]}" for r in caplog.records
-            if WORDS in r.getMessage()]
-    assert said == [] and "handover: kept" in caplog.text
+    said = "\n".join(lines)
+    assert f"handover: kept {len(BODY)} bytes" in said and "(fetched)" in said
+    assert WORDS not in said
+    assert WORDS not in caplog.text
     written = [p for p in Path(client.home).rglob("*")
                if p.is_file() and WORDS.encode() in p.read_bytes()]
     assert written == []
