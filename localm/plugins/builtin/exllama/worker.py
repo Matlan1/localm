@@ -159,7 +159,7 @@ class _V3Runtime:
         if device:
             self.model.load(device=device)
         elif room:
-            self._load_in_parts(room, shares)
+            self._load_in_parts(self.model, room, shares)
         else:
             self.model.load()
         model_folder = getattr(self.config, "directory", None)
@@ -172,20 +172,20 @@ class _V3Runtime:
             self.config.directory = model_folder
         self.generator = Generator(model=self.model, cache=self.cache, tokenizer=self.tokenizer)
 
-    def _load_in_parts(self, room: list, shares: Optional[list]) -> None:
-        """Load the model over the cards, each with its share (:mod:`card_parts`); as ExLlamaV3 divides it
+    def _load_in_parts(self, model, room: list, shares: Optional[list]) -> None:
+        """Load *model* over the cards, each with its share (:mod:`card_parts`); as ExLlamaV3 divides it
         itself where that does not go, which is said when shares were typed."""
         import torch
         parts = _beside("card_parts")
-        cards, why = parts.plan(self.model, self.config.stc, room, shares)
+        cards, why = parts.plan(model, self.config.stc, room, shares)
         if cards is None:
             if shares:
                 logger.warning("exllama worker: gpu_split_ratios are not applied: %s", why)
-            self.model.load()
+            model.load()
             return
-        with parts.Borders(self.model, cards, torch.cuda.OutOfMemoryError):
-            self.model.load(use_per_device=[have / 1024 ** 3 for have in room])
-        if parts.went_elsewhere(self.model, cards):
+        with parts.Borders(model, cards, torch.cuda.OutOfMemoryError):
+            model.load(use_per_device=[have / 1024 ** 3 for have in room])
+        if parts.went_elsewhere(model, cards):
             logger.warning("exllama worker: a GPU was full before its part of the model was on it; the rest went on "
                            "the next one")
 

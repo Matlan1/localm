@@ -155,7 +155,7 @@ def test_the_worker_loads_by_the_shares_with_all_the_room_there_is(monkeypatch, 
     room = [20000 * MIB, 21000 * MIB]
     runtime, model, calls = _runtime(monkeypatch, room)
 
-    runtime._load_in_parts(room, [3, 1])
+    runtime._load_in_parts(model, room, [3, 1])
 
     assert calls == [{"use_per_device": [pytest.approx(20000 / 1024), pytest.approx(21000 / 1024)]}]
     assert [p.device.index for p in model.modules[1:]] == [0] * 6 + [1] * 3
@@ -167,7 +167,7 @@ def test_the_worker_says_when_typed_shares_do_not_go(monkeypatch, caplog, shares
     room = [1500 * MIB, 20000 * MIB]
     runtime, model, calls = _runtime(monkeypatch, room)
 
-    runtime._load_in_parts(room, shares)
+    runtime._load_in_parts(model, room, shares)
 
     assert calls == [{}]
     said = [m for m in caplog.messages if "gpu_split_ratios are not applied: card 0 has no room for its part" in m]
