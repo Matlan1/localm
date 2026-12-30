@@ -43,6 +43,16 @@ def test_a_cut_read_loses_the_numbers_on_both_sides_and_keeps_those_of_the_file(
     assert len(end) > 20 and end == lines[-len(end):]
 
 
+def test_the_end_of_one_very_long_line_keeps_a_number_it_begins_with(tmp_path):
+    begins = []
+    for pad in range(3):
+        (tmp_path / "f.txt").write_text("a\n" + "7\tx" * 9000 + "p" * pad, encoding="utf-8", newline="\n")
+        shown = _answer(tmp_path, "f.txt").split("] ...\n\n")[1]
+        assert without_numbers(_answer(tmp_path, "f.txt")).split("] ...\n\n")[1].split("\n")[0] == shown.split("\n")[0]
+        begins.append(shown[:2])
+    assert "7\t" in begins
+
+
 def test_reads_beside_other_answers_and_a_text_without_a_read(tmp_path):
     (tmp_path / "f.txt").write_text("a\nb\n", encoding="utf-8")
     read = _answer(tmp_path, "f.txt")
