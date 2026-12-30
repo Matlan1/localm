@@ -187,28 +187,61 @@ def collection_names(base: Optional[Path] = None) -> list[str]:
     base = base or rag_dir()
     if not base.is_dir():
         return []
-    open_, closed = ({p.name for p in folder.iterdir() if p.is_dir() and (p / "meta.json").is_file()}
-                     if folder.is_dir() else set() for folder in (base, base / _CLOSED_DIR))
+    here = list(base.iterdir())
+    open_ = {p.name for p in here if p.is_dir() and (p / "meta.json").is_file()}
     twice = {n for n in open_ if _lies_closed(n, base)}
-    names = sorted({*closed, *(open_ - twice), *filter(None, [_name_apart(n, base) for n in twice])})
-    for name in names:
+    # Read after ``twice``, so a collection that is moved meanwhile is in one of the sets.
+    listed = {p.stem for p in here if p.suffix == ".keys" and _NAME_RE.match(p.stem)}
+    if (base / _CLOSED_DIR).is_dir():
+        listed |= {p.name for p in (base / _CLOSED_DIR).iterdir()}
+    found = {*(open_ - twice), *listed, *filter(None, [_name_apart(n, base) for n in twice])}
+    for name in found:
         if (only_keys(name, base) is not None) != _lies_closed(name, base):
             _settle(name, base)
-    return names
+    return sorted(n for n in found if (collection_dir(n, base) / "meta.json").is_file())
+
+
+def _if_free(name: str, base: Path, step: Callable[[], Any]) -> Any:
+    """``step()`` with the locks of the collection *name* held; None when a run holds them
+    now, or the disk refuses it, which is logged."""
+    local = _collection_lock(name)
+    if not local.acquire(blocking=False):
+        return None
+    try:
+        with collection_write_lock(lock_path_for(base / name), collection=name, op="a change", timeout=0):
+            return step()
+    except CollectionLockedError:
+        return None
+    except OSError as e:
+        _log.info("RAG collection %r: its folder could not be moved now: %s", name, e)
+        return None
+    finally:
+        local.release()
 
 
 def _name_apart(name: str, base: Path) -> Optional[str]:
     """Give the open collection *name*, beside a closed one of that name, the next free
     name with a number, and return that. None when its folder cannot be moved now, or no
     such pair is there any more."""
-    other = next(n for i in itertools.count(2) for n in [f"{name[:58]} ({i})"]
-                 if not (base / n).exists() and not _lies_closed(n, base))
-    try:
+    def apart():
+        if not (base / name / "meta.json").is_file() or not _lies_closed(name, base):
+            return None
+        other = next(n for i in itertools.count(2) for n in [f"{name[:58]} ({i})"]
+                     if not (base / n).exists() and not _lies_closed(n, base))
         os.rename(base / name, base / other)
-    except OSError as e:
-        _log.info("RAG: the open collection %r could not get another name now: %s", name, e)
-        return None
-    return other
+        return other
+    return _if_free(name, base, apart)
+
+
+def _settle(name: str, base: Path) -> None:
+    """``Collection._settle`` of the collection *name*, unless a run holds it now."""
+    _if_free(name, base, lambda: Collection(name, base, load=False)._settle())
+
+
+def _name_on_disk(folder: Path) -> str:
+    """The name of *folder* as it stands on the disk, where upper and lower case are one."""
+    return next((p.name for p in folder.parent.iterdir()
+                 if p.name.casefold() == folder.name.casefold() and p.samefile(folder)), folder.name)
 
 
 def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = None) -> None:
@@ -223,23 +256,9 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
     if not coll.exists():
         raise NotThere(name)
     text = json.dumps(None if keys is None else sorted(set(keys)))
-    retry_refused(lambda: _storekit_atomic_write(_keys_file(coll.name, base), text))
-    _settle(coll.name, base)
-
-
-def _settle(name: str, base: Optional[Path]) -> None:
-    """``Collection._settle`` of the collection *name*, unless a run holds it now."""
-    local = _collection_lock(name)
-    if not local.acquire(blocking=False):
-        return
-    try:
-        with collection_write_lock(lock_path_for((base or rag_dir()) / name), collection=name,
-                                   op="a change", timeout=0):
-            Collection(name, base, load=False)._settle()
-    except CollectionLockedError:
-        pass
-    finally:
-        local.release()
+    name = _name_on_disk(coll.dir)
+    retry_refused(lambda: _storekit_atomic_write(_keys_file(name, base), text))
+    _settle(name, coll._base)
 
 
 def delete_collection(name: str, base: Optional[Path] = None,
@@ -279,9 +298,9 @@ def delete_collection(name: str, base: Optional[Path] = None,
                     return False
                 if coll.keep_hidden(sender, limited):
                     return True
-            _keys_file(name, base).unlink(missing_ok=True)
             with _files_changing(path):
                 shutil.rmtree(path)
+            Collection(name, base, load=False)._settle()
     finally:
         local.release()
     return True
@@ -476,19 +495,23 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
     def _settle(self) -> None:
         """Move the folder to where it belongs: into ``_CLOSED_DIR`` when not every key may use
-        the collection. When that is refused now it stays, and who may use the collection
-        holds all the same. Caller must hold the locks."""
-        closed = only_keys(self.name, self._base) is not None
-        to = self._base / _CLOSED_DIR / self.name if closed else self._base / self.name
-        if to == self.dir or to.exists() or not self.exists():
-            return
+        the collection; without a folder, remove the list of these keys. When the disk refuses
+        it now it stays, and who may use the collection holds all the same. Caller must hold
+        the locks."""
         try:
+            if not self.dir.exists():
+                retry_refused(lambda: _keys_file(self.name, self._base).unlink(missing_ok=True))
+                return
+            closed = only_keys(self.name, self._base) is not None
+            to = (self._base / _CLOSED_DIR if closed else self._base) / _name_on_disk(self.dir)
+            if to == self.dir or to.exists() or not self.exists():
+                return
             to.parent.mkdir(exist_ok=True)
             with _files_changing(self.dir), _files_changing(to):
                 os.rename(self.dir, to)
             self.dir = to
         except OSError as e:
-            _log.info("RAG collection %r: its folder could not be moved to %s now: %s", self.name, to, e)
+            _log.info("RAG collection %r: its folder or list could not be moved now: %s", self.name, e)
 
     def create(self, sender: Optional[str] = None) -> Collection:
         """Create the collection if it does not exist yet, for the key *sender* (None:
@@ -502,12 +525,15 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         if self.exists() and self.is_shown_to(sender):
             return self
         with _collection_lock(self.name), self._write_lock("a create"):
+            if not may_use(self.name, sender, self._base):
+                raise NameTaken
             if self.exists():
                 self._load(use_cache=False)
                 if not self.is_shown_to(sender):
                     self._meta[_OPENED] = {"at": time.time(), "name": self.name, "by": [sender]}
                     self._save_meta()
                 return self
+            self._settle()
             self.dir.mkdir(parents=True, exist_ok=True)
             self._meta = {"name": self.name, "created": time.time(), "docs": {},
                           **({_MADE_BY: sender} if sender else {})}

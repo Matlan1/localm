@@ -287,6 +287,77 @@ def test_a_new_one_after_a_delete_is_open(kb):
     assert kb.ask("full", "POST", name="kb").status_code == 200 and kb.names("finds") == ["kb"]
 
 
+def test_a_delete_that_fails_leaves_it_closed(kb, monkeypatch):
+    def refused(*a, **k):
+        raise PermissionError(13, "in use")
+    with monkeypatch.context() as m:
+        m.setattr(store.os, "rename", refused)
+        m.setattr("shutil.rmtree", refused)
+        kb.access("keys", "adds")
+        with pytest.raises(PermissionError):
+            store.delete_collection("kb")
+        assert (rag_dir() / "kb").is_dir() and [kb.found(who, "marmalade") for who in RIGHTS] == [404, 1, 404]
+    assert [kb.found(who, "marmalade") for who in RIGHTS] == [404, 1, 404]
+
+
+def test_a_list_without_a_collection_is_gone_with_the_next_look(kb):
+    kb.access("owner")
+    left = (rag_dir() / "kb.keys").read_text(encoding="utf-8")
+    assert kb.ask("owner", "DELETE", "/kb").status_code == 200
+    (rag_dir() / "kb.keys").write_text(left, encoding="utf-8")
+    assert kb.names("full") == [] and not (rag_dir() / "kb.keys").exists()
+    (rag_dir() / "kb.keys").write_text(left, encoding="utf-8")
+    assert kb.ask("owner", "POST", name="kb").status_code == 200 and only_keys("kb") is None
+
+
+def test_a_create_that_waits_while_the_owner_closes_gets_nothing(kb):
+    kb.access("owner")
+    kb.ask("owner", "POST", name="mine")
+    kb.upload("owner", "id_rsa", "secret pears", "mine")
+    waiting = threading.Thread(target=lambda: said.append(kb.ask("full", "POST", name="mine")))
+    said: list = []
+    with Collection("mine", load=False)._write_lock("an index"), store._collection_lock("mine"):
+        waiting.start()
+        time.sleep(1)
+        assert not said, "it waits"
+        kb.access("owner", coll="mine")
+    waiting.join(60)
+    assert said[0].status_code == 409 and said[0].json()["detail"] == "This name is not available."
+    assert "opened" not in Collection("mine", cache=False)._meta
+
+
+def test_the_choice_is_told_as_made_when_only_the_move_fails(kb, monkeypatch):
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(store, "collection_write_lock", full)
+        assert kb.access("owner")["who"] == "owner" and kb.names("owner") == ["kb"] and kb.names("full") == []
+
+
+def test_a_list_read_while_it_moves_has_it_once_and_with_its_name(kb, monkeypatch):
+    real, moves = store._lies_closed, []
+
+    def meanwhile(name, base):
+        if moves:
+            set_access("kb", moves.pop())
+        return real(name, base)
+    for keys, there in (([], True), (None, False)):
+        moves.append(keys)
+        with monkeypatch.context() as m:
+            m.setattr(store, "_lies_closed", meanwhile)
+            assert collection_names() == ["kb"]
+        assert real("kb", None) is there
+    set_access("kb", [])
+    assert store._name_apart("kb", rag_dir()) is None and collection_names() == ["kb"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="elsewhere KB and kb are two collections")
+def test_in_other_letters_it_keeps_its_name(kb):
+    kb.access("owner", coll="KB")
+    assert collection_names() == ["kb"] and [p.name for p in rag_dir().glob("*.keys")] == ["kb.keys"]
+    assert [p.name for p in (rag_dir() / "closed.d").iterdir()] == ["kb"] and kb.names("full") == []
+
+
 # --------------------------------------------------------------------------- #
 #  Where it lies                                                                #
 # --------------------------------------------------------------------------- #
