@@ -596,7 +596,7 @@ class _ExecutionMixin:
         _project_map: Any
         patch_mode: bool
         _user_declines: int
-        def note_answer(self, text: str) -> None: ...
+        def note_answer(self, text: str, untold: bool = False) -> None: ...
         _denied_lock: Any
         _global_error_streak: int
         _abort_no_progress: bool
@@ -3111,7 +3111,7 @@ class _ExecutionMixin:
             if consume_unanswered():
                 return "nobody answered the approval request before it timed out"
             if said := consume_reject_reason():
-                self.note_answer(said)
+                self.note_answer(said, untold=True)
             return "the user declined to run it" + (f": {said}" if said else "")
         return _permit
 

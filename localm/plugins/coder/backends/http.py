@@ -342,16 +342,18 @@ def _cut(sockets: list) -> None:
 
 
 def _cut_when_closed(resp: Any, sockets: list) -> None:
-    """Have *resp*, the reply that came over *sockets*, shut them down when it is closed before its
-    end, and close it on another thread: closing waits for a thread that reads it, for as long
-    as the server is silent."""
+    """Have *resp*, the reply that came over *sockets*, shut down its connection when it is closed
+    before its end (the TLS socket with https), and close it on another thread: closing waits
+    for a thread that reads it, for as long as the server is silent."""
     close = resp.close
 
     def cut_and_close() -> None:
+        vars(resp).pop("close", None)       # ends the circle that keeps the reply in memory
         if getattr(resp, "_content_consumed", True):
             close()
             return
-        _cut(sockets)
+        own = getattr(getattr(getattr(resp, "raw", None), "_sock_shutdown", None), "__self__", None)
+        _cut(sockets if own is None else [own])
         threading.Thread(target=close, name="coder-http-close", daemon=True).start()
     resp.close = cut_and_close
 

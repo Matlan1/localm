@@ -185,12 +185,18 @@ def test_ctrl_c_during_a_loopback_call_tells_the_server_the_client_left():
 _CHUNK = b'data: {"choices": [{"index": 0, "delta": {"content": "Hello, "}}]}\n\n'
 
 
-@pytest.fixture
-def silent_server():
+@pytest.fixture(params=["http", "https"])
+def silent_server(request, tmp_path_factory):
     """A server that sends the first part of a streamed reply and then nothing: its address, an
     event for that moment and one for the client that left."""
     import socket
+    import ssl
 
+    from localm import tls
+    secure = None
+    if request.param == "https":
+        secure = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        secure.load_cert_chain(*map(str, tls.ensure_cert(tmp_path_factory.mktemp("tls"), ["localhost"], ["127.0.0.1"])))
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(5)
@@ -205,22 +211,25 @@ def silent_server():
             threading.Thread(target=answer, args=(conn,), daemon=True).start()
 
     def answer(conn) -> None:
-        with conn:
+        with secure.wrap_socket(conn, server_side=True) if secure else conn as conn:
             head = conn.recv(65536)
             if not head.startswith(b"POST") or b"chat/completions" not in head.split(b"\r\n")[0]:
                 conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 return
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + _CHUNK)
             silent.set()
+            conn.settimeout(20)       # so that a client that waits for the server goes on, too late
             try:
                 while conn.recv(65536):
                     pass
+            except TimeoutError:
+                return
             except OSError:
                 pass
             left.set()
 
     threading.Thread(target=serve, daemon=True).start()
-    yield f"http://127.0.0.1:{listener.getsockname()[1]}/v1", silent, left
+    yield f"{request.param}://127.0.0.1:{listener.getsockname()[1]}/v1", silent, left
     listener.close()
 
 
@@ -230,6 +239,7 @@ def test_ctrl_c_ends_a_reply_of_a_server_that_fell_silent(silent_server):
 
     url, silent, left = silent_server
     backend = http_mod.HTTPBackend(url, "m")
+    backend._verify = False
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     pieces: list = []
 
@@ -246,7 +256,7 @@ def test_ctrl_c_ends_a_reply_of_a_server_that_fell_silent(silent_server):
                 pieces.append(piece)
     finally:
         signal.signal(signal.SIGINT, previous)
-    assert pieces == ["Hello, "] and time.monotonic() - began < 25
+    assert pieces == ["Hello, "] and time.monotonic() - began < 15
     assert left.wait(10), "the server never saw the client leave"
 
 
@@ -262,6 +272,7 @@ def test_a_reply_read_to_its_end_is_closed_at_once():
     http_mod._cut_when_closed(reply, [])
     reply.close()
     assert reply.closed_on is threading.current_thread()
+    assert "close" not in vars(reply)
 
 
 _CHILD = """
@@ -271,6 +282,7 @@ from localm.audit import SessionMode
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.backends.http import HTTPBackend
 agent = Agent(cwd=Path(sys.argv[2]), backend=HTTPBackend(sys.argv[1], "m"), mode=SessionMode.PRIVACY, auto_approve=True)
+agent.backend._verify = False
 print("READY", flush=True)
 try:
     agent.chat("Say hello.")

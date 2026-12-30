@@ -226,3 +226,20 @@ def test_a_question_that_was_refused_does_not_stand_as_asked(tmp_path, monkeypat
     assert refused != asked
     assert ("Which colour?" in str(recap_rows(agent._messages, set()))) is asked
     assert ("Which colour?" in _transcript(agent, tmp_path)) is asked
+
+
+def test_a_reason_the_model_was_not_told_comes_with_the_next_message(tmp_path):
+    agent = _made(tmp_path / "p", ["Noted."])
+    agent.note_answer("the formatter breaks my tables", untold=True)
+    agent._add_user("<tool_result name=\"write_file\">created a.txt</tool_result>")
+    told = agent._messages[-1]
+    assert told["content"].endswith("Asked whether a hook or a check of the project may run, the user said no: the formatter breaks my tables")
+    assert told["said"] == ["the formatter breaks my tables"] and _recap(agent._messages) == ["the formatter breaks my tables"]
+    agent._add_user("Next.", "Next.")
+    assert agent._messages[-1]["content"] == "Next."
+    agent.note_answer("not now", untold=True)
+    agent._keep_answers()
+    assert agent._messages[-1]["content"] == "Asked whether a hook or a check of the project may run, the user said no: not now"
+    agent.note_answer("no", untold=True)
+    agent.reset()
+    assert agent._untold == [] == agent._answers
