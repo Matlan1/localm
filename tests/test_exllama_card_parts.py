@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Typed shares come out with EXL2 and EXL3 models: each card ends with the piece its share ends with."""
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from localm.plugins.builtin.exllama import card_parts, worker
@@ -27,6 +29,9 @@ class Piece:
         yield self
         for part in self.modules:
             yield from part
+
+    def unload(self):
+        self.device = None
 
     def load(self, device, **kwargs):
         if device.type == "cuda":
@@ -73,6 +78,36 @@ def test_a_piece_takes_its_tensors_its_cache_and_a_shared_output():
     assert card_parts.piece_bytes(Piece("embed", 0, caps=["prefer_cpu"]), files) == 0
 
 
+def test_what_stays_in_ram_and_what_another_piece_holds_is_not_counted_again():
+    table = Piece("layer.3.ple.table", 0, caps=["prefer_cpu"])
+    ple, layer = Piece("layer.3.ple", 0, parts=[table]), Piece("layer.3", 0)
+    files = _files(layer_3=[8000, 10, 200], layer_3_ple=[8000, 10], layer_3_ple_table=[8000])
+    assert card_parts.piece_bytes(ple, files, [ple, layer]) == 10 * MIB
+    assert card_parts.piece_bytes(layer, files, [ple, layer]) == 200 * MIB
+
+
+def test_the_sizes_numpy_gives_do_not_overflow():
+    model, files = _model()
+    for piece in model.modules[1:-1]:
+        piece.caps["kv_cache"] = True
+        piece.cache_layers = [SimpleNamespace(storage_size=lambda: np.int64(200 * MIB))]
+    cards, _note = card_parts.plan(model, files, [24000 * MIB] * 2, None)
+    assert cards[1:-1] == [0] * 4 + [1] * 4
+
+
+def test_an_exl2_layer_needs_room_to_be_unpacked():
+    model, files = _model()
+    head = Piece("head", 0)
+    head.in_features, head.out_features = 5120, 152064
+    model.modules.append(head)
+    known = files.get_tensor_sizes
+    files.get_tensor_sizes = lambda key: [600 * MIB] if key in ("head", "head.q_weight") else known(key)
+    assert card_parts.unpacked_bytes(head, files) == 2 * 5120 * 152064
+    assert card_parts.unpacked_bytes(model.modules[1], files) == 0
+    assert card_parts.plan(model, files, [7200 * MIB] * 2, [1, 1])[0] is not None
+    assert card_parts.plan(model, files, [6200 * MIB] * 2, [1, 1])[0] is None
+
+
 @pytest.mark.parametrize("sizes, parts, cards", [
     ([1] * 8, [1, 1], [0] * 4 + [1] * 4),
     ([1] * 9, [2, 1], [0] * 6 + [1] * 3),
@@ -92,8 +127,8 @@ def test_each_card_ends_with_the_piece_its_share_ends_with(sizes, parts, cards):
 def test_the_shares_come_out(shares, free, layers):
     room = list(free)
     model, files = _model(room=room)
-    cards, why = card_parts.plan(model, files, [f * MIB for f in free], shares)
-    assert why == ""
+    cards, note = card_parts.plan(model, files, [f * MIB for f in free], shares)
+    assert note == ""
 
     with card_parts.Borders(model, cards, CardFull):
         _fill(model, len(free))
@@ -114,15 +149,23 @@ def test_nothing_is_left_of_the_borders_after_a_load_that_ends_early(error):
 
 
 def test_a_card_that_is_full_before_its_border_is_noticed():
-    model, files = _model(room=[3000, 20000])
-    cards, _why = card_parts.plan(model, files, [20000 * MIB] * 2, [1, 1])
+    model, files = _model(layers=9, room=[20000, 2000, 20000])
+    cards, _note = card_parts.plan(model, files, [20000 * MIB] * 3, [1, 1, 1])
     with card_parts.Borders(model, cards, CardFull):
-        _fill(model, 2)
+        _fill(model, 3)
+    assert [p.device.index for p in model.modules[1:-1]] == [0] * 3 + [1] * 2 + [2] * 4
     assert card_parts.went_elsewhere(model, cards)
 
 
+def test_a_card_without_room_for_its_part_gets_what_fits_and_the_others_the_rest():
+    model, files = _model()
+    cards, note = card_parts.plan(model, files, [3500 * MIB, 20000 * MIB, 20000 * MIB], [2, 1, 1])
+    assert cards[1:-1] == [0] * 2 + [1] * 3 + [2] * 3
+    assert note == "card 0 has no room for its part and gets what fits."
+
+
 @pytest.mark.parametrize("change, why", [
-    ({"free": [5000, 20000]}, "card 0 has no room for its part"), ({"caps": "attn_device"}, "this model keeps its attention on one card"),
+    ({"free": [5000, 5000]}, "the cards have too little room for the model"), ({"caps": "attn_device"}, "this model keeps its attention on one card"),
     ({"files": _files()}, "the sizes of its layers are not in the file")])
 def test_what_does_not_go_is_left_to_the_engine(change, why):
     model, files = _model()
@@ -138,7 +181,8 @@ def test_what_does_not_go_is_left_to_the_engine(change, why):
 def _runtime(monkeypatch, room, **more):
     """A runtime of the worker whose model notes how it was loaded; PyTorch is made up."""
     model, files = _model(**more)
-    monkeypatch.setitem(__import__("sys").modules, "torch", SimpleNamespace(cuda=SimpleNamespace(OutOfMemoryError=CardFull)))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(
+        OutOfMemoryError=CardFull, empty_cache=lambda: None)))
     runtime = worker._V3Runtime()
     runtime.model, runtime.config, calls = model, SimpleNamespace(stc=files), []
 
@@ -147,7 +191,7 @@ def _runtime(monkeypatch, room, **more):
         for piece in model.modules:
             piece.room = [r // MIB for r in room]
         _fill(model, len(room))
-    model.load = load
+    model.load, model.unload = load, lambda: [piece.unload() for piece in model.modules]
     return runtime, model, calls
 
 
@@ -164,14 +208,77 @@ def test_the_worker_loads_by_the_shares_with_all_the_room_there_is(monkeypatch, 
 
 @pytest.mark.parametrize("shares", [[3, 1], None])
 def test_the_worker_says_when_typed_shares_do_not_go(monkeypatch, caplog, shares):
-    room = [1500 * MIB, 20000 * MIB]
+    room = [5000 * MIB, 5000 * MIB]
     runtime, model, calls = _runtime(monkeypatch, room)
 
     runtime._load_in_parts(model, room, shares)
 
     assert calls == [{}]
-    said = [m for m in caplog.messages if "gpu_split_ratios are not applied: card 0 has no room for its part" in m]
+    said = [m for m in caplog.messages if "gpu_split_ratios are not applied: the cards have too little room" in m]
     assert bool(said) == bool(shares)
+
+
+def test_the_worker_says_when_a_card_gets_less_than_typed(monkeypatch, caplog):
+    room = [3500 * MIB, 20000 * MIB]
+    runtime, model, calls = _runtime(monkeypatch, room)
+    runtime._load_in_parts(model, room, [3, 1])
+    assert len(calls) == 1 and "gpu_split_ratios are not applied exactly: card 0 has no room for its part" in caplog.text
+
+
+@pytest.mark.parametrize("error, loads", [
+    (RuntimeError("Insufficient VRAM in split for model and cache"), 2), (CardFull("full"), 2),
+    (RuntimeError("a broken file"), 1), (ValueError("else"), 1)])
+def test_a_model_that_does_not_fit_in_these_parts_is_loaded_as_the_engine_divides_it(monkeypatch, caplog, error, loads):
+    room = [20000 * MIB] * 2
+    runtime, model, calls = _runtime(monkeypatch, room)
+    filled = model.load
+
+    def load(**kwargs):
+        if kwargs:
+            calls.append(kwargs)
+            raise error
+        assert not [p.key for p in model.modules if "load" in vars(p)]
+        filled(**kwargs)
+    model.load = load
+    if loads == 1:
+        with pytest.raises(type(error)):
+            runtime._load_in_parts(model, room, [1, 1])
+    else:
+        runtime._load_in_parts(model, room, [1, 1])
+        assert "does not fit with these parts" in caplog.text
+    assert len(calls) == loads
+
+
+@pytest.mark.parametrize("device, room, how", [
+    ("cuda:1", None, [{"device": "cuda:1"}]), (None, None, [{}]), (None, [5, 7], ["in parts"])])
+def test_the_worker_loads_on_its_device_in_parts_or_as_the_engine_does(monkeypatch, tmp_path, device, room, how):
+    calls = []
+    model = SimpleNamespace(load=lambda **k: calls.append(k))
+    library = {"exllamav3": dict(Cache=MagicMock(), Generator=MagicMock(), Config=MagicMock(), Tokenizer=MagicMock(),
+                                 Model=SimpleNamespace(from_config=lambda config: model)),
+               "exllamav3.architecture": {}, "exllamav3.architecture.architectures": dict(get_architectures=dict)}
+    for name, content in library.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**content))
+    monkeypatch.setattr(worker, "_require_family", lambda *a: None)
+    monkeypatch.setattr(worker._V3Runtime, "_load_in_parts",
+                        lambda self, *a: calls.append("in parts") if a == (model, room, [2, 1]) else pytest.fail(str(a)))
+    worker._V3Runtime().load(str(tmp_path), 256, device, room=room, shares=[2, 1])
+    assert calls == how
+
+
+def test_the_worker_hands_the_room_and_the_shares_to_the_load(monkeypatch, tmp_path):
+    seen = []
+    torch = MagicMock()
+    torch.version.hip = None
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", MagicMock())
+    monkeypatch.setattr("localm.inference.backends._hf_worker._template_of_last_resort", lambda *a: None)
+    monkeypatch.setattr(worker, "_stop_token_ids", lambda *a: [])
+    monkeypatch.setattr(worker.ExllamaWorker, "_cards_now", lambda self, t: ([5, 7], [2, 1]))
+    monkeypatch.setattr(worker._V3Runtime, "load", lambda self, *a: seen.append(a))
+    (tmp_path / "tokenizer.json").write_text("{}")
+    worker.ExllamaWorker(str(tmp_path), 256).load()
+    assert seen[0][-2:] == ([5, 7], [2, 1])
 
 
 def test_the_worker_hands_on_the_cards_and_shares_it_reads(monkeypatch, tmp_path):

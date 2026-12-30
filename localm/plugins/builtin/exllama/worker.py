@@ -174,17 +174,28 @@ class _V3Runtime:
 
     def _load_in_parts(self, model, room: list, shares: Optional[list]) -> None:
         """Load *model* over the cards, each with its share (:mod:`card_parts`); as ExLlamaV3 divides it
-        itself where that does not go, which is said when shares were typed."""
+        itself where that does not go or its last card has too little room to compute then. What is not as
+        the typed shares say is logged."""
         import torch
         parts = _beside("card_parts")
         cards, why = parts.plan(model, self.config.stc, room, shares)
+        if why and shares:
+            logger.warning("exllama worker: gpu_split_ratios are not applied%s: %s", " exactly" if cards else "", why)
         if cards is None:
-            if shares:
-                logger.warning("exllama worker: gpu_split_ratios are not applied: %s", why)
             model.load()
             return
-        with parts.Borders(model, cards, torch.cuda.OutOfMemoryError):
-            model.load(use_per_device=[have / 1024 ** 3 for have in room])
+        try:
+            with parts.Borders(model, cards, torch.cuda.OutOfMemoryError):
+                model.load(use_per_device=[have / 1024 ** 3 for have in room])
+        except RuntimeError as e:
+            if not isinstance(e, torch.cuda.OutOfMemoryError) and "Insufficient VRAM" not in str(e):
+                raise
+            logger.warning("exllama worker: the model does not fit with these parts (%s); ExLlamaV3 divides it "
+                           "itself", e)
+            model.unload()
+            torch.cuda.empty_cache()
+            model.load()
+            return
         if parts.went_elsewhere(model, cards):
             logger.warning("exllama worker: a GPU was full before its part of the model was on it; the rest went on "
                            "the next one")

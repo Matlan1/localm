@@ -16,19 +16,33 @@ SPARE_BYTES = 1024 ** 3
 SPARE_PART = 20
 
 
-def piece_bytes(module, stc) -> int:
+def piece_bytes(module, stc, pieces=()) -> int:
     """Video memory the piece *module* takes: its tensors in the file, those of another name where it takes
-    them from there (an output that shares the embedding), and its cache. 0 for one that stays in RAM."""
+    them from there (an output that shares the embedding), and its cache. 0 for one that stays in RAM; a part of
+    it that does, and another one of *pieces* whose name begins with its own, are not counted."""
     if module.caps.get("prefer_cpu"):
         return 0
-    size = sum(stc.get_tensor_sizes(module.key))
+
+    def tensors(key: str) -> int:
+        return sum(stc.get_tensor_sizes(key))
+    size = tensors(module.key)
+    apart = {part.key for part in module if part is not module and part.caps.get("prefer_cpu")}
+    apart |= {piece.key for piece in pieces if piece.key.startswith(f"{module.key}.")}
+    size -= sum(tensors(key) for key in apart if not any(key.startswith(f"{other}.") for other in apart))
     for part in module:
         other = part.alt_key
         if other and not stc.get_tensor_sizes(part.key):
-            size += sum(sum(stc.get_tensor_sizes(key)) for key in (other if isinstance(other, list) else [other]))
+            size += sum(tensors(key) for key in (other if isinstance(other, list) else [other]))
         if part.caps.get("kv_cache"):
             size += sum(layer.storage_size() for layer in part.cache_layers)
-    return size
+    return int(size)
+
+
+def unpacked_bytes(module, stc) -> int:
+    """The largest matrix of the piece *module* that is unpacked to half precision each time it computes: of an
+    EXL2 layer. 0 without one."""
+    return max((2 * int(part.in_features) * int(part.out_features) for part in module
+                if stc.get_tensor_sizes(f"{part.key}.q_weight")), default=0)
 
 
 def cards_of(sizes: list, parts: list) -> list:
@@ -45,22 +59,42 @@ def cards_of(sizes: list, parts: list) -> list:
     return out
 
 
+def _within(whole: int, parts: list, room: list) -> tuple[list, list]:
+    """``(the bytes of *whole* on each card, the cards that get less than their part)``: by *parts*, a card
+    at most its *room*, and what does not fit there goes on the others by theirs."""
+    full: list = []
+    while True:
+        left = whole - sum(room[i] for i in full)
+        others = sum(part for i, part in enumerate(parts) if i not in full)
+        want = [room[i] if i in full else left * part / others if others else 0 for i, part in enumerate(parts)]
+        over = [i for i, part in enumerate(want) if i not in full and part > room[i]]
+        if not over:
+            return want, full
+        full += over
+
+
 def plan(model, stc, free: list, shares: Optional[list]) -> tuple[Optional[list], str]:
-    """``(the card of each piece of *model*, "")`` by the typed *shares*, without them by *free*, the bytes each
-    card has to give. ``(None, why)`` where ExLlamaV3 has to divide the model itself: a card
-    without the room for its pieces, or attention that the model keeps on one card."""
-    if any(part.caps.get("attn_device") for piece in model.modules for part in piece):
+    """``(the card of each piece of *model*, note)`` by the typed *shares*, without them by *free*, the bytes each
+    card has to give; *note* names the cards that have no room for their part and get what fits. ``(None,
+    why)`` where ExLlamaV3 has to divide the model itself: the cards do not hold it with room to compute,
+    or the model keeps its attention on one card."""
+    pieces = list(model.modules)
+    if any(part.caps.get("attn_device") for piece in pieces for part in piece):
         return None, "this model keeps its attention on one card"
-    sizes = [piece_bytes(piece, stc) for piece in model.modules]
-    if not sum(sizes):
+    sizes = [piece_bytes(piece, stc, pieces) for piece in pieces]
+    whole = sum(sizes)
+    if not whole:
         return None, "the sizes of its layers are not in the file"
-    cards = cards_of(sizes, shares or free)
-    spare = SPARE_BYTES + sum(sizes) // SPARE_PART
-    for card, room in enumerate(free):
+    unpacked = [unpacked_bytes(piece, stc) for piece in pieces]
+    spare = SPARE_BYTES + whole // SPARE_PART + max(unpacked)
+    parts, full = _within(whole, [int(part * 2 ** 20) for part in shares or free], [max(0, have - spare) for have in free])
+    cards = cards_of(sizes, parts)
+    for card, have in enumerate(free):
         held = sum(size for size, on in zip(sizes, cards, strict=True) if on == card)
-        if held and held + spare > room:
-            return None, f"card {card} has no room for its part"
-    return cards, ""
+        needs = max((size for size, on in zip(unpacked, cards, strict=True) if on == card), default=0)
+        if held and held + SPARE_BYTES + needs > have:
+            return None, "the cards have too little room for the model"
+    return cards, "".join(f"card {card} has no room for its part and gets what fits. " for card in sorted(full)).strip()
 
 
 class Borders:
