@@ -34,7 +34,7 @@ MAX_TOOLS = 64
 MAX_TOOLS_BYTES = 65536
 OPEN_TAG = "<tool_call>"
 CLOSE_TAG = "</tool_call>"
-_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+FUNCTION_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _RESPONSE_TAG = re.compile(r"<((?:\s*/)?\s*tool_response)", re.IGNORECASE)
 
 
@@ -111,7 +111,7 @@ def validate_tools(tools: Any) -> list[Tool]:
         if not isinstance(fn, dict):
             raise ToolsError(f"tools[{i}].function must be an object")
         name = fn.get("name")
-        if not isinstance(name, str) or not _NAME.match(name):
+        if not isinstance(name, str) or not FUNCTION_NAME.match(name):
             raise ToolsError(
                 f"tools[{i}].function.name must be 1 to 64 letters, digits, '_', '-' or '.'")
         if any(t.name == name for t in out):

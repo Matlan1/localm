@@ -499,10 +499,12 @@ Send the assistant message with its `tool_calls` back, followed by one `tool` me
 - `parallel_tool_calls: false` limits the reply to one call.
 - At most 64 tools, with parameter schemas of 64 KB together. Names have 1 to 64 letters, digits, `_`, `-` or `.`.
 - The arguments follow the `parameters` schema. A keyword that cannot be enforced is left out.
-- A model whose chat template teaches Qwen's form of calls (`tool_format` is `qwen3_coder_xml`) is asked for calls in that form,
-  so code and quotes arrive as the model wrote them. Every other model is asked for JSON. Your program sees no difference.
-- Such a model is asked for JSON too when its form cannot carry one of the tools: a parameter's name has other characters
-  than letters, digits, `_`, `-` and `.`, the schema holds the text `</parameter>`, or it is not one object with `properties`.
+- A model whose chat template teaches Qwen's or Gemma 4's form of calls (`tool_format` is `qwen3_coder_xml` or `gemma4`) is
+  asked for calls in that form, so code and quotes arrive as the model wrote them. Every other model is asked for JSON. Your
+  program sees no difference.
+- Such a model is asked for JSON too when its form cannot carry one of the tools: its parameters are not one
+  object, or the schema holds a mark of the form (`</parameter>`, `<|"|>`). With Qwen's form also when a parameter's
+  name has other characters than letters, digits, `_`, `-` and `.`.
 - **Unfinished arguments.** A model can break a call, for example with a quote it did not escape, or reach the limit inside
   one. The call then comes with `arguments` as far as they were written, which do not parse as a JSON object, and the reply
   ends with it (`finish_reason` `"tool_calls"`, or `"length"` at the limit). A program that sees this can answer with a `tool`
@@ -736,7 +738,7 @@ chat for long conversations, tools, choosing a model and response headers.
 | `input` | A string or a list of items: messages, `function_call`, `function_call_output`. `reasoning` items are dropped. |
 | content of a message | `input_text`, `output_text`, `input_image` with an `image_url`, `input_audio` |
 | `instructions` | A system message for this request only |
-| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools, as in [Tool calling](#tool-calling) |
+| `tools`, `tool_choice`, `parallel_tool_calls` | Function tools, as in [Tool calling](#tool-calling), and groups of them, see below |
 | `text.format` | `text`, `json_object` or `json_schema`, as [`response_format`](#structured-output) |
 | `max_output_tokens`, `temperature`, `top_p` | Applied |
 | `reasoning.effort` | `none` turns reasoning off. Others change nothing. The reasoning comes back in full; its `summary` is empty. |
@@ -754,7 +756,20 @@ These LocaLM fields work as on chat: `top_k`, `min_p`, `repeat_penalty`, `presen
 `pin_model`, `required_capabilities`, `min_context` and `context_reserve`. Other unknown fields have no effect.
 
 These are a `400` that names the field: `background`, `conversation`, `prompt`, `text.verbosity` other than `medium`,
-`input_file` and `item_reference`, built-in tools, and any other `include`.
+`input_file` and `item_reference`, tools of another type than below, and any other `include`.
+
+**Groups of tools.** Programs such as Codex send some functions in a group: a tool with `"type": "namespace"`, a `name` and
+its functions in `tools`. The model sees each as a function named `<group>__<name>`. A call of one comes back as your program
+knows it, with the group in `namespace` and the function in `name`. `tool_choice` and earlier calls name them the same way.
+
+- A joined name over 64 characters is shortened for the model.
+- Each function of a group counts towards the 64 tools of a request.
+- A `function_call_output` that has a `name` but no `call_id` answers no call. The model gets it as a tool result with
+  that name.
+
+**Tools that are left out.** `web_search`, `file_search`, `code_interpreter`, `image_generation` and `mcp` run on OpenAI's
+servers, not in LocaLM. They are left out and the request goes on without them, and so is `tool_search`, the search for
+further tools. `tools` in the response lists the ones that were offered to the model.
 
 **Stored responses.** Responses are kept in memory only, for `previous_response_id`:
 

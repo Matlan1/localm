@@ -8,7 +8,9 @@ the routes, auth and the call into the chat route."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import threading
 import time
 import uuid
@@ -20,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from localm.inference import samplers
 from localm.inference.protocol import grammar_dropped_in, grammar_field
+from localm.inference.tool_calling import FUNCTION_NAME
 
 STORE_MAX_RESPONSES = 256
 STORE_MAX_BYTES = 64 * 1024 * 1024
@@ -36,6 +39,13 @@ INCLUDE_ACCEPTED = frozenset({
     "web_search_call.action.sources", "message.input_image.image_url",
     "computer_call_output.output.image_url", "code_interpreter_call.outputs",
 })
+
+# Tools LocaLM leaves out of a request: those OpenAI's servers run, and the search for
+# further tools. One with a date at its end (``web_search_2025_08_26``) counts as well.
+HOSTED_TOOLS = ("web_search", "web_search_preview", "file_search", "code_interpreter",
+                "image_generation", "mcp", "tool_search")
+_HOSTED_RE = re.compile(rf"(?:{'|'.join(HOSTED_TOOLS)})(?:_\d{{4}}_\d{{2}}_\d{{2}})?")
+_MAX_NAME = 64
 
 LOGPROBS_INCLUDE = "message.output_text.logprobs"
 MAX_TOP_LOGPROBS = 20
@@ -142,7 +152,8 @@ def input_to_messages(items: Union[str, list[dict[str, Any]], None]) -> list[dic
     """Responses ``input`` as OpenAI chat messages: function calls become an
     assistant message's ``tool_calls``, their outputs ``tool`` messages (images
     in an output go into one user message after the run of tool messages), and
-    reasoning items are dropped."""
+    reasoning items are dropped. An output with a name in place of a ``call_id`` is a
+    ``tool`` message that begins with that name."""
     if items is None:
         return []
     if isinstance(items, str):
@@ -168,8 +179,9 @@ def input_to_messages(items: Union[str, list[dict[str, Any]], None]) -> list[dic
             call_id = item.get("call_id")
             if not isinstance(name, str) or not name or not isinstance(call_id, str) or not call_id:
                 raise ResponsesError(400, f"{where}: a function_call needs name and call_id", where)
-            call = {"id": call_id, "type": "function",
-                    "function": {"name": name, "arguments": str(item.get("arguments") or "{}")}}
+            call = {"id": call_id, "type": "function", "function": {
+                "name": model_name(item.get("namespace"), name),
+                "arguments": str(item.get("arguments") or "{}")}}
             last = out[-1] if out else None
             if last is not None and last["role"] == "assistant" and isinstance(
                     last.get("content"), str):
@@ -177,10 +189,14 @@ def input_to_messages(items: Union[str, list[dict[str, Any]], None]) -> list[dic
             else:
                 out.append({"role": "assistant", "content": "", "tool_calls": [call]})
         elif kind == "function_call_output":
-            call_id = item.get("call_id")
+            call_id, name = item.get("call_id"), item.get("name")
+            text, images = _call_output(item.get("output"), where)
+            if call_id is None and isinstance(name, str) and name:
+                group = item.get("namespace")
+                label = f"{group}.{name}" if isinstance(group, str) and group else name
+                call_id, text = "program", f"From the program ({label}):\n{text}"
             if not isinstance(call_id, str) or not call_id:
                 raise ResponsesError(400, f"{where}: a function_call_output needs call_id", where)
-            text, images = _call_output(item.get("output"), where)
             out.append({"role": "tool", "tool_call_id": call_id, "content": text})
             pending_images.extend(images)
             continue
@@ -223,21 +239,88 @@ def _call_output(output: Any, where: str) -> tuple[str, list[dict[str, Any]]]:
     return "".join(texts), images
 
 
-def tools_to_chat(tools: Optional[list[dict[str, Any]]]) -> Optional[list[dict[str, Any]]]:
-    """Responses ``tools`` as chat function tools; a built-in tool is a 400."""
-    if tools is None:
-        return None
-    out = []
-    for i, tool in enumerate(tools):
-        kind = tool.get("type")
+def model_name(group: Any, name: str) -> str:
+    """The function name the model sees for the tool *name* of *group* (a ``namespace``
+    tool), or *name* itself without one. The same for the same two names; one over
+    ``_MAX_NAME`` characters is shortened and ends in a check sum."""
+    if not isinstance(group, str) or not group:
+        return name
+    full = f"{group}__{name}"
+    if len(full) <= _MAX_NAME:
+        return full
+    return full[:_MAX_NAME - 9] + "_" + hashlib.sha256(full.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+
+
+@dataclass
+class ServedTools:
+    """What LocaLM makes of a request's ``tools``: the chat ``functions``, the ``groups``
+    a function came from (``{function name: (group, name)}``), the entries served as
+    the program sent them, and the types of those left out (:data:`HOSTED_TOOLS`)."""
+    functions: list[dict[str, Any]] = field(default_factory=list)
+    groups: dict[str, tuple[str, str]] = field(default_factory=dict)
+    served: list[dict[str, Any]] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
+
+
+def serve_tools(tools: Optional[list[dict[str, Any]]]) -> ServedTools:
+    """The function tools of *tools*, those of a ``namespace`` tool as functions of their
+    own (:func:`model_name`). The description of a group stands with its first function.
+    A tool the program would have to run itself in another way (``custom``,
+    ``local_shell``...) and an unknown one are a 400."""
+    out = ServedTools()
+    names: set[str] = set()
+
+    def described(tool: dict[str, Any], at: str) -> str:
+        text = tool.get("description") or ""
+        if not isinstance(text, str):
+            raise ResponsesError(400, f"{at}.description must be a string", f"{at}.description")
+        return text
+
+    def add(tool: Any, at: str, group: str = "", about: str = "") -> None:
+        kind = tool.get("type") if isinstance(tool, dict) else None
         if kind != "function":
             raise ResponsesError(
-                400, f"tools[{i}]: the {kind!r} tool is not supported; only function tools "
-                     "are served", f"tools[{i}].type")
-        fn = {"name": tool.get("name"), "parameters": tool.get("parameters") or {"type": "object"}}
-        if tool.get("description"):
-            fn["description"] = tool["description"]
-        out.append({"type": "function", "function": fn})
+                400, f"{at}: the {kind!r} tool is not supported; only function tools "
+                     "are served", f"{at}.type")
+        name = tool.get("name")
+        if not isinstance(name, str) or not FUNCTION_NAME.fullmatch(name):
+            raise ResponsesError(400, f"{at}.name must be 1 to 64 letters, digits, '_', '-' or "
+                                      "'.'", f"{at}.name")
+        params = tool.get("parameters") or {"type": "object"}
+        if not isinstance(params, dict):
+            raise ResponsesError(400, f"{at}.parameters must be a JSON schema object",
+                                 f"{at}.parameters")
+        fn: dict[str, Any] = {"name": model_name(group, name), "parameters": params}
+        if fn["name"] in names:
+            raise ResponsesError(400, f"{at}: the function name '{fn['name']}' is used twice",
+                                 f"{at}.name")
+        names.add(fn["name"])
+        said = "\n".join(t for t in (described(tool, at), about) if t)
+        if said:
+            fn["description"] = said
+        if group:
+            out.groups[fn["name"]] = (group, name)
+        out.functions.append({"type": "function", "function": fn})
+
+    for i, tool in enumerate(tools or []):
+        at, kind = f"tools[{i}]", tool.get("type")
+        if isinstance(kind, str) and _HOSTED_RE.fullmatch(kind):
+            out.left_out.append(kind)
+            continue
+        if kind == "namespace":
+            group, members = tool.get("name"), tool.get("tools")
+            if not isinstance(group, str) or not FUNCTION_NAME.fullmatch(group):
+                raise ResponsesError(400, f"{at}.name must be 1 to 64 letters, digits, '_', '-' "
+                                          "or '.'", f"{at}.name")
+            if not isinstance(members, list):
+                raise ResponsesError(400, f"{at}.tools must be a list", f"{at}.tools")
+            about = described(tool, at)
+            about = f"({group}: {about})" if about else ""
+            for j, member in enumerate(members):
+                add(member, f"{at}.tools[{j}]", group, about if not j else "")
+        else:
+            add(tool, at)
+        out.served.append(tool)
     return out
 
 
@@ -248,7 +331,7 @@ def tool_choice_to_chat(choice: Any) -> Any:
         name = choice.get("name")
         if not isinstance(name, str) or not name:
             raise ResponsesError(400, "tool_choice.name is required", "tool_choice.name")
-        return {"type": "function", "function": {"name": name}}
+        return {"type": "function", "function": {"name": model_name(choice.get("namespace"), name)}}
     raise ResponsesError(400, f"tool_choice {choice!r} is not supported", "tool_choice")
 
 
@@ -332,9 +415,9 @@ def plan_chat(req: ResponsesRequest, history: list[dict[str, Any]]
     for key in CHAT_EXTRAS:
         if extra.get(key) is not None:
             body[key] = extra[key]
-    tools = tools_to_chat(req.tools)
-    if tools:
-        body["tools"] = tools
+    tools = serve_tools(req.tools)
+    if tools.functions:
+        body["tools"] = tools.functions
     choice = tool_choice_to_chat(req.tool_choice)
     if choice is not None:
         body["tool_choice"] = choice
@@ -398,11 +481,16 @@ def reasoning_item(text: str, item_id: Optional[str] = None) -> dict:
             "content": [{"type": "reasoning_text", "text": text}]}
 
 
-def call_item(call: dict[str, Any], item_id: Optional[str] = None,
+def call_item(call: dict[str, Any], groups: dict[str, tuple[str, str]],
               status: str = "completed") -> dict:
+    """A chat *call* as an item, under the name the program gave the tool; one of a group
+    (``ServedTools.groups``) names it as ``namespace``."""
     fn = call.get("function") or {}
-    return {"type": "function_call", "id": item_id or _new_id("fc"),
-            "call_id": call.get("id") or _new_id("call"), "name": fn.get("name") or "",
+    name = fn.get("name") or ""
+    group, own = groups.get(name, ("", name))
+    return {"type": "function_call", "id": _new_id("fc"),
+            "call_id": call.get("id") or _new_id("call"),
+            **({"namespace": group} if group else {}), "name": own,
             "arguments": fn.get("arguments") or "{}", "status": status}
 
 
@@ -412,6 +500,10 @@ class Shell:
     req: ResponsesRequest
     response_id: str = field(default_factory=lambda: _new_id("resp"))
     created_at: int = field(default_factory=lambda: int(time.time()))
+    tools: ServedTools = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.tools = serve_tools(self.req.tools)
 
     def response(self, *, model: str, status: str, output: list, usage: Any = None,
                  error: Optional[dict] = None, incomplete: Optional[str] = None,
@@ -430,7 +522,7 @@ class Shell:
             "reasoning": {"effort": (r.reasoning or {}).get("effort"), "summary": None},
             "store": r.store is not False, "temperature": r.temperature,
             "text": r.text or {"format": {"type": "text"}},
-            "tool_choice": r.tool_choice or "auto", "tools": r.tools or [],
+            "tool_choice": r.tool_choice or "auto", "tools": self.tools.served,
             "top_p": r.top_p, "truncation": r.truncation or "disabled",
             "usage": _usage(usage) if usage is not None else None,
             "user": r.user, "metadata": r.metadata or {},
@@ -460,7 +552,7 @@ def response_from_completion(shell: Shell, data: dict[str, Any]) -> dict[str, An
                                    logprobs=lp))
     for call in message.get("tool_calls") or []:
         if isinstance(call, dict):
-            output.append(call_item(call))
+            output.append(call_item(call, shell.tools.groups))
     return shell.response(model=model, status="incomplete" if finish == "length" else "completed",
                           output=output, usage=data.get("usage"),
                           incomplete="max_output_tokens" if finish == "length" else None,
@@ -603,14 +695,15 @@ async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
                 for line in close_current():
                     yield line
                 idx = len(output)
-                item = call_item(call, status="in_progress")
+                item = call_item(call, shell.tools.groups, "in_progress")
                 args = item["arguments"]
                 yield ev("response.output_item.added", output_index=idx,
                          item={**item, "arguments": ""})
                 yield ev("response.function_call_arguments.delta", item_id=item["id"],
                          output_index=idx, delta=args)
+                named = {k: item[k] for k in ("namespace", "name") if k in item}
                 yield ev("response.function_call_arguments.done", item_id=item["id"],
-                         output_index=idx, arguments=args, name=item["name"])
+                         output_index=idx, arguments=args, **named)
                 item["status"] = "completed"
                 output.append(item)
                 yield ev("response.output_item.done", output_index=idx, item=item)
@@ -665,7 +758,8 @@ def output_messages(output: list[dict[str, Any]]) -> list[dict[str, Any]]:
             text += "".join(p.get("text") or "" for p in item.get("content") or [])
         elif item.get("type") == "function_call":
             calls.append({"id": item["call_id"], "type": "function",
-                          "function": {"name": item["name"], "arguments": item["arguments"]}})
+                          "function": {"name": model_name(item.get("namespace"), item["name"]),
+                                       "arguments": item["arguments"]}})
     if not text and not calls:
         return []
     message: dict[str, Any] = {"role": "assistant", "content": text}
@@ -724,7 +818,7 @@ class ResponseStore:
         """Store *conversation* under *response_id* for *principal*. Returns
         whether it is kept: False when its JSON is larger than the byte bound, or
         when making room dropped it."""
-        data = json.dumps(conversation, ensure_ascii=False).encode("utf-8")
+        data = json.dumps(conversation, ensure_ascii=False).encode("utf-8", "surrogatepass")
         if len(data) > self._max_bytes:
             return False
         now = time.monotonic()
