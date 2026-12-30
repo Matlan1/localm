@@ -24,6 +24,7 @@ from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
 from ..said import restore, sent, to_save
+from ..said_paths import told
 from ..tools.base import because
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
@@ -106,6 +107,7 @@ class _PersistenceMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         mode: Any
+        restricted: bool
         _audit: Any
         _session_tests: Any
         _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
@@ -122,6 +124,14 @@ class _PersistenceMixin:
         def disabled_tools(self) -> frozenset: ...
 
         _nothing_to_learn: bool
+        _by_commands: dict[str, object]
+        _files_seen: dict[str, object] | None
+        def _cancel_check(self) -> bool: ...
+        def _has_shell_jobs(self) -> bool: ...
+        _jobs_over: set
+        _looks: int
+        job_owner: Any
+        _unrecorded: list[str]
 
     _activated_tools: frozenset
     _activated_lock: threading.Lock
@@ -336,6 +346,8 @@ class _PersistenceMixin:
                 pentry["writes"] = pentry.get("writes", 0) + centry.get("writes", 0)
                 if centry.get("last_tool"):
                     pentry["last_tool"] = centry["last_tool"]
+        self._by_commands = {**getattr(child, "_by_commands", {}), **self._by_commands}
+        self._unrecorded += getattr(child, "_unrecorded", [])
         child_errors = getattr(child, "_error_trace", None)
         if child_errors:
             self._error_trace.extend(child_errors)
@@ -492,6 +504,39 @@ class _PersistenceMixin:
                 continue
         return notes
 
+    def _look_at_files(self, ran: bool = False) -> bool:
+        """Look at the files of the project, and keep in ``_by_commands`` those that changed since
+        the last look: with *ran*, right after a command ended, or when a background job or what
+        a command left running ran since then, or may have. A file that is again as it was before
+        them is dropped. Whether any changed; False too when it cannot be
+        told: after a stop, or in a folder with too many files, which is not looked at again."""
+        if not self._looks:
+            return False
+        from .. import leftovers
+        from ..jobs_run import run_jobs, runs
+        from ..predone_checks import Watch, _Stopped
+        watch = self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch())
+        last, unsettled = self._files_seen, leftovers.pending(self.job_owner)
+        found, problem = run_jobs(self) if self._has_shell_jobs() else ([], "")
+        jobs = unsettled or bool(problem) or any(rec.get("id") not in self._jobs_over for rec in found)
+        self._jobs_over = {rec.get("id") for rec in found if not runs(rec)}
+        try:
+            now = self._files_seen = watch.look(self.cwd, self._cancel_check if last is None and not ran else None)
+            self._looks -= now is None
+        except _Stopped:
+            now = self._files_seen = None
+        if last is None or now is None or not (ran or jobs):
+            if last is not None and now is None and found and "run_shell_background" not in self._unrecorded:
+                self._unrecorded.append("run_shell_background")
+            return False
+        changed = [file for file in last.keys() | now.keys() if last.get(file) != now.get(file)]
+        for file in changed:
+            if self._by_commands.setdefault(file, last.get(file)) == now.get(file):
+                del self._by_commands[file]
+        if changed and not ran and self._unrecorded.count("run_shell_background") == 1:
+            self._unrecorded.remove("run_shell_background")
+        return bool(changed)
+
     def _git_status_map(self) -> dict[str, str] | None:
         """Map of dirty path -> 2-char ``git status --porcelain`` code in cwd, or
         None when cwd is not a git work tree or git is unavailable. Best-effort
@@ -502,20 +547,20 @@ class _PersistenceMixin:
         try:
             if repo_runs_programs(self.cwd):
                 return None
-            r = run_git(("status", "--porcelain"), self.cwd, timeout=10)
+            r = run_git(("status", "--porcelain", "-z", "--", "."), self.cwd, timeout=10)
+            above = run_git(("rev-parse", "--show-prefix"), self.cwd, timeout=10)
         except Exception:
             return None
-        if r.not_found or r.error is not None or r.returncode != 0:
+        if any(done.not_found or done.error is not None or done.returncode != 0 for done in (r, above)):
             return None      # not a git work tree, or git unavailable
         out: dict[str, str] = {}
-        for line in str(r.stdout or "").splitlines():
-            if len(line) < 4:
+        entries = iter(str(r.stdout or "").split("\0"))
+        for entry in entries:
+            if len(entry) < 4:
                 continue
-            code = line[:2]
-            p = line[3:].strip()
-            if " -> " in p:                     # rename: "R  old -> new"
-                p = p.split(" -> ", 1)[1].strip()
-            p = p.strip().strip('"')
+            code, p = entry[:2], entry[3:].removeprefix(str(above.stdout or "").strip("\r\n"))
+            if "R" in code or "C" in code:       # the old name follows as an entry of its own
+                next(entries, None)
             if p:
                 out[p] = code
         return out
@@ -1047,6 +1092,8 @@ class _PersistenceMixin:
         parts, failures = [], []
         for item in group:
             desc, ok = self._undo_one(item)
+            if self.restricted:
+                desc = told(desc, self.cwd)
             (parts if ok else failures).append(desc)
 
         if len(group) == 1 and not failures:

@@ -415,16 +415,31 @@ def _load_entry(path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+#: The name of an entry's file without ".json" (new_instance_id()).
+_ENTRY_NAME = re.compile(r"[0-9a-f]{16}")
+
+
+def _is_entry_file(path: Path, data: Optional[dict]) -> bool:
+    """Whether the ``run/*.json`` file *path*, holding *data* (None when it cannot be
+    read as an object), is a server's registry entry: it is named like an instance id,
+    or what it holds names the file as its ``instance_id``. The run folder holds other
+    files too."""
+    if _ENTRY_NAME.fullmatch(path.stem):
+        return True
+    return data is not None and data.get("instance_id") == path.stem
+
+
 def list_entries(home: Path) -> list[dict]:
     """All readable registry entries (each gains a ``_path`` key). Corrupt files
-    are skipped, not raised on."""
+    are skipped, not raised on, and so is a file that is no entry
+    (:func:`_is_entry_file`)."""
     d = run_dir(home)
     if not d.is_dir():
         return []
     out: list[dict] = []
     for f in sorted(d.glob("*.json")):
         entry = read_entry(f)
-        if entry is not None:
+        if entry is not None and _is_entry_file(f, entry):
             entry["_path"] = str(f)
             out.append(entry)
     return out
@@ -691,7 +706,7 @@ def reap_stale(home: Path, *, self_id: Optional[str] = None,
     removed. *is_alive* lets a caller swap in a /whoami handshake; the default
     keeps an entry unless :func:`entry_process_state` reports ``"gone"`` or
     ``"stale"`` (a live pid whose start identity differs from the recorded
-    one)."""
+    one). A file in the run folder that is no entry (:func:`_is_entry_file`) is left."""
     d = run_dir(home)
     if not d.is_dir():
         return []
@@ -702,6 +717,8 @@ def reap_stale(home: Path, *, self_id: Optional[str] = None,
             entry = _load_entry(f)
         except OSError as e:
             logger.warning("registry entry %s kept: it could not be read (%s)", f, e)
+            continue
+        if not _is_entry_file(f, entry):
             continue
         if entry is None:
             # Corrupt -> remove (no owner can be established).

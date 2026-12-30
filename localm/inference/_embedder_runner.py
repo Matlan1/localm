@@ -249,6 +249,8 @@ def _runner_main(req_q, resp_q, crash_trace_path=None) -> None:
                 os.environ["HIP_VISIBLE_DEVICES"] = "-1"
                 os.environ["ROCR_VISIBLE_DEVICES"] = "-1"
                 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            from localm import cpu_threads
+            cpu_threads.configure(load_params.pop(cpu_threads.SETTING, 0))
             paused = bool(load_params.pop(_NATIVE_CONSOLE_PAUSED_KEY, False))
             # The reply is sent after the paused scope has closed, so its native
             # lines are written out before the parent can stop this worker.

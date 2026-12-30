@@ -83,7 +83,8 @@ def loading(name: str):
             slow.set()
             _held.discard(path)
             try:
-                path.write_text(json.dumps({**mark, "slow": True}), encoding="utf-8")
+                from localm.storekit import replace_file
+                replace_file(path, json.dumps({**mark, "slow": True}).encode("utf-8"))
             except OSError as e:
                 _log.debug("the load mark of %s could not be rewritten: %s", name, e)
         text = f"The plugin {name} has been loading for {_SLOW_S:.0f} seconds."
@@ -149,7 +150,8 @@ def forget(name: str) -> None:
 def _write_off(names: set) -> None:
     try:
         _folder().mkdir(parents=True, exist_ok=True)
-        (_folder() / _OFF).write_text(json.dumps(sorted(names)), encoding="utf-8")
+        from localm.storekit import replace_file
+        replace_file(_folder() / _OFF, json.dumps(sorted(names)).encode("utf-8"))
     except OSError as e:
         _log.warning("the list of plugins left off could not be saved: %s", e)
 

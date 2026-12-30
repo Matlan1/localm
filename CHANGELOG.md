@@ -11,6 +11,15 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **EXL2 models run again, through the ExLlama plugin,** including older uploads whose `config.json` does not say they are EXL2. They load with ExLlamaV3, which the plugin already has. A folder with only a `tokenizer.model` works too; an ExLlama plugin installed before needs its packages installed once more for that.
+- The model families Yi, Granite, MiniCPM, Orion, the first Gemma and the text part of Llava run as EXL2. For other families LocaLM names the family and says it cannot run it yet.
+
+### Fixed
+
+- ExLlama models load with `--device auto`. Before, the load failed with that option.
+
 ## [0.3.7] - 2026-12-26
 
 ### Security

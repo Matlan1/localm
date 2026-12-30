@@ -13,6 +13,7 @@ Nothing is written into the data folder."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -101,14 +102,28 @@ def record(folder: Path, root: Path | None = None) -> None:
         seen[os.path.abspath(folder)] = mount
     if seen == listed:
         return
+    tmp = root / f"{SEEN}.tmp"
     try:
         if seen:
-            (root / SEEN).write_text(json.dumps(dict(list(seen.items())[-_KEEP:]), indent=1),
-                                     encoding="utf-8")
+            text = json.dumps(dict(list(seen.items())[-_KEEP:]), indent=1)
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            # On Windows the swap is refused while another process reads the list.
+            for attempt in range(20):
+                try:
+                    os.replace(tmp, root / SEEN)
+                    break
+                except PermissionError:
+                    if attempt == 19:
+                        raise
+                    time.sleep(0.05)
         else:
             (root / SEEN).unlink(missing_ok=True)
     except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def _holds_data(folder: Path) -> bool:

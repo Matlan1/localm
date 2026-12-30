@@ -60,6 +60,29 @@ def tensor_names(folder: Path) -> set:
     return names
 
 
+def runtime_format(folder) -> str:
+    """The ExLlama format the model folder *folder* is run as: ``exl2`` or ``exl3`` where its
+    ``config.json`` names that ``quantization_config.quant_method`` (any case) without
+    ``load_in_4bit`` / ``load_in_8bit``; ``exl2`` also where the config declares no
+    quantization and the weight files hold EXL2's tensors; else an empty string. Never
+    raises."""
+    folder = Path(folder)
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return ""
+    if not isinstance(config, dict):
+        return ""
+    if "quantization_config" not in config:
+        return "exl2" if method_of_tensors(folder) == "exl2" else ""
+    section = config["quantization_config"]
+    if not isinstance(section, dict) or section.get("load_in_4bit") or section.get("load_in_8bit"):
+        return ""
+    method = section.get("quant_method")
+    method = method.lower() if isinstance(method, str) else ""
+    return method if method in METHODS else ""
+
+
 def method_of_tensors(folder: Path) -> str:
     """The EXL method whose tensors the weight files of *folder* hold, for a folder whose
     ``config.json`` declares no quantization: ``exl2``, ``exl3``, or an empty string, also

@@ -114,7 +114,7 @@ Use GGUF files, such as those in `QuantStack/Wan2.2-I2V-A14B-GGUF`. The built-in
 | Started from | Kept in |
 |---|---|
 | The Video page, a chat | **History** on the Video page (`gui_video` in the [data folder](data.md)) |
-| `localm video` | The file you name with `-o`, otherwise `video_<date>_<time>.mp4` in the current folder |
+| `localm video` | The file you name with `-o`, otherwise `video_<date>_<time>_<random>.mp4` in the current folder |
 
 In privacy mode, the default, clips are not kept. The page lists them below the result instead of in **History** and deletes them
 when localm stops, so download or move the ones you want. `localm video` without `-o` asks whether to save the result. See [privacy](privacy.md).

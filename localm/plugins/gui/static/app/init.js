@@ -59,6 +59,10 @@ window.__localmRawFetch = _rawFetch;
 window.fetch = async function (input, init) {
   const res = await _rawFetch(input, init);
   try {
+    // A server whose restart could not start yet: the reconnect overlay says so.
+    if (res.status === 503 && !window.__localmLocked && _sameOriginUrl(_requestUrl(input))) {
+      _seeRestartWaiting(res.clone());
+    }
     const hdrs = init && init.headers;
     const sent = hdrs instanceof Headers ? hdrs.get("X-CSRF-Token")
                : (hdrs && typeof hdrs === "object") ? hdrs["X-CSRF-Token"] : null;
@@ -539,6 +543,17 @@ window.fetchWhoami = fetchWhoami;
 const _UP_POLLS_WITHOUT_DOWN = 3;   // ~9s at the 3s poll interval
 const _RESTART_OVERDUE_MS = 120000; // without any answer: the overlay says so
 
+async function _seeRestartWaiting(res) {
+  try {
+    if (!(await res.json()).restart_waiting) return;
+  } catch {
+    return;                                                 // some other 503
+  }
+  const who = await fetchWhoami();
+  onServerUnreachable(who && who.instance_id ? { priorInstanceId: who.instance_id }
+    : { sawDown: true });
+}
+
 // *sawDown* records whether the caller has already OBSERVED the server
 // unreachable. bootAuthProbe has (a thrown fetch is why it calls this), so it
 // passes true and keeps the original behaviour: reload on the first poll that
@@ -576,12 +591,15 @@ export function onServerUnreachable(opts) {
   const priorInstanceId = opts && opts.priorInstanceId;
   let upPolls = 0;
   let silentSince = 0;
+  let saysWaiting = false;
   _reconnectTimer = setInterval(async () => {
     if (priorInstanceId) {
       const who = await fetchWhoami();
       const note = document.querySelector("#reconnect-overlay .reconnect-note");
       if (!who) {                                          // still down - keep waiting
         silentSince = silentSince || Date.now();
+        if (saysWaiting && note) note.textContent = "";
+        saysWaiting = false;
         if (note && Date.now() - silentSince >= _RESTART_OVERDUE_MS) {
           note.textContent = t("reconnect.notBack");
         }
@@ -590,7 +608,14 @@ export function onServerUnreachable(opts) {
       if (silentSince && note) note.textContent = "";
       silentSince = 0;
       if (who.instance_id) {
-        if (who.instance_id === priorInstanceId) return;    // still the OLD process - keep waiting
+        if (who.instance_id === priorInstanceId) {          // still the OLD process - keep waiting
+          if (note && (who.restart_waiting || saysWaiting)) {
+            note.textContent = who.restart_waiting
+              ? t("reconnect.restartWaiting", { reason: who.restart_waiting }) : "";
+            saysWaiting = !!who.restart_waiting;
+          }
+          return;
+        }
         // a different instance_id: this IS the new process
       } else if (++upPolls < _UP_POLLS_WITHOUT_DOWN) {
         return;                                             // no id to compare - bounded fallback

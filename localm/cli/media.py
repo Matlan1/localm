@@ -437,7 +437,7 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
     asked whether to save it (with nobody to ask, --out is required), unless
     'localm config privacy_keep media' is set.
     """
-    import time as _time
+    from ..storekit import timed_name
 
     from rich.markup import escape
 
@@ -458,7 +458,7 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
 
     _refuse_unsaved_private(bool(out))
     out_path = Path(out) if out \
-        else Path(f"image_{_time.strftime('%Y%m%d_%H%M%S')}.png")
+        else Path(timed_name("image_", ".png"))
     _cfg = load_config()
     image_backend = _media_plugin("image", "backend")
     s = image_backend.prepare_for_job(image_backend.settings(_cfg), _cfg)
@@ -549,7 +549,7 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, va
     With ComfyUI, ComfyUI must be running (or start it via the GUI, which can
     auto-launch it when comfy_launch_cmd is configured).
     """
-    import time as _time
+    from ..storekit import timed_name
 
     from rich.markup import escape
 
@@ -599,7 +599,7 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, va
     declared = getattr(music_backend._impl(_s), "OUTPUT_SUFFIX", None)
     suffix = declared or ".flac"
     out_path = Path(out) if out \
-        else Path(f"music_{_time.strftime('%Y%m%d_%H%M%S')}{suffix}")
+        else Path(timed_name("music_", suffix))
     if declared and out_path.suffix.lower() != declared:
         console.print(f"[red]The {escape(str(_s.get('backend')))} music backend writes "
                       f"{declared} files; give an output path ending in {declared}.[/red]")
@@ -653,13 +653,13 @@ def video_cmd(prompt, negative, duration, fps, width, height, input_image,
     auto-launch it when comfy_launch_cmd is configured). Video is the slowest
     generator - expect many minutes per clip; see docs/video.md for model setup.
     """
-    import time as _time
+    from ..storekit import timed_name
 
     from ..config import load_config
 
     _refuse_unsaved_private(bool(out))
     out_path = Path(out) if out \
-        else Path(f"video_{_time.strftime('%Y%m%d_%H%M%S')}.mp4")
+        else Path(timed_name("video_", ".mp4"))
     kwargs = {k: v for k, v in
               (("negative_prompt", negative), ("fps", fps), ("width", width),
                ("height", height), ("seed", seed), ("steps", steps),

@@ -136,6 +136,24 @@ localm config n_cpu_moe 0     # automatic, the default
 
 The cache only works if the experts are in memory and not [read from disk](#memory-mapping).
 
+## Processor cores
+
+What does not fit on the graphics card is computed by the processor. LocaLM uses the fast cores of your PC for it; without a
+graphics card that is the whole model. To choose the number yourself:
+
+```bash
+localm config cpu_threads 4    # four cores
+localm config cpu_threads 0    # automatic, the default
+```
+
+In the page it is **Processor cores for models** (Advanced view). Fewer cores leave more of the PC free. More cores than the
+processor has make answers slower, and so do two models that work on it at the same time, because each takes that many cores.
+The number holds from the next load of a model. `localm doctor` shows it. In a container the automatic number is at most what the
+container may use.
+
+Reading a picture and speaking with a GGUF voice model use nearly the whole processor when the setting is automatic. A number of
+your own holds for them too.
+
 ## KV cache type
 
 The KV cache is the memory the context window takes. Storing it in a smaller format fits about 1.9 times the context into the

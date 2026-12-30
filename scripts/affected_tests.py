@@ -290,6 +290,10 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_test_tool_table.py": (
         ("localm/plugins/coder/*.py",),
         "searches every module of the coder for a second list of test tools"),
+    "tests/test_saving_is_safe.py": (
+        ("localm/*.py", "localm/*.pyw", "installer/*.py", "installer/*.pyw", "scripts/*.py",
+         "scripts/*.pyw", "docker/*.py"),
+        "searches all product and script code for unsafe saves and names made from the time alone"),
     "tests/test_coder_patterns_stay_fast.py": (
         ("localm/plugins/coder/*.py",),
         "looks at every search pattern in the modules of the coder"),

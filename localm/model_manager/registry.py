@@ -5175,6 +5175,7 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
     The files of a model go with its last name when they lie in localm's own folder; in a
     models folder localm shares only when *delete_file* is True; never when it is False.
     A model whose files stay in a folder the scan looks through is kept off the list."""
+    from .exl_tokenizer import forget as forget_built_tokenizer
     from .gguf_scale_repair import remove_repaired_copy
     done: list[Removal] = []
     gone: set[Path] = set()
@@ -5208,6 +5209,7 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
             continue
         if real is not None and not find_aliases_by_path(real):
             remove_repaired_copy(real)
+            forget_built_tokenizer(real)
             if not item.deletes and item.exists and _scanned(real):
                 try:
                     models_folder.take_off(_data_folder(), real, item.name, entry)

@@ -1908,7 +1908,7 @@ def test_the_session_record_names_files_a_command_changed(tmp_path):
         agent._changed_files["kept.py"] = {"original": b"", "writes": 1, "last_tool": "write_file"}
         footer = agent._grounding_footer()
     assert "1 file(s) changed: kept.py" in footer
-    assert "1 file(s) changed by commands: shell.txt" in footer
+    assert "1 file(s) changed while commands ran: shell.txt" in footer
     assert "__pycache__" not in footer
 
 
@@ -1917,7 +1917,8 @@ def test_the_session_record_says_when_command_changes_are_unknown(tmp_path):
     agent = _agent(tmp_path, _Backend([]))
     call = ToolCall(name="run_shell", args={"command": "echo hi > shell.txt"},
                     raw="", start=0, end=0)
-    with patch.object(agent, "_git_status_map", return_value=None):
+    with patch.object(agent, "_git_status_map", return_value=None), \
+            patch("localm.plugins.coder.predone_checks.Watch.look", return_value=None):
         assert agent._execute_tool(call, interactive=False).ok
         footer = agent._grounding_footer()
     assert "1 command(s) ran whose file changes are not recorded" in footer

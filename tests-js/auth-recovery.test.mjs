@@ -485,3 +485,62 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
   await p.poll();
   assert.equal(said(), "", "the old server answers again: the sentence goes");
 });
+
+test("RESTART: while the server says why the new one has not started, the overlay says it",
+     async () => {
+  const state = { waiting: "No such file or directory", instanceId: "old-proc", down: false };
+  const fetchImpl = async (url) => {
+    if (String(url) === "/whoami") {
+      if (state.down) throw new TypeError("fetch failed");
+      return { ok: true, status: 200, text: async () => "",
+        json: async () => ({ instance_id: state.instanceId, restart_waiting: state.waiting }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ models: [] }), text: async () => "" };
+  };
+  const { window } = loadApp({ fetchImpl, shellToken: SHELL });
+  await bootSettled(window);
+  const p = armPoll(window);
+  window.onServerUnreachable({ priorInstanceId: "old-proc" });
+  const said = () => window.document.querySelector("#reconnect-overlay .reconnect-note").textContent;
+
+  await p.poll();
+  assert.match(said(), /No such file or directory/);
+  assert.equal(p.reloadDecisions, 0);
+
+  state.down = true;
+  await p.poll();
+  assert.equal(said(), "");                       // it no longer says that it is trying
+  state.down = false;
+  await p.poll();
+  assert.match(said(), /No such file or directory/);
+
+  state.waiting = undefined;
+  await p.poll();
+  assert.equal(said(), "");
+  state.instanceId = "new-proc";
+  await p.poll();
+  assert.equal(p.reloadDecisions, 1);
+});
+
+test("RESTART: a 503 that says the start is waiting opens the overlay by itself", async () => {
+  const waiting = { restart_waiting: "No such file or directory" };
+  const fetchImpl = async (url) => {
+    const said = String(url) === "/whoami" ? { instance_id: "old-proc", ...waiting }
+      : String(url).startsWith("/api/blocked") ? waiting : { models: [] };
+    const status = String(url).startsWith("/api/blocked") ? 503 : 200;
+    const answer = { ok: status === 200, status, json: async () => said, text: async () => "" };
+    return { ...answer, clone: () => answer };
+  };
+  const { window } = loadApp({ fetchImpl, shellToken: SHELL });
+  await bootSettled(window);
+  const p = armPoll(window);
+  const overlay = () => window.document.querySelector("#reconnect-overlay");
+  assert.equal(overlay(), null);
+
+  await window.fetch("/api/blocked");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.notEqual(overlay(), null);
+  await p.poll();
+  assert.match(overlay().textContent, /No such file or directory/);
+});

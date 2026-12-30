@@ -971,12 +971,35 @@ async def provider_model_list(server: str, request: Request):
     return await run_in_threadpool(_list)
 
 
+def _for_caller(request: Request, answer: dict, *keys: str, restricted=None) -> dict:
+    """*answer* about one session with the paths under *keys* as this caller is shown
+    them: whole for a session with shell rights and for the owner, else scrubbed
+    (``http_server.path_formatter``). *restricted* says whether the session is one
+    without shell rights; None reads it from *answer*."""
+    if not (answer.get("restricted") if restricted is None else restricted):
+        return answer
+    from localm.inference.http_server import path_formatter
+    from localm.pathscrub import map_strings
+    show = path_formatter(request)
+    return {**answer, **{key: map_strings(answer[key], show) for key in keys if answer.get(key)}}
+
+
+def _refusal(request: Request, text: str, restricted: bool, status: int = 400) -> HTTPException:
+    """An error of *status* whose *text* may name a path; for a session without shell rights, as
+    this caller is shown it (``http_server.path_formatter``)."""
+    if not restricted:
+        return HTTPException(status, text)
+    from localm.inference.http_server import path_formatter
+    return HTTPException(status, path_formatter(request)(text))
+
+
 @_safe_router.get("/api/coder/sessions")
 async def list_sessions(request: Request):
     mgr = _sessions(request)
     is_owner, principal = _principal_from_request(request)
     mgr.reap_idle_in_background()
-    return {"sessions": mgr.list(principal=principal, is_owner=is_owner, reap=False),
+    sessions = mgr.list(principal=principal, is_owner=is_owner, reap=False)
+    return {"sessions": [_for_caller(request, s, "cwd") for s in sessions],
             "active_model": request.app.state.active_model()}
 
 
@@ -1018,7 +1041,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         root = getattr(request.app.state, "root_dir", None) or str(Path.cwd())
         cwd = Path(root).expanduser().resolve()
         if not cwd.is_dir():
-            raise HTTPException(400, f"Project root is not a directory: {cwd}")
+            raise _refusal(request, f"Project root is not a directory: {cwd}", restricted)
         from localm.plugins.coder import data_guard
         if data_guard.in_data_folder(cwd):
             raise HTTPException(400, data_guard.PROJECT_IN_DATA)
@@ -1076,7 +1099,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
                     _set_session_model(existing, req.model, pinned=True)
-                return {**existing.info(), "resumed": False,
+                return {**_for_caller(request, existing.info(), "cwd"), "resumed": False,
                         "notes": ["Already open - joined the session already "
                                   "running for this folder instead of starting "
                                   "another."]}
@@ -1184,7 +1207,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
     try:
         demands = await run_in_threadpool(project_demands, cwd)
     except ProjectConfigUnreadable as e:
-        raise HTTPException(400, unreadable(e)) from e
+        raise _refusal(request, unreadable(e), restricted) from e
     notes.extend(demands.notes())
     gen_kwargs = dict(demands.values)
     project_turns: int = gen_kwargs.pop("max_turns", 40)
@@ -1219,7 +1242,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         language_context = await loop.run_in_executor(get_plugin_executor(),
                                                       _language_context)
     except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
-        raise HTTPException(400, f"Language settings: {e}") from e
+        raise _refusal(request, f"Language settings: {e}", restricted) from e
     notes.extend(language_context.notes)
 
     from localm.inference.http_server import caller_grants
@@ -1287,7 +1310,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         resumed = await loop.run_in_executor(
             get_plugin_executor(), session.resume_from_checkpoint,
             req.resume_checkpoint_id)
-    return {**session.info(), "resumed": resumed, "notes": notes}
+    return _for_caller(request, {**session.info(), "resumed": resumed, "notes": notes},
+                       "cwd", "notes")
 
 
 @_session_router.get("/api/coder/sessions/{session_id}/events")
@@ -1379,7 +1403,13 @@ async def session_log(session_id: str, request: Request):
             entries.append(json.loads(line))
         except (ValueError, RecursionError):
             continue
-    return {"path": str(path), "entries": entries}
+    if session.restricted:
+        from localm.inference.http_server import path_formatter
+        show = path_formatter(request)
+        entries = [{**entry, "data": {**entry["data"], "message": show(entry["data"]["message"])}}
+                   if entry.get("type") == "notice" else entry for entry in entries]
+    return _for_caller(request, {"path": str(path), "entries": entries}, "path",
+                       restricted=session.restricted)
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/message")
@@ -1462,7 +1492,8 @@ async def session_estimate(session_id: str, req: EstimateRequest, request: Reque
             409, "Session is closed" if e.reason == "closed"
             else "Session is busy - estimate before starting a task") from e
     except Exception as e:                                     # noqa: BLE001
-        raise HTTPException(502, f"Estimate failed: {type(e).__name__}: {e}") from e
+        raise _refusal(request, f"Estimate failed: {type(e).__name__}: {e}",
+                       session.restricted, status=502) from e
     return result
 
 
@@ -1641,7 +1672,7 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
                                           ram_ok=req.ram_ok)
 
     _set_session_model(session, req.model, pinned=req.pin)
-    return session.info()
+    return _for_caller(request, session.info(), "cwd")
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/settings")
@@ -1704,7 +1735,7 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
     # took rather than an echo of what it asked for - a re-detect that found no
     # check is the case that must not look like a check was set.
     from localm.plugins.coder.jobs_run import running_commands
-    return {**session.info(), "changed": changed,
+    return {**_for_caller(request, session.info(), "cwd"), "changed": changed,
             **({"commands_running": running_commands(session.agent)} if "run_nothing" in changed else {})}
 
 
@@ -1761,7 +1792,7 @@ async def session_set_cwd(session_id: str, req: SessionCwdRequest,
     if not moved:
         raise HTTPException(409, "Session is busy; cannot change directory "
                                  "mid-task")
-    return session.info()
+    return _for_caller(request, session.info(), "cwd")
 
 
 @_session_router.get("/api/coder/sessions/{session_id}/memory")
@@ -1775,7 +1806,8 @@ async def session_memory(session_id: str, request: Request):
     restricted session, as its write tools are.
     """
     session = request.state.coder_session
-    return session.memory()
+    return _for_caller(request, session.memory(), "path", "warning",
+                       restricted=session.restricted)
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/memory")

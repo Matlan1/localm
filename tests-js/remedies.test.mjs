@@ -18,7 +18,8 @@ const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
   type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV",
-  file: "M\u00fcller 1.gguf", need: "8.5 GB", free: "3.0 GB", have: "12.8" };
+  file: "M\u00fcller 1.gguf", need: "8.5 GB", free: "3.0 GB", have: "12.8",
+  family: "GPT-2", format: "EXL2", wanted: "1.7.6", found: "1.8.0" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -451,6 +452,30 @@ test("a refusal for lack of disk space is told in the language of the page", asy
   const { __p: p } = await page("de");
   assert.equal(p.pageText("The disk of localm's data folder needs 8.5 GB of free space and has 3.0 GB. Nothing was downloaded."),
     LANGS.de["said.noRoomForPackages"].replace("{need}", "8.5 GB").replace("{free}", "3.0 GB"));
+});
+
+test("the refusals of an EXL2 or EXL3 model are told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  const family = "This model's family is GPT-2, and LocaLM cannot run it in EXL2 yet.";
+  const german = LANGS.de["said.exlFamily"].replace("{family}", "GPT-2").replace("{format}", "EXL2");
+  assert.equal(p.pageText(family), german);
+  assert.equal(p.pageText(`${family} A GGUF of the same family runs.`), `${german} ${LANGS.de["said.familyAsGguf"]}`);
+  assert.equal(p.pageText("EXL2 models run here with ExLlamaV3 1.7.6, and this installation has 1.8.0, so the model was not loaded. EXL3 models are not affected."),
+    LANGS.de["said.exl2Version"].replace("{wanted}", "1.7.6").replace("{found}", "1.8.0"));
+  assert.equal(p.pageText("This model is quantized with EXL2, and this folder has neither a tokenizer.json nor a tokenizer.model."),
+    LANGS.de["said.exl2Tokenizer"]);
+  assert.equal(p.pageText("No tokenizer.json built from this folder's tokenizer.model reads text the way the file itself does, so the model was not loaded."),
+    LANGS.de["said.exlTokenizerDiffers"]);
+  assert.equal(p.pageText("The file added_tokens.json of this model folder cannot be read, so the model was not loaded."),
+    LANGS.de["said.exlFileUnreadable"].replace("{any}", "added_tokens.json"));
+  assert.equal(p.pageText("This model's folder holds no chat template, so localm can complete text with this model but not chat with it."),
+    LANGS.de["said.noChatTemplate"]);
+  const older = "This folder has only a tokenizer.model, which needs newer packages of the ExLlama plugin than the ones installed. "
+    + "localm plugin install-deps exllama installs them.";
+  assert.equal(p.pageText(older), `${LANGS.de["said.exlTokenizerPackages"]} `
+    + LANGS.de["remedy.packages"].replace("{plugin}", "exllama"));
+  assert.equal(p.pageText("This model file does not fit the model, so it was not loaded. Layer lm_head: q_scale holds torch.int16."),
+    `${LANGS.de["said.exlBadFile"]} Layer lm_head: q_scale holds torch.int16.`);
 });
 
 test("a damaged engine for pictures is told in the language of the page", async () => {

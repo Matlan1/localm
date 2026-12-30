@@ -1349,8 +1349,10 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
     api_mode, mount the web GUI on it, pointed at this server's own /v1.
 
     Returns the app."""
+    from localm import auth
     from localm.inference import http_server as hs
     from .web import attach_gui
+    auth.sendable_api_key()     # says at the start that programs cannot use a key
     hs.set_engine_factory(make_engine)
     app = hs.create_app(engine, api_landing=api_mode)
     app.state.engine_factory = make_engine
