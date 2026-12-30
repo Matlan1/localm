@@ -15,6 +15,8 @@ from typing import Callable, Iterable, Optional
 
 from localm.storekit import atomic_write_private, store_lock
 
+from ..collection_lock import without_lock_file
+
 logger = logging.getLogger("localm.rag")
 
 # Used for the short codes when the secret cannot be kept on disk.
@@ -104,7 +106,9 @@ def names_in(text: str, names: dict) -> str:
 def told_a_key(text: str, names: dict) -> str:
     """*text* as a key other than the owner's is given it: the paths of *names* written as
     their names (``names_in``), and every line ended before any other absolute path.
-    *names* holds absolute paths only."""
+    *names* holds absolute paths only. A lock refusal loses the sentence about its lock
+    file whole."""
+    text = without_lock_file(text)
     if not _PATH_START.search(text):
         return text
     lines = []
