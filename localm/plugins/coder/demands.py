@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .data_guard import near_path
 from .project_config import (ProjectConfigUnreadable, find_project_config,
                              read_project_config_file)
 from .turn_limit import validate_max_turns
@@ -126,7 +127,7 @@ def project_demands(cwd: Path) -> Demands:
     from . import kept_asks
     from .tools.registry import TOOL_REGISTRY
     try:
-        path = find_project_config(Path(cwd))
+        path = find_project_config(near_path(cwd))
         config = {} if path is None else read_project_config_file(path)
     except OSError as e:
         raise ProjectConfigUnreadable(str(e)) from e

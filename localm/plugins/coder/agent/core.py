@@ -24,6 +24,7 @@ from typing import Any, Callable, Optional
 import localm.plugins.coder.agent as _agent
 from localm.config import withheld_owner_keys
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span, written_out
+from ..data_guard import near_path
 from .. import data_guard
 from ..backends.base import BaseLLMBackend
 from ..display import print_info
@@ -196,6 +197,7 @@ class Agent(
         if restricted and data_guard.in_data_folder(cwd):
             raise data_guard.ProjectInDataFolder(data_guard.PROJECT_IN_DATA)
         self.backend        = backend
+        cwd = near_path(cwd)
         self.cwd            = cwd
         self.name           = name
         from ..turn_limit import validate_max_turns
@@ -827,9 +829,9 @@ class Agent(
         resolves the context itself first (``toolchains.resolve_context``)."""
         ctx = self.__dict__.get("_language_context")
         if ctx is not None:
-            if Path(ctx.cwd) != Path(self.cwd):
+            if near_path(ctx.cwd) != near_path(self.cwd):
                 from ..toolchains import for_child
-                ctx = for_child(ctx, Path(self.cwd), self.restricted)
+                ctx = for_child(ctx, near_path(self.cwd), self.restricted)
                 self.__dict__["_language_context"] = ctx
             return ctx
         from ..toolchains import (LanguageSettings, ToolchainError, resolve_context,

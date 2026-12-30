@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 from localm.inference.model_family import family_text, is_thinking_model
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span
+from .data_guard import near_path
 
 if TYPE_CHECKING:
     from .indexer import ProjectMap
@@ -413,7 +414,7 @@ def _display_cwd(cwd) -> str:
 
 def _cwd_name(cwd) -> str:
     try:
-        p = Path(cwd).resolve()
+        p = near_path(cwd).resolve()
     except Exception:
         return str(cwd)
     try:
@@ -435,7 +436,7 @@ def _prependable_leaf(shown_cwd: str) -> str | None:
 
     The name is taken from *shown_cwd*, never from a second resolution of the
     cwd. For cwd == the user's home directory, _display_cwd yields "~/." (the
-    account name withheld) while Path(cwd).resolve().name yields the ACCOUNT NAME
+    account name withheld) while near_path(cwd).resolve().name yields the ACCOUNT NAME
     itself, so a second derivation would print the username into every prompt.
     """
     leaf = shown_cwd.rsplit("/", 1)[-1]

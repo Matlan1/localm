@@ -42,6 +42,7 @@ from localm.stdio import force_utf8_stdio
 import requests
 from urllib3.exceptions import NameResolutionError
 
+from ..data_guard import near_path
 from ..backends.http import (
     HTTPBackend,
     make_anthropic_backend,
@@ -390,7 +391,7 @@ def main(
         click.echo(f"The coder plugin is not active.\n{how}", err=True)
         raise SystemExit(1)
 
-    work_dir = Path(cwd).resolve() if cwd else Path.cwd()
+    work_dir = near_path(Path(cwd).resolve() if cwd else Path.cwd())
 
     # Episodic-memory management: list or clear the lessons stored for this
     # project, then exit. Needs no model or server.
@@ -1056,7 +1057,7 @@ def _warn_untrusted_project_model(work_dir, model) -> None:
     if model:
         return
     try:
-        ignored = ignored_untrusted_keys(Path(work_dir))
+        ignored = ignored_untrusted_keys(near_path(work_dir))
     except ProjectConfigUnreadable:
         return
     if "model" in ignored:
@@ -1110,7 +1111,7 @@ def _unregistered_model_message(model: str, work_dir) -> Optional[str]:
     if refusal is None:
         return None
     try:
-        from_project = load_project_config(Path(work_dir)).get("model") == model
+        from_project = load_project_config(near_path(work_dir)).get("model") == model
     except ProjectConfigUnreadable:
         from_project = False
     if from_project:
@@ -1179,7 +1180,7 @@ def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
     ctx = click.get_current_context(silent=True)
     source = ctx.get_parameter_source("model") if ctx is not None else None
     try:
-        project = str(_project_model(load_project_config(Path(work_dir))) or "")
+        project = str(_project_model(load_project_config(near_path(work_dir))) or "")
     except ProjectConfigUnreadable:
         project = ""
     env = (model or "") if source == ParameterSource.ENVIRONMENT else ""

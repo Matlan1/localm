@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from localm import textfile
+from .data_guard import near_path
 
 MAX_REQUIREMENTS = 20
 _MAX_REQUIREMENT_CHARS = 600
@@ -323,7 +324,7 @@ def explicit_findings(cwd: Path, task: str, written: list[str],
     bans em and en dashes needs none in the lines the run added to the *written*
     files (relative paths); *start_text* gives a file's text when the run began,
     and without it no file is judged."""
-    cwd = Path(cwd)
+    cwd = near_path(cwd)
     found: list[Finding] = []
     for sentence in _sentences(task):
         for match in _EXPORT.finditer(sentence):

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
+from .data_guard import near_path
 from .run_end import reason
 from .testresults import _ANSI, test_program
 
@@ -549,14 +550,14 @@ def entered_folder(command: str, cwd: Path) -> tuple[Optional[Path], str]:
     """The folder that ``cd <folder> &&`` at the start of *command* enters and the
     command after it, with variables set there written before it: *cwd* when there
     is no ``cd``, None for a folder outside it."""
-    folder, variables, command = Path(cwd), "", _closer(command)
+    folder, variables, command = near_path(cwd), "", _closer(command)
     while found := _ENTERS.match(command) or _SETS.match(command):
         if found.re is _SETS:
             variables += found.group(1).strip() + " "
         else:
             folder = (folder / found.group(1).strip("\"'")).resolve()
         command = command[found.end():]
-    inside = folder.resolve().is_relative_to(Path(cwd).resolve())
+    inside = folder.resolve().is_relative_to(near_path(cwd).resolve())
     return folder if inside else None, variables + command
 
 
@@ -892,4 +893,4 @@ def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = 
         return False
     if sys.platform == "win32" and _cmd_named_a_word(call, code, lines[0]):
         return True
-    return cwd is not None and _folder_missing(call, Path(cwd))
+    return cwd is not None and _folder_missing(call, near_path(cwd))

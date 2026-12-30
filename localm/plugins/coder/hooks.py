@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
 from localm.textguard import neutralise
+from .data_guard import near_path
 
 EVENTS = ("pre_tool_use", "post_tool_use")
 PRE, POST = EVENTS
@@ -385,7 +386,7 @@ class Objections:
     """What the post_tool_use hooks of the project *cwd* object to, by hook and file."""
 
     def __init__(self, cwd: Path) -> None:
-        self.cwd, self._open = Path(cwd), {}
+        self.cwd, self._open = near_path(cwd), {}
 
     def take(self, report: PostHookReport, tool: str, files: list, wrote: bool) -> list[str]:
         """The sentences of the objections to a call of *tool* on *files*. When it *wrote* them they
@@ -451,10 +452,10 @@ class ToolHooks:
         from .hook_trust import (add_guard, gated_items, guard_digest, has_gated, is_trusted,
                                  own_items, project_digest, session_decision, trust_subject)
         from .mcp import mcp_servers_from
-        path, raw, anchor, content = trust_subject(Path(cwd))
+        path, raw, anchor, content = trust_subject(near_path(cwd))
         servers = mcp_servers_from(raw)
         gated = has_gated(raw, content)
-        own = own_items(Path(cwd), path, raw)
+        own = own_items(near_path(cwd), path, raw)
         if "hooks" not in raw and not servers and not gated and not own:
             return None
         hooks = cls(path if path is not None else anchor, raw.get("hooks", {}),
@@ -462,7 +463,7 @@ class ToolHooks:
                     trust_path=anchor,
                     project_items=gated_items(raw, content) if gated else [],
                     guard=guard_digest(raw), own=own)
-        hooks.loaded_cwd = Path(cwd).resolve()
+        hooks.loaded_cwd = near_path(cwd).resolve()
         if hooks.needs_trust():
             decided = session_decision(anchor, hooks.digest, hooks.guard)
             if decided is not None:
@@ -717,7 +718,7 @@ class ToolHooks:
         to run it or the reason it may not; a hook that may not run blocks the
         call. *project_dir* overrides the folder the hooks run in. Each hook
         reads in its payload whether *plan_mode* is on."""
-        run_dir = Path(project_dir) if project_dir is not None else self.project_dir
+        run_dir = near_path(project_dir) if project_dir is not None else self.project_dir
         payload = self._payload(PRE, tool, args, cwd, run_dir, plan_mode)
         for spec in self.pre:
             if not spec.matches(tool):
@@ -756,7 +757,7 @@ class ToolHooks:
         hook *permit* refuses is skipped with a warning."""
         report = PostHookReport()
         text = str(output or "")
-        run_dir = Path(project_dir) if project_dir is not None else self.project_dir
+        run_dir = near_path(project_dir) if project_dir is not None else self.project_dir
         payload = self._payload(POST, tool, args, cwd, run_dir, plan_mode)
         payload["ok"] = bool(ok)
         payload["output"] = text[:_PAYLOAD_OUTPUT_CAP]

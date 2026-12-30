@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional, Union
 
 from . import languages
-from .data_guard import allowed_shares, follow_links
+from .data_guard import allowed_shares, follow_links, near_path
 from localm.pathsafe import is_unc_or_device_path
 
 from .marks import without_comments
@@ -243,7 +243,7 @@ def _own_module(name: str, cwd: Path, root: Path) -> bool:
     if "node_modules" in name or is_unc_or_device_path(name):
         return False
     if re.match(r"\.\.?/|/|[A-Za-z]:", name):
-        return name.startswith(".") or Path(os.path.abspath(re.sub(r"^/(?=[A-Za-z]:)", "", name))).is_relative_to(cwd.resolve())
+        return name.startswith(".") or near_path(os.path.abspath(re.sub(r"^/(?=[A-Za-z]:)", "", name))).is_relative_to(cwd.resolve())
     return any((base / (name.split(".")[0] + end)).exists() for base in {cwd, root, cwd / "src"} for end in ("", ".py"))
 
 
@@ -254,11 +254,11 @@ def places(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Iter
     from .session_tests import _SKIPPED_DIRS
     top, known, changed = cwd.resolve(), list(known), set(changed)
     bases = [folder for folder in (root, *root.parents) if folder.is_relative_to(top)] + [
-        Path(folder) for folder in dict.fromkeys(_ENTERED.findall(text)) if not is_unc_or_device_path(folder)]
+        near_path(folder) for folder in dict.fromkeys(_ENTERED.findall(text)) if not is_unc_or_device_path(folder)]
     found = set()
     for name in {re.sub(r"^/(?=[A-Za-z]:)", "", at.group("file")) for line in _PLACED for at in line.finditer(text)
                  if not is_unc_or_device_path(at.group("file").strip())}:
-        full = next((full for full in (Path(os.path.abspath(base / name)) for base in bases) if full.is_file()), None)
+        full = next((full for full in (near_path(os.path.abspath(base / name)) for base in bases) if full.is_file()), None)
         rel = "" if full is None or not full.is_relative_to(top) else full.relative_to(top).as_posix()
         rel = rel if full or Path(name).is_absolute() else next((file for file in known if Path(file).name == Path(name).name), "")
         if rel and not _SKIPPED_DIRS & set(Path(rel).parts[:-1]) and (rel in changed or not _is_build_file(rel)):

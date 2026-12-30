@@ -24,6 +24,7 @@ from localm.storekit import ConfigUnreadable, replace_file
 from localm.web_retrieval.consent import choice_needed, keep_choice
 
 import localm.plugins.coder.agent as _agent
+from ..data_guard import near_path
 from ..display import (
     ActivitySpinner, console, consume_confirm_always,
     PROMPT_EXIT, consume_prompt_ended, consume_reject_reason, offering_session_allow,
@@ -949,7 +950,7 @@ class _ExecutionMixin:
         """
         raw = str(value).replace("\\", "/")
         p = Path(raw)
-        cwd = Path(os.path.abspath(self.cwd))
+        cwd = near_path(os.path.abspath(self.cwd))
         if p.is_absolute():
             try:
                 rel = p.relative_to(cwd)
@@ -1206,7 +1207,7 @@ class _ExecutionMixin:
             if not isinstance(path, str) or not path:
                 continue
             try:
-                note = self.language_context.file_note(Path(self.cwd) / path)
+                note = self.language_context.file_note(near_path(self.cwd) / path)
             except Exception as e:                             # noqa: BLE001
                 from localm.debuglog import logger
                 logger.warning("coder languages: no language note for %s: %s", path, e)
@@ -2964,7 +2965,7 @@ class _ExecutionMixin:
             if call.name == "search_replace" and not root.list_matches(str(call.args.get("pattern", ""))):
                 return {}, frozenset()
             return root.names_taken_off(planned_texts(
-                Path(self.cwd), call.name, call.args, self.restricted, self._scope_filter()))
+                near_path(self.cwd), call.name, call.args, self.restricted, self._scope_filter()))
         except Exception as e:
             from localm.debuglog import logger
             logger.warning("coder: what %s takes off always_confirm could not be worked out: %r", call.name, e)
@@ -3191,7 +3192,7 @@ class _ExecutionMixin:
         sub-agent whose working folder differs from the one the hooks were
         loaded for (an isolated worktree), the matching folder of its tree."""
         project = hooks.project_dir.resolve()
-        cwd = Path(self.cwd).resolve()
+        cwd = near_path(self.cwd).resolve()
         base = hooks.loaded_cwd
         if getattr(self, "parent", None) is None or base is None or cwd == base:
             return project
@@ -3200,7 +3201,7 @@ class _ExecutionMixin:
         except ValueError:
             return cwd
         if rel and cwd.parts[-len(rel):] == rel:
-            return Path(*cwd.parts[:-len(rel)])
+            return near_path(Path(*cwd.parts[:-len(rel)]))
         return cwd
 
     def _hook_status(self, interactive: bool):

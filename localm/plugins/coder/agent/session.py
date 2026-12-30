@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.textguard import compose_join
+from ..data_guard import near_path
 from .. import project_checks
 from ..backends.base import ModelSwitchUnsupported
 from ..display import print_info
@@ -497,13 +498,14 @@ class _SessionMixin:
         the caller and does not fail because a stale file could not be moved. A
         failure is logged, and the old checkpoint stays where it was.
         """
+        cwd = near_path(cwd)
         self._migrate_checkpoint(self.cwd, cwd)
         # An "a" answer was given for the old project; the new one asks again.
         self._session_allowed, self._always = set(), set()
         load_custom_instructions = _agent.load_custom_instructions
-        moved = Path(cwd).resolve() != Path(self.cwd).resolve()
+        moved = near_path(cwd).resolve() != near_path(self.cwd).resolve()
         if moved:           # what commands changed there is named with its whole path, but for a file in the new folder
-            there, files = Path(cwd).resolve(), {Path(self.cwd).resolve() / f: f for f in {*self._by_commands} - {*self._changed_files}}
+            there, files = near_path(cwd).resolve(), {near_path(self.cwd).resolve() / f: f for f in {*self._by_commands} - {*self._changed_files}}
             self._by_commands = {(f.relative_to(there) if f.is_relative_to(there) else f).as_posix(): self._by_commands[was] for f, was in files.items()}
             self._files_seen, self._looks, self._shell_baseline_captured, self._git_baseline = None, 2, False, None
         self.cwd = cwd

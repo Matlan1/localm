@@ -70,7 +70,7 @@ def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[st
     name, and that are not tests placed next to tests the project already
     tracks, and whose path or file name the *task* text does not name. Empty
     outside a git work tree."""
-    cwd = Path(cwd)
+    cwd = near_path(cwd)
     existing = sorted({Path(p).as_posix() for p in written
                        if (cwd / p).is_file() and Path(p).suffix in _SCRATCH_SUFFIXES})
     if not existing:
@@ -236,7 +236,7 @@ def _has_key(text: str, key: str) -> bool:
 def configured_linters(cwd: Path) -> list[str]:
     """The linters *cwd* configures, in the order of ``languages.LINTERS``. A
     linter counts only when the project has configuration for it."""
-    cwd = Path(cwd)
+    cwd = near_path(cwd)
     modules = [cwd / folder for folder in gradle_projects(cwd.resolve()) or ()]
     return [linter.name for linter in languages.LINTERS
             if any((cwd / name).is_file() for name in linter.files)
@@ -277,7 +277,7 @@ def project_linters(cwd: Path, files: Iterable[str] = ()) -> list[str]:
     project (``Linter.code``) or are a program of it (``of_project``) and can be started."""
     from .langdetect import find_subprojects
     from .toolchains import of_project
-    cwd = Path(cwd).resolve()
+    cwd = near_path(cwd).resolve()
     found = []
     for root in dict.fromkeys((cwd, *(cwd / part for part in find_subprojects(cwd)), *_by_part(cwd, list(files)))):
         for name in configured_linters(root):
@@ -310,7 +310,7 @@ def sdks_to_fetch(cwd: Path, files: Iterable[str] = ()) -> list[str]:
     """The SDKs that ``dotnet build`` would first download in the project in *cwd*, in its parts and in those the *files*
     lie in."""
     from .langdetect import find_subprojects
-    linter, cwd, found = _BY_NAME["dotnet build"], near_path(Path(cwd).resolve()), []
+    linter, cwd, found = _BY_NAME["dotnet build"], near_path(near_path(cwd).resolve()), []
     for root in dict.fromkeys((cwd, *(cwd / part for part in find_subprojects(cwd)), *_by_part(cwd, list(files)))):
         if linter.name in configured_linters(root):
             found += _sdks_needed(root, _all_settings(root, linter, []))
@@ -866,7 +866,7 @@ def run_lint(cwd: Path, files: list[str],
     The files of the project are compared before and after each linter, however it ended. Those that changed, appeared
     or went are named, and *wrote* gets its name and them. What it found does not count when it was asked about one of
     them. With the same *watch* it is not started again then, and not after the second time files changed."""
-    cwd, watch = Path(cwd), watch or Watch()
+    cwd, watch = near_path(cwd), watch or Watch()
     run = LintRun(state="unavailable")
     outputs, states, state, seen = [], [], None, {}
     linters = [*(configured_linters(cwd) if only is None else only)]
@@ -970,7 +970,7 @@ def _whole(cwd: Path, name: str, part: Path) -> Path:
 def check_places(cwd: Path, files: list[str]) -> dict[Path, dict[str, list[str]]]:
     """``{folder: {linter: files relative to it}}`` for the changed *files*: a linter runs in the part of the project they
     lie in when it is configured there, else in *cwd*, and a check that builds with all that is built together (:func:`_whole`)."""
-    cwd, places = Path(cwd).resolve(), {}
+    cwd, places = near_path(cwd).resolve(), {}
     for root, mine in _by_part(cwd, files).items():
         here = configured_linters(root)
         for name in dict.fromkeys((*here, *configured_linters(cwd))):
@@ -990,7 +990,7 @@ def _of_part(note: str, at: str) -> Said:
 
 def run_checks(cwd: Path, files: list[str], **options) -> LintRun:
     """:func:`run_lint` with its *options* in each folder of :func:`check_places`, taken together."""
-    cwd, whole = Path(cwd).resolve(), LintRun("unavailable")
+    cwd, whole = near_path(cwd).resolve(), LintRun("unavailable")
     before, wrote, (start, seen) = options.get("before"), options.get("wrote"), options.get("task") or (lambda rel: None, {})
     for root, only in check_places(cwd, files).items():
         at = "" if root == cwd else f"{root.relative_to(cwd).as_posix()}/"

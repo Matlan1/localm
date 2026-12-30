@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Union
 
 from localm.pathsafe import is_unc_or_device_path
+from ..data_guard import near_path
 from .. import languages
 from ..languages.getting import comes_from
 from ..pyenv import find_any_python, find_project_python
@@ -1673,8 +1674,8 @@ _RE_GO_TEST = re.compile(r"^func\s+((?!TestMain\b)(?:Test|Example|Fuzz)(?![a-z])
 def _project_path(cwd: Path, path: str, shown: str = "") -> str:
     """*path* relative to the project folder *cwd* with ``/``; a link that leads out of it is inside.
     Raises ``ValueError`` naming *shown* for a path outside it. A network path is not looked up."""
-    base, top = cwd.resolve(), Path(os.path.abspath(cwd))
-    spelled = Path(os.path.abspath(top / path))
+    base, top = cwd.resolve(), near_path(os.path.abspath(cwd))
+    spelled = near_path(os.path.abspath(top / path))
     for target in ((spelled,) if is_unc_or_device_path(path) else ((base / path).resolve(), spelled)):
         for root in (base, top):
             if target.is_relative_to(root):

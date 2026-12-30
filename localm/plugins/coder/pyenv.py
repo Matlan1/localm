@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm.config import user_command_env
+from .data_guard import near_path
 
 PROJECT_VENV_NAMES = (".venv", "venv", "env", ".env")
 
@@ -137,7 +138,7 @@ def find_any_python(cwd: Path) -> PythonLookup:
     Same order as :func:`find_project_python` without the pytest requirement: a
     project virtual environment, then ``python3`` / ``python`` on PATH outside
     the project. localm's own interpreter is never used."""
-    cwd = Path(cwd)
+    cwd = near_path(cwd)
     for name in PROJECT_VENV_NAMES:
         exe = _venv_python(cwd / name)
         if exe is not None:
@@ -151,7 +152,7 @@ def find_any_python(cwd: Path) -> PythonLookup:
 
 def find_project_python(cwd: Path) -> PythonLookup:
     """The interpreter that runs *cwd*'s pytest, or a message saying what to fix."""
-    cwd = Path(cwd)
+    cwd = near_path(cwd)
     bare: Optional[str] = None
     for name in PROJECT_VENV_NAMES:
         venv = cwd / name

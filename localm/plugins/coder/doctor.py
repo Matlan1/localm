@@ -20,6 +20,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, cast
+from .data_guard import near_path
 
 OK, INFO, WARN, FAIL, SKIP = "ok", "info", "warn", "fail", "skip"
 
@@ -195,7 +196,7 @@ def _git(work_dir: Path, *args: str) -> subprocess.CompletedProcess:
     subprocess.TimeoutExpired on a timeout."""
     from .tools.git import run_git
     argv = ("--no-optional-locks", "-C", str(work_dir), *args)
-    res = run_git(argv, Path(work_dir), timeout=_GIT_TIMEOUT_S)
+    res = run_git(argv, near_path(work_dir), timeout=_GIT_TIMEOUT_S)
     if res.not_found:
         raise FileNotFoundError("git")
     if res.timed_out:

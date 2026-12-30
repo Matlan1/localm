@@ -666,7 +666,7 @@ def build_root(folder: Path, top: Path, name: str) -> Optional[Path]:
         return None
     try:
         current = near_path(os.path.abspath(folder))
-        stop = Path(os.path.abspath(top))
+        stop = near_path(os.path.abspath(top))
         current.relative_to(stop)
     except ValueError:
         return None
@@ -700,8 +700,8 @@ def manifest_root(folder: Path, top: Path) -> Optional[Path]:
     build's root), else the nearest one holding any build file. None when there
     is none in between or *folder* is not inside *top*."""
     try:
-        current = Path(os.path.abspath(folder))
-        stop = Path(os.path.abspath(top))
+        current = near_path(os.path.abspath(folder))
+        stop = near_path(os.path.abspath(top))
         current.relative_to(stop)
     except ValueError:
         return None
@@ -735,8 +735,8 @@ _parts_cache: dict[str, tuple[float, list[str]]] = {}
 def _project_file_between(folder: Path, top: Path) -> bool:
     """True when *folder* or a folder above it, up to *top* (both included),
     holds a project file (:func:`has_project_file`)."""
-    current = Path(os.path.abspath(folder))
-    stop = Path(os.path.abspath(top))
+    current = near_path(os.path.abspath(folder))
+    stop = near_path(os.path.abspath(top))
     while True:
         if has_project_file(current, stop):
             return True
@@ -752,7 +752,7 @@ def find_subprojects(cwd: Path) -> list[str]:
     as project-relative POSIX paths. Empty for a drive or filesystem root; at
     most ``_PARTS_SCAN_LIMIT`` folders are listed. The result is kept for
     ``_PARTS_TTL_S`` seconds."""
-    root = Path(os.path.abspath(cwd))
+    root = near_path(os.path.abspath(cwd))
     if root.parent == root:
         return []
     try:

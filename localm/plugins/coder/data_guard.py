@@ -36,7 +36,7 @@ import errno
 import ntpath
 import os
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from localm.models_folder import SECRET_ENTRIES
 
@@ -353,6 +353,27 @@ class _NearPath(type(Path())):
         return super().resolve(strict) if self._is_near() else self.absolute()
 
 
+def walk_near(top) -> Iterator[tuple[str, list[str], list[str]]]:
+    """``os.walk`` of *top*, top down, that looks through no link to another computer: such a link
+    is in neither list. A folder that cannot be listed is left out."""
+    folders = [os.fspath(top)]
+    while folders:
+        folder = folders.pop()
+        dirs: list[str] = []
+        names: list[str] = []
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if ((entry.is_symlink() or entry.is_junction())
+                            and follow_links(entry.path, os.fspath(top), allowed_shares(entry.path))[0] is None):
+                        continue
+                    (dirs if entry.is_dir() else names).append(entry.name)
+        except OSError:
+            continue
+        yield folder, dirs, names
+        folders.extend(path for name in reversed(dirs) if not os.path.islink(path := os.path.join(folder, name)))
+
+
 def near_path(path) -> Path:
     """*path* as a path that follows no link to another computer (:class:`_NearPath`),
     for the readers of project files nobody named."""
@@ -530,7 +551,7 @@ def _forms_of(raw: str, cwd: Optional[Path]) -> list[str]:
     """:func:`_file_forms` of *raw* taken as it stands."""
     p = Path(raw)
     if not p.is_absolute() and cwd is not None:
-        p = Path(cwd) / p
+        p = near_path(cwd) / p
     forms = [os.path.abspath(p)]
     from localm.pathsafe import is_unc_or_device_path
     try:
@@ -811,7 +832,7 @@ def _opened_forms(value: str, cwd: Optional[Path]) -> list[str]:
         if (is_unc_or_device_path(value)
                 or real_local(os.path.join(str(cwd), value.strip()), str(cwd)) is None):
             return []
-        found = _confine(Path(cwd), value)
+        found = _confine(near_path(cwd), value)
     except (OSError, ValueError):
         return []
     canon = _sg._canon(str(found))

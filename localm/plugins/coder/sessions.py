@@ -27,6 +27,7 @@ from typing import Callable, Optional, Sequence
 
 from localm.audit import SessionMode
 from localm.pathsafe import is_unc_or_device_path
+from .data_guard import near_path
 from .diffutil import (
     compute_multifile_diff,
     compute_search_replace_diff,
@@ -373,6 +374,7 @@ class CoderSession:
         from localm.plugins.coder.agent import Agent
         from localm.plugins.coder.audit import parse_mode
 
+        cwd = near_path(cwd)
         self.id = uuid.uuid4().hex[:12]
         self.cwd = cwd
         self.created_at = time.time()
@@ -1273,6 +1275,7 @@ class CoderSession:
         The CALLER owns the UNC/device refusal and must run this off the event
         loop, since it scans the project tree.
         """
+        cwd = near_path(cwd)
         self.agent.set_cwd(cwd)
         self.cwd = cwd
         self._drop_offer()

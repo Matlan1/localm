@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm import textfile
+from .data_guard import near_path
 from .diffutil import unified_diff_lines
 
 MAX_BYTES = 2_000_000
@@ -27,7 +28,7 @@ def snapshot(cwd: Path, changed: dict) -> dict[str, Optional[str]]:
     is gone, None for one too large or unreadable."""
     out: dict[str, Optional[str]] = {}
     for key in list(changed):
-        path = Path(cwd) / key
+        path = near_path(cwd) / key
         try:
             if not path.is_file():
                 out[key] = ""
@@ -79,7 +80,7 @@ def run_diff(cwd: Path, snap: dict, changed: dict, paths: list[str]) -> dict[str
         old = start_text(snap, changed, key)
         if old is None:
             continue
-        path = Path(cwd) / key
+        path = near_path(cwd) / key
         try:
             new = textfile.decode(path.read_bytes()) if path.is_file() else ""
         except OSError:

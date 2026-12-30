@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import localm.plugins.coder.agent as _agent
+from ..data_guard import near_path
 from ..display import (
     ActivitySpinner, console, print_assistant_response, print_info,
     print_success, print_task_footer, print_tool_call, print_tool_error,
@@ -570,7 +571,7 @@ def unfounded_code(text: str, cwd, read_target=None) -> list[tuple[str, list[str
     what it read. *read_target*, when given, maps a cited path to the file to
     read, or None to skip it. Testable without an Agent."""
     from ..tools.base import _confine
-    root = Path(cwd)
+    root = near_path(cwd)
     found: dict[str, list[str]] = {}
     contents: dict[Path, str | None] = {}
     prev_end = 0

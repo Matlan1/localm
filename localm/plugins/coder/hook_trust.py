@@ -32,6 +32,7 @@ from typing import Any, NamedTuple
 
 from localm.debuglog import logger
 
+from .data_guard import near_path
 from .project_config import KEYS
 
 _FILENAME = "coder-hook-trust.json"
@@ -131,7 +132,7 @@ def _file_fingerprint(path: Path) -> str:
 def project_folder(cwd: Path) -> Path:
     """The ``.localcoder`` folder whose instruction, memory and skill files a
     session in *cwd* reads."""
-    return Path(cwd).resolve() / ".localcoder"
+    return near_path(cwd).resolve() / ".localcoder"
 
 
 def project_content(cwd: Path) -> list[tuple[str, str]]:
@@ -219,7 +220,7 @@ def trust_subject(cwd: Path):
     ``<cwd>/.localcoder/config.toml``. Raises ProjectConfigUnreadable when the
     project config exists but cannot be read."""
     from .project_config import find_project_config, read_project_config_file
-    config = find_project_config(Path(cwd))
+    config = find_project_config(near_path(cwd))
     raw = read_project_config_file(config) if config is not None else {}
     local = project_folder(cwd)
     local_content = folder_content(local)
@@ -508,7 +509,7 @@ def own_allowed(cwd: Path, name: str) -> bool:
     """hooks.ToolHooks.allowed for the project at *cwd* as it is now. Raises
     ProjectConfigUnreadable."""
     from .hooks import ToolHooks
-    hooks = ToolHooks.load(Path(cwd))
+    hooks = ToolHooks.load(near_path(cwd))
     return hooks is not None and hooks.allowed(name)
 
 
@@ -627,7 +628,7 @@ def project_trusted(cwd: Path) -> bool:
     take effect: True when it has none, else this process's decision for its
     current digest, else the trust store. Raises ProjectConfigUnreadable when
     the project config exists but cannot be read."""
-    _, raw, path, content = trust_subject(Path(cwd))
+    _, raw, path, content = trust_subject(near_path(cwd))
     if not has_gated(raw, content):
         return True
     digest = project_digest(raw, content)
@@ -642,7 +643,7 @@ def _current(cwd: Path):
     has nothing trust-gated or its config cannot be read."""
     from .project_config import ProjectConfigUnreadable
     try:
-        _, raw, path, content = trust_subject(Path(cwd))
+        _, raw, path, content = trust_subject(near_path(cwd))
     except ProjectConfigUnreadable:
         return None
     if not has_gated(raw, content) and not set(raw) & {"hooks", "mcp"}:

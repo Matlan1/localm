@@ -1,0 +1,270 @@
+"""A project whose files and folders are links to another computer, after a no: a session, a task with its
+checks and tests, "run the tests now" and the terminal commands open, list, stat and start nothing behind
+a link. ``elsewhere`` stands for the other computer."""
+import builtins
+import genericpath
+import io
+import os
+import subprocess
+import threading
+import traceback
+from unittest.mock import MagicMock, patch
+
+import pytest
+from localm.audit import SessionMode
+from localm.plugins.coder import data_guard, display, hook_trust
+from localm.plugins.coder.agent import Agent
+from localm.plugins.coder.cli import hooks_cli, repl
+from localm.plugins.coder.sessions import CoderSession
+from localm.plugins.coder.toolchains import session_context
+from localm.plugins.coder.verify import detect_verify_command
+
+from tests.plugins.coder.test_links_to_another_computer import _Quiet, _link, far  # noqa: F401
+from tests.plugins.coder.test_session_test_gate import _call, _run
+
+_PROJECT = '[project]\nname = "x"\n[tool.ruff]\nline-length = 100\n[tool.pytest.ini_options]\n'
+_PACKAGE = '{"scripts": {"test": "jest", "lint": "eslint ."}, "devDependencies": {"eslint": "9"}}'
+#: The files of the project that are links, each with its text.
+_FILES = {
+    "package.json": _PACKAGE, "pyproject.toml": _PROJECT, "Cargo.toml": "[package]\nname = 'x'\n", "go.mod": "module x\n",
+    "Makefile": "test:\n\techo\n", "CMakeLists.txt": "project(x)\n", "tsconfig.json": "{}", "deno.json": "{}",
+    "composer.json": "{}", "Gemfile": "x\n", "pom.xml": "<project/>", "build.gradle": "x\n", "settings.gradle": "x\n",
+    "global.json": "{}", "nuget.config": "<configuration/>", "x.sln": "x\n", "x.csproj": "<Project/>",
+    "compile_commands.json": "[]", "requirements.txt": "pytest\n", "setup.py": "x = 1\n", "setup.cfg": "[flake8]\n",
+    "tox.ini": "[pytest]\n", "pytest.ini": "[pytest]\n", "conftest.py": "x = 1\n", "ruff.toml": "x = 1\n",
+    "mypy.ini": "[mypy]\n", ".flake8": "[flake8]\n", "uv.lock": "x\n", "package-lock.json": "{}", "yarn.lock": "x\n",
+    ".nvmrc": "20\n", ".python-version": "3.11\n", ".gitignore": "x\n", ".gitattributes": "x\n", ".gitmodules": "",
+    ".editorconfig": "x\n", ".env": "A=1\n", ".eslintrc.json": "{}", "eslint.config.js": "x\n", "biome.json": "{}",
+    ".prettierrc": "{}", "phpunit.xml": "<a/>", "rust-toolchain.toml": "x\n", "clippy.toml": "x\n",
+    ".golangci.yml": "x\n", "LOCALCODER.md": "a fact\n", "AGENTS.md": "a\n", "CLAUDE.md": "a\n", "README.md": "a\n",
+    "main.py": "def f():\n    pass\n", ".localcoder/config.toml": 'verify = "echo from-the-link"\nmode = "privacy"\n',
+    ".localcoder/memory.md": "a fact\n", ".localcoder/system.md": "be brief\n", "pkg/package.json": "{}",
+    "pkg/pyproject.toml": "[project]\nname = 'y'\n", "deep/er/package.json": "{}", "deep/er/go.mod": "module y\n",
+    "deep/er/pytest.ini": "[pytest]\n", "deep/er/CMakeLists.txt": "x\n",
+}
+#: The folders of the project that are links, each with its files.
+_FOLDERS = {
+    "src": {"main.rs": "x\n", "a.py": "x = 1\n"}, "tests": {"test_far.py": "def test_far():\n    pass\n"},
+    "node_modules": {"a/package.json": "{}"}, ".git": {"HEAD": "ref: refs/heads/master\n", "config": "[core]\n"},
+    ".venv": {"pyvenv.cfg": "home = x\nversion = 3.12.1\n", "Scripts/python.exe": "x", "bin/python": "x",
+              "Lib/site-packages/pytest/__init__.py": "", "lib/python3.12/site-packages/pytest/__init__.py": ""},
+    ".mvn": {"wrapper/maven-wrapper.properties": "x\n"}, ".localcoder/skills": {"s/SKILL.md": "---\nname: s\n---\n"},
+    "deep/er/tests": {"test_b.py": "x = 1\n"}, "lib/inner/more": {"a.py": "x = 1\n"},
+}
+
+
+def _project(tmp_path):
+    proj, away = tmp_path / "proj", tmp_path / "elsewhere"
+    away.mkdir()
+    for number, (name, text) in enumerate(_FILES.items()):
+        target = away / f"{number}_{os.path.basename(name)}"
+        target.write_text(text, encoding="utf-8")
+        (proj / name).parent.mkdir(parents=True, exist_ok=True)
+        _link(proj / name, target)
+    for name, files in _FOLDERS.items():
+        folder = away / name.replace("/", "_")
+        for inner, text in files.items():
+            (folder / inner).parent.mkdir(parents=True, exist_ok=True)
+            (folder / inner).write_text(text, encoding="utf-8")
+        (proj / name).parent.mkdir(parents=True, exist_ok=True)
+        _link(proj / name, folder, is_dir=True)
+    (proj / "sub").mkdir()
+    (proj / "sub" / "plain.py").write_text("x = 1\n", encoding="utf-8")
+    (proj / "checks").mkdir()
+    (proj / "checks" / "test_new.py").write_text("def test_new():\n    pass\n", encoding="utf-8")
+    return proj
+
+
+class _Trace:
+    """Notes every call of this process that reaches behind a link from *proj* into *away*."""
+
+    def __init__(self, proj, away):
+        self.proj, self.away = os.path.normcase(str(proj)), os.path.normcase(str(away))
+        self.hits: dict[tuple, str] = {}
+        self.busy = threading.local()
+        self.lstat, self.readlink = os.lstat, os.readlink
+
+    def behind(self, path, follows) -> bool:
+        try:
+            full = os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(path))))
+        except (TypeError, ValueError):
+            return False
+        if full.startswith(self.away):
+            return True
+        if not full.startswith(self.proj + os.sep):
+            return False
+        current, parts = self.proj, full[len(self.proj) + 1:].split(os.sep)
+        for index, part in enumerate(parts):
+            current = os.path.join(current, part)
+            try:
+                target = self.readlink(current)
+            except (OSError, ValueError):
+                continue
+            target = target[4:] if target.startswith("\\\\?\\") else target
+            if os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(current), target))).startswith(self.away):
+                return follows or index < len(parts) - 1
+        return False
+
+    def note(self, kind, path, follows=True):
+        if getattr(self.busy, "on", False):
+            return
+        self.busy.on = True
+        try:
+            if self.behind(path, follows):
+                frames = [f for f in traceback.extract_stack()[:-2] if f"{os.sep}localm{os.sep}" in f.filename
+                          and f"{os.sep}tests{os.sep}" not in f.filename and "site-packages" not in f.filename]
+                site = " < ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in reversed(frames[-4:]))
+                self.hits.setdefault((kind, site), os.fsdecode(os.fspath(path)))
+        finally:
+            self.busy.on = False
+
+    def wrap(self, monkeypatch, module, name, follows=True):
+        real = getattr(module, name, None)
+        if real is None:
+            return
+
+        def traced(path=".", *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)):
+                self.note(name, path, follows and kwargs.get("follow_symlinks", True))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(module, name, traced)
+
+    def start(self, monkeypatch):
+        for name in ("stat", "listdir", "open"):
+            self.wrap(monkeypatch, os, name)
+        self.wrap(monkeypatch, os, "lstat", follows=False)
+        self.wrap(monkeypatch, builtins, "open")
+        monkeypatch.setattr(io, "open", builtins.open)
+        for module in (os.path, genericpath):
+            for name in ("isfile", "isdir", "exists", "getsize", "getmtime", "realpath", "samefile"):
+                self.wrap(monkeypatch, module, name)
+        real_scandir, trace = os.scandir, self
+
+        class Entry:
+            def __init__(self, entry):
+                self.entry, self.name, self.path = entry, entry.name, entry.path
+
+            def __fspath__(self):
+                return self.path
+
+            def __getattr__(self, attribute):
+                return getattr(self.entry, attribute)
+
+            def is_dir(self, *, follow_symlinks=True):
+                if follow_symlinks:
+                    trace.note("entry.is_dir", self.path)
+                return self.entry.is_dir(follow_symlinks=follow_symlinks)
+
+            def is_file(self, *, follow_symlinks=True):
+                if follow_symlinks:
+                    trace.note("entry.is_file", self.path)
+                return self.entry.is_file(follow_symlinks=follow_symlinks)
+
+            def stat(self, *, follow_symlinks=True):
+                if follow_symlinks:
+                    trace.note("entry.stat", self.path)
+                return self.entry.stat(follow_symlinks=follow_symlinks)
+
+        class Listing:
+            def __init__(self, listing):
+                self.listing = listing
+
+            def __iter__(self):
+                return (Entry(entry) for entry in self.listing)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.listing.close()
+
+            def close(self):
+                self.listing.close()
+
+        def scandir(path="."):
+            trace.note("scandir", path)
+            return Listing(real_scandir(path))
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        real_init = subprocess.Popen.__init__
+
+        def init(popen, args, *a, **kwargs):
+            program = args if isinstance(args, (str, bytes, os.PathLike)) else list(args)[0]
+            trace.note("start", program)
+            if kwargs.get("cwd") is not None:
+                trace.note("start in", kwargs["cwd"])
+            return real_init(popen, args, *a, **kwargs)
+
+        monkeypatch.setattr(subprocess.Popen, "__init__", init)
+
+    def found(self) -> str:
+        return "\n".join(f"{kind} {os.path.relpath(path, self.proj)}  <- {site}" for (kind, site), path in sorted(self.hits.items()))
+
+
+@pytest.fixture()
+def traced(tmp_path, far, monkeypatch):  # noqa: F811
+    proj = _project(tmp_path)
+    monkeypatch.setattr(data_guard, "_ALLOWED", {})
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+    hook_trust.answer_links(proj, False, False)
+    trace = _Trace(proj, tmp_path / "elsewhere")
+    trace.start(monkeypatch)
+    yield proj, trace
+
+
+def _agent(cwd, **kwargs):
+    backend = MagicMock()
+    backend.model_id, backend.native_tools = "test-model", False
+    agent = Agent(backend=backend, cwd=cwd, auto_approve=True, self_verify=False, mode=SessionMode.LOG, **kwargs)
+    agent.checks_asker = lambda names: (True, False)
+    agent.links_asker = lambda question: (False, False)
+    return agent
+
+
+def test_a_task_with_its_checks_and_tests_reaches_nothing_behind_a_refused_link(traced):
+    proj, trace = traced
+    agent = _agent(proj, verify_cmd=detect_verify_command(proj, session_context(proj)))
+
+    _run(agent, "write new.py with a function f, and test it", [
+        _call("write_file", path="new.py", content="def f():\n    return 1\n"), _call("read_file", path="package.json"),
+        _call("list_dir", path="."), _call("search_files", pattern="fact")])
+    with patch.object(agent, "_call_llm", return_value="Done."):
+        agent.run_tests_now()
+
+    assert not trace.hits, trace.found()
+
+
+def test_the_terminal_commands_reach_nothing_behind_a_refused_link(traced, tmp_path, monkeypatch):
+    proj, trace = traced
+    start = tmp_path / "start"
+    start.mkdir()
+    agent = _agent(start)
+    for console in (hooks_cli.console, display.console):
+        monkeypatch.setattr(console, "input", lambda prompt="": "n")
+    with patch.object(agent, "_call_llm", return_value="Done."):
+        for command in (f"/cd {proj}", "/verify", "/verify ask", "/init", "/doctor", "/hooks", "/reindex", "/goal",
+                        "/review", "/undo"):
+            repl._handle_command(command, agent)
+
+    assert agent.cwd == proj.resolve()
+    assert not trace.hits, trace.found()
+
+
+def test_a_page_session_reaches_nothing_behind_a_refused_link(traced):
+    proj, trace = traced
+
+    session = CoderSession(proj, _Quiet(), language_context=session_context(proj))
+    session.agent._start_run()
+    session.close()
+
+    assert not trace.hits, trace.found()
+
+
+def test_the_tracer_sees_a_read_through_a_link(traced):
+    proj, trace = traced
+
+    with open(os.path.join(str(proj), "package.json"), encoding="utf-8") as handle:
+        handle.read()
+
+    assert trace.hits

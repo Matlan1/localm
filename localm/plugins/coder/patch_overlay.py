@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from .data_guard import near_path
 from .diffutil import read_old_content, unified_diff_lines
 from .marks import stars_once
 
@@ -24,7 +25,7 @@ class PatchOverlay:
     """Captured file contents for one patch-mode session."""
 
     def __init__(self, cwd: Path) -> None:
-        self.cwd = Path(cwd)
+        self.cwd = near_path(cwd)
         self._original: dict[str, str] = {}
         self._current: dict[str, str] = {}
         self._labels: dict[str, str] = {}
@@ -98,7 +99,7 @@ class PatchOverlay:
         """Overlaid files that do not exist on disk, below *base* and matching
         *glob* the way ``Path.glob`` reads it, for sweeps that enumerate disk."""
         rx = _glob_regex(glob)
-        base_resolved = Path(base).resolve()
+        base_resolved = near_path(base).resolve()
         found = []
         with self._lock:
             keys = list(self._current)

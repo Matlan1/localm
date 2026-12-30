@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import IO, Callable, Optional
 
 from .. import near_git
-from ..data_guard import real_local
+from ..data_guard import real_local, near_path
 from .base import (
     NOTHING, SubprocessResult, ToolResult, _confine, _partial_on_timeout, _truncate, because, run_subprocess,
 )
@@ -146,7 +146,7 @@ def git_program_can_change(cwd: Path, program: str) -> bool:
         return True
     words = {w.strip("\"'") for w in re.split(r"[\s;|&=()<>]+", program)}
     words |= {a or b for a, b in re.findall(r'"([^"]+)"|\'([^\']+)\'', program)}
-    folders = [Path(cwd)]
+    folders = [near_path(cwd)]
     while not (folders[-1] / ".git").exists() and folders[-1].parent != folders[-1]:
         folders.append(folders[-1].parent)
     top = os.path.realpath(folders[-1])
