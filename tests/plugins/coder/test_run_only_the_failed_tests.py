@@ -744,3 +744,41 @@ def test_a_gradle_report_that_cannot_be_opened_is_unclear(tmp_path, monkeypatch,
     assert read_run(["gradle", "test"], _TASK, tmp_path)[0] == RAN
     monkeypatch.setattr(Path, "open", shut)
     assert read_run(["gradle", "test"], _TASK, tmp_path) == (UNSURE, "Gradle shows no report of the tests")
+
+
+# --------------------------------------------------------------------------- #
+#  jest with a configuration outside the project                               #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("extra, kept", [
+    ("--config ../jest.config.js", True), ("-c ../jest.config.js", True), ("--config=../jest.config.js", True),
+    ("--rootdir=..", True), ("--rootdir=.. sum", True), ("--config ../jest.config.js -t sum", True),
+    ("", False), ("sum", False), ("--config jest.config.js", False), ("--config ../jest.config.js --roots src", False),
+    ("--coverage", False),
+])
+def test_jest_looks_for_tests_in_the_project_with_a_configuration_outside_it(tmp_path, programs, extra, kept):
+    app = _put(tmp_path / "app", _js("jest"))
+    shell.tool_run_tests(app, extra_args=extra)
+    words = extra.split()
+    assert programs.ran[0][0] == ["test", "--", "--passWithNoTests", *words, *(["--roots", str(app.resolve())] if kept else [])]
+
+
+def test_the_shared_mocks_beside_the_configuration_are_still_found(tmp_path, programs):
+    app = _put(tmp_path / "app", _js("jest"))
+    (tmp_path / "__mocks__").mkdir()
+    shell.tool_run_tests(app, extra_args="--config ../jest.config.js", tests="adds")
+    assert programs.ran[0][0][-5:] == ["-t", "^(adds)$", "--roots", str(app.resolve()), str((tmp_path / "__mocks__").resolve())]
+
+
+def test_other_test_tools_get_no_roots(tmp_path, programs):
+    app = _put(tmp_path / "app", _js("vitest run"))
+    shell.tool_run_tests(app, extra_args="--config ../vitest.config.js")
+    assert "--roots" not in programs.ran[0][0]
+
+
+def test_a_folder_that_windows_cannot_pass_on_does_not_stop_the_run(tmp_path, programs, monkeypatch):
+    app = _put(tmp_path / "100%", _js("jest"))
+    monkeypatch.setattr(shell.sys, "platform", "win32")
+    assert shell._jest_roots(app, ["--config", "../jest.config.js"]) == []
+    monkeypatch.setattr(shell.sys, "platform", "linux")
+    assert shell._jest_roots(app, ["--config", "../jest.config.js"]) == ["--roots", str(app.resolve())]

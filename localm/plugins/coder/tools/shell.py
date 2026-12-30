@@ -1699,6 +1699,21 @@ def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
         before = word
 
 
+def _jest_roots(cwd: Path, words: Sequence[str]) -> list[str]:
+    """``--roots`` with the project folder *cwd* when the arguments *words* of jest name a configuration outside it, or
+    lead its root there, and no roots of their own: jest looks for tests from the folder of its configuration.
+    The ``__mocks__`` folder there stays a root. Nothing when Windows cannot pass the folder on: one with ``%``."""
+    if any(word.split("=")[0] == "--roots" for word in words):
+        return []
+    named = re.findall(r"(?:^|\n)(?:-c|--config|--root-?dir)(?:=|\n)(.+)", "\n".join(words), re.IGNORECASE)
+    project = cwd.resolve()
+    folders = [(place if place.is_dir() else place.parent).resolve() for place in (cwd / word for word in named)]
+    outside = [folder for folder in folders if not folder.is_relative_to(project)]
+    mocks = dict.fromkeys(str(folder / "__mocks__") for folder in outside if (folder / "__mocks__").is_dir())
+    roots = [str(project), *mocks] if outside else []
+    return ["--roots", *roots] if roots and not (sys.platform == "win32" and "%" in "".join(roots)) else []
+
+
 def _go_path_args(cwd: Path, path: str, extra_args: str) -> list[str]:
     """The arguments of ``go test`` for *path*: the packages of a folder, or
     for a ``_test.go`` file its package and a ``-run`` naming its tests (left
@@ -2044,6 +2059,8 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             at, split = caller_args.index("--"), picks.index("--")
             caller_args[at:at], picks = picks[:split], picks[split + 1:]
         caller_args += picks
+    if program == "js" and _runner_of(cmd, cwd)[1] == "jest":
+        caller_args += _jest_roots(cwd, caller_args)      # last: it takes every word behind it
     # Appended through one place, because npm drops flag-shaped arguments that
     # do not follow its `--` separator (see _append_caller_args).
     cmd = _append_caller_args(cmd, caller_args)
