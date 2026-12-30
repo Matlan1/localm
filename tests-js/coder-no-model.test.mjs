@@ -69,6 +69,13 @@ test("while the first model loads the task stays and the load is named", async (
   assert.ok(shown().toasts.includes(window.t("chat.stillLoading", { model: "first" })), shown().toasts);
 });
 
+test("a key that may only use the coder cannot see the model, so its task is sent", async () => {
+  const { window, posted } = setup(ACTIVE);
+  runScript(window, `chat.allowed = false; setRights({ core: { models: false } });`);
+  await window.sendCoderTask();
+  assert.equal(posted.length, 1);
+});
+
 for (const [name, info, models] of [
   ["a loaded model", ACTIVE, { active: "loaded" }],
   ["a model that the next request loads again", ACTIVE, { resumable: "rested" }],
