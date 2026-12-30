@@ -807,6 +807,7 @@ def test_the_watchdog_is_given_the_server_record(monkeypatch):
         return None
 
     monkeypatch.setattr(procs, "start", _start)
+    monkeypatch.setattr(portmux, "_tell", lambda watchdog: None)
     monkeypatch.delenv("LOCALM_CRASH_WATCHDOG", raising=False)
     portmux._spawn_crash_recovery_watchdog(host="127.0.0.1", port=9, tls=False,
                                            instance_id="abc")
