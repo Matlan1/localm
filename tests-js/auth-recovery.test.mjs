@@ -480,6 +480,11 @@ test("RESTART: after 2 minutes without any answer the overlay says so, and an an
   now += 2000;
   await p.poll();
   assert.match(said(), /2 minutes/);
+  const top = window.document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
+  assert.equal(top.hidden, true, "the 2-minute sentence stands alone");
+  assert.ok(window.document.querySelector("#reconnect-overlay .reconnect-note")
+    .compareDocumentPosition(window.document.querySelector("#reconnect-overlay .reconnect-reset"))
+    & window.Node.DOCUMENT_POSITION_FOLLOWING, "the text stands above the button");
 
   const headline = window.document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
   assert.equal(headline.hidden, false, "nothing answers: the headline says so");
@@ -573,7 +578,7 @@ test("RESTART: an address that now leads elsewhere is said, with a Reload button
   await p.poll();
   await p.poll();
 
-  assert.match(said(), /leads to another one/);
+  assert.match(said(), /now redirects/);
   assert.equal(window.document.querySelectorAll("#reconnect-overlay .reconnect-reload").length, 1);
   assert.equal(p.reloadDecisions, 0);
 });
@@ -590,7 +595,7 @@ test("RESTART: the probe asks past the cache, and the Reload button goes with th
   await p.poll();
 
   assert.deepEqual(asked, ["no-store", "no-store"]);
-  assert.match(said(), /Another program answers/);
+  assert.match(said(), /Another program is answering/);
   assert.equal(window.document.querySelectorAll("#reconnect-overlay .reconnect-reload").length, 0);
 });
 
@@ -599,7 +604,7 @@ test("RESTART: another program at the address is not taken for LocaLM", async ()
     const { window, p, said } = await waiting(() => ({ ok: false, status: 404 }));
     window.onServerUnreachable(options);
     for (let i = 0; i < 4; i += 1) await p.poll();
-    assert.match(said(), /Another program answers/);
+    assert.match(said(), /Another program is answering/);
     assert.equal(p.reloadDecisions, 0);
   }
 });
@@ -639,7 +644,7 @@ test("RESTART: what is known arrives also when the overlay is already up", async
   window.onServerUnreachable({ sawDown: true });
   window.onServerUnreachable({ priorInstanceId: "old-proc", wait: { work: "repair", address: null } });
 
-  assert.match(said(), /repairs itself/);
+  assert.match(said(), /is repairing itself/);
 });
 
 test("RESTART: the overlay says what is known beforehand, also while nothing answers", async () => {
@@ -647,10 +652,11 @@ test("RESTART: the overlay says what is known beforehand, also while nothing ans
   window.onServerUnreachable({ priorInstanceId: "old-proc",
     wait: { work: "update", address: { scheme: "https", host: null, local_only: false } } });
 
-  assert.match(said(), /installs an update/);
-  assert.match(said(), /Afterwards LocaLM is at https:\/\//);
+  assert.match(said(), /update is being installed/);
+  assert.match(said(), /After that, LocaLM is available at https:\/\//);
+  assert.equal(said().split("\n").length, 2, "a line each");
   await p.poll();
-  assert.match(said(), /installs an update/);
+  assert.match(said(), /update is being installed/);
 });
 
 test("RESTART: a restart that ends network access says where LocaLM is then", async () => {
@@ -658,5 +664,5 @@ test("RESTART: a restart that ends network access says where LocaLM is then", as
   window.onServerUnreachable({ priorInstanceId: "old-proc",
     wait: { work: null, address: { scheme: "http", host: "127.0.0.1", local_only: true } } });
 
-  assert.match(said(), /only on the computer it runs on, at http:\/\/127\.0\.0\.1/);
+  assert.match(said(), /only available on the computer it runs on: http:\/\/127\.0\.0\.1/);
 });

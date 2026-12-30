@@ -464,9 +464,11 @@ export function showReconnectOverlay(mode = "reconnecting") {
         else note.textContent = t("reconnect.stillDown");
       };
       panel.appendChild(again);
+      panel.appendChild(note);
     } else {
       panel.appendChild(el("div", "reconnect-spinner"));
       panel.appendChild(el("div", "reconnect-msg", t("reconnect.unreachable")));
+      panel.appendChild(note);              // what is going on stands above the button
       const reset = el("button", "reconnect-reset", t("reconnect.reset"));
       reset.type = "button";
       reset.onclick = async () => {
@@ -476,7 +478,6 @@ export function showReconnectOverlay(mode = "reconnecting") {
       };
       panel.appendChild(reset);
     }
-    panel.appendChild(note);
     ov.replaceChildren(panel);
     ov.dataset.mode = mode;
   }
@@ -566,10 +567,10 @@ async function _probeServer() {
   }
 }
 
-// The overlay's note: *first*, then what is known about the restart.
+// The overlay's note: *first*, then what is known about the restart, a line each.
 function _sayNote(first) {
   const note = document.querySelector("#reconnect-overlay .reconnect-note");
-  const text = [first, ..._knownOfRestart].filter(Boolean).join(" ");
+  const text = [first, ..._knownOfRestart].filter(Boolean).join("\n");
   if (note && note.textContent !== text) note.textContent = text;
 }
 
@@ -660,7 +661,9 @@ export function onServerUnreachable(opts) {
   if (priorInstanceId && headline()) headline().hidden = true;
   const silent = () => {
     silentSince = silentSince || Date.now();
-    _sayNote(Date.now() - silentSince >= _RESTART_OVERDUE_MS ? t("reconnect.notBack") : "");
+    const overdue = Date.now() - silentSince >= _RESTART_OVERDUE_MS;
+    if (overdue && headline()) headline().hidden = true;   // the 2-minute sentence says it
+    _sayNote(overdue ? t("reconnect.notBack") : "");
   };
   _reconnectTimer = setInterval(async () => {
     const probe = await _probeServer();

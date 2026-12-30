@@ -2796,6 +2796,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 }
 @keyframes reconnect-spin { to { transform: rotate(360deg); } }
 .reconnect-msg { font-size: 14px; line-height: 1.5; }
+.reconnect-note { white-space: pre-line; }
 /* Escape hatch: always-available manual recovery on the reconnect overlay. Muted
    so it does not compete with the auto-retry, but always reachable. */
 .reconnect-reset {
