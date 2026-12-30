@@ -2045,6 +2045,7 @@ File access means the owner or a key with `fs_access: host`.
 | `GET /api/companion` | `config:read` | The addresses a phone can use |
 | `GET /api/pairing/qr`, `POST /api/pairing/qr` | `admin`, `keys:admin` | A QR code with a key, for a phone |
 | `GET /api/share/pending`, `POST /api/share/clear`, `POST /share-target` | any key | Things shared to LocaLM from a phone |
+| `POST /api/handover`, `POST /api/handover/{id}`, `DELETE /api/handover/{id}` | any key | What a page holds while it loads anew, kept in memory for the same key |
 | `GET /api/image-proxy` | `chat` | Loads a picture in a reply through the server, if the settings allow it |
 | `POST /api/app/rebuild-launcher`, `POST /api/comfyui/create-launcher` | `config:write` | Makes the start programs |
 | `GET /api/update/old-backup`, `POST /api/update/old-backup/remove` | `config:read`, owner | A backup left by the update of a very old version |
