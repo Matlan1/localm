@@ -51,10 +51,11 @@ def listed() -> list:
 
 
 def _once(devices: list) -> list:
-    """*devices* with one entry for each PCI domain and bus: the one of the driver that is taken first."""
+    """*devices* with one entry for each PCI address: the one of the driver that is taken first."""
     best: dict = {}
     for d in sorted(devices, key=lambda d: (d["driver"] == _LAST, d["driver"] not in _FIRST, d["number"])):
-        best.setdefault((d.get("domain"), d["bus"]) if d["bus"] is not None else ("no bus", d["number"]), d)
+        best.setdefault(("no bus", d["number"]) if d["bus"] is None else
+                        (d.get("domain"), d["bus"], d.get("device")), d)
     return sorted(best.values(), key=lambda d: d["number"])
 
 

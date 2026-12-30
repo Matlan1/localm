@@ -24,7 +24,8 @@ MODELS = server.ModelSet("t", "d", "v")
 def cards(monkeypatch):
     """``cards(free per card in GB, uuids=True, **choice)``: a computer with these equal NVIDIA cards."""
     monkeypatch.setattr(card_use, "_entered", False)
-    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    # PyTorch counts as not loaded for card_use alone; the rest of the process keeps its own.
+    monkeypatch.setattr(card_use, "sys", SimpleNamespace(modules={k: v for k, v in sys.modules.items() if k != "torch"}))
     for name in (CUDA, HIP):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
@@ -400,9 +401,12 @@ A4000 = "RTX A4000"
     # equal names: by the place only in Vulkan's own order, the integrated graphics left out
     ([_vk(0, "UHD", kind=1), _vk(1), _vk(2)], _card(1, None, A4000, A4000, vulkan_order=True), "2"),
     ([_vk(0), _vk(1), _vk(2)], _card(1, None, A4000, A4000, vulkan_order=True), None),
-    # the bus number belongs to two cards, in two PCI domains
+    # the bus number belongs to two cards: in two PCI domains, or as two devices of one bus
     ([_vk(0, bus=5), dict(_vk(1, bus=5), domain=1)], _card(1, 5, A4000, A4000, shares_bus=True), None),
-    ([_vk(0, "RX 580", bus=5), _vk(1, bus=5)], _card(1, 5, "RX 580", A4000, shares_bus=True), "1"),
+    ([_vk(0, "RX 580", bus=0), dict(_vk(1, bus=0), device=5)], _card(1, 0, "RX 580", A4000, shares_bus=True), "1"),
+    # several cards on one bus, as in a rented virtual machine, in Vulkan's own order
+    ([dict(_vk(i, bus=0), device=4 + i) for i in range(3)],
+     _card(2, 0, A4000, A4000, A4000, shares_bus=True, vulkan_order=True), "2"),
     # the card is not there
     ([_vk(0, bus=9), _vk(1, bus=8)], _card(0, 5, A4000), None),
     ([], _card(0, 5, A4000), None),

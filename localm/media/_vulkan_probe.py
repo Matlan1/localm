@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """List the Vulkan devices of this computer, in a process of its own.
 
-Run as a script. Prints one line of JSON: ``[{"number", "name", "kind", "driver", "bus", "domain", "luid"},
+Run as a script. Prints one line of JSON: ``[{"number", "name", "kind", "driver", "bus", "domain", "device", "luid"},
 ...]`` in the order ``vkEnumeratePhysicalDevices`` gives, the one ``GGML_VK_VISIBLE_DEVICES``
-counts in. ``kind`` is the VkPhysicalDeviceType, ``driver`` the VkDriverId, ``bus`` the PCI bus
-number and ``luid`` the Windows adapter LUID (16 hexadecimal digits, high part first); each of the last
-two is null when the driver does not give it. Creates no logical device. Exits 1 with the reason on
+counts in. ``kind`` is the VkPhysicalDeviceType, ``driver`` the VkDriverId; ``bus``, ``domain`` and
+``device`` are the numbers of its PCI address and ``luid`` is the Windows adapter LUID (16 hexadecimal
+digits, high part first), null when the driver does not give them. Creates no logical device. Exits 1 with the reason on
 stderr when Vulkan does not answer. Uses the standard library only."""
 
 import ctypes
@@ -96,6 +96,7 @@ def devices() -> list:
             out.append({"number": number, "name": props.name.decode("utf-8", "replace"), "kind": props.kind,
                         "driver": driver.id, "bus": None if pci is None else pci.bus,
                         "domain": None if pci is None else pci.domain,
+                        "device": None if pci is None else pci.device,
                         "luid": bytes(ids.luid)[::-1].hex() if ids.luid_valid else None})
         return out
     finally:

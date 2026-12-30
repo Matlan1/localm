@@ -6194,7 +6194,7 @@ class MediaCard:
     choice, and its PCI *bus*. ``env`` shows the engine that card alone (:func:`cards_env`), ``number``
     is its number in torch's order, ``listed`` what the choice was made among, ``vulkan_order``: that is
     in the order Vulkan gives the separate cards. ``shares_bus``: another of them has the same PCI bus
-    number, in another PCI domain. ``kept``: the engine's process lies on the card already and nothing was
+    number, in another PCI domain or as another device of that bus. ``kept``: the engine's process lies on the card already and nothing was
     read."""
     index: Optional[int] = None
     env: Optional[dict] = None
