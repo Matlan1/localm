@@ -8,6 +8,9 @@ import http.client
 import json
 import re
 import socket
+import struct
+import sys
+import time
 import types
 
 import pytest
@@ -147,6 +150,86 @@ def test_an_origin_without_a_port_means_the_usual_one(scheme, port):
 ])
 def test_the_door_refuses_anything_else(door, wrong):
     assert _ask(door, **wrong) == (403, "", None)
+
+
+def _head(door, length, method="POST", **changed):
+    headers = {"Host": f"127.0.0.1:{door.port}", "Origin": PAGE, "Content-Length": length, **changed}
+    return (f"{method} / HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items() if v is not None) + "\r\n").encode()
+
+
+@pytest.mark.parametrize("wrong", [{"Host": None}, {"Origin": "null"}, {"length": 5000}, {"method": "OPTIONS"}])
+def test_a_refusal_waits_for_the_rest_of_the_request(door, wrong):
+    request = {"length": 43, **wrong}
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, **request))
+        s.settimeout(0.3)
+        with pytest.raises(TimeoutError):
+            s.recv(1)
+        s.settimeout(10)
+        s.sendall(b"x" * request["length"])
+        assert s.recv(12) == (b"HTTP/1.0 501" if "method" in wrong else b"HTTP/1.0 403")
+
+
+@pytest.mark.parametrize("length", [local_door._MAX_UNREAD + 1, "9" * 5000, "-1", "x"])
+def test_a_very_long_request_is_refused_unread(door, length):
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, length))
+        s.settimeout(local_door.REQUEST_TIMEOUT / 2)
+        assert s.recv(12) == b"HTTP/1.0 403"
+
+
+def test_a_refused_visitor_that_never_sends_the_rest_is_answered_in_the_end(app, monkeypatch):
+    monkeypatch.setattr(local_door, "REQUEST_TIMEOUT", 0.2)
+    door = app.state.local_door
+    door.open()
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, 43, Origin="null"))
+        assert s.recv(12) == b"HTTP/1.0 403"
+
+
+def test_a_refused_request_in_pieces_is_read_to_its_end(door):
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, 50, Origin="null") + b"x" * 20)
+        s.settimeout(0.3)
+        for rest in (b"x" * 20, b"x" * 10):
+            with pytest.raises(TimeoutError):
+                s.recv(1)
+            s.sendall(rest)
+        s.settimeout(10)
+        assert s.recv(12) == b"HTTP/1.0 403"
+
+
+def test_a_refused_visitor_that_sends_drop_by_drop_is_answered_after_the_limit(app, monkeypatch):
+    monkeypatch.setattr(local_door, "REQUEST_TIMEOUT", 0.6)
+    door = app.state.local_door
+    door.open()
+    with socket.create_connection(("127.0.0.1", door.port), timeout=10) as s:
+        s.sendall(_head(door, 5000, Origin="null"))
+        s.settimeout(0.1)
+        for _ in range(60):
+            s.sendall(b"x")
+            try:
+                assert s.recv(12) == b"HTTP/1.0 403"
+                break
+            except TimeoutError:
+                continue
+        else:
+            pytest.fail("no answer")
+
+
+def test_a_visitor_that_leaves_is_no_error(door, monkeypatch):
+    said, errors = [], []
+    monkeypatch.setattr(local_door._log, "debug", lambda text, *a: said.append(text % a))
+    monkeypatch.setattr(door._server, "handle_error", lambda *a: errors.append(a))
+    s = socket.create_connection(("127.0.0.1", door.port), timeout=10)
+    s.sendall(_head(door, 43, Origin="null"))
+    time.sleep(0.3)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0))
+    s.close()
+    until = time.monotonic() + 10
+    while not errors and not any("the visitor left" in t for t in said) and time.monotonic() < until:
+        time.sleep(0.02)
+    assert not errors and any("the visitor left" in t for t in said)
 
 
 def test_the_door_answers_only_a_post(door):

@@ -17,6 +17,7 @@ import http.server
 import logging
 import secrets
 import threading
+import time
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
@@ -30,6 +31,8 @@ PORT_OFFSETS = (20000, 10000)
 #: Seconds one connection may take to send its request.
 REQUEST_TIMEOUT = 5.0
 _MAX_BODY = 200
+#: Most bytes of a refused request that are read before the answer goes out.
+_MAX_UNREAD = 64 * 1024
 
 
 def door_ports(main_port: int) -> tuple[int, ...]:
@@ -49,6 +52,15 @@ def _origin_is_the_page(origin: str, main_port: int, scheme: str) -> bool:
     return (parts.scheme == scheme and port == main_port
             and is_loopback_name(parts.hostname or "")
             and not (parts.path or parts.query or parts.fragment or parts.username))
+
+
+def _body_length(headers) -> Optional[int]:
+    """The ``Content-Length`` of *headers*, None without one that is a readable number."""
+    length = headers.get("Content-Length", "")
+    try:
+        return int(length) if length.isdecimal() else None
+    except ValueError:
+        return None
 
 
 class LocalDoor:
@@ -108,9 +120,11 @@ class LocalDoor:
         class Handler(http.server.BaseHTTPRequestHandler):
             timeout = REQUEST_TIMEOUT
             server_version, sys_version = "localm", ""
+            body_was_read = False
 
             def do_POST(self) -> None:
                 token = door._answer(self)
+                self.leave_nothing_unread()
                 body = token.encode("ascii")
                 self.send_response(200 if token else 403)
                 if token:
@@ -122,6 +136,35 @@ class LocalDoor:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def send_error(self, *args, **kw) -> None:
+                self.leave_nothing_unread()
+                super().send_error(*args, **kw)
+
+            def handle(self) -> None:
+                try:
+                    super().handle()
+                except ConnectionError as e:
+                    _log.debug("door: the visitor left before the answer (%s)", type(e).__name__)
+
+            def leave_nothing_unread(self) -> None:
+                """Read the body the request announces, unless it was read or is longer than ``_MAX_UNREAD``
+                bytes, for at most ``REQUEST_TIMEOUT`` seconds in all. An answer sent before that can be lost on
+                Windows."""
+                headers = getattr(self, "headers", None)
+                left = _body_length(headers) if headers else None
+                if self.body_was_read or left is None or left > _MAX_UNREAD:
+                    return
+                self.body_was_read = True
+                ends = time.monotonic() + REQUEST_TIMEOUT
+                try:
+                    while left > 0 and (wait := ends - time.monotonic()) > 0:
+                        self.connection.settimeout(wait)
+                        got = len(self.rfile.read1(left))
+                        left = left - got if got else 0
+                except TimeoutError:
+                    _log.debug("door: %d bytes of a refused request did not come", left)
+                self.connection.settimeout(self.timeout)
 
             def log_message(self, format, *args) -> None:
                 _log.debug("door: " + format, *args)
@@ -140,10 +183,11 @@ class LocalDoor:
         if len(origins) != 1 or not _origin_is_the_page(
                 origins[0], self.main_port, self.scheme):
             return ""
-        length = head.get("Content-Length", "")
-        if not length.isdecimal() or int(length) > _MAX_BODY:
+        length = _body_length(head)
+        if length is None or length > _MAX_BODY:
             return ""
-        sent = request.rfile.read(int(length)).decode("latin-1")
+        request.body_was_read = True
+        sent = request.rfile.read(length).decode("latin-1")
         return self._token() if ct_equal(sent, self.value) else ""
 
 
