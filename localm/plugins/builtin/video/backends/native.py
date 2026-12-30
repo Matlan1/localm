@@ -407,7 +407,9 @@ def held(s: dict) -> Optional[tuple]:
     """``(card, bytes)`` of the job's own model where the engine holds it already (``SdRunner.held``),
     else None."""
     key = shared.runner.loaded_key
-    now = shared.runner.held() if isinstance(key, tuple) else None
+    if not isinstance(key, tuple):
+        return None
+    now = shared.runner.held()
     if now is None:
         return None
     try:
