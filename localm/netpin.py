@@ -52,6 +52,14 @@ class ReadBudgetExceeded(requests.exceptions.Timeout):
         self.url = url
 
 
+class ReadStalled(requests.exceptions.Timeout):
+    """A response body arrived too slowly: fewer than *least* bytes in *seconds*."""
+
+    def __init__(self, least: int, seconds: float, url: str = ""):
+        super().__init__(f"the server sent less than {least} bytes in {seconds:g}s")
+        self.url = url
+
+
 def _as_ip_tuple(pinned: Union[str, Sequence[str]]) -> tuple[str, ...]:
     if isinstance(pinned, str):
         return (pinned,)

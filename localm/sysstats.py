@@ -859,6 +859,7 @@ def _shape_vram(info: dict, status, devices: list | None = None) -> dict:
             if load is not None:
                 d["gpu_percent"] = load
             devices.append(d)
+        devices.extend(_cards_not_listed(raw))
         # Only worth sending when it says something the aggregate does not.
         if len(devices) > 1:
             vram["devices"] = devices
@@ -868,6 +869,36 @@ def _shape_vram(info: dict, status, devices: list | None = None) -> dict:
         from localm.debuglog import logger
         logger.debug("_vram: per-device breakdown unavailable: %s", e)
     return {"vram": vram}
+
+
+def _cards_not_listed(listed: list) -> list:
+    """Rows for the Linux graphics cards that *listed* (``discover.list_gpus`` entries) leaves
+    out, as one of another maker is, by PCI address: no ``index``, the ``label`` (the maker, with a
+    number when several are of the same, "GPU" when it is not known), the name, memory and load
+    from the driver's files. [] when an entry of *listed* has no PCI bus number. Never raises."""
+    if not sys.platform.startswith("linux") or not listed:
+        return []
+    known = {g.get("pci_bus_id") for g in listed}
+    if not all(isinstance(bus, int) for bus in known):
+        return []
+    from localm import discover, linux_gpus
+    cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), load=False)
+    left = [(linux_gpus.maker(c.vendor), g) for c in sorted(cards, key=lambda c: c.address)
+            for g in discover._linux_driver_gpus([c])
+            if g.get("integrated") is not True and g["pci_bus_id"] not in known]
+    makers = [m for m, _g in left]
+    rows = []
+    for at, (made_by, g) in enumerate(left):
+        number = f" {makers[:at + 1].count(made_by)}" if made_by and makers.count(made_by) > 1 else ""
+        row = {"index": None, "label": f"{made_by or 'GPU'}{number}", "name": g["name"], "total": g["total"]}
+        if "free" in g:
+            row["used"] = g["total"] - g["free"]
+            row["percent"] = round(row["used"] / g["total"] * 100, 1)
+        load = _card_load(g["pci_bus_id"])
+        if load is not None:
+            row["gpu_percent"] = load
+        rows.append(row)
+    return rows
 
 
 def _nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
@@ -1151,13 +1182,14 @@ _GPU_UTIL_HOLD_S = 60.0                  # Linux: how long the last figure stand
                                          # source stops answering
 
 
-def _linux_gpu_load() -> tuple:
+def _linux_gpu_load(inside: bool) -> tuple:
     """``(busiest card's load or None, {bus number: load})`` of the Linux cards,
-    from the drivers' own files (:mod:`localm.linux_gpus`). Never raises."""
+    from the drivers' own files (:mod:`localm.linux_gpus`). With *inside* False the graphics
+    inside the processor are left out of the first part. Never raises."""
     try:
         from localm import discover, linux_gpus
-        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), memory=False)
-        return linux_gpus.whole_machine_load(cards), linux_gpus.card_loads(cards)
+        cards = linux_gpus.read_cards(nvml=discover._nvml_wanted(), memory=False, kind=not inside)
+        return linux_gpus.whole_machine_load(cards, inside=inside), linux_gpus.card_loads(cards)
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("_gpu_util: the Linux driver files could not be read (%s: %s)",
@@ -1166,8 +1198,8 @@ def _linux_gpu_load() -> tuple:
 
 
 def _card_load(bus) -> float | None:
-    """The load percent of the card on PCI bus number *bus* from the last Linux
-    reading, or None."""
+    """The load percent of the card on PCI bus number *bus* from the last reading
+    (nvidia-smi, on Linux also the drivers' files), or None."""
     if not isinstance(bus, int) or isinstance(bus, bool):
         return None
     with _gpu_util_lock:
@@ -1194,6 +1226,26 @@ def _gpu_util_current() -> float | None:
     return None
 
 
+def _nvidia_loads(text: str) -> tuple:
+    """``(the load of every card, {bus number: load})`` from nvidia-smi's lines
+    ``pci.bus_id, utilization.gpu``. A line without a figure is left out, and a bus number
+    two cards share is in the first part only."""
+    from localm.discover import _pci_bus_number
+    loads, by_bus, shared = [], {}, set()
+    for line in text.strip().splitlines():
+        address, _, figure = line.rpartition(",")
+        try:
+            load = round(float(figure.strip()), 1)
+        except ValueError:
+            continue
+        loads.append(load)
+        bus = _pci_bus_number(address)
+        if bus is not None:
+            shared.update({bus} & by_bus.keys())
+            by_bus[bus] = load
+    return loads, {bus: load for bus, load in by_bus.items() if bus not in shared}
+
+
 def _gpu_util_probe() -> None:
     """The actual (blocking) nvidia-smi call. Runs on its OWN daemon thread,
     started single-flighted by :func:`_gpu_util` - never call this directly,
@@ -1211,22 +1263,23 @@ def _gpu_util_probe() -> None:
     global _gpu_busy_by_bus, _gpu_util_drop_told
     import subprocess
     from localm import sysprog
-    pct = None
+    every, loads = [], None
     try:
         p = subprocess.run(
-            [sysprog.require("nvidia-smi"), "--query-gpu=utilization.gpu",
+            [sysprog.require("nvidia-smi"), "--query-gpu=pci.bus_id,utilization.gpu",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=4,
         )
         if p.returncode == 0 and p.stdout.strip():
-            pct = round(float(p.stdout.strip().splitlines()[0].strip()), 1)
+            every, loads = _nvidia_loads(p.stdout)
     except Exception:
         pass
-    loads = None
     if sys.platform.startswith("linux"):
-        driver_pct, loads = _linux_gpu_load()
-        if pct is None:
-            pct = driver_pct
+        driver_pct, driver_loads = _linux_gpu_load(inside=not every)
+        loads = {**driver_loads, **(loads or {})}
+        if driver_pct is not None:
+            every.append(driver_pct)
+    pct = max(every, default=None)
     with _gpu_util_lock:
         if pct is not None:
             _gpu_util_last = pct
@@ -1239,8 +1292,8 @@ def _gpu_util_probe() -> None:
 
 
 def _gpu_util() -> dict:
-    """{"gpu": {"percent": N}} via nvidia-smi (NVIDIA), on Linux without it the
-    drivers' own files (:mod:`localm.linux_gpus`: the busiest card's load), or {}
+    """{"gpu": {"percent": N}}, the load of the busiest card, via nvidia-smi (NVIDIA)
+    and on Linux also the drivers' own files (:mod:`localm.linux_gpus`), or {}
     on any other box or before the first reading has landed.
 
     The non-NVIDIA path is PER VENDOR, not one shared counter. Source order:

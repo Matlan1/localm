@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -21,6 +20,7 @@ from localm import scopes
 from localm.sampler_values import START
 from localm.storekit import _CROSS_LOCK_TIMEOUT, REPLACE_WAIT_S
 from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
+from localm.model_manager.capabilities import engine_tool_format as _engine_tool_format
 
 # Budgets for run_in_threadpool_bounded() below. Each bounds only the
 # client-visible wait; the wrapped call keeps running.
@@ -91,29 +91,6 @@ def _credentials_not_saved(reason: str, config_saved: bool) -> str:
     if config_saved:
         detail += " The other settings in this request were saved."
     return detail
-
-
-def _engine_tool_format(engine) -> tuple[Optional[str], Optional[bool]]:
-    """``(tool_format, reasoning)`` of the loaded *engine*'s model, read from its
-    chat template: the format is one of ``capabilities.TOOL_FORMATS``, json when
-    the template names none or cannot be read; reasoning is the template's
-    tri-state reasoning signal. ``(None, None)`` when no model is loaded. Reads
-    the model file's header (kept per file), so it runs off the event loop."""
-    if engine is None:
-        return None, None
-    from localm.model_manager.capabilities import (
-        TOOL_FORMAT_JSON, path_template_signals)
-    model_path = getattr(engine, "model_path", None)
-    if not isinstance(model_path, str) or not model_path:
-        return TOOL_FORMAT_JSON, None
-    try:
-        _tool_use, reasoning, tool_format = path_template_signals(Path(model_path))
-    except (OSError, ValueError) as e:
-        from localm.debuglog import logger
-        logger.debug("tool format: the chat template of %s could not be read (%s: %s); "
-                     "json is reported", model_path, type(e).__name__, e)
-        return TOOL_FORMAT_JSON, None
-    return tool_format or TOOL_FORMAT_JSON, reasoning
 
 
 def _engine_call_markers(engine) -> dict:

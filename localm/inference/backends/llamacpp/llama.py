@@ -3736,7 +3736,7 @@ class LlamaCpp:
                 if part.get("type") == "image_url":
                     url = (part.get("image_url") or {}).get("url", "")
                     try:
-                        pil = decode_image_url(url, budget=budget).convert("RGB")
+                        pil = decode_image_url(url, budget=budget, cancelled=should_stop).convert("RGB")
                     except UnsupportedInputError:
                         raise
                     except NetworkPolicyError as e:

@@ -6,7 +6,7 @@
 "use strict";
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
-import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, splitThink, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
+import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, splitThink, stripAsrPrefix, stripThink, toast, updateAdvancedCount, pageHolds } from "./helpers.js";
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
 import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { mayDo } from "./remedies.js";
@@ -1201,6 +1201,8 @@ let _localSaveOk = true;
 const _localSavedIds = new Set();
 // The ids of the conversations whose last save the server did not take.
 const _saveFailed = new Set();
+// A chat neither the server nor this browser has is only in this tab (app/handover.js).
+pageHolds.push(() => [..._saveFailed].some((id) => !_localSaveOk || !_localSavedIds.has(id)));
 
 /** One hint line under the conversations heading, shown when *on*. */
 function _convHint(id, cls, key, on) {
@@ -3034,6 +3036,67 @@ function saveDraftsNow() {
   if (chat.privacy || !_draftsRestored) return;
   _pendingDraftSave = ++_writeSeq;
   _flushPendingWrites();
+}
+
+/** Write what is typed, attached and queued to the draft store now. Resolves
+ *  true once it is written; false in privacy mode, without a draft store, or
+ *  when the write failed. */
+export async function flushDrafts() {
+  if (chat.privacy || !_draftsRestored || !draftStore.available()) return false;
+  saveDraftsNow();
+  for (let i = 0; i < 200 && _pendingDraftSave; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await _draftChain;
+  return !chat.privacy && !_pendingDraftSave && !_draftWarned && !_draftsDead;
+}
+
+/** What of the chat only this tab holds: the chats no store keeps, the drafts
+ *  and queued messages the draft store does not keep, and which chat is open.
+ *  *inStore* is what flushDrafts() answered. ``holds`` says whether any of it is
+ *  lost when it is not handed over. null when there is nothing. */
+export function tabChatState(inStore) {
+  const of = (id) => chat.conversations.find((c) => c.id === id);
+  const conversations = chat.conversations.filter((c) => !c._meta && (chat.privacy || c.tabOnly));
+  const drafts = [];
+  const add = (id, d) => {
+    const kept = inStore && !d.held && (of(id) ? convPersistable(of(id)) : id === null);
+    if (!draftIsEmpty(d) && !kept) drafts.push([id, d]);
+  };
+  add(_composerOwner, liveDraft());
+  for (const [id, d] of _drafts) add(id, d);
+  const queue = chat.queue.filter((q) => !(inStore && convPersistable(of(q.convId))));
+  const written = (c) => (c.messages || []).length || (c.branches || []).length || c.params ||
+    c.pinnedModel || c.folder || c.title !== "New chat";
+  const holds = !!(drafts.length || queue.length || conversations.some(written));
+  const open = of(chat.activeId);
+  if (!conversations.length && !drafts.length && !queue.length &&
+      !(chat.modeKnown && open && (open._meta || written(open)))) return null;
+  return { conversations, drafts, queue, activeId: chat.activeId, holds };
+}
+
+/** Put back what tabChatState() gave. The chats stay in this tab: they are never
+ *  written to this browser or the server store. Queued messages wait. */
+export function restoreTabChatState(state) {
+  const back = state.conversations.map((conv) => {
+    conv.tabOnly = true;
+    delete conv.rev; delete conv.sync; delete conv.unsaved;
+    return conv;
+  });
+  const ids = new Set(back.map((conv) => conv.id));
+  chat.conversations = [...back, ...chat.conversations.filter((conv) => !ids.has(conv.id))];
+  if (chat.conversations.some((conv) => conv.id === state.activeId)) chat.activeId = state.activeId;
+  for (const [id, d] of state.drafts) {
+    const draft = { ...d, held: true };
+    if (id === null || id === _composerOwner) showDraft(joinDrafts(draft, liveDraft()));
+    else _drafts.set(id, _drafts.has(id) ? joinDrafts(draft, _drafts.get(id)) : draft);
+  }
+  for (const q of state.queue) {
+    if (!chat.queue.some((x) => x.id && x.id === q.id)) chat.queue.push({ ...q, held: true });
+  }
+  renderConvList();
+  renderChat();
+  renderQueuedIndicator();
 }
 
 /** What this page's rows should hold, by the same names as _rows, each as

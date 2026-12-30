@@ -114,6 +114,8 @@ _MIN_UPTIME_TO_RELAUNCH_S = 20.0
 _HISTORY_ENV = "LOCALM_CRASH_WATCHDOG_HISTORY"
 #: Names the record of a restart to the process that restart starts.
 _RECORD_ENV = "LOCALM_RESTART_RECORD"
+#: How many starts a restart took so far, read by the server that comes up.
+_TRIES_ENV = "LOCALM_RESTART_TRIES"
 _RECORD_POLL_S = 0.2
 #: What a server had loaded, for the one started after it (localm.inference.http_server).
 _MODEL_ENV = "LOCALM_RESTART_MODEL"
@@ -463,7 +465,7 @@ def watch_restart(*, pid: int, server_start: Optional[str], crash_dir: Path, ins
                 return EXIT_STORM_CAPPED
             _log(log_path, "the new server ended before it was armed; starting it again")
             extra = {**{k: str(v) for k, v in (data.get("variables") or {}).items()},
-                     _RECORD_ENV: str(record)}
+                     _RECORD_ENV: str(record), _TRIES_ENV: str(len(relaunched) + 2)}
             if relaunch(relaunch_argv, restart_history=restart_history, now_epoch=now,
                         log_path=log_path, extra_env=extra, started=relaunched) is None:
                 record_to_marker(crash_dir, instance_id, record, log_path)

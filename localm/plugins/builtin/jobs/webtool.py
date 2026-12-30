@@ -122,6 +122,10 @@ OFFLINE_SYSTEM = (
 )
 
 
+NO_RIGHT_SYSTEM = OFFLINE_SYSTEM.replace(
+    "web access is off; net_mode=off", "the key this task runs under may not use the web")
+
+
 # --------------------------------------------------------------------------- #
 #  Tool-call parsing (a server-side port of the GUI's parseWebCall)           #
 # --------------------------------------------------------------------------- #
@@ -647,9 +651,9 @@ def _note_searches(outcomes: list, notes) -> None:
 
 
 def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
-                      check=None, stop_requested=None, notes=None) -> str:
+                      check=None, stop_requested=None, notes=None, allowed: bool = True) -> str:
     """Run a scheduled chat *prompt* against *engine*, giving it the web tool when
-    network access is on. Returns the model's final answer.
+    network access is on and *allowed* is true. Returns the model's final answer.
 
     Mirrors the GUI: a system prompt teaches the tool protocol, the model emits a
     tool call, we run it and feed the result back, and the model answers. Lookups
@@ -663,8 +667,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     shortened until it does; raises ``ContextCapacityExceededError`` when it
     still does not. *notes*, when a list is given, receives who answered the
     searches (``SearchNotice.to_dict``), each text once."""
-    if not web_enabled():
-        messages = [{"role": "system", "content": OFFLINE_SYSTEM},
+    if not web_enabled() or not allowed:
+        messages = [{"role": "system", "content": OFFLINE_SYSTEM if not web_enabled() else NO_RIGHT_SYSTEM},
                     {"role": "user", "content": prompt}]
         return _final_answer(_complete(engine, messages,
                                        stop_requested=stop_requested))
