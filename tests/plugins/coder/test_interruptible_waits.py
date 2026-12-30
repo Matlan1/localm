@@ -216,7 +216,8 @@ def silent_server(request, tmp_path_factory):
             if not head.startswith(b"POST") or b"chat/completions" not in head.split(b"\r\n")[0]:
                 conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 return
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + _CHUNK)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                         + b"%x\r\n%s\r\n" % (len(_CHUNK), _CHUNK))
             silent.set()
             conn.settimeout(20)       # so that a client that waits for the server goes on, too late
             try:

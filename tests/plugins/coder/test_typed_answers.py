@@ -225,7 +225,8 @@ def test_a_question_that_was_refused_does_not_stand_as_asked(tmp_path, monkeypat
     refused = "ask_user 'options' must be" in str(agent._messages) or "ask_user takes at most" in str(agent._messages)
     assert refused != asked
     assert ("Which colour?" in str(recap_rows(agent._messages, set()))) is asked
-    assert ("Which colour?" in _transcript(agent, tmp_path)) is asked
+    [line] = [ln for ln in _transcript(agent, tmp_path).splitlines() if "`ask_user`" in ln]
+    assert line == ("  - `ask_user` Which colour?" if asked else "  - `ask_user` `Which colour?`")
 
 
 @pytest.mark.parametrize("typed,said", [("n: too slow", ["too slow"]), ("n", []), ("y", [])])
@@ -253,3 +254,17 @@ def test_a_reason_at_a_hook_after_a_change_is_in_the_result_of_the_step(tmp_path
     told = str(agent._messages[2]["content"])
     assert ("did not run because the user declined to run it: too slow." in told) == bool(said)
     assert ("declined" in told) == bool(said) and _logged(logs, "user") == ["Read a.txt.", *said] == _recap(agent._messages)
+
+
+@pytest.mark.parametrize("typed,said", [("n: too slow", ["too slow"]), ("n", [])])
+def test_a_check_that_was_declined_is_not_asked_for_again(tmp_path, logs, monkeypatch, typed, said):  # noqa: F811
+    _typing(monkeypatch, typed)
+    agent = _made(tmp_path / "p", [_xml("write_file", path="b.py", content="x = 1\n"), "Done.", "Read it again."],
+                  verify_cmd=["python", "-c", "pass"], self_verify=True)
+    monkeypatch.setattr(agent, "_verify_refusal", lambda label, interactive, check="verify": agent._run_refusal(label, interactive))
+    monkeypatch.setattr(agent, "_hook_run_gate", lambda *_a, **_k: "ask")
+    agent.chat("Write b.py.")
+    [nudge] = [str(m["content"]) for m in agent._messages if str(m["content"]).startswith("[self-verification]")]
+    assert "re-read the changed files" in nudge and "python -c" not in nudge
+    assert ("did not run because the user declined to run it: too slow." in nudge) == bool(said)
+    assert _logged(logs, "user") == ["Write b.py.", *said]
