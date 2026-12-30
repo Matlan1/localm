@@ -9,7 +9,9 @@ import json
 import os
 import re
 import shutil
+import site
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -109,13 +111,33 @@ def _decode(raw: bytes) -> str:
     return raw.decode(_oem_encoding(), "replace")
 
 
-def _shortcut_block(bat: str, pick: str) -> str:
-    first = bat.index('if "%SCPICK%"=="1" (')
-    second = bat.index('if "%SCPICK%"=="2" (')
-    third = bat.index('if "%SCPICK%"=="3"')
-    block = bat[first:second] if pick == "1" else bat[second:third]
-    assert "[Environment]::GetFolderPath('Desktop')" in block
-    return block.replace("[Environment]::GetFolderPath('Desktop')", "$env:W26_DESKTOP")
+def _shortcut_block(bat: str) -> str:
+    """setup.bat's two shortcut branches, as it has them."""
+    return bat[bat.index('if "%SCPICK%"=="1" ('):bat.index('if "%SCPICK%"=="3"')]
+
+
+# Loaded by the probe's Python at its start: localm asks the stand-in Desktop folder.
+_DESKTOP_STANDIN = """import subprocess
+_run = subprocess.run
+def run(cmd, *args, **kwargs):
+    if isinstance(cmd, list) and cmd[:1] == ["powershell"]:
+        cmd = [*cmd[:-1], cmd[-1].replace("[Environment]::GetFolderPath('Desktop')", "$env:W26_DESKTOP")]
+    return _run(cmd, *args, **kwargs)
+subprocess.run = run
+"""
+
+
+def _with_python(folder: Path) -> None:
+    """A .venv in *folder* whose Python imports this checkout's localm, and the icon an
+    install has."""
+    (folder / "assets").mkdir(exist_ok=True)
+    (folder / "assets" / "localm.ico").write_bytes(b"")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder / ".venv")], check=True,
+                   timeout=120)
+    packages = folder / ".venv" / "Lib" / "site-packages"
+    (packages / "desktop_standin.py").write_text(_DESKTOP_STANDIN, encoding="utf-8")
+    (packages / "probe.pth").write_text(
+        "\n".join([str(ROOT), *site.getsitepackages()]) + "\nimport desktop_standin\n", encoding="utf-8")
 
 
 def _subroutine(bat: str, label: str) -> str:
@@ -162,11 +184,12 @@ def test_the_install_folders_keep_the_exact_folder_name(tmp_path, bat_text, name
 @pytest.mark.parametrize("pick", ["1", "2"])
 @pytest.mark.parametrize("name", NAMES[:3] + NAMES[-2:] + AWKWARD)
 def test_the_desktop_shortcut_points_into_the_folder_whatever_its_name(tmp_path, bat_text, pick, name):
-    block = _shortcut_block(bat_text, pick)
+    block = _shortcut_block(bat_text)
     folder = _awkward_dir(tmp_path, name)
+    _with_python(folder)
     desktop = tmp_path / "desk"
     desktop.mkdir()
-    probe = _bootstrap(bat_text) + f'\nset "SCPICK={pick}"\nset "SCPATH="\n' + block + "\n"
+    probe = _bootstrap(bat_text) + f'\nset "SCPICK={pick}"\n' + block + "\n"
     r = _run_probe(folder, probe, {"W26_DESKTOP": str(desktop)})
     lnk = desktop / "LocaLM.lnk"
     assert lnk.is_file(), _decode(r.stdout + r.stderr)
@@ -181,13 +204,14 @@ def test_the_desktop_shortcut_points_into_the_folder_whatever_its_name(tmp_path,
 
 
 def test_the_app_shortcut_prefers_the_branded_exe_in_an_awkward_folder(tmp_path, bat_text):
-    block = _shortcut_block(bat_text, "2")
+    block = _shortcut_block(bat_text)
     folder = _awkward_dir(tmp_path, "it's here")
+    _with_python(folder)
     exe = folder / ".venv" / "localm-app" / "LocaLM.exe"
     write_exe_stub(exe)
     desktop = tmp_path / "desk"
     desktop.mkdir()
-    probe = _bootstrap(bat_text) + '\nset "SCPICK=2"\nset "SCPATH="\n' + block + "\n"
+    probe = _bootstrap(bat_text) + '\nset "SCPICK=2"\n' + block + "\n"
     _run_probe(folder, probe, {"W26_DESKTOP": str(desktop)})
     info = _read_shortcut(desktop / "LocaLM.lnk")
     assert info["target"] == str(exe), info

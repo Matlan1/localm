@@ -4,6 +4,7 @@ Desktop folder whose name is outside the console's code page, then recorded and 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from localm import install_manifest
+from localm import install_manifest, winshortcut
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows shortcuts")
 
@@ -38,7 +39,7 @@ def test_the_shortcut_is_made_read_back_and_uninstalled(tmp_path, monkeypatch, n
     desktop.mkdir()
     (root / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
     monkeypatch.setattr(gui, "ROOT", root)
-    monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
     monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
 
     intended = gui.intended_shortcut_path()
@@ -66,7 +67,7 @@ def test_a_step_that_fails_keeps_the_old_shortcut_and_says_so(tmp_path, monkeypa
     desktop.mkdir()
     (desktop / "LocaLM.lnk").write_bytes(b"old")
     monkeypatch.setattr(gui, "ROOT", root)
-    monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
     monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
     real = gui.subprocess.run
 
@@ -105,7 +106,7 @@ def test_an_existing_shortcut_keeps_its_own_settings_and_takes_the_new_choice(tm
     _wscript(lnk, "$s.TargetPath = $env:ComSpec; $s.Arguments = 'gui'; $s.Hotkey = 'Ctrl+Alt+L';"
                   " $s.WindowStyle = 7; $s.Save()")
     monkeypatch.setattr(gui, "ROOT", root)
-    monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
     monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
 
     gui.make_shortcut(gui.Plan(shortcut="launcher"), lambda s: None)
@@ -123,7 +124,7 @@ def test_an_old_shortcut_that_is_no_link_is_made_anew(tmp_path, monkeypatch):
     (root / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
     (desktop / "LocaLM.lnk").write_bytes(b"old")
     monkeypatch.setattr(gui, "ROOT", root)
-    monkeypatch.setattr(gui, "_PS_DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
     monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
 
     gui.make_shortcut(gui.Plan(shortcut="launcher"), lambda s: None)
@@ -132,6 +133,53 @@ def test_an_old_shortcut_that_is_no_link_is_made_anew(tmp_path, monkeypatch):
 
 
 def test_an_answer_that_is_no_path_is_empty():
-    gui = _load()
+    assert [winshortcut.printed_text(text) for text in ("", "not base64 !", "  \n")] == ["", "", ""]
 
-    assert [gui._printed_text(text) for text in ("", "not base64 !", "  \n")] == ["", "", ""]
+
+@pytest.mark.parametrize("name", ["plain", "\u0418\u0432\u0430\u043d"])
+def test_setup_bats_call_journals_makes_and_records_the_shortcut(tmp_path, monkeypatch, capsys, name):
+    root = tmp_path / name / "localm"
+    desktop = tmp_path / name / "Desktop"
+    root.mkdir(parents=True)
+    desktop.mkdir()
+    (root / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
+    monkeypatch.chdir(root)
+
+    assert winshortcut.main(["launcher", "--root", "."]) == 0
+
+    assert "Shortcut created: Desktop\\LocaLM.lnk  (opens the launcher)" in capsys.readouterr().out
+    assert json.loads((root / ".localm-install.json").read_text(encoding="utf-8"))["shortcut"] == str(
+        desktop / "LocaLM.lnk")
+    install_manifest.uninstall(root)
+    assert not (desktop / "LocaLM.lnk").exists()
+
+
+def test_setup_bats_call_fails_when_no_shortcut_is_made(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(tmp_path / "no such folder"))
+
+    assert winshortcut.main(["gui", "--root", str(tmp_path)]) == 1
+
+    out = capsys.readouterr().out
+    assert "[!] the desktop shortcut was not made: " in out
+    assert "Shortcut created" not in out
+
+
+def test_setup_bats_shortcut_names_the_folder_as_it_was_typed(tmp_path, monkeypatch):
+    import _winapi
+    real = tmp_path / "real"
+    desktop = tmp_path / "Desktop"
+    real.mkdir()
+    desktop.mkdir()
+    (real / "localm-launcher.bat").write_text("@echo off\n", encoding="ascii")
+    typed = tmp_path / "typed"
+    _winapi.CreateJunction(str(real), str(typed))
+    monkeypatch.setattr(winshortcut, "DESKTOP", "$env:LOCALM_TEST_DESKTOP")
+    monkeypatch.setenv("LOCALM_TEST_DESKTOP", str(desktop))
+
+    assert winshortcut.main(["launcher", "--root", str(typed)]) == 0
+
+    target = _wscript(desktop / "LocaLM.lnk", "Write-Output $s.TargetPath")
+    assert target == str(typed / "localm-launcher.bat")

@@ -166,13 +166,15 @@ def test_real_commands_run_from_a_folder_holding_another_localm_do_not_run_it(tm
 
 
 def test_the_batch_launchers_start_localm_with_safe_path():
-    for name, expected in (("localm.bat", 2), ("setup.bat", 1)):
+    for name, expected in (("localm.bat", 2), ("setup.bat", 0)):
         text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
         launches = [line for line in text.splitlines()
                     if ('"%PY%"' in line and " localm " in line) or "-m localm gui" in line]
         assert len(launches) == expected, (name, launches)
         for line in launches:
             assert "-P -m localm" in line, (name, line)
+    # setup.bat's shortcut is made by this module.
+    assert 'selfcmd.argv("gui")' in (ROOT / "localm" / "winshortcut.py").read_text(encoding="utf-8")
 
 
 def test_the_update_preparation_runs_this_localm_from_a_folder_holding_another(tmp_path, monkeypatch):
