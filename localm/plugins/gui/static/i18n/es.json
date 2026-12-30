@@ -763,6 +763,8 @@
   "coder.final.touched": "con cambios en {files} tras una ejecución de pruebas fallida: comprueba que sean lo que pediste",
   "coder.final.noneFailed": "las pruebas se ejecutaron y ninguna falló",
   "coder.final.notTested": "sin probar: {why}",
+  "coder.final.taken": "pero en {files} se quitaron o desactivaron comprobaciones",
+  "coder.final.takenAlone": "en {files} se quitaron o desactivaron comprobaciones",
   "coder.final.weaker.one": "pero {files} se modificó después de fallar",
   "coder.final.weaker.other": "pero {files} se modificaron después de fallar",
   "coder.final.changed": "modificado: {files}",

@@ -967,9 +967,10 @@ def clear_pending() -> None:
 
 def _write_status(status: dict) -> None:
     import time
+
+    from localm.updater import _write_json_atomic
     try:
-        (_updates_dir() / STATUS_FILE).write_text(json.dumps(dict(status, at=time.time())),
-                                                  encoding="utf-8")
+        _write_json_atomic(_updates_dir() / STATUS_FILE, dict(status, at=time.time()))
     except OSError as e:
         from localm.debuglog import logger
         logger.warning("update: could not record the runtime update result: %s", e)

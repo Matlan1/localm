@@ -32,22 +32,9 @@ from tests._exe_stub import write_exe_stub
 ROOT = Path(__file__).resolve().parents[1]
 BAT = ROOT / "setup.bat"
 
-# The whole PowerShell -Command payload of a shortcut block, from the literal
-# start of the invocation through the closing quote of its last fragment.
-_POWERSHELL_BODY_RE = re.compile(r'powershell -NoProfile -Command \^.*?Write-Output \$p"', re.DOTALL)
-
-
 @pytest.fixture(scope="module")
 def bat():
     return BAT.read_text(encoding="utf-8", errors="replace")
-
-
-def _shortcut_blocks(bat_text):
-    """The two `if "%SCPICK%"=="N" ( ... )` shortcut blocks, sliced out of the
-    real setup.bat text by their own boundaries."""
-    b1 = bat_text[bat_text.index('if "%SCPICK%"=="1" ('):bat_text.index('if "%SCPICK%"=="2" (')]
-    b2 = bat_text[bat_text.index('if "%SCPICK%"=="2" ('):bat_text.index('if "%SCPICK%"=="3"')]
-    return b1, b2
 
 
 _JOURNAL_LABELS = ":jr\r\nexit /b 0\r\n:step_done\r\nexit /b 0\r\n"
@@ -122,132 +109,12 @@ def test_closing_lines_follow_the_choice_and_only_claim_a_real_shortcut(bat):
             pytest.fail(f"ungated claim about a shortcut that may not exist: {s}")
 
 
-def test_manifest_records_no_shortcut_when_none_was_created(bat):
-    """A failed .lnk write must not leave SCPATH set for the manifest."""
-    assert 'if not defined SCMADE set "SCPATH="' in bat
-    assert bat.index('if not defined SCMADE set "SCPATH="') < bat.index("--shortcut"), \
-        "SCPATH must be cleared BEFORE the manifest records it"
-    assert bat.count('if defined SCPATH set "SCMADE=1"') == 2, \
-        "both shortcut branches must derive SCMADE from the path PowerShell " \
-        "actually wrote back, never from errorlevel"
-
-
-def test_shortcut_path_is_not_a_second_guess(bat):
-    """SCPATH must come from what PowerShell actually wrote, not a hardcoded
-    %USERPROFILE%\\Desktop literal that can diverge from a redirected Desktop
-    (OneDrive Known Folder Move, Folder Redirection, a moved Desktop)."""
-    assert "SCPATH=%USERPROFILE%\\Desktop" not in bat
-
-
-def test_shortcut_powershell_writes_the_path_back(bat):
-    """Both shortcut blocks must read back the real path, the same way
-    installer/gui.py already does, instead of assuming one."""
-    for block in _shortcut_blocks(bat):
-        assert "Write-Output $p" in block
-
-
-def test_shortcut_powershell_stops_on_the_first_error(bat):
-    """A thrown .Save() must not still reach Write-Output and claim success."""
-    for block in _shortcut_blocks(bat):
-        assert "$ErrorActionPreference = 'Stop'" in block
-        assert block.index("$ErrorActionPreference = 'Stop'") < block.index(".Save()")
-
-
-@pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
-class TestShortcutBlockDerivesScmadeFromThePath:
-    """Drives the real %SCPICK%==1 block, with its PowerShell body replaced by
-    a harmless placeholder and `powershell` shadowed by a stub, so SCMADE's
-    derivation is proven under a real cmd.exe instead of merely read as text.
-    Nothing here invokes real PowerShell, writes a .lnk, or touches the
-    registry, the Desktop, %USERPROFILE%, or any real LocaLM install."""
-
-    def _stubbed_block(self, bat):
-        block, _ = _shortcut_blocks(bat)
-        substituted, n = _POWERSHELL_BODY_RE.subn(
-            'powershell -NoProfile -Command "x"', block, count=1)
-        assert n == 1, "the placeholder regex no longer matches the shipped block"
-        assert "WScript.Shell" not in substituted
-        assert ".Save()" not in substituted
-        assert '-Command "x"' in substituted
-        return substituted
-
-    def _write_probe(self, tmp_path, block, seed):
-        bat_path = tmp_path / "probe.bat"
-        bat_path.write_text(
-            "@echo off\r\nsetlocal\r\n"
-            'set "SCPICK=1"\r\nset "SCPATH="\r\nset "SCMADE="\r\n'
-            f"call :seterr {seed}\r\n"
-            f"{block}\r\n"
-            'if not defined SCMADE set "SCPATH="\r\n'
-            'echo RESULT SCPATH=[%SCPATH%] SCMADE=[%SCMADE%]\r\n'
-            "exit /b 0\r\n:seterr\r\nexit /b %1\r\n",
-            encoding="utf-8")
-        return bat_path
-
-    def _write_stub_powershell(self, directory, succeed):
-        directory.mkdir(parents=True, exist_ok=True)
-        stub = directory / "powershell.bat"
-        if succeed:
-            stub.write_text(
-                "@echo off\r\necho C:\\Redirected\\OneDrive\\Desktop\\LocaLM.lnk\r\nexit /b 0\r\n",
-                encoding="utf-8")
-        else:
-            stub.write_text("@echo off\r\nexit /b 1\r\n", encoding="utf-8")
-        return directory
-
-    def _run(self, probe_bat, stub_dir):
-        env = dict(os.environ)
-        env["PATH"] = str(stub_dir) + ";" + env.get("PATH", "")
-        return subprocess.run(["cmd", "/c", str(probe_bat)], capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL, timeout=15, env=env)
-
-    def _result(self, stdout):
-        m = re.search(r"RESULT SCPATH=\[(.*?)\] SCMADE=\[(.*?)\]", stdout)
-        assert m, f"RESULT line not found: {stdout!r}"
-        return m.group(1), m.group(2)
-
-    def test_a_succeeding_write_is_captured_at_the_default_menu_answer(self, bat, tmp_path):
-        """set /p leaves errorlevel 1 on the common default-Enter path, which
-        a naive `for /f` + `if not errorlevel 1` capture reads as failure."""
-        block = self._stubbed_block(bat)
-        stub_dir = self._write_stub_powershell(tmp_path / "ok", succeed=True)
-        probe = self._write_probe(tmp_path, block, seed=1)
-        out = self._run(probe, stub_dir)
-        scpath, scmade = self._result(out.stdout)
-        assert scpath == "C:\\Redirected\\OneDrive\\Desktop\\LocaLM.lnk", (out.stdout, out.stderr)
-        assert scmade == "1", (out.stdout, out.stderr)
-
-    def test_a_failing_write_records_nothing(self, bat, tmp_path):
-        block = self._stubbed_block(bat)
-        stub_dir = self._write_stub_powershell(tmp_path / "fail", succeed=False)
-        probe = self._write_probe(tmp_path, block, seed=0)
-        out = self._run(probe, stub_dir)
-        scpath, scmade = self._result(out.stdout)
-        assert scpath == "", (out.stdout, out.stderr)
-        assert scmade == "", (out.stdout, out.stderr)
-
-
 def test_cd_bootstrap_precedes_delayed_expansion(bat):
     """`cd /d "%~dp0"` must run BEFORE delayed expansion is enabled: a `!` in
     the install path is silently dropped by cmd's delayed-expansion scanner
     when this line runs under EnableDelayedExpansion, and `cd /d` then fails
     outright ("The system cannot find the path specified")."""
     assert bat.index('cd /d "%~dp0"') < bat.index("setlocal EnableDelayedExpansion")
-
-
-def test_shortcut_blocks_isolate_the_bang_hazard_and_close_it_on_failure(bat):
-    """Each shortcut block's FOR /F embeds `%CD%` several times in one
-    PowerShell command; a literal `!` in the install path is silently eaten
-    by cmd's delayed-expansion scanner once those are substituted in, unless
-    delayed expansion is disabled for that FOR /F. The scope must also close
-    when the loop captures nothing (a failed write), or delayed expansion
-    stays disabled for the rest of the script - see
-    TestShortcutSurvivesBangInInstallPath for the executing proof of both."""
-    for block in _shortcut_blocks(bat):
-        assert "setlocal DisableDelayedExpansion" in block
-        assert 'set "SC_STILL_OPEN=1"' in block
-        assert 'endlocal & set "SCPATH=%%p"' in block
-        assert "if defined SC_STILL_OPEN endlocal" in block
 
 
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
@@ -277,114 +144,6 @@ class TestBootstrapSurvivesBangInInstallPath:
                               text=True, stdin=subprocess.DEVNULL, timeout=15)
         assert "RC=[0]" in out.stdout, (out.stdout, out.stderr)
         assert f"TRUE_CD=[{bangdir}]" in out.stdout, (out.stdout, out.stderr)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
-class TestShortcutSurvivesBangInInstallPath:
-    """A literal `!` in the install directory name must not corrupt the
-    PowerShell command text (cmd's delayed-expansion scanner silently eats
-    exclamation marks out of already-substituted `%CD%` text), and a FAILED
-    write must still leave delayed expansion enabled for the rest of the
-    script. `powershell` is shadowed by a stub capturing its own argv so the
-    exact text cmd.exe hands it can be inspected directly, instead of
-    inferring correctness from a shortcut file nothing here writes."""
-
-    def _write_argv_capturing_stub(self, directory, argv_file, succeed):
-        directory.mkdir(parents=True, exist_ok=True)
-        stub = directory / "powershell.bat"
-        body = f'@echo off\r\necho ARGV=[%*]>>"{argv_file}"\r\n'
-        body += ("echo C:\\FakeDesktop\\LocaLM.lnk\r\nexit /b 0\r\n" if succeed
-                 else "exit /b 1\r\n")
-        stub.write_text(body, encoding="utf-8")
-        return directory
-
-    def _write_probe(self, directory, block, scpick):
-        probe = directory / "probe.bat"
-        probe.write_text(
-            "@echo off\r\nsetlocal EnableDelayedExpansion\r\n"
-            f'set "SCPICK={scpick}"\r\nset "SCPATH="\r\nset "SCMADE="\r\n'
-            f"{block}\r\n"
-            'echo RESULT SCPATH=[%SCPATH%] SCMADE=[%SCMADE%]\r\n'
-            'set "PROBEVAR=still-here"\r\n'
-            'echo DELAYED_EXPANSION_OK=[!PROBEVAR!]\r\n'
-            "exit /b 0\r\n",
-            encoding="utf-8")
-        return probe
-
-    def _run(self, probe, stub_dir, cwd):
-        env = dict(os.environ)
-        env["PATH"] = str(stub_dir) + ";" + env.get("PATH", "")
-        return subprocess.run(["cmd", "/c", str(probe)], capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL, timeout=15,
-                              env=env, cwd=str(cwd))
-
-    def _result(self, stdout):
-        m = re.search(r"RESULT SCPATH=\[(.*?)\] SCMADE=\[(.*?)\]", stdout)
-        assert m, f"RESULT line not found: {stdout!r}"
-        return m.group(1), m.group(2)
-
-    @pytest.mark.parametrize("scpick,block_index", [("1", 0), ("2", 1)])
-    def test_command_text_survives_a_bang_in_the_install_path(
-            self, bat, tmp_path, scpick, block_index):
-        block = _shortcut_blocks(bat)[block_index]
-        bangdir = tmp_path / "bang!dir"
-        bangdir.mkdir()
-        argv_file = tmp_path / "argv.txt"
-        stub_dir = self._write_argv_capturing_stub(tmp_path / "stub", argv_file, succeed=True)
-        probe = self._write_probe(bangdir, block, scpick)
-        out = self._run(probe, stub_dir, cwd=bangdir)
-        assert argv_file.exists(), (out.stdout, out.stderr)
-        argv = argv_file.read_text(encoding="utf-8")
-        bang = str(bangdir)
-        # Each fragment embedding %CD% must survive as its OWN intact,
-        # separately-quoted argument with the `!` preserved - not merged
-        # into a neighbour by a corrupted delayed-expansion scan.
-        assert '"$s.WorkingDirectory = $env:LOCALM_SETUP_ROOT;"' in argv, argv
-        assert "\"$s.IconLocation = $env:LOCALM_SETUP_ROOT + '\\assets\\localm.ico';\"" in argv, argv
-        assert bang not in argv, argv
-        scpath, scmade = self._result(out.stdout)
-        assert scmade == "1", (out.stdout, out.stderr)
-
-    def test_scpick_2_targetpath_fragment_survives_a_bang_with_two_cd_occurrences(
-            self, bat, tmp_path):
-        """SCPICK==2's TargetPath fragment embeds %CD% TWICE in one PowerShell
-        statement (the LocaLM.exe branch and its Scripts\\localm.exe
-        fallback) - the highest-risk shape, since two exclamation marks from
-        one fragment are exactly what can pair up and consume everything
-        between them."""
-        block = _shortcut_blocks(bat)[1]
-        bangdir = tmp_path / "bang!dir"
-        bangdir.mkdir()
-        argv_file = tmp_path / "argv.txt"
-        stub_dir = self._write_argv_capturing_stub(tmp_path / "stub", argv_file, succeed=True)
-        probe = self._write_probe(bangdir, block, "2")
-        self._run(probe, stub_dir, cwd=bangdir)
-        argv = argv_file.read_text(encoding="utf-8")
-        bang = str(bangdir)
-        assert "$exe = $env:LOCALM_SETUP_ROOT + '\\.venv\\localm-app\\LocaLM.exe'" in argv, argv
-        assert "$s.TargetPath = $env:LOCALM_SETUP_ROOT + '\\.venv\\Scripts\\localm.exe'" in argv, argv
-        assert bang not in argv, argv
-
-    @pytest.mark.parametrize("scpick,block_index", [("1", 0), ("2", 1)])
-    def test_a_failed_write_in_a_bang_path_leaves_delayed_expansion_enabled(
-            self, bat, tmp_path, scpick, block_index):
-        """The nested `setlocal DisableDelayedExpansion` scope must close
-        even when the FOR /F loop captures zero lines (a failed write) - a
-        transport that only closes it inside the loop's own do-body leaves
-        the scope open, silently disabling delayed expansion for every line
-        the rest of the script runs afterward."""
-        block = _shortcut_blocks(bat)[block_index]
-        bangdir = tmp_path / "bang!dir"
-        bangdir.mkdir()
-        argv_file = tmp_path / "argv.txt"
-        stub_dir = self._write_argv_capturing_stub(tmp_path / "stub", argv_file, succeed=False)
-        probe = self._write_probe(bangdir, block, scpick)
-        out = self._run(probe, stub_dir, cwd=bangdir)
-        scpath, scmade = self._result(out.stdout)
-        assert scpath == "" and scmade == "", (out.stdout, out.stderr)
-        assert "DELAYED_EXPANSION_OK=[still-here]" in out.stdout, (
-            "delayed expansion was left disabled after a failed shortcut "
-            f"write in a bang path: {out.stdout}")
 
 
 def test_manifest_record_line_isolates_the_bang_hazard(bat):
@@ -448,7 +207,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         bangdir = tmp_path / "bang!dir"
         bangdir.mkdir()
         extra_setup = (
-            'set "SCPATH=C:\\FakeDesktop\\LocaLM.lnk"\r\nset "RCFLAG=--runtime-contained"\r\n'
+            'set "RCFLAG=--runtime-contained"\r\n'
             'set "PYDIR=C:\\FakePython"\r\nset "CACHEDIR=C:\\FakeCache"\r\n'
             'set "UVDIR=C:\\FakeUv"\r\nset "UVSHARED=--uv-shared-installed"\r\n'
             'set "PATHDIR=C:\\FakeBin"\r\n'
@@ -457,7 +216,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         expected = (
             f'MANIFEST_ARGS --root . --venv "{bangdir}\\.venv" --lib-dir '
             f'"{bangdir}\\runtime\\localm_llama_runtime\\lib" '
-            '--shortcut "C:\\FakeDesktop\\LocaLM.lnk" --runtime-contained '
+            '--runtime-contained '
             '--python-dir "C:\\FakePython" --cache-dir "C:\\FakeCache" --uv-dir "C:\\FakeUv" '
             '--uv-shared-installed '
             '--path-dir "C:\\FakeBin" --command-shim "C:\\FakeBin\\localm.cmd" --path-modified'
@@ -475,7 +234,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         bangdir = tmp_path / "bang!dir"
         bangdir.mkdir()
         extra_setup = (
-            'set "SCPATH=C:\\FakeDesktop\\LocaLM.lnk"\r\nset "RCFLAG="\r\n'
+            'set "RCFLAG="\r\n'
             'set "PYDIR="\r\nset "CACHEDIR="\r\n'
             'set "UVDIR=C:\\FakeUv"\r\nset "UVSHARED="\r\nset "PATHDIR="\r\n'
             'set "CMDSHIM="\r\nset "PATHMOD="\r\n')
@@ -483,7 +242,7 @@ class TestManifestRecordSurvivesBangInInstallPath:
         expected = (
             f'MANIFEST_ARGS --root . --venv "{bangdir}\\.venv" --lib-dir '
             f'"{bangdir}\\runtime\\localm_llama_runtime\\lib" '
-            '--shortcut "C:\\FakeDesktop\\LocaLM.lnk"  --python-dir "" --cache-dir "" '
+            ' --python-dir "" --cache-dir "" '
             '--uv-dir "C:\\FakeUv"  --path-dir "" --command-shim "" '
         )
         assert expected in out.stdout, (out.stdout, out.stderr)
@@ -1202,3 +961,43 @@ class TestRepairOffersTheDataFolderInUse:
         assert [Path(p) for p in rec["previous_data_dirs"]] == [custom]
         assert "Where should localm keep its data" in out.stdout
         assert "EXITED=[0]" in out.stdout, out.stdout
+
+
+def _shortcut_calls(bat_text):
+    """From the first `if "%SCPICK%"=="1" (` to the no-shortcut line, as setup.bat has it."""
+    start = bat_text.index('if "%SCPICK%"=="1" (')
+    return bat_text[start:bat_text.index('if "%SCPICK%"=="3"')]
+
+
+def test_setup_bat_leaves_the_shortcut_to_localm(bat):
+    """No shortcut is made or recorded by text of this file."""
+    assert "WScript.Shell" not in bat and "GetFolderPath" not in bat
+    assert _shortcut_calls(bat).count("-m localm.winshortcut") == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe only")
+@pytest.mark.parametrize("folder", ["plain", "bang!dir", "a&b (c)"])
+@pytest.mark.parametrize("scpick, kind", [("1", "launcher"), ("2", "gui")])
+@pytest.mark.parametrize("status", [0, 1, -1073741510])
+def test_the_choice_reaches_localm_and_only_a_made_shortcut_counts(bat, tmp_path, folder, scpick, kind, status):
+    """The real block, with a stand-in for localm.winshortcut that notes its arguments."""
+    root = tmp_path / folder
+    (root / "localm").mkdir(parents=True)
+    (root / "localm" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "localm" / "winshortcut.py").write_text(
+        "import sys\n"
+        "open('argv.txt', 'w', encoding='utf-8').write(' '.join(sys.argv[1:]))\n"
+        f"sys.exit({status})\n", encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")], check=True, timeout=120)
+    probe = root / "probe.bat"
+    probe.write_text(
+        "@echo off\r\nsetlocal EnableDelayedExpansion\r\n"
+        f'set "SCPICK={scpick}"\r\nset "SCMADE="\r\n'
+        + _shortcut_calls(bat).replace("\r\n", "\n").replace("\n", "\r\n")
+        + 'echo MADE=[!SCMADE!]\r\nexit /b 0\r\n', encoding="utf-8", newline="")
+
+    out = subprocess.run(["cmd", "/c", r".\probe.bat"], cwd=str(root), capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL, timeout=60)
+
+    assert (root / "argv.txt").read_text(encoding="utf-8") == f"{kind} --root .", (out.stdout, out.stderr)
+    assert ("MADE=[1]" if status == 0 else "MADE=[]") in out.stdout, (out.stdout, out.stderr)

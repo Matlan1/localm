@@ -294,6 +294,10 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         ("localm/*.py", "localm/*.pyw", "installer/*.py", "installer/*.pyw", "scripts/*.py",
          "scripts/*.pyw", "docker/*.py"),
         "searches all product and script code for unsafe saves and names made from the time alone"),
+    "tests/test_commands_are_not_glued.py": (
+        ("localm/*.py", "localm/*.pyw", "installer/*.py", "installer/*.pyw", "scripts/*.py",
+         "scripts/*.pyw", "docker/*.py", "launcher.pyw", "localm.py", "hatch_build.py"),
+        "searches all product and script code for commands put together or split by hand"),
     "tests/test_coder_patterns_stay_fast.py": (
         ("localm/plugins/coder/*.py",),
         "looks at every search pattern in the modules of the coder"),
@@ -516,6 +520,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_shard.py": "lists the test files of a folder in tmp_path",
     "tests/test_tests_since.py": "reads run results with tests/_shard.py, which lists no folder for that",
     "tests/test_rollback_standalone.py": "lists the update backup folder of an install in tmp_path",
+    "tests/test_update_records_survive_a_cut_write.py": "loads scripts.rollback_update, whose listing reads the updates folder in tmp_path",
     "tests/test_update_watchdog.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_all_or_nothing.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_bugreport_email_redaction.py": "the report script lists home/logs, which is not tracked",

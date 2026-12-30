@@ -919,6 +919,8 @@ export const I18N_EN = {
   "coder.final.touched": "with changes in {files} after a failed test run: check that they are what you asked for",
   "coder.final.noneFailed": "the tests ran and none failed",
   "coder.final.notTested": "not tested: {why}",
+  "coder.final.taken": "but checks were removed or switched off in {files}",
+  "coder.final.takenAlone": "checks were removed or switched off in {files}",
   "coder.final.weaker.one": "but {files} was changed after it failed",
   "coder.final.weaker.other": "but {files} were changed after they failed",
   "coder.final.changed": "changed: {files}",
