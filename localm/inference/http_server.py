@@ -955,11 +955,10 @@ class _SwitchLease:
     async def take(self, loop, *, timeout: Optional[float] = None) -> None:
         """Take the lease of the current config's keys, once, waiting at most
         *timeout* seconds (default ``load_lease.LOAD_WAIT_TIMEOUT_S``); raises
-        ``LoadBusyError`` past it, HTTPException 409 when no chosen card is there. A take whose caller is cancelled while it
+        ``LoadBusyError`` past it. A take whose caller is cancelled while it
         waits releases the lease once the wait ends."""
         if self.keys is not None:
             return
-        from localm.inference.backends.base import ChosenCardMissingError
         purpose = f"loading {self.name}"
         fut = loop.run_in_executor(
             None, lambda: load_lease.acquire(load_lease.lease_keys(), purpose=purpose,
@@ -969,8 +968,6 @@ class _SwitchLease:
         except asyncio.CancelledError:
             fut.add_done_callback(_release_late_lease)
             raise
-        except ChosenCardMissingError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     async def try_take(self, loop) -> bool:
         """``take`` with a single attempt; False when another process holds
@@ -1035,8 +1032,18 @@ async def _switch_preflight(loop, name: str, engine, *, record: bool = True,
     ``OSError``) is recorded as a failed load and raised as the 503 a failed load
     raises. With *record* False (a model that is loaded already) any exception is
     raised as that 503 and recorded nowhere. An engine without ``preflight`` is
-    skipped. Reads no VRAM and takes no lease, so nothing is evicted, cancelled or
-    held for a refused model."""
+    skipped. A chosen graphics card that is missing (``Engine.require_card``) is
+    refused first with a 409 and recorded nowhere. Reads no VRAM and takes no lease,
+    so nothing is evicted, cancelled or held for a refused model."""
+    from localm.inference.backends.base import ChosenCardMissingError
+    require = getattr(engine, "require_card", None)
+    if callable(require):
+        try:
+            await loop.run_in_executor(None, require)
+        except ChosenCardMissingError as exc:
+            from localm import livefeed
+            livefeed.kick("load notice")
+            raise HTTPException(409, str(exc)) from exc
     run = getattr(engine, "preflight", None)
     if not callable(run):
         return
@@ -2915,7 +2922,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     explicit switch cancelled it or was selected before the load began, or a
     ``cancelled`` result for any other ``ModelLoadCancelled``. Raises
     HTTPException 503 with the backend's message when ``load()`` raises
-    RuntimeError.
+    RuntimeError, 409 for a chosen graphics card that is missing.
 
     Every load installs a new event on the engine, which may still hold the
     set event of an earlier superseded switch. See
@@ -2928,6 +2935,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     The load fingerprint the record is made under is computed off the event
     loop, before ``engine.load`` starts. Called inside an
     ``audit.request_privacy`` block, the load runs inside one too."""
+    from localm.inference.backends.base import ChosenCardMissingError
     global _switch_cancel, _switch_loading
     fingerprint = None
     cancel = threading.Event()
@@ -2949,6 +2957,8 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
         return {"status": "cancelled", "model": name, "reason": str(e)}
     except (LoadBusyError, HTTPException):
         raise
+    except ChosenCardMissingError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except RuntimeError as exc:
         raise _load_failure_http(name, exc, fingerprint) from exc
     except Exception as exc:

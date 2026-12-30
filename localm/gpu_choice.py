@@ -17,7 +17,7 @@ from typing import Callable, Optional
 from localm import config
 from localm.debuglog import logger
 
-_VISIBILITY = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER",
+_VISIBILITY = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
                "GGML_VK_VISIBLE_DEVICES", "ONEAPI_DEVICE_SELECTOR")
 
 _lock = threading.Lock()
@@ -36,7 +36,7 @@ def is_made() -> bool:
 
 
 def hidden_from_outside() -> bool:
-    """Whether the environment hides or orders the cards, so that the numbers are its own."""
+    """Whether the environment hides cards, so that the numbers are its own."""
     return any(os.environ.get(name) for name in _VISIBILITY)
 
 
@@ -49,21 +49,32 @@ def _state(cfg: dict) -> dict:
     return {}
 
 
-def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool) -> Optional[int]:
+def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool, namer: str) -> Optional[int]:
     """The number the chosen card *number* has among *cards* now, None when it is not there or cannot
-    be told from another. By its id where one was kept and the ids are known, else by its name."""
+    be told from another. By its id where one was kept and the ids are known: a UUID is the card, a slot
+    (``pci:``) is it with the same name, or with any name when another *namer* wrote the kept one. Else
+    by its name: from another namer the number stays, and an equal card that stood in its slot before is
+    another card."""
     name, ident = state["names"].get(str(number)), state["ids"].get(str(number))
     if not follow or (name is None and ident is None):
         return number if number in cards else None
-    if ident is not None and ids:
-        return next((n for n, i in ids.items() if i == ident), None)
-    same = [n for n, card in cards.items() if card == name]
+    renamed = state.get("namer", namer) != namer
+    if ident is not None and any(i[:4] == ident[:4] for i in ids.values()):
+        at = next((n for n, i in ids.items() if i == ident), None)
+        if not ident.startswith("pci:"):
+            return at
+        if at is not None:
+            return at if renamed or name is None or cards[at] == name else None
+    if renamed:
+        return number if number in cards else None
+    stood = state.get("slots") or []
+    same = [n for n, card in cards.items() if card == name and (ident is None or ids.get(n) not in stood)]
     return number if number in same else same[0] if len(same) == 1 else None
 
 
-def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None) -> None:
-    """Bring the choice in *cfg* and what is kept about it up to *cards* (``{number: name}``) and *ids*
-    (``{number: id}`` of those that have one). The number of a card that is not there stays when no
+def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = "") -> None:
+    """Bring the choice in *cfg* and what is kept about it up to *cards* (``{number: name}``), *ids*
+    (``{number: id}`` of those that have one) and *namer*, who gave the names. The number of a card that is not there stays when no
     other card has it, else it becomes one that no card has; its last number is the ``missing`` of its
     news. Two chosen numbers never become one."""
     ids = ids or {}
@@ -72,7 +83,7 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None) -> None:
     last = {x["number"]: x["missing"] for x in state["news"] if "missing" in x}
     places: dict = {}
     for n in chosen:
-        at = _place(n, cards, ids, state, follow)
+        at = _place(n, cards, ids, state, follow, namer)
         places[n] = None if at in places.values() else at
     free = max([*cards, *chosen], default=-1) + 1
     news, moved, names, kept_ids = [], {}, {}, {}
@@ -101,14 +112,16 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None) -> None:
         said = {x["number"] for x in news}
         news += [x for x in state["news"] if "missing" not in x and x["number"] not in said
                  and x["number"] in moved.values() and cards.get(x["number"]) == x["card"]]
-    cfg["gpu_choice"] = {**state, "news": news, "names": names, "ids": kept_ids}
+    cfg["gpu_choice"] = {**state, "news": news, "names": names, "ids": kept_ids, "namer": namer,
+                         "slots": sorted(i for i in ids.values() if i.startswith("pci:"))}
 
 
-def settle(cards_now: Callable[[], Optional[dict]], runtime: object, ids_now: Callable[[], dict] = dict) -> None:
+def settle(cards_now: Callable[[], Optional[dict]], runtime: object, ids_now: Callable[[], dict] = dict,
+           namer: str = "") -> None:
     """Compare the saved choice, if any, with the cards, once for the same choice and *runtime* (all
-    that says whether they can have changed); not where the environment hides or orders cards.
+    that says whether they can have changed); not where the environment hides cards.
     *cards_now* reads ``{number: name}``, None when the cards cannot be told now, *ids_now* the ids of
-    the cards that have one: ``{number: id}``. A failure is logged."""
+    the cards that have one: ``{number: id}``, *namer* who gives the names. A failure is logged."""
     global _settled
     try:
         with _lock:
@@ -120,9 +133,9 @@ def settle(cards_now: Callable[[], Optional[dict]], runtime: object, ids_now: Ca
                 return
             known = {n: i for n, i in ids_now().items() if n in cards}
             after = copy.deepcopy(cfg)
-            _compare(after, cards, known)
+            _compare(after, cards, known, namer)
             if after != cfg:
-                cfg = config.update_config(lambda now: _compare(now, cards, known))
+                cfg = config.update_config(lambda now: _compare(now, cards, known, namer))
                 for text in map(sentence, unseen(cfg)):
                     logger.info("%s", text)
             _settled = (_chosen(cfg), cfg.get("gpu_choice_follows"), runtime)
@@ -171,12 +184,12 @@ def sentence(news: dict) -> str:
 
 
 def unseen(cfg: Optional[dict] = None) -> list:
-    """The news the page still shows: until they were read, and for as long as every card that counts is
-    missing."""
+    """The news the page still shows about the cards that are chosen: until they were read, and for as
+    long as every card that counts is missing."""
     cfg = cfg or config.load_config()
-    state = _state(cfg)
+    state, chosen = _state(cfg), _chosen(cfg)
     if not state.get("seen"):
-        return state.get("news", [])
+        return [x for x in state.get("news", []) if x["number"] in chosen]
     gone, every = missing(cfg)
     return gone if every else []
 

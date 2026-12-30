@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What the terminal says about chosen graphics cards that changed or are missing."""
 
-from localm import discover, gpu_choice
+from localm import discover
 
 
 def commands() -> str:
-    """The commands that choose another card or all of them, for the setting the choice stands in; ""
+    """The commands that choose another card or all of them, for the settings the choice stands in; ""
     while one of the chosen cards is there."""
     from localm.config import load_config
-    cfg = load_config()
-    if not gpu_choice.missing(cfg)[1]:
+    if not discover.missing_cards():
         return ""
-    key = "gpu_split_indices" if cfg.get("gpu_split_indices") else "main_gpu_index"
-    return (f"Use another card: localm config {key} <number> (localm gpus lists them). "
-            f'Use all cards: localm config {key} ""')
+    cfg = load_config()
+    keys = [k for k in ("gpu_split_indices", "main_gpu_index") if cfg.get(k) not in (None, [])]
+    return (f"Use another card: localm config {keys[0]} <number> (localm gpus lists them). "
+            "Use all cards: " + " and ".join(f'localm config {k} ""' for k in keys))
 
 
 def lines() -> list:

@@ -13,6 +13,7 @@ import { currentLanguage, hasKey, onLanguageReload, t, tn } from "./i18n.js";
 import { NOT_ASKED, mayDo, partsText } from "./remedies.js";
 
 const POLL_MS = 2000;
+const IDLE_MS = 30000;
 // The mark of this tab that a setup was asked for here and its end was not told yet.
 const ASKED = "localm.setupCard.restart";
 
@@ -25,8 +26,8 @@ export function onSetupCard(draw) {
   _drawers.add(draw);
 }
 
-/** Read the state and show it; again soon while a setup runs or the server still looks,
- *  unless the tab is hidden or the page locked. A read that fails keeps what is shown. */
+/** Read the state and show it; again soon while a setup runs or the server still looks, else
+ *  after a while, unless the tab is hidden or the page locked. A read that fails keeps what is shown. */
 export async function pollSetupCard() {
   clearTimeout(_timer);
   let next = null;
@@ -43,8 +44,10 @@ export async function pollSetupCard() {
     }
     _sayDone();
   }
-  if (_setup && (_setup.running || !_setup.judged || _setup.exchanging || _setup.comparing) && !document.hidden
-      && !window.__localmLocked) _timer = setTimeout(pollSetupCard, POLL_MS);
+  if (_setup && !document.hidden && !window.__localmLocked) {
+    const soon = _setup.running || !_setup.judged || _setup.exchanging || _setup.comparing;
+    _timer = setTimeout(pollSetupCard, soon ? POLL_MS : IDLE_MS);
+  }
 }
 
 /** All that is drawn of the state, as text, but for the last lines of the setup's output,

@@ -406,6 +406,7 @@ class HFReranker:
         this reranker is no longer the resident one."""
         from localm.inference import load_lease
         from localm.inference.engine import _LOAD_LOCK
+        load_lease.require_card(on_cpu=getattr(self, "device", None) == "cpu", llama=False)
         with load_lease.held(load_lease.lease_keys(device=getattr(self, "device", None)),
                              purpose="restarting a reranker"), \
                 load_lease.bounded(_LOAD_LOCK, what="restarting a reranker"):
@@ -523,6 +524,7 @@ def _get_resident(path: str, purpose: str):
         if _RERANKER is not None and _RERANKER_KEY == key:
             return _RERANKER
     from localm.inference import load_lease
+    load_lease.require_card(on_cpu=emb._explicit_embedder_gpu_layers(load_config()) == 0, llama=not hf_folder)
     lease = load_lease.acquire(
         load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
         purpose="loading a reranker")
