@@ -409,6 +409,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                         "applied_gpu_split", None)
         if split:
             out["active_gpu_split"] = split
+        else:
+            card = await loop.run_in_executor(get_plugin_executor(), _hs.loaded_card, current)
+            if card is not None:
+                out["active_gpu"] = card
         return out
 
     @app.post("/api/models/scan", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])

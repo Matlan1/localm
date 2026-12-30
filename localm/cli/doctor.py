@@ -171,10 +171,10 @@ def _check_gpu_driver() -> bool:
                 f"(exit {r.returncode}): {escape(said.splitlines()[0])}")
             continue
         if out:
-            # `first_line` is hardware/driver text reported by
-            # nvidia-smi/rocm-smi, so it is escaped.
-            first_line = out.splitlines()[0]
-            console.print(f"  {_OK_SYM}  {label} GPU: {escape(first_line)}")
+            # nvidia-smi prints one line per card, rocm-smi a report. Both are
+            # hardware/driver text, so they are escaped.
+            for line in out.splitlines() if tool == "nvidia-smi" else out.splitlines()[:1]:
+                console.print(f"  {_OK_SYM}  {label} GPU: {escape(line)}")
             return True
     return _check_linux_driver_cards()
 

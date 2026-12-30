@@ -58,14 +58,15 @@ def _band(used, total) -> Optional[str]:
 def display_key(stats: dict) -> tuple:
     """The part of *stats* the status bar shows: CPU and GPU percent as whole
     numbers, RAM and VRAM as GB to one decimal, and the VRAM fullness band, for
-    the board and for each card of a multi-card board. Two readings with an
+    the board and for each card of a multi-card board, with its name and load. Two readings with an
     equal key render identically, so only a change of key is worth a frame."""
     cpu = stats.get("cpu") or {}
     ram = stats.get("ram") or {}
     gpu = stats.get("gpu") or {}
     vram = stats.get("vram") or {}
     devices = tuple(
-        (d.get("index"), _gib(d.get("used")), _gib(d.get("total")),
+        (d.get("index"), d.get("name"), _round_half_up(d.get("gpu_percent")),
+         _gib(d.get("used")), _gib(d.get("total")),
          _band(d.get("used"), d.get("total")))
         for d in (vram.get("devices") or ()) if isinstance(d, dict))
     return (

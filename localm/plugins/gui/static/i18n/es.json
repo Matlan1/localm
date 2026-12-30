@@ -2808,6 +2808,7 @@
   "sidebar.hw.gbTotal": "{gb} GB en total",
   "sidebar.hw.vramGbTotal": "VRAM {gb} GB en total",
   "sidebar.split.line": "Reparto: {parts}",
+  "sidebar.split.one": "En {card}",
   "sidebar.split.lineAuto": "Reparto: {parts} (según la memoria gráfica libre)",
   "sidebar.split.linePinned": "Reparto: {parts} (fijado)",
   "sidebar.split.lineEqual": "Reparto: {parts} (a partes iguales)",
