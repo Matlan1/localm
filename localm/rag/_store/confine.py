@@ -62,14 +62,14 @@ def is_own_secret(path) -> bool:
     """Whether *path* is one of localm's own files with keys, settings or jobs in its
     data folder (``models_folder.is_secret_entry``), or lies in the folder of a
     running update, which holds copies of them."""
-    from localm import updater
     from localm.config import home_dir
     from localm.models_folder import is_secret_entry
+    from localm.runtime_location import install_root
     from localm.update_mechanism import mover
     rel = below(path, home_dir())
     if rel and is_secret_entry(rel):
         return True
-    return bool(below(path, updater.repo_root() / mover.FOLDER))
+    return bool(below(path, install_root() / mover.FOLDER))
 
 
 def in_index_dir(p) -> bool:

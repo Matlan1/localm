@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from localm import updater
+from localm import runtime_location, updater
 from localm.rag.store import ConfinementError, confine_index_path, indexing_policy
 from localm.update_mechanism import mover
 
@@ -21,7 +21,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cfg, "CONFIG_FILE", data / "config.json")
     install = tmp_path / "install"
     install.mkdir()
-    monkeypatch.setattr(updater, "repo_root", lambda: install)
+    monkeypatch.setattr(runtime_location, "install_root", lambda: install)
     return data
 
 
