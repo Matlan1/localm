@@ -994,6 +994,7 @@ class _LoopMixin:
                         summarise: bool = True) -> bool: ...
 
         _loose_answers: dict
+        _checks_declined: dict[str, str]
         _loose_unasked: dict
         _loose_refused: set
         _refused_quotations: list
@@ -1263,6 +1264,7 @@ class _LoopMixin:
             raise FileNotFoundError(f"The project folder is no longer there: {self.cwd}")
         order, last = self._no_run_order, (self._run_end, self._broke_off)
         self._no_run_order, self._only_tests, self._checks_refused = Order(), True, False
+        self._checks_declined = {}
         try:
             return self._with_kept_report(self._loop(interactive=interactive, again=True))
         except Exception:
@@ -1454,6 +1456,7 @@ class _LoopMixin:
         if self.parent is None:
             self._look_at_list(begin=True)
         self._checks_refused = self._hooks_left_out = False
+        self._checks_declined = {}
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
@@ -2990,7 +2993,8 @@ class _LoopMixin:
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
-            if project_checks.verify_declined(self) or self._root_agent()._refused_tests:
+            if (project_checks.verify_declined(self) or self._root_agent()._refused_tests
+                    or ("tests" if self.verify_cmd is None else "verify") in self._checks_declined):
                 how = "re-read the changed files to check for mistakes"
             elif self.verify_cmd is not None:
                 from ..verify import command_text
@@ -3005,6 +3009,8 @@ class _LoopMixin:
                 f"[self-verification] You changed code files ({files}) "
                 "but have not verified them. Before giving your final "
                 f"answer: {how}. Then give your final answer."
+                + "".join(f" The project's own check ({check}) did not run because {why}."
+                          for check, why in self._checks_declined.items() if ": " in why)
             )
             if interactive:
                 print_info(

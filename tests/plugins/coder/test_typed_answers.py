@@ -192,3 +192,94 @@ def test_a_note_on_the_page_is_kept_as_the_persons_and_is_no_new_task():
         {"type": "user", "text": "Plan it."}, {"type": "user", "text": "keep the name", "answer": True}]
     short = kept_page.kept(events, limit=430)
     assert [e.get("text") for e in short if e["type"] == "user"][0] == "Plan it."
+
+
+@pytest.mark.parametrize("typed,said", [("n: the formatter breaks my tables", ["the formatter breaks my tables"]), ("n", []), ("y", [])])
+def test_a_reason_at_the_question_about_a_hook(tmp_path, logs, monkeypatch, typed, said):  # noqa: F811
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.tools import ToolResult
+    _typing(monkeypatch, typed)
+    agent = _made(tmp_path / "p", [_xml("read_file", path="a.txt"), "Noted."])
+    (tmp_path / "p" / "a.txt").write_text("a", encoding="utf-8")
+    spec = SimpleNamespace(label="format", command_text=lambda limit=None: "python fmt.py")
+    monkeypatch.setattr(agent, "_hook_run_gate", lambda *_a, **_k: "ask")
+
+    def hooks(_call, interactive):
+        why = agent._hook_permit(interactive)(spec)
+        return ToolResult.error(f"blocked: {why}") if why else None
+    monkeypatch.setattr(agent, "_run_pre_tool_hooks", hooks)
+    agent.chat("Read a.txt.")
+    assert _logged(logs, "user") == ["Read a.txt.", *said] == _recap(agent._messages)
+    told = str(agent._messages[2]["content"])
+    assert ("declined to run it: the formatter breaks my tables" in told) == bool(said) and ("declined" in told) == (typed != "y")
+    assert display.consume_reject_reason() == ""
+
+
+@pytest.mark.parametrize("options,asked", [([str(n) for n in range(10)], False), ([{"label": "no"}], False), (7, False),
+                                           (["red", "blue"], True), ("red\nblue", True), (None, True)])
+def test_a_question_that_was_refused_does_not_stand_as_asked(tmp_path, monkeypatch, options, asked):
+    _typing(monkeypatch, "red")
+    agent = _made(tmp_path / "p", [_ask("Which colour?", **({} if options is None else {"options": options})), "Noted."])
+    agent.chat("Paint it.")
+    told = str(agent._messages[2]["content"])
+    refused = "ask_user 'options' must be" in told or "ask_user takes at most" in told
+    assert refused != asked
+    assert ("Which colour?" in str(recap_rows(agent._messages, set()))) is asked
+    [line] = [ln for ln in _transcript(agent, tmp_path).splitlines() if "`ask_user`" in ln]
+    assert line == ("  - `ask_user` Which colour?" if asked else "  - `ask_user` `Which colour?`")
+
+
+@pytest.mark.parametrize("typed,said", [("n: too slow", ["too slow"]), ("n", []), ("y", [])])
+def test_a_reason_at_a_hook_after_a_change_is_in_the_result_of_the_step(tmp_path, logs, monkeypatch, typed, said):  # noqa: F811
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.hooks import PostHookReport
+    _typing(monkeypatch, typed)
+    agent = _made(tmp_path / "p", [_xml("read_file", path="a.txt"), "Noted."])
+    (tmp_path / "p" / "a.txt").write_text("this is too slow", encoding="utf-8")
+    monkeypatch.setattr(agent, "_hook_run_gate", lambda *_a, **_k: "ask")
+    spec = SimpleNamespace(label="format", command_text=lambda limit=None: "python fmt.py")
+
+    class Hooks:
+        trusted = True
+        project_dir = tmp_path / "p"
+        loaded_cwd = None
+
+        def run_post(self, tool, args, cwd, *, permit, **_kwargs):
+            why, report = permit(spec), PostHookReport()
+            report.warnings += [f"The project's format (python fmt.py) after {tool} did not run because {why}."] if why else []
+            return report
+    monkeypatch.setattr(agent, "_hooks_for", lambda event, tool: Hooks() if event == "post_tool_use" else None)
+    agent.chat("Read a.txt.")
+    told = str(agent._messages[2]["content"])
+    assert ("did not run because the user declined to run it: too slow." in told) == bool(said)
+    assert ("declined" in told) == bool(said) and _logged(logs, "user") == ["Read a.txt.", *said] == _recap(agent._messages)
+
+
+_VERIFY = ["python", "-c", "pass"]
+
+
+@pytest.mark.parametrize("typed,verify,states,again,told", [
+    ("n: too slow", _VERIFY, {"verify": "each"}, False, "verify"), ("n", _VERIFY, {"verify": "each"}, False, ""),
+    ("n: too slow", None, {"tests": "each"}, False, "tests"),
+    ("n: too slow", _VERIFY, {"lint": "each", "verify": "nobody"}, True, "lint"), ("n", None, {"lint": "each"}, True, ""),
+    ("n", _VERIFY, {"verify": "nobody"}, True, ""), ("n", _VERIFY, {"verify": "unreadable"}, True, ""),
+])
+def test_only_a_check_the_person_said_no_to_is_not_asked_for_again(tmp_path, logs, monkeypatch, typed, verify, states, again, told):  # noqa: F811
+    from localm.plugins.coder import project_checks
+    _typing(monkeypatch, typed)
+    agent = _made(tmp_path / "p", [_xml("write_file", path="b.py", content="x = 1\n"), "Done.", "Read it again."],
+                  verify_cmd=verify, self_verify=True)
+    (tmp_path / "p" / "test_b.py").write_text("def test_b(): pass\n", encoding="utf-8")
+    (tmp_path / "p" / "pyproject.toml").write_text("[tool.ruff]\n", encoding="utf-8")
+    monkeypatch.setattr(project_checks, "stand", lambda agent, check, *_a, **_k: (states.get(check, "nobody"), "broken"))
+    monkeypatch.setattr(agent, "_hook_run_gate", lambda *_a, **_k: "ask")
+    agent.chat("Write b.py.")
+    [nudge] = [str(m["content"]) for m in agent._messages if str(m["content"]).startswith("[self-verification]")]
+    assert ("re-read the changed files" not in nudge) == again == (("python -c" if verify else "run_tests") in nudge)
+    assert nudge.partition("Then give your final answer.")[2] == (
+        f" The project's own check ({told}) did not run because the user declined to run it: too slow." if told else "")
+    assert _logged(logs, "user") == ["Write b.py.", *(["too slow"] if told else [])]
+    agent._start_run_record()
+    assert agent._checks_declined == {}

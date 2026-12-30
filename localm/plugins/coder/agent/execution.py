@@ -549,6 +549,9 @@ class _SessionFilter:
         return "\n[LocaLM's data folder is not part of this session, left out]"
 
 
+_DECLINED = "the user declined to run it"
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -621,6 +624,7 @@ class _ExecutionMixin:
         def _look_at_files(self, ran: bool = False) -> bool: ...
         _answered_with_example: set
         _loose_answers: dict
+        _checks_declined: dict[str, str]
         _always: set[tuple]
         _project_confirm: frozenset
         _lists_lock: Any
@@ -3116,7 +3120,9 @@ class _ExecutionMixin:
                 return prompt_end_phrase(ended)
             if consume_unanswered():
                 return "nobody answered the approval request before it timed out"
-            return "the user declined to run it"
+            if said := consume_reject_reason():
+                self.note_answer(said)
+            return _DECLINED + (f": {said}" if said else "")
         return _permit
 
     def _stopped_by_switch(self, call: ToolCall, tool_def, interactive: bool) -> Optional[ToolResult]:
@@ -3146,6 +3152,8 @@ class _ExecutionMixin:
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         refused = refusal(self, check, label, interactive)
+        if refused and refused.startswith(_DECLINED):
+            self._checks_declined[check] = refused
         # The switch may have been turned on while that asked.
         return NoRunOrder(self.says_no()) if refused is None and self.run_nothing else refused
 
@@ -3251,11 +3259,12 @@ class _ExecutionMixin:
         for said in self._hook_objections.take(report, call.name, files, bool(wrote or not files)):
             self._emit("info", text=said)
             _agent.print_warning(said, to_stderr=not interactive)
-        if not report.feedback:
+        declined = [w for w in report.warnings if f"{_DECLINED}: " in w]      # with a reason for the model
+        if not report.feedback and not declined:
             return result
         from dataclasses import replace
         from localm.textguard import compose, untrusted_span
-        parts: list = [result.output]
+        parts: list = [result.output, *(part for text in declined for part in ("\n\n", untrusted_span(text)))]
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)

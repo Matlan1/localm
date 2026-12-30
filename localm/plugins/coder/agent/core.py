@@ -511,6 +511,7 @@ class Agent(
         self._last_test_run: Optional[dict] = None
         self._tests_not_begun = ""         # why the last test command began no test
         self._checks_refused = False       # a check of the project was not allowed to run
+        self._checks_declined: dict[str, str] = {}      # the checks the person said no to in this task, with that as a sentence part
         self._no_run_order = ""            # run_end.no_run_order of the request
         self._broke_off = ""               # why the run stopped before its end
         self._review_partial = ""          # what the newest review did not read
