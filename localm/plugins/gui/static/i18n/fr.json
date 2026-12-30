@@ -2878,6 +2878,7 @@
   "jobs.noRunsHint": "Cette tâche ne s'est pas encore exécutée - lancez-la avec Exécuter maintenant.",
   "jobs.noDetail": "(erreur, sans détail)",
   "jobs.noOutput": "(aucune sortie)",
+  "jobs.noWebRight": "Répondu sans le web : la clé de cette tâche ne peut pas l'utiliser",
   "jobs.answeredBy": "Répondu par {model}",
   "jobs.resultsFailed": "Impossible de charger les résultats",
   "jobs.namePlaceholder": "Résumé de la nuit",

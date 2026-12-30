@@ -78,6 +78,9 @@ SECRET_ENTRIES: tuple[tuple[str, str], ...] = (
     ("coder-schedule-choices.json", "localm's answers for the coder's scheduled jobs"),
 )
 
+#: How the path of the copy of the data begins that a downgrade leaves (``updater``).
+_DATA_COPIES = "updates/data-before-"
+
 # Files only a data folder localm has used holds.
 _USED = ("registry.json", "registry.json.bak", DATA_MARKER)
 # Names the system puts into a folder by itself, in lower case.
@@ -103,10 +106,10 @@ def is_data_entry(name: str) -> bool:
 
 def is_secret_entry(rel: str) -> bool:
     """Whether *rel*, a path below a data folder with either slash, is an entry of
-    SECRET_ENTRIES, lies in one, or is a copy localm writes beside such a file
-    (.bak, .tmp)."""
+    SECRET_ENTRIES, lies in one, is a copy localm writes beside such a file
+    (.bak, .tmp), or lies in the data copy made before a downgrade."""
     low = rel.replace("\\", "/").lower()
-    return any(low == name or low.startswith(name + "/")
+    return low.startswith(_DATA_COPIES) or any(low == name or low.startswith(name + "/")
                or "." in name and low.startswith(name + ".") for name, _ in SECRET_ENTRIES)
 
 

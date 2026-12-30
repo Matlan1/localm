@@ -114,6 +114,10 @@ class RunStopped(Cancelled):
         self.text = text
 
 
+class ResultsKept(OSError):
+    """A job's saved results could not be deleted, so the job was not removed."""
+
+
 @dataclass
 class Job:
     """A scheduled recurring task definition.
@@ -545,21 +549,28 @@ class JobStore:
         return job
 
     def remove(self, job_id: str) -> bool:
-        """Delete a job def and its results dir. Returns True if it existed."""
+        """Delete a job's results dir and then its def. Returns True if it existed.
+
+        Raises :class:`ResultsKept` when the results cannot be deleted; the job
+        stays then, with whatever results are left."""
         with self._locked():
             jobs, extras = self._load()
             if job_id not in jobs:
                 return False
+            import shutil
+            try:
+                folder = self._result_dir(job_id)
+            except ValueError:
+                folder = None        # an id that names no folder has no results
+            if folder is not None and folder.is_dir():
+                try:
+                    shutil.rmtree(folder)
+                except OSError as e:
+                    raise ResultsKept(
+                        f"The job was not removed: its saved results could not be deleted "
+                        f"({e.filename or folder}: {e.strerror or e}).") from e
             del jobs[job_id]
             self._write_all(jobs, extras)
-        # Best-effort: drop the job's results too (confined to the jobs dir).
-        try:
-            import shutil
-            d = self._result_dir(job_id)
-            if d.is_dir():
-                shutil.rmtree(d)
-        except (OSError, ValueError):
-            pass
         return True
 
     # ---- results -----------------------------------------------------------
