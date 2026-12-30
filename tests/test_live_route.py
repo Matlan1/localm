@@ -674,6 +674,8 @@ def test_a_restart_step_reaches_an_open_tab_at_once(app, server, monkeypatch):
         assert r.wait_for(lambda: r.frames("restart"), timeout=3)
         frame = r.frames("restart")[0][1]
         assert (frame["step"], frame["instance_id"]) == ("parts", "abc")
+        from localm.plugins.gui.routes import live
+        assert frame["version"] == live._STARTED_AS == live.read_version()
     finally:
         hs.restart_step = None
         r.close(expect_drop=True)

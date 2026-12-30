@@ -29,6 +29,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 
 import localm.plugins.gui.web as _web
 from localm import livefeed, portmux
+from localm._version import read_version
 from localm.executor import get_plugin_executor
 from localm.inference import http_server, load_notices
 from localm.inference.http_server import _require_auth, require_auth_again
@@ -68,6 +69,10 @@ def make_sampler():
             return sysstats.cached_stats()
 
     return sample
+
+
+# The version this process started as, read where /whoami reads it.
+_STARTED_AS = read_version()
 
 
 def register(app: FastAPI, ctx) -> None:
@@ -116,7 +121,7 @@ def register(app: FastAPI, ctx) -> None:
                             yield _frame({
                                 "type": "restart", "step": step,
                                 "instance_id": getattr(request.app.state, "instance_id", None),
-                                "version": http_server._LOCALM_VERSION})
+                                "version": _STARTED_AS})
                     if stopping:
                         return
                     if loop.time() - last_auth >= AUTH_RECHECK_S:

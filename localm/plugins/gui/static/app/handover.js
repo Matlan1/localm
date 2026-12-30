@@ -28,14 +28,14 @@ const _KEPT_MS = 5 * 60 * 1000;      // how long the server keeps an entry
 
 // Fields outside the settings, the chat and the boxes that the person filled.
 const _typed = new Set();
-let _mediaChanged = false;
+let _mediaTouched = false;
 
 // Only what the person did counts, not events the page sends itself.
 function _noteChange(e) {
   const node = e.target;
   if (!e.isTrusted || !node.matches || !node.matches("input, textarea, select")) return;
   if (node.id === "chat-input" || _BOXES.includes(node.id) || /search|filter|query|cmdk|^key-gate/i.test(node.id)) return;
-  if (node.closest(_MEDIA_VIEWS)) { _mediaChanged = true; return; }
+  if (node.closest(_MEDIA_VIEWS)) { _mediaTouched = true; return; }
   if (node.closest("#view-settings, #params")) return;
   if (node.matches(_TEXT_FIELDS)) _typed.add(node);
 }
@@ -45,7 +45,7 @@ document.addEventListener("change", _noteChange, true);
 /** Whether this tab holds something a reload would lose and no hand-over carries. */
 export function wouldLose() {
   if (pageHolds.some((holds) => holds())) return true;
-  if (_mediaChanged) return true;
+  if (_mediaTouched) return true;
   if (_UNSAVED_BOXES.some((id) => $(id) && $(id).value.trim())) return true;
   for (const node of _typed) {
     if (!node.isConnected) continue;
@@ -82,7 +82,7 @@ async function _handOver() {
 }
 
 let _restoring = null;
-let _leaving = null;
+let _reloading = null;
 
 /** Load the page anew, keeping what only this tab holds. Resolves false when the
  *  page stays as it is: it holds something that cannot be kept, the server did
@@ -90,7 +90,7 @@ let _leaving = null;
  *  offline cache and its worker first, for another version of LocaLM; *go*
  *  starts the reload in place of location.reload(). */
 export function reloadKeeping({ fresh = false, go } = {}) {
-  if (!_leaving) {
+  if (!_reloading) {
     const leave = async () => {
       await _restoring;
       if (wouldLose()) return false;
@@ -101,9 +101,9 @@ export function reloadKeeping({ fresh = false, go } = {}) {
         return true;
       }, go);
     };
-    _leaving = leave().then((gone) => { if (!gone) _leaving = null; return gone; });
+    _reloading = leave().then((gone) => { if (!gone) _reloading = null; return gone; });
   }
-  return _leaving;
+  return _reloading;
 }
 window.reloadKeeping = reloadKeeping;     // index.html: a new service worker took over
 

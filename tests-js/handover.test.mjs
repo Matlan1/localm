@@ -400,3 +400,20 @@ test("a new service worker reloads a tab only through the hand-over", () => {
   const handler = read("index.html").split('addEventListener("controllerchange"')[1].split("});\n    window.addEventListener")[0];
   assert.match(handler, /window\.reloadKeeping\(\{ go: go \}\)/);
 });
+
+test("the tab that asked takes the old version from the step frame", async () => {
+  const server = keeper();
+  const window = await page(server);
+  typeIn(window, "img-prompt", "a fox");
+  const poll = { fn: null };
+  window.setInterval = (fn) => { poll.fn = fn; return 42; };
+  window.clearInterval = () => {};
+  server.who = { instance_id: "new-proc", version: "1.0.1" };
+  window.onServerUnreachable({ priorInstanceId: "old-proc", wait: null });
+  window.onRestartStep({ type: "restart", step: "restart", instance_id: "old-proc", version: "1.0.0" });
+  await poll.fn();
+  await settle(80);
+
+  assert.equal(server.posted.length, 1);
+  assert.equal(window.__dropped, 1);
+});

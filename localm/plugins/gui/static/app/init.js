@@ -659,11 +659,14 @@ async function _seeRestartWaiting(res) {
 // *reason* "shutdown" says the server was shut down on request: the overlay
 // says so, offers no key reset and does not poll; every later call on this page
 // keeps that overlay.
+let _versionBefore = null;   // the version of the server that restarts
+
 export function onServerUnreachable(opts) {
   window.__localmLocked = true;
   setLanguageReloadOpen(false);
   const app = $("app");
   if (app) app.style.display = "none";
+  if (opts && opts.version) _versionBefore = opts.version;
   const gate = $("key-gate");
   if (gate) gate.style.display = "none";   // a connectivity problem, not a key one
   if (opts && opts.reason === "shutdown") _shutdownRequested = true;
@@ -690,14 +693,14 @@ export function onServerUnreachable(opts) {
   _knownOfRestart = _knownSentences(opts && opts.wait);
   _restartStep = (opts && opts.step) || null;
   _onlyHeard = !!(opts && opts.heard);
-  let priorVersion = opts && opts.version;
+  _versionBefore = (opts && opts.version) || null;
   let newVersion = null;
   let silentSince = 0;
   _sayNote(_restartStep ? _runningSentence() : "");
   const done = () => {
     clearInterval(_reconnectTimer);
     _reconnectTimer = null;
-    const changed = !!(priorVersion && newVersion && newVersion !== priorVersion);
+    const changed = !!(_versionBefore && newVersion && newVersion !== _versionBefore);
     if (!_onlyHeard) _serverBack(changed);     // back up -> clean boot handles 200/401
     else if (changed) _loadNewVersion();
     else _showPageAgain();
@@ -737,7 +740,7 @@ export function onServerUnreachable(opts) {
       silentSince = 0;
       if (who.instance_id) {
         if (who.instance_id === priorInstanceId) {          // still the OLD process - keep waiting
-          priorVersion = priorVersion || who.version;
+          _versionBefore = _versionBefore || who.version;
           if (who.restart_waiting) {
             idlePolls = 0;
             _restartStep = null;
