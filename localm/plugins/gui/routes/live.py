@@ -29,6 +29,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 
 import localm.plugins.gui.web as _web
 from localm import livefeed, portmux
+from localm._version import read_version
 from localm.executor import get_plugin_executor
 from localm.inference import http_server, load_notices
 from localm.inference.http_server import _require_auth, require_auth_again
@@ -70,6 +71,10 @@ def make_sampler():
     return sample
 
 
+# The version this process started as, read where /whoami reads it.
+_STARTED_AS = read_version()
+
+
 def register(app: FastAPI, ctx) -> None:
     feed = livefeed.LiveFeed(make_sampler(), interval_s=livefeed.INTERVAL_S,
                              follow_ups_s=livefeed.FOLLOW_UPS_S)
@@ -87,8 +92,8 @@ def register(app: FastAPI, ctx) -> None:
         the list has a row (running or recently finished) so the ages the client
         shows, computed against the ``now`` of the latest frame, stay current.
 
-        A ``restart`` frame carries ``step`` (``http_server.restart_step``) and
-        this server's ``instance_id``, on connect while a step is set and at each
+        A ``restart`` frame carries ``step`` (``http_server.restart_step``), this
+        server's ``instance_id`` and the ``version`` it runs, on connect while a step is set and at each
         new one.
 
         The stream ends when the server is asked to stop, after a ``restart``
@@ -115,7 +120,8 @@ def register(app: FastAPI, ctx) -> None:
                             last_sent = loop.time()
                             yield _frame({
                                 "type": "restart", "step": step,
-                                "instance_id": getattr(request.app.state, "instance_id", None)})
+                                "instance_id": getattr(request.app.state, "instance_id", None),
+                                "version": _STARTED_AS})
                     if stopping:
                         return
                     if loop.time() - last_auth >= AUTH_RECHECK_S:

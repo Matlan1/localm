@@ -848,6 +848,8 @@ def attach_gui(
     _routes_share.register(app, ctx)
     from .routes import uploads as _routes_uploads
     _routes_uploads.register(app, ctx)
+    from .routes import handover as _routes_handover
+    _routes_handover.register(app, ctx)
     from .routes import comfy as _routes_comfy
     _routes_comfy.register(app, ctx)
     from .routes import runtime as _routes_runtime
