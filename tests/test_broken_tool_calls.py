@@ -98,7 +98,7 @@ def test_the_way_out_keeps_keys_numbers_and_choices():
 def test_a_tool_with_one_parameter_lets_a_comma_after_the_quote_out():
     _strict, out = grammars([ONE])
     head = HEAD.replace("run", "one")
-    assert begins(out, head + 'a,b".split(",")')
+    assert begins(out, head + 'x.split(",")')
     assert out.accepts(head + "ls" + END)
 
 

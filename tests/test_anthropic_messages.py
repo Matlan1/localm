@@ -621,9 +621,8 @@ _HOSTILE_DOCS = pytest.mark.parametrize(
 
 
 @_HOSTILE_DOCS
-def test_a_hostile_tool_call_argument_string_becomes_an_empty_input(doc):
-    block = A._tool_use_block({"id": "c", "function": {"name": "f", "arguments": doc}})
-    assert block["input"] == {} and block["name"] == "f"
+def test_a_hostile_tool_call_argument_string_makes_no_tool_use(doc):
+    assert A._tool_use_block({"id": "c", "function": {"name": "f", "arguments": doc}}) is None
 
 
 @_HOSTILE_DOCS
