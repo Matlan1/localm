@@ -315,6 +315,8 @@ class HFReranker:
 
     # Set by stop(): no request starts or restarts the worker afterwards.
     _stopped: bool = False
+    # The cards chosen when it was loaded (card_use.choice), None on the CPU.
+    loaded_choice: Optional[tuple] = None
 
     def __init__(self, path: str, device: Optional[str] = None) -> None:
         from localm.inference.backends.hf import HFBackend
@@ -461,12 +463,16 @@ def _busy(model) -> bool:
     return (isinstance(active, int) and active > 0) or _RESIDENT_REQUESTS > 0
 
 
-def _resident_is(key: tuple) -> bool:
-    """Whether the resident model is the one of *key* and is used as it is: no other graphics cards
-    were chosen since it was loaded (``card_use.moved``), or a request holds it. Call with _LOCK held."""
+def _resident(key: tuple):
+    """The resident model when it is the one of *key* and is used as it is: no other graphics cards
+    were chosen since it was loaded (``card_use.moved``), or a request holds it; else None. Call with
+    _LOCK held."""
     from localm import card_use
-    return (_RERANKER is not None and _RERANKER_KEY == key
-            and (_busy(_RERANKER) or not card_use.moved(getattr(_RERANKER, "loaded_choice", None))))
+    if _RERANKER is None or _RERANKER_KEY != key:
+        return None
+    if _busy(_RERANKER) or not card_use.moved(getattr(_RERANKER, "loaded_choice", None)):
+        return _RERANKER
+    return None
 
 
 def _release_failed(failed, reason: str) -> None:
@@ -520,8 +526,8 @@ def _get_resident(path: str, purpose: str):
     file_key = _file_key(path)
     key = (file_key, purpose)
     with _LOCK:
-        if _resident_is(key):
-            return _RERANKER
+        if (kept := _resident(key)) is not None:
+            return kept
         failed = _latched_failure(file_key)
         if failed is not None:
             raise RerankerUnavailableError(failed)
@@ -529,8 +535,8 @@ def _get_resident(path: str, purpose: str):
         while (_RERANKER is not None and _RERANKER_KEY != key and _RESIDENT_REQUESTS > 0
                and time.monotonic() < deadline):
             _IDLE.wait(timeout=max(0.0, deadline - time.monotonic()))
-        if _resident_is(key):
-            return _RERANKER
+        if (kept := _resident(key)) is not None:
+            return kept
     from localm.inference import load_lease
     lease = load_lease.acquire(
         load_lease.lease_keys(n_gpu_layers=emb._explicit_embedder_gpu_layers(load_config())),
@@ -567,8 +573,8 @@ def _get_resident(path: str, purpose: str):
         from localm.inference.engine import _LOAD_LOCK
         with load_lease.bounded(_LOAD_LOCK, what="loading a reranker"):
             with _LOCK:
-                if _resident_is(key):
-                    return _RERANKER
+                if (kept := _resident(key)) is not None:
+                    return kept
                 failed = _latched_failure(file_key)
                 if failed is not None:
                     raise RerankerUnavailableError(failed)

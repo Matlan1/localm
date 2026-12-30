@@ -1180,7 +1180,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
         heal_budget = heal_probe = None
         resident = _engines.get(name)
         moving = _is_reusable(resident) and _cards_moved(resident, own_pins)
-        if moving and await lease.try_take(loop):
+        if resident is not None and moving and await lease.try_take(loop):
             heal_budget = await loop.run_in_executor(None, _switch_load_budget, name)
             if heal_budget is not None:
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)

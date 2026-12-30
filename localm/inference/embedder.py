@@ -1574,6 +1574,8 @@ class IsolatedEmbedder(VramSizingMixin):
     # set by get_embedder. get_embedder compares it with the config on every
     # call; vectors it produces are labelled with it (EmbeddedVectors).
     loaded_spec: Optional[str] = None
+    # The cards chosen when it was loaded (card_use.choice), None on the CPU.
+    loaded_choice: Optional[tuple] = None
     # The installed runtime the worker was started with; None before a load.
     _runtime: Optional[list] = None
 

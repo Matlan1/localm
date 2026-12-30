@@ -283,6 +283,8 @@ class SpeechEngine:
     _stopped: bool = False
     n_gpu_layers: int = 0
     projector_on_gpu: bool = False
+    # The cards chosen when it was loaded (card_use.choice), None on the CPU.
+    loaded_choice: Optional[tuple] = None
 
     def __init__(self, model: SpeechModel, *, n_gpu_layers: int,
                  n_ctx: Optional[int] = None, n_threads: Optional[int] = None) -> None:
@@ -442,12 +444,16 @@ class SpeechEngine:
                 return False
 
 
-def _resident_is(key: tuple) -> bool:
-    """Whether the resident engine runs, is the one of *key* and is used as it is: no other graphics
-    cards were chosen since it was loaded (``card_use.moved``), or a request holds it. Call with _LOCK held."""
+def _resident(key: tuple) -> Optional[SpeechEngine]:
+    """The resident engine when it runs, is the one of *key* and is used as it is: no other graphics
+    cards were chosen since it was loaded (``card_use.moved``), or a request holds it; else None. Call
+    with _LOCK held."""
     from localm import card_use
-    return (_ENGINE is not None and _ENGINE_KEY == key and _ENGINE.alive
-            and (_ENGINE.active_requests > 0 or not card_use.moved(getattr(_ENGINE, "loaded_choice", None))))
+    if _ENGINE is None or _ENGINE_KEY != key or not _ENGINE.alive:
+        return None
+    if _ENGINE.active_requests > 0 or not card_use.moved(getattr(_ENGINE, "loaded_choice", None)):
+        return _ENGINE
+    return None
 
 
 def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
@@ -469,10 +475,10 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
     from localm.inference.backends.llamacpp.mtmd_gen import SpeechUnavailable
     key = _file_key(model)
     with _LOCK:
-        if _resident_is(key):
+        if (kept := _resident(key)) is not None:
             if claim:
-                _ENGINE.claim()
-            return _ENGINE
+                kept.claim()
+            return kept
         _raise_latched(key)
     if on_progress is not None:
         on_progress({"stage": "loading"})
@@ -492,10 +498,10 @@ def get_engine(model: SpeechModel, *, on_progress: Optional[ProgressFn] = None,
         from localm.inference.engine import _LOAD_LOCK
         with load_lease.bounded(_LOAD_LOCK, what="loading a speech model"):
             with _LOCK:
-                if _resident_is(key):
+                if (kept := _resident(key)) is not None:
                     if claim:
-                        _ENGINE.claim()
-                    return _ENGINE
+                        kept.claim()
+                    return kept
                 _raise_latched(key)
                 current = _ENGINE
                 if current is not None and current.alive and current.active_requests > 0:

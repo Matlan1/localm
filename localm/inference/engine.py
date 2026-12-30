@@ -493,6 +493,16 @@ def describe_gpu_placement(placement: dict) -> str:
     return text
 
 
+def _card_choice(args: dict) -> Optional[tuple]:
+    """``card_use.choice()``, None for backend arguments *args* that name the CPU or a card."""
+    from localm import card_use
+    device = args.get("device")
+    if args.get("n_gpu_layers") == 0 or (
+            isinstance(device, str) and device.strip().lower() not in ("", "auto", "cuda")):
+        return None
+    return card_use.choice()
+
+
 class Engine:
     """
     High-level wrapper: loads a backend and streams chat completions.
@@ -508,6 +518,8 @@ class Engine:
     # The reserved context window a reload of this engine did not reach
     # (http_server.grow_context_window); growth to it or more is not tried again.
     context_grow_failed: Optional[int] = None
+    # The cards chosen when the model was loaded (card_use.choice), None where it uses none of them.
+    loaded_choice: Optional[tuple] = None
 
     def __init__(
         self,
@@ -619,21 +631,12 @@ class Engine:
                 return
             self._kept_load(self._load_locked)
 
-    def _card_choice(self) -> Optional[tuple]:
-        """``card_use.choice()``, None for an engine on the CPU or on a card of its own arguments."""
-        from localm import card_use
-        args = getattr(self, "_backend_args", None) or {}
-        device = args.get("device")
-        if args.get("n_gpu_layers") == 0 or (isinstance(device, str) and device.strip().lower() not in ("", "auto", "cuda")):
-            return None
-        return card_use.choice()
-
     def cards_moved(self, own: int = 0) -> bool:
         """Whether the person chose other cards since this model was loaded and no request beyond
         *own* holds it, so that its next use loads it there. Reads the settings only."""
         from localm import card_use
         return (self.loaded and getattr(self, "active_requests", 0) <= own
-                and card_use.moved(getattr(self, "loaded_choice", None)))
+                and card_use.moved(self.loaded_choice))
 
     def _kept_load(self, body: Callable[[], None]) -> None:
         """Run *body*, a load of this model made under the load guard, and keep its
@@ -642,7 +645,7 @@ class Engine:
         live feed."""
         self.loading = True
         before = self._notice_parts()
-        chosen = self._card_choice()
+        chosen = _card_choice(getattr(self, "_backend_args", None) or {})
         try:
             body()
         except ModelLoadCancelled:
