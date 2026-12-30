@@ -294,13 +294,13 @@ class EngineCache:
                 load_lease.release(keys)
 
     @contextlib.contextmanager
-    def _admission_lease(self, name: str):
+    def _admission_lease(self, name: str, timeout: Optional[float] = None):
         """Hold the GPU load lease (``localm.inference.load_lease``) while
         *name* is admitted; inside a ``_load_scope()`` it is kept until that
-        scope ends. Raises ``LoadBusyError`` past
+        scope ends. Raises ``LoadBusyError`` past *timeout* seconds, default
         ``load_lease.LOAD_WAIT_TIMEOUT_S``. Caller must hold ``_lock``."""
         from localm.inference import load_lease
-        keys = load_lease.acquire(load_lease.lease_keys(), purpose=f"loading {name}")
+        keys = load_lease.acquire(load_lease.lease_keys(), timeout=timeout, purpose=f"loading {name}")
         try:
             yield
         finally:
@@ -782,14 +782,21 @@ class EngineCache:
             engine = self._engines.get(name)
             if engine is not None:
                 moved = getattr(engine, "cards_moved", None)
+                from localm.inference.load_lease import LoadBusyError
                 from localm.inference.residency import begin_unload
                 if callable(moved) and moved() is True and begin_unload(engine):
-                    report_progress(LOADING_MODEL_STATUS)
+                    unloaded = False
                     try:
                         engine.require_card()
-                        with self._admission_lease(name):
+                        with self._admission_lease(name, timeout=0):
+                            report_progress(LOADING_MODEL_STATUS)
+                            unloaded = True
                             engine.unload()
                             self._make_room_for(name)
+                    except LoadBusyError as e:
+                        if unloaded:
+                            raise
+                        _log(f"{name} stays on its graphics cards for now: {e}")
                     finally:
                         engine.unloading = False
                     self._touch(name)

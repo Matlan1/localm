@@ -1295,6 +1295,33 @@ def _derive_workdir_from_cmd(launch_cmd: str) -> Optional[str]:
     return None
 
 
+_LAUNCHER_READ_BYTES = 256 * 1024
+
+
+def _names_a_card(launch_cmd: str, workdir: Optional[str]) -> bool:
+    """Whether the start command of a ComfyUI, or the script it starts (a path of its own or in
+    *workdir*), names a card for it: ``--cuda-device``, ``--default-device`` or CUDA_VISIBLE_DEVICES."""
+    import shlex
+
+    from localm.debuglog import logger
+    text = launch_cmd
+    if os.name == "nt":
+        words = [cmdline.first_word(cmdline.windows_line(launch_cmd))]
+    else:
+        try:
+            words = shlex.split(launch_cmd)[:2]     # the script, or a shell and the script
+        except ValueError:
+            words = launch_cmd.split()[:2]
+    for word in words:
+        if word.lower().endswith((".bat", ".cmd", ".sh")):
+            try:
+                with open(Path(workdir or ".") / word, "rb") as f:
+                    text += f.read(_LAUNCHER_READ_BYTES).decode("utf-8", "replace")
+            except OSError as e:
+                logger.debug("the ComfyUI start script %s could not be read: %s", word, e)
+    return any(name in text for name in ("--cuda-device", "--default-device", "CUDA_VISIBLE_DEVICES"))
+
+
 # Common ComfyUI launcher scripts, in priority order. A user's own
 # launch-comfyui.* (the convention from the ComfyUI + ZLUDA community) is
 # preferred over the stock launcher, so localm uses the setup the user already
@@ -2784,8 +2811,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     began = _t.time()
     from localm import card_use
     try:
-        _launched_choice[api_url] = (None if "--cuda-device" in launch_cmd or "--default-device" in launch_cmd
-                                     else card_use.choice())
+        _launched_choice[api_url] = None if _names_a_card(launch_cmd, workdir) else card_use.choice()
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
                          env=comfy_child_env(cfg),
                          stdout=launch_out,

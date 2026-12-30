@@ -1208,7 +1208,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 allowed = False
             if not allowed:
                 from localm import card_use
-                resident.loaded_choice = card_use.choice()      # not tried again for this choice
+                resident.move_refused = card_use.choice()      # not tried again for this choice
             elif heal_budget is not None:
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)

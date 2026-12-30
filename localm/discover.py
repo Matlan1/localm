@@ -3238,8 +3238,9 @@ def settle_gpu_choice() -> None:
     if _last_card_ids is not None and ids != _last_card_ids:
         request_gpu_reenumeration()
     _last_card_ids = ids
-    gpu_choice.settle(_cards_by_number, (_native_backend_ggml_names(), ids), lambda: _ids_by_number(ids),
-                      "runtime" if _native_gpu_index_space_is_opaque() else "driver")
+    namer = ("driver" if not _native_gpu_index_space_is_opaque() else
+             "vulkan" if _native_backend_has_vulkan() else "sycl")
+    gpu_choice.settle(_cards_by_number, (_native_backend_ggml_names(), ids), lambda: _ids_by_number(ids), namer)
 
 
 def cards_to_choose() -> list:
