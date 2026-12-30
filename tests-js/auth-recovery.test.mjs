@@ -672,7 +672,20 @@ test("RESTART: a restart that ends network access says where LocaLM is then", as
 
 const unreachableLine = (window) =>
   window.document.querySelector("#reconnect-overlay .reconnect-msg:not(.reconnect-note)");
-const nothingAnswers = () => waiting(() => { throw new TypeError("failed to fetch"); });
+/** A booted page from then on reached by no request, and its overlay's note. */
+async function nothingAnswers() {
+  const booted = { done: false };
+  const fetchImpl = async () => {
+    if (booted.done) throw new TypeError("failed to fetch");
+    return { ok: true, status: 200, json: async () => ({ models: [] }), text: async () => "" };
+  };
+  const { window } = loadApp({ fetchImpl, shellToken: SHELL });
+  await bootSettled(window);
+  booted.done = true;
+  const p = armPoll(window);
+  const said = () => window.document.querySelector("#reconnect-overlay .reconnect-note").textContent;
+  return { window, p, said };
+}
 
 test("RESTART: during an update only its sentence stands while nothing answers", async () => {
   const { window, p, said } = await nothingAnswers();
