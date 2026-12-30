@@ -17,7 +17,7 @@ import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOpti
 import { pickDirectory } from "./picker.js";
 import { pageText } from "./remedies.js";
 import { appendSearchOffer, openServicesWindow, searchTrouble, searchWordsLines } from "./search-services.js";
-import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
+import { composerEnterToSend, refuseWithoutModel, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
 import { followWhenHidden } from "./watch.js";
 
@@ -2365,6 +2365,12 @@ $("coder-file").addEventListener("change", (e) => {
   e.target.value = "";
 });
 
+/** True, after a toast, when *s* is answered by this LocaLM's active model and
+ *  there is none. */
+function _refuseWithoutActiveModel(s) {
+  return isLocalEngineSession(s.info) && !s.info.model && refuseWithoutModel({ waits: false });
+}
+
 export async function sendCoderTask() {
   const s = activeSession();
   const input = $("coder-input");
@@ -2377,6 +2383,8 @@ export async function sendCoderTask() {
     handleSlashSubmit(text, (c, a) => execCoderCommand(c, a), input);
     return;
   }
+
+  if (_refuseWithoutActiveModel(s)) return;
 
   // Attached file contents go first so the agent reads them before the task
   let payload = text || "Read the attached file(s).";
@@ -3252,6 +3260,7 @@ export async function estimateCoderTask() {
   if (!s) { toast(t("coder.session.none"), true); return; }
   const text = $("coder-input").value.trim();
   if (!text) { toast(t("coder.estimate.needText"), true); return; }
+  if (_refuseWithoutActiveModel(s)) return;
   const btn = $("coder-estimate");
   btn.disabled = true;
   try {

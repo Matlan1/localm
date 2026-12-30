@@ -116,7 +116,7 @@ test("a task with a file says what was typed of it", async () => {
   };
   for (const typed of ["What is in it?", ""]) {
     runScript(window, `{
-      const a = { info: { id: "a", cwd: "Z:/a" }, feedEl: document.createElement("div"), pendingCards: [], busy: false };
+      const a = { info: { id: "a", cwd: "Z:/a", model: "m" }, feedEl: document.createElement("div"), pendingCards: [], busy: false };
       coder.sessions.set("a", a);
       activateSession("a");
       coder.docs.push({ name: "notes.txt", text: "secret", chars: 6, truncated: false });
