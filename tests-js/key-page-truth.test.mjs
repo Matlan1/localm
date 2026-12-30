@@ -41,6 +41,8 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
     }
     if (u.startsWith("/api/models")) return J({ models: [], active: "", ...(has("models:read") ? {} : { limited: true }), ...models });
     if (u === "/v1/config") return J({ instance_id: "i", ...config });
+    if (u === "/v1/config/schema") return J({ fields: [{ key: "voice_stt_model", widget: "text", label: "Model",
+      help: "", group: "Voice", owner: "voice", default: "" }] });
     return J({});
   } });
   Object.defineProperty(window.navigator, "languages", { value: languages });
@@ -171,7 +173,8 @@ test("an unknown stored choice counts as none, and the help in Settings says whe
 });
 
 test("Settings opened with the page asks for nothing before the rights are known", async () => {
-  const { refused } = await open(["chat", "config:read"], { view: "settings" });
+  const { refused, window } = await open(["chat", "config:read"], { view: "settings" });
   assert.deepEqual(refused, []);
+  assert.match(window.document.querySelector(".voice-setup-status").textContent, /^This key cannot use dictation\./);
   assert.ok((await open("owner", { view: "settings" })).asked.some((a) => a.startsWith("GET /api/vram-estimate")));
 });
