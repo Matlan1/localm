@@ -3277,8 +3277,8 @@ def cards_to_choose() -> list:
 
 def choose_card(number: Optional[int]) -> None:
     """:func:`localm.gpu_choice.choose` for a card of :func:`cards_to_choose`, None for every card. Where
-    the numbers of the settings cannot be told now, the card is kept by its id, by a slot without the
-    name the runtime gives it."""
+    the numbers of the settings cannot be told now, the card is kept by its id and its name in the
+    runtime's list."""
     global _unclear_choice
     _unclear_choice = None
     if number is None or _cards_by_number():
@@ -3288,16 +3288,30 @@ def choose_card(number: Optional[int]) -> None:
     card = next((g for g in native_gpu_devices() or [] if g["index"] == number), {})
     bus = _bus_of(card)
     ident = "" if bus is None else nvidia_ids().get(bus) or f"pci:{bus:02x}"
-    gpu_choice.choose(number, "" if ident.startswith("pci:") else short_card(str(card.get("name") or "")), ident)
+    gpu_choice.choose(number, short_card(str(card.get("name") or "")), ident)
 
 
 def missing_cards_refusal() -> Optional[str]:
     """The sentence a load is refused with when every card the person chose is missing
-    (``gpu_choice.refusal`` of :func:`missing_cards`), else None. Brings the choice up to the cards
-    first. Can take seconds."""
+    (``gpu_choice.refusal`` of :func:`missing_cards`) or, also when asked once more, it cannot be told
+    which card one is (``gpu_choice.untold``), else None. Brings the choice up to the cards first. Can
+    take seconds."""
     settle_gpu_choice()
+    if gpu_choice.untold():
+        request_gpu_reenumeration()
+        list_gpus(wait_for_inflight=True)
+        settle_gpu_choice()
     gone = missing_cards()
-    return gpu_choice.refusal(gone) if gone else None
+    if gone:
+        return gpu_choice.refusal(gone)
+    untold = gpu_choice.untold()
+    return _unclear_refusal(untold) if untold else None
+
+
+def _unclear_refusal(chosen: list) -> str:
+    """The sentence a load is refused with when it cannot be told which cards the numbers *chosen* are."""
+    return (f"LocaLM cannot tell right now which graphics {'card is' if len(chosen) == 1 else 'cards are'} "
+            + " and ".join(f"GPU {i}" for i in chosen) + ". Nothing was started on another card.")
 
 
 _unclear_choice: Optional[list] = None      # the chosen numbers the last load was refused for as not told
@@ -3319,11 +3333,15 @@ def _why_not_told(chosen: list, cfg: dict) -> str:
 
 
 def unclear_cards() -> list:
-    """The news (as of :func:`missing_cards`, with ``unclear``) of the chosen cards when the last load was
-    refused because it could not be told which they are, [] otherwise, after another choice and once they
-    can be told."""
+    """The news (as of :func:`missing_cards`, with ``unclear``) of the chosen cards of which it cannot be
+    told which they are (``gpu_choice.untold``, or the last load was refused for it), [] otherwise, after
+    another choice and once they can be told."""
     from localm.config import load_config
     global _unclear_choice
+    if gpu_choice.untold():
+        settle_gpu_choice()
+    if untold := gpu_choice.untold():
+        return _unclear_news(untold)
     cfg, chosen = load_config(), _unclear_choice
     if not chosen or chosen != (cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]):
         return []
@@ -3334,7 +3352,13 @@ def unclear_cards() -> list:
     except GpuSplitConfigError:
         _unclear_choice = None
         return []
-    names = (cfg.get("gpu_choice") or {}).get("names") or {}
+    return _unclear_news(chosen)
+
+
+def _unclear_news(chosen: list) -> list:
+    """The entries of :func:`unclear_cards` for the numbers *chosen*."""
+    from localm.config import load_config
+    names = (load_config().get("gpu_choice") or {}).get("names") or {}
     return [{"number": n, "card": names.get(str(n), ""), "missing": n, "unclear": True} for n in chosen]
 
 
@@ -3376,9 +3400,7 @@ def unusable_choice_refusal() -> Optional[str]:
         return None
     logger.warning("the chosen cards %r are not told from the others: %s", chosen, why)
     _unclear_choice = chosen
-    named = " and ".join(f"GPU {i}" for i in chosen)
-    return (f"LocaLM cannot tell right now which graphics {'card is' if len(chosen) == 1 else 'cards are'} "
-            f"{named}. {nothing}")
+    return _unclear_refusal(chosen)
 
 
 def missing_cards() -> list:

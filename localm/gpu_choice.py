@@ -22,6 +22,8 @@ _VISIBILITY = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVI
 
 _lock = threading.Lock()
 _settled: Optional[tuple] = None    # the choice and the runtime last compared
+_untold: list = []                  # the chosen numbers of which :func:`settle` could not tell the card
+RUNTIME = "runtime"                 # the *namer* of a card chosen from the runtime's list by :func:`choose`
 
 
 def _chosen(cfg: dict) -> list:
@@ -75,12 +77,23 @@ def _place(number: int, cards: dict, ids: dict, state: dict, follow: bool, namer
     return number if renamed and number in cards and (ident is None or number not in ids) else None
 
 
-def _comparable(state: dict, chosen: list, ids: dict) -> bool:
-    """Whether each of *chosen* that *state* keeps by an id alone, without a name, can be looked for: a
-    card with an id of that kind is among *ids*."""
-    names, kept = state.get("names", {}), state.get("ids", {})
-    return all(any(i[:4] == kept[str(n)][:4] for i in ids.values())
-               for n in chosen if kept.get(str(n)) and not names.get(str(n)))
+def _counts(cfg: dict) -> list:
+    """The chosen numbers that count: those of ``gpu_split_indices``, without any that of ``main_gpu_index``."""
+    return list(dict.fromkeys(cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]))
+
+
+def _not_told(cfg: dict, cards: dict, ids: dict) -> list:
+    """The chosen numbers that count and were taken from the runtime's list (:data:`RUNTIME`), of which
+    *cards* and *ids* (as for :func:`_compare`) do not say which card it is: more than one card is there,
+    none has an id of the kind that is kept, and not exactly one the name. None with
+    ``gpu_choice_follows`` "number"."""
+    state = _state(cfg)
+    if state.get("namer") != RUNTIME or len(cards) < 2 or cfg.get("gpu_choice_follows") == "number":
+        return []
+    names, kept = state["names"], state.get("ids", {})
+    return [n for n in _counts(cfg) if (ident := kept.get(str(n)))
+            and not any(i[:4] == ident[:4] for i in ids.values())
+            and list(cards.values()).count(names.get(str(n))) != 1]
 
 
 def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = "") -> None:
@@ -106,7 +119,7 @@ def _compare(cfg: dict, cards: dict, ids: Optional[dict] = None, namer: str = ""
             news.append({"number": moved[n], "card": name or "", "missing": before})
         else:
             moved[n], ident = at, ids.get(at)
-            if name is not None and cards[at] != name and not follow:
+            if name is not None and cards[at] != name and not follow and state.get("namer") != RUNTIME:
                 news.append({"number": at, "card": cards[at], "was": name})
             elif at != before:
                 news.append({"number": at, "card": cards[at], "before": before})
@@ -132,18 +145,21 @@ def settle(cards_now: Callable[[], Optional[dict]], runtime: object, ids_now: Ca
     """Compare the saved choice, if any, with the cards, once for the same choice and *runtime* (all
     that says whether they can have changed); not where the environment hides cards.
     *cards_now* reads ``{number: name}``, None when the cards cannot be told now, *ids_now* the ids of
-    the cards that have one: ``{number: id}``, *namer* who gives the names. A failure is logged."""
-    global _settled
+    the cards that have one: ``{number: id}``, *namer* who gives the names. Where they do not say which
+    card a chosen number is (:func:`_not_told`), nothing is changed and :func:`untold` has it. A failure is logged."""
+    global _settled, _untold
     try:
         with _lock:
             cfg = config.load_config()
             if not _chosen(cfg) or hidden_from_outside():
+                _untold = []
                 return
             if ((_chosen(cfg), cfg.get("gpu_choice_follows"), runtime) == _settled
                     or not (cards := cards_now())):
                 return
             known = {n: i for n, i in ids_now().items() if n in cards}
-            if not _comparable(_state(cfg), _chosen(cfg), known):
+            _untold = _not_told(cfg, cards, known)
+            if _untold:
                 return
             after = copy.deepcopy(cfg)
             _compare(after, cards, known, namer)
@@ -160,10 +176,16 @@ def missing(cfg: Optional[dict] = None) -> tuple[list, bool]:
     """``(the news of the missing cards that count, whether every card that counts is missing)``. The
     cards of ``gpu_split_indices`` count, without any that of ``main_gpu_index``."""
     cfg = cfg or config.load_config()
-    counts = list(dict.fromkeys(cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]))
+    counts = _counts(cfg)
     gone = {x["number"]: x for x in _state(cfg).get("news", []) if "missing" in x}
     found = [gone[n] for n in counts if n in gone]
     return found, len(found) == len(counts)
+
+
+def untold() -> list:
+    """The chosen numbers of which the last :func:`settle` could not tell the card."""
+    counts = _counts(config.load_config()) if _untold else []
+    return [n for n in _untold if n in counts]
 
 
 def others(cfg: Optional[dict] = None) -> list:
@@ -218,16 +240,18 @@ def lines() -> list:
 
 def choose(number: Optional[int], card: str = "", ident: str = "") -> None:
     """Use the card *number* alone in place of the cards chosen so far, None: every card again. *card*
-    and *ident* are kept as its name and its id. The choice is compared with the cards anew."""
+    and *ident*, its name and its id in the runtime's list, are kept. The choice is compared with the
+    cards anew."""
     def change(cfg: dict) -> None:
         single = bool(cfg.get("gpu_split_indices"))
         cfg.update(gpu_split_indices=[number] if single and number is not None else None, gpu_split_ratios=None,
                    main_gpu_index=None if single else number, gpu_choice=None)
         if ident:
-            cfg["gpu_choice"] = {"names": {str(number): card} if card else {}, "ids": {str(number): ident}, "news": []}
-    global _settled
+            cfg["gpu_choice"] = {"names": {str(number): card} if card else {}, "ids": {str(number): ident},
+                                 "news": [], "namer": RUNTIME}
+    global _settled, _untold
     config.update_config(change)
-    _settled = None
+    _settled, _untold = None, []
 
 
 def answer() -> None:
