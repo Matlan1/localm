@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from localm.plugins.coder import leftovers
+from localm.plugins.coder import predone_checks  # noqa: F401  (it takes files_state over at its first import)
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
     FINISHED, NO_CHANGE, NOT_FINISHED, REASONS, STOPPED, TESTS_FAIL, Facts, Order, Said, decide, no_run_order, order_after,
