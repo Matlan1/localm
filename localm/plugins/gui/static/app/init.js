@@ -249,13 +249,13 @@ export async function resetClientState(note, button) {
     await _clearClientSession();
     return await reloadApp();
   }
-  if (out.unreachable) { _sayNote(t("reconnect.resetUnreachable")); return false; }
+  if (out.unreachable) { say(t("reconnect.resetUnreachable")); return false; }
   if (!out.cookieCleared) {
-    _sayNote(t("reconnect.resetFailed", { reason: out.detail || "HTTP " + out.status }));
+    say(t("reconnect.resetFailed", { reason: out.detail || "HTTP " + out.status }));
     return false;
   }
   await _clearClientSession();
-  _sayNote(t("reconnect.resetServerKept", { reason: out.warnings.join("; ") }));
+  say(t("reconnect.resetServerKept", { reason: out.warnings.join("; ") }));
   if (button) {
     button.textContent = t("reconnect.reload");
     button.onclick = () => reloadApp();
