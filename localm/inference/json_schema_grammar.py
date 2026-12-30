@@ -529,7 +529,7 @@ class _Compiler:
 
     def _string(self, schema: dict, hint: str) -> str:
         fmt = schema.get("format")
-        if fmt in _FORMATS:
+        if isinstance(fmt, str) and fmt in _FORMATS:
             return self.add(hint, _FORMATS[fmt])
         lo = schema.get("minLength", 0)
         hi = schema.get("maxLength")

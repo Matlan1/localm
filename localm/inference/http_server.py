@@ -67,6 +67,7 @@ from localm.inference.inference_gate import InferenceGate, exclusively, set_capa
 from localm.inference.routing_latch import RoutingLatch
 from localm.inference.stop_sequences import StopFilter, apply_stop_matched
 from localm.inference.tool_calling import RunWatch, ToolCallStream
+from localm.inference.tool_request import ToolRequest
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
@@ -10713,7 +10714,8 @@ _MAX_CALLS = 64
 
 class _ReplyRouter:
     """Splits one reply into reasoning, visible text and tool calls, and applies
-    the stop sequences to the visible text only.
+    the stop sequences to the visible text only. *tool_names* is the request's
+    ``ToolRequest``, or the names of functions called in JSON.
 
     A broken call (``ParsedCall.broken``), the call that reaches
     ``max_tool_calls``, the ``_MAX_SAME_CALL``-th call of one tool with the same
@@ -10726,8 +10728,8 @@ class _ReplyRouter:
     ``feed`` takes a generated piece and ``flush`` ends the reply; both return
     ``("reasoning" | "text" | "call", value)`` events (a call's value is a
     ``ParsedCall``). After a stop sequence matches, nothing more is returned.
-    ``content`` holds the visible text and the calls (as the model wrote them) in
-    order, ``reasoning`` the reasoning, ``calls`` the calls. ``text_spans`` holds,
+    ``content`` holds the visible text and the calls (as ``ParsedCall.block`` writes
+    them) in order, ``reasoning`` the reasoning, ``calls`` the calls. ``text_spans`` holds,
     for the visible text returned so far, the ``(start, end)`` ranges of the
     pieces fed that it was cut from, in order, and ``event_spans`` the same
     ranges split per ``"text"`` event returned."""
@@ -10738,7 +10740,8 @@ class _ReplyRouter:
         from localm.textnorm import ThinkSplitter
         self._think = ThinkSplitter(exit_marker=think_exit_marker(
             gen_kwargs.get("grammar_lazy"), gen_kwargs.get("grammar_triggers")))
-        self._tools = ToolCallStream(tool_names) if tool_names else None
+        self._tools = (tool_names.reader() if isinstance(tool_names, ToolRequest)
+                       else ToolCallStream(tool_names) if tool_names else None)
         self._stop = StopFilter(stops) if stops else None
         self._max_calls = gen_kwargs.get("max_tool_calls")
         self._same: collections.Counter = collections.Counter()
