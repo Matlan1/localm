@@ -360,7 +360,7 @@ def test_a_sign_in_whose_key_is_replaced_while_it_is_stored_does_not_sign_in(cli
     assert signed.status_code == 401, signed.text
     assert not _set_cookies(signed)
     assert not sessions.any_stored()
-    assert client.get("/api/pairing/qr").status_code == 401
+    assert client.get("/api/session").json()["authed"] is False
 
 
 def test_a_sign_in_kept_its_key_stays_signed_in_across_a_later_new_key(client):
