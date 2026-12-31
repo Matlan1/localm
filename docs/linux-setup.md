@@ -108,6 +108,8 @@ The extra `localm[gpu]` is Windows-only. On Linux it does not install PyTorch fo
 
 ## macOS
 
+LocaLM needs macOS 14 or newer on Apple Silicon and macOS 13.3 or newer on an Intel Mac.
+
 macOS support is experimental. Answers computed on the Apple graphics processor (Metal) are not tested by the project.
 
 | Mac | Build |

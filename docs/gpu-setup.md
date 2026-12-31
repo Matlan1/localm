@@ -320,7 +320,7 @@ uv pip install -p .venv -e ".[gpu]"
 # AMD on Linux, for a card that is not in the table below
 uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
 
-# Apple Silicon, macOS 14 or newer (older: without the versions)
+# Apple Silicon
 uv pip install -p .venv torch==2.14.1 torchvision==0.29.1
 ```
 

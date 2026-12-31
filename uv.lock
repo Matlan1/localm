@@ -4,7 +4,8 @@ requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform == 'win32'",
     "sys_platform == 'linux'",
-    "sys_platform == 'darwin'",
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "platform_machine != 'x86_64' and sys_platform == 'darwin'",
 ]
 supported-markers = [
     "sys_platform == 'win32'",
@@ -386,6 +387,18 @@ wheels = [
 ]
 
 [[package]]
+name = "coloredlogs"
+version = "15.0.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "humanfriendly" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ab/71/609f3c679341c0150746656190eceaa877416f4051cee0d20237ddbaa3e5/coloredlogs-15.0.2.tar.gz", hash = "sha256:c84a74f0db021a6af3a22bd99f545b1123cd9a8c35f04935c2eae2c7d5d4f4f8", size = 277235, upload-time = "2026-12-29T09:52:30.049Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6b/34/acf6d4eecfe5bcf69a19683eef5e1afc4cd1072f65583e1189ab8d903bbe/coloredlogs-15.0.2-py2.py3-none-any.whl", hash = "sha256:1b36ffc4103ce4ff3ad35c4d442b5d536f9352663eaf3e84756bb2f3470a9afb", size = 46014, upload-time = "2026-12-29T09:52:28.594Z" },
+]
+
+[[package]]
 name = "compressed-tensors"
 version = "0.21.0"
 source = { registry = "https://pypi.org/simple" }
@@ -450,8 +463,29 @@ wheels = [
 
 [[package]]
 name = "cryptography"
+version = "48.0.1"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+]
+dependencies = [
+    { name = "cffi", marker = "platform_python_implementation != 'PyPy'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/12/45/870e7f4bef50e5f53b9f51d4428aee5290eedf58ba443f16b1ebb7ab8e66/cryptography-48.0.1.tar.gz", hash = "sha256:266f4ee051abb2f725b74ef8072b521ce1feacf685a3364fa6a6b45548db791a", size = 832989, upload-time = "2026-06-09T22:32:31.8Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1b/bc/ee4137cbbe105652c0ee4252792b78fc8e7afa4b8e61d9d5dc05a7f45731/cryptography-48.0.1-cp311-abi3-macosx_10_9_universal2.whl", hash = "sha256:3e4a1a3232eef2e6c732827d5722db29a0cc8b27af2a4d865b094cf954be9ca1", size = 8008324, upload-time = "2026-06-09T22:31:00.702Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/6c/00fa2a95997164c8b2072ce327c23d4ab20809ccc323ea5fab91e53a4bba/cryptography-48.0.1-cp39-abi3-macosx_10_9_universal2.whl", hash = "sha256:4fdc69f8e4316bcf0c8c8ec1f26f285d12e8142d88d96c876a59a03be3f6ae67", size = 7987408, upload-time = "2026-06-09T22:32:20.777Z" },
+]
+
+[[package]]
+name = "cryptography"
 version = "51.0.1"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "sys_platform == 'win32'",
+    "sys_platform == 'linux'",
+    "platform_machine != 'x86_64' and sys_platform == 'darwin'",
+]
 dependencies = [
     { name = "cffi", marker = "platform_python_implementation != 'PyPy'" },
 ]
@@ -770,7 +804,8 @@ dependencies = [
     { name = "av" },
     { name = "ctranslate2" },
     { name = "huggingface-hub" },
-    { name = "onnxruntime" },
+    { name = "onnxruntime", version = "1.23.2", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "tokenizers" },
     { name = "tqdm" },
 ]
@@ -1019,6 +1054,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/6a/8f/690d128b12a6b6fca6d296e503808bbcf39112ca89f374d524dfa186992e/huggingface_hub-2.8.0.tar.gz", hash = "sha256:4c14389247457225fa4f2eddbf59d39ec7fa5dcaec3d5d3aa641df19f443fa3e", size = 1098670, upload-time = "2026-12-17T11:32:06.878Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3f/46/7eaf352186f0255785a32016ea418f1f8a835b660a91c2cf14af70474ed5/huggingface_hub-2.8.0-py3-none-any.whl", hash = "sha256:e70940e7dda7b2c49d5bfe521d380501322ba9b96c33745318ffd902793c5ad6", size = 874943, upload-time = "2026-12-17T11:32:04.973Z" },
+]
+
+[[package]]
+name = "humanfriendly"
+version = "10.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/af/9c/22d36cbbf9eeccdd158cffb58e8f2468471fa3e5cf04167d87665481bc92/humanfriendly-10.1.tar.gz", hash = "sha256:d3bb27038cff25c78e64cf09b3cd55bc7016f30f8e255d11022cc5883af17784", size = 362946, upload-time = "2026-12-05T12:14:03.666Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/23/2a/7db7d97bcb0e3ba7846805b745aa1eb3acbce80f0028c9828056e09b6273/humanfriendly-10.1-py2.py3-none-any.whl", hash = "sha256:4b81ab6caae69668d04ba85f5446bf193a96e98ecc585ed211043892e912ac87", size = 86889, upload-time = "2026-12-05T12:14:01.619Z" },
 ]
 
 [[package]]
@@ -1372,7 +1416,8 @@ source = { editable = "." }
 dependencies = [
     { name = "certifi" },
     { name = "click" },
-    { name = "cryptography" },
+    { name = "cryptography", version = "48.0.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "cryptography", version = "51.0.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "fastapi" },
     { name = "filelock" },
     { name = "huggingface-hub" },
@@ -1441,11 +1486,11 @@ docs = [
     { name = "mkdocs-material" },
 ]
 gpu = [
-    { name = "accelerate" },
+    { name = "accelerate", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "addict" },
     { name = "av" },
     { name = "backoff" },
-    { name = "compressed-tensors" },
+    { name = "compressed-tensors", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "datasets", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
     { name = "diffusers" },
@@ -1455,17 +1500,18 @@ gpu = [
     { name = "g2p-en" },
     { name = "icecream" },
     { name = "librosa", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-    { name = "lightning" },
+    { name = "lightning", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "lmdb" },
     { name = "matplotlib" },
     { name = "mir-eval" },
     { name = "monai", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "nltk" },
     { name = "num2words" },
-    { name = "onnxruntime" },
+    { name = "onnxruntime", version = "1.23.2", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "open-clip-torch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32'" },
     { name = "opencv-python-headless", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-    { name = "peft" },
+    { name = "peft", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "pretty-midi" },
     { name = "protobuf" },
     { name = "psutil" },
@@ -1489,14 +1535,14 @@ gpu = [
 grammar = [
     { name = "apache-tvm-ffi" },
     { name = "triton-windows", marker = "sys_platform == 'win32'" },
-    { name = "xgrammar" },
+    { name = "xgrammar", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 hf = [
-    { name = "accelerate" },
+    { name = "accelerate", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "addict" },
     { name = "av" },
     { name = "backoff" },
-    { name = "compressed-tensors" },
+    { name = "compressed-tensors", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "datasets", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32')" },
     { name = "diffusers" },
@@ -1506,16 +1552,17 @@ hf = [
     { name = "g2p-en" },
     { name = "icecream" },
     { name = "librosa", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-    { name = "lightning" },
+    { name = "lightning", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "lmdb" },
     { name = "matplotlib" },
     { name = "mir-eval" },
     { name = "monai", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "nltk" },
     { name = "num2words" },
-    { name = "onnxruntime" },
+    { name = "onnxruntime", version = "1.23.2", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "opencv-python-headless", marker = "platform_machine != 'ARM64' or sys_platform != 'win32'" },
-    { name = "peft" },
+    { name = "peft", marker = "platform_machine != 'x86_64' or sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "pretty-midi" },
     { name = "protobuf" },
     { name = "psutil" },
@@ -1538,12 +1585,13 @@ rag = [
 voice = [
     { name = "av" },
     { name = "faster-whisper" },
+    { name = "onnxruntime", version = "1.23.2", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform != 'linux' and sys_platform != 'win32'" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "accelerate", marker = "extra == 'gpu'", specifier = ">=1.15.0" },
-    { name = "accelerate", marker = "extra == 'hf'", specifier = ">=1.15.0" },
+    { name = "accelerate", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=1.15.0" },
+    { name = "accelerate", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=1.15.0" },
     { name = "addict", marker = "extra == 'gpu'", specifier = ">=2.4.0" },
     { name = "addict", marker = "extra == 'hf'", specifier = ">=2.4.0" },
     { name = "apache-tvm-ffi", marker = "extra == 'grammar'", specifier = ">=0.1.13" },
@@ -1555,9 +1603,10 @@ requires-dist = [
     { name = "basedpyright", marker = "extra == 'dev'", specifier = "==1.40.3" },
     { name = "certifi", specifier = ">=2026.10.18" },
     { name = "click", specifier = ">=8.5.0" },
-    { name = "compressed-tensors", marker = "extra == 'gpu'", specifier = ">=0.15.0" },
-    { name = "compressed-tensors", marker = "extra == 'hf'", specifier = ">=0.15.0" },
-    { name = "cryptography", specifier = ">=50.0.1" },
+    { name = "compressed-tensors", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=0.15.0" },
+    { name = "compressed-tensors", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=0.15.0" },
+    { name = "cryptography", marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'", specifier = ">=50.0.1" },
+    { name = "cryptography", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'", specifier = ">=48.0.1,<49" },
     { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.1.0" },
     { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.1.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu')", specifier = ">=0.6.0" },
@@ -1583,8 +1632,8 @@ requires-dist = [
     { name = "icecream", marker = "extra == 'hf'", specifier = ">=2.2.0" },
     { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.11.0" },
     { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.11.0" },
-    { name = "lightning", marker = "extra == 'gpu'", specifier = ">=2.6.6" },
-    { name = "lightning", marker = "extra == 'hf'", specifier = ">=2.6.6" },
+    { name = "lightning", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=2.6.6" },
+    { name = "lightning", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=2.6.6" },
     { name = "lmdb", marker = "extra == 'gpu'", specifier = ">=3.0.0" },
     { name = "lmdb", marker = "extra == 'hf'", specifier = ">=3.0.0" },
     { name = "matplotlib", marker = "extra == 'gpu'", specifier = ">=3.11.2" },
@@ -1599,6 +1648,7 @@ requires-dist = [
     { name = "nltk", marker = "extra == 'hf'", specifier = ">=3.10.4" },
     { name = "num2words", marker = "extra == 'gpu'", specifier = ">=0.5.14" },
     { name = "num2words", marker = "extra == 'hf'", specifier = ">=0.5.14" },
+    { name = "onnxruntime", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin' and extra == 'voice'", specifier = ">=1.23.2,<1.24" },
     { name = "onnxruntime", marker = "sys_platform == 'darwin' and extra == 'gpu'", specifier = ">=1.23.2" },
     { name = "onnxruntime", marker = "sys_platform == 'darwin' and extra == 'hf'", specifier = ">=1.23.2" },
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'gpu'", specifier = ">=1.31.0" },
@@ -1606,8 +1656,8 @@ requires-dist = [
     { name = "open-clip-torch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'gpu'", specifier = ">=3.3.0" },
     { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.0.0.93" },
     { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.0.0.93" },
-    { name = "peft", marker = "extra == 'gpu'", specifier = ">=0.21.2" },
-    { name = "peft", marker = "extra == 'hf'", specifier = ">=0.21.2" },
+    { name = "peft", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=0.21.2" },
+    { name = "peft", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=0.21.2" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.61,<1.67" },
     { name = "pretty-midi", marker = "extra == 'gpu'", specifier = ">=0.2.11.post0" },
@@ -1686,7 +1736,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.52.4" },
     { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=2.31.11" },
     { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=2.31.11" },
-    { name = "xgrammar", marker = "extra == 'grammar'", specifier = ">=0.2.2" },
+    { name = "xgrammar", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'grammar'", specifier = ">=0.2.2" },
     { name = "zeroconf", specifier = ">=0.150.0" },
     { name = "zizmor", marker = "extra == 'dev'", specifier = ">=1.30.0" },
 ]
@@ -2235,8 +2285,32 @@ wheels = [
 
 [[package]]
 name = "onnxruntime"
+version = "1.23.2"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'darwin'",
+]
+dependencies = [
+    { name = "coloredlogs" },
+    { name = "flatbuffers" },
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "sympy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/91/9d/a81aafd899b900101988ead7fb14974c8a58695338ab6a0f3d6b0100f30b/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_x86_64.whl", hash = "sha256:218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b", size = 19157705, upload-time = "2025-10-22T03:46:40.415Z" },
+]
+
+[[package]]
+name = "onnxruntime"
 version = "1.32.0"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "sys_platform == 'win32'",
+    "sys_platform == 'linux'",
+    "platform_machine != 'x86_64' and sys_platform == 'darwin'",
+]
 dependencies = [
     { name = "flatbuffers" },
     { name = "numpy" },
@@ -3395,7 +3469,7 @@ version = "2.14.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "sys_platform == 'linux'",
-    "sys_platform == 'darwin'",
+    "platform_machine != 'x86_64' and sys_platform == 'darwin'",
 ]
 dependencies = [
     { name = "cuda-bindings", marker = "sys_platform == 'linux'" },

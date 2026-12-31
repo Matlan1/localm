@@ -6,16 +6,26 @@ resolution reaches that wheel (or any `rocm*` package), `uv sync` / `uv export`
 from the lock cannot install there. These tests walk the lock's dependency graph
 the way an installer on each platform would, following only edges whose marker
 holds on that platform, and assert on what is reachable.
+
+What setup installs must also have a file for every system the docs name: setup and
+updates take the packages from the lock, so one package without a file for a system
+leaves that system without LocaLM.
 """
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
+from packaging import tags
 from packaging.markers import Marker
+from packaging.utils import parse_wheel_filename
 from packaging.version import Version
+
+from localm import setup_spec
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,6 +46,24 @@ _ENVIRONMENTS = {
         "sys_platform": "darwin",
         "platform_system": "Darwin",
         "platform_machine": "arm64",
+        "os_name": "posix",
+    },
+    "win32-arm": {
+        "sys_platform": "win32",
+        "platform_system": "Windows",
+        "platform_machine": "ARM64",
+        "os_name": "nt",
+    },
+    "linux-arm": {
+        "sys_platform": "linux",
+        "platform_system": "Linux",
+        "platform_machine": "aarch64",
+        "os_name": "posix",
+    },
+    "darwin-intel": {
+        "sys_platform": "darwin",
+        "platform_system": "Darwin",
+        "platform_machine": "x86_64",
         "os_name": "posix",
     },
 }
@@ -77,12 +105,15 @@ def _target(by_name: dict[str, list[dict]], edge: dict) -> dict:
     return candidates[0]
 
 
-def reachable_packages(lock: dict, platform: str) -> list[dict]:
-    """Every package an install of the project with ALL extras and groups pulls in on *platform*."""
+def reachable_packages(lock: dict, platform: str, extras: tuple[str, ...] | None = None) -> list[dict]:
+    """Every package an install of the project pulls in on *platform*: with *extras*, or with
+    ALL extras and groups when that is None."""
     by_name = _index(lock)
     root = next(p for p in lock["package"] if p["name"] == "localm")
     seen: dict[int, dict] = {}
-    stack: list[tuple[dict, tuple[str, ...]]] = [(root, tuple(root.get("optional-dependencies", {})))]
+    everything = extras is None
+    first = tuple(root.get("optional-dependencies", {})) if extras is None else extras
+    stack: list[tuple[dict, tuple[str, ...]]] = [(root, first)]
     visited: set[tuple[int, tuple[str, ...]]] = set()
     while stack:
         pkg, extras = stack.pop()
@@ -94,7 +125,7 @@ def reachable_packages(lock: dict, platform: str) -> list[dict]:
         edges = list(pkg.get("dependencies", []))
         for extra in extras:
             edges += pkg.get("optional-dependencies", {}).get(extra, [])
-        if pkg is root:
+        if pkg is root and everything:
             for group_edges in pkg.get("dev-dependencies", {}).values():
                 edges += group_edges
         for edge in edges:
@@ -134,6 +165,10 @@ def test_non_windows_resolutions_get_pypi_torch(lock, platform):
     assert len(torches) == 1
     assert torches[0]["source"] == {"registry": "https://pypi.org/simple"}
     assert Version(torches[0]["version"]) >= Version("2.13.0")
+
+
+def test_an_intel_mac_resolution_reaches_no_torch(lock):
+    assert "torch" not in {p["name"] for p in reachable_packages(lock, "darwin-intel")}
 
 
 def test_windows_resolution_still_gets_the_pinned_rocm_torch(lock):
@@ -192,3 +227,116 @@ def test_walker_flags_a_lock_that_hands_darwin_the_rocm_wheel():
     linux = {p["name"] for p in reachable_packages(wrong, "linux") if _is_rocm_artefact(p)}
     assert darwin == {"torch", "rocm"}
     assert linux == set()
+
+
+# ---------------------------- a file for every system ------------------------- #
+
+def _named(name: str, pattern: str) -> tuple[int, ...]:
+    """The numbers the sentence *pattern* of the document *name* states."""
+    text = re.sub(r"\s+", " ", (REPO_ROOT / name).read_text(encoding="utf-8"))
+    found = re.search(pattern, text)
+    assert found, f"{name} no longer says {pattern!r}: change the systems of this test with it"
+    return tuple(int(n) for n in found.groups())
+
+
+def _linux_tags(arch: str, glibc: tuple[int, ...]) -> list[str]:
+    old = {"x86_64": ["manylinux1_x86_64", "manylinux2010_x86_64"], "aarch64": []}[arch]
+    return [*old, f"manylinux2014_{arch}", f"linux_{arch}",
+            *(f"manylinux_2_{minor}_{arch}" for minor in range(5, glibc[1] + 1))]
+
+
+def systems() -> dict[str, tuple[str, list[str]]]:
+    """Each system the docs name: its environment in _ENVIRONMENTS and the file tags the
+    oldest one they name takes."""
+    _named("README.md", r"\*\*Windows:\*\* download")
+    _named("docs/native-image.md", r"ARM computers with Windows or Linux")
+    _named("docs/linux-setup.md", r"On ARM64 there are `cpu`")
+    glibc = _named("docs/linux-setup.md", r"need a Linux with glibc (\d+)\.(\d+) or newer")
+    silicon, intel, minor = _named("docs/linux-setup.md", r"needs macOS (\d+) or newer on Apple Silicon "
+                                                          r"and macOS (\d+)\.(\d+) or newer on an Intel Mac")
+    return {
+        "Windows x64": ("win32", ["win_amd64"]),
+        "Windows ARM64": ("win32-arm", ["win_arm64"]),
+        "Linux x64": ("linux", _linux_tags("x86_64", glibc)),
+        "Linux ARM64": ("linux-arm", _linux_tags("aarch64", glibc)),
+        "Apple Silicon": ("darwin", list(tags.mac_platforms((silicon, 0), "arm64"))),
+        "Intel Mac": ("darwin-intel", list(tags.mac_platforms((intel, minor), "x86_64"))),
+    }
+
+
+SYSTEMS = ("Windows x64", "Windows ARM64", "Linux x64", "Linux ARM64", "Apple Silicon", "Intel Mac")
+
+#: Packages without a fitting file that install from their source as plain Python, without a
+#: compiler, and the systems they do so on.
+FROM_SOURCE = {"proxy-tools": set(SYSTEMS), "zeroconf": {"Intel Mac"}}
+#: The glibc the app window needs where that is newer than what the rest needs.
+APP_WINDOW_GLIBC = {"Linux ARM64": (2, 39)}
+
+
+def without_a_file(lock: dict, environment: str, platforms: list[str], extras: tuple[str, ...]) -> dict:
+    """``{name: whether it has a source package}`` of the packages an install with *extras*
+    takes on *environment* that have no file for one of *platforms*."""
+    fitting = {*tags.cpython_tags((3, 12), platforms=platforms),
+               *tags.compatible_tags((3, 12), "cp312", platforms)}
+    missing = {}
+    for pkg in reachable_packages(lock, environment, extras):
+        if pkg["name"] == "localm":
+            continue
+        files = [unquote(w["url"].rsplit("/", 1)[-1]) for w in pkg.get("wheels", [])]
+        if not any(parse_wheel_filename(f)[3] & fitting for f in files):
+            missing[pkg["name"]] = "sdist" in pkg
+    return missing
+
+
+def test_every_system_the_docs_name_is_looked_at():
+    assert tuple(systems()) == SYSTEMS
+    page = (REPO_ROOT / "docs" / "linux-setup.md").read_text(encoding="utf-8")
+    table = page.split("| Mac | Build |", 1)[1].split("\n\n", 1)[0]
+    assert re.findall(r"^\| ([A-Z][^|]*?) \|", table, re.M) == ["Apple Silicon", "Intel"]
+
+
+@pytest.mark.parametrize("app_window", [False, True])
+@pytest.mark.parametrize("system", SYSTEMS)
+def test_each_package_setup_installs_has_a_file_for_each_system_the_docs_name(lock, system, app_window):
+    environment, platforms = systems()[system]
+    if app_window and system in APP_WINDOW_GLIBC:
+        platforms = _linux_tags("aarch64", APP_WINDOW_GLIBC[system])
+    missing = without_a_file(lock, environment, platforms, tuple(setup_spec.extras(app_window).split(",")))
+    wrong = {name: "from source only" if source else "neither a file nor its source"
+             for name, source in missing.items() if system not in FROM_SOURCE.get(name, ()) or not source}
+    assert wrong == {}, f"setup cannot install these on {system}: {wrong}"
+
+
+@pytest.mark.parametrize("system", [s for s in SYSTEMS if s != "Intel Mac"])
+def test_only_an_intel_mac_gets_the_older_cryptography(lock, system):
+    found = [p["version"] for p in reachable_packages(lock, systems()[system][0], ())
+             if p["name"] == "cryptography"]
+    assert len(found) == 1
+    assert Version(found[0]) >= Version("50.0.1")
+
+
+def test_a_package_for_apple_silicon_alone_is_named_for_an_intel_mac():
+    lock = _load_lock("""
+version = 1
+
+[[package]]
+name = "localm"
+version = "0.0.0"
+source = { editable = "." }
+dependencies = [{ name = "fast" }, { name = "plain" }]
+
+[[package]]
+name = "fast"
+version = "2.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://example.invalid/fast-2.0-cp312-cp312-macosx_14_0_arm64.whl" }]
+
+[[package]]
+name = "plain"
+version = "1.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://example.invalid/plain-1.0-py3-none-any.whl" }]
+""")
+    every = systems()
+    assert without_a_file(lock, *every["Intel Mac"], ()) == {"fast": False}
+    assert without_a_file(lock, *every["Apple Silicon"], ()) == {}

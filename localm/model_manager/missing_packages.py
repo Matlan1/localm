@@ -63,6 +63,10 @@ PLATFORM_GAPS: dict[str, Callable[[str, str], bool]] = {
     "datasets": lambda plat, machine: (plat, machine) != ("win32", "ARM64"),
     "monai": lambda plat, machine: (plat, machine) != ("darwin", "x86_64"),
     "x_transformers": lambda plat, machine: (plat, machine) != ("darwin", "x86_64"),
+    "accelerate": lambda plat, machine: (plat, machine) != ("darwin", "x86_64"),
+    "compressed_tensors": lambda plat, machine: (plat, machine) != ("darwin", "x86_64"),
+    "peft": lambda plat, machine: (plat, machine) != ("darwin", "x86_64"),
+    "lightning": lambda plat, machine: (plat, machine) != ("darwin", "x86_64"),
 }
 
 _OS_NAMES = {"linux": "Linux", "win32": "Windows", "darwin": "macOS"}
