@@ -2038,7 +2038,7 @@ def _with_zone(row: dict) -> dict:
     reads a time without one as its own. A time that cannot be read stays as it is."""
     row = dict(row)
     with contextlib.suppress(TypeError, ValueError, OSError, OverflowError):
-        row["interrupted_at"] = datetime.fromisoformat(row["interrupted_at"]).astimezone().isoformat()
+        row["interrupted_at"] = datetime.fromisoformat(row.get("interrupted_at")).astimezone().isoformat()
     if row.get("alternative"):
         row["alternative"] = _with_zone(row["alternative"])
     return row
