@@ -14,6 +14,19 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export LOCALM_SETUP=1
+for arg in "$@"; do
+    case "$arg" in
+        --help|-h)
+            echo "Usage: bash setup-gui.sh"
+            echo "Opens the graphical setup, which asks its questions in a window. It takes no options;"
+            echo "bash setup.sh --help lists those of the console setup."
+            exit 0 ;;
+    esac
+done
+if [ "$#" -gt 0 ]; then
+    printf 'setup-gui.sh does not know the option "%s", so it changed nothing; "bash setup-gui.sh --help" says what it does.\n' "$1" >&2
+    exit 1
+fi
 # An update that is not finished may replace this file: it is then started anew. One that
 # could not be undone is still there then; the window need not ask again.
 if [ -e "./.localm-update/job.json" ] && [ -z "${LOCALM_GATE:-}" ]; then

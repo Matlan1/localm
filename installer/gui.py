@@ -56,6 +56,20 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 
+def _options(args: list[str]) -> int | None:
+    """Answer the command line *args* of this window, which takes no options: None without any, 0
+    after saying what it is for ``--help`` / ``-h``, 1 after naming an option it does not know."""
+    if not args:
+        return None
+    if "--help" in args or "-h" in args:
+        print("Usage: python installer/gui.py\n"
+              "Opens the graphical setup, which asks its questions in a window. It takes no options.")
+        return 0
+    print(f'installer/gui.py does not know the option "{args[0]}", so it changed nothing; '
+          '"python installer/gui.py --help" says what it does.', file=sys.stderr)
+    return 1
+
+
 def _update_gate() -> None:
     """Wait for an unfinished update of this install or undo it, before anything of localm
     is imported, then start this file anew, which may have been replaced."""
@@ -72,6 +86,9 @@ def _update_gate() -> None:
 
 
 if __name__ == "__main__":
+    answered = _options(sys.argv[1:])
+    if answered is not None:
+        raise SystemExit(answered)
     os.environ["LOCALM_SETUP"] = "1"
     _update_gate()
 from localm import setup_spec as spec  # noqa: E402
