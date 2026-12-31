@@ -15,10 +15,15 @@ runs on, the answer is one of
 A pull request with the `full-ci` label runs a job again however green it was. When
 the earlier runs cannot be read, nothing counts as green.
 
+The Python gate (PLAN) is needed as soon as one changed file is not in NOTHING_READS,
+and never counts as green: a pull request of such files alone starts no job behind this
+one but merge-policy. A file no list here knows needs the Python gate.
+
     python scripts/ci_scope.py [--github-output]
 
 prints ``<job>=<JSON list of the systems it runs on>`` for every job, with "-"
-written "_", and ``decisions=<JSON object {job: {system: answer}}>``, which
+written "_", ``ruff=``, ``lock=`` and ``workflows=`` (true when the change has a file
+these steps of the Python gate read), and ``decisions=<JSON object {job: {system: answer}}>``, which
 scripts/merge_policy.py checks the results against; ``--github-output`` also
 appends the lines to the file ``$GITHUB_OUTPUT`` names. The pull request is read
 from GITHUB_EVENT_PATH, the API is asked with GITHUB_TOKEN (``actions: read``), and
@@ -48,6 +53,16 @@ import tests_since  # noqa: E402
 
 LINUX, WINDOWS = "ubuntu-latest", "windows-latest"
 LABEL = "full-ci"
+PLAN = "python-pr-gate-plan"
+#: The files no test, build or check of a pull request reads: pictures of the README and
+#: what GitHub itself shows or follows.
+NOTHING_READS = re.compile(
+    r"\.github/(?:images/|ISSUE_TEMPLATE/|DISCUSSION_TEMPLATE/"
+    r"|(?:CODEOWNERS|CODE_OF_CONDUCT\.md|CONTRIBUTING\.md|PULL_REQUEST_TEMPLATE\.md)$)")
+#: The files a step of the Python gate reads, by the name of its output.
+STEPS = {"ruff": re.compile(r".*\.(?:pyi?|pyw|ipynb)$|pyproject\.toml$|uv\.lock$|\.github/requirements/"),
+         "lock": re.compile(r"pyproject\.toml$|uv\.lock$"),
+         "workflows": re.compile(r"\.github/workflows/")}
 RUN, NOT_NEEDED, GREEN_AT = "run", "not needed", "green at "
 #: How many earlier runs of the pull request are searched for a green job.
 _RUNS = 12
@@ -87,8 +102,14 @@ JOBS: dict[str, Job] = {
         labelled=True),
     "lint": Job(
         "Lint (ruff)", "Type check (basedpyright, baseline ratchet)",
-        re.compile(r"localm/.*\.pyi?$|\.github/(?!images/)|scripts/ci_scope\.py|pyproject\.toml|uv\.lock|tests/conftest\.py|tests/_|tests/test_appface_qt_"
-                   r"|tests/test_gui_ctrl_c_window\.py"),
+        re.compile(r"localm/.*\.pyi?$|\.github/(?:requirements/|basedpyright-baseline\.json$)"
+                   r"|\.github/workflows/ci\.yml|scripts/ci_scope\.py|pyproject\.toml|uv\.lock"),
+        labelled=True),
+    "window-tests": Job(
+        "Linux app window (real Qt window)", "Downloads and Ctrl+C in the window",
+        re.compile(r"localm/(?:appface|applaunch|portmux)\.py|localm/cli/__init__\.py|localm/plugins/gui/cli\.py"
+                   r"|tests/test_appface_qt_downloads_window\.py|tests/test_gui_ctrl_c_window\.py|tests/conftest\.py"
+                   r"|pyproject\.toml|uv\.lock|\.github/requirements/editable\.txt|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
         labelled=True),
     "native-decode": Job(
         "native decode ({os}, real GGUF through the slot scheduler)",
@@ -182,19 +203,21 @@ def decide(changed: list[str], full_ci: bool, earlier) -> dict[str, dict[str, st
     """``{job: {system: answer}}``; *earlier* maps the needed pairs to still_green()."""
     wanted = needed(changed, full_ci)
     green = {} if full_ci or not wanted else earlier(wanted)
-    return {key: {system: NOT_NEEDED if (key, system) not in wanted
-                  else GREEN_AT + green[key, system] if (key, system) in green else RUN
-                  for system in job.systems} for key, job in JOBS.items()}
+    gate = RUN if any(not NOTHING_READS.match(path) for path in changed) else NOT_NEEDED
+    return {PLAN: {LINUX: gate}, **{key: {system: NOT_NEEDED if (key, system) not in wanted
+                                          else GREEN_AT + green[key, system] if (key, system) in green else RUN
+                                          for system in job.systems} for key, job in JOBS.items()}}
 
 
-def outputs(decisions: dict[str, dict[str, str]]) -> list[str]:
+def outputs(decisions: dict[str, dict[str, str]], changed: list[str]) -> list[str]:
     lines = [f"{key.replace('-', '_')}={json.dumps([s for s, answer in systems.items() if answer == RUN])}"
              for key, systems in decisions.items()]
+    lines += [f"{step}={json.dumps(any(files.match(path) for path in changed))}" for step, files in STEPS.items()]
     return [*lines, "decisions=" + json.dumps(decisions, separators=(",", ":"))]
 
 
 def _summary(decisions: dict[str, dict[str, str]]) -> str:
-    rows = [f"| {JOBS[key].name.replace('{os}', system)} | {answer} |"
+    rows = [f"| {'Python PR gate' if key == PLAN else JOBS[key].name.replace('{os}', system)} | {answer} |"
             for key, systems in decisions.items() for system, answer in systems.items()]
     return "\n".join(["### Jobs this pull request needs", "", "| job | |", "| --- | --- |", *rows, ""])
 
@@ -206,7 +229,8 @@ def main(argv: list[str]) -> int:
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         full_ci = any(label.get("name") == LABEL for label in event["pull_request"].get("labels") or [])
-        changed = tests_since._git("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD").split("\0")
+        changed = [path for path in tests_since._git(
+            "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD").split("\0") if path]
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as e:
         print(f"::error::the change of this pull request cannot be read: {e!r}")
         return 1
@@ -218,8 +242,8 @@ def main(argv: list[str]) -> int:
                 subprocess.CalledProcessError) as e:
             print(f"::warning::the earlier runs cannot be read, so every needed job runs: {e!r}")
             return {}
-    decisions = decide([path for path in changed if path], full_ci, earlier)
-    lines = outputs(decisions)
+    decisions = decide(changed, full_ci, earlier)
+    lines = outputs(decisions, changed)
     print("\n".join(lines))
     if args.github_output:
         ci_runner_files.append(ci_runner_files.OUTPUT, "\n".join(lines) + "\n")

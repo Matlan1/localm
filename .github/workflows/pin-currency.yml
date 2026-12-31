@@ -30,7 +30,8 @@ name: pin currency
 #                        pre-tokenizer check needs. Writes nothing to the
 #                        repository.
 #
-# All three currency jobs run on every push to master, on this file's own weekly
+# All three currency jobs run on a push to master that changes a file with a pin,
+# on this file's own weekly
 # cron (a different weekday/slot from ci.yml's), and on workflow_dispatch. Never
 # on pull_request: a stale pin is never a PR's failure. Each is one GitHub API
 # call, no clone of upstream, no prebuilt download, no install; about twenty
@@ -47,6 +48,14 @@ name: pin currency
 on:
   push:
     branches: [master]
+    paths:
+      - "**/pins.py"
+      - "localm/media/managed_comfy_fresh.py"
+      - "localm/setup_llama/cuda.py"
+      - "docker/Dockerfile"
+      - "setup.sh"
+      - "setup.bat"
+      - ".github/workflows/pin-currency.yml"
   schedule:
     - cron: "33 0 * * 4"
   workflow_dispatch:

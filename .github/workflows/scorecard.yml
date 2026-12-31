@@ -10,8 +10,17 @@ name: Scorecard
 # to those.
 
 on:
+  # The files the analysis scores.
   push:
     branches: [master]
+    paths:
+      - ".github/**"
+      - "!.github/images/**"
+      - "docker/**"
+      - ".clusterfuzzlite/**"
+      - "uv.lock"
+      - "package-lock.json"
+      - "SECURITY.md"
   schedule:
     - cron: "40 0 * * 3"
   branch_protection_rule:
