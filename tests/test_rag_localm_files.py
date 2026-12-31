@@ -817,6 +817,7 @@ def test_a_move_one_folder_up_before_the_update_is_found(home, monkeypatch):
     (top / "LocaLM").rmdir()
     monkeypatch.setenv("LOCALM_HOME", str(top))
     monkeypatch.setattr(cfg, "HOME_DIR", top)
+    models_folder.add_places(top, {str(top): ""})
     assert _found("shared", key) == {"palladium"} and _listed("shared", key) == {"note.txt"}
 
 
