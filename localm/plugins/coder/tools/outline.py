@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from localm import textfile
+from .. import languages
 from ..indexer import _shown
 from ..outline import format_outline, outline_source, supported_suffixes
 from .base import _MAX_OUTPUT, ToolResult, _confine
@@ -63,7 +64,7 @@ def tool_outline_file(cwd: Path, path: str, from_line: int = 0, _overlay=None) -
 
     resolved_cwd = cwd.resolve()
     rel = p.relative_to(resolved_cwd) if p.is_relative_to(resolved_cwd) else p
-    outline = outline_source(text, p.suffix)
+    outline = outline_source(text, languages.ending_of(p.name, text))
 
     if outline.method == "unsupported":
         shown_ext = p.suffix or "extensionless"

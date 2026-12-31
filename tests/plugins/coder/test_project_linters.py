@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
-from localm.plugins.coder import languages, predone_checks, project_checks
+from localm.plugins.coder import languages, php_ruby, predone_checks, project_checks
 from localm.plugins.coder.agent.persistence import with_both
 from localm.plugins.coder.failure_report import FixRounds
 from localm.plugins.coder.hook_trust import config_key
@@ -31,6 +31,7 @@ from tests.plugins.coder.test_session_test_gate import _call, _env, _make_agent,
 
 _BAD_PY, _BAD_JS = "def add( a,b ):\n  return a+b\n", 'export function   add( a,b ){ return a+b }\n'
 _GRADLE_FAULT = "FAILURE: Build failed with an exception.\n\n* What went wrong:\n{}\n\n* Try:\n> Run with --stacktrace option to get the stack trace.\n"
+_VENDOR = {f"vendor/bin/{name}": "" for name in ("phpstan", "psalm", "php-cs-fixer", "phpcs", "pint")}
 _CLIPPY = ("    Checking demo v0.1.0 (ROOT)\nwarning: unneeded `return` statement\n --> src/lib.rs:6:5\n  |\n6 |     return v[0];\n"
            "  |     ^^^^^^^^^^^\n  |\n\nwarning: `demo` (lib) generated 1 warning\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.00s\n")
 _CLANG = ("2 warnings generated.\nROOT/bad.c:3:26: warning: Call to function 'strcpy' is insecure [clang-analyzer-security.insecureAPI.strcpy]\n"
@@ -108,6 +109,27 @@ _CASES = {
     "clang-tidy": ({".clang-tidy": "Checks: '*'\n", "build/compile_commands.json": "[]"}, "bad.c", (0, _CLANG), (0, "709 warnings generated.\n"),
                    (0, "ROOT/.clang-tidy:2:13: error: Could not find closing ]!\nNoSuchKey: 1\n            ^\nError parsing ROOT/.clang-tidy: Invalid argument\n"),
                    "bad.c: warning: Call to function 'strcpy' is insecure", "Error parsing ROOT/.clang-tidy"),
+    "phpstan": ({"phpstan.neon": "", **_VENDOR}, "src/A.php", (1, "Note: Using configuration file ROOT/phpstan.neon.\nROOT/src/A.php:8:Method App\\A::add() should return string but returns int.\n"),
+                (0, "Note: Using configuration file ROOT/phpstan.neon.\n\n"), (1, "Note: Using configuration file ROOT/phpstan.neon.\nInvalid configuration:\nUnexpected item 'parameters \u203a nothing'.\n"),
+                "src/A.php: Method App\\A::add() should return", "Unexpected item 'parameters \u203a nothing'"),
+    "psalm": ({"psalm.xml": "", **_VENDOR}, "src/A.php", (2, "\nERROR: UndefinedVariable - src/A.php:8:24 - Cannot find referenced variable $missing (see https://psalm.dev/024)\n      return $a + $missing;\n\n\n1 errors found\n"),
+              (0, "\n       No errors found!\n\nChecks took 0.77 seconds\n"), (1, "Psalm has detected issues in your platform:\n\nPsalm does not run on PHP 8.3.6, which has known bugs that affect it. Update to PHP 8.3.16 or later.\n"),
+              "src/A.php: UndefinedVariable Cannot find referenced variable $missing", "Psalm does not run on PHP 8.3.6"),
+    "php-cs-fixer": ({".php-cs-fixer.dist.php": "", **_VENDOR}, "src/A.php", (8, "PHP CS Fixer 3.95.33\n   1) src/A.php\n\nFound 1 of 1 files that can be fixed in 0.006 seconds, 16.00 MB memory used\n"),
+                     (0, "PHP CS Fixer 3.95.33\n\nFound 0 of 1 files that can be fixed in 0.000 seconds, 16.00 MB memory used\n"),
+                     (4, "Found 0 of 1 files that can be fixed in 0.000 seconds\n\nFiles that were not fixed due to errors reported during linting before fixing:\n   1) ROOT/src/A.php\n"),
+                     "src/A.php: has format problems", "Files that were not fixed due to errors"),
+    "phpcs": ({"phpcs.xml.dist": "", **_VENDOR}, "src/A.php", (2, "ROOT/src/A.php:4:13: error - Opening brace of a class must be on the line after the definition\n"), (0, ""),
+              (3, "ERROR: Ruleset ROOT/phpcs.xml.dist is not valid\n- On line 1, column 10: Premature end\n"), "src/A.php: error - Opening brace of a class", "ERROR: Ruleset ROOT/phpcs.xml.dist is not valid"),
+    "pint": ({"pint.json": "{}", **_VENDOR}, "src/A.php", (1, "\n  \u2a2f\n\n  \u2500\u2500 PSR 12\n    FAIL   ....... 1 file, 1 style issue\n  \u2a2f src/A.php       class_definition, spaces_inside_parentheses  \n"),
+             (0, "\n  .\n\n  \u2500\u2500 PSR 12\n    PASS   ....... 1 file\n"), (1, "\n  !\n\n    FAIL   ....... 1 file, 1 error\n  ! src/A.php" + " " * 300 + "Parse error: syntax error, unexpected token\n"),
+             "src/A.php: class_definition, spaces_inside_parentheses", "Parse error: syntax error"),
+    "rubocop": ({".rubocop.yml": ""}, "lib/a.rb", (1, "ROOT/lib/a.rb:3:5: W: [Correctable] Lint/UselessAssignment: Useless assignment to variable - `x`.\n== lib/a.rb ==\nW:  3:  5: [Correctable] Lint/UselessAssignment: Useless\n\n1 file inspected, 1 offense detected\n"),
+                (0, "\n1 file inspected, no offenses detected\n"), (2, "Error: unrecognized cop or department Style/NoSuchCop found in .rubocop.yml\n"),
+                "lib/a.rb: W: [Correctable] Lint/UselessAssignment", "unrecognized cop or department"),
+    "standardrb": ({".standard.yml": ""}, "lib/a.rb", (1, "ROOT/lib/a.rb:2:11: C: [Correctable] Layout/SpaceInsideParens: Space inside parentheses detected.\n\n1 file inspected, 1 offense detected\n"),
+                   (0, "\n1 file inspected, no offenses detected\n"), (1, "psych/parser.rb:62: (ROOT/.standard.yml): did not find expected node content (Psych::SyntaxError)\n"),
+                   "lib/a.rb: C: [Correctable] Layout/SpaceInsideParens", "did not find expected node content"),
 }
 # Formatter: its settings, a file, its text, the text it wants, the error output of a run with broken settings.
 _FORMATTERS = {
@@ -118,7 +140,7 @@ _FORMATTERS = {
     "clang-format": ({".clang-format": ""}, "src/a.c", "int   add(int a){return a;}\n", "int add(int a) { return a; }\n", "ROOT/.clang-format:2:16: error: Could not find closing ]!"),
 }
 # Those that do not say which files they look at, or say it in a file of the build that is not there in these cases.
-_SILENT = {"golangci-lint", "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "ktlint", "detekt", "dotnet format", "fantomas", "clang-tidy"}
+_SILENT = {"phpstan", "psalm", "phpcs", "golangci-lint", "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "ktlint", "detekt", "dotnet format", "fantomas", "clang-tidy"}
 
 
 class _Bench:
@@ -215,8 +237,9 @@ def test_settings_that_cannot_be_used_are_not_clean(bench, name):
 def test_a_linter_that_is_not_installed_is_named(bench, name):
     settings, file, *_ = {**_CASES, **_FORMATTERS}[name]
     bench.write({file: "x\n", **settings})
-    bench.missing = {"golangci-lint", "cargo", "rustfmt", "gradle", "mvn", "dotnet", "clang-tidy", "clang-format", "mypy", "black", "ruff", "flake8", "pyright", "basedpyright"}
-    shutil.rmtree(bench.folder / "node_modules")
+    bench.missing = {"golangci-lint", "cargo", "rustfmt", "gradle", "mvn", "dotnet", "clang-tidy", "clang-format", "mypy", "black", "ruff", "flake8", "pyright", "basedpyright", "ruby"}
+    for folder in ("node_modules", "vendor"):
+        shutil.rmtree(bench.folder / folder, ignore_errors=True)
     run = bench.lint(file)
     assert run.state == "unavailable" and not bench.started
     source = {"golangci-lint": "golangci-lint.run", "cargo": "rustup.rs", "rustfmt": "rustup.rs", "clang-format": "llvm.org", "clang-tidy": "llvm.org",
@@ -235,6 +258,7 @@ def test_a_project_without_its_settings_does_not_start_it(bench, name):
     assert bench.lint(file).state == "unavailable" and not bench.started and not bench.probed
 
 
+_LINE_ENDS = "--except Layout/EndOfLine " if sys.platform == "win32" else ""
 # What is started, behind the program: it only checks, and it downloads nothing.
 _STARTED = {
     "ruff": "ruff check --no-cache --no-fix --no-fix-only --output-format=concise bad.py", "flake8": "python3 -m flake8 --output-file= --format=default --benchmark bad.py",
@@ -251,12 +275,18 @@ _STARTED = {
     "checkstyle (Maven)": "mvn -o -B -ntp -fae checkstyle:check -Dcheckstyle.output.file=${project.build.directory}/checkstyle-result.xml "
                           "-Dcheckstyle.output.rules.file=${project.build.directory}/checkstyle-rules.xml", "spotless (Maven)": "mvn -o -B -ntp -fae spotless:check -DspotlessFiles=.*src[/\\\\]A\\.java",
     "dotnet format": "dotnet format --verify-no-changes --no-restore --include my dir/b\u00e4d [x] (1).cs", "fantomas": "dotnet fantomas --check Bad.fs",
+    "phpstan": "php vendor/bin/phpstan analyse --configuration=PHPSTAN --no-progress --error-format=raw --memory-limit=-1 src/A.php", "psalm": "php vendor/bin/psalm --no-progress --no-cache src/A.php",
+    "php-cs-fixer": "php vendor/bin/php-cs-fixer fix --dry-run --path-mode=intersection --using-cache=no src/A.php",
+    "phpcs": "php vendor/bin/phpcs -q --no-cache --report=emacs src/A.php", "pint": "php vendor/bin/pint --test src/A.php",
+    "rubocop": f"ruby -S rubocop {_LINE_ENDS}--force-exclusion --cache false --format emacs --format simple lib/a.rb", "standardrb": f"ruby -S standardrb {_LINE_ENDS}--no-fix --force-exclusion --format emacs --format simple lib/a.rb",
     "clang-tidy": "clang-tidy --quiet -p BUILD bad.c", "black": "python3 -m black -q - --stdin-filename src/a.py", "prettier": "prettier --stdin-filepath src/a.js",
     "biome format": "biome format --stdin-file-path=src/a.js", "rustfmt": "rustfmt --edition 2015 --emit stdout", "clang-format": "clang-format --assume-filename=src/a.c",
 }
 _RUST, _NPM = {"RUSTUP_AUTO_INSTALL": "0", "CARGO_NET_OFFLINE": "true"}, {"npm_config_offline": "true"}
 _ENV = {"golangci-lint": {"GOPROXY": "off", "GONOPROXY": "none", "GOTOOLCHAIN": "local"}, "clippy": _RUST, "rustfmt": _RUST, "spotless": _NPM, "spotless (Maven)": _NPM,
-        "pyright": _NPM, "flake8": {"PYTHONDONTWRITEBYTECODE": "1"}, "mypy": {"PYTHONDONTWRITEBYTECODE": "1"}, "eslint": {"JITI_FS_CACHE": "false"}}
+        "pyright": _NPM, "flake8": {"PYTHONDONTWRITEBYTECODE": "1"}, "mypy": {"PYTHONDONTWRITEBYTECODE": "1"}, "eslint": {"JITI_FS_CACHE": "false"},
+        "pint": {"COLUMNS": "500"}, "rubocop": {"RUBOCOP_OPTS": "", "https_proxy": "http://127.0.0.1:9", "no_proxy": "", "BUNDLE_AUTO_INSTALL": "false"},
+        "standardrb": {"https_proxy": "http://127.0.0.1:9", "no_proxy": "", "BUNDLE_AUTO_INSTALL": "false"}}
 _GUARD = Path(languages.__file__).with_name("only_checks.gradle")
 
 
@@ -268,6 +298,7 @@ def test_it_only_checks_and_downloads_nothing(bench, name):
     argv, folder, env = next(start for *start, given in bench.started if bool(given) == (name in _FORMATTERS))
     said = " ".join([argv[0].replace("\\", "/").rpartition("/")[2], *argv[1:]]).replace(str(bench.folder / "build"), "BUILD").replace(str(_GUARD), "GUARD").replace(
         str(_GUARD.with_name("names_files.cjs")), "NAMES").replace(str(bench.folder / "build" / "kotlin"), "KOTLIN").replace("BUILD" + os.sep + "kotlin", "KOTLIN")
+    said = re.sub(r"(--configuration=)\S+phpstan\.neon", r"\1PHPSTAN", said)
     assert said == _STARTED[name] and folder == (bench.folder / "src" if name == "rustfmt" else bench.folder)
     assert _ENV.get(name, {}).items() <= env.items()
     assert (bench.folder / file).read_text(encoding="utf-8") == "x\n"
@@ -1096,17 +1127,18 @@ def test_the_reason_a_task_did_not_finish_does_not_repeat_what_changed_during_a_
 
 
 @pytest.mark.parametrize("linter", _LINTERS, ids=lambda linter: linter.name)
-@pytest.mark.parametrize("answer", ["no", "run nothing", "yes"])
+@pytest.mark.parametrize("answer", ["no", "run nothing", "restricted", "yes"])
 def test_every_linter_needs_the_yes_for_the_checks_of_the_project(bench, linter, answer):
     settings, file, *_ = _CASES.get(linter.name) or _FORMATTERS[linter.name]
     bench.write({file: "x\n", **settings})
     asked = []
-    agent = _make_agent(bench.folder, auto_approve=False, confirm_handler=lambda call, agent=None: True)
+    agent = _make_agent(bench.folder, auto_approve=False, confirm_handler=lambda call, agent=None: True, restricted=answer == "restricted")
     agent.checks_asker = lambda names: asked.append(names) or (True, False)
     if answer == "no":
         agent.checks_session[config_key(agent.checks_folder)] = False
     order = "change the file" + (", but do not run anything" if answer == "run nothing" else "")
     _run(agent, order, [_call("read_file", path=file), _call("write_file", path=file, content="y\n"), "Done."])
+    assert (bench.folder / file).read_text(encoding="utf-8") == "y\n"
     own = any(linter.name.split(" ")[0] in " ".join(argv) for argv, *_ in bench.started)
     assert own is (answer == "yes")
     assert bool(asked) is (answer == "yes" and linter.name not in {"ruff", *_NOT_ASKED})
@@ -1431,6 +1463,162 @@ def test_a_comment_or_a_dependency_does_not_set_it_up(bench, settings):
     assert predone_checks.configured_linters(bench.folder) == []
 
 
+# --- PHP and Ruby ------------------------------------------------------------- #
+
+@pytest.mark.parametrize("files, start", [
+    ({"Gemfile": 'gem "rubocop", require: false\n'}, ["START", "rubocop", "rubocop"]), ({"Gemfile": 'gem "rubocop-rails"\n'}, ["-S", "rubocop"]),
+    ({"Gemfile": 'gem "rubocop-rails"\n', "Gemfile.lock": "    rubocop (1.93.0)\n"}, ["START", "rubocop", "rubocop"]), ({}, ["-S", "rubocop"])])
+def test_a_linter_of_the_gemfile_starts_with_its_gems(bench, files, start):
+    file, _ = _case(bench, "rubocop", 1)
+    bench.write(files)
+    bench.lint(file)
+    argv = bench.started[0][0]
+    assert [word.replace(str(_GUARD.with_name("bundled.rb")), "START") for word in argv[1:len(start) + 1]] == start
+
+
+@pytest.mark.parametrize("platform, settings, left_out", [("win32", "", True), ("win32", "Layout/EndOfLine:\n  EnforcedStyle: lf\n", False), ("linux", "", False)])
+def test_the_line_ends_of_this_computer_are_no_rule_of_the_project(tmp_path, monkeypatch, platform, settings, left_out):
+    monkeypatch.setattr(php_ruby, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(php_ruby, "_which", lambda name, cwd: f"/bin/{name}")
+    (tmp_path / ".rubocop.yml").write_text(settings)
+    assert php_ruby.linter_start(tmp_path, None, "rubocop") == ["/bin/ruby", "-S", "rubocop", *(["--except", "Layout/EndOfLine"] if left_out else [])]
+
+
+@pytest.mark.parametrize("options", ["--autocorrect", "-A\n", "--format progress --out x.txt", "--auto-correct-all", "--server", "-aD", "-DA", "--start-server", "'-a'", "--fix-l"])
+def test_rubocop_with_options_that_write_is_not_started(bench, options):
+    file, _ = _case(bench, "rubocop", 1)
+    bench.write({".rubocop": options})
+    assert "its settings have it write files or start a server" in bench.lint(file).notes[0] and not bench.started
+    bench.write({".rubocop": "--display-cop-names --safe -fsimple\n--parallel --no-server", ".rubocop.yml": "# Run with -a to correct.\nMy/Cop:\n  Reference:\n    - https://example.org/x\n"})
+    assert bench.lint(file).state == "clean"
+
+
+@pytest.mark.parametrize("name", ["rubocop", "standardrb"])
+def test_a_linter_of_ruby_gets_no_settings_from_the_network(bench, name):
+    file, _ = _case(bench, name, 1)
+    bench.says(2, 'Failed to open TCP connection to 127.0.0.1:9 (Connection refused - connect(2) for "127.0.0.1" port 9)\n/gems/rubocop/remote_config.rb:21\n')
+    run = bench.lint(file)
+    assert run.state == "unavailable" and run.notes == [f"{name} did not check {file}: its settings name others at an address, and it would have to download them"]
+
+
+def test_the_cache_of_phpstan_stays_out_of_the_project(bench):
+    file, _ = _case(bench, "phpstan", 1)
+    for _ in range(2):
+        bench.lint(file)
+        given = Path(bench.started[-1][0][3].removeprefix("--configuration="))
+        text = given.read_text(encoding="utf-8")
+        assert (bench.folder / "phpstan.neon").resolve().as_posix() in text and f'tmpDir: "{given.parent.as_posix()}"' in text and not given.is_relative_to(bench.folder)
+        shutil.rmtree(given.parent)
+
+
+@pytest.mark.parametrize("name, arg, started", [("report-width", "120", True), ("report-file", "r.txt", False), ("report-full", "r.txt", False)])
+@pytest.mark.parametrize("comment", [False, True])
+def test_which_reports_of_phpcs_go_into_a_file(bench, name, arg, started, comment):
+    file, _ = _case(bench, "phpcs", 1)
+    line = f'<arg name="{name}" value="{arg}"/>'
+    bench.write({"phpcs.xml.dist": f"<ruleset>{f'<!-- {line} -->' if comment else line}</ruleset>"})
+    bench.lint(file)
+    assert bool(bench.started) is (started or comment)
+
+
+@pytest.mark.parametrize("name, why", [("storage/x.php", "the settings of the project leave it out"), ("_ide_helper_models.php", "the settings of the project leave it out"),
+                                       ("resources/a.blade.php", "it is a template"), ("packages/a/node_modules/b.php", "the settings of the project leave it out")])
+def test_what_pint_leaves_out_by_itself(bench, name, why):
+    _case(bench, "pint", 1)
+    bench.write({name: "x\n"})
+    assert bench.lint(name).notes == [f"pint did not check {name}: {why}"] and not bench.started
+
+
+def test_pint_is_asked_about_templates_that_its_settings_take_in(bench):
+    _case(bench, "pint", 1)
+    bench.write({"a.blade.php": "x\n", "pint.json": '{"rules": {"Pint/laravel_blade": false}}'})
+    assert bench.lint("a.blade.php").notes == ["pint did not check a.blade.php: it is a template"] and not bench.started
+    bench.write({"pint.json": '{"rules": {"Pint/laravel_blade": true}}'})
+    bench.lint("a.blade.php")
+    assert bench.started
+
+
+@pytest.mark.parametrize("place", ["C:/elsewhere/shared.neon", "D:/elsewhere/shared.neon"])
+def test_settings_of_phpstan_on_another_drive_leave_no_file_out(bench, place):
+    file, _ = _case(bench, "phpstan", 1)
+    bench.write({"phpstan.neon": f"includes:\n    - {place}\nparameters:\n    paths: [other]\n"})
+    bench.lint(file)
+    assert bench.started
+
+
+def test_a_problem_that_quotes_the_closed_port_is_told(bench):
+    file, _ = _case(bench, "rubocop", 1)
+    bench.says(1, f"{bench.folder.as_posix()}/{file}:1:1: C: Style/X: Prefer single quotes in \"http://127.0.0.1:9\".\n\n1 file inspected, 1 offense detected\n")
+    assert bench.lint(file).state == "failed"
+
+
+@pytest.mark.parametrize("name", ["phpstan", "psalm", "php-cs-fixer", "phpcs"])
+def test_a_program_of_php_that_broke_off_is_told_by_the_error_of_php(bench, name):
+    file, _ = _case(bench, name, 1)
+    bench.says(255, f"PHP Fatal error:  Class not found in /p/Own.php on line 2\nPHP Stack trace:\nPHP   1. {{main}}() /p/{name}:0\n/{'x' * 300}.php:12:1: error - x\n")
+    assert bench.lint(file).notes == [f"{name} did not check {file}: PHP Fatal error: Class not found in /p/Own.php on line 2"]
+
+
+def test_phpcs_with_a_report_in_a_file_is_not_started(bench):
+    file, _ = _case(bench, "phpcs", 1)
+    bench.write({"phpcs.xml.dist": '<ruleset><arg name="report-full" value="report.txt"/></ruleset>'})
+    assert "its settings have it write a report into a file" in bench.lint(file).notes[0] and not bench.started
+
+
+@pytest.mark.parametrize("name, text", [("php-cs-fixer", "Found 0 of 0 files that can be fixed in 0.000 seconds\n"), ("rubocop", "\n0 files inspected, no offenses detected\n")])
+def test_a_file_the_settings_leave_out_is_not_clean(bench, name, text):
+    file, _ = _case(bench, name, 1)
+    bench.says(0, text)
+    run = bench.lint(file)
+    assert run.state == "unavailable" and "it looked at 0 of 1 files" in run.notes[0]
+
+
+@pytest.mark.parametrize("name, settings, inside", [
+    ("phpstan", "parameters:\n    level: 5\n    paths:\n        - src/\n        - other/One.php\n    tmpDir: x\n", False), ("phpstan", "parameters:\n  paths: [src, 'other']\n", True),
+    ("phpstan", "parameters:\n  paths:\n    - %currentWorkingDirectory%/other\n", True), ("phpstan", "parameters:\n    paths:\n        - src # code\n        # more\n\n        - other # x\n", True),
+    ("phpstan", "parameters:\n\tpaths:\n\t\t- src # code\n\tlevel: 5\n", False), ("phpstan", "parameters:\n    ignoreErrors:\n        -\n            paths:\n                - src/B.php\n", True),
+    ("phpstan", "includes:\n    - conf/base.neon\nparameters:\n    paths: [src]\n", True), ("phpstan", "includes: [conf/level.neon]\nparameters:\n    paths: [src]\n", False),
+    ("phpstan", "includes: [conf/none.neon]\nparameters:\n    paths: [src]\n", True), ("phpstan", "includes: [conf/more.neon]\nparameters:\n    paths: [src]\n", True),
+    ("phpstan", "includes: [conf/here.neon]\nparameters:\n    paths!: [src]\n", True), ("phpstan", "includes: [conf/src.neon]\nparameters:\n    paths!: [other]\n", True),
+    ("phpstan", "includes: [conf/src.neon]\nparameters: {paths: [other]}\n", True), ("phpstan", "includes: [conf/src.neon]\n", False), ("phpstan", "parameters:\n    paths: [%env.CODE%]\n", True),
+    ("phpstan", "\ufeffparameters:\n    \"paths\": [other]\n", True),
+    ("phpstan", "parameters:\n    paths:\n        - %rootDir%/../../../src\n", True), ("phpstan", "parameters:\n    paths: [%currentWorkingDirectory%]\n", True),
+    ("phpcs", "<ruleset><!-- <file>src</file> --></ruleset>", True), ("phpstan", "parameters:\n  level: 5\n", True), ("phpstan", "parameters:\n  paths:\n    - .\n", True),
+    ("phpcs", "<ruleset><file>src</file><file>./app/</file></ruleset>", False), ("phpcs", "<ruleset><file>.</file></ruleset>", True), ("phpcs", "<ruleset/>", True),
+    ("psalm", '<psalm><projectFiles><directory name="src"/><ignoreFiles><directory name="other"/></ignoreFiles></projectFiles></psalm>', False),
+    ("psalm", '<psalm><projectFiles><directory name="src"/><file name="other/A.php"/></projectFiles></psalm>', True),
+    ("pint", '{"exclude": ["other"]}', False), ("pint", '{"notName": ["A.*"]}', False), ("pint", '{"notPath": ["other/A.php"]}', False), ("pint", '{"exclude": ["build"], "preset": "psr12"}', True), ("pint", "{", True),
+    ("pint", '{"notPath": ["/.*Stub\\\\.php$/", "%x", "/[/"], "exclude": ["/other", "../other", "oth"]}', True), ("pint", '{"notPath": ["#^other/#"]}', False), ("pint", '{"notPath": ["ther/A"]}', False)])
+def test_a_file_outside_of_what_the_settings_name_is_left_out(bench, name, settings, inside):
+    _case(bench, name, 1)
+    bench.write({next(iter(_CASES[name][0])): settings, "other/A.php": "x\n", "conf/base.neon": "parameters:\n    paths: [../other]\n", "conf/more.neon": "\ufeffincludes:\n    - base.neon\n",
+                 "conf/src.neon": "parameters:\n    paths: [%currentWorkingDirectory%/src]\n",
+                 "conf/here.neon": "parameters:\n    paths: [%currentWorkingDirectory%/other]\n", "conf/level.neon": "includes: [level.neon]\nparameters:\n    level: 5\n"})
+    run = bench.lint("other/A.php")
+    assert bool(bench.started) is inside and (inside or run.notes == [f"{name} did not check other/A.php: the settings of the project leave it out"])
+
+
+def test_the_files_the_settings_name_are_still_checked(bench):
+    _case(bench, "phpcs", 1)
+    bench.write({"phpcs.xml.dist": "<ruleset><file>src</file></ruleset>", "other/A.php": "x\n"})
+    bench.lint("other/A.php", "src/A.php")
+    assert [argv[-1] for argv, *_ in bench.started] == ["src/A.php"]
+
+
+def test_php_cs_fixer_gets_one_file_at_a_time(bench):
+    _case(bench, "php-cs-fixer", 1)
+    bench.write({"src/B.php": "x\n"})
+    assert bench.lint("src/A.php", "src/B.php").state == "clean" and [argv[-1] for argv, *_ in bench.started] == ["src/A.php", "src/B.php"]
+
+
+def test_the_lock_file_is_put_back_after_a_linter(bench):
+    file, _ = _case(bench, "rubocop", 1)
+    bench.write({"Gemfile": 'gem "rubocop"\n', "Gemfile.lock": "old"})
+    bench.answer = lambda argv, given: bench.write({"Gemfile.lock": "new"}) or (0, "\n1 file inspected, no offenses detected\n")
+    run = bench.lint(file)
+    assert (run.state, run.notes, (bench.folder / "Gemfile.lock").read_text()) == ("clean", [], "old")
+
+
 # --- the table ---------------------------------------------------------------- #
 
 _NOT_ASKED = {"clang-format"}
@@ -1468,7 +1656,7 @@ def test_the_files_beside_the_table_are_in_the_installed_program():
     wheel, sdist = build["targets"]["wheel"], build["targets"]["sdist"]
     assert set(build) == {"targets"} and set(wheel) == {"packages"} and "localm" in wheel["packages"]
     assert set(sdist) == {"only-include"} and "localm" in sdist["only-include"]
-    files = [path.relative_to(root).as_posix() for path in (_GUARD, _GUARD.with_name("names_files.cjs"))]
+    files = [path.relative_to(root).as_posix() for path in (_GUARD, *(_GUARD.with_name(name) for name in ("names_files.cjs", "bundled.rb", "test_files.rb")))]
     assert all((root / file).is_file() for file in files)
     assert subprocess.run(["git", "check-ignore", "--no-index", *files], cwd=root, capture_output=True, text=True).stdout == ""
 
@@ -1483,7 +1671,7 @@ def test_the_ids_stay_what_they_are():
     assert [linter.name for linter in languages.LINTERS] == [
         "ruff", "flake8", "mypy", "basedpyright", "pyright", "black", "eslint", "biome", "biome format", "prettier", "golangci-lint", "clippy", "rustfmt",
         "checkstyle", "checkstyle (Maven)", "spotless", "spotless (Maven)", "ktlint", "detekt", "dotnet format", "fantomas", "clang-format", "clang-tidy",
-        "tsc", "go vet", "cargo check", "dotnet build", "Maven compile", "Gradle compile", "CMake build"]
+        "phpstan", "psalm", "php-cs-fixer", "phpcs", "pint", "rubocop", "standardrb", "tsc", "go vet", "cargo check", "dotnet build", "Maven compile", "Gradle compile", "CMake build"]
 
 
 @pytest.mark.parametrize("existed, asked", [(True, 0), (False, 1)])

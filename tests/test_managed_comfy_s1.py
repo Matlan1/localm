@@ -173,8 +173,7 @@ def test_managed_port_differs_from_user_default(home):
 
 
 def test_flux_env_still_overrides_when_managed_off(home):
-    """FLUX_API_URL stays the top override when managed is inactive (today's
-    contract preserved)."""
+    """With managed inactive and no address in the settings, FLUX_API_URL is used."""
     import os
     os.environ["FLUX_API_URL"] = "http://127.0.0.1:7777"
     try:

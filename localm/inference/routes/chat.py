@@ -879,6 +879,12 @@ def register(app: FastAPI, ctx) -> None:
         # Falls through to the general get_engine() resolution below only when no
         # embedder is configured at all.
         resolved_model = req.model or (_emb_cfg_name or None)
+
+        def shown(name):
+            """*name* in the answer: as the caller sent it, else as this caller
+            is shown a path (``path_formatter``)."""
+            return name if name == req.model else _hs.path_formatter(request)(name)
+
         _entry = _reg.get((resolved_model or "").strip()) if _reg else None
         _is_registered_embedder = isinstance(_entry, dict) and _entry.get("model_type") == "embedding"
         _is_configured_embedder = bool(_emb_cfg_name) and (resolved_model or "").strip() == _emb_cfg_name
@@ -949,7 +955,8 @@ def register(app: FastAPI, ctx) -> None:
                 # The isolated embedder worker can hard-crash mid-embed on a native
                 # GPU-backend fault, which IsolatedEmbedder.embed re-raises. Reported
                 # as a 503 carrying the cause.
-                raise HTTPException(503, f"Embedding failed: {e}") from e
+                raise HTTPException(
+                    503, f"Embedding failed: {_hs.path_formatter(request)(e)}") from e
             if vecs_emb is None:
                 # Off the event loop: last_error() takes embedder._LOCK, which
                 # get_embedder holds across a spawn plus a native load.
@@ -977,7 +984,7 @@ def register(app: FastAPI, ctx) -> None:
                 # loaded for (EmbeddedVectors.model). Otherwise resolved_model, which
                 # is truthy here: both branches leading into this block require an
                 # explicit match against it.
-                "model": getattr(vecs_emb, "model", None) or resolved_model,
+                "model": shown(getattr(vecs_emb, "model", None) or resolved_model),
                 "usage": {"prompt_tokens": _est_tokens, "total_tokens": _est_tokens},
             }
 
@@ -1041,6 +1048,7 @@ def register(app: FastAPI, ctx) -> None:
             from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
             reported_model = str(load_config().get("embedding_model") or "").strip() \
                 or DEFAULT_EMBEDDING_MODEL
+            reported_model = shown(reported_model)
             if response is not None:
                 response.headers["x-localm-embedding-model"] = reported_model
                 response.headers["x-localm-requested-model"] = engine.display_name
@@ -1053,7 +1061,7 @@ def register(app: FastAPI, ctx) -> None:
             # Report the model that actually answered when the request named none:
             # resolved_model is None in that case and falls through to
             # engine.display_name. An explicit "localm" echoes back unchanged.
-            "model": reported_model,
+            "model": shown(reported_model),
             "usage": {"prompt_tokens": total_tokens, "total_tokens": total_tokens},
         }
 

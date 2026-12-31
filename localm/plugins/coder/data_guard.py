@@ -454,12 +454,14 @@ def listed_as_folder(link) -> bool:
 
 
 def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False,
-              recursive: bool = True) -> list[str]:
+              recursive: bool = True, prune: frozenset = frozenset(),
+              pruned: Optional[list] = None) -> list[str]:
     """The paths *pattern* matches below the folder *base*, a relative pattern with ``*``, ``?``, ``[...]``
     and ``**``, looking into no link of the project at *root* that :func:`far_share` refuses; each such link
     is added to *refused*. As ``glob.glob(..., recursive=True)`` matches; with *like_pathlib* as
     ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder. Without
-    *recursive*, ``**`` matches as ``*`` does. A path is listed once."""
+    *recursive*, ``**`` matches as ``*`` does. A path is listed once. ``**`` does not
+    enter a folder below *base* whose name is in *prune*; its path is added to *pruned*."""
     if os.path.isabs(pattern):
         if like_pathlib:
             raise NotImplementedError("Non-relative patterns are unsupported")
@@ -514,7 +516,11 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
                         note(entry.path)
                     continue
                 if is_folder(entry) and not (like_pathlib and entry.is_symlink()):
-                    step(entry.path, left)
+                    if entry.name in prune:
+                        if pruned is not None:
+                            pruned.append(entry.path)
+                    else:
+                        step(entry.path, left)
                 elif not rest and not like_pathlib:
                     found.append(entry.path)
         elif any(char in part for char in "*?["):

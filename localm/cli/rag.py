@@ -308,19 +308,32 @@ def rag_list():
 
 
 def _who(only_keys, keys: dict) -> str:
-    """Who may use a collection with the list *only_keys*, in words."""
+    """Who may use a collection with the list *only_keys*, in words: of each key what it may do
+    there, and why that is less than what was chosen; without those that may do everything (ADMIN)."""
+    from .. import scopes
     if only_keys is None:
         return "every key with Knowledge"
-    return ", ".join(["only you", *(f"key '{keys[h]['name']}'" for h in only_keys if h in keys)])
+
+    def may(h: str) -> str:
+        right = scopes.knowledge_right(set(keys[h]["scopes"]))
+        if right in (None, scopes.RAG_SEARCH):
+            return "read, its right is search only" if right else "has no access to Knowledge now"
+        if only_keys[h] == "read":
+            return "read"
+        return "read and write" + (", only what it added" if right == scopes.RAG_ADD else "")
+    return ", ".join(["only you", *(f"key '{keys[h]['name']}' ({may(h)})" for h in only_keys
+                                    if h in keys and scopes.ADMIN not in keys[h]["scopes"])])
 
 
 @rag_group.command("access")
 @click.argument("collection")
 @click.option("--everyone", is_flag=True, help="Every key with Knowledge may use it.")
 @click.option("--only-me", is_flag=True, help="No other key may use it.")
-@click.option("--key", "names", multiple=True, metavar="NAME",
-              help="Only this key (its name or ID), besides you. Repeat it for more keys.")
-def rag_access(collection, everyone, only_me, names):
+@click.option("--key", "chosen", multiple=True, type=(str, click.Choice(["read", "write"])),
+              metavar="NAME read|write",
+              help="Only this key (its name or ID), besides you: to read it, or to change it "
+                   "as well, as far as the key's own right goes. Repeat it for more keys.")
+def rag_access(collection, everyone, only_me, chosen):
     """Show or set which keys may use a collection."""
     from localm.console import SafeConsole as Console
     from rich.markup import escape
@@ -329,22 +342,22 @@ def rag_access(collection, everyone, only_me, names):
     from ..rag import Collection, set_access
     from ..rag.store import only_keys
     console = Console()
-    if everyone + only_me + bool(names) > 1:
+    if everyone + only_me + bool(chosen) > 1:
         raise click.UsageError("Use one of --everyone, --only-me and --key.")
     keys = auth.keys_for(scopes.RAG_SEARCH)
-    only: list = []
-    for name in names:
+    only: dict = {}
+    for name, may in chosen:
         found = [h for h, k in keys.items() if k["holds"] and name in (k["id"], k["name"])]
         if len(found) != 1:
             ids = ", ".join(keys[h]["id"] for h in found)
             raise click.UsageError(f"{len(found)} keys are called '{name}'. Their IDs: {ids}" if found
                                    else f"No key with Knowledge has this name: {name}")
-        only += found
+        only[found[0]] = scopes.knowledge_choice(set(keys[found[0]]["scopes"]), may)
     with _refuse_if_locked(console), _refuse_bad_path(console):
         coll = Collection(collection, load=False)
         _require_collection(console, coll, collection)
         try:
-            if everyone or only_me or names:
+            if everyone or only_me or chosen:
                 set_access(collection, None if everyone else only)
         except OSError as e:
             console.print(f"[red]Nothing was changed: the choice could not be saved ({escape(str(e))}).[/red]")
@@ -952,7 +965,7 @@ def rag_rm(collection, yes):
     from localm.console import SafeConsole as Console
     from rich.markup import escape
 
-    from ..rag import delete_collection
+    from ..rag import InUse, delete_collection
     console = Console()
     if not yes:
         click.confirm(f"Delete collection '{collection}'? Original files are "
@@ -963,11 +976,16 @@ def rag_rm(collection, yes):
             # what it is waiting for.
             if delete_collection(
                     collection,
-                    on_wait=lambda t: console.print(f"  [dim]{escape(t)}[/dim]")):
+                    on_wait=lambda t: console.print(f"  [dim]{escape(t)}[/dim]"),
+                    on_left=lambda: console.print(
+                        f"[yellow]Not all files could be deleted: {escape(collection)}[/yellow]")):
                 console.print(f"[green]Deleted '{escape(collection)}'.[/green]")
             else:
                 console.print(f"[red]No such collection:[/red] {escape(collection)}")
                 sys.exit(1)
-        except ValueError as e:
+        except (ValueError, InUse) as e:
             console.print(f"[red]{escape(str(e))}[/red]")
+            sys.exit(1)
+        except OSError as e:
+            console.print(f"[red]Delete failed: {escape(e.strerror or str(e))}[/red]")
             sys.exit(1)

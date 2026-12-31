@@ -13,8 +13,11 @@ build, with its port held while it restarts, so the build's server comes up on a
 update program has to find it there; and the build's server is asked to go back.
 
 The update server is a stand-in on this machine with a certificate made for the run. The
-build is signed with a key made for the run, which the installed copy of the last release is
-told to trust; the way back is the published release with its own signature.
+last release is packed from its tag, the way the build is packed from its commit: the
+published file is not fetched, because GitHub counts that as a download of a user. Both hold the
+files a release holds, with its line ends (LEFT_OUT). Both are
+signed with one key made for the run, and both are packed so that they trust it: a server that
+runs already keeps the key it was started with.
 
 Meant for a machine that is thrown away (the job real-update of ci.yml): it installs LocaLM into ``--work`` and starts it. Needs ``gh`` with GH_TOKEN,
 openssl, and the packages cryptography, certifi and huggingface-hub.
@@ -41,6 +44,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from affected_tests import SHIPPED_SCRIPTS  # noqa: E402
 from save_whole import save_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -80,20 +84,46 @@ def newer_than(version: str) -> str:
     return f"{first}.{int(last) + 1}"
 
 
-def pack(commit: str, target: Path, version: str | None) -> str:
-    """Pack *commit* as a release build in *target*, as *version* when given. Returns its version."""
+#: What the repository holds and a release does not.
+LEFT_OUT = re.compile(r"(?:tests|tests-js|tests-e2e|tools|docker|\.github|\.clusterfuzzlite)/|\.git(?:ignore|attributes)$"
+                      r"|(?:package|package-lock)\.json$|(?:eslint|playwright)\.config\.mjs$|mkdocs\.yml$"
+                      r"|docs/(?:development|gui-design|llamacpp-binding)\.md$|docs/layering\.toml$")
+
+
+def shipped(name: str) -> bool:
+    """Whether a release holds the file *name* of the repository."""
+    return name in SHIPPED_SCRIPTS if name.startswith("scripts/") else not LEFT_OUT.match(name)
+
+
+def release_keys(commit: str) -> set[str]:
+    """The keys whose signature the updater of *commit* accepts on a release."""
+    text = subprocess.run(["git", "-C", str(REPO), "show", f"{commit}:localm/updater.py"], check=True,
+                          capture_output=True, text=True, encoding="utf-8").stdout
+    found = re.search(r'"release": \{\s*"threshold": 1,\s*"keys": \[((?:\s*"[0-9a-f]{64}",?)+)', text)
+    keys = set(re.findall(r"[0-9a-f]{64}", found[1])) if found else set()
+    if not keys:
+        raise Wrong(f"the release keys of {commit} were not found in localm/updater.py")
+    return keys
+
+
+def pack(commit: str, target: Path, version: str | None, public: str) -> str:
+    """Pack *commit* as a release build in *target*, as *version* when given, that trusts releases
+    signed with the key *public*. Returns its version."""
     sys.path.insert(0, str(REPO))
     from localm import update_package, updater_components
-    subprocess.run(["git", "-C", str(REPO), "-c", "core.autocrlf=false", "archive", "--format=zip", "-o", str(target), commit], check=True)
-    if version:
-        parts = {}
-        with zipfile.ZipFile(target) as z:
-            for item in z.infolist():
+    subprocess.run(["git", "-C", str(REPO), "-c", "core.autocrlf=true", "archive", "--format=zip", "-o", str(target), commit], check=True)
+    parts = {}
+    with zipfile.ZipFile(target) as z:
+        for item in z.infolist():
+            if not item.is_dir() and shipped(item.filename):
                 parts[item.filename] = (item, z.read(item))
+    if version:
         parts["VERSION"] = (parts["VERSION"][0], f"{version}\n".encode())
-        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-            for item, data in parts.values():
-                z.writestr(item, data)
+    item, updater = parts["localm/updater.py"]
+    parts["localm/updater.py"] = (item, trusting(updater.decode("utf-8"), public).encode("utf-8"))
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for item, data in parts.values():
+            z.writestr(item, data)
     with zipfile.ZipFile(target) as z:
         version = z.read("VERSION").decode("utf-8").strip()
     with zipfile.ZipFile(target, "a", zipfile.ZIP_DEFLATED) as z:
@@ -102,27 +132,27 @@ def pack(commit: str, target: Path, version: str | None) -> str:
     return version
 
 
-def sign(target: Path) -> str:
-    """Sign *target* with a new key and return the public key."""
+def new_key():
+    """``(key, public)``: a new signing key and its public half in hex."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     key = Ed25519PrivateKey.generate()
-    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    return key, key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+
+
+def sign(key, public: str, target: Path) -> None:
+    """Sign *target* with *key*, whose public half is *public*."""
     save_text(Path(f"{target}.sig"), json.dumps({"format": "localm-update-sig/2", "signatures": [
         {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
-    return public
 
 
-def trust_key(root: Path, public: str) -> None:
-    """Tell the install in *root* to trust releases signed with *public*."""
-    trust = root / "localm" / "updater.py"
+def trusting(updater: str, public: str) -> str:
+    """The text *updater* of localm/updater.py, trusting releases signed with *public*."""
     text, count = re.subn(r'("release": \{\s*"threshold": 1,\s*"keys": \[\s*")[0-9a-f]{64}', rf"\g<1>{public}",
-                          trust.read_text(encoding="utf-8"), count=1)
+                          updater, count=1)
     if count != 1:
-        raise Wrong("the key of the last release was not found")
-    trust.write_text(text, encoding="utf-8")
-    # An hour older than the file an update puts in its place: Python then compiles that one anew.
-    os.utime(trust, (time.time() - 3600,) * 2)
+        raise Wrong("the place of the release key was not found in localm/updater.py")
+    return text
 
 
 def hold(port: int) -> socket.socket:
@@ -432,12 +462,12 @@ def look(install: Install, version: str, torch: str | None) -> None:
 
 
 def nothing_taken_for_the_persons(install: Install) -> None:
-    """The only file this check changes itself is the one with the update keys, so an update
-    keeps no other one as the person's own. Raises Wrong."""
+    """Nobody changed a file of the install, so an update keeps none as the person's own.
+    Raises Wrong."""
     kept = [f.relative_to(folder).as_posix().split("/", 1)[1]
             for folder in (install.root / ".localm-update" / "kept", install.root / ".venv" / ".localm-kept")
             for f in folder.rglob("*") if f.is_file()]
-    if set(kept) - {"localm/updater.py"}:
+    if kept:
         raise Wrong(f"the update took files for the person's own: {', '.join(sorted(kept))}")
 
 
@@ -454,13 +484,24 @@ def main(argv: list[str]) -> int:
         ["gh", "api", f"repos/{repo}/releases/latest"], check=True, capture_output=True, text=True)).stdout)["tag_name"]
     last = tag.lstrip("v")
     old, new = work / "last" / f"localm-{last}.zip", work / "new.zip"
-    fetch(old.name, lambda: subprocess.run(["gh", "release", "download", tag, "-R", repo, "-D", str(old.parent), "--clobber",
-                                            "-p", old.name, "-p", f"{old.name}.sig"], check=True))
+    # A depth in a checkout with its whole history would cut that history off.
+    shallow = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--is-shallow-repository"], check=True,
+                             capture_output=True, text=True).stdout.strip() == "true"
+    fetch(f"the tag {tag}", lambda: subprocess.run(
+        ["git", "-C", str(REPO), "fetch", *(["--depth", "1"] if shallow else []), f"https://github.com/{repo}",
+         f"refs/tags/{tag}:refs/tags/{tag}"], check=True))
+    if not release_keys(tag) & release_keys(args.commit):
+        raise Wrong(f"this build accepts no signature {tag} was published with, so nobody could go back to it")
+    key, public = new_key()
+    if (packed := pack(tag, old, None, public)) != last:
+        raise Wrong(f"the tag {tag} holds version {packed}")
     root = work / "LocaLM"
     with zipfile.ZipFile(old) as z:
         z.extractall(root)
     here = (REPO / "VERSION").read_text(encoding="utf-8").strip()
-    version = pack(args.commit, new, newer_than(last) if here == last else None)
+    version = pack(args.commit, new, newer_than(last) if here == last else None, public)
+    for build in (old, new):
+        sign(key, public, build)
     install = Install(root, serve(work))
     model = Path(fetch("/".join(MODEL), lambda: hf_hub_download(*MODEL, local_dir=work / "model")))
     step = "?"
@@ -473,8 +514,6 @@ def main(argv: list[str]) -> int:
         install.answers(model)
         step = f"updated to {version}"
         tell(f"== {step}")
-        public = sign(new)
-        trust_key(root, public)
         Updates.version, Updates.build = version, new
         install.update()
         nothing_taken_for_the_persons(install)
@@ -490,7 +529,6 @@ def main(argv: list[str]) -> int:
         step = f"updated to {version} the way the page takes, its port held"
         tell(f"== {step}")
         began = time.monotonic()
-        trust_key(root, public)
         Updates.version, Updates.build = version, new
         install.start_page(model)
         port = install.by_the_page(PORT, version, {}, port_held=True)

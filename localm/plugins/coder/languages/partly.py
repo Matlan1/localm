@@ -15,26 +15,6 @@ def _none_in(endings: tuple, *uses: str) -> dict:
     return left_out(endings, "counted", "file", *uses)
 
 
-PHP = Language(
-    name="php", shown="PHP", endings=(".php",), not_in=_none_in((".php",)), partly=True,
-    grammar="php",
-    lexer=Lexer(line_comments=("//", "#"), squote="string", bail=re.compile(r"\?>|<<<")),
-    outline=(("class", rf"^(\s*)(?:(?:abstract|final)\s+)?(?:class|interface|trait|enum)\s+({IDENT})"),
-             ("function", rf"^(\s*)(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?({IDENT})")),
-    test_tools=("phpunit",), without=_EMPTY,
-)
-
-_RUBY_FILES = (".rb", ".rake", ".gemspec")
-RUBY = Language(
-    name="ruby", shown="Ruby", endings=_RUBY_FILES, partly=True,
-    not_in={**_none_in(_RUBY_FILES, "cut_off"),
-            **dict.fromkeys(("text", "reminded"), (".rake", ".gemspec"))},
-    grammar="ruby",
-    outline=(("class", rf"^(\s*)(?:class|module)\s+({IDENT}(?:::{IDENT})*)"),
-             ("function", rf"^(\s*)def\s+(?:self\.)?({IDENT}[?!=]?)")),
-    test_tools=("rspec",), without={**_EMPTY, "lexer": _NOT_YET},
-)
-
 SWIFT = Language(
     name="swift", shown="Swift", endings=(".swift",), partly=True,
     not_in=_none_in((".swift",), "reminded"),
@@ -63,6 +43,7 @@ LUA = Language(
 _SHELL_FILES = (".sh", ".bash")
 SHELL = Language(
     name="shell", shown="Shell", endings=_SHELL_FILES, partly=True,
+    started_by={"sh": ".sh", "dash": ".sh", "ksh": ".sh", "bash": ".bash"},
     not_in=_none_in(_SHELL_FILES, "syntax", "cut_off", "reminded"),
     outline=(("function", rf"^(\s*)function\s+({IDENT})"),
              ("function", rf"^(\s*)({IDENT})\s*\(\)\s*\{{?")),
@@ -70,4 +51,4 @@ SHELL = Language(
              "lexer": "the cut-off check has a scanner of its own for shell"},
 )
 
-LANGUAGES = (PHP, RUBY, SWIFT, SCALA, LUA, SHELL)
+LANGUAGES = (SWIFT, SCALA, LUA, SHELL)

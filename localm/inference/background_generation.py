@@ -42,7 +42,8 @@ def background_complete(engine, prompt: str, *, yield_to_foreground: bool = Fals
     """Run *prompt* as one user turn and return the raw reply, reasoning included.
 
     The reply is generated with thinking off (*thinking* False; None leaves it to the
-    model, for a call the user is waiting on) and at most *max_tokens* tokens. With
+    model, for a call the user is waiting on), with temperature 0 whatever is set for
+    chats, and at most *max_tokens* tokens. With
     *yield_to_foreground*, raises :class:`BackgroundYield` before starting, or
     between two tokens, once a request is waiting for the model; the generation is
     cancelled and the model is free for that request. A reply cut at *max_tokens*
@@ -58,7 +59,7 @@ def background_complete(engine, prompt: str, *, yield_to_foreground: bool = Fals
     with stream_stop_check(stopped):
         stream = engine.chat_stream(
             [{"role": "user", "content": prompt}], max_tokens=max_tokens,
-            thinking=thinking)
+            temperature=0.0, thinking=thinking)
         try:
             for chunk in stream:
                 parts.append(chunk)

@@ -110,6 +110,7 @@ set to **My memory**, and those logged before LocaLM 0.3.8.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction, or
   you say that a fact no longer holds, the fact stands first in `/memory`, with the old and the new text. Choose **Change**, **Leave as
   it is** or **Edit it myself**. A suggestion you turned down is not shown again in the same words.
+- It learns with temperature 0: the temperature you set counts for your chats, not for learning.
 - To start it at once, press **Learn from conversations now** in `/memory`. This reads what is new in the chat on the screen, a long one
   part by part until you press **Stop** or close the window. If nothing is new, it asks whether to read everything once more. Facts you deleted can come back
   then.

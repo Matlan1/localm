@@ -622,7 +622,8 @@ def test_the_model_is_told_where_the_tests_are(tmp_path):
 
 
 def test_every_program_has_a_place_it_comes_from():
-    programs = {program for tool in languages.STARTED for program in tool.programs} - {"gradlew", "mvnw", "gmake", "mingw32-make"}
+    programs = {program for tool in languages.STARTED if not tool.by_path for program in tool.programs} - {"gradlew", "mvnw", "gmake", "mingw32-make"}
+    programs |= {"php", "ruby", "composer"}         # what starts the test programs that lie in the project
     assert programs <= set(SITES), programs - set(SITES)
     assert comes_from("nothing") == ""
 

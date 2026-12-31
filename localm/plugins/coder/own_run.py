@@ -9,6 +9,7 @@ its output shows a test that passed (:func:`unproven`, :func:`shown_files`)."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -30,7 +31,7 @@ NOT_FETCHED = re.compile(
     r"|\bNETSDK10(?:04|05|47|64)\b|\bENOTCACHED\b|Network access disabled by the environment|npx canceled due to missing packages"
     r"|; GOTOOLCHAIN=local\)|^error: toolchain '.*' is not installed|No matching distribution found for |network was disabled"
     r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency (?:(?!ERROR: Dependency ).)* not found"
-    r"|missing go\.sum entry|no required module provides|Could not (?:resolve|GET) |no matching package named", re.M)
+    r"|\(Bundler::GemNotFound\)|can't find (?:gem|executable) \S+|^Could not open input file: |missing go\.sum entry|no required module provides|Could not (?:resolve|GET) |no matching package named", re.M)
 
 # The lines with which a compiler, an interpreter or a build tool places an error in FILE.
 _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Za-z]:)?(?=\S)[^:\n(\"'`]{1,400}?\.\w+)"), re.M) for line in (
@@ -47,6 +48,9 @@ _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Z
     r"^(?:\[\w+\] )*(?:.{0,200}(?:Non-parseable|Malformed|Non-readable) POM |error: failed to parse manifest at `"
     r"|(?:Build|Settings) file '|CMake Error at |\[ERROR\] +The project \S+ \()FILE(?![\w./\\-])",
     r"^ImportError while loading conftest 'FILE'", r"^ ?Exception during run: \w*Error\b.*\n(?: +at .*(?:node:|node_modules).*\n)* +at (?:.* \()?FILE:\d+:\d+",
+    r"^FILE:\d+: (?:syntax error|[^(\n]*\(SyntaxError\))", r"in [`'][^`'\n]*[`']: --> FILE$", r"^FILE:\d+:in [`'].*\(\w*(?:Error|Exception)\)$",  # Ruby
+    r"^(?:An error occurred while loading|While loading) FILE(?:\.(?: -|$)| a `)",
+    r"^(?:PHP )?(?:Parse|Fatal) error: .* in FILE(?: on line |:)\d+", r"^Message: .*\nLocation: FILE:\d+$", r"^  at FILE:\d+\n(?: +(?:\u279c +)?\d+\u2595.*\n?)",  # PHP
     r"^error: .{0,300}\bconfig.{0,300}?FILE(?![\w./\\-])", r"^npm (?:error|ERR!) code EJSONPARSE\nnpm (?:error|ERR!) path FILE$"))
 _NO_PLACE = re.compile(r"^(?:CSC|FSC|VBC) : error [A-Z]+\d+: |undefined reference to |unresolved external symbol |multiple definition of "
                        r"|Undefined symbols for |duplicate symbol ", re.M)
@@ -93,6 +97,30 @@ def offline(command: Union[list, str], root: Path) -> tuple[Union[list, str], di
     if tool.name == "deno" and command[1] == "task" and (task := _deno_test(root)):
         return [command[0], "test", *task[1], *tool.offline, *command[3:]], task[0]
     return " ".join([command, *tool.offline]) if isinstance(command, str) else [*command, *tool.offline], dict(tool.offline_env)
+
+
+@contextlib.contextmanager
+def put_back(name: Optional[str], root: Path) -> Iterator[list[str]]:
+    """While a run of the test tool *name* in *root* lasts, the files the tool writes there by itself (``TestTool.puts_back``)
+    are kept: they are given back what they held and their time, or taken away when they were not there. Yields the list that
+    then holds the names of those for which this failed."""
+    tool, stuck, held = tool_named(name), [], {}
+    for path in (root / file for file in tool.puts_back) if tool else ():
+        with contextlib.suppress(OSError):       # one that cannot be read is left as it is
+            if path.is_file() or not os.path.lexists(path):
+                held[path] = (path.read_bytes(), path.stat()) if path.is_file() else None
+    try:
+        yield stuck
+    finally:
+        for path, was in held.items():
+            try:
+                if was is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != was[0]:
+                    path.write_bytes(was[0])
+                    os.utime(path, ns=(was[1].st_atime_ns, was[1].st_mtime_ns))
+            except OSError:
+                stuck.append(path.name)
 
 
 def cannot_start(root: Path, tool: str, program: str, changed: Iterable[Path] = ()) -> str:
@@ -235,7 +263,24 @@ def _broken(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Ite
         return False
     if missing := _NO_MODULE.search(text):
         return _own_module(missing.group(1), cwd, root)
+    if _NO_FILE.search(text):
+        return not not_in_project(text, root)
     return bool(_NO_PLACE.search(text) or places(text, cwd, root, known, changed))
+
+
+# A file or package that Ruby code asks for and that is not there.
+_NO_FILE = re.compile(r"cannot load such file -- (?P<name>\S+)")
+
+
+def not_in_project(text: str, cwd: Path) -> str:
+    """The package that Ruby code asks for in the output *text* and that is not there, "" for a file of the project *cwd*."""
+    found = _NO_FILE.search(text)
+    name = found.group("name") if found else ""
+    if not name or re.match(r"\.|/|[A-Za-z]:", name) or any(
+            (near_path(cwd) / folder / part).exists() for folder in ("", "lib", "app", "test", "spec")
+            for part in (name.partition("/")[0], f"{name.partition('/')[0]}.rb")):
+        return ""
+    return name
 
 
 def _own_module(name: str, cwd: Path, root: Path) -> bool:
@@ -261,7 +306,7 @@ def places(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Iter
         full = next((full for full in (near_path(os.path.abspath(base / name)) for base in bases) if full.is_file()), None)
         rel = "" if full is None or not full.is_relative_to(top) else full.relative_to(top).as_posix()
         rel = rel if full or Path(name).is_absolute() else next((file for file in known if Path(file).name == Path(name).name), "")
-        if rel and not _SKIPPED_DIRS & set(Path(rel).parts[:-1]) and (rel in changed or not _is_build_file(rel)):
+        if rel and not _SKIPPED_DIRS & set(Path(rel).parts[:-1]) and not any(languages.holds_packages(top / above) for above in Path(rel).parents[:-1]) and (rel in changed or not _is_build_file(rel)):
             found.add(rel)
     return found
 
@@ -331,7 +376,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
     CTest and Meson only a skipped test named for the file counts, of the others nothing does."""
     from .shown_tests import shown_tests
     from .testresults import RAN, SKIPPED, read_tests
-    if (entry := tool_named(tool)) and entry.hides_passed:
+    if (entry := tool_named(tool)) and (entry.hides_passed or entry.by_path and entry.by_name and len(files) == 1 and read_tests(tool, text)[0] == RAN):
         return {}
     shown = shown_tests(text)
     passed, skipped = set(shown.passed), set(shown.skipped)
@@ -343,6 +388,8 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
             r"|not (?:built|run|available|supported))\b", line[:_LINE_MAX])]
         return {file: "nothing shows that it ran" for file in files if not any(_mentions(root, file, name) for name in passed)
                 and not any(map(_file_word(file).search, lines))}
+    if tool == "composer" and not passed:
+        return dict.fromkeys(files, "nothing shows that it ran")
     if entry and ".c" in entry.covers:
         return {file: SKIPPED for file in files if any(Path(file).stem in name for name in skipped)
                 and not any(Path(file).stem in name for name in passed)}

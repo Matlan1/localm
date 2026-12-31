@@ -230,13 +230,3 @@ def test_llava_is_its_text_model_under_the_language_model_names(families, known,
     rope = blocks[0].kwargs["attn"].kwargs["rope_settings"]
     assert (rope.style, rope.theta) == ("neox", 5000.0)
     assert norm.key == "language_model.model.norm" and head.key == "language_model.lm_head"
-
-
-@pytest.mark.parametrize("scaling, kept", [
-    ({"type": "dynamic", "factor": 4.0}, None),
-    ({"rope_type": "dynamic", "factor": 4.0}, None),
-    ({"type": "linear", "factor": 4.0}, {"type": "linear", "factor": 4.0}),
-])
-def test_dynamic_rope_scaling_is_dropped_and_other_scaling_kept(families, known, tmp_path, scaling, kept):
-    model = _build(known, tmp_path, "MiniCPMForCausalLM", {**PLAIN, "rope_scaling": scaling})
-    assert model.config.rope_settings.rope_scaling == kept

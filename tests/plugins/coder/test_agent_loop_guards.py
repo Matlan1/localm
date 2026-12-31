@@ -46,11 +46,12 @@ def _make_call(name: str, **args):
 # ---------------------------------------------------------------------------
 
 class TestUnverifiedWriteTracking:
-    def _run_tool(self, agent, name, result=None, **args):
+    def _run_tool(self, agent, name, result=None, does=None, **args):
         call = _make_call(name, **args)
         tool_def = MagicMock()
         tool_def.destructive = False
-        tool_def.fn = MagicMock(return_value=result or ToolResult.success("ok"))
+        done = result or ToolResult.success("ok")
+        tool_def.fn = MagicMock(return_value=done, side_effect=does and (lambda *_a, **_k: (does(), done)[1]))
         with patch.dict(
             "localm.plugins.coder.agent.TOOL_REGISTRY", {name: tool_def}
         ):
@@ -60,6 +61,16 @@ class TestUnverifiedWriteTracking:
         agent = _make_agent(tmp_path)
         self._run_tool(agent, "write_file", path="src/app.py", content="x = 1")
         assert "src/app.py" in agent._unverified_writes
+
+    def test_a_script_without_an_ending_is_tracked(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        for name, text in (("tool", "#!/usr/bin/env ruby\nputs 1\n"), ("notes", "puts 1\n")):
+            self._run_tool(agent, "write_file", does=lambda file=tmp_path / name, text=text: file.write_text(text), path=name, content=text)
+        assert agent._unverified_writes == {"tool"}
+        agent._unverified_writes.clear()
+        self._run_tool(agent, "search_replace", pattern="1", replacement="2", result=ToolResult(
+            ok=True, output="ok", changes=[(name, b"#!/usr/bin/env ruby\n", "") for name in ("tool", "notes")]))
+        assert agent._unverified_writes == {"tool"}
 
     def test_non_code_file_not_tracked(self, tmp_path):
         agent = _make_agent(tmp_path)

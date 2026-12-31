@@ -15,7 +15,7 @@ TWO MODES:
     of upstream's newest release, 1 once it is older than that, 2 when nothing
     could be compared (API unreachable, rate-limited, malformed, or the pin's own
     release date unreadable). 2 is never reported as 0 and never as 1.
-    .github/workflows/pin-currency.yml runs this mode on every push to master
+    .github/workflows/pin-currency.yml runs this mode on a push to master that changes a pin
     and on its own schedule.
 
 WHAT "BEHIND" MEASURES: the days between the pinned release's ``published_at`` and

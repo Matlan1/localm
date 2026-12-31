@@ -1234,6 +1234,14 @@ class PluginManager:
                     })
         return roles
 
+    def secret_setting_keys(self) -> dict:
+        """``{plugin name: keys of its SECRET settings}``, with an entry for every
+        loaded plugin, one without such a setting included."""
+        from localm.settings_schema import Widget
+        return {name: {f.key for f in getattr(entry[2], "settings", None) or ()
+                       if f.widget == Widget.SECRET}
+                for name, entry in list(self._loaded.items())}
+
     def get_all_plugin_settings(self) -> list[dict]:
         """Settings sections contributed by currently ACTIVE (loaded) plugins
         via host.add_settings(), one entry per plugin that registered at least

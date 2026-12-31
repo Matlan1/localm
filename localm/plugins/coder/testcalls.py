@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
 from .run_end import reason
-from .testresults import _ANSI, test_program
+from .testresults import _ANSI, called, test_program
 
 PASSED = "passed"
 RED = "failed"
@@ -57,15 +57,20 @@ _STARTERS: dict[str, frozenset] = {
     "bundle": frozenset({"exec"}),
     **{n: frozenset() for n in ("npx", "bunx", "pnpx", "uvx", "env", "cross-env", "time", "nice",
                                 "sudo", "winpty", "xvfb-run", "timeout", "nohup", "stdbuf",
-                                "ionice", "wsl", "php")},
+                                "ionice", "wsl", "php", "ruby", "sail")},
+    "composer": frozenset({"exec"}),
     "npm": frozenset({"exec", "x"}), "pnpm": frozenset({"exec", "dlx"}),
     "yarn": frozenset({"exec", "dlx"}), "bun": frozenset({"x"}),
 }
 _JS_MANAGERS = frozenset({"npm", "yarn", "pnpm", "bun", "deno"})
 _JS_RUNNERS = frozenset({"jest", "vitest", "mocha", "ava", "jasmine"})
 _RUNNERS = _JS_RUNNERS | {"pytest", "py.test", "tox", "nox", "nosetests", "nose2",
-                          "ctest", "rspec", "phpunit"}
+                          "ctest", "rspec", "phpunit", "pest", "minitest"}
 _MODULES = frozenset({"pytest", "unittest", "tox", "nox", "nose2"})
+# The programs that run the script or program named after them.
+INTERPRETERS = frozenset({"php", "ruby", "bundle", "composer", "sail"})
+# Programs of PHP and Ruby whose first word names the task they run.
+_TASKS = frozenset({"composer", "rake", "rails", "artisan", "sail"})
 _MAKES = frozenset({"make", "gmake", "mingw32-make", "just"})
 # Options whose next word is their value.
 _VALUE_OPTIONS = frozenset({
@@ -160,7 +165,7 @@ def _name(word: str) -> str:
     """The program *word* names: its file name in lower case, without quotes
     and without the suffix of a Windows program."""
     bare = word.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", bare)
+    return re.sub(r"\.(?:exe|cmd|bat|ps1|phar)$", "", bare)
 
 
 def _skip_options(words: list[str], program: str = "") -> list[str]:
@@ -244,7 +249,9 @@ def _direct_runner(words: list[str]) -> Optional[str]:
         return name
     if name in _MAKES:
         return _make_runner(name, rest)
-    return test_program(" ".join(words))
+    program = called(" ".join(words))
+    task = next((word for word in rest if re.match(r"(?:tests?|specs?|t)(?:$|[:._-])", word)), "test")
+    return f"{name} {task}" if program and name in _TASKS else program
 
 
 def _shell_text(name: str, words: list[str]) -> str:
@@ -263,6 +270,29 @@ def _shell_text(name: str, words: list[str]) -> str:
     return ""
 
 
+# A test file of Ruby.
+_RUBY_TEST = re.compile(r"(?:^|[/\\])(?:tests?|test_[^/\\]*|[^/\\]*_(?:test|spec))\.rb$", re.IGNORECASE)
+
+
+def _ruby_script(words: list[str]) -> Optional[list[str]]:
+    """The command that ruby runs with the arguments *words*: the program behind ``-S`` or behind ``bundled.rb`` and its gem,
+    the script, or ``ruby_test_file`` in front of a test file. None for other code."""
+    at = 0
+    while at < len(words) and words[at].startswith("-") and words[at] != "--":
+        if words[at] == "-S":
+            return words[at + 1:]
+        if re.fullmatch(r"-[wW]?c[wW]?|-h|--(?:help|version|syntax.*)", words[at]):
+            return None
+        if words[at] == "-e":
+            return ["ruby_test_file", *words[at + 2:]] if re.search(
+                r"\b(?:require|load)\b", code := " ".join(words[at + 1:at + 2])) and re.search("test|spec", code) else None
+        at += 2 if words[at] in ("-I", "-r", "-C", "-E") else 1
+    script = words[at + (words[at:at + 1] == ["--"]):]
+    if script and _name(script[0]) == "bundled.rb":
+        return script[2:]
+    return ["ruby_test_file", *script] if script and _RUBY_TEST.search(script[0].strip("\"'")) else script or None
+
+
 def _started_program(words: list[str]) -> Optional[list[str]]:
     """The command that the program *words* starts with runs in its turn, None
     when it runs none (``uv run pytest`` runs ``pytest``)."""
@@ -278,6 +308,8 @@ def _started_program(words: list[str]) -> Optional[list[str]]:
         return _skip_options(after[2:])
     if _PYTHON.fullmatch(name) and "-m" in rest[:-1] and rest[rest.index("-m") + 1] == "coverage":
         return ["coverage", *rest[rest.index("-m") + 2:]]
+    if name == "ruby":
+        return _ruby_script(rest)
     if name in _STARTERS:
         if not _STARTERS[name]:
             return after[1:] if name == "timeout" else after
@@ -289,13 +321,14 @@ def _started_program(words: list[str]) -> Optional[list[str]]:
     return None
 
 
-def started(command: Union[list, tuple, str]) -> Union[list, tuple, str]:
+def started(command: Union[list, tuple, str], through: frozenset = INTERPRETERS) -> Union[list, tuple, str]:
     """*command*, or the argument list of the program that the last part of a typed one starts through others
-    (``timeout 60 go test``, ``php vendor/bin/phpunit``, ``CI=1 npx jest``)."""
-    if not isinstance(command, str):
+    (``timeout 60 go test``, ``php vendor/bin/phpunit``, ``CI=1 npx jest``), and an argument list only when it starts with
+    one of the programs *through*."""
+    if not isinstance(command, str) and (not command or _name(str(command[0])) not in through):
         return command
-    words = typed = _WORD.findall(_without_redirect(_split(command)[0][-1]))
-    while words and not test_program(" ".join(words)) and _name(words[0]) not in _SHELLS:
+    words = typed = [str(word) for word in command] if not isinstance(command, str) else _WORD.findall(_without_redirect(_split(command)[0][-1]))
+    while words and not called(" ".join(words)) and _name(words[0]) not in _SHELLS:
         inner = words[1:] if _ASSIGNMENT.match(words[0]) else _started_program(words)
         if not inner:
             return command
@@ -400,12 +433,12 @@ _SHOWS_ONLY = re.compile(
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
     r"|cache-clear|no-cov|passWithNoTests|strict-markers|strict-config)|--?(?:timeout|cov|cov-report|basetemp"
-    r"|dist|count|numprocesses|bail|junitxml|junit-xml|watch|watchAll)(?:=.*)?")
+    r"|dist|count|numprocesses|processes|bail|junitxml|junit-xml|watch|watchAll)(?:=.*)?")
 _TAKES_WORD = frozenset({"--tb", "--color", "--durations", "--capture", "--reporter", "--maxfail",
                          "--timeout", "--cov-report", "--basetemp", "--dist", "-n", "-W",
                          "--numprocesses"})
 # Words before the runner that move the run elsewhere, and variables that pick no tests.
-_ELSEWHERE = re.compile(r"-[Cfpw]|--(?:directory|prefix|cwd|dir|file|project|workspace|filter|workdir|projects|project-dir|tests)(?:=.*)?|-pl|-D(?:it\.)?test=.*")
+_ELSEWHERE = re.compile(r"-[Cfpw]|--(?:directory|working-dir|prefix|cwd|dir|file|project|workspace|filter|workdir|projects|project-dir|tests)(?:=.*)?|-pl|-D(?:it\.)?test=.*")
 # Options of Maven and Gradle with a value in the next word.
 _BUILD_VALUES = frozenset({"-pl", "--projects", "-P", "-x", "-T", "--tests", "--exclude-task", "--activate-profiles", "--project-dir"})
 _SAME_VARIABLES = re.compile(r"(?:CI|PYTHONPATH|PYTHONDONTWRITEBYTECODE|NO_COLOR|FORCE_COLOR)=.*")
@@ -413,11 +446,11 @@ _BUILDS = _MAKES | {"mvn", "mvnw", "gradle", "gradlew"}
 # Words before the runner that say how it is started, not where or on what.
 _STARTS_IT = _BUILDS | _JS_MANAGERS | _MODULES | set(_STARTERS) | set(_SHELLS) | {
     "run", "run-script", "exec", "x", "dlx", "tool", "compose", "docker", "podman", "cargo", "go", "dotnet", "node",
-    "workspace", "manage.py"}
+    "workspace", "manage.py"} | _TASKS
 # Options without a value that pick tests, by what they are called.
 _PICKS_BARE = re.compile(
     r"--(?!no-(?:build|restore|daemon|transfer-progress|coverage|color|cache|install|parallel|bail|cov|interaction|ansi)$|allow-all$)"
-    r"(?:lf|last-failed|nf|new-first|sw|stepwise|changed|related|ignored|lib|bins?|doc|tests|examples|benches|workspaces"
+    r"(?:lf|last-failed|dirty|retry|todos|nf|new-first|sw|stepwise|changed|related|ignored|lib|bins?|doc|tests|examples|benches|workspaces"
     r"|recursive|non-recursive|testmon|picked|lastCommit|next-failure|test-only|todo|[a-z][\w-]*-(?:only|failed)"
     r"|(?:run|with|without|include|exclude|only|skip|no|all|slow|fast|unit|integration|e2e|smoke)(?:-?[a-zA-Z][\w-]*)?)")
 # The same with one letter, behind the program that gives it this meaning.
@@ -434,7 +467,7 @@ def _split_at_runner(words: list[str]) -> tuple[list[str], list[str]]:
     when it is a test file); all of them before when none does."""
     for i, word in enumerate(words):
         name = _name(word)
-        if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test", "nextest")
+        if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test", "nextest") or name == "spec" and {"rake", "rails"} & set(map(_name, words[:i]))
                 or _TEST_SCRIPT.match(name) or _TEST_TASK.match(name)):
             one_file = name.startswith("test_") or name.endswith("_test.py")
             return words[:i], words[i if one_file else i + 1:]
@@ -486,7 +519,9 @@ def _place(before: list[str]) -> tuple[list[str], list[str]]:
         elif word.startswith("-"):
             value = _has_value(before, at, before=True) and not (_SHOWS_ONLY.fullmatch(word) or word in ("-m", "-u", "-B"))
             kept += [bare] if value else []
-            unsure += [bare] if value and _ELSEWHERE.fullmatch(word) else []
+            folder = word.startswith("-d") and "composer" in map(_name, before[:at])
+            kept += [bare] if folder and not value else []
+            unsure += [bare] if folder or value and _ELSEWHERE.fullmatch(word) else []
             value = value and "=" not in word and (word in _BUILD_VALUES or not re.match(r"-[A-Za-z].", word))
             if re.fullmatch(r"-\d(?:\.\d+)?(?:-\d+)?|-V:\S+", word):
                 kept.append(bare)
@@ -528,6 +563,9 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
     programs = [w for w in words[:len(before) + 1] if _name(w) in _STARTS_IT | _RUNNERS or _PYTHON.fullmatch(_name(w))]
     entered += [folder for w in programs if (folder := _own_folder(w))]
     kept, unsure = [*entered, *kept], [*entered, *unsure]
+    # A task such as test:unit runs some of the tests.
+    if call.runner.split()[0] in _TASKS and re.search("[:._-](?!all$)", task := call.runner.partition(" ")[2]):
+        kept, unsure = [*kept, task], [*unsure, task]
     # nextest leaves out the doc tests that cargo test runs.
     kept += ["nextest"] if call.runner == "cargo" and "nextest" in words else []
     skip = 0          # 1: the next word belongs to an option that shows, 2: to one that is kept
@@ -603,13 +641,13 @@ _SOME_RAN = re.compile(
 
 def all_skipped(text: str) -> bool:
     """Whether the result lines in *text* tell of skipped tests and of none that ran."""
-    from .testresults import RAN, _READERS
+    from .testresults import ANY_TOOL, RAN, _READERS
     lines = [ln for ln in _ANSI.sub("", text or "").splitlines() if len(ln) <= _LINE_MAX]
     if not any(re.search(r"\b[1-9]\d* skipped\b|\bskipped [1-9]|\(skipped=[1-9]", ln) for ln in lines):
         return False
     printed = "\n".join(lines) + "\n"
     return not (any(map(_SOME_RAN.search, lines)) or _UNITTEST_SOME_RAN.search(printed) or any(
-        reader(printed)[0] == RAN for name, reader in _READERS.items() if name not in ("js", "make")))
+        reader(printed)[0] == RAN for name, reader in _READERS.items() if name not in ANY_TOOL))
 
 
 def is_test_command(command: str) -> bool:

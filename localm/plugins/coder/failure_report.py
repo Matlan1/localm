@@ -152,8 +152,18 @@ _TOOLS = (
     _Tool(re.compile(r"^  \d+\) (\S.*)$"), re.compile(r"^(?:Finished in |Failed examples:)"),
           re.compile(r"^\d+ examples?, .*"), re.compile(r"Failure/Error|expected|got:|Error|# \./"),
           re.compile(r"^Failures:$")),
+    # minitest, also through rake, and Rails, which writes no numbers
+    _Tool(re.compile(r"^((?>\S.*?#test_)(?:(?! \[[^\s\[\]/\\.]*[/\\.]|:$).)*+)(?: \[.*:\d+\])?:$"), re.compile(r"^(?:Finished in |\d+ runs, |(?: +\d+\) )?(?:Failure|Error|Skipped):$|bin/rails test )"),
+          re.compile(r"^\d+ runs, \d+ assertions, .*"), re.compile(r"Error|Expected|Actual|\.rb:\d+"),
+          re.compile(r"^(?: +\d+\) )?(?:Failure|Error):$"), re.compile(r"^ +\d+\) Skipped:$"), has=re.compile(r"^\d+ runs, \d+ assertions, ")),
+    # test-unit
+    _Tool(re.compile(r"^(?:Failure|Error): ((?:[^(\n]++|\((?![\w:]+\)(?::|$)))*+\([\w:]+\))(?::.*)?$"), re.compile(r"^={20,}$"), re.compile(r"^\d+ tests, \d+ assertions, .*"),
+          re.compile(r"Error|expected|=>|<[^<>\n]*>|\.rb:\d+"), has=re.compile(r"^\d+ tests, \d+ assertions, ")),
+    # Pest and the test command of Laravel
+    _Tool(re.compile(r"^ +(?:FAILED|\u2022) +((?>\S.*? > )(?:(?! {2}).)*+)(?: {2,}\S+)?$"), re.compile(r"^ +(?:\u2500{10,}|Tests: )"), re.compile(r"^ +(Tests: +\d+ (?!.*\btotal\b).*)$"),
+          re.compile(r"Failed asserting|Error|Exception|\.php:\d+|\u279c"), has=re.compile(r"^ +Tests: +\d+ (?!.*\btotal\b)")),
     # PHPUnit
-    _Tool(re.compile(r"^\d+\) (\S+::\S.*)$"), re.compile(r"^(?:--|FAILURES!|ERRORS!)$"),
+    _Tool(re.compile(r"^\d+\) (\S+::\S.*|[\w\\]+)$"), re.compile(r"^(?:--|FAILURES!|ERRORS!)$"),
           re.compile(r"^Tests: \d+, .*"), re.compile(r"Failed asserting|Error|Exception|\.php:\d+"),
           re.compile(r"^There (?:was|were) \d+ (?:failure|error)s?:$"), re.compile(r"^There (?:was|were) \d+ ")),
 )

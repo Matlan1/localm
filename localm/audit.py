@@ -756,7 +756,7 @@ class MarkdownTranscript:
 
     def exchange(self, user: str, assistant: str, by: str = "You") -> None:
         """Append one user/assistant exchange; *by* names who wrote *user*. Best-effort,
-        never raises.
+        never raises: a failed write is logged as a warning.
 
         The model's ``<think>`` reasoning is separated from the answer and written
         to a collapsed ``<details>`` block after it, so the transcript reads as
@@ -775,7 +775,8 @@ class MarkdownTranscript:
                     fh.write("\n<details>\n<summary>reasoning</summary>\n\n"
                              f"{reasoning.strip()}\n\n</details>\n")
         except Exception as e:
-            logger.debug("MarkdownTranscript write failed: %s", e)
+            logger.warning("transcript write failed: %s; this exchange is not in the "
+                           "transcript", e)
 
 
 # ---------------------------------------------------------------------------

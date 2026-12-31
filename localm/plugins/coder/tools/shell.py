@@ -542,7 +542,8 @@ def tool_run_shell(
     status = "ok" if rc == 0 else f"exit {rc}"
     state = why = ""
     if is_test_command(command):
-        state, why = read_failed(command, combined) if rc else read_run(command, combined, entered_folder(command, cwd)[0])
+        folder = entered_folder(command, cwd)[0]
+        state, why = read_failed(command, combined, project=folder) if rc else read_run(command, combined, folder)
     said = _said(state, why)
     facts: dict = {"why": because("exit", n=rc)} if rc else {}
     if said or (rc and runs_tests(command)):
@@ -1247,7 +1248,7 @@ def _no_runner_message(cwd: Path) -> str:
                 + ". Run one part's tests with run_tests path=<part>.")
     return ("No test runner was recognised for this project (looked for Cargo.toml, "
             "go.mod, package.json, deno.json, pom.xml, build.gradle, a .NET project, "
-            "CMakeLists.txt, meson.build, a Makefile test or check target, and "
+            "Pest, PHPUnit or a test script in composer.json, Ruby tests in spec/ or test/, CMakeLists.txt, meson.build, a Makefile test or check target, and "
             "Python files). Run the project's own test command with run_shell, or "
             "set `verify` in .localcoder/config.toml.")
 
@@ -1260,75 +1261,83 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     build tool is recognised but its tests cannot run as the project is, and
     no other runner fits), or ``none`` with a message (nothing recognised).
 
-    Kinds are tried in ``testrunners.preferred_order``: the user's language
-    choice first, then cargo, go, js, deno, maven, gradle, dotnet, python, cmake,
-    meson, make. A kind that cannot run falls through to the next. A
-    ``package.json`` without a ``test`` script and Python seen only weakly
-    (see :func:`_python_evidence`) are used only when nothing else fits; a
-    Python language choice counts any Python evidence as strong."""
+    First come the kinds that surely are the project's, in ``testrunners.preferred_order``: the user's
+    language choice, then cargo, go, js, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest,
+    python, cmake, meson, make. One that cannot run falls through to the next, and when none can the first reason is
+    told. Without any of them the first of the unsure ones counts (:func:`_test_kinds`)."""
     from ..data_guard import near_path
-    from ..testrunners import (NotRunnable, build_plan, chosen_kinds, preferred_order,
-                               present_kinds)
+    from ..testrunners import NotRunnable
     cwd = near_path(cwd)
-    build = present_kinds(cwd)
-    python = _python_evidence(cwd)
-    if python == "weak" and "python" in chosen_kinds(cwd):
-        python = "strong"
+    sure, unsure = _test_kinds(cwd)
     blocked: Optional[str] = None
-    late: list[str] = []
-    for kind in preferred_order(cwd):
+    for kind in sure or unsure[:1]:
         try:
-            if kind == "cargo" and (cwd / "Cargo.toml").exists():
-                return kind, [_runner_path("cargo", cwd), "test", "--color=never"]
-            if kind == "go" and (cwd / "go.mod").exists():
-                return kind, [_runner_path("go", cwd), "test", "./..."]
-            if kind == "js" and (cwd / "package.json").exists():
-                if _has_js_test_script(cwd):
-                    return kind, _js_test_command(cwd, _package_manager(cwd))
-                late.append(kind)
-            if kind == "deno" and kind in build:
-                return kind, _deno_command(cwd)
+            return _start_of_kind(cwd, kind)
         except NotRunnable as e:
             blocked = blocked or str(e)
-            continue
-        if kind in build and kind != "deno":
-            try:
-                return "plan", build_plan(kind, cwd)
-            except NotRunnable as e:
-                blocked = blocked or str(e)
-        if kind == "python":
-            if python == "strong":
-                return kind, _python_test_command(cwd)
-            if python == "weak":
-                late.append(kind)
-    if blocked is not None:
-        return "blocked", blocked
-    for kind in late:
-        if kind == "js":
-            try:
-                return kind, _js_test_command(cwd, _package_manager(cwd))
-            except NotRunnable as e:
-                return "blocked", str(e)
+    return ("none", _no_runner_message(cwd)) if blocked is None else ("blocked", blocked)
+
+
+def _test_kinds(cwd: Path) -> tuple[list[str], list[str]]:
+    """The kinds of test runs the project in *cwd* shows: those that surely are its own, and the unsure ones in the order of
+    its languages. Unsure are a ``package.json`` without a ``test`` script, which comes last, Python seen only weakly
+    (:func:`_python_evidence`) that the user did not choose, and, where the project is first of another language that the
+    user did not overrule, the tests of PHP and Ruby, which then count only with a composer.json, a Gemfile or a gemspec."""
+    from ..langdetect import languages_by_files
+    from ..testrunners import BY_PATH, chosen_kinds, preferred_order, present_kinds
+    build, python = present_kinds(cwd), _python_evidence(cwd)
+    found = [languages.tools_of(lang.name) for lang in languages_by_files(cwd)]
+    own = {*(found[0] if found else ()), *(chosen := chosen_kinds(cwd))}
+    shown = {"cargo": (cwd / "Cargo.toml").exists(), "go": (cwd / "go.mod").exists(), "js": (cwd / "package.json").exists(), "python": python != "none"}
+    firm = {"js": _has_js_test_script(cwd), "python": python == "strong" or "python" in chosen, **{kind: kind in own for kind in BY_PATH}}
+    there = [kind for kind in preferred_order(cwd) if shown.get(kind, kind in build)]
+    unsure = [kind for kind in there if not firm.get(kind, True) and (kind not in BY_PATH or _has_project_file(cwd, kind))]
+    unsure.sort(key=lambda kind: (kind == "js", next((at for at, tools in enumerate(found) if kind in tools), len(found))))
+    return [kind for kind in there if firm.get(kind, True)], unsure
+
+
+def _start_of_kind(cwd: Path, kind: str) -> tuple[str, Any]:
+    """What :func:`_detect_test` answers for the *kind*. Raises ``testrunners.NotRunnable`` when it cannot run."""
+    from ..testrunners import build_plan
+    if kind == "cargo":
+        return kind, [_runner_path("cargo", cwd), "test", "--color=never"]
+    if kind == "go":
+        return kind, [_runner_path("go", cwd), "test", "./..."]
+    if kind == "js":
+        return kind, _js_test_command(cwd, _package_manager(cwd))
+    if kind == "deno":
+        return kind, _deno_command(cwd)
+    if kind == "python":
         return kind, _python_test_command(cwd)
-    return "none", _no_runner_message(cwd)
+    return "plan", build_plan(kind, cwd)
+
+
+def _has_project_file(cwd: Path, kind: str) -> bool:
+    """Whether a file that makes *cwd* a project of the language of the test tool *kind* lies there."""
+    lang = next(lang for lang in languages.KNOWN if kind in lang.test_tools)
+    return any((cwd / name).is_file() for name in lang.project_files) or any(next(cwd.glob(f"*{end}"), None) for end in lang.project_endings)
 
 
 _JS_TEST_SUFFIXES = languages.endings("reminded", "js")
+_TEST_LANGUAGES = {ending: family for family in ("python", "php", "ruby") for ending in languages.endings("reminded", family)}
 
 
 def _file_language(name: str) -> Optional[str]:
     """``python`` for a ``.py`` file name, ``js`` for a JavaScript or TypeScript
-    one, else None."""
+    one, ``php`` and ``ruby`` for theirs, else None."""
     suffix = Path(name).suffix
-    if suffix == ".py":
-        return "python"
+    if suffix in _TEST_LANGUAGES:
+        return _TEST_LANGUAGES[suffix]
     return "js" if suffix in _JS_TEST_SUFFIXES else None
 
 
 def _path_files_language(target: Path) -> Optional[str]:
     """The language of the tests *target* names: a ``.py`` or JavaScript/TypeScript
-    file, or a folder holding Python tests and no JavaScript ones; else None."""
+    file, one of PHP or Ruby, or a folder holding Python tests and no JavaScript ones, or tests of PHP or Ruby alone; else None."""
     if target.is_dir():
+        from ..session_tests import _test_files
+        if len(here := {languages.test_family(file) for file in _test_files(target)}) == 1 and here <= {"php", "ruby"}:
+            return here.pop()
         if not _has_py_test(target, 3) or any(
                 f.suffix in _JS_TEST_SUFFIXES and (".test." in f.name or ".spec." in f.name)
                 for f in target.rglob("*") if "node_modules" not in f.parts):
@@ -1340,25 +1349,36 @@ def _path_files_language(target: Path) -> Optional[str]:
 def _path_language(cwd: Path, path: str,
                    changed: list | None = None) -> Optional[tuple[str, Any]]:
     """``(kind, command)`` of the runner for the files *path* names when they
-    are one language's tests (a ``.py`` file, a JavaScript or TypeScript file, or
-    a folder holding Python tests and no JavaScript ones), else None: the
+    are one language's tests (a ``.py`` file, a JavaScript, TypeScript, PHP or Ruby file, or
+    a folder holding tests of one: :func:`_path_files_language`), else None: the
     project's own detection then decides. With no *path*, the files in *changed*
     decide when they are all of one language the project has tests for. A
     language whose runner cannot be built answers ``("blocked", reason)``."""
     if not path or path == ".":
-        languages = {_file_language(c) for c in changed or ()} - {None}
-        if len(languages) != 1:
+        found = {_file_language(c) for c in changed or ()} - {None}
+        if len(found) != 1:
             return None
-        language = languages.pop()
+        language = found.pop()
         if language == "python" and not _is_python_project(cwd):
             return None
     else:
         language = _path_files_language((cwd / path).resolve())
         if language is None:
             return None
-    from ..testrunners import NotRunnable
+    from ..testrunners import NotRunnable, present_kinds, tool_for
     if language == "python":
         return "python", _python_test_command(cwd)
+    if language in ("php", "ruby"):
+        if not {*languages.tools_of(language)} & {*present_kinds(cwd)}:
+            return None
+        named = [path] if path and path != "." else [str(c) for c in changed or () if _file_language(c) == language]
+        if (cwd / named[0]).is_dir():
+            from ..session_tests import _test_files
+            named = _test_files((cwd / path).resolve())
+        try:
+            return "plan", tool_for(cwd, named[0])[1]
+        except NotRunnable as e:
+            return "blocked", str(e)
     if not (cwd / "package.json").exists() or not _has_js_test_script(cwd):
         return None
     try:
@@ -1536,7 +1556,7 @@ def _runner_label(cmd: list[str]) -> str:
 
 
 _BUILD_RUNNERS = {"maven": "maven", "gradle": "gradle", "dotnet": "dotnet",
-                  "ctest": "cmake", "cmake": "cmake", "meson": "meson", "make": "make"}
+                  "ctest": "cmake", "cmake": "cmake", "meson": "meson", "make": "make", **{tool.name: tool.name for tool in languages.STARTED if tool.by_path}}
 
 
 SWITCHED_OFF = "running was switched off"
@@ -1547,21 +1567,22 @@ def _switched_off() -> ToolResult:
 
 
 def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: dict | None = None,
-              may_start: Optional[Callable[[], bool]] = None) -> ToolResult:
+              may_start: Optional[Callable[[], bool]] = None, asked: str = "") -> ToolResult:
     """Run a build-tool ``TestPlan``: its steps in order, stopping at the first
     that fails, with *variables* in their environment; *extra_args* go to the last (test) step. No
     step starts once *may_start* says no. A *path* other than
-    the whole project is refused."""
-    from ..testrunners import run_env
+    the whole project is refused. *asked* is what the plan itself is limited to."""
+    from .. import own_run
+    from ..testrunners import TEST_IDLE_TIMEOUT_S, run_env
     if path and path not in (".", "./"):
         return ToolResult.error(f"{plan.runner} does not take this path. " + (
             "To run part of the tests, give a target of the Makefile as extra_args." if plan.runner == "make" else
             "To run part of the tests, name them with tests= and leave path out."))
-    from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, english_env, narrows, read_failed, read_run, test_program
+    from ..testresults import FAILED, NONE, NOT_BUILT, RAN, STOPPED, UNSURE, english_env, narrows, read_failed, read_run, test_program
     program = test_program(plan.steps[-1][1])
     env = english_env(plan.steps[-1][1], run_env(plan))
     env = {**(os.environ if env is None else env), **variables} if variables else env
-    narrowed = extra_args if narrows(program, extra_args) else ""
+    narrowed = " ".join(filter(None, (asked, extra_args if narrows(program, extra_args) else "")))
     state = why = ""
     outputs: list[str] = []
     status = "passed"
@@ -1578,7 +1599,10 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
             return ToolResult.error(str(e))
         if may_start is not None and not may_start():
             return _switched_off()
-        result = run_subprocess(launch, cwd, timeout=plan.timeout, env=env, cancel=cancel)
+        with own_run.put_back(program, cwd) as stuck:
+            result = run_subprocess(launch, cwd, timeout=plan.timeout, env=env, cancel=cancel,
+                                    idle_timeout=TEST_IDLE_TIMEOUT_S if plan.timeout is None else None)
+        plan = replace(plan, note=f"{plan.note} {', '.join(stuck)} could not be put back as it was.".strip()) if stuck else plan
         if result.not_found:
             return ToolResult.error(f"{label} step: {cmd[0]} was not found. Make sure "
                                     "it is installed and on PATH.")
@@ -1586,6 +1610,9 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
             return ToolResult.error(f"Test run killed during the {label} step: the run "
                                     f"was stopped or cancelled{_partial_on_timeout(result)}",
                                     why=because("stopped", **building))
+        if result.timed_out and plan.timeout is None:
+            return ToolResult.error(f"{_idle_cut_message('Test run', TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}",
+                                    why=because("time_limit"))
         if result.timed_out:
             return ToolResult.error(
                 f"The {label} step timed out after {plan.timeout:g}s"
@@ -1625,9 +1652,9 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT, STOPPED) else "",
         test_output="\n\n".join(outputs),
-        shown="\n\n".join([*([_said(state, why)] if state in (NONE, UNSURE, NOT_BUILT) else []), *outputs]),
+        shown="\n\n".join([*([_said(state, why)] if state in (NONE, UNSURE, NOT_BUILT, STOPPED) else []), *outputs]),
         **({"outcome": CALL_FAILED, "why": because("build_failed")} if building
            else _test_facts(state if state == NOT_BUILT else status, "\n\n".join(outputs), code)),
     )
@@ -1640,16 +1667,16 @@ _LOOK_AGAIN = " Read the output, and run the tests another way."
 def _failed_status(state: str, why: str, code: Optional[int]) -> str:
     """The status of a test run that ended with the exit *code*, for what
     ``testresults.read_failed`` says about it."""
-    from ..testresults import NONE, NOT_BUILT
-    return {NONE: "no tests found", NOT_BUILT: f"failed ({why})"}.get(state, f"failed (exit {code})")
+    from ..testresults import NONE, NOT_BUILT, STOPPED
+    return {NONE: "no tests found", NOT_BUILT: f"failed ({why})", STOPPED: f"failed ({why})"}.get(state, f"failed (exit {code})")
 
 
 def _said(state: str, why: str) -> str:
     """The sentence about a test run that *state* and its reason *why*
     (``testresults.read_run``, ``read_failed``) say more about than its exit
     code, "" for any other state."""
-    from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
-    return {NONE: f"No test ran: {why}.", FAILED: f"Tests failed: {why}.",
+    from ..testresults import FAILED, NONE, NOT_BUILT, STOPPED, UNSURE
+    return {NONE: f"No test ran: {why}.", STOPPED: f"{why[:1].upper()}{why[1:]}.", FAILED: f"Tests failed: {why}.",
             NOT_BUILT: f"{why[:1].upper()}{why[1:]}.",
             UNSURE: f"The exit code is 0, but that does not show that all tests passed: {why}."}.get(state, "")
 
@@ -1911,9 +1938,16 @@ def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
     A *path* inside a module folder of the build (``testrunners.module_of``)
     runs only that module's tests from the root build, the *path* of a test file those of its classes."""
     from ..session_tests import test_file_kind
-    from ..testrunners import NotRunnable, build_plan, module_of, picked, with_build_type
+    from ..testresults import narrows
+    from ..testrunners import BY_PATH, NotRunnable, build_plan, module_of, picked, with_build_type
     sub = module_of(cwd, kind, path)
     try:
+        if kind in BY_PATH:
+            inside = "" if path in ("", ".", "./") else _project_path(cwd, path)
+            chosen = _named(kind, "", names) if names else []
+            plan = build_plan(kind, cwd, picks=[*chosen, *extra_words(extra_args)], path=inside)
+            return _run_plan(cwd, plan, "", "", cancel, variables, may_start,
+                             asked=" ".join(filter(None, (", ".join(names), inside, extra_args if narrows(kind, extra_args) else ""))))
         if not names and test_file_kind(path, cwd) and (cwd / path).is_file():
             [(_, _, picks)] = picked(kind, cwd, [_project_path(cwd, path)])
             path, extra_args = "." if picks else path, f"{extra_args} {picks}".strip()
@@ -1947,7 +1981,7 @@ def tool_run_tests(
         ``auto`` (default) detects from project files, the user's language
         choice first; or specify ``pytest``, ``unittest``, ``cargo``, ``go``,
         ``npm``, ``yarn``, ``pnpm``, ``bun``, ``deno``, ``maven``, ``gradle``, ``dotnet``, ``ctest``,
-        ``meson`` or ``make`` explicitly.
+        ``meson``, ``pest``, ``phpunit``, ``composer``, ``rspec``, ``minitest`` or ``make`` explicitly.
     path:
         Subdirectory or file to limit the test run (default: whole project).
     extra_args:
@@ -2050,10 +2084,10 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
     else:
         return ToolResult.error(
             f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
-            "yarn, pnpm, bun, deno, maven, gradle, dotnet, ctest, meson, make")
+            "yarn, pnpm, bun, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest, ctest, meson, make")
 
     from ..testresults import (
-        FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_env, test_program,
+        FAILED, NO_SCRIPT, NONE, NOT_BUILT, STOPPED, UNSURE, narrows, read_failed, read_run, test_env, test_program,
     )
     program = test_program(cmd)
     if program == "js" and _js_test_script(cwd) == "" and _runner_label(cmd) != "bun test":
@@ -2161,7 +2195,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         elif state == UNSURE:
             status, note = _UNCLEAR, f"\n<note>{_said(state, why)}{_LOOK_AGAIN}</note>"
     else:
-        state, why = read_failed(cmd, combined)
+        state, why = read_failed(cmd, combined, project=cwd)
         status = _failed_status(state, why, result.returncode)
     return ToolResult(
         ok=ok,
@@ -2171,8 +2205,8 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT, STOPPED) else "",
         test_output=combined,
-        shown=f"{_said(state, why)}\n\n{shown}".strip() if state in (NONE, UNSURE, NOT_BUILT) else shown,
+        shown=f"{_said(state, why)}\n\n{shown}".strip() if state in (NONE, UNSURE, NOT_BUILT, STOPPED) else shown,
         **_test_facts(state if state == NOT_BUILT else status, combined, result.returncode),
     )

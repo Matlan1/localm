@@ -34,6 +34,49 @@ def is_credential_path(p) -> bool:
     return any(part.lower() in _SENSITIVE_NAMES for part in Path(p).parts)
 
 
+class LocalmFolders:
+    """The folders below which localm keeps files of its own: its data folder, those that
+    entries of it are links to, and the one an update keeps its files in. Looks at each folder on
+    the disk once, so make a new one for each answer: ``is_own_secret`` and ``is_localm_file``
+    look anew from then on too."""
+
+    def __init__(self) -> None:
+        from localm.config import home_dir
+        from localm.models_folder import data_folders, look_anew
+        from localm.runtime_location import install_root
+        from localm.update_mechanism import mover
+        look_anew()
+        folders = [*data_folders(home_dir()), install_root() / mover.FOLDER]
+        self._named = {os.path.normcase(str(f)) for f in folders}
+        self._ids = {self._id(str(f)) for f in folders} - {None}
+        self._holds: dict[str, bool] = {}
+
+    @staticmethod
+    def _id(folder: str) -> Optional[tuple]:
+        try:
+            st = os.stat(folder)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def hold(self, path) -> bool:
+        """Whether *path* (resolved, or below no link) is or lies in one of them, however the
+        folder is spelled. When not, neither ``is_own_secret`` nor ``is_localm_file`` is so."""
+        path = str(path)
+        folder, looked, holds = os.path.dirname(path) or ".", [], False
+        while folder not in self._holds:
+            looked.append(folder)
+            holds = self._id(folder) in self._ids
+            above = os.path.dirname(folder) or "."
+            if holds or above == folder:
+                break
+            folder = above
+        else:
+            holds = self._holds[folder]
+        self._holds.update(dict.fromkeys(looked, holds))
+        return holds or os.path.normcase(path) in self._named
+
+
 def is_own_secret(path) -> bool:
     """Whether *path* is one of localm's own files with keys, settings or jobs in its
     data folder (``models_folder.is_secret_entry``)."""

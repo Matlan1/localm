@@ -55,7 +55,8 @@ class TestTool:
     maps each runner it starts to the function (``testpicks.py``) that turns the names of tests, as this runner prints them,
     into its arguments. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
     with ``names_tests`` its output names each test, or holds the lines of the tests alone;
-    with ``hides_passed`` it does not say which tests passed. ``picks`` matches an option that
+    with ``hides_passed`` it does not say which tests passed; one that ``counts`` ends every run in which a test ran with its numbers. One started ``by_path`` is given
+    the test file or folder to run. ``runs`` matches the test files it runs where another tool runs the other ones of the language. The files ``puts_back`` in the folder of a run hold afterwards what they held before. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
     when the tool takes no test's name as a bare word. ``without`` gives the
     reason for each point the entry leaves empty."""
@@ -73,6 +74,10 @@ class TestTool:
     offline_env: tuple[tuple[str, str], ...] = ()
     names_tests: str = ""
     hides_passed: bool = False
+    counts: bool = False
+    by_path: bool = False
+    runs: str = ""
+    puts_back: tuple[str, ...] = ()
     picks: str = ""
     value_options: Optional[frozenset[str]] = None
     without: Mapping[str, str] = field(default_factory=dict)
@@ -96,7 +101,8 @@ class Linter:
     above, are its settings.
 
     ``start`` is what starts it, with *args* behind: ``python`` (a module of the project's Python), ``ruff``, ``node``
-    (from node_modules), ``gradle``, ``maven``, else a program on PATH. The ``{words}`` in *args* are filled in. ``over``
+    (from node_modules), ``vendor`` (by php, from what Composer installed), ``gem`` (by ruby, from the Gemfile when it names it),
+    ``gradle``, ``maven``, else a program on PATH. The ``{words}`` in *args* are filled in. ``over``
     is what it is given: the ``files``, ``each`` in a run of its own, their ``folders``, or nothing (``project``). With
     ``formats`` it prints the file from its input as it should be. *args* and ``env`` keep it from changing a file and
     from downloading. It is not started when its settings make it do so all the same: when they match one of ``unless``,
@@ -166,11 +172,13 @@ class Language:
     grammar where that is not ``grammar``; ``grammar_shown`` names each grammar
     in a note, ``shown`` when absent. ``project_files`` make a folder a project
     of the language, ``helping_files`` only refine one, ``project_endings`` do
-    the first by ending. ``module_of`` maps a build file of a module to the
+    the first by ending. ``part_with`` maps one of these to the folders of which one has to lie beside it before a folder below
+    another project is a part of its own. ``module_of`` maps a build file of a module to the
     files that mark its build's root. ``version_program`` is the arguments and
-    the pattern that read an installed program's version. ``outline`` holds
+    the pattern that read an installed program's version, ``program_is`` what that program is called. ``outline`` holds
     ``(kind, pattern)`` pairs: group 1 is the indentation, group 2 the name.
-    ``folders`` hold
+    ``names`` maps the name of a file, or a pattern of it, whatever its capitals, to the ending it is treated by, ``started_by``
+    the program in the first line of a script without an ending. ``folders`` hold
     installed packages or build output. ``test_family`` groups the languages
     one test runner takes. ``test_files`` matches the path of a test file, ``test_inside`` the text of any other file
     that holds tests, ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
@@ -182,6 +190,8 @@ class Language:
     name: str
     shown: str
     endings: tuple[str, ...]
+    names: Mapping[str, str] = field(default_factory=dict)
+    started_by: Mapping[str, str] = field(default_factory=dict)
     aliases: tuple[str, ...] = ()
     not_in: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     grammar: str = ""
@@ -192,8 +202,10 @@ class Language:
     project_files: tuple[str, ...] = ()
     project_endings: tuple[str, ...] = ()
     helping_files: tuple[str, ...] = ()
+    part_with: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     module_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     version_program: Optional[tuple[tuple[str, ...], str]] = None
+    program_is: str = "compiler"
     outline: tuple[tuple[str, str], ...] = ()
     folders: tuple[str, ...] = ()
     test_family: str = ""

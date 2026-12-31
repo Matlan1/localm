@@ -70,6 +70,11 @@ _BEHIND = {'"': re.compile(r'(?:[^"\\\n]|\\.)*'), "'": re.compile(r"(?:[^'\\\n]|
 _IN_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};])[ \t]*/((?:[^/\\\n*]|\\.)(?:[^/\\\n]|\\.)*)/([a-z]*)", re.M)
 
 
+#: A tag in a call that makes or looks for an element: the "button" of `el("button", ...)` is no name of the page.
+_TAG = re.compile(r"""\b(?:el|createElement|querySelector(?:All)?)\(\s*(["'])[a-z][a-z0-9]*\1""")
+#: A text that names classes of an element, or a selector.
+_CLASSES = re.compile(r"[.#]?[\w-]+(?:[ .:>#]+[\w-]+)*")
+_CLASS = re.compile(r"[A-Za-z]\w*(?:-\w+)+")
 _USED = re.compile(r"(?<![\w$.-])[A-Za-z_$][\w$]*(?:-[\w$]+)*")
 _KEY = re.compile(r"(?<![\w-])[\w-]+(?:\.[\w-]+)+")
 _KEY_START = re.compile(r"[\"'`]((?:[\w-]+\.)+)(?=[\"'`$\{])")
@@ -330,10 +335,20 @@ def code_names(old: str, new: str) -> set[str]:
             if not line or line.startswith(("//", "*", "/*", "<!--", "import ")):
                 continue
             owners.add(_owner(lines, n))
-            for said in texts_in(line):
+            for said in texts_in(_TAG.sub("(", line)):
                 names.update(_ADDRESS.findall(said))
                 names.update({said, *re.findall(r"[#.]([A-Za-z][\w-]+)", said)} if said[:1] in "#." else {said})
     return {name for name in names if len(name) > 3} | owners - {""}
+
+
+def class_names(old: str, new: str) -> set[str]:
+    """The names with a hyphen in texts of the changed lines of a script that stand only before or only after the change:
+    a class that an element got, lost or has under another name."""
+    sides = []
+    for text, numbers in zip((old, new), _changed_lines(old, new), strict=True):
+        lines = text.splitlines()
+        sides.append({name for n in numbers for said in texts_in(lines[n]) if _CLASSES.fullmatch(said) for name in _CLASS.findall(said)})
+    return sides[0] ^ sides[1]
 
 
 class Page:
@@ -424,7 +439,7 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
     text of each test, *old* and *new* read a file before and after the change (empty when it is not there), and *page*
     makes the Page after it."""
     picked: dict[str, str] = {}
-    words, names = NO_WORDS, {}
+    words, names, classes = NO_WORDS, {}, {}
     for rel in changed:
         if rel in HARNESS or (rel == WORKFLOW and _job(old(rel)) != _job(new(rel))):
             return None
@@ -446,6 +461,8 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
                 if (named := f"tests-js/{Path(rel).stem}.test.mjs") in tests:
                     picked.setdefault(named, f"is the test of {Path(rel).name}")
                 names.update(dict.fromkeys(code_names(before, after), Path(rel).name))
+                if rel.endswith(".js"):
+                    classes.update(dict.fromkeys(class_names(before, after), Path(rel).name))
             else:
                 picked.update(_naming(rel, tests, picked))
         else:
@@ -467,7 +484,7 @@ def select(changed: list[str], tests: dict[str, str], old, new, page) -> dict[st
         own = {name: names[name] for name in names if now.owns(name) or _ADDRESS.fullmatch(name)}
         used = {name for name in names if name in now.english}
         words = Words(words.keys | used, words.texts | {(name, now.english[name], "") for name in used})
-        names = _spelled_or_users(own, now, spelled)
+        names = {**classes, **_spelled_or_users(own, now, spelled)}
     for test, text in tests.items():
         if test in picked:
             continue

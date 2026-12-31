@@ -143,6 +143,18 @@ def grants(held: set[str], required: str) -> bool:
             or any(wider in held for wider in _INCLUDED_IN.get(required, ())))
 
 
+def knowledge_right(held: set[str]) -> str | None:
+    """The widest right to Knowledge that *held* grants (RAG, RAG_ADD or RAG_SEARCH), None
+    when it grants none."""
+    return next((right for right in (RAG, RAG_ADD, RAG_SEARCH) if grants(held, right)), None)
+
+
+def knowledge_choice(held: set[str], may: str) -> str:
+    """*may*, what a collection lets a key do ("read" or "write"), as far as its scopes *held*
+    go: "read" for one that only searches."""
+    return "read" if knowledge_right(held) == RAG_SEARCH else may
+
+
 def is_part_of(smaller: str, scope: str) -> bool:
     """Whether *smaller* is one of localm's smaller variants of *scope*."""
     return scope in _INCLUDED_IN.get(smaller, ())

@@ -40,7 +40,7 @@ from .base import (
 from .. import data_guard as _data_guard
 from localm import textfile
 from ..indexer import _SKIP_DIRS, _TEXT_EXTS
-from ..languages import endings as _endings
+from ..languages import ending_of, endings as _endings
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
@@ -505,17 +505,20 @@ def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
     """Notes for the files in *written* (with their text before) whose syntax check cannot refuse
     a change: a ``.py`` file of a project whose Python version is not installed
     (:func:`python_fallback_note`), and other source files
-    (:func:`other_syntax_note`). The text is read from disk; a file that cannot
-    be read gets no note."""
+    (:func:`other_syntax_note`), those without an ending by their name or first line. The text is read from disk; a file that cannot
+    be read, is too large or, without an ending, is no text gets no note."""
     notes: list[str] = []
     for p, before in written.items():
-        if p.suffix.lower() not in CHECKED_SUFFIXES:
+        ending = ending_of(p.name)
+        if ending and ending not in CHECKED_SUFFIXES:
             continue
         try:
             if p.stat().st_size > MAX_TREE_SITTER_BYTES:
                 continue
             text = textfile.read_text(p)
         except OSError:
+            continue
+        if not ending and (ending_of(p.name, text) not in CHECKED_SUFFIXES or "\0" in text):
             continue
         if p.suffix.lower() == ".py":
             judge = current_python_judge(path=p)
@@ -2617,6 +2620,15 @@ _GREP_MAX_FILE_BYTES   = 4 * 1024 * 1024   # per-file size cap
 _GREP_SNIFF_BYTES = 4096
 
 
+def _holds_something(folder: Path) -> bool:
+    """Whether *folder* has an entry; True when it cannot be listed."""
+    try:
+        with os.scandir(folder) as entries:
+            return next(entries, None) is not None
+    except OSError:
+        return True
+
+
 def _grep_config() -> dict:
     """The config dict for grep's cap settings, or {} if config is unreadable.
 
@@ -2764,8 +2776,15 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     if not base.exists() and not (
             _overlay is not None and list(_overlay.new_files(base, file_glob))):
         return ToolResult.error(f"Path not found: {base}")
+    # A noise directory the caller names in glob= is searched rather than skipped.
+    requested = {seg for seg in file_glob.replace("\\", "/").split("/")
+                 if seg in _SKIP_DIRS}
+    prune_dirs = _SKIP_DIRS - requested
     far: set[str] = set()
-    candidates = (sorted(Path(m) for m in _data_guard.near_glob(base, file_glob, cwd, far, like_pathlib=True))
+    pruned: list[str] = []      # noise directories the walk did not enter
+    candidates = (sorted(Path(m) for m in _data_guard.near_glob(
+                      base, file_glob, cwd, far, like_pathlib=True,
+                      prune=frozenset(prune_dirs), pruned=pruned))
                   if base.is_dir() else [base])
 
     try:
@@ -2788,12 +2807,15 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     cwd_prefix = _os_path.normcase(str(cwd.resolve()))
     cwd_prefix_sep = cwd_prefix + os.sep
     base_depth = len(base.parts)
-    # A noise directory the caller names in glob= is searched rather than skipped.
-    requested = {seg for seg in file_glob.replace("\\", "/").split("/")
-                 if seg in _SKIP_DIRS}
-    prune_dirs = _SKIP_DIRS - requested
     files: list[Path] = []
     skipped_noise: set = set()
+    for folder in map(Path, pruned):
+        # Named by the outermost noise directory below the search root.
+        noise_at = next(i for i in range(len(base.parts), len(folder.parts))
+                        if folder.parts[i] in prune_dirs)
+        if (not _in_data(_allowed, cwd, Path(*folder.parts[:noise_at + 1]))
+                and _holds_something(folder)):
+            skipped_noise.add(folder.parts[noise_at])
     skipped_binary = skipped_large = skipped_localm = left_out = 0
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:
