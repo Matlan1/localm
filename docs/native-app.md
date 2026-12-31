@@ -42,7 +42,7 @@ deletes the incomplete file.
 | System | Needs |
 |---|---|
 | Windows | Microsoft Edge WebView2 |
-| Linux | A desktop, and small system libraries such as `libxcb-cursor0`. Most desktops have them. |
+| Linux | A desktop, and small system libraries such as `libxcb-cursor0`. Most desktops have them. On ARM64 also glibc 2.39 or newer, as in Ubuntu 24.04. On an older system setup says so and LocaLM opens in the browser. |
 | macOS | Nothing extra. The window is not tested on a Mac. |
 
 ### Where it keeps its data
