@@ -1402,6 +1402,22 @@ for (const [what, more] of [["nothing in it", {}], ["only a setting", { params: 
   });
 }
 
+test("a stored chat that is emptied is saved empty, and shown as unsaved when that is refused", async () => {
+  const server = makeServer();
+  server.put("c1", { title: "New chat", updated_at: 1, messages: [user("a")] });
+  const win = await boot(server);
+  const c = await open(win, "New chat");
+  c.messages = [];
+  win.saveConversations(c);
+  assert.ok(await waitFor(() => server.files.get("c1").messages.length === 0), "the server holds it empty");
+  const rev = server.files.get("c1").rev;
+  server.put("c1", { title: "New chat", updated_at: 1, messages: [user("a")], rev });
+  server.failPut = 500;
+  const again = await boot(server, { cached: [{ id: "c1", title: "New chat", updated_at: 5, unsaved: true,
+    rev: server.files.get("c1").rev, messages: [] }] });
+  assert.ok(await waitFor(() => again.document.getElementById("conv-browser-only")));
+});
+
 test("another page's unsaved turn stays in the cache after this page saved the copy it read from it", async () => {
   const server = makeServer();
   server.put("c1", { title: "One", updated_at: 1, messages: [user("a")] });
