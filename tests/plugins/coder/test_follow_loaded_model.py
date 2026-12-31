@@ -34,14 +34,12 @@ class _Server:
         return self.windows[self.model_id]
 
     def chat_stream(self, messages, on_reasoning=None, **kwargs):
-        self.asked.append((self.model_id, self.context_capacity()))
-        text, then = self.replies.pop(0)
-        self.in_use = then
-        yield text
+        yield self.chat(messages, **kwargs)
 
     def chat(self, messages, **kwargs):
         self.asked.append((self.model_id, self.context_capacity()))
-        return "nothing to add"
+        text, self.in_use = self.replies.pop(0) if self.replies else ("Fine.", self.in_use)
+        return text
 
 
 def _agent(tmp_path, backend):

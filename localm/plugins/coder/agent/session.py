@@ -191,6 +191,8 @@ class _SessionMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
     backend: Any
+    # Called with the name of a model follow_loaded_model() took over.
+    on_model_followed: Optional[Callable[[str], None]] = None
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -490,9 +492,8 @@ class _SessionMixin:
         if not isinstance(name, str) or not name or name == self._model_name:
             return
         self.set_model(name)
-        told = getattr(self, "on_model_followed", None)
-        if told is not None:
-            told(name)
+        if self.on_model_followed is not None:
+            self.on_model_followed(name)
 
     @in_payers_environment
     def set_cwd(self, cwd: Path) -> None:
