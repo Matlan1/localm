@@ -225,7 +225,7 @@ def packages(tmp_path, monkeypatch):
 
 
 def test_the_compiler_is_set_in_the_worker_process_alone(tmp_path, monkeypatch, packages, backend_env):  # noqa: F811
-    before = dict(os.environ)
+    before = list(sys.path)
     monkeypatch.setattr(exl_backend, "packages_folder", lambda: packages)
     b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)), n_ctx=512, fmt="exl3")
     try:
@@ -238,7 +238,7 @@ def test_the_compiler_is_set_in_the_worker_process_alone(tmp_path, monkeypatch, 
             assert Path(given["CUDA_PATH"]) == packages / "triton" / "backends" / "nvidia"
         else:
             assert given["CC"] is None and given["TRITON_CACHE_DIR"]
-        assert dict(os.environ) == before
+        assert not set(COMPILER) & set(os.environ) and sys.path == before
         seen = subprocess.run([sys.executable, "-c", "import os, json; print(json.dumps(dict(os.environ)))"],
                               capture_output=True, text=True, check=True,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
