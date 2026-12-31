@@ -10,6 +10,9 @@ from .testtools import _CARGO_ENV, _GO_ENV, _JS_ENV, _LOCKS, _RUBY_ENV
 _JS = ("javascript", "typescript")
 _PY = ("python",)
 _PHP, _RUBY = ("php",), ("ruby",)
+# RuboCop fetches settings that lie at an address: it is sent to a port of this computer that nothing listens on.
+_NO_NETWORK = {**dict.fromkeys(("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"), "http://127.0.0.1:9"), "no_proxy": "", "NO_PROXY": ""}
+_AT_AN_ADDRESS = ((r"127\.0\.0\.1:9\b", "its settings name others at an address, and it would have to download them"),)
 _CODE = ("js", "mjs", "cjs", "ts", "mts", "cts")
 _RC = ("", ".json", ".yml", ".yaml", ".js", ".cjs")
 _BIOME = ("biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc")
@@ -157,9 +160,9 @@ LINTERS = (
     Linter("pint", _PHP, "vendor", ("--test",), ("pint.json",), env={"COLUMNS": "500"}, stops=r"^ *! \S.*\bParse error: ",
            count=r"^ *(?:PASS|FAIL) +\.+ (?P<count>\d+) files?", finding=(r"^ *\u2a2f (?P<file>\S.*?\.php) ++(?P<rest>\S.*?) *$",)),
     Linter("rubocop", _RUBY, "gem", ("--force-exclusion", "--cache", "false", "--format", "emacs", "--format", "simple"), (".rubocop.yml",),
-           env={"RUBOCOP_OPTS": "", **dict(_RUBY_ENV)}, puts_back=_LOCKS,
+           env={"RUBOCOP_OPTS": "", **_NO_NETWORK, **dict(_RUBY_ENV)}, instead=_AT_AN_ADDRESS, puts_back=_LOCKS,
            count=r"^(?P<count>\d+) files? inspected", stops=r": Lint/Syntax: "),
-    Linter("standardrb", _RUBY, "gem", ("--no-fix", "--force-exclusion", "--format", "emacs", "--format", "simple"), (".standard.yml",), env=dict(_RUBY_ENV),
+    Linter("standardrb", _RUBY, "gem", ("--no-fix", "--force-exclusion", "--format", "emacs", "--format", "simple"), (".standard.yml",), env={**_NO_NETWORK, **dict(_RUBY_ENV)}, instead=_AT_AN_ADDRESS,
            puts_back=_LOCKS, count=r"^(?P<count>\d+) files? inspected", stops=r": Lint/Syntax: "),
     # The compile checks.
     Linter("tsc", ("typescript",), "node", ("{refs}", "--noEmit", "--pretty", "false"), ("tsconfig.json",), over="project", compiles="types", puts_back=("*.tsbuildinfo",),

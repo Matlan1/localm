@@ -386,7 +386,7 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     """*argv* with its ``{words}`` filled in: the first of the *files*, the edition of its Rust crate, the id of the
     execution that sets up Maven's checkstyle, where Go takes modules from, the options with which golangci-lint prints
     its report and writes none, patterns of the *files* for Spotless, the option that keeps Black from the cache its
-    settings name, the one that keeps that of PHPStan out of the project, and the folder of ``compile_commands.json``."""
+    settings name, the settings for PHPStan, and the folder of ``compile_commands.json``."""
     file = files[0]
     def value(word: re.Match) -> str:
         if word.group(1) == "settings":
