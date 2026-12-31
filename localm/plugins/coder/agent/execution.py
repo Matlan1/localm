@@ -2256,10 +2256,12 @@ class _ExecutionMixin:
         if call.name == "run_tests":
             args["_changed"] = [f["path"] for f in self._written_files()]
             args["_failed"] = self._session_tests.failed_again()
+        every_test = call.name == "run_tests" and self._without_word_all(args)
 
         # Timed around the invocation ONLY, not the bookkeeping below, so this is
         # how long the tool took - the number the GUI shows next to the card.
         began = self._files_before_tests(call)
+        chosen = None if every_test or call.name != "run_tests" else self._tests_of_the_change(args)
         t_start = time.monotonic()
         try:
             from localm.config import approved_coder_command
@@ -2271,7 +2273,9 @@ class _ExecutionMixin:
             # A call reaching localm's own data runs here only when the user approved it.
             with spilling_to(store, call.name, is_untrusted_tool(call.name, tool_def)), \
                     approved_coder_command(data_hit is not None):
-                if interactive and self._spins_while_running(call.name):
+                if chosen is not None:
+                    result = self._run_tests_of_the_change(chosen, args)
+                elif interactive and self._spins_while_running(call.name):
                     with ActivitySpinner(f"Running {call.name}..."):
                         result = tool_def.fn(self.cwd, **args)
                 else:
@@ -2298,7 +2302,9 @@ class _ExecutionMixin:
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)
-        for ran_call, ran in [(dataclasses.replace(call, args=args), run) for args, run in result.runs] or [(call, result)]:
+        recorded = dataclasses.replace(call, args={k: v for k, v in call.args.items() if k != "tests"}) if every_test else call
+        for ran_call, ran in [] if chosen is not None else [
+                (dataclasses.replace(call, args=args), run) for args, run in result.runs] or [(recorded, result)]:
             self._note_test_run(ran_call, ran, duration_s, began)
 
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
@@ -2338,7 +2344,7 @@ class _ExecutionMixin:
         if result.ok and call.name in _MUTATING_TOOLS:
             self._refresh_map_for_tool(call, result)
 
-        self._post_tool_success(call, result, snapshots)
+        self._post_tool_success(recorded, result, snapshots)
 
         if self.schedules and call.name in INTERACTION_TOOLS:
             self.schedules.said_more = True
@@ -3448,6 +3454,37 @@ class _ExecutionMixin:
             fire = sum(1 for e in same if e[2] == method) >= _WRITE_LOOP_NEW_METHOD_FIRE
         if fire or total >= _WRITE_LOOP_HARD:
             self._abort_write_loop = (path, anchor, len(same), len(window))
+
+    @staticmethod
+    def _without_word_all(args: dict) -> bool:
+        """Take ``tests="all"`` out of the arguments of run_tests, in any case and also as a list; True when it stood there."""
+        asked = args.get("tests")
+        asked = asked[0] if isinstance(asked, (list, tuple)) and len(asked) == 1 else asked
+        if not isinstance(asked, str) or asked.strip().lower() != "all":
+            return False
+        del args["tests"]
+        return True
+
+    def _tests_of_the_change(self, args: dict):
+        """The tests a call of run_tests with *args* runs in place of all of them (``change_tests.of_the_change``), None
+        when it runs what it asks for: named tests, a file, options that pick tests, or all."""
+        from .. import change_tests, which_tests
+        path, extra, runner = (str(args.get(key) or other) for key, other in (("path", "."), ("extra_args", ""), ("runner", "auto")))
+        if (args.get("tests") or self.patch_mode or self.dry_run or not (self.cwd / path).is_dir()
+                or which_tests.choice(self.cwd, which_tests.WORKING).value != which_tests.CHANGED):
+            return None
+        chosen = change_tests.of_the_change(self._session_tests, path, runner)
+        return None if chosen is None or change_tests.picks_tests(self.cwd, chosen, extra) else chosen
+
+    def _run_tests_of_the_change(self, chosen, args: dict) -> ToolResult:
+        """Run the *chosen* tests for a call of run_tests with *args* and keep what came of it as the newest test run."""
+        from ..change_tests import run_chosen
+        result, state = run_chosen(self._session_tests, chosen, str(args.get("path") or "."), str(args.get("extra_args") or ""), self._cancel_check,
+                                   lambda: not self.run_nothing)
+        if state in ("passed", "failed"):
+            self._last_test_run, self._last_test_run_at = {"state": state, "detail": ""}, time.time()
+            self._tests_not_begun = ""
+        return result
 
     def _files_before_tests(self, call: ToolCall) -> Optional[dict]:
         """The project's files (``SessionTests.look``) when *call* is about to run

@@ -498,6 +498,7 @@ class SessionTests:
         self.made: set[str] = set()              # files with a failed test that no look saw when the task began and one did since
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
+        self.cut_tests: dict[str, tuple[int, int]] = {}     # how many of how many tests were taken for a file with more than the most
         self.unproven: list[str] = []      # what the green runs are not known to cover
         self.unnamed = False               # whether some of it is covered only by runs that name no passed test
         self.last_run: Optional[tuple[str, str, Optional[str]]] = None
@@ -917,19 +918,22 @@ class SessionTests:
             self.own_tests = _test_files(self.cwd, _ignored(self.cwd)[1])
         return self.own_tests
 
-    def _changed_names(self, rel: str) -> set[str]:
-        """:func:`changed_names` of the file *rel* since the task began. What it held then is what ``begin`` or a write tool
-        kept, else what the commit of then has; none when neither is there."""
+    def text_before(self, rel: str) -> Optional[str]:
+        """What the file *rel* held when the task began, "" for a new one: what ``begin`` or a write tool kept, else what the
+        commit of then has; None when neither is there."""
         was = (self.start or {}).get(rel)
         held = b"" if was is None else self.kept.get((rel, was))
-        if held is None:
-            from .tools.git import run_git
-            path = self.cwd / rel
-            shown = run_git(("show", f"{self.commits.get(_repository_of(path), 'HEAD')}:./{path.name}"), path.parent, timeout=10)
-            if shown.returncode != 0 or shown.timed_out:
-                return set()
-            return changed_names(self._text(rel), textfile.line_feeds(str(shown.stdout or "")), rel)
-        return changed_names(self._text(rel), _read(held), rel)
+        if held is not None:
+            return _read(held)
+        from .tools.git import run_git
+        path = self.cwd / rel
+        shown = run_git(("show", f"{self.commits.get(_repository_of(path), 'HEAD')}:./{path.name}"), path.parent, timeout=10)
+        return textfile.line_feeds(str(shown.stdout or "")) if shown.returncode == 0 and not shown.timed_out else None
+
+    def _changed_names(self, rel: str) -> set[str]:
+        """:func:`changed_names` of the file *rel* since the task began, none when it is not known what it held then."""
+        before = self.text_before(rel)
+        return set() if before is None else changed_names(self._text(rel), before, rel)
 
     def _changed_since_built(self) -> bool:
         """Whether a code file the run changed is newer than all that a build made in the project."""
@@ -1154,7 +1158,8 @@ class SessionTests:
     def _needed(self, changed: list[str]) -> list[str]:
         """The test files among *changed* and the ones that cover the code files in
         it (``covering_tests``); the code files without one become ``uncovered``."""
-        covering, self.uncovered = covering_tests(self.cwd, changed, self._own_tests, self._changed_names)
+        self.cut_tests = {}
+        covering, self.uncovered = covering_tests(self.cwd, changed, self._own_tests, self._changed_names, self.cut_tests)
         return sorted(f for f in {*covering, *(f for f in changed if test_file_kind(f, self.cwd))}
                       if (self.cwd / f).is_file())
 
@@ -1375,11 +1380,12 @@ def _other_patterns(rel: str, kind: str) -> tuple[re.Pattern, re.Pattern]:
 
 
 def covering_tests(cwd: Path, written: list[str], tests_for: Optional[Callable[[str], list[str]]] = None,
-                   names_of: Callable[[str], set[str]] = lambda rel: set()) -> tuple[list[str], list[str]]:
+                   names_of: Callable[[str], set[str]] = lambda rel: set(), cut: Optional[dict] = None) -> tuple[list[str], list[str]]:
     """``(tests, uncovered)``: the test files that cover the code files in *written* (the file itself when it holds
     tests, a test named for the file, or one that uses it), and the written code files no test was found for. *tests_for* gives
     the test files looked at for a file, all below *cwd* when None. With more than ``_MAX_COVERING_PER_FILE`` for a file first
-    come those with just its name, then those named for it that use it, then those that name the most of what changed in it (*names_of*), then the others that use it."""
+    come those with just its name, then those named for it that use it, then those that name the most of what changed in it (*names_of*), then the others that use it. *cut*
+    takes in how many of how many are among *tests* for such a file."""
     code = _code_files(written)
     if not code:
         return [], []
@@ -1413,7 +1419,10 @@ def covering_tests(cwd: Path, written: list[str], tests_for: Optional[Callable[[
             said = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, sorted(names_of(rel)))) or '(?!)'})(?!\w)")
             by_name, plain = {t for t in named if uses(t)}, re.sub(r"[\W_]", "", (path.parent.name if path.stem in ("__init__", "mod") else path.stem).lower())
             mine.sort(key=lambda t: (_plain_name(t) != plain, t not in by_name, -len(set(said.findall(text_of(t)))), t in named))      # noqa: B023
-        mine = [*([rel] if test_file_kind(rel, cwd) else []), *mine][:_MAX_COVERING_PER_FILE]
+        mine = [*([rel] if test_file_kind(rel, cwd) else []), *mine]
+        if cut is not None and len(mine) > _MAX_COVERING_PER_FILE:
+            cut[rel] = (_MAX_COVERING_PER_FILE, len(mine))
+        mine = mine[:_MAX_COVERING_PER_FILE]
         if mine:
             tests += [t for t in mine if t not in tests]
         else:
@@ -1527,10 +1536,11 @@ def _by_tool(cwd: Path, files: list[str]) -> list[tuple[Path, list[str]]]:
 
 
 def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable], changed: set[str],
-              outcome: SessionRun, may_start: Optional[Callable[[], bool]] = None) -> list[tuple[str, str]]:
-    """Run the test *files*, of one language in the part *root* of the project, with the tool that part has for them and
-    without a download. ``(state, output)`` of each run that says something about them; *outcome* takes in the others.
-    *changed* are the files the task changed."""
+              outcome: SessionRun, may_start: Optional[Callable[[], bool]] = None, asked: bool = False,
+              extra: str = "") -> list[tuple[str, str]]:
+    """Run the test *files*, of one language in the part *root* of the project, with the tool that part has for them and,
+    unless *asked* for, without a download or a new build folder. ``(state, output)`` of each run that says something about them; *outcome* takes in the others.
+    *changed* are the files the task changed, *extra* are options for the tool."""
     from . import own_run
     from .testresults import FAILED, NONE, UNSURE
     from .testrunners import NotRunnable, picked, tool_for
@@ -1541,35 +1551,35 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
     except NotRunnable as e:
         return [("", outcome.leave(files, str(e)))]
     entry = own_run.tool_named(tool)
-    why = f"{plan.runner} needs a build folder first; run_tests makes one" if plan is not None and plan.fresh else (
+    why = "" if asked else f"{plan.runner} needs a build folder first; run_tests makes one" if plan is not None and plan.fresh else (
         own_run.cannot_start(root, tool, plan.steps[-1][1][0] if plan else tool, [cwd / file for file in changed]))
     if why or entry is None:
         return [("", outcome.leave(files, why))]
     runs = []
     for mine, path, picks in picked(tool, root, list(inside)):
-        done = shell._run_tests(root, tool, path, " ".join(filter(None, (picks, entry.names_tests, *entry.offline))), cancel,
-                                variables=dict(entry.offline_env), may_start=may_start)
-        text, code, asked = done.test_output or done.output, (done.why or {}).get("code", ""), [inside[f] for f in mine]
+        done = shell._run_tests(root, tool, path, " ".join(filter(None, (picks, extra, entry.names_tests, *(() if asked else entry.offline)))), cancel,
+                                variables={} if asked else dict(entry.offline_env), may_start=may_start)
+        text, code, these = done.test_output or done.output, (done.why or {}).get("code", ""), [inside[f] for f in mine]
         if done.tests_ran:
             left = own_run.unproven(tool, root, mine, text)
             passed = shown_tests(text).passed
             outcome.unnamed |= {inside[f] for f in mine if entry.hides_passed or tool in ("cmake", "meson") and not own_run.named_for(root, f, passed)}
             runs += [("", outcome.leave([inside[file]], reason)) for file, reason in left.items()]
             runs += [("passed", text)] if len(left) < len(mine) else []
-            outcome.green_runs.append((asked, text))
+            outcome.green_runs.append((these, text))
         elif code == "time_limit":
             runs.append(("unfinished", text))
         elif done.tests_state in (NONE, UNSURE):
-            runs.append(("", outcome.leave(asked, (done.shown or "").partition("\n")[0].removeprefix("No test ran: ").rstrip("."))))
-        elif done.tests_state != FAILED and not own_run.failed(tool, text, cwd, root, asked, changed):
-            runs.append(("", outcome.leave(asked, own_run.telling_line(text))))
+            runs.append(("", outcome.leave(these, (done.shown or "").partition("\n")[0].removeprefix("No test ran: ").rstrip("."))))
+        elif done.tests_state != FAILED and not own_run.failed(tool, text, cwd, root, these, changed):
+            runs.append(("", outcome.leave(these, own_run.telling_line(text))))
         else:
             only, others = own_run.others(cwd, root, mine, changed, text) if not picks and code != "build_failed" else (False, [])
             outcome.others += others
             if only:
-                runs.append(("", outcome.leave(asked, f"all tests ran, and failed: {', '.join(others[:_NAMES_SHOWN])}")))
+                runs.append(("", outcome.leave(these, f"all tests ran, and failed: {', '.join(others[:_NAMES_SHOWN])}")))
             else:
-                outcome.failed_runs.append((asked, 1, text))
+                outcome.failed_runs.append((these, 1, text))
                 runs.append(("failed", text))
     return runs
 
@@ -1624,12 +1634,13 @@ def runners_of(cwd: Path) -> list[tuple[Union[list, str], str]]:
 
 
 def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[], bool]] = None,
-                      changed: Iterable[str] = (), may_start: Optional[Callable[[], bool]] = None) -> SessionRun:
+                      changed: Iterable[str] = (), may_start: Optional[Callable[[], bool]] = None, asked: bool = False,
+                      extra: str = "") -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the
     project's own runner, JavaScript in the folder of its own package.json, stopping a run only when it prints nothing and uses no CPU for
-    ``TEST_IDLE_TIMEOUT_S`` seconds. No run downloads anything, and one that ends red failed only when its output shows it
+    ``TEST_IDLE_TIMEOUT_S`` seconds. No run downloads anything unless the tests were *asked* for, and one that ends red failed only when its output shows it
     (``own_run``). A file of which nothing is known then is listed in ``unrun``, as is each one left once *may_start*, asked
-    before every program, says no. *changed* are the files the task changed."""
+    before every program, says no. *changed* are the files the task changed, *extra* are options for each test tool."""
     from . import own_run
     from .testcalls import PASSED, all_skipped, verdict
     from .testresults import FAILED, NONE, RAN, UNSURE, read_failed, read_run, test_env, test_program
@@ -1644,7 +1655,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
                                for part in (_run_alone(cwd / folder, name, there) if name in _BY_FILE and there else [there])]:
         if kind not in _BY_FILE:
             runs = [run for root, mine in _by_tool(cwd, members)
-                    for run in _run_part(cwd, root, mine, cancel, set(changed), outcome, may_start)]
+                    for run in _run_part(cwd, root, mine, cancel, set(changed), outcome, may_start, asked, extra)]
             states += [state for state, _ in runs]
             outputs += [text for _, text in runs]
             continue
@@ -1652,7 +1663,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             continue
         at, inside = cwd / own, {Path(rel).relative_to(own).as_posix(): rel for rel in members}
         found, missing = _command(at, kind, list(inside), cwd)
-        reason = missing if found is None else own_run.cannot_start(at, test_program(found) or "", " ".join(found[1:]))
+        reason = missing if found is None else "" if asked else own_run.cannot_start(at, test_program(found) or "", " ".join(found[1:]))
         if may_start is not None and not may_start():
             reason = shell.SWITCHED_OFF
         if own and found is None and (needed := _not_installed(at)):
@@ -1660,7 +1671,8 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
         if found is None or reason:
             outputs.append(outcome.leave(members, reason or ""))
             continue
-        words, variables = own_run.offline(found, at)
+        found = shell._append_caller_args(found, shell.extra_words(extra)) if extra else found
+        words, variables = (found, {}) if asked else own_run.offline(found, at)
         cmd = list(words)
         try:
             launch = shell._launch_form(cmd)

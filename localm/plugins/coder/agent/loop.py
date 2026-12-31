@@ -3985,7 +3985,8 @@ class _LoopMixin:
         this task; ``run.why`` then says so. A call nobody could allow is no denied
         call of the model."""
         from ..testcalls import only_tests
-        tests, call = self._session_tests, ToolCall(run.tool, dict(run.args), "", 0, 0)
+        everything = {"tests": "all"} if run.tool == "run_tests" and not run.args.get("tests") else {}
+        tests, call = self._session_tests, ToolCall(run.tool, {**run.args, **everything}, "", 0, 0)
         refused = self._root_agent()._refused_tests
         if run.took > _REPEAT_MAX_S:
             run.why = f"it takes {round(run.took / 60)} minutes"
@@ -3994,7 +3995,7 @@ class _LoopMixin:
         elif self.says_no() or project_checks.declined(self):
             run.why = "you said no to running it"
         else:
-            run.why = refused.get(_test_key(call), "")
+            run.why = refused.get(_test_key(call), "") or refused.get(_test_key(ToolCall(run.tool, dict(run.args), "", 0, 0)), "")
         if run.why:
             return
         said = f"running the {'failed ' if run.state == 'failed' else ''}tests again: {run.command()}"
