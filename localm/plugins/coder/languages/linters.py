@@ -10,6 +10,7 @@ from .testtools import _CARGO_ENV, _GO_ENV, _JS_ENV, _LOCKS, _RUBY_ENV
 _JS = ("javascript", "typescript")
 _PY = ("python",)
 _PHP, _RUBY = ("php",), ("ruby",)
+_PHP_BROKE = r"^PHP (?:Parse|Fatal) error: "
 # RuboCop fetches settings that lie at an address: it is sent to a port of this computer that nothing listens on.
 _NO_NETWORK = {**dict.fromkeys(("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"), "http://127.0.0.1:9"), "no_proxy": "", "NO_PROXY": ""}
 _AT_AN_ADDRESS = ((r"Failed to open TCP connection to 127\.0\.0\.1:9\b", "its settings name others at an address, and it would have to download them"),)
@@ -146,16 +147,16 @@ LINTERS = (
            unless=((WRITTEN_BY_CLANG + r"|[\s'\"\[,]-M(?:[DFJ]|MD)", "its settings have it write a file"),),
            idle=r"^Error parsing \S.*\.clang-tidy", stops=r"\[clang-diagnostic-error\]$"),
     Linter("phpstan", _PHP, "vendor", ("analyse", "{settings}", "--no-progress", "--error-format=raw", "--memory-limit=-1"),
-           ("phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"), stops=r":Syntax error, ", idle=r"^Unexpected item '",
+           ("phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"), stops=r":Syntax error, ", idle=r"^Unexpected item '|" + _PHP_BROKE,
            finding=(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):(?P<rest>\S.+)$",)),
     Linter("psalm", _PHP, "vendor", ("--no-progress", "--no-cache"), ("psalm.xml", "psalm.xml.dist"),
-           idle=r"^Psalm (?:requires a PHP version|does not run on PHP) ",
+           idle=r"^Psalm (?:requires a PHP version|does not run on PHP) |" + _PHP_BROKE,
            finding=(r"^ERROR: (?P<rule>\w+) - (?P<file>\S.*?):(?P<line>\d+):\d+ - (?P<rest>.+?)(?: \(see [^()\n]*\))?$",)),
     Linter("php-cs-fixer", _PHP, "vendor", ("fix", "--dry-run", "--path-mode=intersection", "--using-cache=no"),
            (".php-cs-fixer.php", ".php-cs-fixer.dist.php"), over="each", count=r"^Found \d+ of (?P<count>\d+) files? that can be fixed",
-           idle=r"^PHP (?:Parse|Fatal) error: |\bcontain unknown fixers: ", stops=r"^Files that were not fixed due to errors",
+           idle=_PHP_BROKE + r"|\bcontain unknown fixers: ", stops=r"^Files that were not fixed due to errors",
            finding=(r"^ +\d+\) (?P<file>(?![/\\]|[A-Za-z]:)\S.*\.\w+)$",)),
-    Linter("phpcs", _PHP, "vendor", ("-q", "--no-cache", "--report=emacs"), ("phpcs.xml", ".phpcs.xml", "phpcs.xml.dist", ".phpcs.xml.dist"),
+    Linter("phpcs", _PHP, "vendor", ("-q", "--no-cache", "--report=emacs"), ("phpcs.xml", ".phpcs.xml", "phpcs.xml.dist", ".phpcs.xml.dist"), idle=_PHP_BROKE,
            unless=((r"<arg\s[^<>]*\bname=[\"']report-(?!width\b)", "its settings have it write a report into a file"),)),
     Linter("pint", _PHP, "vendor", ("--test",), ("pint.json",), env={"COLUMNS": "500"}, stops=r"^ *! \S.*\bParse error: ",
            count=r"^ *(?:PASS|FAIL) +\.+ (?P<count>\d+) files?", finding=(r"^ *\u2a2f (?P<file>\S.*?\.php) ++(?P<rest>\S.*?) *$",)),

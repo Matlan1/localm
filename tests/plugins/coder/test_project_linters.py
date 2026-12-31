@@ -1552,6 +1552,13 @@ def test_a_problem_that_quotes_the_closed_port_is_told(bench):
     assert bench.lint(file).state == "failed"
 
 
+@pytest.mark.parametrize("name", ["phpstan", "psalm", "php-cs-fixer", "phpcs"])
+def test_a_program_of_php_that_broke_off_is_told_by_the_error_of_php(bench, name):
+    file, _ = _case(bench, name, 1)
+    bench.says(255, f"PHP Fatal error:  Class not found in /p/Own.php on line 2\nPHP Stack trace:\nPHP   1. {{main}}() /p/{name}:0\n/{'x' * 300}.php:12:1: error - x\n")
+    assert bench.lint(file).notes == [f"{name} did not check {file}: PHP Fatal error: Class not found in /p/Own.php on line 2"]
+
+
 def test_phpcs_with_a_report_in_a_file_is_not_started(bench):
     file, _ = _case(bench, "phpcs", 1)
     bench.write({"phpcs.xml.dist": '<ruleset><arg name="report-full" value="report.txt"/></ruleset>'})
