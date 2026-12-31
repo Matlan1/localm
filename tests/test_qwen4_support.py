@@ -139,9 +139,9 @@ def test_reply_opener_of(prompt, opener):
 def test_a_reply_a_grammar_holds_starts_in_the_reasoning_only_when_it_can_close_it(
         grammar, takes, opener):
     prompt, asked = "<|im_start|>assistant\n<think>\n", []
-    assert reply_opener_of(prompt, grammar, lambda text: asked.append(text) or takes) == opener
-    assert set(asked) <= {"</think>"}
-    assert reply_opener_of("<|im_start|>assistant\n", grammar, lambda text: True) == ""
+    assert reply_opener_of(prompt, grammar, lambda *of: asked.append(of) or takes) == opener
+    assert set(asked) <= {(grammar, "</think>")}
+    assert reply_opener_of("<|im_start|>assistant\n", grammar, lambda *of: True) == ""
 
 
 def test_a_reply_from_an_open_think_prompt_splits_into_reasoning_and_answer():

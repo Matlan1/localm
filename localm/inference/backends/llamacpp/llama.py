@@ -3895,8 +3895,7 @@ class LlamaCpp:
                         prompt, api.llama_model_chat_template(self._model_ptr), thinking)
                 if opener_box is not None:
                     opener_box.append(reply_opener_of(
-                        prompt, None if grammar_lazy else grammar,
-                        functools.partial(self._grammar_takes, grammar)))
+                        prompt, None if grammar_lazy else grammar, self._grammar_takes))
                 bos_markers = ("<bos>", "<s>", "﻿")
                 add_special = not any(prompt.startswith(m) for m in bos_markers)
                 # mtmd_tokenize runs the same pre-tokenizer over the text parts
@@ -6971,8 +6970,7 @@ class LlamaCpp:
                     prompt, api.llama_model_chat_template(self._model_ptr), thinking)
             if not going_to_vision:
                 reply_opener = reply_opener_of(
-                    prompt, None if grammar_lazy else grammar,
-                    functools.partial(self._grammar_takes, grammar))
+                    prompt, None if grammar_lazy else grammar, self._grammar_takes)
             tokens = self._tokenizer.encode(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges)
 

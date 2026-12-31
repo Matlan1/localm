@@ -23,7 +23,6 @@ GPU: uses torch.cuda (which maps to ROCm on AMD systems with PyTorch+ROCm).
 from __future__ import annotations
 
 import contextlib
-import functools
 import hashlib
 import inspect
 import io
@@ -3120,7 +3119,7 @@ class HFWorker:
         # then picks only from the still-legal tokens. Raises if xgrammar is
         # absent or the grammar does not compile.
         lp = _grammar_processor(grammar, tokenizer, model)
-        opener = reply_opener_of(rendered, grammar, functools.partial(_grammar_takes, lp))
+        opener = reply_opener_of(rendered, grammar, lambda _g, text: _grammar_takes(lp, text))
         grammar_guard = next((p for p in (lp or []) if isinstance(p, _SafeGrammarProcessor)),
                              None)
         penalty = None
