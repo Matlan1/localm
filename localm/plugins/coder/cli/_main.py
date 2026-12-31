@@ -129,8 +129,9 @@ class _CoderCommand(click.Command):
             return super().parse_args(ctx, args)
         except click.ClickException:
             if not ctx.resilient_parsing:           # not while completing a command line
-                folder = _value_of(given, "--cwd")
-                _leave_no_history(_may_write(_value_of(given, "--mode"), Path(folder) if folder else Path.cwd()), "")
+                folder = _value_of(given, "--cwd", "-c")
+                _leave_no_history(_may_write(_value_of(given, "--mode"), Path(folder) if folder else Path.cwd()),
+                                  next((arg for arg in given if any(c.isspace() for c in arg)), ""))
             raise
 
     def invoke(self, ctx):
@@ -143,26 +144,37 @@ class _CoderCommand(click.Command):
             return jobs.invoke(sub)
 
 
-def _value_of(args: list, option: str) -> Optional[str]:
-    """The value of the last *option* in *args*, given as ``option value`` or
-    ``option=value``; None without one."""
+def _value_of(args: list, option: str, short: str = "") -> Optional[str]:
+    """The value of the last *option* or *short* option (``-x``) in *args*, given
+    as ``option value``, ``option=value``, ``-x value`` or ``-xvalue``; None
+    without one."""
     found = None
     for at, arg in enumerate(args):
-        if arg == option and at + 1 < len(args):
+        if arg in (option, short) and at + 1 < len(args):
             found = args[at + 1]
         elif arg.startswith(option + "="):
             found = arg[len(option) + 1:]
+        elif short and len(arg) > len(short) and arg.startswith(short):
+            found = arg[len(short):]
     return found
 
 
 def _may_write(mode: Optional[str], work_dir: Path) -> bool:
     """Whether a command that ends before its settings are read may leave
-    traces: by the *mode* given on the command line when it names one, else by
-    the mode set for *work_dir*."""
+    traces: by the *mode* given on the command line when it names one, else the
+    one the project config of *work_dir* pins, else the user's own setting. A
+    project config that cannot be read pins none."""
+    modes = tuple(one.value for one in SessionMode)
     named = (mode or "").strip().lower()
-    if named in (one.value for one in SessionMode):
+    if named in modes:
         return mode_writes(named)
-    return automatic_write_allowed("coder", cwd=work_dir)
+    try:
+        pinned = str(load_project_config(near_path(work_dir)).get("mode") or "").strip().lower()
+    except Exception:  # noqa: BLE001 - what cannot be read says nothing about which lines to delete
+        pinned = ""
+    if pinned in modes:
+        return mode_writes(pinned)
+    return automatic_write_allowed("coder")
 
 
 def _leave_no_history(may_write: bool, task: str) -> None:

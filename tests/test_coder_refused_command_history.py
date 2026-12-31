@@ -50,3 +50,21 @@ def test_a_refused_command_stays_outside_privacy_mode(args, tmp_path, monkeypatc
 @pytest.mark.parametrize("flag", [["--mode", "privacy"], ["--mode=privacy"]])
 def test_the_mode_on_the_command_line_counts_for_a_command_that_is_not_read(flag, tmp_path, monkeypatch):
     assert len(_run([*flag, "--max-turns", "abc"], tmp_path, monkeypatch, {"coder_mode": "full"})) == 1
+
+
+@pytest.mark.parametrize("folder_option", [["-c", "{}"], ["-c{}"], ["--cwd", "{}"], ["--cwd={}"]])
+def test_the_folder_on_the_command_line_decides_for_a_command_that_is_not_read(folder_option, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    (project / ".localcoder").mkdir(parents=True)
+    (project / ".localcoder" / "config.toml").write_text('mode = "privacy"\n', encoding="utf-8")
+    args = [part.format(project) for part in folder_option]
+
+    assert len(_run([*args, "--max-turns", "abc"], tmp_path, monkeypatch, {"coder_mode": "full"})) == 1
+
+
+@pytest.mark.parametrize("own_mode, cleaned", [("full", 0), ("privacy", 1)])
+def test_a_project_config_that_cannot_be_read_leaves_it_to_the_own_setting(own_mode, cleaned, tmp_path, monkeypatch):
+    (tmp_path / ".localcoder").mkdir()
+    (tmp_path / ".localcoder" / "config.toml").write_text("mode = [broken\n", encoding="utf-8")
+
+    assert len(_run(["the task"], tmp_path, monkeypatch, {"coder_mode": own_mode})) == cleaned
