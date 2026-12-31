@@ -1731,16 +1731,12 @@ class _LoopMixin:
                     response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
-                if not self._repeating or calls:
-                    st.repeating = 0
-                if self._repeating:
-                    if self._unfinished_call(response, tool_names):
-                        self._runaway_reason = "the same text again and again"
-                    elif not calls:
-                        final_response = self._repeating_turn(response, interactive, st)
-                        if final_response:
-                            break
-                        continue
+                ended = self._repeating_reply(response, calls, tool_names, interactive, st)
+                if ended is not None:
+                    final_response = ended
+                    if ended:
+                        break
+                    continue
 
                 self._count_repeat(response, calls)
                 stops, repeat_nudge = self._repeat_breaker(response, calls)
@@ -1757,8 +1753,7 @@ class _LoopMixin:
                     continue
 
                 # ---- there are tool calls --------------------------------
-                again = (self._after_repeating(interactive)
-                         if self._repeating and not self._runaway_reason else "")
+                repeated = self._notes_after_repeating(interactive)
                 # A loosely written call is run, or offered for approval, only
                 # once the model was asked whether it meant this call.
                 self._add_assistant(response)
@@ -1778,8 +1773,7 @@ class _LoopMixin:
                         and len(loose) == len(calls)):
                     self._loose_answers = {}
                     self._show_examples(response, parsed_calls, interactive)
-                    self._send_example_back(
-                        interactive, "\n\n".join(n for n in (repeat_nudge, again) if n))
+                    self._send_example_back(interactive, repeat_nudge, *repeated)
                     continue
                 if shown and (st.example_replies > 1 or not turns_left):
                     # Shown again after the model was told that nothing ran, or
@@ -1821,8 +1815,7 @@ class _LoopMixin:
                         f"{self._call_flood_reason}: only the calls up to there were "
                         "read, and a call repeated with the same arguments ran once. "
                         "Read the results above before you write the next call.")
-                if again:
-                    result_blocks.append(again)
+                result_blocks.extend(repeated)
                 # A call refused for its format or as an example is no evidence
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
@@ -2082,17 +2075,17 @@ class _LoopMixin:
                 console.print(safe_markup(strip_provenance_tags(part)))
             print_info(f"({note})")
 
-    def _send_example_back(self, interactive: bool, nudge: str = "") -> None:
+    def _send_example_back(self, interactive: bool, *nudges: str) -> None:
         """Tell the model, once per task, that the calls it called examples did
-        not run, and leave it to make them or to answer; a breaker's *nudge*
-        for the same reply goes with it."""
+        not run, and leave it to make them or to answer; *nudges* for the same
+        reply, a breaker's for one, go with it."""
         self._add_user(
             "[nothing ran] You said the tool call in your reply was an example, so "
             "nothing ran and nothing changed. If any part of the user's request "
             "asks for something to be done, do it now with a call, exactly as\n"
             + self.tool_format.placeholder(filled=True)
             + "\nIf the request only asks to be shown or told something, "
-            "give your answer again." + (f"\n\n{nudge}" if nudge else ""))
+            "give your answer again." + "".join(f"\n\n{nudge}" for nudge in nudges if nudge))
         note = "the model called its tool call an example, so nothing ran - asking once more"
         if interactive:
             print_info(f"({note})")
@@ -2458,6 +2451,25 @@ class _LoopMixin:
         return ("[repetition] Your last reply repeated the same text again and again, so it was "
                 "stopped there. Do not write that text again: take the next step, or give "
                 "your final answer.")
+
+    def _notes_after_repeating(self, interactive: bool) -> list[str]:
+        """The note of ``_after_repeating`` when the reply just read, one with whole calls, was
+        ended because it only repeated itself outside of a call, else nothing."""
+        return ([self._after_repeating(interactive)]
+                if self._repeating and not self._runaway_reason else [])
+
+    def _repeating_reply(self, response: str, calls: list, tool_names: set, interactive: bool,
+                         st) -> Optional[str]:
+        """Handle a reply that only repeated itself before its *calls* are looked at. None to go
+        on with it: it repeated nothing, holds whole calls, or did so inside a call that is not
+        complete (then ``_runaway_reason`` says so). Else what ``_repeating_turn`` returns."""
+        if not self._repeating or calls:
+            st.repeating = 0
+        if self._repeating and self._unfinished_call(response, tool_names):
+            self._runaway_reason = "the same text again and again"
+        elif self._repeating and not calls:
+            return self._repeating_turn(response, interactive, st)
+        return None
 
     def _repeating_turn(self, response: str, interactive: bool, st) -> str:
         """Answer a reply without a call that only repeated itself, *response* being its text

@@ -173,9 +173,9 @@ def test_thinking_in_other_marks_is_asked_again_without_thinking(tmp_path):
 
 
 def test_a_call_shown_as_an_example_before_the_repetition_is_named_too(tmp_path, monkeypatch):
-    from localm.plugins.coder.agent.loop import _LoopMixin
-    monkeypatch.setattr(_LoopMixin, "_loose_calls_to_check", lambda self, calls: list(calls))
-    monkeypatch.setattr(_LoopMixin, "_ask_if_calls_meant",
+    from localm.plugins.coder.agent import Agent
+    monkeypatch.setattr(Agent, "_loose_calls_to_check", lambda self, calls: list(calls))
+    monkeypatch.setattr(Agent, "_ask_if_calls_meant",
                         lambda self, loose, *a, **k: {id(c): False for c in loose})
     from localm.plugins.coder.agent import loop as loop_mod
     whole = loop_mod._dedupe_calls
