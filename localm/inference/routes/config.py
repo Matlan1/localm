@@ -38,20 +38,36 @@ _COMFY_STATUS_TIMEOUT_S = 15.0
 _COMFY_STOP_TIMEOUT_S = 90.0
 
 
-def _scrub_media_admin_only(cfg: dict) -> None:
-    """Remove owner-only PER-PLUGIN media values from *cfg* in place.
+def _drop_owner_only_plugin_values(cfg: dict, manager) -> None:
+    """Remove from ``cfg["plugins"]``, in place, what a caller that is not the
+    owner may not read: the owner-only media and text-to-speech fields; of a
+    plugin that added fields with ``add_settings()``, everything but its fields
+    that are neither owner-only nor secret; and every other plugin's block, whose
+    values nothing describes.
 
-    Driven off MEDIA_PLUGIN_FIELDS, not a hardcoded name list, so a field that
-    gains admin_only later is scrubbed here automatically. Mutates the
-    per-request dict from load_config(), never disk.
+    *manager* is the app's plugin manager, or None. Mutates the per-request dict
+    from load_config(), never disk.
     """
-    from localm.settings_schema import MEDIA_PLUGIN_FIELDS
+    from localm.settings_schema import (MEDIA_PLUGIN_FIELDS, MEDIA_PLUGINS, TTS_PLUGIN,
+                                        Widget, tts_admin_only_fields)
     plugins = cfg.get("plugins")
     if not isinstance(plugins, dict):
         return
-    for block in plugins.values():
+    added = {section["plugin"]: section["fields"]
+             for section in (manager.get_all_plugin_settings() if manager else [])}
+    kept = {}
+    for name, block in plugins.items():
         if not isinstance(block, dict):
             continue
+        if name == TTS_PLUGIN:
+            hidden = tts_admin_only_fields()
+            kept[name] = {k: v for k, v in block.items() if k not in hidden}
+        elif name in MEDIA_PLUGINS:
+            kept[name] = block
+        elif name in added:
+            shown = {f.key for f in added[name] if not f.admin_only and f.widget != Widget.SECRET}
+            kept[name] = {k: v for k, v in block.items() if k in shown}
+    for block in kept.values():
         for field in MEDIA_PLUGIN_FIELDS:
             if not field.admin_only:
                 continue
@@ -63,6 +79,7 @@ def _scrub_media_admin_only(cfg: dict) -> None:
                     break
             if isinstance(node, dict):
                 node.pop(leaf, None)
+    cfg["plugins"] = kept
 
 
 def _start_model_problem(config: dict) -> str:
@@ -182,11 +199,9 @@ def register(app: FastAPI, ctx) -> None:
         if not owner:
             for k in admin_only_keys():
                 cfg.pop(k, None)
-            # The media plugins keep their own copy of launch_cmd / api_url /
-            # workdir at cfg["plugins"][<plugin>]["comfy"][...]. "plugins" is
-            # engine_managed, which gates the WRITE only and is never popped above,
-            # so those nested values are scrubbed here as well.
-            _scrub_media_admin_only(cfg)
+            # "plugins" is engine_managed, which gates the WRITE only and is never
+            # popped above; the owner-only values in it are removed here.
+            _drop_owner_only_plugin_values(cfg, getattr(request.app.state, "plugin_manager", None))
         # Read-only extras for the frontend (skipped by the settings form): the
         # server's session mode now, the mode the GUI chat runs under, and the
         # coder default a new session starts with. A non-owner caller's chat is
@@ -231,7 +246,7 @@ def register(app: FastAPI, ctx) -> None:
         is_owner = _hs.caller_is_operator(request)
         config = load_config()
         if not is_owner:
-            _scrub_media_admin_only(config)
+            _drop_owner_only_plugin_values(config, getattr(request.app.state, "plugin_manager", None))
         fields = schema_json(values=config, is_owner=is_owner)
         problem = await run_in_threadpool(_start_model_problem, config)
         next(f for f in fields if f["key"] == "start_model")["problem"] = problem
@@ -457,7 +472,7 @@ def register(app: FastAPI, ctx) -> None:
             return result
         for k in admin_only_keys():
             result.pop(k, None)
-        _scrub_media_admin_only(result)
+        _drop_owner_only_plugin_values(result, getattr(request.app.state, "plugin_manager", None))
         return result
 
     # ---------------------------------------------------------------- #
