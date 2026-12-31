@@ -129,9 +129,10 @@ class _CoderCommand(click.Command):
             return super().parse_args(ctx, args)
         except click.ClickException:
             if not ctx.resilient_parsing:           # not while completing a command line
-                folder = _value_of(given, "--cwd", "-c")
-                _leave_no_history(_may_write(_value_of(given, "--mode"), Path(folder) if folder else Path.cwd()),
-                                  next((arg for arg in given if any(c.isspace() for c in arg)), ""))
+                typed = _as_typed(self, given)
+                folder, task = typed.get("cwd", ""), typed.get("task", "")
+                _leave_no_history(_may_write(typed.get("mode"), Path(folder) if folder else Path.cwd()),
+                                  "" if task.startswith("-") else task)
             raise
 
     def invoke(self, ctx):
@@ -144,19 +145,16 @@ class _CoderCommand(click.Command):
             return jobs.invoke(sub)
 
 
-def _value_of(args: list, option: str, short: str = "") -> Optional[str]:
-    """The value of the last *option* or *short* option (``-x``) in *args*, given
-    as ``option value``, ``option=value``, ``-x value`` or ``-xvalue``; None
-    without one."""
-    found = None
-    for at, arg in enumerate(args):
-        if arg in (option, short) and at + 1 < len(args):
-            found = args[at + 1]
-        elif arg.startswith(option + "="):
-            found = arg[len(option) + 1:]
-        elif short and len(arg) > len(short) and arg.startswith(short):
-            found = arg[len(short):]
-    return found
+def _as_typed(command: click.Command, args: list) -> dict[str, str]:
+    """The options and the task of the command line *args*, by parameter name, as
+    click reads them from a line it refuses; those without a text value are left
+    out, and all of them when it cannot read the line."""
+    ctx = click.Context(command, resilient_parsing=True, ignore_unknown_options=True)
+    try:
+        read = command.make_parser(ctx).parse_args(args=list(args))[0]
+    except Exception:  # noqa: BLE001 - the refusal itself is raised by the caller
+        return {}
+    return {name: value for name, value in read.items() if isinstance(value, str)}
 
 
 def _may_write(mode: Optional[str], work_dir: Path) -> bool:

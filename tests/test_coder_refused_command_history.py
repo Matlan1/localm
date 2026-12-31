@@ -52,7 +52,7 @@ def test_the_mode_on_the_command_line_counts_for_a_command_that_is_not_read(flag
     assert len(_run([*flag, "--max-turns", "abc"], tmp_path, monkeypatch, {"coder_mode": "full"})) == 1
 
 
-@pytest.mark.parametrize("folder_option", [["-c", "{}"], ["-c{}"], ["--cwd", "{}"], ["--cwd={}"]])
+@pytest.mark.parametrize("folder_option", [["-c", "{}"], ["-c{}"], ["-yc", "{}"], ["--cwd", "{}"], ["--cwd={}"]])
 def test_the_folder_on_the_command_line_decides_for_a_command_that_is_not_read(folder_option, tmp_path, monkeypatch):
     project = tmp_path / "project"
     (project / ".localcoder").mkdir(parents=True)
@@ -68,3 +68,15 @@ def test_a_project_config_that_cannot_be_read_leaves_it_to_the_own_setting(own_m
     (tmp_path / ".localcoder" / "config.toml").write_text("mode = [broken\n", encoding="utf-8")
 
     assert len(_run(["the task"], tmp_path, monkeypatch, {"coder_mode": own_mode})) == cleaned
+
+
+def test_an_empty_argument_is_not_taken_for_an_option(tmp_path, monkeypatch):
+    args = ["--mode", "privacy", "--system", "", "--max-turns", "abc"]
+
+    assert len(_run(args, tmp_path, monkeypatch, {"coder_mode": "full"})) == 1
+
+
+def test_the_task_of_a_line_that_is_not_read_is_the_task(tmp_path, monkeypatch):
+    args = ["--cwd", str(tmp_path), "--until", "pytest -x", "rotate the secret key", "--max-turns", "abc"]
+
+    assert _run(args, tmp_path, monkeypatch, {"coder_mode": "privacy"}) == ["rotate the secret key"]
