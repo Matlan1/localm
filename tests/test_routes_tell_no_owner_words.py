@@ -586,14 +586,18 @@ def install(tmp_path, monkeypatch):
         natives[media] = (as_owner("POST", base, workflow=data)["id"], data)
         as_owner("POST", f"/api/{media}/workflows", name="spare", workflow=COMFY_GRAPH)
 
-    # A request may write these; each call starts from the planted bytes.
+    # A request may write these; each call starts from the planted bytes and with the
+    # names of the loaded model, which an earlier call may have unloaded.
     stores = {f: f.read_bytes() for f in
               (config.CONFIG_FILE, config.REGISTRY_FILE, auth.keystore_file())}
+
+    names = (hs._active_model_name, hs._default_model_name)
 
     def put_back():
         for file, data in stores.items():
             if not file.exists() or file.read_bytes() != data:
                 file.write_bytes(data)
+        hs._active_model_name, hs._default_model_name = names
         config._loop_reads_invalidate()
 
     yield SimpleNamespace(
