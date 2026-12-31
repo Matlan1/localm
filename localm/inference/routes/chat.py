@@ -955,7 +955,8 @@ def register(app: FastAPI, ctx) -> None:
                 # The isolated embedder worker can hard-crash mid-embed on a native
                 # GPU-backend fault, which IsolatedEmbedder.embed re-raises. Reported
                 # as a 503 carrying the cause.
-                raise HTTPException(503, f"Embedding failed: {e}") from e
+                raise HTTPException(
+                    503, f"Embedding failed: {_hs.path_formatter(request)(e)}") from e
             if vecs_emb is None:
                 # Off the event loop: last_error() takes embedder._LOCK, which
                 # get_embedder holds across a spawn plus a native load.

@@ -406,6 +406,48 @@ def test_embedding_errors_owner_keeps_a_host_folder(home, outside, monkeypatch):
         assert _scoped_form("e.gguf") in r.json()["detail"]
 
 
+def test_embedding_crash_owner_keeps_a_host_folder(home, outside, monkeypatch):
+    from localm.inference import embedder as emb
+    from localm.inference.http_server import create_app
+    target = outside / "e.gguf"
+    (home / "config.json").write_text(json.dumps({"embedding_model": "emb"}),
+                                      encoding="utf-8")
+
+    def _boom(texts):
+        raise RuntimeError(f"failed to load embedding model: {target}")
+
+    monkeypatch.setattr(emb, "embed_texts", _boom)
+    scoped, admin = _key(["chat"]), _key(["admin"])
+    body = {"model": "emb", "input": "hi"}
+    with TestClient(create_app(MagicMock())) as c:
+        mine = c.post("/v1/embeddings", headers=_h(scoped), json=body)
+        full = c.post("/v1/embeddings", headers=_h(admin), json=body)
+    assert mine.status_code == 503 and full.status_code == 503, (mine.text, full.text)
+    assert str(target) in full.json()["detail"]
+    _assert_no_folder(mine.text, outside)
+    assert mine.json()["detail"].endswith(_scoped_form("e.gguf"))
+
+
+def test_dedicated_embedder_header_owner_keeps_a_host_folder(home, outside):
+    from localm.inference.http_server import create_app
+    target = outside / "e.gguf"
+    (home / "config.json").write_text(json.dumps({"embedding_model": str(target)}),
+                                      encoding="utf-8")
+    engine = _raising_engine("unused")
+    engine.embeds_via_dedicated.return_value = True
+    engine.embed.return_value = [[1.0, 0.0]]
+    app = create_app(engine)
+    scoped, admin = _key(["chat"]), _key(["admin"])
+    body = {"model": "test-model", "input": "hi"}
+    with TestClient(app) as c:
+        mine = c.post("/v1/embeddings", headers=_h(scoped), json=body)
+        full = c.post("/v1/embeddings", headers=_h(admin), json=body)
+    assert mine.status_code == 200 and full.status_code == 200, (mine.text, full.text)
+    assert full.headers["x-localm-embedding-model"] == str(target)
+    assert mine.headers["x-localm-embedding-model"] == _scoped_form("e.gguf")
+    assert mine.json()["model"] == _scoped_form("e.gguf")
+
+
 def test_rag_embedding_status_owner_keeps_a_host_folder(home, tmp_path, outside,
                                                         monkeypatch):
     from localm.inference import embedder as emb
