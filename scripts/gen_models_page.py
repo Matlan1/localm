@@ -137,6 +137,7 @@ localm doctor --scan-models
 - bytes in a `.safetensors` file that belong to no weight
 - program code in PyTorch files (`.pth`, `.pt`, `.ckpt`, `.bin`), without running it
 - commands, downloads, file access, hidden orders and invisible characters in chat templates
+- chat templates that reach into Python's own objects
 - Python code in a Hugging Face folder that would run when the model loads
 - weights that the model never uses, if the installed version of llama.cpp or Transformers can tell
 
@@ -285,8 +286,10 @@ def render(arches: list[str], tag: str) -> str:
         f"{_names(folder_code.LOCALM_OWN_TYPES)}.",
         "- **EXL2 and EXL3:** through the ExLlama plugin.",
         f"- **Diffusion language models (GGUF):** {_names(gguf.GGUF_DIFFUSION_ARCHITECTURES)}.",
-        f"- **Faster generation:** speculative decoding by {_names([s for s in _drafting.SPEC_SOURCES if s != 'off'], sort=False)}; "
-        f"multi-token prediction on {_names(_api.MTP_GRAPH_ARCHITECTURES)}.",
+        f"- **Speculative decoding (GGUF), off by default:** by {_names([s for s in _drafting.SPEC_SOURCES if s != 'off'], sort=False)}; "
+        f"multi-token prediction on {_names(_api.MTP_GRAPH_ARCHITECTURES)}"
+        + "".join(f", and from llama.cpp `b{since}` on `{arch}`"
+                  for arch, since in sorted(_api.MTP_GRAPH_SINCE.items())) + ".",
         "- **LoRA adapters (GGUF)** attached to a GGUF model.",
         "",
         "## Embeddings and rerankers",

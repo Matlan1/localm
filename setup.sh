@@ -963,12 +963,20 @@ step_done data-folder
 # that key at its "auto" default here is deliberate: once the extra IS
 # installed, "auto" already means "use it", so setup needs no config.json
 # write of its own.
+WINNOTE="$(.venv/bin/python -m localm.setup_spec app-window-note 2>/dev/null || true)"
 say ""
-say "  Open localm's GUI as its own app window, or in your browser?"
-say "    [1] Browser    - opens in your default browser (no extra install)"
-say "    [2] App window - its own window, no browser tab (installs localm[desktop])"
-# SETUP-Q: window-mode
-wpick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"
+if [ -n "$WINNOTE" ]; then
+  say "  $WINNOTE"
+  wpick=1
+  # A script that feeds the answers has one for this question.
+  if [ "$YES" != 1 ] && [ ! -t 0 ]; then read -r _unused || true; fi
+else
+  say "  Open localm's GUI as its own app window, or in your browser?"
+  say "    [1] Browser    - opens in your default browser (no extra install)"
+  say "    [2] App window - its own window, no browser tab (installs localm[desktop])"
+  # SETUP-Q: window-mode
+  wpick="$(ask_pick "  Pick 1 or 2 [1]: " 1 2)"
+fi
 # WINMODE is that answer in words, for the menu entry question below.
 WINMODE="in your browser"
 XWIN=""

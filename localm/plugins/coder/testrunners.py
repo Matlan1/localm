@@ -44,13 +44,14 @@ class TestPlan:
     tests and receives ``extra_args``. ``note`` is said in the tool result
     (what was configured, and where). ``env`` holds variables to add to the
     environment (``JAVA_HOME``). ``fresh`` marks a plan whose first step
-    configures a new build folder."""
+    configures a new build folder. ``timeout`` is the limit of each step in seconds, None for
+    one that only ends a step that prints nothing (``TEST_IDLE_TIMEOUT_S``)."""
     runner: str
     steps: tuple
     note: str = ""
     fresh: bool = False
     env: dict = field(default_factory=dict)
-    timeout: float = BUILD_TIMEOUT_S
+    timeout: Optional[float] = BUILD_TIMEOUT_S
 
 
 class NotRunnable(Exception):
@@ -180,6 +181,9 @@ def present_kinds(cwd: Path) -> list[str]:
             return _has_dotnet_project(cwd)
         if tool.name == "make":
             return _makefile_target(cwd) is not None
+        if tool.by_path:
+            from .php_ruby import present
+            return present(tool.name, cwd)
         return any((cwd / name).is_file() for name in tool.project_files)
     return [tool.name for tool in languages.STARTED if there(tool)]
 
@@ -704,18 +708,20 @@ def _make_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPl
     return TestPlan("make", (("test", (exe, target)),))
 
 
+# The kinds whose plan takes the path of a file or folder.
+BY_PATH = frozenset(tool.name for tool in languages.STARTED if tool.by_path)
 _PLANS = {"maven": _maven_plan, "gradle": _gradle_plan, "dotnet": _dotnet_plan,
           "cmake": _cmake_plan, "meson": _meson_plan, "make": _make_plan}
 
 
 def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
-               subdir: str = "", picks: Sequence[str] = ()) -> TestPlan:
+               subdir: str = "", picks: Sequence[str] = (), path: str = "") -> TestPlan:
     """The :class:`TestPlan` for the build-tool *kind* in *cwd*; with *subdir*
     (a module folder from :func:`module_of`), only that module's tests run
     from the root build: ``mvn -pl <subdir> -am`` (which also builds the
     modules it depends on), ``gradle :<sub>:<project>:test``, or ctest in that
     folder of the build folder. *picks* are the arguments that pick single tests
-    (``TestTool.by_name``). Raises :class:`NotRunnable` when its tests
+    (``TestTool.by_name``), *path* is the file or folder whose tests one of :data:`BY_PATH` runs. Raises :class:`NotRunnable` when its tests
     cannot be run as the project is, also when *subdir* is not listed as a
     module by a build file above it (:func:`_not_a_module`)."""
     ctx = ctx if ctx is not None else active_context()
@@ -725,6 +731,9 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
         reason = _not_a_module(cwd, kind, subdir)
         if reason:
             raise NotRunnable(reason)
+    if kind in BY_PATH:
+        from .php_ruby import PLANS
+        return PLANS[kind](kind, cwd, ctx, "" if path in (".", "./") else path, tuple(picks))
     if kind not in _PLANS:
         raise ValueError(f"unknown build kind {kind!r}")
     plan = _PLANS[kind](cwd, ctx, subdir)
@@ -738,15 +747,21 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
     return replace(plan, steps=(*plan.steps[:-1], (label, (*argv, *picks))))
 
 
+def tool_of_file(file: str) -> str:
+    """The test tool that alone runs the test *file*, by its name (``TestTool.runs``), "" for any other file."""
+    lang = languages.of_file(file)
+    return next((tool.name for tool in languages.STARTED if tool.runs and lang and tool.name in lang.test_tools and re.search(tool.runs, file)), "")
+
+
 def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
     """The test tool the project in *cwd* has for the language of the file *test*, with its plan when it is a build
     tool (:func:`build_plan`). Raises :class:`NotRunnable` when it has none, or none that can run."""
     lang, here, why = languages.of_file(test), present_kinds(cwd), None
     tools, files = (lang.test_tools, lang.project_files) if lang else ((), ())
-    for name in tools:
+    for name in [own] if (own := tool_of_file(test)) else tools:
         if name in ("cargo", "go") and any((cwd / file).is_file() for file in files):
             return name, None
-        if name in _PLANS and name in here:
+        if (name in _PLANS or name in BY_PATH) and name in here:
             try:
                 return name, build_plan(name, cwd)
             except NotRunnable as e:
@@ -762,8 +777,10 @@ _TEST_CLASS = re.compile(r"^[ \t]*(?:[\w@]+[ \t]+)*(?:class|object|module|type)[
 def picked(kind: str, cwd: Path, files: list[str]) -> list[tuple[list[str], str, str]]:
     """The runs of the test *files* (relative to *cwd*) with the test tool *kind*, each as its files and the ``path``
     and ``extra_args`` of run_tests: the tests of the files in one Go package, the integration tests of a Rust crate,
-    the test classes in one module of a build. All tests where they cannot be picked by file or are too many."""
+    the test classes in one module of a build, each file of PHP or Ruby. All tests where they cannot be picked by file or are too many."""
     whole = [(files, ".", "")]
+    if kind in BY_PATH and kind != "composer":
+        return [([file], file, "") for file in files]
     if kind == "cargo":
         named = " ".join(f"--test {Path(Path(f).parts[1]).stem}" for f in files if f.startswith("tests/"))
         return [(files, ".", named)] if all(f.startswith("tests/") for f in files) and len(named) < _PICKS_MAX else whole

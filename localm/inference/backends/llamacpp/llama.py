@@ -1720,6 +1720,15 @@ class PrefillStopped(Exception):
     :meth:`LlamaCpp.stopping_decodes` asked it to."""
 
 
+def _draft_layers_usable(model_path) -> bool:
+    """False when the header of *model_path* declares draft layers the llama.cpp build in use
+    has no MTP graph for (``_api.has_mtp_graph``)."""
+    from pathlib import Path
+    from localm.model_manager.gguf import gguf_nextn_predict_layers
+    arch, layers = gguf_nextn_predict_layers(Path(model_path))
+    return layers < 1 or bool(api.has_mtp_graph(arch, layers))
+
+
 class LlamaCpp:
     """
     In-process GGUF inference backed by the native llama.dll.
@@ -1951,7 +1960,7 @@ class LlamaCpp:
         mp = api.llama_model_default_params()
         mp.n_gpu_layers = n_gpu_layers
         if hasattr(mp, "load_mtp") and self._mtp_enabled:
-            mp.load_mtp = True
+            mp.load_mtp = _draft_layers_usable(model_path)
         # no_host keeps weights held in system RAM out of the GPU backend's
         # pinned host buffer; unset (False) is llama.cpp's default, pinned.
         if no_host:
@@ -3842,9 +3851,8 @@ class LlamaCpp:
         "vision" tag on every line distinguishes it from _generate's in a shared
         debug log.
 
-        Structural note: unlike _generate's single contiguous scope, this
-        method's _ctx()/dedup_native_stderr usage is re-entered per native call
-        - see the comment at that call site before restructuring it.
+        The decode loop runs in one stderr scope (``_stderr_ctx_for_generate``),
+        so native lines are folded as for a text reply.
 
         While the model and its projector are loaded, the images and audio
         clips are decoded before the model is taken, so other replies keep
@@ -3921,17 +3929,7 @@ class LlamaCpp:
                 # text path gets in _Tokenizer.encode.
                 self._loaded_tokenizer().check(prompt)
 
-                # Stays on _quiet_stderr rather than _generate()'s
-                # dedup_native_stderr: below, _ctx() is entered once for the mtmd
-                # prefill AND AGAIN INSIDE THE PER-TOKEN LOOP (the llama_decode
-                # call further down), never hoisted to one contiguous scope the
-                # way _generate() is. dedup_native_stderr spins up a background
-                # reader thread per entry, so re-entering it per token would both
-                # reset its dedup grouping on every token (defeating it) and pay
-                # real thread-creation cost per token, which is the anti-pattern
-                # dedup_native_stderr's own docstring warns against. Widening this
-                # path needs the same per-call-not-per-token restructuring
-                # _generate() has.
+                # The prefill's native output is kept off the console whole.
                 _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
                 with self._gen_lock:
                     if self._stop.is_set() or self._ctx_ptr is None:
@@ -4016,47 +4014,48 @@ class LlamaCpp:
                 # nothing" instead, which used to make a vision reply end
                 # silently with zero tokens whenever max_tokens was set to
                 # unlimited.
-                while max_new_tokens <= 0 or tokens_generated < max_new_tokens:
-                    with self._gen_lock:
-                        if self._stop.is_set() or self._ctx_ptr is None:
-                            self.last_finish_reason = "error"
+                # One stderr scope for the whole loop, as in _generate().
+                with _stderr_ctx_for_generate(self._verbose)():
+                    while max_new_tokens <= 0 or tokens_generated < max_new_tokens:
+                        with self._gen_lock:
+                            if self._stop.is_set() or self._ctx_ptr is None:
+                                self.last_finish_reason = "error"
+                                break
+                            # No explicit accept: llama_sampler_sample() accepts
+                            # internally (see the note in _generate).
+                            token = _sample_token(sampler, self._ctx_ptr, -1)
+                            eog = self._loaded_tokenizer().is_eog(token)
+                            emit = (token if scorer is None or eog
+                                    else scorer.score(self._ctx_ptr, -1, token))
+                        if eog:
                             break
-                        # No explicit accept: llama_sampler_sample() accepts
-                        # internally (see the note in _generate).
-                        token = _sample_token(sampler, self._ctx_ptr, -1)
-                        eog = self._tokenizer.is_eog(token)
-                        emit = (token if scorer is None or eog
-                                else scorer.score(self._ctx_ptr, -1, token))
-                    if eog:
-                        break
-                    yield emit
-                    with self._gen_lock:
-                        if self._stop.is_set() or self._ctx_ptr is None:
-                            self.last_finish_reason = "error"
-                            break
-                        batch = self._create_batch([token], pos, logits_at_last_only=True)
-                        with _ctx():
+                        yield emit
+                        with self._gen_lock:
+                            if self._stop.is_set() or self._ctx_ptr is None:
+                                self.last_finish_reason = "error"
+                                break
+                            batch = self._create_batch([token], pos, logits_at_last_only=True)
                             ret = api.llama_decode(self._ctx_ptr, batch)
-                        if ret != 0:
-                            self.last_finish_reason = "length"
-                            self._vision_kv = None
+                            if ret != 0:
+                                self.last_finish_reason = "length"
+                                self._vision_kv = None
+                                api.llama_batch_free(batch)
+                                break
                             api.llama_batch_free(batch)
+                            pos += 1
+                            tokens_generated += 1
+                        # Coarse heartbeat - DEBUG not INFO, see _DECODE_PROGRESS_INTERVAL.
+                        if (tokens_generated
+                                and tokens_generated % _DECODE_PROGRESS_INTERVAL == 0):
+                            logger.debug(
+                                "gguf generate (vision): decode progress, %d "
+                                "token(s) in %.2fs",
+                                tokens_generated, time.monotonic() - _decode_t0)
+                        if max_new_tokens > 0 and tokens_generated >= max_new_tokens:
+                            self.last_finish_reason = "length"
+                            self._say_budget_cut(on_status, tokens_generated, max_new_tokens,
+                                                 budget_cut)
                             break
-                        api.llama_batch_free(batch)
-                        pos += 1
-                        tokens_generated += 1
-                    # Coarse heartbeat - DEBUG not INFO, see _DECODE_PROGRESS_INTERVAL.
-                    if (tokens_generated
-                            and tokens_generated % _DECODE_PROGRESS_INTERVAL == 0):
-                        logger.debug(
-                            "gguf generate (vision): decode progress, %d "
-                            "token(s) in %.2fs",
-                            tokens_generated, time.monotonic() - _decode_t0)
-                    if max_new_tokens > 0 and tokens_generated >= max_new_tokens:
-                        self.last_finish_reason = "length"
-                        self._say_budget_cut(on_status, tokens_generated, max_new_tokens,
-                                             budget_cut)
-                        break
                 logger.info(
                     "gguf generate (vision): complete, %d token(s) in %.2fs, "
                     "finish_reason=%s", tokens_generated,
@@ -5270,13 +5269,13 @@ class LlamaCpp:
         return bool(api.llama_memory_seq_rm(mem, seq, keep, -1))
 
     def _window_reaches(self, mem, seq: int, keep: int) -> bool:
-        """Whether the cache of sequence *seq* holds every position a sliding
-        window of the model's size can read when position *keep* is decoded
-        next. llama.cpp before b13791 leaves the positions outside the window
-        out of a copied state and gives their cells to other sequences. True
-        without a sliding window, with recurrent layers (not asked: their first
-        held position is that of the recurrent state), and when the runtime
-        cannot say. A False is logged at INFO. Never raises."""
+        """Whether the cache of sequence *seq* holds every position the model's
+        sliding window can read when position *keep* is decoded next. llama.cpp
+        before b13791 leaves the positions outside the window out of a copied
+        state and gives their cells to other sequences. True without a sliding
+        window, with recurrent layers (not asked: their first held position is
+        that of the recurrent state), and when the runtime cannot say. A False
+        is logged at INFO. Never raises."""
         from localm.debuglog import logger
         model = self._model_ptr
         try:
@@ -5286,10 +5285,12 @@ class LlamaCpp:
             if window <= 0 or self._model_has_recurrent_layers() is True:
                 return True
             held_from = int(api.llama_memory_seq_pos_min(mem, seq))
+            blocks = (api.llama_model_meta_val_str(model, "general.architecture")
+                      in api.BLOCK_WINDOW_ARCHITECTURES)
         except Exception as exc:
             logger.info("gguf cache: reading the sliding window raised %s", type(exc).__name__)
             return True
-        first = max(0, keep - window + 1)
+        first = keep // window * window if blocks else max(0, keep - window + 1)
         if held_from <= first:
             return True
         logger.info("gguf cache: sequence %d holds the window's positions from %d on, going "

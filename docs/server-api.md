@@ -1167,8 +1167,13 @@ These settings widen a trust boundary. Only the owner sees and changes them:
 | Page | `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `canvas_allow_navigation`, `settings_view`, `settings_custom`, `settings_help` |
 | Updates and reports | `update_url`, `update_token`, `update_allow_prerelease`, `update_ignore_net_policy`, `bugreport_upload_url`, `bugreport_upload_token` |
 
-Two further keys, `plugins` and `plugins_enabled`, can be read by all, but only the owner can change them here. Use the plugin
-routes for them.
+Two further keys, `plugins` and `plugins_enabled`, can be changed here only by the owner. Use the plugin routes for them.
+Both can be read; of `plugins`, a key that is not the owner's gets only the values that a settings field describes and that
+are neither owner-only nor secret.
+
+No answer holds the value of a plugin's secret setting, the owner's included. The block of a plugin that is not loaded is
+left out, except the picture, music, video and speech blocks. Changing `plugins` merges at every depth: what you do not
+send stays, and `null` removes a plugin's block or one of its values.
 
 The eight keys of the first row are kept in a file of their own. `update_token` and `bugreport_upload_token` are in `config.json`
 with the other settings.
@@ -1557,10 +1562,10 @@ create, upload, add, remove and delete, of its own only. These routes exist whil
 | `GET /collections` | Lists the collections |
 | `POST /collections` | Makes an empty one: `{"name"}` |
 | `GET /collections/{name}` | One collection with its documents in `docs` |
-| `DELETE /collections/{name}` | Deletes it and its index |
-| `PUT /collections/{name}/access` | Sets who may use it: `who` is `all`, `owner` or `keys`, with the ids of the [keys](#keys-for-programs-and-people) in `keys`. Owner only. The list and the details show it to the owner as `access`. |
+| `DELETE /collections/{name}` | Deletes it and its index. 409 and nothing is deleted while a file of it is in use (Windows). `note` when some files could not be removed from the disk yet; LocaLM tries again with the next list or delete. |
+| `PUT /collections/{name}/access` | Sets who may use it: `who` is `all`, `owner` or `keys`. With `keys`, the field `keys` has the id of each [key](#keys-for-programs-and-people) with `read` or `write`, such as `{"ID": "read"}`. Owner only. With `before`, the `access` you last saw, it answers 409 with `reason: "changed_elsewhere"` and changes nothing when that has changed since. |
 | `POST /collections/{name}/add` | Adds files and folders of this computer. Runs as a job. |
-| `POST /collections/{name}/upload` | Adds files you send. Runs as a job. If a document with another text has the name of one of them, it answers 409 with `reason: "same_name"`, `names` and `seen`, and adds nothing. Send it again with `same_name`: `replace` deletes the earlier text, `keep` saves the new file as `name (2).txt`. With `seen` it asks again if such a document changed meanwhile. |
+| `POST /collections/{name}/upload` | Adds files you send. Runs as a job. If a document with another text has the name of one of them, it answers 409 with `reason: "same_name"`, `names` and `seen`, and adds nothing. Send it again with `same_name`: `replace` deletes the earlier text, `keep` saves the new file as `name (2).txt`. With `seen` it asks again if such a document changed meanwhile. For the owner, `into` names the document that the one file is meant for, such as `upload:bundle (2).zip`; a file that another document was made from is refused with 409 and `reason: "other_document"`. |
 | `POST /collections/{name}/query` | Searches it |
 | `POST /collections/{name}/remove-doc` | Removes one document: `{"path"}` |
 | `GET /collections/{name}/gone` | What is no longer on this computer: `folders` (each with its `docs`), `docs`, `drives`, the drives of these paths that are not there, and `unsure`, the folders that did not answer |
@@ -1575,6 +1580,15 @@ create, upload, add, remove and delete, of its own only. These routes exist whil
 | `GET /rerank` | Whether results are reranked: `enabled`, `installed`, `model`, `candidates`, `note`, `configured`, `can_change` |
 
 Routes that run as a job return `{"job_id"}`. [Follow it](#running-operations) under that id.
+
+The list and the details show the owner who may use a collection as `access`, with `who` and `keys`. Each key has its `id`, `name` and
+
+- `right`: `rag`, `rag:add`, `rag:search` or null.
+- `may`: `read`, `write` or null. With `who` `keys` it is what you chose, with `all` what the key can do there now. `write` never gives more
+  than `right`, and a key with `rag:search` always has `read`.
+
+Any other key finds `may_write` in the list and the details: whether it may change the collection. If it may not, the routes that change
+one answer 403.
 
 ### Search a collection
 

@@ -12,8 +12,6 @@ _FOUND_BY_SHELL = "tools/shell.py looks for its project file"
 _OWN_CHECK = "testrunners.py reads the files"
 _NOT_READ = "its output is not read yet"
 _NO_MODULES = "it has no modules"
-_NOT_STARTED: dict[str, str] = dict.fromkeys(("project_files", "module_files", "by_name", "picks"),
-                                             "run_tests does not start it yet")
 
 # The variables with which a tool downloads nothing. GONOPROXY names no module, so that none goes past GOPROXY.
 _GO_ENV = (("GOPROXY", "off"), ("GONOPROXY", "none"), ("GOTOOLCHAIN", "local"))
@@ -99,17 +97,45 @@ _MESON = TestTool(
     without={"module_files": _NO_MODULES},
 )
 
+_OWN_LOOK = "php_ruby.py looks for its tests"
+_WITHOUT = {"project_files": _OWN_LOOK, "module_files": _NO_MODULES}
+_RUBY_ENV = (("BUNDLE_AUTO_INSTALL", "false"),)
+_PHP_ENV = (("COMPOSER_DISABLE_NETWORK", "1"),)
+_LOCKS = ("Gemfile.lock", "gems.locked")
+
 _RSPEC = TestTool(
-    name="rspec", labels="rspec", covers=(".rb",), programs={"rspec": "rspec"}, asks="name",
-    without=_NOT_STARTED,
+    name="rspec", labels="rspec", covers=(".rb",), programs={"rspec": "rspec"}, asks="name", counts=True, hides_passed=True,
+    by_path=True, runs=r"_spec\.rb$", by_name={"rspec": testpicks.rspec}, offline_env=_RUBY_ENV, puts_back=_LOCKS,
+    picks=r"-[eEt]|--(?:example(?:-matches)?|tag|only-failures|next-failure)", without=_WITHOUT,
+)
+
+# minitest and test-unit, started by themselves, by rake and by Rails. ``ruby_test_file`` stands for ruby with a test file.
+_MINITEST = TestTool(
+    name="minitest", labels="minitest|rake |rails ", covers=(".rb",), asks="own", counts=True, by_path=True, names_tests="--verbose",
+    programs={**{name: name for name in ("minitest", "rake", "rails")}, "ruby_test_file": "minitest"},
+    runs=r"(?:_test|(?:^|/)test_(?!helper\b)[^/]*)\.rb$", by_name={"minitest": testpicks.minitest}, offline_env=_RUBY_ENV,
+    puts_back=_LOCKS, picks=r"-[nitex]|--(?:name|include|exclude|testcase|ignore-(?:name|testcase))", without=_WITHOUT,
+)
+
+_PEST = TestTool(
+    name="pest", labels="pest|artisan |sail ", covers=(".php",), programs={"pest": "pest", "artisan": "artisan", "sail": "sail"}, asks="own", counts=True,
+    by_path=True, by_name={"pest": testpicks.pest}, offline_env=_PHP_ENV,
+    picks=r"--(?:(?:exclude-)?(?:filter|group|testsuite)|dirty|bail|retry|todos?)", without=_WITHOUT,
 )
 
 _PHPUNIT = TestTool(
-    name="phpunit", labels="phpunit", covers=(".php",), programs={"phpunit": "phpunit"}, asks="name",
-    without=_NOT_STARTED,
+    name="phpunit", labels="phpunit", covers=(".php",), programs={"phpunit": "phpunit"}, asks="name", counts=True, hides_passed=True,
+    by_path=True, by_name={"phpunit": testpicks.phpunit}, offline_env=_PHP_ENV,
+    picks=r"--(?:exclude-)?(?:filter|group|testsuite)", without=_WITHOUT,
 )
 
-_ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _PHPUNIT)
+# The test script of composer.json, which can start any tool.
+_COMPOSER = TestTool(
+    name="composer", labels="composer", covers=(".php",), programs={"composer": "composer"}, asks="own", counts=True, by_path=True, offline_env=_PHP_ENV,
+    without={**_WITHOUT, **dict.fromkeys(("by_name", "picks"), "the script names its tests")},
+)
+
+_ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _MINITEST, _PEST, _PHPUNIT, _COMPOSER)
 # Its tests can be of any language.
 _MAKE = TestTool(
     name="make", labels=r"(?:g?make|mingw32-make|just) ",
@@ -121,6 +147,4 @@ _MAKE = TestTool(
 )
 
 # The tools run_tests starts, in the order a project is asked for them.
-STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _MAKE)
-# Those only a typed command starts.
-TYPED = (_RSPEC, _PHPUNIT)
+STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PEST, _PHPUNIT, _COMPOSER, _RSPEC, _MINITEST, _PYTHON, _CMAKE, _MESON, _MAKE)

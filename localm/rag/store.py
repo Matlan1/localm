@@ -4,7 +4,8 @@ Persistent document collections ("knowledge bases").
 
 Layout - one directory per collection under ``<data dir>/rag/``, or under
 ``<data dir>/rag/closed.d/`` when only some keys, or only the owner, may use it.
-``<data dir>/rag/<name>.keys`` names these keys (``only_keys``). In the directory:
+``<data dir>/rag/<name>.keys`` names these keys and what each may do (``only_keys``).
+In the directory:
 
     rag/<name>/meta.json      {"name", "created",
                                "docs": {path: {mtime, size, chunks}},
@@ -40,10 +41,12 @@ import json
 import logging
 import os  # noqa: F401
 import re
+import secrets
+import shutil
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from localm.jsonl import split_jsonl  # noqa: F401
 from localm.pathsafe import is_unc_or_device_path
@@ -73,7 +76,7 @@ from ._store.indexing import (  # noqa: F401
 from ._store.introspect import _CollectionIntrospection
 from ._store.shown import namer, shared_names
 from ._store.leftout import (_BY, _MADE_BY, _OPENED, KeyRun, NameTaken,
-                             NotThere, NotYours, _below,
+                             NotThere, NotYours, OnlyReads, _below,
                              _CollectionLeftOut, maybe_archive, opened_block)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
@@ -129,10 +132,16 @@ def _keys_file(name: str, base: Optional[Path]) -> Path:
     return (base or rag_dir()) / f"{name}.keys"
 
 
-def only_keys(name: str, base: Optional[Path] = None) -> Optional[list]:
-    """The keys (``principal_id``) that may use the collection *name* (its own name) besides
-    the owner; None: every key with Knowledge. Empty when the file that says so cannot be
-    read, or is missing for a collection in ``_CLOSED_DIR``."""
+READ, WRITE = "read", "write"
+
+
+def only_keys(name: str, base: Optional[Path] = None) -> Optional[dict]:
+    """``{key: READ or WRITE}``: the keys (``principal_id``) that may use the collection *name*
+    (its own name) besides the owner, and whether each may only read it or change it as well;
+    None: every key with Knowledge. Empty when the file that says so cannot be
+    read, or is missing for a collection in ``_CLOSED_DIR``. In the file a key that may write
+    stands as its id, one that may only read as ``[id, "read"]``; READ holds for one that
+    stands there as both, and an entry of any other form is left out."""
     path = _keys_file(name, base)
     try:
         keys = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))
@@ -142,7 +151,10 @@ def only_keys(name: str, base: Optional[Path] = None) -> Optional[list]:
         keys = []
     if keys is None:
         return None
-    return [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
+    entries = keys if isinstance(keys, list) else []
+    return {**{k: WRITE for k in entries if isinstance(k, str)},
+            **{k[0]: READ for k in entries
+               if isinstance(k, list) and len(k) == 2 and isinstance(k[0], str) and k[1] == READ}}
 
 
 def may_use(name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
@@ -150,6 +162,13 @@ def may_use(name: str, sender: Optional[str], base: Optional[Path] = None) -> bo
     name); None, the owner, may use all."""
     keys = None if sender is None else only_keys(name, base)
     return keys is None or sender in keys
+
+
+def may_write(name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
+    """Whether the key *sender* is among those that may change the collection *name* (its own
+    name) as far as its own right goes; None, the owner, may change all."""
+    keys = None if sender is None else only_keys(name, base)
+    return keys is None or keys.get(sender) == WRITE
 
 
 def _lies_closed(name: str, base: Optional[Path]) -> bool:
@@ -184,11 +203,30 @@ def _own_name(name: str, base: Optional[Path] = None) -> str:
     return name
 
 
+# How the name of a folder below rag/ begins that was a collection until it was deleted: no
+# name a collection can have.
+_DELETED = ".deleted-"
+
+
+class InUse(PermissionError):
+    """A collection could not be deleted because a file of it is being read; it is there whole."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Nothing deleted, the file is in use: {name}")
+
+
+def _remove_deleted(base: Path) -> None:
+    """Remove what deleted collections left on the disk, as far as it goes now."""
+    for folder in base.glob(f"{_DELETED}*"):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def collection_names(base: Optional[Path] = None) -> list[str]:
     base = base or rag_dir()
     if not base.is_dir():
         return []
-    here = list(base.iterdir())
+    _remove_deleted(base)
+    here = [p for p in base.iterdir() if not p.name.startswith(_DELETED)]
     open_ = {p.name for p in here if p.is_dir() and (p / "meta.json").is_file()}
     twice = {n for n in open_ if _lies_closed(n, base)}
     # Read after ``twice``, so a collection that is moved meanwhile is in one of the sets.
@@ -245,10 +283,11 @@ def _name_on_disk(folder: Path) -> str:
                  if p.name.casefold() == folder.name.casefold() and p.samefile(folder)), folder.name)
 
 
-def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = None) -> None:
-    """Let the owner and only *keys* (``principal_id``) use the collection *name*; with None
+def set_access(name: str, keys: Optional[Mapping[str, str]], base: Optional[Path] = None) -> None:
+    """Let the owner and only *keys* use the collection *name*, each (``principal_id``) as
+    READ or WRITE says; with None
     every key with Knowledge. It holds when this returns, for every process, also while a run
-    is on; a run of a key that may not use it any more ends at its next step.
+    is on; a run of a key that may not write to it any more ends at its next step.
 
     The folder is moved to where it belongs now, or by the run that holds it when that ends.
     Raises ``NotThere``, and ``OSError`` when the choice cannot be saved: then the one before
@@ -256,7 +295,8 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
     coll = Collection(name, base, load=False)
     if not coll.exists():
         raise NotThere(name)
-    text = json.dumps(None if keys is None else sorted(set(keys)))
+    text = json.dumps(None if keys is None else [
+        key if may == WRITE else [key, READ] for key, may in sorted(keys.items())])
     name = _name_on_disk(coll.dir)
     retry_refused(lambda: _storekit_atomic_write(_keys_file(name, base), text))
     _settle(name, coll._base)
@@ -264,19 +304,23 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
 
 def delete_collection(name: str, base: Optional[Path] = None,
                       on_wait: Optional[Callable[[str], None]] = None, *,
-                      sender: Optional[str] = None, limited: bool = False) -> bool:
+                      sender: Optional[str] = None, limited: bool = False,
+                      on_left: Optional[Callable[[], None]] = None) -> bool:
     """Delete a collection, waiting for any in-flight write to finish first.
-    Returns False when there is none.
+    Returns False when there is none. It goes whole or not at all: raises ``InUse`` when a file
+    of it stays in use, and ``OSError`` for any other refusal of the disk.
+
+    *on_left* is called when it is deleted and files of it are still on the disk; the next
+    delete or list of the collections tries again to remove them.
 
     *sender*: the key that asks, None for the owner. What that key is not shown
     (``Collection.hidden_from``) stays, and the collection with it. *limited*: it may
     delete only a collection it made in which all it is shown is its own; raises
-    ``NotYours`` for any other.
+    ``NotYours`` for any other. Raises ``OnlyReads`` for a key that may only read it.
 
     Deleting takes the same locks a write does. Raises ``CollectionLockedError``
     if another process's run does not finish in time, rather than deleting
     underneath it."""
-    import shutil
     base = base or rag_dir()
     name = _own_name(name, base)
     if not (collection_dir(name, base) / "meta.json").is_file():
@@ -297,11 +341,30 @@ def delete_collection(name: str, base: Optional[Path] = None,
                 coll = Collection(name, base, cache=False)
                 if not coll.is_shown_to(sender):
                     return False
+                if not may_write(name, sender, base):
+                    raise OnlyReads
                 if coll.keep_hidden(sender, limited):
                     return True
+            if path.is_symlink() or path.is_junction():
+                raise OSError("it is a link to another folder")
+            gone = base / f"{_DELETED}{secrets.token_hex(8)}"
             with _files_changing(path):
-                shutil.rmtree(path)
+                try:
+                    retry_refused(lambda: os.rename(path, gone))
+                except PermissionError as e:
+                    if os.name == "nt":
+                        raise InUse(name) from e
+                    raise
             Collection(name, base, load=False)._settle()
+            for _ in range(10):
+                _remove_deleted(base)
+                if not gone.exists():
+                    break
+                time.sleep(0.1)
+            else:
+                _log.warning("RAG collection %r is deleted; files of it are still in %s", name, gone)
+                if on_left:
+                    on_left()
     finally:
         local.release()
     return True
@@ -479,7 +542,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
         Once held, where the collection lies is looked up again, a save an earlier
         writer left pending is finished, and ``NotThere`` is raised when the key ``for_key``
-        may not use the collection any more. At the end its folder is moved to where it
+        may not use the collection any more, ``OnlyReads`` when it may only read it. At the end its folder is moved to where it
         belongs (``_settle``).
         """
         with collection_write_lock(
@@ -489,6 +552,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             finish_save(self.dir)
             if not may_use(self.name, self.for_key, self._base):
                 raise NotThere(self.name)
+            if not may_write(self.name, self.for_key, self._base):
+                raise OnlyReads
             try:
                 yield
             finally:
@@ -517,16 +582,16 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def create(self, sender: Optional[str] = None) -> Collection:
         """Create the collection if it does not exist yet, for the key *sender* (None:
         the owner). One that exists and is not shown to that key is opened to it, or
-        ``NameTaken`` raised when only other keys may use it.
+        ``NameTaken`` raised when that key may not write to it.
 
         Takes the write lock and re-checks existence inside it. The fast path
         (already exists) takes no lock at all."""
-        if not may_use(self.name, sender, self._base):
+        if not may_write(self.name, sender, self._base):
             raise NameTaken
         if self.exists() and self.is_shown_to(sender):
             return self
         with _collection_lock(self.name), self._write_lock("a create"):
-            if not may_use(self.name, sender, self._base):
+            if not may_write(self.name, sender, self._base):
                 raise NameTaken
             if self.exists():
                 self._load(use_cache=False)
@@ -763,7 +828,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     model_name: Optional[str] = None,
                     owner: bool = True, key_files: bool = False,
                     sender: Optional[str] = None, limited: bool = False,
-                    may_replace: Optional[dict] = None) -> dict:
+                    may_replace: Optional[dict] = None, into: Optional[str] = None) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -798,6 +863,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         one of these that has changed since, goes in under a name with a number, also the
         second of two files of one name in *uploads*. None: every one may be.
 
+        *into*: the document that the one file in *uploads* is another reading of, whatever
+        the name of that file is; without it, or when it is not there any more, its name decides.
+        ``belongs_to_another`` says beforehand whether the file is that of another document.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -816,7 +885,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
                     prepared=prepared, owner=owner, key_files=key_files, sender=sender,
-                    limited=limited, may_replace=may_replace)
+                    limited=limited, may_replace=may_replace, into=into)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,

@@ -29,6 +29,8 @@ The engines for text, pictures and video need a Linux with glibc 2.34 or newer, 
 Some engines are made for glibc 2.38. On a system between the two, LocaLM gives a few system functions in their files their older
 names, so that they load there. What computes stays as published. `localm doctor` shows when the text engine was adapted.
 
+On ARM64 the [app window](native-app.md) needs glibc 2.39 or newer, as in Ubuntu 24.04.
+
 On Red Hat Enterprise Linux 9, Rocky Linux 9 and AlmaLinux 9 the system's C++ library is older than the engines need. LocaLM then
 downloads a newer one and puts it beside the engine. Your system stays as it is.
 

@@ -211,7 +211,7 @@ class TestFluxImageTool(unittest.TestCase):
         # Assertions
         self.assertFalse(result.ok)
         self.assertIn("not reachable", result.output)
-        self.assertIn("FLUX_API_URL", result.output)   # actionable hint
+        self.assertIn("ComfyUI API URL", result.output)   # actionable hint
         self.assertFalse(self.abs_output_path.exists())
 
 def test_agent_injects_privacy_for_generate_image(tmp_path):

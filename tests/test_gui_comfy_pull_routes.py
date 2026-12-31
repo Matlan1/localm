@@ -79,6 +79,19 @@ class TestPreflightRoute:
         assert r.status_code == 200
         assert r.json() == {"status": "verified", "missing": [], "warning": ""}
 
+    def test_asks_the_comfyui_at_the_plugins_own_address(self, scoped_app):
+        import localm.config as _cfg
+        from localm.media import comfy_client as cc
+        cfg = _cfg.load_config()
+        cfg["comfy_api_url"] = "http://127.0.0.1:18111"
+        cfg["plugins"] = {"image": {"comfy": {"api_url": "http://127.0.0.1:18222"}}}
+        _cfg.save_config(cfg)
+        with patch.object(cc, "comfy_object_info", return_value=None) as asked:
+            with TestClient(scoped_app) as c:
+                r = c.post("/api/media/image/preflight", json={})
+        assert r.status_code == 200, r.text
+        assert [call.args[0] for call in asked.call_args_list] == ["http://127.0.0.1:18222"]
+
     @pytest.mark.parametrize("kind,module_path", [
         ("image", "localm.image_gen.comfy"),
         ("video", "localm.video_gen.comfy"),

@@ -1624,6 +1624,11 @@ def llama_memory_seq_rm(
     return bool(fn(mem, seq_id, p0, p1))
 
 
+# Models whose sliding window is the block of llama_model_n_swa positions the current
+# one lies in, not the positions before it (LLAMA_SWA_TYPE_CHUNKED in llama.cpp).
+BLOCK_WINDOW_ARCHITECTURES = frozenset({"llama4"})
+
+
 def has_window_api() -> bool:
     """True when this llama.cpp build exports ``llama_model_n_swa`` and
     ``llama_memory_seq_pos_min``."""
@@ -1736,6 +1741,25 @@ MTP_GRAPH_ARCHITECTURES = frozenset({
     "step35",
     "xing4_0",
 })
+
+# Architectures whose MTP graph came with a later llama.cpp build than the oldest one localm
+# installs, and the first build that has it. An older build runs a second full decoder.
+MTP_GRAPH_SINCE = {"exaone-moe": 13799}
+
+# Architectures whose MTP graph takes a model with several draft layers. The graph of every
+# other one ends the process unless there is exactly one.
+MTP_SEVERAL_LAYERS = frozenset({"hy_v3", "mimo2", "step35"})
+
+
+def has_mtp_graph(arch: str, layers: int) -> bool:
+    """Whether the llama.cpp build in use computes an MTP draft graph for a model of *arch*
+    with *layers* draft layers. A build of unknown number has none of :data:`MTP_GRAPH_SINCE`."""
+    if layers < 1 or (layers > 1 and arch not in MTP_SEVERAL_LAYERS):
+        return False
+    if arch in MTP_GRAPH_ARCHITECTURES:
+        return True
+    return arch in MTP_GRAPH_SINCE and _upstream_build() >= MTP_GRAPH_SINCE[arch]
+
 
 # Metadata keys read as "this GGUF declares MTP heads". Only the first is a real
 # llama.cpp key (LLM_KV_NEXTN_PREDICT_LAYERS, "%s.nextn_predict_layers"); the rest
@@ -1860,8 +1884,8 @@ def llama_model_mtp_support(model: ctypes.c_void_p) -> tuple[bool, str]:
     on a model that has no MTP graph" are otherwise indistinguishable.
 
     Two conditions must BOTH hold, because they answer different questions:
-    the GGUF declares MTP heads (metadata), and the architecture has an MTP
-    graph in this runtime (capability).
+    the GGUF declares MTP heads (metadata), and this runtime has an MTP graph
+    for the architecture and this number of heads (:func:`has_mtp_graph`).
     """
     lib = load_lib()
     if hasattr(lib, "llama_model_has_mtp"):
@@ -1871,7 +1895,7 @@ def llama_model_mtp_support(model: ctypes.c_void_p) -> tuple[bool, str]:
         return False, "no-metadata-api"
 
     arch = llama_model_meta_val_str(model, "general.architecture") or ""
-    declared = False
+    layers = 0
     for template in _MTP_META_KEYS:
         key = template.format(arch=arch) if "{arch}" in template else template
         if "{arch}" in template and not arch:
@@ -1880,18 +1904,18 @@ def llama_model_mtp_support(model: ctypes.c_void_p) -> tuple[bool, str]:
         if val is None:
             continue
         try:
-            if int(val) > 0:
-                declared = True
-                break
+            layers = max(0, int(val))
         except (ValueError, TypeError):
             continue
+        if layers:
+            break
 
-    if not declared:
+    if not layers:
         return False, "no-mtp-metadata"
     if not arch:
         return False, "unknown-architecture"
-    if arch not in MTP_GRAPH_ARCHITECTURES:
-        return False, f"no-mtp-graph:{arch}"
+    if not has_mtp_graph(arch, layers):
+        return False, f"no-mtp-graph:{arch}" + (f"/{layers}" if layers > 1 else "")
     return True, f"ok:{arch}"
 
 

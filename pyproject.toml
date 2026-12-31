@@ -71,6 +71,9 @@ dependencies = [
     # this guard absent precisely where nobody would think to look for it. See
     # localm/plugins/coder/tools/files.py _compile_model_pattern.
     "regex>=2026.12.19",
+    # The scan of a model reads its chat template with jinja2's parser
+    # (localm/model_manager/template_names.py). It is never rendered there.
+    "jinja2>=3.1.6",
     # Below 3: tokenizers and transformers require huggingface-hub<3.0.
     # See test_huggingface_hub_stays_below_what_tokenizers_accepts.
     "huggingface-hub>=2.4.0,<3",

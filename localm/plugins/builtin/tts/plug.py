@@ -28,7 +28,7 @@ setting costs ``config:write`` rather than a plain "may use text-to-speech" key.
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from localm.debuglog import logger
 from localm.plugins.builtin.tts import speech_route as _speech_route
@@ -38,9 +38,10 @@ _router = APIRouter()
 _host = None
 
 
-def _resolved() -> dict:
+def _resolved(all_keys: bool = True) -> dict:
     """Template defaults overlaid with the user's non-tracked overrides in
-    ``config["plugins"]["tts"]`` (set None to fall back to a default)."""
+    ``config["plugins"]["tts"]`` (set None to fall back to a default). Without
+    *all_keys*, only the overrides a ``TTS_FIELDS`` field describes are laid on."""
     cfg = _defaults()
     if _host is not None:
         try:
@@ -52,6 +53,10 @@ def _resolved() -> dict:
             logger.debug("tts: plugin_config('tts') failed (%s); "
                          "using template defaults for this request", e)
             override = {}
+        if not all_keys:
+            from localm.settings_schema import TTS_FIELDS
+            described = {f.key for f in TTS_FIELDS}
+            override = {k: v for k, v in override.items() if k in described}
         cfg.update({k: v for k, v in override.items() if v is not None})
     return cfg
 
@@ -62,13 +67,14 @@ async def tts_status():
 
 
 @_router.get("/api/tts/config")
-async def tts_config():
+async def tts_config(request: Request):
     """Resolved config plus the live net_mode: the Kokoro model is fetched by
     the browser directly, so the client needs net_mode (and whether
     net_allow_model_downloads exempts it) to gate that fetch itself
-    (netpolicy.py never sees a browser-originated request)."""
+    (netpolicy.py never sees a browser-originated request). A caller that is
+    not the owner gets the shipped values and the described settings only."""
     from localm.netpolicy import downloads_allowed_when_off, network_mode
-    cfg = _resolved()
+    cfg = _resolved(all_keys=_host is None or _host.caller_is_owner(request))
     cfg["net_mode"] = network_mode()
     cfg["net_allow_model_downloads"] = downloads_allowed_when_off()
     return cfg
