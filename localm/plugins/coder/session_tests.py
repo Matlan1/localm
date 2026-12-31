@@ -486,7 +486,7 @@ class SessionTests:
         self.job_starts: list[tuple[float, dict]] = []
         self.baseline: dict[str, str] = {}
         self.red: Optional[dict] = None    # the files as they were when the first run that failed began
-        self.heads: dict[tuple, str] = {}        # how a file without an ending begins, by its path and its size and time then
+        self.scripts: dict[tuple, bool] = {}     # whether a file without an ending is a script, by its path and its size and time then
         self.kept: dict[tuple, bytes] = {}       # what a file held, by its path and its size and time then
         self.before: dict[tuple, bytes] = {}     # the same of every test file when the task began
         self.failures: dict[str, int] = {}       # how many tests of a file failed in its last run
@@ -611,7 +611,9 @@ class SessionTests:
 
     def _tells(self, rel: str) -> bool:
         """Whether a change of the file *rel* is one of the project: any but that of data without an ending that a command wrote."""
-        return ("." in Path(rel).name or bool(_COUNTED.search(rel)) or rel not in self.now or self._script(rel).startswith("#!")
+        if (key := (rel, self.now.get(rel))) not in self.scripts:
+            self.scripts[key] = "." not in Path(rel).name and self._script(rel).startswith("#!")
+        return ("." in Path(rel).name or bool(_COUNTED.search(rel)) or rel not in self.now or self.scripts[key]
                 or rel in {Path(name).as_posix() for name in self.written()})
 
     def _script(self, rel: str) -> str:
@@ -620,14 +622,11 @@ class SessionTests:
         rel = Path(rel).as_posix()
         if Path(rel).suffix:
             return ""
-        key = (rel, self.now.get(rel))
-        if key not in self.heads or key[1] is None:
-            self.heads[key] = _read(self.kept.get((rel, (self.start or {}).get(rel)), b"")[:1000])
-            with contextlib.suppress(OSError):
-                if (self.cwd / rel).is_file():
-                    with (self.cwd / rel).open("rb") as file:
-                        self.heads[key] = _read(file.read(1000))
-        return self.heads[key]
+        with contextlib.suppress(OSError):
+            if (self.cwd / rel).is_file():
+                with (self.cwd / rel).open("rb") as file:
+                    return _read(file.read(1000))
+        return _read(self.kept.get((rel, (self.start or {}).get(rel)), b"")[:1000])
 
     def _counts(self, rel: str) -> bool:
         """Whether a change of the file *rel* outdates a test run; one without an ending that is gone does, whatever it held."""
