@@ -1311,7 +1311,9 @@ def test_every_shard_runs_its_slice_of_the_one_plan():
     assert checkout["with"]["fetch-depth"] == 0 and checkout["with"]["persist-credentials"] is False
 
     tests = _by_name(job, "Affected tests (this shard)")
-    assert tests["env"] == {"PR_GATE_SHARD": "${{ matrix.shard }}"}
+    trace = {"PYTEST_ADDOPTS": "-o faulthandler_timeout=900"}
+    assert tests["env"] == {"PR_GATE_SHARD": "${{ matrix.shard }}", **trace}
+    assert _by_name(ci["jobs"]["test-shard"], "Tests (this shard)")["env"] == trace
     assert _norm(tests["run"]) == (
         'python scripts/run_affected_tests.py --plan "${{ runner.temp }}/pr-gate-plan/plan.json" '
         "--shard-env PR_GATE_SHARD --shard-out shard-out")

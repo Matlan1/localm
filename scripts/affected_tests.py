@@ -53,8 +53,10 @@ Of the test files that only changed modules of localm select, those stay that ar
 about the definitions the change touches (code_units.py: functions, methods,
 classes, constants and the entries of a table, followed through the ones that
 use them); a module stands for all of its definitions when the change touches
-other statements at its top level. The scans of _TREE_SCANNERS stay. This never
-adds a test file.
+other statements at its top level. The scans of _TREE_SCANNERS stay. This adds
+only one kind of test file: of a changed tool of the coder (tool_NAME in
+localm/plugins/coder/tools/), or of what such a tool uses in its module, the
+test files that spell the tool's name in quotes, as a call of the agent does.
 
 A version bump selects the tests that read the version instead of every test
 file: the files that spell the project version (VERSION, localm/__init__.py
@@ -688,6 +690,10 @@ _READ_BY: dict[str, tuple[str, ...]] = {
 }
 #: Opens the reason of a scanning test file that also reads the changed file by its name.
 _BY_NAME = "reads by its name "
+#: The modules whose functions tool_NAME the coder's agent calls by NAME, and what opens the
+#: reason of a test file that spells one.
+_CODER_TOOLS = "localm/plugins/coder/tools/"
+_CALLS_TOOL = "calls the coder's tool "
 #: Opens the reason of a test file that only _TREE_SCANNERS selects (--why).
 SCAN_ONLY = "[scan] "
 _ROOT_DECLARATIONS = ("dependencies", "optional-dependencies", "dev-dependencies")
@@ -2213,6 +2219,9 @@ def _read_by_definition(changed: list[str], graph: Graph, base_ref: str) -> tupl
         reader = code_units.Reader(inside(graph.sources), read, lambda mod: set(inside(graph.reverse.get(mod, ()))),
                                    code_units.Tests(graph.test_files, read, graph.test_imports), before)
         for mod, units in found.values():
+            for unit in sorted(units) if graph.sources[mod].startswith(_CODER_TOOLS) else ():
+                about.update(_tests_calling_the_tools(reader, graph, mod, unit, read))
+        for mod, units in found.values():
             for unit in sorted(units):
                 for test, why in reader.reach(mod, unit).items():
                     about.setdefault(test, why)
@@ -2221,6 +2230,25 @@ def _read_by_definition(changed: list[str], graph: Graph, base_ref: str) -> tupl
                 for test, whys in config_key_readers(graph, keys, read, f"{graph.sources[mod]} changes these entries").items():
                     about.setdefault(test, whys[0])
     return {rel: mod for rel, (mod, _) in found.items()}, about
+
+
+def _tests_calling_the_tools(reader: code_units.Reader, graph: Graph, mod: str, unit: str, read) -> dict[str, str]:
+    """``{test file: reason}`` of the test files that spell, in quotes, the name of a tool of the coder that *unit* of
+    *mod* is or that uses it inside *mod*. Of more than code_units.HUB, those about what changed."""
+    found: dict[str, str] = {}
+    seen, open_ = {unit}, [unit]
+    while open_:
+        name = open_.pop()
+        if name.startswith("tool_") and "." not in name:
+            tool = name.removeprefix("tool_")
+            said = re.compile(rf"""(["']){re.escape(tool)}\1""")
+            tests = {t: _CALLS_TOOL + tool for t in graph.test_files if said.search(read(t))}
+            found.update(reader.about(tests, mod, unit))
+            continue
+        above = {user for home, user in reader.users(mod, name) if home == mod and user} - seen
+        seen |= above
+        open_ += above
+    return found
 
 
 def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HEAD",
@@ -2241,6 +2269,9 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     known, about = _by_definition(changed, graph, base_ref)
     if not known or len(reasons) == len(graph.test_files):
         return reasons
+    for t, why in about.items():
+        if why.startswith(_CALLS_TOOL):
+            reasons.setdefault(t, [])
     others = [rel for rel in changed if rel not in known]
     kept = set(_by_file(others, graph, depth, base_ref, max_share)) if others else set()
     helpers = {user for mod in known.values() for user in graph.reverse.get(mod, ()) if not graph.sources[user].startswith("localm/")}

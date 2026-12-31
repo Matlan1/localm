@@ -349,6 +349,11 @@ class Reader:
                 return kept
         return tests if own_tests else {}
 
+    def about(self, tests: dict[str, str], mod: str, unit: str) -> dict[str, str]:
+        """Of *tests*, found another way than by the name of *unit*, those about its change: all of them up to HUB,
+        of more those that spell a word of the change."""
+        return self._about(tests, mod, unit, own_tests=False)
+
     def _spread_of(self, word: str) -> int:
         return len(self._tests_with.get(word, ()))
 
