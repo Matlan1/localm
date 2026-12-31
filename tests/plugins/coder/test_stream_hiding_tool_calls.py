@@ -622,6 +622,8 @@ class TestSquareBracketWrappers:
         "It ends with [tool_call]",
         "It ends with [TOOL_CALLS]",
         "An [tool_call] {like this} aside. More.",
+        "Write [tool_call] <your JSON> to call a tool. The rest.",
+        'Format: [tool_call]{"name": TOOL} then close. The rest.',
     ])
     def test_a_marker_in_prose_is_shown(self, text, size):
         pieces = [text[i:i + size] for i in range(0, len(text), size)]
@@ -632,6 +634,10 @@ class TestSquareBracketWrappers:
         '[TOOL_CALLS][{"name": "read_file", "arguments": {"path": "a.txt"},}]',
         "[TOOL_CALLS][{'name': 'read_file', 'arguments': {'path': 'C:\\Users'}}]",
         '[TOOL_CALLS] <tool_call>{"name": "read_file", "args": {}}</tool_call>',
+        '[tool_call]call:read_file{"path": "a.txt"}[/tool_call]',
+        '[tool_call]{{"name": "read_file", "args": {}}}[/tool_call]',
+        '[TOOL_CALLS][{{"name": "read_file", "arguments": {}}}]',
+        '[tool_call]\n```json\n{"name": "read_file", "args": {}}\n```\n[/tool_call]',
     ])
     def test_a_loosely_written_list_ends_where_the_parser_reads_it_to(self, call):
         shown, _hidden = _hide(list(f"Before.\n{call}\nAfter."), tool_names={"read_file"})

@@ -92,25 +92,37 @@ def _wrapper_at(buf: str, at: int) -> Optional[int]:
 
 def _opens_call(buf: str, at: int, listed: bool) -> Optional[bool]:
     """Whether what stands at *at* in *buf*, after white space, opens a call
-    behind a square-bracket marker: an object whose first character is a
-    quote, or a native ``<`` tag; with *listed* (after ``[TOOL_CALLS]``) an
-    object or a list of objects. None while *buf* ends before that is known."""
-    steps = ["[{", "{", "\"'"] if listed else ["<{", "\"'"]
-    j = at
-    while steps:
+    behind a square-bracket marker: an object whose first character is a quote
+    or a further brace; after ``[tool_call]`` also a code fence, ``call:`` or a
+    ``<function=`` tag; after ``[TOOL_CALLS]`` (*listed*) also a list of such
+    objects. None while *buf* ends before that is known."""
+    def skip(j: int) -> int:
         while j < len(buf) and buf[j] in _JSON_WS:
             j += 1
+        return j
+
+    j = skip(at)
+    if j >= len(buf):
+        return None
+    if not listed:
+        partial = False
+        for head in ("```", "call:", "<function="):
+            rest = buf[j:j + len(head)].lower()
+            if rest == head:
+                return True
+            partial = partial or head.startswith(rest)
+        if partial:
+            return None
+    elif buf[j] == "[":
+        j = skip(j + 1)
         if j >= len(buf):
             return None
-        c, allowed = buf[j], steps.pop(0)
-        if c not in allowed:
-            return False
-        if c == "<":
-            return True
-        if allowed == "[{" and c == "{":
-            steps.pop(0)
-        j += 1
-    return True
+    if buf[j] != "{":
+        return False
+    j = skip(j + 1)
+    if j >= len(buf):
+        return None
+    return buf[j] in "\"'{"
 
 
 def _other_format(fmt):
@@ -2211,7 +2223,7 @@ ws     ::= [ \t\n\r]*
         belongs to a tool-call block and should not be displayed.
         """
         from localm.inference.tool_formats import parse_native_calls, typed_json_open
-        from ..parser import _list_end_from, _object_end_from
+        from ..parser import _list_end_from, _object_end_from, parse_tool_calls
         def _find_first(haystack, needles, offset=0):
             best = -1
             best_len = 0
@@ -2368,6 +2380,7 @@ ws     ::= [ \t\n\r]*
         # and where it ended while a "</tool_call>" may still follow it.
         native_seen = {"upto": 0, "tail": -1, "final": False}
         close_from = 0         # buf index already searched for a closer
+        scan_at = 0            # buf length from which a call list is read again
         for piece in itertools.chain(pieces, (None,)):
             if piece is None:
                 native_seen.update(upto=0, final=True)
@@ -2522,7 +2535,7 @@ ws     ::= [ \t\n\r]*
                         buf = buf[head:]
                         in_call, call_mode = False, None
                         continue
-                    call_mode, close_from = ("list" if listed else "json"), 0
+                    call_mode, close_from, scan_at = ("list" if listed else "json"), 0, 0
                     continue
 
                 if in_call and call_mode == "tagged":
@@ -2537,13 +2550,16 @@ ws     ::= [ \t\n\r]*
                     at = cls._TC_LIST_RE.match(buf).end()
                     while buf[at] in _JSON_WS:
                         at += 1
+                    closing = "]" if buf[at] == "[" else "}"
                     end = -1
-                    if buf[at] == "[" and buf.find("]", close_from) >= 0:
-                        end = _list_end_from(buf, at)
-                    elif buf[at] == "{" and buf.find("}", close_from) >= 0:
-                        end = _object_end_from(buf, at, buf.rfind("}"))
+                    # Read again only once the text has grown by an eighth, so
+                    # the cost stays linear in its length.
+                    if native_seen["final"] or (len(buf) >= scan_at
+                                                and buf.find(closing, close_from) >= 0):
+                        end = (_list_end_from(buf, at) if closing == "]"
+                               else _object_end_from(buf, at, buf.rfind("}")))
+                        close_from, scan_at = len(buf), len(buf) + len(buf) // 8
                     if end < 0:
-                        close_from = len(buf)
                         break
                     yield _out(buf[:end], True)
                     buf = buf[end:]
@@ -2624,8 +2640,11 @@ ws     ::= [ \t\n\r]*
             # Unclosed at stream end: a <tool_call>-family marker, a bare native
             # call or an explicit fence keeps whatever hidden state it was in,
             # while an unclosed name-gated fence or bare object is released.
-            yield _out(buf, in_call or (fence_state == "explicit")
-                       or call_head_fragment(buf))
+            # After a square-bracket marker only what the parser runs is hidden.
+            hide = in_call or (fence_state == "explicit") or call_head_fragment(buf)
+            if in_call and buf.startswith("["):
+                hide = bool(parse_tool_calls(buf, tool_names=set(names) or None))
+            yield _out(buf, hide)
 
     @property
     def tool_format(self):
