@@ -124,6 +124,22 @@ test("install packages: a failed install is reported as an error with the reason
             JSON.stringify(toasts));
 });
 
+test("install packages: only with the right, and while other devices can connect the list says where they go", async () => {
+  const { window } = await open([NEEDS]);
+  runScript(window, "setRights({ may: { packages: false } });");
+  await window.refreshModelsPage();
+  assert.equal(rowButton(window, "kimi", "install packages"), undefined);
+
+  runScript(window, "setRights({ may: { packages: true } }); caps.networkBind = true; caps.container = true;");
+  await window.refreshModelsPage();
+  const clicked = rowButton(window, "kimi", "install packages").onclick();
+  await settle(10);
+  const body = window.document.getElementById("modal-body").textContent;
+  modalButton(window, "Cancel").onclick();
+  await clicked;
+  assert.match(body, /LocaLM downloads them and installs them on the computer it runs on\. This LocaLM runs in a container\. A new container does not have the packages\./);
+});
+
 // The server's refusals as the page's list has them; tests/test_server_texts_are_swapped_whole.py holds it to the server.
 const REFUSALS = JSON.parse(/export const REMEDIES = (\{[\s\S]*?\n\});/.exec(
   readFileSync(new URL("../localm/plugins/gui/static/app/remedies.js", import.meta.url), "utf-8").replace(/\r/g, ""))[1])
