@@ -98,6 +98,7 @@ def test_a_command_that_runs_bats_or_pester_is_known(command, program):
     ("Import-Module Pester; Invoke-Pester", PESTER_FAIL, (FAILED, "the project's build lets failing tests pass")),
     ("timeout 300 cmd /c pwsh -c Invoke-Pester", PESTER_FAIL, (FAILED, "the project's build lets failing tests pass")),
     ('pwsh -c "Invoke-Pester" && pytest', PESTER_FAIL + "1 passed in 0.10s\n", (FAILED, "the project's build lets failing tests pass")),
+    ('pwsh -c "Invoke-Pester" && go test ./...', PESTER_FAIL + "ok  \tex/r\t0.1s\n", (FAILED, "the project's build lets failing tests pass")),
 ])
 def test_a_run_that_ends_with_exit_code_0(command, output, state):
     assert read_run(command, output) == state
