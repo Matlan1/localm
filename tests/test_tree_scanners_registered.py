@@ -10,7 +10,8 @@ checkout, or loads a script or helper that does, is either listed there or
 listed in `_NOT_TREE_SCANNERS` with how its result does not depend on the
 folder. The walks are found by tests/_tree_walks.py.
 
-A file only the scan selects runs just its tests that can read the checkout
+A file only the scan selects runs just its tests that judge the checkout
+(scripts/judging_tests.py), or without an entry there those that can read it
 (`reading_tests`), and on Linux alone when `_TEXT_SCANS` lists it, which it may
 only when nothing those tests reach depends on the system (`system_signs`).
 """
@@ -24,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests._one_scan import run_checks
-from tests._tree_walks import reading_fixtures, reading_tests, script_names, system_signs, tree_walks
+from tests._tree_walks import reading_fixtures, reading_tests, script_names, system_signs, tree_walks, walking_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SELECTOR = REPO_ROOT / "scripts" / "affected_tests.py"
@@ -36,6 +37,13 @@ def _selector():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _judges() -> dict[str, tuple[str, ...]]:
+    spec = importlib.util.spec_from_file_location("judging_tests_registry", _SELECTOR.with_name("judging_tests.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.JUDGES
 
 
 @pytest.fixture(scope="module")
@@ -115,7 +123,7 @@ def test_the_registry_matches_the_walks_of_the_checkout(selector):
         signs = {}
         for t in selector._TEXT_SCANS:
             source = (REPO_ROOT / t).read_text(encoding="utf-8")
-            found_signs = system_signs(source, reading_tests(source)[0])
+            found_signs = system_signs(source, set(_judges().get(t, ())) or reading_tests(source)[0])
             if found_signs:
                 signs[t] = sorted(found_signs)
         assert signs == {}, ("these files must run on both systems: take them out of _TEXT_SCANS in "
@@ -130,6 +138,21 @@ def test_the_registry_matches_the_walks_of_the_checkout(selector):
                no_conftest_fixture_reads_the_checkout,
                every_text_scan_is_a_scanner_with_a_reason,
                no_text_scan_depends_on_the_system)
+
+
+def test_every_judging_test_exists_in_a_scanner(selector):
+    judges = _judges()
+    assert len(judges) >= 50 and sorted(set(judges) - set(selector._TREE_SCANNERS)) == []
+    every = {t: reading_tests((REPO_ROOT / t).read_text(encoding="utf-8"))[1] for t in judges}
+    assert {t: sorted(set(names) - every[t]) for t, names in judges.items() if set(names) - every[t]} == {}
+    assert [t for t, names in judges.items() if not names or len(set(names)) != len(names)] == []
+
+
+def test_a_test_that_walks_the_checkout_itself_is_named_a_judge():
+    """A walk in a test of a file that names its judges would else wait for the night."""
+    unnamed = {t: sorted(walking_tests((REPO_ROOT / t).read_text(encoding="utf-8")) - set(names))
+               for t, names in _judges().items()}
+    assert {t: names for t, names in unnamed.items() if names} == {}, "add them to scripts/judging_tests.py"
 
 
 def test_no_test_file_is_both_a_scanner_and_exempt(selector):

@@ -27,6 +27,7 @@ a key addition beside a changed default included, selects every importer.
 """
 
 import ast
+import fnmatch
 import importlib.util
 import os
 import re
@@ -1446,6 +1447,72 @@ def test_real_tree_a_change_to_the_search_selects_the_recorded_gates(changed):
     mod = _load()
     graph = mod.Graph()
     assert "tests/test_rag_rerank_replay.py" in mod.select([changed], graph)
+
+
+def test_a_test_of_the_tools_is_selected_by_the_tools_alone(repo):
+    """tests/test_merge_policy.py is one of TOOL_TESTS: localm's names in it are samples."""
+    mod, root = repo
+    (root / "tests/test_merge_policy.py").write_text(
+        "import tool\n\n\ndef test_policy():\n    assert 'localm.b' and 'index.html'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    own = "tests/test_merge_policy.py"
+    assert own in mod.TOOL_TESTS
+    for changed in (["localm/b.py"], ["localm/static/index.html"]):
+        assert own in _by_file(mod, changed) and own not in _select(mod, changed), changed
+    for changed in (["scripts/tool.py"], ["localm/b.py", "scripts/tool.py"], [own]):
+        assert own in _select(mod, changed), changed
+
+
+def test_a_scan_is_what_is_left_when_the_definitions_drop_the_import(repo, monkeypatch):
+    """test_b imports localm/b.py and looks through localm/: a new definition nothing uses leaves the scan."""
+    mod, root = repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {"tests/test_b.py": (("localm/*.py",), "reads all")})
+    changed = root / "localm/b.py"
+    changed.write_text(_FILES["localm/b.py"] + "\n\ndef added():\n    return 2\n", encoding="utf-8")
+    scanned = set()
+    selected = mod.select(["localm/b.py"], mod.Graph(), scanned=scanned)
+    assert scanned == {"tests/test_b.py"}
+    assert selected["tests/test_b.py"] == ["reads all under localm/*.py: localm/b.py changed"]
+    changed.write_text("def func():\n    return 3\n", encoding="utf-8")
+    scanned = set()
+    selected = mod.select(["localm/b.py"], mod.Graph(), scanned=scanned)
+    assert not scanned and "imports localm.b" in selected["tests/test_b.py"]
+
+
+def test_a_common_name_selects_only_the_tests_that_read_the_file(repo, monkeypatch):
+    mod, root = repo
+    (root / "tests/test_sample.py").write_text("def test_s():\n    assert 'README.md'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    monkeypatch.setattr(mod, "_READ_BY", {"README.md": ("tests/test_a.py", "tests/test_gone.py")})
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {})
+    assert _select(mod, ["README.md"]) == {"tests/test_a.py": ["reads README.md, which changed"]}
+    assert "tests/test_sample.py" in _select(mod, ["docs/README.md"]), "another file of the name is looked for by it"
+
+
+def test_every_test_that_names_a_common_file_in_the_checkout_is_listed():
+    mod = _load()
+    graph = mod.Graph()
+    assert sorted({t for tests in mod._READ_BY.values() for t in tests} - set(graph.test_files)) == []
+    missing = {}
+    for rel, readers in mod._READ_BY.items():
+        in_checkout = re.compile(r"(?:REPO\w*|_?ROOT|parents\[\d\]|parent)\)?\s*/\s*[\"']" + re.escape(rel) + r"[\"']")
+        names = [t for t in graph.test_files if t not in readers and in_checkout.search(mod._read(t))
+                 and not any(fnmatch.fnmatchcase(rel, p) for p in mod._TREE_SCANNERS.get(t, ((), ""))[0])]
+        if names:
+            missing[rel] = names
+    assert missing == {}, "add them to _READ_BY in scripts/affected_tests.py"
+
+
+@pytest.mark.parametrize("changed,most", [
+    (["README.md"], 8), (["LICENSE"], 2), ([".github/dependabot.yml"], 2), (["docs/jobs.md"], 10), (["localm/textnorm.py"], 190),
+    (["tests/test_textnorm.py"], 16)])
+def test_real_tree_a_small_change_selects_few_test_files(changed, most):
+    mod = _load()
+    graph = mod.Graph()
+    selected = mod.select(changed, graph, scanned=(scanned := set()))
+    if mod.tool_change(changed, graph):
+        selected = mod._without_scans(selected, scanned, changed)
+    assert len(selected) <= most, sorted(selected)
 
 
 def test_real_tree_every_declared_scanner_is_a_test_file():
