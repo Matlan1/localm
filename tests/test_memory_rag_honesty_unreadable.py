@@ -199,7 +199,7 @@ def test_corrupt_dismissed_content_is_empty_not_raise(tmp_path, allow_writes, ca
     s._dismissed_file().write_bytes(bad)                        # corrupt the content
     with caplog.at_level(logging.WARNING, logger="localm"):
         got = s._load_dismissed()                               # must NOT raise
-    assert got == set()
+    assert got == {}
     assert any("dismissed" in r.getMessage().lower() and "unparseable" in r.getMessage().lower()
                for r in caplog.records), [r.getMessage() for r in caplog.records]
     # Self-heals: a subsequent reject writes a fresh valid file (no crash on the route).

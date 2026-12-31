@@ -321,5 +321,30 @@ def test_proposal_for_size_cap_evicted_target_is_not_falsely_counted(tmp_path,
     assert res.get("evicted_user", 0) >= 1             # the eviction IS surfaced
 
 
+def _reject(store, target, said):
+    store.propose_corrections([PendingCorrection(target_id=target.id, action="update",
+                                                 proposed_text=said)])
+    store.resolve_correction(store.corrections()[0].id, accept=False)
+
+
+def test_past_the_cap_the_oldest_dismissals_are_dropped(tmp_path, allow_writes, monkeypatch):
+    monkeypatch.setattr("localm.memory.store._CORRECTIONS_MAX", 5)
+    s = MemoryStore("owner", "chat", root=tmp_path)
+    home = s.add(MemoryRecord(text="User lives in Berlin", source="user"))
+    drink = s.add(MemoryRecord(text="User drinks tea", source="user"))
+    said = [f"User moved to town {n}" for n in range(12)]
+    for n, text in enumerate(said):
+        _reject(s, home if n % 2 else drink, text)
+
+    again = MemoryStore("owner", "chat", root=tmp_path)
+    assert [key[2] for key in again._load_dismissed()] == [t.casefold() for t in said[-5:]]
+    assert again.propose_corrections([PendingCorrection(
+        target_id=home.id, action="update", proposed_text=said[-1])]) == 0
+
+    again.delete(drink.id)
+    assert [key[2] for key in again._load_dismissed()] == [said[7].casefold(), said[9].casefold(),
+                                                           said[11].casefold()]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

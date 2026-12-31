@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Fixed
+
+- Memory: after 200 rejected suggestions, rejecting one more could forget any of them, so it was suggested again. The oldest one is now the one forgotten.
+
 ## [0.3.8] - 2026-12-31
 
 ### Security
