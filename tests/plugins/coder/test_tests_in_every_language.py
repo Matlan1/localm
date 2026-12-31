@@ -97,7 +97,7 @@ def test_what_a_weaker_test_has_lost_is_seen(path):
 
 def test_every_language_with_test_files_says_what_asserts_and_what_switches_off():
     told = {lang.name for lang in languages.ALL if lang.test_files}
-    assert told == {lang.name for lang in languages.KNOWN} == {lang.name for lang in languages.ALL if lang.asserts and lang.switches_off}
+    assert told == {lang.name for lang in languages.KNOWN if lang.test_tools} == {lang.name for lang in languages.ALL if lang.asserts and lang.switches_off}
 
 
 # --- which tests cover a changed file --------------------------------------------------------------------- #
