@@ -530,6 +530,107 @@ def test_a_folder_of_the_key_that_is_gone_changes_nothing(home, docs, tmp_path):
     assert _by_name() == before
 
 
+def test_a_drive_that_is_gone_inside_the_keys_folder_stays_as_it_is(home, docs):
+    import shutil
+
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    mine, drive = docs / "mine", docs / "mine" / "drive"
+    drive.mkdir(parents=True)
+    (drive / "x.txt").write_text("on the drive", encoding="utf-8")
+    (drive / "empty.pem").write_text("", encoding="utf-8")
+    for name in ("a.txt", "gone.txt"):
+        (mine / name).write_text("pears", encoding="utf-8")
+    _collection_with(home, docs)
+    Collection("kb").add_paths([drive, drive / "empty.pem"])
+    chosen = Collection("kb")._meta["chosen_keys"]
+    assert chosen
+    key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(mine), str(drive)])["key"]
+    shutil.rmtree(drive)
+    (mine / "gone.txt").unlink()
+    result = run_job(_keyed_job(key), engine=None)
+    assert result["status"] == "ok", result
+    now = _by_name()
+    assert now["x.txt"][1] is False and now["gone.txt"][1] is True and Collection("kb")._meta["chosen_keys"] == chosen
+    assert "x.txt" not in result["output"] and "1 document(s) are no longer on disk" in result["output"]
+    assert "2 other documents in it not" in result["output"], "one.txt and the one on the drive"
+
+
+def test_what_is_read_through_another_folder_is_not_said_to_be_left_out(home, docs):
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    mine = docs / "mine"
+    (mine / "deep").mkdir(parents=True)
+    for path in (mine / "a.txt", mine / "deep" / "b.txt"):
+        path.write_text("pears", encoding="utf-8")
+    _collection_with(home, docs)
+    Collection("kb").add_paths([mine])
+    key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(mine), str(mine / "deep")])["key"]
+    said = run_job(_keyed_job(key), engine=None)["output"]
+    assert "2 unchanged" in said and "1 document in it not looked at" in said, said
+
+
+def test_nothing_is_said_differently_to_the_owner(home, docs):
+    from localm.plugins.builtin.jobs.runner import run_job
+    _collection_with(home, docs)
+    _write_config(home, {"rag_indexing_mode": "blacklist", "rag_denied_roots": [str(docs)]})
+    result = run_job(_rag_job(), engine=None)
+    assert result["status"] == "error" and "not looked at" not in result["error"], result
+
+
+def test_what_a_key_is_not_shown_does_not_change_how_its_run_ends(home, docs, tmp_path):
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    secret = tmp_path / "else" / "secret.env"
+    secret.parent.mkdir()
+    secret.write_text("TOKEN=standin", encoding="utf-8")
+    _collection_with(home, docs)
+    Collection("kb").add_paths([secret])
+    key = auth.create_key("elsewhere", ["jobs", "rag"], rag_roots=[str(tmp_path / "nothing")])["key"]
+    ends = []
+    for there in (True, False, False, True):
+        secret.write_text("TOKEN=standin", encoding="utf-8") if there else secret.unlink(missing_ok=True)
+        ends.append(run_job(_keyed_job(key), engine=None)["status"])
+    assert ends == ["error"] * 4
+
+
+def test_a_folder_of_the_key_in_one_it_is_not_told_of_is_not_named(home, docs, tmp_path):
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "secret.env").write_text("TOKEN=standin", encoding="utf-8")
+    _collection_with(home, docs)
+    Collection("kb").add_paths([hidden], key_files=True)
+    key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(docs), str(hidden / "not there")])["key"]
+    result = run_job(_keyed_job(key), engine=None)
+    assert result["status"] == "ok" and "not there" not in result["output"] and "hidden" not in result["output"], result
+
+
+def test_a_file_a_link_once_called_a_key_file_goes_in_as_what_it_is(home, docs):
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    mine = docs / "mine"
+    mine.mkdir()
+    (mine / "plain.txt").write_text("pears", encoding="utf-8")
+    try:
+        (mine / "l.env").symlink_to(mine / "plain.txt")
+    except OSError:
+        pytest.skip("no right to make links here")
+    _collection_with(home, docs)
+    assert "plain.txt" not in _by_name()
+    (mine / "l.env").unlink()
+    key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(mine)])["key"]
+    assert run_job(_keyed_job(key), engine=None)["status"] == "ok"
+    entry = next(e for p, e in Collection("kb")._meta["docs"].items() if p.endswith("plain.txt"))
+    assert not entry.get("key_file")
+
+
 def test_when_only_a_file_went_away_the_run_says_so(home, docs):
     from localm import auth
     from localm.plugins.builtin.jobs.runner import run_job

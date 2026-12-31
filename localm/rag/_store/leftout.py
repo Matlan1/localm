@@ -291,7 +291,9 @@ class KeyRun:
         # The key that may change only what it added, of whose run this is.
         self.limited_to: Optional[str] = None
         # Walked folders that are no root of the collection: what they hold is not recorded.
+        # And the key files met in each.
         self.parts: set = set()
+        self._part_keys: dict[str, list] = {}
         self._key_paths: Optional[set] = None
         self._names: Optional[Names] = None
 
@@ -314,7 +316,7 @@ class KeyRun:
     def folder(self, root: str) -> tuple:
         """The lists of the walked folder *root*: key files met, entries left out."""
         if root in self.parts:
-            return [], []
+            return self._part_keys.setdefault(root, []), []
         return self.keys.setdefault(root, []), self.unread.setdefault(root, [])
 
     def takes(self, path: Path) -> bool:
@@ -351,9 +353,9 @@ class KeyRun:
         what was listed before."""
         if self._key_paths is None:
             self._key_paths = {str(self.known_file(Path(n))) for n in self._named}.union(
-                self._block(_CHOSEN_KEYS), *self.keys.values(),
-                *(rec["keys"] for root, rec in self._block(_LEFT_OUT).items()
-                  if root not in self.keys))
+                self._block(_CHOSEN_KEYS), *self.keys.values(), *self._part_keys.values(),
+                *([k for k in rec["keys"] if not any(_below(k, p) for p in self.parts)]
+                  for root, rec in self._block(_LEFT_OUT).items() if root not in self.keys))
         return source in self._key_paths
 
     def mark_documents(self) -> bool:

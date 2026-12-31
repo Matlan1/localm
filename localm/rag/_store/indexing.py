@@ -462,7 +462,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files, named)
         keys.limited_to = sender if limited else None
-        keys.parts = {str(keys.known_folder(p)) for p in parts}
+        keys.parts = {str(keys.known_folder(p)) for t, p in zip(typed, paths, strict=True) if t in parts}
         roots_changed = self._record_roots(paths, keys)
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         not_indexed: list = []
