@@ -38,8 +38,8 @@ _RENAME_SECONDS = 20.0
 class EnvSpec:
     """The ``[environment]`` table of a plugin manifest. ``requirements`` is the
     hash-locked file beside it; ``download_bytes`` and ``disk_bytes`` are what installing
-    it fetches and occupies, ``longest_path`` the characters of its longest path below the
-    folder (0: not stated). ``system`` is ``sys.platform`` when the values come from the table
+    it fetches and occupies, ``longest_path`` the characters of the longest path below the
+    folder that a program opens (0: not stated). ``system`` is ``sys.platform`` when the values come from the table
     for this system."""
     requirements: str
     abi: int
@@ -219,6 +219,13 @@ def path_refusal(spec: EnvSpec, folder: Path) -> str:
     return f"The path of LocaLM's data folder is too long for the files of this download on this Windows: {config.home_dir()}"
 
 
+def _delete(folder: Path) -> None:
+    """Delete *folder* with everything in it, on Windows files deeper than 260 characters too.
+    What cannot be deleted stays."""
+    from localm.media.source_archive import long_path
+    shutil.rmtree(long_path(folder), ignore_errors=True)
+
+
 def _put_in_place(staging: Path, target: Path) -> None:
     """Rename *staging* to *target*. On Windows a rename that is refused is tried again for
     ``_RENAME_SECONDS``: another program can still hold one of the new files."""
@@ -275,8 +282,8 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
         target = root / _key(spec, digest)
         staging = root / (target.name + _STAGING)
         cache = root / _CACHE
-        shutil.rmtree(staging, ignore_errors=True)
-        shutil.rmtree(cache, ignore_errors=True)
+        _delete(staging)
+        _delete(cache)
         refused = path_refusal(spec, staging) or (refusal(root) if refusal else "") or room_refusal(spec, root)
         if refused:
             return failed(refused)
@@ -300,17 +307,17 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
             if spec.system:
                 stamp["system"] = spec.system
             (staging / STAMP).write_text(json.dumps(stamp), encoding="utf-8")
-            shutil.rmtree(target, ignore_errors=True)
+            _delete(target)
             _put_in_place(staging, target)
         except Exception as e:  # noqa: BLE001 - reported as the failed install, never as success.
             return failed(f"The install failed: {e}")
         finally:
-            shutil.rmtree(staging, ignore_errors=True)
-            shutil.rmtree(cache, ignore_errors=True)
+            _delete(staging)
+            _delete(cache)
         for old in root.iterdir():
             other_system = (old / STAMP).is_file() and _stamp(old).get("system", "") != spec.system
             if old.is_dir() and old != target and not other_system:
-                shutil.rmtree(old, ignore_errors=True)
+                _delete(old)
         say("Done.")
         return deps.InstallResult(ok=True, installed=[name])
 
@@ -318,5 +325,5 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
 def remove(name: str) -> bool:
     """Delete every environment of plugin *name*. Returns whether none is left."""
     root = env_root(name)
-    shutil.rmtree(root, ignore_errors=True)
+    _delete(root)
     return not root.exists()

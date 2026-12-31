@@ -458,6 +458,16 @@ class TestCatalogGate:
         names = {p["name"] for p in mgr.api_state()["plugins"] if p["installed"]}
         assert "exllama" in names
 
+    @pytest.mark.parametrize("reason,said", [
+        ("needs a card", "Note: exllama needs a card, so it will not run models here."),
+        ("There is no driver.", "Note: exllama will not run models here. There is no driver.")])
+    def test_the_terminal_says_the_reason_in_a_whole_sentence(self, monkeypatch, capsys, reason, said):
+        from localm.cli import plugins as cli_plugins
+        from localm.plugins import catalog
+        monkeypatch.setattr(catalog, "not_runnable_reason", lambda entry: reason)
+        cli_plugins._warn_not_runnable("exllama")
+        assert said in " ".join(capsys.readouterr().out.split())
+
     def test_offered_follows_the_machine(self, monkeypatch):
         from localm.plugins import catalog
         monkeypatch.setattr(catalog, "_nvidia_pc", lambda: False)

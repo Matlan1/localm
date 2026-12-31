@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import tomllib
 import types
@@ -48,7 +49,7 @@ def test_windows_reads_its_own_values_and_linux_the_ones_it_had(monkeypatch):
     assert (windows.requirements, windows.download_bytes, windows.disk_bytes) == (
         "requirements-windows-x64.txt", 2182680649, 3369694279)
     assert (windows.platform, windows.system, windows.abi, windows.finish, windows.longest_path) == (
-        "win32", "win32", 1, "envsetup.py", 173)
+        "win32", "win32", 1, "envsetup.py", 119)
 
 
 @pytest.mark.parametrize("table,platform", [(FLAT, "linux"), ({**FLAT, "platform": "win32"}, "win32")])
@@ -97,7 +98,7 @@ def test_both_lists_name_the_same_versions_and_the_linux_one_is_unchanged():
 
 # --- the folder ---
 
-WINDOWS = own_env.EnvSpec("req.txt", 1, 1000, 2000, platform="win32", longest_path=173, system="win32")
+WINDOWS = own_env.EnvSpec("req.txt", 1, 1000, 2000, platform="win32", longest_path=119, system="win32")
 OTHER = own_env.EnvSpec("req.txt", 1, 1000, 2000)
 
 
@@ -171,9 +172,17 @@ def test_the_engine_asks_the_plugin_before_the_download(monkeypatch):
 @pytest.mark.parametrize("over,long_paths,refused", [(0, False, False), (1, False, True), (1, True, False)])
 def test_the_longest_path_counts_to_the_last_letter(monkeypatch, over, long_paths, refused):
     monkeypatch.setattr(own_env, "_long_paths", lambda: long_paths)
-    folder = Path("x" * (259 - 1 - 173 + over))
+    folder = Path("x" * (259 - 1 - 119 + over))
     assert bool(own_env.path_refusal(WINDOWS, folder)) is refused
     assert own_env.path_refusal(OTHER, folder) == ""
+
+
+def test_an_ordinary_data_folder_fits_with_long_paths_off(monkeypatch):
+    monkeypatch.setattr(own_env, "_long_paths", lambda: False)
+    spec = _parsed(monkeypatch, "win32", _table())
+    staging = own_env._key(spec, "0" * 64) + own_env._STAGING
+    home = r"C:\Users\Bartholomew Featherstone\Documents\Programs\localm\home"
+    assert own_env.path_refusal(spec, Path(rf"{home}\envs\exllama\{staging}")) == ""
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="asks Windows")
@@ -213,6 +222,14 @@ def test_a_file_held_for_a_moment_does_not_lose_the_install(tmp_path, monkeypatc
         with pytest.raises(PermissionError):
             own_env._put_in_place(tmp_path / "a", tmp_path / "b")
     assert len(calls) == tries
+
+
+def test_folders_are_deleted_by_the_name_that_reaches_their_longest_paths(requirements, uv, monkeypatch):
+    seen: list = []
+    real = own_env.shutil.rmtree
+    monkeypatch.setattr(own_env.shutil, "rmtree", lambda path, **kw: seen.append(str(path)) or real(path, **kw))
+    assert own_env.install("p", OTHER, requirements).ok and own_env.remove("p")
+    assert seen and all(path.startswith("\\\\?\\") is (os.name == "nt") for path in seen)
 
 
 # --- the compiler of the kernels ---
@@ -273,6 +290,8 @@ def prepared(tmp_path, monkeypatch, packages):
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(tempfile, "tempdir", tempfile.gettempdir())
     monkeypatch.setattr(envsetup, "_readable", lambda path: path)
+    monkeypatch.setattr(sys, "base_exec_prefix", sys.base_exec_prefix)
+    monkeypatch.setitem(sysconfig.get_config_vars(), "installed_base", sys.base_prefix)
     for name in COMPILER:
         monkeypatch.setenv(name, "from outside")
     knobs = types.ModuleType("triton.knobs")
@@ -293,6 +312,23 @@ def test_the_kernels_go_into_the_data_folder_and_not_through_the_environment(tmp
     assert os.environ["CC"] == str(packages / "triton" / "runtime" / "tcc" / "tcc.exe")
     assert os.environ["CUDA_PATH"] == str(packages / "triton" / "backends" / "nvidia")
     assert sys.path[0] == str(packages)
+
+
+def test_the_compiler_gets_a_readable_name_of_pythons_folder(tmp_path, packages, prepared, monkeypatch):
+    monkeypatch.setattr(envsetup, "_readable", lambda path: "short" if path == sys.base_prefix else path)
+    envsetup.prepare(str(packages), str(tmp_path / "cache"))
+    assert sys.base_exec_prefix == "short"
+    assert sysconfig.get_paths(scheme="nt")["include"].replace("\\", "/") == "short/Include"
+
+
+def test_a_python_the_compiler_cannot_read_is_said_before_the_download(tmp_path, monkeypatch):
+    def readable(path):
+        if path == sys.base_prefix:
+            raise RuntimeError("not readable: Python")
+        return path
+
+    monkeypatch.setattr(envsetup, "_readable", readable)
+    assert envsetup.refusal(tmp_path) == "not readable: Python"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="asks Windows for its letters and short names")
@@ -337,9 +373,15 @@ def test_windows_checks_the_compiler_with_the_packages(finishing):
         envsetup.finish(finishing.folder, lambda line: None)
 
 
+def test_a_check_that_ends_without_a_word_is_told_by_its_exit_code(finishing, monkeypatch):
+    monkeypatch.setattr(envsetup.subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(command, 3221225477, "", ""))
+    with pytest.raises(RuntimeError, match="do not load: the check ended with exit code 3221225477"):
+        envsetup.finish(finishing.folder, lambda line: None)
+
+
 def test_a_windows_without_the_runtime_library_is_told_its_name(finishing):
     finishing.missing = ["vcruntime140_1.dll"]
-    with pytest.raises(RuntimeError, match=r"vcruntime140_1.dll \(the Microsoft Visual C\+\+ runtime\)"):
+    with pytest.raises(RuntimeError, match=r"Redistributable is not installed \(vcruntime140_1.dll\)"):
         envsetup.finish(finishing.folder, lambda line: None)
     assert finishing.runs == []
 

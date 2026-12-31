@@ -5663,7 +5663,7 @@
   "said.noChatTemplate": "Der Ordner dieses Modells enthält keine Chat-Vorlage, deshalb kann LocaLM mit diesem Modell Text vervollständigen, aber nicht chatten.",
   "said.needsNvidiaPc": "Braucht Windows oder Linux mit einer NVIDIA-Grafikkarte, die dieser Computer nicht hat.",
   "said.needsX64": "Braucht einen Computer mit x86-64-Prozessor; dieser hat keinen.",
-  "said.pathLetters": "Der Pfad des Datenordners von LocaLM oder des temporären Ordners enthält Buchstaben, die der Compiler von ExLlama nicht lesen kann: {path}.",
+  "said.pathLetters": "Der Pfad des Datenordners von LocaLM, seines Python oder des temporären Ordners enthält Buchstaben, die der Compiler von ExLlama nicht lesen kann: {path}.",
   "said.pathTooLong": "Der Pfad des Datenordners von LocaLM ist unter diesem Windows zu lang für die Dateien dieses Downloads: {path}.",
   "said.cardTooOld": "Das ExLlama-Plugin braucht eine NVIDIA-Grafikkarte der Reihe GTX 16, RTX 20 oder neuer. Die Karte dieses Computers ist älter.",
   "said.driverTooOld": "Das ExLlama-Plugin braucht den NVIDIA-Treiber {need} oder neuer. Dieser Computer hat {have}.",

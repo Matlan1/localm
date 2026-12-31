@@ -64,8 +64,9 @@ def _warn_not_runnable(name):
     entry = catalog.get(name)
     reason = catalog.not_runnable_reason(entry) if entry is not None else ""
     if reason:
-        console.print(f"[yellow]Note:[/yellow] {escape(name)} {escape(reason)}, "
-                      f"so it will not run models here.")
+        console.print(f"[yellow]Note:[/yellow] {escape(name)} {escape(reason)}, so it will not run models here."
+                      if reason.startswith("needs") else
+                      f"[yellow]Note:[/yellow] {escape(name)} will not run models here. {escape(reason)}")
 
 
 # ---- pip-extra auto-install (host-side; the CLI always runs on the host) ---- #

@@ -523,7 +523,7 @@ export const REMEDIES = {
     { "to": "said.needsX64", "says": [
       "needs an x86-64 computer, which this one is not"] },
     { "to": "said.pathLetters", "says": [
-      "The path of LocaLM's data folder or of the temporary folder has letters the ExLlama compiler cannot read: {path}"] },
+      "The path of LocaLM's data folder, of its Python or of the temporary folder has letters the ExLlama compiler cannot read: {path}"] },
     { "to": "said.pathTooLong", "says": [
       "The path of LocaLM's data folder is too long for the files of this download on this Windows: {path}"] },
     { "to": "said.driverTooOld", "says": [
@@ -1707,7 +1707,7 @@ export function pageText(text) {
   const out = String(text ?? "");
   const answer = out.includes("\n") ? undefined : _whole(out, _ANSWERS, "", _ANSWER_PARTS);
   if (answer !== undefined) return answer;
-  return /localm|LocaLM c|graphics card had no |Your chosen graphics card|ComfyUI|ExLlama plugin needs |^needs (?:Windows or|an x86)|of LocaLM's data folder |neither a tokenizer.json|built from this folder|has only a tokenizer.model, |of this model folder cannot be read|holds no chat template, |LocaLM cannot run it in EXL|does not fit the model, so |EXL2 models run here |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|graphics card had no |Your chosen graphics card|ComfyUI|ExLlama plugin needs |^needs (?:Windows or|an x86)|of LocaLM's data folder|neither a tokenizer.json|built from this folder|has only a tokenizer.model, |of this model folder cannot be read|holds no chat template, |LocaLM cannot run it in EXL|does not fit the model, so |EXL2 models run here |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

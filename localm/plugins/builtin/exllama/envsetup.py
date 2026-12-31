@@ -95,7 +95,7 @@ def _readable(path: str) -> str:
     try:
         short.encode("mbcs", "strict")
     except UnicodeEncodeError:
-        raise RuntimeError("The path of LocaLM's data folder or of the temporary folder has letters the "
+        raise RuntimeError("The path of LocaLM's data folder, of its Python or of the temporary folder has letters the "
                            f"ExLlama compiler cannot read: {path}") from None
     return short
 
@@ -106,6 +106,8 @@ def _prepare_windows(folder: str, cache_dir: Path) -> None:
     folder = _readable(folder)
     sys.path.insert(0, folder)
     tempfile.tempdir = _readable(tempfile.gettempdir())
+    # Where the compiler finds Python's headers and library.
+    sys.base_exec_prefix = sysconfig.get_config_vars()["installed_base"] = _readable(sys.base_prefix)
     triton = Path(folder) / "triton"
     os.environ["CC"] = str(triton / "runtime" / "tcc" / "tcc.exe")
     os.environ["CUDA_PATH"] = str(triton / "backends" / "nvidia")
@@ -144,7 +146,7 @@ def refusal(root: Path) -> str:
     """The sentence refusing an install below *root* before it downloads, or "": on Windows, for a
     path the compiler cannot read."""
     try:
-        for path in (str(root), tempfile.gettempdir()):
+        for path in (str(root), tempfile.gettempdir(), sys.base_prefix):
             _readable(path)
     except RuntimeError as e:
         return str(e)
@@ -158,7 +160,8 @@ def _finish_windows(folder: Path) -> None:
     from localm import vc_runtime
     missing = vc_runtime.absent_from_system(folder / "torch" / "lib")
     if missing:
-        raise RuntimeError(f"{', '.join(missing)} (the Microsoft Visual C++ runtime) - {vc_runtime.install_hint()}")
+        raise RuntimeError(f"the Microsoft Visual C++ Redistributable is not installed ({', '.join(missing)}); "
+                           f"run '{vc_runtime.RERUN_HINT}', which offers to install it")
 
 
 def _finish_linux(folder: Path, say) -> None:
@@ -201,4 +204,5 @@ def finish(folder: Path, say) -> None:
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if done.returncode != 0:
         logger.debug("exllama import check failed: %s", done.stderr[-4000:])
-        raise RuntimeError(f"the installed packages do not load: {done.stderr.strip()[-600:]}")
+        reason = done.stderr.strip()[-600:] or f"the check ended with exit code {done.returncode}"
+        raise RuntimeError(f"the installed packages do not load: {reason}")

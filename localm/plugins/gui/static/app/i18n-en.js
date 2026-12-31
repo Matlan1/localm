@@ -6092,7 +6092,7 @@ export const I18N_EN = {
   "said.noChatTemplate": "This model's folder holds no chat template, so LocaLM can complete text with this model but not chat with it.",
   "said.needsNvidiaPc": "Needs Windows or Linux with an NVIDIA graphics card, which this computer does not have.",
   "said.needsX64": "Needs an x86-64 computer, which this one is not.",
-  "said.pathLetters": "The path of LocaLM's data folder or of the temporary folder has letters the ExLlama compiler cannot read: {path}.",
+  "said.pathLetters": "The path of LocaLM's data folder, of its Python or of the temporary folder has letters the ExLlama compiler cannot read: {path}.",
   "said.pathTooLong": "The path of LocaLM's data folder is too long for the files of this download on this Windows: {path}.",
   "said.cardTooOld": "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. The card in this PC is older.",
   "said.driverTooOld": "The ExLlama plugin needs NVIDIA driver {need} or newer. This PC has {have}.",

@@ -22,4 +22,5 @@ disk_bytes = 5627586159
 requirements = "requirements-windows-x64.txt"
 download_bytes = 2182680649
 disk_bytes = 3369694279
-longest_path = 173
+# Of the files a program opens; licence texts lie deeper.
+longest_path = 119
