@@ -588,3 +588,30 @@ class TestCallLLMEventSinkHidesFence:
         token_text = "".join(e["text"] for e in events if e["type"] == "token")
         assert '"name": "run_tests"' not in token_text
         assert "Now I'll run the tests" in token_text
+
+
+class TestSquareBracketWrappers:
+    """The [tool_call] and [TOOL_CALLS] forms parser.py runs are hidden too."""
+
+    _CALL = '{"name": "read_file", "args": {"path": "notes.txt"}}'
+    _LIST = '[{"name": "read_file", "arguments": {"path": "a]b}.txt"}}]'
+
+    @pytest.mark.parametrize("size", [1, 3, 5, 500])
+    @pytest.mark.parametrize("call", [
+        f"[tool_call]{_CALL}[/tool_call]",
+        f"[Tool_Call]\n{_CALL}\n[/Tool_Call]",
+        f"[tool_call]{_CALL}</tool_call>",
+        f"[TOOL_CALLS]{_LIST}",
+        f"[TOOL_CALLS] {_CALL}",
+        f"[TOOL_CALLS][tool_call]{_CALL}[/tool_call]",
+    ])
+    def test_the_call_is_hidden_and_the_prose_is_not(self, call, size):
+        text = f"I read it.\n{call}\nDone."
+        pieces = [text[i:i + size] for i in range(0, len(text), size)]
+        shown, _hidden = _hide(pieces, tool_names={"read_file"})
+        assert shown == "I read it.\n\nDone."
+
+    def test_a_marker_followed_by_prose_is_shown(self):
+        shown, _hidden = _hide(list("The [TOOL_CALLS] token starts a list."),
+                               tool_names={"read_file"})
+        assert shown == "The [TOOL_CALLS] token starts a list."

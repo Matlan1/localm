@@ -75,6 +75,18 @@ def _tagged_body_kind(buf: str) -> Optional[str]:
         return None
     return "native" if rest == _NATIVE_BODY else "json"
 
+def _json_end(buf: str, at: int) -> int:
+    """Where the JSON value that starts at *at* in *buf* ends, or -1 while it is
+    not whole."""
+    if buf.find("]", at) < 0 and buf.find("}", at) < 0:
+        return -1
+    try:
+        _value, end = json.JSONDecoder().raw_decode(buf, at)
+    except (ValueError, RecursionError):
+        return -1
+    return end
+
+
 def _other_format(fmt):
     """The format a reply may drift into from the session's *fmt*: the native
     one for a json session, json for a native one."""
@@ -90,7 +102,8 @@ def _call_progress(pending: str, fmt, tool_names) -> Optional[tuple[str, str]]:
     a call object that starts the reply in a Llama 3 session."""
     from localm.inference import tool_formats as tf
     other = _other_format(fmt)
-    tagged = "<tool_call" in pending or "<|tool_call" in pending
+    tagged = ("<tool_call" in pending or "<|tool_call" in pending
+              or "[tool_call]" in pending.lower())
     if fmt.name == tf.TOOL_FORMAT_LLAMA3_JSON and fmt.owns(pending):
         tagged = True
     native = "<function=" in pending
@@ -2094,10 +2107,17 @@ ws     ::= [ \t\n\r]*
         _high, low = self._compaction_bounds(window)
         return self._compact_to(low, window)
 
-    # Tool-call wrapper markers, canonical and mangled finetune variants
-    _TC_OPENERS = ("<tool_call", "<|tool_call")
+    # Tool-call wrapper markers, canonical and mangled finetune variants,
+    # matched in any letter case. "[tool_calls]" opens a call list that has no
+    # closer of its own.
+    _TC_OPENERS = ("<tool_call", "<|tool_call", "[tool_call]", "[tool_calls]")
 
-    _TC_CLOSERS = ("</tool_call>", "<tool_call|>", "<|/tool_call>", "<|tool_call|>")
+    _TC_CLOSERS = ("</tool_call>", "<tool_call|>", "<|/tool_call>", "<|tool_call|>",
+                   "[/tool_call]")
+
+    _TC_OPEN_RE = re.compile("|".join(map(re.escape, _TC_OPENERS)), re.IGNORECASE)
+    _TC_CLOSE_RE = re.compile("|".join(map(re.escape, _TC_CLOSERS)), re.IGNORECASE)
+    _TC_LIST_RE = re.compile(r"\[tool_calls\][ \t\r\n]*", re.IGNORECASE)
 
     # A fence-open LINE longer than this before its terminating newline arrives
     # is treated as not a real fence header, and the text is released.
@@ -2116,8 +2136,9 @@ ws     ::= [ \t\n\r]*
         GUI's live "token" events.
 
         Hides, unconditionally:
-          - canonical <tool_call>...</tool_call> and mangled <|tool_call>
-            marker dialects
+          - canonical <tool_call>...</tool_call>, mangled <|tool_call>
+            marker dialects and [tool_call]...[/tool_call]
+          - a [TOOL_CALLS] marker with the JSON list or object after it
           - an explicit ```tool_call / ```tool_code fence
 
         Hides, only when *tool_names* is given and a top-level key of the
@@ -2187,7 +2208,7 @@ ws     ::= [ \t\n\r]*
             as ordinary text."""
             max_keep = max(max(len(n) for n in openers), len(_FENCE)) - 1
             for k in range(min(max_keep, len(haystack)), 0, -1):
-                tail = haystack[-k:]
+                tail = haystack[-k:].lower()
                 if (any(needle.startswith(tail) for needle in openers)
                         or _FENCE.startswith(tail)):
                     return k
@@ -2336,7 +2357,8 @@ ws     ::= [ \t\n\r]*
                     trail = False
                     continue
                 if not in_call and fence_state is None and bare_state is None:
-                    tc_start, _ = _find_first(buf, cls._TC_OPENERS)
+                    opener = cls._TC_OPEN_RE.search(buf)
+                    tc_start = opener.start() if opener else -1
                     fence_start = buf.find(_FENCE)
                     bare = _bare_candidates(buf)
                     if bare is not None and all(
@@ -2452,10 +2474,33 @@ ws     ::= [ \t\n\r]*
                     continue
 
                 if in_call and call_mode == "tagged":
-                    kind = _tagged_body_kind(buf)
+                    listed = cls._TC_LIST_RE.match(buf)
+                    if listed:
+                        call_mode = "list"
+                        continue
+                    kind = "json" if buf.startswith("[") else _tagged_body_kind(buf)
                     if kind is None:
                         break
                     call_mode = kind
+                    continue
+
+                if in_call and call_mode == "list":
+                    at = cls._TC_LIST_RE.match(buf).end()
+                    head = buf[at:at + len("[tool_call]")].lower()
+                    if not head or "[tool_call]".startswith(head) and len(head) < len("[tool_call]"):
+                        break
+                    if head == "[tool_call]" or head[0] not in "[{":
+                        # The marker alone: what follows is read on its own.
+                        yield _out(buf[:at], head[0] in "<[")
+                        buf = buf[at:]
+                        in_call, call_mode = False, None
+                        continue
+                    end = _json_end(buf, at)
+                    if end < 0:
+                        break
+                    yield _out(buf[:end], True)
+                    buf = buf[end:]
+                    in_call, call_mode, trail = False, None, True
                     continue
 
                 if in_call and call_mode in ("native", "bare"):
@@ -2472,10 +2517,10 @@ ws     ::= [ \t\n\r]*
                 if in_call:
                     # Search past the opener so <|tool_call|> as an opener
                     # is not immediately matched as its own closer
-                    end, end_len = _find_first(buf, cls._TC_CLOSERS, 2)
-                    if end == -1:
+                    closed = cls._TC_CLOSE_RE.search(buf, 2)
+                    if closed is None:
                         break
-                    end += end_len
+                    end = closed.end()
                     yield _out(buf[:end], True)
                     buf = buf[end:]
                     in_call, call_mode, trail = False, None, True
