@@ -1553,8 +1553,9 @@ def test_while_the_owner_switches_such_a_session_waits_for_the_new_model(tmp_pat
         def ended(_seconds):
             active["name"] = "chosen"
             hs._switches_in_flight.clear()
-        from localm.plugins.coder.backends import http
-        monkeypatch.setattr(http.time, "sleep", ended)
+        from localm.plugins.coder.agent import session as agent_session
+        monkeypatch.setattr(agent_session.time, "sleep", ended)
+        assert session.agent.follow_loaded_model() is True
         assert _asks_for(session)[0] == "chosen"
         assert backend.model_changing() is None
         active["name"] = ""

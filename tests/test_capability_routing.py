@@ -1121,7 +1121,9 @@ class TestARequestThatFollowsTheModelInUse:
     def test_a_resident_model_it_names_stays_not_in_use(self, server, path):
         client, engines = server
         assert _ask(client, model="tooly").status_code == 200
-        assert engines["plain"].loaded and hs._active_model_name == "tooly"
+        engines["plain"].load()
+        engines["tooly"].answered = engines["plain"].answered = 0
+        assert hs._active_model_name == "tooly"
         r = self._follow(client, path)
         assert r.status_code == 200, r.text
         assert hs._active_model_name == "tooly"

@@ -676,11 +676,12 @@ class HTTPBackend(BaseLLMBackend):
     session_mode: Optional[str] = None
     # False: a localm server is asked to load nothing for this backend's requests.
     loads_models: bool = True
-    # Returns the name of the model a localm server has in use; every request asks for
-    # that one, and the backend's own model only while it returns nothing.
+    # Returns the name of the model a localm server has in use. Every request then names
+    # that one (the backend's own model while it returns nothing) and carries
+    # FOLLOW_MODEL_HEADER, so the server answers with the model in use.
     model_source: Optional[Callable[[], Optional[str]]] = None
-    # The model that choice is being changed to right now, or None; no request is made
-    # meanwhile.
+    # The model the server is making the active one right now, or None. The agent waits
+    # for that before a step (follow_loaded_model).
     model_changing: Optional[Callable[[], Optional[str]]] = None
     _ANTHROPIC_VERSION = "2023-06-01"
 
