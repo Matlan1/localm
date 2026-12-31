@@ -385,8 +385,9 @@ class _CollectionIndexing(_CollectionLeftOut):
         return list({str(f): f for f in out}.values())
 
     def _record_roots(self, paths: list, keys: KeyRun) -> bool:
-        """Persist the FOLDER roots among *paths*, under the name the collection has a
-        folder by (``keys.known_folder``). Returns True if anything new was recorded.
+        """Persist the FOLDER roots among *paths* but for ``keys.parts``, under the name the
+        collection has a folder by (``keys.known_folder``). Returns True if anything new was
+        recorded.
 
         Only directories are recorded. An individually added FILE is already
         tracked by its own ``docs`` entry, which ``resync`` re-checks directly.
@@ -414,7 +415,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 # Already skipped by _expand; logged rather than dropped silently.
                 _log.debug("rag: could not record %s as an index root: %s", p, e)
                 continue
-            if key not in roots:
+            if key not in roots and key not in keys.parts:
                 roots[key] = {"added": time.time()}
                 changed = True
         return changed
@@ -431,10 +432,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                           prepared: Optional[dict] = None,
                           key_files: bool = False, named_keys: Iterable[str] = (),
                           known_only: bool = False, sender: Optional[str] = None,
-                          limited: bool = False) -> dict:
+                          limited: bool = False, parts: Iterable[Path] = ()) -> dict:
         """The add_paths read-modify-write body. MUST run under
         _collection_lock(self.name) after a fresh _load() (see add_paths).
         *key_files*, *named_keys*, *known_only*, *sender*, *limited*: see ``add_paths``.
+        *parts*: those of *paths* that are walked without becoming a root of the collection.
 
         *prepared* is ``_prepare_model_reads``' answer: a file in it whose size
         and mtime are unchanged takes its hash and reading from there instead
@@ -460,6 +462,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         owner = by_owner(policy)
         keys = KeyRun(self, owner, key_files, named)
         keys.limited_to = sender if limited else None
+        keys.parts = {str(keys.known_folder(p)) for t, p in zip(typed, paths, strict=True) if t in parts}
         roots_changed = self._record_roots(paths, keys)
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         not_indexed: list = []
