@@ -45,7 +45,7 @@ def test_a_waiting_caller_says_so_once_and_takes_the_lock_when_it_is_free(other,
 
     monkeypatch.setattr(storekit, "take_process_lock", take)
     assert mc._acquire_update_lock("update", lambda: said.append(LINE)) == (True, "")
-    assert said == [LINE] and len(tries) == 3
+    assert said == [LINE, LINE] and len(tries) == 3
 
 
 def test_preparing_an_update_waits_and_then_goes_on(other, tmp_path, monkeypatch):
@@ -62,12 +62,17 @@ def test_preparing_an_update_waits_and_then_goes_on(other, tmp_path, monkeypatch
     monkeypatch.setattr(update_prepare, "_located", lambda r, f: "c")
     said: list = []
 
+    pauses = []
+
     def say(text):
         said.append(text)
-        other.release()
+        pauses.append(1)
+        if len(pauses) == 3:
+            other.release()
 
     done = update_prepare._prepare_comfyui(tmp_path, "u", {"label": "ComfyUI"}, say)
-    assert said == [LINE] and done["kind"] == "comfyui"
+    assert said == [LINE, "", ""], "said once, then only lines that are shown nowhere"
+    assert done["kind"] == "comfyui"
 
 
 def test_after_the_wait_a_comfyui_that_was_removed_is_left_alone(other, tmp_path, monkeypatch):

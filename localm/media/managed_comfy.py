@@ -242,13 +242,13 @@ def _acquire_update_lock(op: str = "update",
                          on_wait: Optional[Callable[[], None]] = None) -> tuple:
     """Take the managed-checkout lock for *op* ("update" or "remove"). Returns
     ``(True, "")`` or ``(False, <reason>)``. While another holds it: fails at
-    once without *on_wait*; with it, calls it once and waits until the lock is
-    free, with no time limit, so such a caller has to be one that can be ended.
+    once without *on_wait*; with it, waits until the lock is free, calling it
+    before the first pause and before every further one. The wait has no time
+    limit, so such a caller has to be one that can be ended.
     A lock that cannot be taken at all fails either way. The system drops the
     lock of a process that ends."""
     global _held_lock
     lock = _update_lock_path()
-    told = False
     while True:
         try:
             held = storekit.take_process_lock(lock, _lock_holder_pid)
@@ -259,9 +259,7 @@ def _acquire_update_lock(op: str = "update",
         if on_wait is None:
             return False, ("Another ComfyUI update or removal is already running. "
                            "Wait for it to finish, then try again.")
-        if not told:
-            on_wait()
-            told = True
+        on_wait()
         time.sleep(_LOCK_RETRY_S)
     _held_lock = held
     return True, ""

@@ -5,6 +5,7 @@ version, and stopping ends what preparing started."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -40,13 +41,16 @@ def prepare(update, *, uv, home, env, say, older=False):
         code, _last = run_child([sys.executable, "-c", child], cwd=update.root, env=env, say=say)
         raise mover.Refused(f"the child ended with {code}")
     if __HOW__ == "comfy":
-        code, _last = run_child([sys.executable, __CHILD__], cwd=update.root, env=env, say=say)
+        code, _last = run_child([__PYTHON__, __CHILD__], cwd=update.root, env=env, say=say,
+                                silence_s=__SILENCE__)
         raise mover.Refused(f"the child ended with {code}")
     disk.write_json(update.path / STEPS_FILE, __STEPS__)
     return __STEPS__
 """
 
 _REPO = str(Path(__file__).resolve().parents[1])
+#: The interpreter with this build's packages, taken before a test changes ``sys.executable``.
+_PYTHON = sys.executable
 
 #: The preparing of ComfyUI as this build does it, in the data folder of the update. It
 #: leaves its process id in ``child.pid``.
@@ -103,14 +107,15 @@ def _with_uv(update: Update) -> Update:
     return update
 
 
-def _unprepared(tmp_path, how: str) -> Update:
+def _unprepared(tmp_path, how: str, *, silence_s: float = 1800.0) -> Update:
     update = _with_uv(Update(tmp_path / "inst"))
     program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
     with open(program / "steps_update.py", "a", encoding="utf-8") as f:
         child = tmp_path / "waits_for_comfyui.py"
         child.write_text(_WAITS, encoding="utf-8")
         f.write(_PREPARE.replace("__HOW__", repr(how)).replace("__STEPS__", repr(_STEPS))
-                .replace("__CHILD__", repr(str(child))))
+                .replace("__CHILD__", repr(str(child)))
+                .replace("__PYTHON__", repr(_PYTHON)).replace("__SILENCE__", repr(silence_s)))
     return update
 
 
@@ -316,13 +321,12 @@ def test_the_notes_about_the_outcome_reach_the_window(tmp_path):
     _started(update)
 
 
-@pytest.fixture
-def holder(tmp_path):
-    """A live process that holds the ComfyUI lock of the data folder of the update at
-    ``tmp_path / "inst"``."""
-    home = tmp_path / "inst" / "home"
-    home.mkdir(parents=True)
-    proc = subprocess.Popen([sys.executable, "-c", _HOLDS], env={**os.environ, "LOCALM_HOME": str(home)},
+@contextlib.contextmanager
+def _holding(update: Update):
+    """A live process that holds the ComfyUI lock of the data folder of *update*."""
+    home = update.root / "home"
+    home.mkdir(exist_ok=True)
+    proc = subprocess.Popen([_PYTHON, "-c", _HOLDS], env={**os.environ, "LOCALM_HOME": str(home)},
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, **HIDDEN)
     try:
         assert proc.stdout is not None
@@ -340,22 +344,25 @@ def _waiting_child(update: Update, limit_s: float = 60.0) -> int:
     return int(pid.read_text())
 
 
-def test_the_wait_for_comfyui_ends_by_itself_where_nobody_can_stop_it(tmp_path, holder):
-    update = _unprepared(tmp_path, "comfy")
+def test_the_wait_for_comfyui_ends_by_itself_where_nobody_can_stop_it(tmp_path):
+    """The waiting process says its sentence once and is not ended as silent, though the
+    limit for that is far below the time it waits."""
+    update = _unprepared(tmp_path, "comfy", silence_s=6.0)
     program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
     with open(program / "applier.py", "a", encoding="utf-8") as f:
-        f.write("\nUNSEEN_S = 8.0\n")
-    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
-    (_, err), = _end(proc)
-    assert proc.returncode == 1, err
-    assert update.is_old(), err
-    assert "preparing it did not end within" in update.result()["note"]
-    assert "Waiting for another ComfyUI update or removal to finish..." in err
-    assert procs.started_at(_waiting_child(update)) is None, "the waiting process still runs"
-    assert holder.poll() is None, "the holder of the lock was ended"
+        f.write("\nUNSEEN_S = 15.0\n")
+    with _holding(update) as holder:
+        proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+        (_, err), = _end(proc)
+        assert proc.returncode == 1, err
+        assert update.is_old(), err
+        assert "preparing it did not end within" in update.result()["note"]
+        assert err.count("Waiting for another ComfyUI update or removal to finish...") == 1, err
+        assert procs.started_at(_waiting_child(update)) is None, "the waiting process still runs"
+        assert holder.poll() is None, "the holder of the lock was ended"
 
 
-def test_closing_the_window_ends_the_wait_for_comfyui(tmp_path, holder, monkeypatch):
+def test_closing_the_window_ends_the_wait_for_comfyui(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "executable", getattr(sys, "_base_executable", sys.executable))
     update = _unprepared(tmp_path, "comfy")
     log = tmp_path / "window.log"
@@ -363,32 +370,42 @@ def test_closing_the_window_ends_the_wait_for_comfyui(tmp_path, holder, monkeypa
     (program / "window_tk.py").write_text(
         _CLOSED_BY_HAND.replace("LOG", repr(str(log)))
         .replace('"Updating the CHILD "', '"Waiting for another ComfyUI "'), encoding="utf-8")
-    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
-    (_, err), = _end(proc)
-    assert proc.returncode == 1, err
-    assert update.result()["note"] == f"The update to 2 was not started: {applier.STOPPED}"
-    assert procs.started_at(_waiting_child(update)) is None, "the waiting process still runs"
-    assert holder.poll() is None, "the holder of the lock was ended"
+    with _holding(update) as holder:
+        proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+        (_, err), = _end(proc)
+        assert proc.returncode == 1, err
+        assert update.result()["note"] == f"The update to 2 was not started: {applier.STOPPED}"
+        assert procs.started_at(_waiting_child(update)) is None, "the waiting process still runs"
+        assert holder.poll() is None, "the holder of the lock was ended"
 
 
-def test_ending_the_update_command_ends_the_wait_for_comfyui(tmp_path, holder):
-    """Ctrl+C at a terminal ends the ``localm update`` that waits."""
+@pytest.mark.parametrize("given_up", [False, True])
+def test_the_wait_for_comfyui_ends_with_the_update_command(tmp_path, given_up):
+    """Ctrl+C ends the ``localm update`` that waits, and the wait with it. A command that
+    gave up by itself stops nothing: the wait then ends where nobody can see it."""
     update = _unprepared(tmp_path, "comfy")
     program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
     with open(program / "applier.py", "a", encoding="utf-8") as f:
         f.write("\ndef _at_terminal():\n    return True\n")
-    proc = update.apply()
-    waiting = update.waiter()
-    try:
-        child = _waiting_child(update)
-        time.sleep(2.0)
-        assert proc.poll() is None, "the update ended while the command still waited"
-        waiting.kill()
-        (_, err), _ = _end(proc, waiting)
-    finally:
-        if waiting.poll() is None:
+        if given_up:
+            f.write("GIVES_UP_S = 0.0\nUNSEEN_S = 15.0\n")
+    with _holding(update) as holder:
+        proc = update.apply()
+        waiting = update.waiter()
+        try:
+            child = _waiting_child(update)
+            time.sleep(2.0)
+            assert proc.poll() is None, "the update ended while the command still waited"
             waiting.kill()
-    assert proc.returncode == 1, err
-    assert update.result()["note"] == f"The update to 2 was not started: {applier.STOPPED}"
-    assert procs.started_at(child) is None, "the waiting process still runs"
-    assert holder.poll() is None, "the holder of the lock was ended"
+            (_, err), _ = _end(proc, waiting)
+        finally:
+            if waiting.poll() is None:
+                waiting.kill()
+        assert proc.returncode == 1, err
+        note = update.result()["note"]
+        if given_up:
+            assert "preparing it did not end within" in note
+        else:
+            assert note == f"The update to 2 was not started: {applier.STOPPED}"
+        assert procs.started_at(child) is None, "the waiting process still runs"
+        assert holder.poll() is None, "the holder of the lock was ended"

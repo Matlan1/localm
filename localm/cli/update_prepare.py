@@ -288,23 +288,25 @@ def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> Option
     folder = mc.managed_comfy_paths().root
     waited: list = []
 
-    def wait_begins() -> None:
+    def while_waiting() -> None:
+        # An empty line is shown nowhere; it keeps this process from being ended
+        # as silent (steps_update.run_child).
+        say("" if waited else "Waiting for another ComfyUI update or removal to finish...")
         waited.append(True)
-        say("Waiting for another ComfyUI update or removal to finish...")
 
     # The update is stopped by ending this process (applier._end_preparing).
-    acquired, busy = mc._acquire_update_lock("update", wait_begins)
+    acquired, busy = mc._acquire_update_lock("update", while_waiting)
     if not acquired:
         raise PrepareFailed(str(busy))
     try:
+        why = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
+        if why:
+            raise PrepareFailed(f"the managed ComfyUI cannot be updated now: {why}")
         if waited:
             # The other job may have updated or removed ComfyUI.
             from localm import updater_components as uc
             if not uc.plan_comfy(Path(__file__).resolve().parents[2])["update"]:
                 return None
-        why = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
-        if why:
-            raise PrepareFailed(f"the managed ComfyUI cannot be updated now: {why}")
         steps.sweep(folder)
         job.own_part(root, update_id, folder)
         prepared = mcu.prepare(steps.Place(folder, update_id), folder, repo=mcu.COMFYUI_REPO,
