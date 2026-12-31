@@ -2339,7 +2339,6 @@ ws     ::= [ \t\n\r]*
         # For the native call being hidden: how much of it _native_end has read,
         # and where it ended while a "</tool_call>" may still follow it.
         native_seen = {"upto": 0, "tail": -1, "final": False}
-        list_head = 0          # where the JSON after a "[tool_calls]" marker starts
         for piece in itertools.chain(pieces, (None,)):
             if piece is None:
                 native_seen.update(upto=0, final=True)
@@ -2477,7 +2476,7 @@ ws     ::= [ \t\n\r]*
                 if in_call and call_mode == "tagged":
                     listed = cls._TC_LIST_RE.match(buf)
                     if listed:
-                        call_mode, list_head = "list", listed.end()
+                        call_mode = "list"
                         continue
                     kind = "json" if buf.startswith("[") else _tagged_body_kind(buf)
                     if kind is None:
@@ -2486,7 +2485,9 @@ ws     ::= [ \t\n\r]*
                     continue
 
                 if in_call and call_mode == "list":
-                    at = list_head
+                    # Matched again: white space after the marker may arrive late.
+                    listed = cls._TC_LIST_RE.match(buf)
+                    at = listed.end() if listed else 0
                     head = buf[at:at + len("[tool_call]")].lower()
                     if not head or "[tool_call]".startswith(head) and len(head) < len("[tool_call]"):
                         break
