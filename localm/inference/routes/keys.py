@@ -53,6 +53,19 @@ def _change_of(body: dict) -> dict:
         wanted["name"] = name
     if "memory" in body:
         wanted["memory"] = _memory_word(body)
+    if "fs_access" in body:
+        if body["fs_access"] not in ("none", "host"):
+            raise HTTPException(400, "'fs_access' must be 'none' or 'host'")
+        wanted["fs_access"] = body["fs_access"]
+    if "rag_roots" in body:
+        roots = body["rag_roots"]
+        if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
+            raise HTTPException(400, "'rag_roots' must be a list of folder paths")
+        wanted["rag_roots"] = roots
+    if "owner_provider_keys" in body:
+        if not isinstance(body["owner_provider_keys"], bool):
+            raise HTTPException(400, "'owner_provider_keys' must be true or false")
+        wanted["owner_provider_keys"] = body["owner_provider_keys"]
     if "scopes" in body:
         if not isinstance(held, list) or not all(isinstance(s, str) for s in held):
             raise HTTPException(400, "'scopes' must be a list of scope strings")
@@ -71,7 +84,8 @@ def _change_of(body: dict) -> dict:
             raise HTTPException(400, "'expires_in' is too large") from e
     if not body or len(wanted) != len(body):
         raise HTTPException(400, 'The body must be {"chat": true} or {"chat": false}, or hold '
-                                 "'name', 'scopes', 'memory', and 'expires_in' or \"expires\": null")
+                                 "'name', 'scopes', 'memory', 'fs_access', 'rag_roots', "
+                                 "'owner_provider_keys', and 'expires_in' or \"expires\": null")
     return wanted
 
 
@@ -304,11 +318,14 @@ def register(app: FastAPI, ctx) -> None:
     async def change_key_ep(key_id: str, request: Request, body: dict):
         """Let a named key chat, or stop it (``{"chat": true}`` or ``{"chat": false}``),
         or change its ``name``, its ``memory`` (``"own"``, or ``"owner"`` for the owner's), its ``scopes`` (the whole list; with ``scopes_before``
-        only when it still holds just those) and its expiry
+        only when it still holds just those), its reach to the files of this computer
+        (``fs_access``, ``"none"`` or ``"host"``), its folders for Knowledge (``rag_roots``, a
+        list, ``[]`` for the general rule), its use of the owner's Claude and OpenAI keys
+        (``owner_provider_keys``) and its expiry
         (``expires_in`` seconds from now, or ``"expires": null`` for never), each alone
         or together. Owner or admin only. Counts from the key's next request on, in
         browsers that are signed in with it too. When it loses a scope other than
-        ``chat``, what runs under it ends. Returns ``{"id", "scopes", "can_chat"}``, for
+        ``chat`` or reaches less than before, what runs under it ends. Returns ``{"id", "scopes", "can_chat"}``, for
         a change also ``name`` and ``expires``, and ``warnings`` when something could
         not be saved. 400 for any other body, for an unknown new scope and for stopping
         the chat of a key that holds ``admin``, 403 for a privileged new scope from

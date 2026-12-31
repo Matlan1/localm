@@ -217,6 +217,8 @@ An API key can be limited to folders of its own:
 localm key create dashboard --scope rag --rag-root /srv/docs/manuals --rag-root /srv/docs/public
 ```
 
+On the page this is **Folders for Knowledge** under **Settings > Security > Keys & devices**, also for a key that exists.
+
 These folders replace the rule above for that key. The key then:
 
 - can index only from these folders,

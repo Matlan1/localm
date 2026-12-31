@@ -487,7 +487,7 @@ def key_list():
               default=False,
               help="Let this key's coder sessions and jobs use your Claude and "
                    "OpenAI keys, billed to you, when its holder has not saved one. "
-                   "Off by default; cannot be changed later.")
+                   "Off by default.")
 @click.option("--memory", type=click.Choice(["own", "owner"]), default="own", show_default=True,
               help="Whose memory it uses: its own, or yours (for your own phone or second computer).")
 def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
@@ -638,18 +638,29 @@ def key_chat(key_id, switch):
                    "config:write, coder:full) that it does not have yet.")
 @click.option("--memory", type=click.Choice(["own", "owner"]), default=None,
               help="Whose memory it uses: its own, or yours.")
-def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged, memory):
-    """Change the name, the scopes, the expiry or the memory of a named key (IDs: 'localm key list').
+@click.option("--fs-access", "fs_access", type=click.Choice(["none", "host"]), default=None,
+              help="Whether it may use the files on this computer: none, or host for all.")
+@click.option("--rag-root", "rag_roots", multiple=True,
+              help="A folder for Knowledge (repeatable). The folders given replace the ones it has.")
+@click.option("--general-folders", is_flag=True, default=False,
+              help="No folders of its own for Knowledge: the general rule counts.")
+@click.option("--allow-owner-provider-keys/--no-owner-provider-keys", "owner_provider_keys", default=None,
+              help="Whether its coder sessions and jobs may use your Claude and OpenAI keys.")
+def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged, memory,
+               fs_access, rag_roots, general_folders, owner_provider_keys):
+    """Change a named key (IDs: 'localm key list').
 
     What is not given stays. A phone or browser that is signed in with the key does not
-    have to sign in again. When the key loses a scope other than chat, what runs under it
-    ends."""
+    have to sign in again. When the key loses a scope other than chat or reaches less than
+    before, what runs under it ends."""
     from localm import auth
     from localm.config import ConfigUnreadable
     from rich.markup import escape
 
     if expires_in is not None and never_expires:
         raise click.UsageError("Give --expires-in or --never-expires, not both.")
+    if rag_roots and general_folders:
+        raise click.UsageError("Give --rag-root or --general-folders, not both.")
     wanted: dict = {}
     if name is not None:
         wanted["name"] = name
@@ -657,12 +668,18 @@ def key_change(key_id, name, scopes, expires_in, never_expires, allow_privileged
         wanted["scopes"] = list(scopes)
     if memory is not None:
         wanted["memory"] = memory
+    if fs_access is not None:
+        wanted["fs_access"] = fs_access
+    if rag_roots or general_folders:
+        wanted["rag_roots"] = list(rag_roots)
+    if owner_provider_keys is not None:
+        wanted["owner_provider_keys"] = owner_provider_keys
     if never_expires:
         wanted["expires"] = None
     elif expires_in is not None:
         wanted["expires"] = time.time() + expires_in
     if not wanted:
-        raise click.UsageError("Give --name, --scope, --expires-in, --never-expires or --memory.")
+        raise click.UsageError("Give at least one thing to change (localm key change --help).")
     try:
         from localm.plugins.engine import PluginManager
         plugin_scopes = PluginManager(None).installed_scopes()

@@ -1183,7 +1183,7 @@ Scope: `keys:admin`.
 |---|---|
 | `GET /v1/keys` | Lists the keys, never their values |
 | `POST /v1/keys` | Makes a key |
-| `PATCH /v1/keys/{key_id}` | Lets a key chat with `{"chat": true}`, or stops it with `false`. Or changes its `name`, its `scopes` (the whole list; with `scopes_before` only if it still holds just those) and its expiry (`expires_in` seconds, or `"expires": null` for never), or whose `memory` it uses. When it loses a scope other than `chat`, what runs under it ends. Owner or `admin` only. |
+| `PATCH /v1/keys/{key_id}` | Lets a key chat with `{"chat": true}`, or stops it with `false`. Or changes its `name`, its `scopes` (the whole list; with `scopes_before` only if it still holds just those) and its expiry (`expires_in` seconds, or `"expires": null` for never), or whose `memory` it uses, or `fs_access`, `rag_roots` (`[]` for the general rule) and `owner_provider_keys`. When it loses a scope other than `chat` or reaches less than before, what runs under it ends. Owner or `admin` only. |
 | `DELETE /v1/keys/{key_id}` | Removes a key. With `?forget=true` also what its own memory holds. |
 | `GET /v1/keys/{key_id}/memory` | How many `entries` the key's own memory holds. Owner or `admin` only. |
 | `DELETE /v1/keys/{key_id}/memory` | Deletes them for good. Owner or `admin` only. |

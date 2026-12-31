@@ -189,7 +189,7 @@ Some features read or write files by their own rules:
 ### Your Claude and OpenAI keys
 
 Only you can use the Claude and OpenAI keys you saved. To let another key spend them, also one with `admin`, tick **May use my Claude
-and OpenAI keys** when you create it, or add `--allow-owner-provider-keys`. This cannot be changed later.
+and OpenAI keys** for that key, or use `--allow-owner-provider-keys` with `localm key create` or `localm key change`.
 
 - People with their own LocaLM key can save their own Claude or OpenAI key on the Coder page. It is used only for their work, before
   yours, and is deleted when their LocaLM key ends. If that fails, LocaLM says so.
