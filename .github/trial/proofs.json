@@ -1,0 +1,182 @@
+{
+ "tests": [
+  "tests/plugins/coder/test_bats_and_pester_output.py",
+  "tests/plugins/coder/test_test_tool_table.py",
+  "tests/plugins/coder/test_language_table.py",
+  "tests/plugins/coder/test_tests_in_every_language.py",
+  "tests/plugins/coder/test_coder_starts_in_any_project.py",
+  "tests/plugins/coder/test_shell_and_powershell_known.py",
+  "tests/plugins/coder/test_coder_doctor.py",
+  "tests/plugins/coder/test_compile_check.py",
+  "tests/plugins/coder/test_empty_test_runs.py",
+  "tests/plugins/coder/test_failed_tests_by_name.py",
+  "tests/plugins/coder/test_failure_by_name.py",
+  "tests/plugins/coder/test_failure_report.py",
+  "tests/plugins/coder/test_files_without_an_ending.py",
+  "tests/plugins/coder/test_goal_loop.py",
+  "tests/plugins/coder/test_no_false_green.py",
+  "tests/plugins/coder/test_php_and_ruby_projects.py",
+  "tests/plugins/coder/test_php_and_ruby_runs.py",
+  "tests/plugins/coder/test_pre_done_fix_rounds.py",
+  "tests/plugins/coder/test_project_checks.py",
+  "tests/plugins/coder/test_real_test_tools.py",
+  "tests/plugins/coder/test_run_only_the_failed_tests.py",
+  "tests/plugins/coder/test_seen_test_runs.py",
+  "tests/plugins/coder/test_versions_and_package_managers.py",
+  "tests/plugins/coder/test_project_linters.py",
+  "tests/plugins/coder/test_what_a_test_run_proves.py",
+  "tests/plugins/coder/test_run_end.py",
+  "tests/plugins/coder/test_background_shell.py",
+  "tests/plugins/coder/test_command_output_encoding.py",
+  "tests/plugins/coder/test_step_outcomes.py",
+  "tests/plugins/coder/test_coder_languages.py",
+  "tests/test_coder_patterns_stay_fast.py",
+  "tests/test_coder_reads_output_once.py",
+  "tests/test_coder_reads_marks_once.py"
+ ],
+ "proofs": [
+  {
+   "name": "wrapped pester",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/testresults.py",
+     "old": "return \"pester\" if call and call.runner == \"pester\" and not call.asks_only else None",
+     "new": "return None"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "background pester",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/tools/shell.py",
+     "old": "if st[\"result\"][\"exit_code\"] == 0 and judged_by(command)",
+     "new": "if False and judged_by(command)"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "script files are recorded",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/session_tests.py",
+     "old": "for ending in lang.used_in(\"reminded\") or lang.endings}",
+     "new": "for ending in lang.used_in(\"reminded\")}"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "-Path is a target",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/testcalls.py",
+     "old": "if call.runner == \"pester\":          #",
+     "new": "if call.runner == \"no\":          #"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "bats needs its plan line",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/failure_report.py",
+     "old": "lines if any(map(_BATS_PLAN.match, lines)) else ()",
+     "new": "lines"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "pester 3 commas",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/shown_tests.py",
+     "old": "line = _PESTER_FIELD.sub(\", \", line) if",
+     "new": "line = line if"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "whole file failure named",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/failure_report.py",
+     "old": "| failed(?: with:)?)$",
+     "new": ")$"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "broken container",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/testresults.py",
+     "old": " or _PESTER_BROKEN.search(text):",
+     "new": ":"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "pester takes no other endings",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/session_tests.py",
+     "old": "if not tool.only_runs for ending",
+     "new": "for ending"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "bats count",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/testresults.py",
+     "old": "if program == \"bats\" and (\"--count\" in words",
+     "new": "if program == \"batz\" and (\"--count\" in words"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  },
+  {
+   "name": "no runner yet",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/doctor.py",
+     "old": "test_tools and starts(known[lang.name]):",
+     "new": "test_tools:"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_output.py"
+   ]
+  }
+ ]
+}
