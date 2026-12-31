@@ -5270,13 +5270,13 @@ class LlamaCpp:
         return bool(api.llama_memory_seq_rm(mem, seq, keep, -1))
 
     def _window_reaches(self, mem, seq: int, keep: int) -> bool:
-        """Whether the cache of sequence *seq* holds every position a sliding
-        window of the model's size can read when position *keep* is decoded
-        next. llama.cpp before b13791 leaves the positions outside the window
-        out of a copied state and gives their cells to other sequences. True
-        without a sliding window, with recurrent layers (not asked: their first
-        held position is that of the recurrent state), and when the runtime
-        cannot say. A False is logged at INFO. Never raises."""
+        """Whether the cache of sequence *seq* holds every position the model's
+        sliding window can read when position *keep* is decoded next. llama.cpp
+        before b13791 leaves the positions outside the window out of a copied
+        state and gives their cells to other sequences. True without a sliding
+        window, with recurrent layers (not asked: their first held position is
+        that of the recurrent state), and when the runtime cannot say. A False
+        is logged at INFO. Never raises."""
         from localm.debuglog import logger
         model = self._model_ptr
         try:
@@ -5286,10 +5286,12 @@ class LlamaCpp:
             if window <= 0 or self._model_has_recurrent_layers() is True:
                 return True
             held_from = int(api.llama_memory_seq_pos_min(mem, seq))
+            blocks = (api.llama_model_meta_val_str(model, "general.architecture")
+                      in api.BLOCK_WINDOW_ARCHITECTURES)
         except Exception as exc:
             logger.info("gguf cache: reading the sliding window raised %s", type(exc).__name__)
             return True
-        first = max(0, keep - window + 1)
+        first = keep // window * window if blocks else max(0, keep - window + 1)
         if held_from <= first:
             return True
         logger.info("gguf cache: sequence %d holds the window's positions from %d on, going "

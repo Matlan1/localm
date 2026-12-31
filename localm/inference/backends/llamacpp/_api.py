@@ -1624,6 +1624,11 @@ def llama_memory_seq_rm(
     return bool(fn(mem, seq_id, p0, p1))
 
 
+# Models whose sliding window is the block of llama_model_n_swa positions the current
+# one lies in, not the positions before it (LLAMA_SWA_TYPE_CHUNKED in llama.cpp).
+BLOCK_WINDOW_ARCHITECTURES = frozenset({"llama4"})
+
+
 def has_window_api() -> bool:
     """True when this llama.cpp build exports ``llama_model_n_swa`` and
     ``llama_memory_seq_pos_min``."""
