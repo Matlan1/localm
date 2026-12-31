@@ -2243,7 +2243,9 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
     if not p.is_dir():
         return ToolResult.error(f"Not a directory: {p}")
 
-    there = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+    children = list(p.iterdir())
+    far = [e.name for e in children if _data_guard.is_far_link(e, cwd)]
+    there = sorted((e for e in children if e.name not in far), key=lambda e: (e.is_file(), e.name.lower()))
     there = [e for e in there if not _in_data(_allowed, cwd, e)]
     entries = [e for e in there if not _outside(_allowed, cwd, e, e.is_dir())]
     lines = []
@@ -2259,7 +2261,7 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
     output = f"{rel}/\n" + "\n".join(lines)
     if len(entries) > 200:
         output += f"\n  ... ({len(entries) - 200} more entries)"
-    output += _outside_note(len(there) - len(entries)) + _data_note(_allowed, p)
+    output += _outside_note(len(there) - len(entries)) + _data_note(_allowed, p) + _data_guard.far_note(far)
     return ToolResult.success(output, summary=f"{rel}/ - {len(entries)} entries")
 
 
@@ -2291,6 +2293,7 @@ def tool_tree(
     limit_hit = False
     cwd_resolved = cwd.resolve()
     escaped: list[str] = []
+    far: list[str] = []
 
     def _inside(entry: Path) -> bool:
         """Whether *entry* resolves to a location still inside the project root.
@@ -2324,7 +2327,9 @@ def tool_tree(
         for e in entries:
             if _in_data(_allowed, cwd, e):
                 continue
-            if not _inside(e):
+            if _data_guard.is_far_link(e, cwd):
+                far.append(e.relative_to(root).as_posix())
+            elif not _inside(e):
                 escaped.append(e.name)
             elif _outside(_allowed, cwd, e, e.is_dir()):
                 left_out += 1
@@ -2363,7 +2368,7 @@ def tool_tree(
             f"link outside the project root and were not followed: {shown})"
         )
     return ToolResult.success(
-        "\n".join(lines) + _outside_note(left_out) + _data_note(_allowed, root),
+        "\n".join(lines) + _outside_note(left_out) + _data_note(_allowed, root) + _data_guard.far_note(far),
         summary=f"tree {rel}/ ({total} files)",
     )
 
@@ -2513,14 +2518,14 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
             or not Path(place).is_relative_to(cwd_resolved)):
         return ToolResult.error(f"'{pattern}' resolves outside the working directory '{cwd_resolved}'. "
                                 "All file operations must stay within the project root.")
-    full_pattern = str(base / pattern) if not Path(pattern).is_absolute() else pattern
+    far: set[str] = set()
     try:
-        matches = set(_glob.glob(full_pattern, recursive=True))
+        matches = set(_data_guard.near_glob(base, pattern, cwd, far))
         # Bare filename patterns match only the top level, so subdirectories are
         # searched as well.
         if not Path(pattern).is_absolute() and "/" not in pattern \
                 and "\\" not in pattern and "**" not in pattern:
-            matches |= set(_glob.glob(str(base / "**" / pattern), recursive=True))
+            matches |= set(_data_guard.near_glob(base, "**/" + pattern, cwd, far))
         matches = sorted(matches)
     except Exception as e:
         return ToolResult.error(str(e))
@@ -2529,7 +2534,7 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
     there = [m for m in matches if not _in_data(_allowed, cwd, Path(m))
              and Path(m).resolve().is_relative_to(cwd_resolved)]
     matches = [m for m in there if not _outside(_allowed, cwd, Path(m), _os_path.isdir(m))]
-    note = _outside_note(len(there) - len(matches)) + _data_note(_allowed, base)
+    note = _outside_note(len(there) - len(matches)) + _data_note(_allowed, base) + _data_guard.far_note(far)
 
     if not matches:
         return ToolResult.success("No files matched." + note, summary="0 matches", outcome=NOTHING)
@@ -2716,7 +2721,9 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     if not base.exists() and not (
             _overlay is not None and list(_overlay.new_files(base, file_glob))):
         return ToolResult.error(f"Path not found: {base}")
-    candidates = sorted(base.glob(file_glob)) if base.is_dir() else [base]
+    far: set[str] = set()
+    candidates = (sorted(Path(m) for m in _data_guard.near_glob(base, file_glob, cwd, far, like_pathlib=True))
+                  if base.is_dir() else [base])
 
     try:
         rx = _compile_model_pattern(pattern, _model_regex_flags(ignore_case=True))
@@ -2863,7 +2870,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
                        "(raise with max_file_bytes=)")
     if reasons:
         skipped_note = ("\n[not searched: " + "; ".join(reasons) + "]")
-    skipped_note += _outside_note(left_out) + _data_note(_allowed, base)
+    skipped_note += _outside_note(left_out) + _data_note(_allowed, base) + _data_guard.far_note(far)
 
     if not results:
         msg = f"No matches for '{pattern}'"
@@ -2969,8 +2976,9 @@ def tool_search_replace(
     # project root, so matches are filtered back inside cwd before anything on disk
     # is touched.
     cwd_resolved = cwd.resolve()
+    far: set[str] = set()
     candidates = sorted(
-        p for p in cwd.glob(glob)
+        p for p in map(Path, _data_guard.near_glob(cwd, glob, cwd, far, like_pathlib=True))
         if p.is_file() and p.resolve().is_relative_to(cwd_resolved)
     )
     if _overlay is not None:
@@ -3083,7 +3091,7 @@ def tool_search_replace(
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
-    unreadable_note = _outside_note(there - len(candidates)) + _data_note(_allowed, cwd)
+    unreadable_note = _outside_note(there - len(candidates)) + _data_note(_allowed, cwd) + _data_guard.far_note(far)
     if unreadable:
         shown = ", ".join(unreadable[:20])
         if len(unreadable) > 20:

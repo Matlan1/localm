@@ -32,11 +32,15 @@ the shell half.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
+import fnmatch
 import ntpath
 import os
+import re
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from localm.models_folder import SECRET_ENTRIES
 
@@ -385,6 +389,133 @@ class _NearPath(type(Path())):
 
     def resolve(self, strict: bool = False):
         return super().resolve(strict) if self._is_near() else self.absolute()
+
+
+#: Where a person who said no to a project's links gives a yes.
+YES_IS_GIVEN = "the yes is given on the hooks card of the page, or with --trust-hooks"
+
+# Set during a tool call of a session: called with a name and the shares nobody was asked about, it asks
+# where somebody can be asked and gives back those that may be opened, in lower case.
+_ASKER: contextvars.ContextVar[Optional[Callable[..., frozenset]]] = contextvars.ContextVar("coder_share_asker", default=None)
+
+
+@contextlib.contextmanager
+def asking(ask: Callable[..., frozenset]):
+    """Let what is opened within the block ask with *ask* (_ASKER)."""
+    token = _ASKER.set(ask)
+    try:
+        yield
+    finally:
+        _ASKER.reset(token)
+
+
+def far_share(path, root, ask: bool = True) -> Optional[str]:
+    """The share that *path*, of the project at *root*, leads to through a link and may not be opened on;
+    None when it may be: no link on the way leads to another computer, the share is one the person said yes
+    to, or *path* does not lie in *root*. Only links are read. With *ask*, a share nobody was asked about is
+    asked about where a tool call set an asker (:func:`asking`)."""
+    full = os.path.join(str(root), str(path))
+    if not os.path.normcase(os.path.abspath(full)).startswith(os.path.join(os.path.normcase(os.path.abspath(root)), "")):
+        return None
+    try:
+        away = follow_links(full, str(root), allowed_shares(full))[1]
+    except (OSError, ValueError):
+        return None
+    share = share_of(away or "")
+    if not share or share.startswith(("\\\\.\\", "\\\\?\\")):
+        return None
+    asker = _ASKER.get()
+    if ask and asker is not None:
+        name = os.path.relpath(os.path.abspath(full), os.path.abspath(root)).replace(os.sep, "/")
+        if share.lower() in asker(name, [share], include=False):
+            return None
+    return share
+
+
+def is_far_link(path, root, ask: bool = True) -> bool:
+    """Whether the folder entry *path* is itself a link that :func:`far_share` refuses."""
+    return _is_link(str(path)) and far_share(path, root, ask) is not None
+
+
+def far_note(names: Iterable[str]) -> str:
+    """The sentence that says which links of *names* were left out, "" for none."""
+    names = sorted(set(names))
+    if not names:
+        return ""
+    shown = ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
+    return (f"\n[Left out, because {'they are links' if len(names) > 1 else 'it is a link'} to another computer: {shown}; "
+            f"{YES_IS_GIVEN}.]")
+
+
+def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False) -> list[str]:
+    """The paths *pattern* matches below the folder *base*, a relative pattern with ``*``, ``?``, ``[...]``
+    and ``**``, looking into no link of the project at *root* that :func:`far_share` refuses; each such link
+    is added to *refused*. As ``glob.glob(..., recursive=True)`` matches; with *like_pathlib* as
+    ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder."""
+    if os.path.isabs(pattern):
+        parts = list(Path(pattern).parts)
+        base, pattern = parts[0], os.sep.join(parts[1:])
+    found: list[str] = []
+
+    def note(path: str) -> None:
+        refused.add(os.path.relpath(path, str(root)).replace(os.sep, "/"))
+
+    def away(path: str) -> bool:
+        if not is_far_link(path, root):
+            return False
+        note(path)
+        return True
+
+    def entries(folder: str) -> list[os.DirEntry]:
+        try:
+            with os.scandir(folder) as listing:
+                return list(listing)
+        except OSError:
+            return []
+
+    def linked_away(entry: os.DirEntry) -> bool:
+        return (entry.is_symlink() or entry.is_junction()) and away(entry.path)
+
+    def is_folder(entry: os.DirEntry) -> bool:
+        try:
+            return entry.is_dir()
+        except OSError:
+            return False
+
+    def step(folder: str, left: list[str]) -> None:
+        if not left:
+            found.append(folder)
+            return
+        part, rest = left[0], left[1:]
+        if part == "":
+            if os.path.isdir(folder):
+                step(os.path.join(folder, ""), rest)
+        elif part == "**":
+            step(folder, rest)
+            for entry in entries(folder):
+                if (not like_pathlib and entry.name.startswith(".")) or linked_away(entry):
+                    continue
+                if is_folder(entry) and not (like_pathlib and entry.is_symlink()):
+                    step(entry.path, left)
+                elif not rest and not like_pathlib:
+                    found.append(entry.path)
+        elif any(char in part for char in "*?["):
+            hidden = like_pathlib or part.startswith(".")
+            for entry in entries(folder):
+                if (not hidden and entry.name.startswith(".")) or not fnmatch.fnmatch(entry.name, part) or linked_away(entry):
+                    continue
+                if not rest or is_folder(entry):
+                    step(entry.path, rest)
+        else:
+            child = os.path.join(folder, part)
+            if not away(child) and os.path.lexists(child):
+                step(child, rest)
+
+    if far_share(base, root) is not None:
+        note(str(base))
+    elif os.path.isdir(base):
+        step(str(base), [part for part in re.split(r"[\\/]", str(pattern))])
+    return found
 
 
 def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:

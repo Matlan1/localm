@@ -17,6 +17,8 @@ from localm.pathsafe import is_unc_or_device_path
 
 from localm import textfile
 
+from .data_guard import far_share
+
 
 _NO_NEWLINE_MARKER = "\\ No newline at end of file\n"
 
@@ -73,6 +75,8 @@ def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
     """
     if not path_arg:
         return "", True
+    if far_share(cwd / path_arg, cwd, ask=False) is not None:
+        return "", False
     abs_path = (cwd / path_arg).resolve()
     if not abs_path.is_file():
         return "", True                    # a new file: an honest empty

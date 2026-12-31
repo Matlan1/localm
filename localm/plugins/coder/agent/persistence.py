@@ -20,6 +20,7 @@ from localm.storekit import atomic_write, replace_file
 from localm import textfile
 from ..indexer import ProjectMap
 from ..audit import SessionMode
+from ..data_guard import YES_IS_GIVEN, far_share
 from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
@@ -1052,6 +1053,8 @@ class _PersistenceMixin:
         path: Path = entry["path"]
         old: bytes | None = entry["old_content"]
         try:
+            if far_share(path, self.cwd, ask=False) is not None:
+                return (f"not restored: {path} is now a link to another computer; {YES_IS_GIVEN}", False)
             if old is None:
                 # File didn't exist before - delete it
                 if path.exists():

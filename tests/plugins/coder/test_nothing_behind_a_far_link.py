@@ -13,11 +13,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from localm import pathsafe
 from localm.audit import SessionMode
-from localm.plugins.coder import data_guard, display, hook_trust
+from localm.plugins.coder import data_guard, display, hook_trust, shell_guard
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.sessions import CoderSession
 from localm.plugins.coder.toolchains import session_context
+from localm.plugins.coder.tools import files
 from localm.plugins.coder.verify import detect_verify_command
 
 from tests.plugins.coder.test_links_to_another_computer import _Quiet, _link, far  # noqa: F401
@@ -370,6 +371,91 @@ def test_an_entry_that_cannot_be_told_does_not_hide_the_folder_it_is_in(tmp_path
     found = {name for _, _, names in data_guard.walk_near(tmp_path) for name in names}
 
     assert "test_a.py" in found
+
+
+_TOOL_CALLS = [
+    ("search_files", {"pattern": "*.py"}), ("search_files", {"pattern": "**/*.py"}), ("list_dir", {"path": "."}),
+    ("list_dir", {"path": "pkg"}), ("list_dir", {"path": "lib/inner"}), ("tree", {"path": "."}), ("tree", {"path": "lib/inner"}),
+    ("grep", {"pattern": "x", "path": "."}), ("grep", {"pattern": "x", "path": "pkg"}), ("grep", {"pattern": "x", "glob": "src/*"}),
+    ("read_file", {"path": "src/a.py"}), ("find_references", {"symbol": "x"}), ("outline_file", {"path": "main.py"}),
+    ("search_replace", {"pattern": "x = 1", "replacement": "x = 2", "glob": "**/*.py"}),
+    ("write_file", {"path": "main.py", "content": "y = 1\n"}), ("edit_file", {"path": "README.md", "old_string": "a", "new_string": "b"}),
+    ("write_file", {"path": "pkg/package.json", "content": "{}"}),
+]
+
+
+def test_the_tools_reach_nothing_behind_a_refused_link(traced):
+    proj, trace = traced
+    agent = _agent(proj)
+    calls = _TOOL_CALLS + [("read_file", {"path": os.path.join(str(proj), "src", "a.py")})]
+
+    for name, args in calls:
+        _run(agent, "look", [_call(name, **args)])
+    repl._handle_command("/doctor", agent)
+    repl._handle_command("/reindex", agent)
+
+    assert not trace.hits, trace.found()
+
+
+@pytest.mark.parametrize("command", ["type src\\a.py", "dir src", "findstr x src\\*.py", "findstr x */a.py",
+                                     "type src\\..\\sub\\plain.py", "git status", "git log -1"])
+def test_the_look_at_a_command_reaches_nothing_behind_a_refused_link(traced, command):
+    proj, trace = traced
+
+    assert shell_guard.is_read_only(command, data_guard.near_path(proj)) is False
+
+    assert not trace.hits, trace.found()
+
+
+def test_a_listing_and_a_search_say_what_they_left_out(traced):
+    proj, _trace = traced
+
+    listed = files.tool_list_dir(data_guard.near_path(proj), "pkg").output
+    found = files.tool_search_files(data_guard.near_path(proj), "**/*.py").output
+    refused = files.tool_read_file(data_guard.near_path(proj), "src/a.py")
+
+    assert "pkg" not in found.split("[Left out")[0] and "src" in found.split("[Left out")[1]
+    assert "package.json" in listed.split("[Left out")[1]
+    assert data_guard.YES_IS_GIVEN in listed and data_guard.YES_IS_GIVEN in found
+    assert not refused.ok and "another computer" in refused.output and data_guard.YES_IS_GIVEN in refused.output
+
+
+def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path):
+    proj, trace = traced
+    away = tmp_path / "elsewhere" / "undo_target.txt"
+    away.write_text("on the other computer\n", encoding="utf-8")
+    (proj / "sub" / "local.py").write_text("before\n", encoding="utf-8")
+    agent = _agent(proj)
+    _run(agent, "write it", [_call("write_file", path="sub/local.py", content="after\n")])
+    os.remove(proj / "sub" / "local.py")
+    _link(proj / "sub" / "local.py", away)
+    trace.hits.clear()
+
+    said = agent.undo()
+
+    assert "another computer" in said and data_guard.YES_IS_GIVEN in said
+    assert not trace.hits, trace.found()
+    assert away.read_text(encoding="utf-8") == "on the other computer\n"
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_a_link_the_question_did_not_name_is_asked_about_when_a_tool_meets_it(tmp_path, far, monkeypatch, answer):  # noqa: F811
+    proj, away = tmp_path / "proj", tmp_path / "elsewhere"
+    (proj / "a" / "b").mkdir(parents=True)
+    away.mkdir()
+    (away / "deep.txt").write_text("from the other computer\n", encoding="utf-8")
+    _link(proj / "a" / "b" / "deep.txt", away / "deep.txt")
+    monkeypatch.setattr(data_guard, "_ALLOWED", {})
+    monkeypatch.setattr(hook_trust, "_SESSION", {})
+    agent = _agent(proj)
+    asked = []
+    agent.links_asker = lambda question: asked.append(question) or (answer, False)
+
+    _run(agent, "read it", [_call("read_file", path="a/b/deep.txt")])
+    _run(agent, "read it again", [_call("read_file", path="a/b/deep.txt")])
+
+    assert [(question.first, question.include) for question in asked] == [("a/b/deep.txt", False)]
+    assert ("from the other computer" in str(agent._history)) is answer
 
 
 def test_the_tracer_sees_a_read_through_a_link(traced):
