@@ -2796,7 +2796,7 @@ class LlamaCpp:
                 api.llama_sampler_accept(sampler, token)
             return True
         finally:
-            api.llama_sampler_free(sampler)
+            _free_sampler(sampler)
 
     def _create_batch(self, tokens: list[int], start_pos: int, logits_at_last_only: bool = True) -> LlamaBatch:
         n = len(tokens)
