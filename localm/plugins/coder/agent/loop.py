@@ -1179,7 +1179,9 @@ class _LoopMixin:
 
         def _add_assistant(self, content) -> None: ...
 
-        def _add_repeating(self, content: str) -> None: ...
+        def _add_reply(self, content: str, calls=()) -> None: ...
+
+        def _shortened(self, text: str) -> str: ...
 
         def _add_gate_feedback(self, response: str, text: str) -> None: ...
 
@@ -1760,7 +1762,7 @@ class _LoopMixin:
                 repeated = self._notes_after_repeating(interactive)
                 # A loosely written call is run, or offered for approval, only
                 # once the model was asked whether it meant this call.
-                self._add_assistant(response)
+                self._add_reply(response, parsed_calls)
                 self._loose_unasked.clear()
                 self._loose_refused.clear()
                 self._answered_with_example.clear()
@@ -2183,7 +2185,7 @@ class _LoopMixin:
         tool_names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names,
                                                     schemas=self._call_schemas())
-        text = text.strip()
+        text = self._shortened(text.strip()) if self._repeating else text.strip()
         if not text or looks_like_tool_attempt(text, tool_names):
             if str(self._messages[-1].get("content", "")).startswith("[run ending]"):
                 self._messages.pop()
@@ -2485,7 +2487,7 @@ class _LoopMixin:
         if st.repeating < 2:
             note = self._after_repeating(interactive)
             if kept:
-                self._add_repeating(kept)
+                self._add_reply(kept)
             if kept or not self._quiet_once:
                 self._add_user(note)
             return ""
@@ -2497,7 +2499,7 @@ class _LoopMixin:
         elif self.on_event is None:
             print_assistant_response(said, name=self.name)
         if kept:
-            self._add_repeating(kept)
+            self._add_reply(kept)
         self._break_off("the model only repeated itself")
         return said
 
@@ -3031,7 +3033,6 @@ class _LoopMixin:
         # disabled_tools can differ per agent.
         tool_names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         response = self._without_lone_reasoning(response)
-        keep = self._add_repeating if self._repeating else self._add_assistant
         if st.verify_answer and (not response.strip()
                                  or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
             response = st.verify_answer
@@ -3040,7 +3041,7 @@ class _LoopMixin:
             st.faults[response.strip()] = broken_answer(said, getattr(self, "_reply_finish", ""))
             st.spoke = st.spoke or not st.faults[response.strip()]
         if nudge:
-            keep(response)
+            self._add_reply(response)
             self._add_user(nudge)
             return (False, "")
         if (getattr(self, "_reply_finish", "") == "length" and not examples
@@ -3133,7 +3134,7 @@ class _LoopMixin:
         # smaller steps, not another format.
         cut_off = self._unfinished_call(response, tool_names) if attempt else ""
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
-            keep(response)
+            self._add_reply(response)
             self._kept_stalled = ""
             note = self._cut_off_note(cut_off, interactive, response)
             if self._kept_stalled:
@@ -3218,7 +3219,7 @@ class _LoopMixin:
             ) + left + " The task is not finished.]"
             if not interactive and self.on_event is None:
                 print_assistant_response(notice, name=self.name)
-            keep(response)
+            self._add_reply(response)
             self._break_off("the last tool call could not be used")
             return (True, notice)
 

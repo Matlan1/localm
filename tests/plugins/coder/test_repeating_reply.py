@@ -114,9 +114,9 @@ def test_a_file_that_only_repeats_is_not_written_half(tmp_path):
     assert "reply limit is unchanged" in notes[0]
 
 
-def _first_is_cut(monkeypatch, backend, window: int) -> None:
-    """The first reply of *backend* ends at "length", its window is *window* tokens and a
-    character of a reply is a token."""
+def _first_is_cut(monkeypatch, backend, window: int, prompt: int = 2000) -> None:
+    """The first reply of *backend* ends at "length", its window is *window* tokens, every
+    prompt *prompt* of them, and a character of a reply is a token."""
     worker = backend.engine._backend._runner
     whole = worker.chat_stream
 
@@ -126,27 +126,31 @@ def _first_is_cut(monkeypatch, backend, window: int) -> None:
             worker.last_done = {**worker.last_done, "finish_reason": "length"}
 
     monkeypatch.setattr(worker, "chat_stream", cut)
-    monkeypatch.setattr(worker, "count_messages_tokens", lambda messages: 2000)
+    monkeypatch.setattr(worker, "count_messages_tokens", lambda messages: prompt)
     monkeypatch.setattr(worker, "count_tokens", len)
     monkeypatch.setattr(context_mod._ContextMixin, "_known_ctx_window", lambda self: window)
 
 
-def test_a_loop_that_fills_the_whole_window_is_no_reply_that_was_too_long(tmp_path, monkeypatch):
+@pytest.mark.parametrize("window, prompt, zeros", [(16384, 2000, 9000), (18000, 10000, 7000)])
+def test_a_loop_that_fills_the_whole_window_is_no_reply_that_was_too_long(
+        tmp_path, monkeypatch, window, prompt, zeros):
     body = json.dumps({"name": "write_file", "args": {"path": "big.txt", "content": "x"}})[:-3]
-    backend = _localm("<tool_call>\n" + body + "0" * 9000, "I leave it.")
-    _first_is_cut(monkeypatch, backend, 16384)
+    backend = _localm("<tool_call>\n" + body + "0" * zeros, "I leave it.")
+    _first_is_cut(monkeypatch, backend, window, prompt)
     agent, _said, _events = _run(tmp_path, backend, "what would big.txt hold?")
     assert [t for t in _texts(agent, "user") if "kept repeating itself" in t]
     assert not (tmp_path / "big.txt").exists() and agent._reply_limit is None
 
 
+@pytest.mark.parametrize("window, prompt", [(16384, 2000), (18000, 14000)])
 @pytest.mark.parametrize("reply", [
     '<tool_call>\n{"name": "write_file", "args": {"path": "grid.txt", "content": "'
     + "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\\n" * 40,
     "The week:\n" + ("- up at seven\n- work\n- a walk\n- read a book until it is late\n" * 40)])
-def test_right_text_with_equal_lines_that_is_cut_short_is_no_repetition(tmp_path, monkeypatch, reply):
+def test_right_text_with_equal_lines_that_is_cut_short_is_no_repetition(
+        tmp_path, monkeypatch, reply, window, prompt):
     backend = _localm(reply, "I leave it.")
-    _first_is_cut(monkeypatch, backend, 16384)
+    _first_is_cut(monkeypatch, backend, window, prompt)
     agent, _said, events = _run(tmp_path, backend, "what would grid.txt hold?")
     told = "\n".join(_texts(agent, "user"))
     assert "kept repeating itself" not in told and "[repetition]" not in told
@@ -165,6 +169,26 @@ def test_of_a_long_way_to_the_repetition_only_start_and_end_are_kept(tmp_path, b
     kept = [t for t in _texts(agent, "assistant") if "I count." in t]
     assert len(kept) == 1 and len(kept[0]) < 8100
     assert "line 1 of it" in kept[0] and kept[0].count("Wait, let me try") == 1
+
+
+def test_whole_calls_stand_as_written_in_a_long_reply_that_is_shortened(tmp_path):
+    way = " ".join(f"line {n} of it" for n in range(2000))
+    write = _xml("write_file", path="a.txt", content="x" * 9000)
+    backend = _localm("I count. " + way + write + way + ROUND * 200, "Done.")
+    agent, _said, _events = _run(tmp_path, backend, "create a.txt")
+    assert (tmp_path / "a.txt").read_text() == "x" * 9000
+    kept = [t for t in _texts(agent, "assistant") if "I count." in t]
+    assert len(kept) == 1 and write in kept[0]
+    assert len(kept[0]) < len(write) + 2 * 8100 and kept[0].count("[... cut ...]") == 2
+
+
+def test_thinking_ended_by_a_lone_mark_is_not_kept_with_a_long_reply(tmp_path):
+    way = " ".join(f"line {n} of it" for n in range(2000))
+    backend = _localm("I think it over. " * 300 + "</think>\n\nI count. " + way + ROUND * 200,
+                      "It adds two numbers.")
+    agent, _said, _events = _run(tmp_path, backend)
+    kept = [t for t in _texts(agent, "assistant") if "line 1 of it" in t]
+    assert len(kept) == 1 and kept[0].startswith("I count.") and len(kept[0]) < 8100
 
 
 def test_thinking_in_other_marks_is_asked_again_without_thinking(tmp_path):
@@ -204,6 +228,14 @@ def test_on_the_last_turn_it_is_the_turn_limit_that_ends_the_run(tmp_path):
     said = agent.run_task("what does this do?")
     assert asked == [1] and said.startswith("It adds two numbers.")
     assert _codes(events) == ["repeating_quiet"]
+
+
+def test_a_long_closing_summary_that_repeats_is_shortened(tmp_path):
+    way = " ".join(f"line {n} of it" for n in range(2000))
+    agent, said, _events = _run(tmp_path, _localm(WRITE, "I count. " + way + ROUND * 200),
+                                "create a.txt", max_turns=1)
+    assert said.startswith("I count. line 0") and said.count("Wait, let me try") == 1
+    assert len(said) < 9000 and max(map(len, _texts(agent, "assistant"))) < 9000
 
 
 def test_a_closing_summary_keeps_its_first_round_only(tmp_path):

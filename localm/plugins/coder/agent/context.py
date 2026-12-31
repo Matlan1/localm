@@ -156,6 +156,9 @@ _EXCERPT_TEXT_CHARS = 1200
 _EXCERPT_TOOL_RESULT_CHARS = 1800
 # Characters the conversation keeps of a reply that only repeated itself at its end.
 _KEPT_OF_REPEATING_CHARS = 8000
+# Least characters of one text over and over that a reply cut at the end of the window has to
+# hold to count as repeating itself.
+_REPEATING_AT_THE_END_CHARS = 5000
 
 
 def _excerpt(text: str, limit: int, keep_end: bool) -> str:
@@ -3406,7 +3409,7 @@ ws     ::= [ \t\n\r]*
     def _localm_repeated(self, answer: str, reasoning: str) -> bool:
         """Whether the localm that made the reply just read (*answer*, after *reasoning*)
         ended it because it only repeated itself, or the reply reached the end of the
-        context window with one text over and over in half of that window or more."""
+        context window with one text over and over in half of the room it had or more."""
         if getattr(self.backend, "last_repeating", False) is True:
             return True
         if (_finish_reason(self.backend) != "length" or not self._reply_fits_window()
@@ -3415,10 +3418,13 @@ ws     ::= [ \t\n\r]*
         from localm.textnorm import first_round
         again = len(answer) - len(first_round(answer))
         usage = getattr(self.backend, "last_usage", None)
-        tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        usage = usage if isinstance(usage, dict) else {}
+        tokens, prompt = usage.get("completion_tokens"), usage.get("prompt_tokens")
         window = self._known_ctx_window()
-        return bool(again and window and isinstance(tokens, int)
-                    and 2 * tokens * again >= window * (len(answer) + len(reasoning)))
+        if again < _REPEATING_AT_THE_END_CHARS or not window or not isinstance(tokens, int):
+            return False
+        room = window - (prompt if isinstance(prompt, int) else 0)
+        return 2 * tokens * again >= room * (len(answer) + len(reasoning))
 
     def _note_repeating(self, answer: str, reasoning: str) -> None:
         """Keep whether the reply just read had thinking in it, and record one that was
@@ -3838,10 +3844,24 @@ ws     ::= [ \t\n\r]*
         self._messages.append({"role": "assistant", "content": content})
         self._note_not_needed(content)
 
-    def _add_repeating(self, content: str) -> None:
-        """Add *content*, a reply that only repeated itself at its end, up to the end of its
-        first round: of one longer than ``_KEPT_OF_REPEATING_CHARS`` its start and its end."""
-        self._add_assistant(_excerpt(content, _KEPT_OF_REPEATING_CHARS, True))
+    def _add_reply(self, content: str, calls=()) -> None:
+        """Add *content*, the reply just read with its *calls*. Of one that only repeated
+        itself at its end the calls stand as written, and of a text longer than
+        ``_KEPT_OF_REPEATING_CHARS`` before, between or after them its start and its end."""
+        if self._repeating:
+            whole = len(content)
+            content = self._without_lone_reasoning(content)
+            gone, at, parts = whole - len(content), 0, []
+            for start, end in sorted((c.start - gone, c.end - gone) for c in calls):
+                if start >= at:
+                    parts += [self._shortened(content[at:start]), content[start:end]]
+                    at = end
+            content = "".join([*parts, self._shortened(content[at:])])
+        self._add_assistant(content)
+
+    @staticmethod
+    def _shortened(text: str) -> str:
+        return _excerpt(text, _KEPT_OF_REPEATING_CHARS, True)
 
     # True while a pre-done gate adds its findings to the feedback an earlier
     # gate of the same round already sent (``_add_gate_feedback``).
