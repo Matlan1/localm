@@ -147,6 +147,16 @@ class Preparing(steps.Work):
         super().__exit__(*exc)
 
 
+def child_refusal(prepared, last: str) -> Refused:
+    """The refusal of a preparing whose program ended with *prepared*, what it wrote, and
+    *last*, the last line it printed: with what uv printed there, as a note."""
+    said = prepared if isinstance(prepared, dict) else {}
+    error = Refused(str(said.get("refused") or last or "the new version could not prepare its parts"))
+    if isinstance(said.get("output"), str) and said["output"]:
+        error.add_note(said["output"])
+    return error
+
+
 def prepare(update: steps.Place, *, uv, home, env: Mapping, say: Say,
             older: bool = False) -> dict:
     """Fetch and test everything the steps of *update* need, inside its block. *home* is
@@ -186,8 +196,7 @@ def prepare(update: steps.Place, *, uv, home, env: Mapping, say: Say,
     except ValueError as e:
         raise Refused(f"what the update prepared cannot be read: {e}") from None
     if code != 0 or not isinstance(prepared, dict):
-        reason = prepared.get("refused") if isinstance(prepared, dict) else None
-        raise Refused(str(reason or last or "the new version could not prepare its parts"))
+        raise child_refusal(prepared, last)
     spec = {"sync": sync, **prepared}
     _check(spec)
     disk.write_json(work / STEPS_FILE, spec)

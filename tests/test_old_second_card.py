@@ -998,6 +998,7 @@ _MAY_READ_SAVED = {
     "discover.py::unusable_choice_refusal": "names what the settings chose",
     "discover.py::unclear_cards": "names what the settings chose",
     "discover.py::main_gpu_of_its_own": "is given the settings",
+    "discover.py::untold_spread": "is given the settings",
     "card_use.py::choice": "compares what was chosen",
     "discover.py::listed_gpu_order": "the wording of a warning",
     "discover.py::torch_cards": "PyTorch",

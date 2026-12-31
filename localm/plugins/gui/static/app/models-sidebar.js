@@ -2375,6 +2375,8 @@ function _markUnloaded(model) {
 // res.mmap_cpu_read_bytes, res.mmap_ram_available_bytes and res.mmap_headroom_bytes names
 // all three sizes.
 export function toastLoadResult(res, model, head = t("models.switch.doneToast", { model })) {
+  const untold = !!(res && res.untold_cards);
+  if (untold) head = `${head}. ${t("models.switch.untoldCards", { cards: res.untold_cards.map((n) => `GPU ${n}`).join(", ") })}`;
   const fromDisk = !!(res && res.mmap_from_disk);
   const cpuFromDisk = !!(res && res.mmap_cpu_from_disk);
   const gib = (n) => (n / 1024 ** 3).toFixed(1);
@@ -2406,13 +2408,13 @@ export function toastLoadResult(res, model, head = t("models.switch.doneToast", 
     if (moeText) parts.push(moeText);
     toast(`${head} (${t("models.switch.slower", { parts: parts.join("; ") })}${extra})${held}`, true);
   } else if (res && res.degraded && moeText) {
-    toast(`${head} (${moeText}${extra})${held}`, !!extra);
+    toast(`${head} (${moeText}${extra})${held}`, !!extra || untold);
   } else if (res && (res.mmap_ram_short || readBeyond || readFailed) && res.mmap_note) {
     toast(`${head} (${res.mmap_note})`, true);
   } else if (fromDisk) {
     toast(`${head} (${diskNote})`, true);
   } else {
-    toast(head);
+    toast(head, untold);
   }
 }
 

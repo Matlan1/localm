@@ -25,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import localm.inference.http_server as _hs
 from localm import peer_routing, scopes
+from localm.audit import FOLLOW_MODEL_HEADER
 from localm.inference import anthropic_protocol as A
 from localm.inference.ollama_protocol import iter_sse_json
 from localm.inference.errors import UNDECODABLE_BODY_MESSAGE, is_undecodable_body
@@ -150,10 +151,12 @@ def register(app: FastAPI, ctx) -> None:
             choice = parse_tool_choice(chat_req.tool_choice, tools)
         except ToolsError as exc:
             raise A.AnthropicError(400, str(exc)) from None
+        follows = bool(request.headers.get(FOLLOW_MODEL_HEADER))
+        named = None if follows else req.model
         route = await asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(_hs.plan_capability_route, req.model, messages, None,
+            None, functools.partial(_hs.plan_capability_route, named, messages, None,
                                     resident_only=True))
-        if not req.model and route.resolved is None:
+        if not named and route.resolved is None:
             raise A.AnthropicError(400, "model is required")
         peer = peer_routing.get_route(route.resolved) if route.resolved else None
         if peer is not None:
@@ -166,8 +169,9 @@ def register(app: FastAPI, ctx) -> None:
             if not getattr(engine, "loaded", False):
                 engine = None
         if engine is None:
-            engine = await _hs.get_engine(req.model, caller=request,
-                                          only_loaded=req.load_model is False)
+            engine = await _hs.get_engine(named, caller=request,
+                                          only_loaded=req.load_model is False,
+                                          keep_active=follows)
         _hs._pin(engine)
         loop = asyncio.get_running_loop()
         try:

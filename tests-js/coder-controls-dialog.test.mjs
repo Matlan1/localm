@@ -155,3 +155,39 @@ test("a session dropped while the picker is open over its dialog is not brought 
   assert.ok(!modalOpen(win), "the ended session's controls do not reappear");
   assert.equal(win.document.getElementById("ctl-cwd"), null);
 });
+
+test("Session controls show which tests run in the project, and keep another choice", async () => {
+  const sent = [];
+  const chosen = { working: { own: null, settings: "changed" }, end: { own: "none", settings: "all" } };
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    if (!String(url).endsWith("/settings") || opts.method !== "POST") return reply(200, {});
+    const asked = JSON.parse(opts.body);
+    sent.push(asked);
+    if (asked.tests_working) return reply(500, { detail: "disk full" });
+    return reply(200, { id: "s1", cwd: "/root", which_tests: { ...chosen, end: { own: asked.tests_end, settings: "all" } } });
+  } });
+  seed(win);
+  win.__chosen = chosen;
+  runScript(win, `Object.assign(coder.sessions.get("s1").info, { verify: "pytest", verify_found: true, which_tests: window.__chosen });`);
+  win.openSessionControls();
+  const [working, end] = ["working", "end"].map((when) => win.document.getElementById(`ctl-tests-${when}`));
+  assert.equal(working.value, "");
+  assert.equal(working.options[0].textContent, "As in the settings: Tests of the changed files");
+  assert.equal(end.value, "none");
+  assert.deepEqual([...end.options].map((o) => o.value), ["", "changed", "all", "none"]);
+  assert.match(body(win).textContent, /LocaLM found this command/);
+  end.value = "";
+  await end.onchange();
+  working.value = "all";
+  await working.onchange();
+  assert.deepEqual(sent, [{ tests_end: null }, { tests_working: "all" }]);
+  assert.equal(end.value, "");
+  assert.equal(working.value, "", "a choice that was not kept is taken back");
+});
+
+test("Session controls of a session that may not choose show no choice", () => {
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch([]) });
+  seed(win);
+  win.openSessionControls();
+  assert.equal(win.document.getElementById("ctl-tests-end"), null);
+});

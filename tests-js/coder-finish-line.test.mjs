@@ -17,6 +17,14 @@ const line = (end, tests, changed = ["calc.py"], win = page) => {
   return `${icon} | ${title} | ${details}`;
 };
 
+test("how many test files did not run stands in front of the changed files", () => {
+  const passed = { passed: true, of_change: ["tests/test_calc.py"] };
+  assert.equal(line("finished", { ...passed, others: 810 }),
+    `check | Task finished, tests of the changed files pass: test_calc.py | 810 other test files did not run · changed: calc.py · ${END}`);
+  assert.match(line("finished", { ...passed, others: 1 }), /1 other test file did not run/);
+  assert.doesNotMatch(line("tests fail", { red: [red(["test_add"])], of_change: ["a"], others: 9 }), /did not run/);
+});
+
 test("the scripts the job does not need stand behind the changed files", () => {
   assert.equal(line("finished", { unneeded: ["list_files.sh"] }, ["list_files.sh"]),
     ` | Task finished | changed: list_files.sh · not needed by the job: list_files.sh · ${END}`);
@@ -24,6 +32,12 @@ test("the scripts the job does not need stand behind the changed files", () => {
 
 for (const [name, end, tests, expected] of [
   ["green", "finished", { passed: true }, "check | Task finished, tests pass"],
+  ["green, tests of the change", "finished", { passed: true, of_change: ["tests/test_calc.py", "tests/test_b.py"], others: 0 },
+    "check | Task finished, tests of the changed files pass: test_calc.py, test_b.py"],
+  ["green, tests of the change without a name", "finished", { passed: true, unnamed: true, of_change: ["CalcTest.kt"], others: 0 },
+    "check | Task finished, the tests of the changed files ran and none failed: CalcTest.kt"],
+  ["no tests at the end", "finished", { why: why("off") }, " | Task finished, no tests ran"],
+  ["all tests after the click", "finished", { passed: true, every: 40 }, "check | Task finished, all tests pass (40 test files)"],
   ["green without a name of a test", "finished", { passed: true, unnamed: true }, "check | Task finished, the tests ran and none failed"],
   ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],
   ["a question cut off", "not finished", { answer: "cut" }, "warning | Task ended, the answer broke off"],

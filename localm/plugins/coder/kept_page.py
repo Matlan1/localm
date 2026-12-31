@@ -14,7 +14,7 @@ KEPT_MAX = 1_000_000
 # The events kept, with the fields that are drawn. Everything else (a question
 # that waits, cards of jobs, notices, states) belongs to the live session only.
 _FIELDS: dict[str, tuple[str, ...]] = {
-    "user": ("text", "queued", "answer", "keep_fixing", "run_tests"),
+    "user": ("text", "queued", "answer", "keep_fixing", "run_tests", "run_all"),
     "history": ("role", "text", "keep_fixing"),
     "assistant_text": ("text",),
     "tool_call": ("tool", "args", "diff", "call_id"),
@@ -34,7 +34,7 @@ _TYPES: dict[str, Any] = {
     "args": dict, "why": dict, "tests": dict, "files": list, "created": list, "warnings": list, "names_off": list,
     "reasons": list,
     "changed_files": list, "duration_s": (int, float),
-    **dict.fromkeys(("ok", "queued", "answer", "keep_fixing", "run_tests", "exact", "approved", "timed_out"), bool),
+    **dict.fromkeys(("ok", "queued", "answer", "keep_fixing", "run_tests", "run_all", "exact", "approved", "timed_out"), bool),
     **dict.fromkeys(("files_total", "diff_left_out", "extend_by", "turns", "total_tokens"), int),
 }
 # A run of streamed text goes on across these, as on the page.
@@ -88,7 +88,8 @@ def _drawn(events: list[dict]) -> list[dict]:
             changes.add(event.get("call_id"))
             event = event if event.get("kept") else _without_the_change(event)
         if kind == "keep_fixing" and event.get("started"):
-            out.append({"type": "user", "text": "Run the tests", "keep_fixing": True, "run_tests": True} if event.get("tests")
+            out.append({"type": "user", "text": "Run all tests" if event.get("all") else "Run the tests", "keep_fixing": True, "run_tests": True,
+                        **({"run_all": True} if event.get("all") else {})} if event.get("tests")
                        else {"type": "user", "text": "Keep fixing", "keep_fixing": True})
         if kind == "confirm_request":
             place: dict = {}

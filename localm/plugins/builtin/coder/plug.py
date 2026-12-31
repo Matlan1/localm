@@ -293,6 +293,9 @@ class SessionSettingsRequest(BaseModel):
     run_nothing: bool | None = None
     # True forgets the answer about the project's own checks (`/verify ask`).
     checks_ask_again: bool | None = None
+    # Which tests run for the project of the session (which_tests.CHOICES); null takes its own choice away.
+    tests_working: str | None = None
+    tests_end: str | None = None
 
 
 class SessionCwdRequest(BaseModel):
@@ -740,6 +743,22 @@ def _needs_engine_switch(model: str, active: str | None) -> bool:
     """Whether answering with *model* makes this server load another model: it is neither
     the *active* one nor answered by another LocaLM through an accepted peer route."""
     return model != active and not _answered_by_peer(model)
+
+
+def _keep_to_loaded_model(backend, model: str, active_model) -> bool:
+    """Bind *backend*, of a session whose key may not switch models, to what the server has.
+    *model* answered by another LocaLM stays the session's, and nothing is loaded here for
+    it. Otherwise every request is answered by the model in use (the backend names
+    *active_model*, else ``model_to_follow``) and True is returned."""
+    from localm.inference.http_server import model_to_follow, switch_under_way
+    peer = _answered_by_peer(model)
+    backend.loads_models = not peer
+    backend.model_source = None if peer else (
+        lambda: active_model() or model_to_follow())
+    backend.model_changing = None if peer else switch_under_way
+    if not peer:
+        backend.model_pinned = False
+    return not peer
 
 
 async def _ensure_model_loaded(request: Request, model: str, *,
@@ -1209,11 +1228,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         notes.append(pin_note)
     if hasattr(backend, "session_mode"):
         backend.session_mode = parse_mode(session_mode).value
-    # A session whose key may not switch models and whose model another LocaLM answers
-    # with keeps this server from loading that model once the other LocaLM is gone.
-    if (restricted and backend_info.get("backend") == "local"
-            and _answered_by_peer(req.model or active_model())):
-        backend.loads_models = False
+    follows = (restricted and backend_info.get("backend") == "local"
+               and _keep_to_loaded_model(backend, req.model or active_model(), active_model))
     if req.native_tools and not backend.supports_native_tools:
         notes.append(
             "native_tools was not applied: this session talks to localm's own "
@@ -1230,7 +1246,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         _cap_note = await loop.run_in_executor(
             get_plugin_executor(),
             lambda: _tool_capability_note(backend_info.get("model") or "",
-                                          pinned=bool(req.model) and req.pin))
+                                          pinned=bool(req.model) and req.pin and not follows))
         if _cap_note:
             notes.append(_cap_note)
 
@@ -1704,9 +1720,11 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
 
-    _set_session_model(session, req.model, pinned=req.pin)
-    if is_local:
-        session.agent.backend.loads_models = not (restricted and _answered_by_peer(req.model))
+    keeps_to = is_local and (restricted or session.restricted)
+    follows = keeps_to and not _answered_by_peer(req.model)
+    _set_session_model(session, req.model, pinned=req.pin and not follows)
+    if keeps_to:
+        _keep_to_loaded_model(session.agent.backend, req.model, active_model)
     return _for_caller(request, session.info(), "cwd")
 
 
@@ -1750,6 +1768,19 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         except SessionUnavailable as e:
             raise HTTPException(409, str(e)) from e
         changed.append("verify")
+    for when in ("working", "end"):
+        if f"tests_{when}" not in sent:
+            continue
+        if session.restricted or session.principal is not None:
+            raise HTTPException(403, "Only the owner's own sessions can change which tests run.")
+        from localm.plugins.coder.which_tests import choose
+        try:
+            choose(session.cwd, when, getattr(req, f"tests_{when}"))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except OSError as e:
+            raise HTTPException(500, str(e)) from e
+        changed.append(f"tests_{when}")
     if req.checks_ask_again:
         try:
             session.ask_checks_again()

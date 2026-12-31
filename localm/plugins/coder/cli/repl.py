@@ -537,6 +537,30 @@ def _provider_model_command(agent: Agent, provider, arg: str) -> None:
                     mode_at_least_as_private(agent.mode, SessionMode.PRIVACY))
 
 
+def _choose_tests(cwd, when: str, value: str) -> str:
+    """Keep which tests run in the project in *cwd*, for ``/verify tests`` and ``/verify end``; the line to show."""
+    from .. import which_tests
+    place = {"tests": which_tests.WORKING, "end": which_tests.AT_END}[when]
+    try:
+        which_tests.choose(cwd, place, None if value == "default" else value)
+    except (ValueError, OSError) as e:
+        return f"Not changed: {e}" + (" or default" if isinstance(e, ValueError) else "")
+    said = {which_tests.CHANGED: "those of the changed files", which_tests.ALL: "all", which_tests.NONE: "none"}
+    now = which_tests.choice(cwd, place)
+    return (f"Tests {'while the coder works' if when == 'tests' else 'at the end of a task'}: {said[now.value]} "
+            f"({'set for this project' if now.own else 'from the settings'}).")
+
+
+def _run_all_tests(agent: Agent) -> None:
+    """``/verify run``: run all tests of the project once."""
+    if agent.run_nothing:
+        print_info('"run nothing" is on, so no test was started.')
+    elif getattr(agent, "_run_state", None) is None:
+        print_info("No task has run in this session yet.")
+    else:
+        agent.run_all_tests_now(interactive=True)
+
+
 def _handle_command(raw: str, agent: Agent) -> bool:
     """Handle a /command. Returns True if the REPL should exit."""
     parts = raw[1:].split(" ", 1)
@@ -1006,16 +1030,24 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                        if agent.verify_cmd is not None else "(off)")
             if agent.verify_cmd is not None and project_checks.verify_declined(agent):
                 current = f"{project_checks.check_name(agent.verify_cmd)} (not run: you said no)"
+            said = project_checks.tests_said(agent)
             print_info(
-                f"Verification: {current}\n"
+                f"Verification: {current}\n" + (f"{said}\n" if said else "") +
                 "  /verify <command>  check this instead\n"
                 "  /verify auto       re-detect the project's check\n"
                 "  /verify ask        be asked about this project's checks again\n"
-                "  /verify off        no exit-code check")
+                "  /verify off        no exit-code check\n"
+                "  /verify run        run all tests now\n"
+                "  /verify tests changed|all|default     which tests run while the coder works in this project\n"
+                "  /verify end changed|all|none|default  which run at the end of a task in this project")
         elif agent.restricted:
             print_warning("A restricted session runs no checks.")
         elif arg == "ask":
             print_info(project_checks.ask_again(agent))
+        elif arg == "run":
+            _run_all_tests(agent)
+        elif arg.split()[0] in ("tests", "end") and len(arg.split()) == 2:
+            print_info(_choose_tests(agent.cwd, *arg.split()))
         elif arg == "off":
             agent.typed_verify = None
             agent.verify_cmd = None

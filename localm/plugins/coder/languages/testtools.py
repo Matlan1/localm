@@ -135,16 +135,31 @@ _COMPOSER = TestTool(
     without={**_WITHOUT, **dict.fromkeys(("by_name", "picks"), "the script names its tests")},
 )
 
-_ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _MINITEST, _PEST, _PHPUNIT, _COMPOSER)
+_SCRIPTS = {"project_files": "scripts have none", "module_files": _NO_MODULES}
+
+_BATS = TestTool(
+    name="bats", labels="bats", covers=(".bats",), programs={"bats": "bats"}, asks="name", counts=True,
+    by_name={"bats": testpicks.bats}, picks=r"-f|--filter(?:-status|-tags)?", without=_SCRIPTS,
+)
+
+# Pester's test files are named by their ending; no tool tests the other PowerShell files.
+_PESTER = TestTool(
+    name="pester", labels="pester", covers=(".ps1",), programs={"invoke-pester": "Invoke-Pester"}, asks="name", counts=True,
+    runs=r"(?i)\.tests\.ps1$", only_runs=True, by_name={"pester": testpicks.pester},
+    picks=r"-(?:FullNameFilter|TagFilter|Tag|TestName|ExcludeTagFilter)", without=_SCRIPTS,
+)
+
+_ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _MINITEST, _PEST, _PHPUNIT, _COMPOSER, _BATS, _PESTER)
 # Its tests can be of any language.
 _MAKE = TestTool(
     name="make", labels=r"(?:g?make|mingw32-make|just) ",
     programs={name: name for name in ("make", "gmake", "mingw32-make")}, asks="own",
-    covers=tuple(dict.fromkeys(e for tool in _ONE_LANGUAGE for e in tool.covers)),
+    covers=tuple(dict.fromkeys(e for tool in _ONE_LANGUAGE if not tool.only_runs for e in tool.covers)),
     offline_env=_ANY_ENV, names_tests="-s",
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES,
              **dict.fromkeys(("by_name", "picks"), "a target names its tests")},
 )
 
 # The tools run_tests starts, in the order a project is asked for them.
-STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PEST, _PHPUNIT, _COMPOSER, _RSPEC, _MINITEST, _PYTHON, _CMAKE, _MESON, _MAKE)
+STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PEST, _PHPUNIT, _COMPOSER, _RSPEC, _MINITEST, _PYTHON, _CMAKE, _MESON, _BATS,
+           _PESTER, _MAKE)

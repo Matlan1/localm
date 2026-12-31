@@ -25,6 +25,31 @@ set "LOCALM_SETUP_GUI_SELF=%~f0"
 cd /d "%~dp0"
 set LOCALM_SETUP=1
 
+rem ---- command-line options: --help, -h and /? say what it does, any other changes nothing
+set "BADOPT="
+:next_option
+if [%1]==[] goto options_done
+if /i "%~1"=="--help" goto show_help
+if /i "%~1"=="-h" goto show_help
+if "%~1"=="/?" goto show_help
+if not defined BADOPT set "BADOPT=%~1"
+shift /1
+goto next_option
+:options_done
+if not defined BADOPT goto no_options
+goto bad_option
+:show_help
+echo Usage: setup-gui.bat
+echo Opens the graphical setup, which asks its questions in a window. It takes no options;
+echo "setup.bat --help" lists those of the console setup.
+exit /b 0
+:bad_option
+setlocal EnableDelayedExpansion
+echo setup-gui.bat does not know the option "!BADOPT!", so it changed nothing; "setup-gui.bat --help" says what it does.
+endlocal
+exit /b 1
+:no_options
+
 rem ---- start again with no console window ------------------------------------
 rem  USEBOX=1: messages go to message boxes and the "getting ready" window shows.
 set "USEBOX=1"

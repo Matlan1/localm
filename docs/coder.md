@@ -304,13 +304,16 @@ A model can say it is done when it is not. LocaLM can run a command, usually you
 
 ### In a session
 
-LocaLM looks for the project's test command and runs it after each task that changed files. If it fails, the agent gets the output
+LocaLM looks for the project's test command and runs it after each task that changed files. In a project with more than 30 test
+files it runs only the tests of the changed files, unless you [choose otherwise](#which-tests-run). If a test fails, the agent gets the output
 and fixes the problem. It tries up to 8 rounds or 20 minutes, and gives up earlier if the same tests keep failing. The answer then
 says that the check fails.
 
 On the page, the last line of a task says what the tests say:
 
 - `Task finished · tests pass · changed: calc.py`
+- `Task finished · tests of the changed files pass: test_calc.py · 810 other test files did not run · changed: calc.py`. The button
+  **Run all tests** then runs all of them once.
 - `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle, .NET, RSpec and PHPUnit do not print which tests passed,
   and with CTest and Meson no test that passed may be named for the file.
 - `Task finished · tests pass, with changes in test_calc.py:4 after a failed test run: check that they are what you asked for`.
@@ -362,18 +365,43 @@ localm coder "make the tests pass" --model MODEL --yes --until "pytest -x"
 `--verify` has no effect on a single task. In a terminal session, `/goal COMMAND` does the same as `--until` for the tasks you type
 next.
 
+### Which tests run
+
+After a change in a project with more than 30 test files, only the tests of the changed files run: those named after a file or
+using it, at most 15 for each file. In a smaller project all tests run.
+
+All of them also run when a file changed that every test
+may depend on, such as `conftest.py` or the settings of the test tool, and when the tool cannot run single files. At the end of a single task
+LocaLM keeps to the tests of the changed files then, and the last line says what they may not cover.
+
+You can choose, in Settings > Plugins > Coder for all projects and for one project under **controls** on the page or on the terminal:
+
+| Setting | Choices | On the terminal, for this project |
+|---|---|---|
+| **Tests while the coder works** | tests of the changed files, all tests | `/verify tests changed\|all\|default` |
+| **Tests at the end of a task** | tests of the changed files, all tests, none | `/verify end changed\|all\|none\|default` |
+
+**Run all tests** under the last line of a task, or `/verify run`, runs all of them once, in every language of the
+project. For tests that cannot run, a line says why.
+
+If you ask the agent for all tests, it runs all. A verification command you set yourself always runs as it is. The choice for one project is kept in LocaLM's data folder, not in
+the project, so a project from somebody else cannot change it.
+
 ### Which tests it finds
 
 LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, Pest, PHPUnit, the `test` script of Composer, RSpec,
 minitest and test-unit (also under Rails and rake), pytest, CMake, Meson, and a Makefile with a `test`
 or `check` target. The tool has to be installed. If a project has several, a language you set yourself goes first.
 
+A bats or Pester run that the agent types as a shell command is read the same way, including a Pester run whose failed tests
+end with exit code 0. LocaLM does not start these two itself.
+
 In a PHP project the tests run with the Pest or PHPUnit that Composer installed there. In a Ruby project they run with the gems of the
 `Gemfile`, and `Gemfile.lock` is put back afterwards if Bundler rewrote it. In a Laravel project with cached settings the run does not
 use the cache, so the tests keep to the test settings instead of your real database.
 
-A task without a check command first runs the tests of the files it changed: those named after a file or using it, in Go those of its
-folder. These runs download nothing; if something is missing, the answer says so. If a test that failed asserts less afterwards or
+A single task has no check command unless you chose all tests for the end; it runs the tests of the files it changed, in Go those of
+their folder. Runs that LocaLM starts itself for single files download nothing; if something is missing, the answer says so. If a test that failed asserts less afterwards or
 is switched off, the agent is asked about it once.
 
 A test run that prints nothing and uses no processor time for 5 minutes is stopped. A build may run for 10 minutes.
@@ -771,7 +799,7 @@ In the terminal:
 | `/export [FILE]` | Saves a readable transcript |
 | `/memory`, `/remember TEXT`, `/forget TEXT` | Project notes |
 | `/scope [GLOB]`, `/scope clear` | Limits the file tools to matching paths |
-| `/verify [COMMAND\|auto\|off\|ask]` | The check after each task |
+| `/verify [COMMAND\|auto\|off\|ask\|run\|tests ...\|end ...]` | The check after each task, and [which tests run](#which-tests-run) |
 | `/goal [COMMAND\|auto\|off]` | Repeats a task until the command succeeds |
 | `/review` | Lets a model review the changes |
 | `/bg`, `/bg stop\|keep\|unkeep ID` | Background jobs |

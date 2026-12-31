@@ -1512,6 +1512,8 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
   white-space: pre;
 }
 
+.info-command > code { display: block; margin: 4px 0 0 14px; overflow-wrap: anywhere; }
+.info-command > summary { cursor: pointer; }
 .feed-info {
   max-width: var(--thread-max);
   margin: 0 auto 10px;

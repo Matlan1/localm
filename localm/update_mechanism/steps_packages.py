@@ -163,7 +163,7 @@ class Future:
             packages._environment(self.env), self.stage if self.staged else self.venv)
         code, output = self._run([*full, "--dry-run"], str(cwd), env)
         if code != 0:
-            raise Refused(f"uv cannot prepare the new Python packages: {packages._last(output)}")
+            raise packages.refused("uv cannot prepare the new Python packages", output)
         installed = packages.changes(output)[1]
         if installed:
             sizes = _wheel_sizes(self.tree)
@@ -196,7 +196,7 @@ class Future:
                       disk.short_path(venv), "-e", str(self.tree)]):
             code, output = self._run([self.uv, *argv], str(self.work), env)
             if code != 0:
-                raise Refused(f"the new version could not be built: {packages._last(output)}")
+                raise packages.refused("the new version could not be built", output)
         disk.remove_tree(venv)
 
 
@@ -353,7 +353,7 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
         code, output = run(argv, str(root), packages._environment(env))
         if code != 0:
             named = ", ".join(f"{n} {v}" for n, v in wanted)
-            raise Refused(f"{named} could not be installed again: {packages._last(output)}")
+            raise packages.refused(f"{named} could not be installed again", output)
     if amd and not amd_index:
         raise Refused("AMD's PyTorch cannot be fetched again: what is left of it does not "
                       "say which AMD cards it was made for")

@@ -369,9 +369,11 @@ RULES
         )
     if can_test and can_edit:
         rules.append(
-            "Run tests after code changes with run_tests."
-            if shell_off else
-            "Run tests after code changes (run_tests, or run_shell for custom commands)."
+            ("Run tests after code changes with run_tests."
+             if shell_off else
+             "Run tests after code changes (run_tests, or run_shell for custom commands).")
+            + ("" if "run_tests" in disabled_tools else
+               " When the user asks for all tests, call run_tests with tests=\"all\".")
         )
     if can_edit:
         rules.append("Delete scratch files you create (debug scripts, throwaway tests) before you finish.")

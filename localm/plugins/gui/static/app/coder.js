@@ -915,7 +915,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], taken = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [], repeating } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], taken = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [], repeating, of_change: ofChange = [], others = 0, every = 0 } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -928,7 +928,10 @@ export function finalLine(ev) {
   if (gone.length) parts.push(t("coder.final.gone", { files: fewNames(gone) }));
   if (ev.ok && !parts.length && (passed || why)) {
     const key = `coder.why.${why?.group}`;
-    parts.push(passed ? t(unnamed ? "coder.final.noneFailed" : "coder.final.testsPass") : t("coder.final.notTested", {
+    parts.push(passed && every && !unnamed ? tn("coder.final.allPass", every, { count: every })
+      : !passed && why.group === "off" ? t("coder.why.off")
+      : passed && ofChange.length ? t(unnamed ? "coder.final.changeNoneFailed" : "coder.final.changePass", { files: fewNames(ofChange.map((f) => f.split("/").pop())) })
+      : passed ? t(unnamed ? "coder.final.noneFailed" : "coder.final.testsPass") : t("coder.final.notTested", {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
   if (ev.ok && !parts.length && taken.length) parts.push(t("coder.final.takenAlone", { files: fewNames(taken) }));
@@ -949,8 +952,9 @@ export function finalLine(ev) {
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
+  if (ev.ok && passed && ofChange.length && others) details.unshift(tn("coder.final.others", others, { count: others }));
   if (unneeded.length) details.splice(-1, 0, t("coder.final.unneeded", { files: fewNames(unneeded) }));
-  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || byCheck.length || gone.length || weaker.length || taken.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || byCheck.length || gone.length || weaker.length || taken.length || (why && !passed && why.group !== "off");
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }
@@ -1000,7 +1004,7 @@ function showKeepFixing(s, ev) {
   s.feedEl.querySelector(".feed-final:not(.asks-kept) button")?.remove();
   const line = [...s.feedEl.querySelectorAll(".feed-final:not(.asks-kept)")].pop();
   if (!ev.id || !line) return;
-  const btn = el("button", "btn-secondary", t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing"));
+  const btn = el("button", "btn-secondary", t(ev.all ? "coder.final.runAll" : ev.tests ? "coder.final.runTests" : "coder.final.keepFixing"));
   _appendTo(s, line, btn);
   btn.onclick = async () => {
     btn.disabled = true;
@@ -1031,6 +1035,13 @@ export function feedInfoOnce(s, text) {
   (s.shownInfo = s.shownInfo || new Set()).add(key);
   feedAppend(s, el("div", "feed-info", key));
   return true;
+}
+
+/** Put the *command* that the line *line* is about behind it, folded away. */
+function foldCommand(line, command) {
+  const fold = el("details", "info-command");
+  fold.append(el("summary", "", line.textContent), el("code", "", command));
+  line.replaceChildren(fold);
 }
 
 /** *text* without each already-shown info text that stands as its own lines in
@@ -1687,7 +1698,7 @@ export function handleCoderEvent(s, ev) {
       s.shownInfo = new Set();
       s.steps = null;
       const stick = feedFollows(s);
-      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text,
+      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_all ? "coder.final.runAll" : ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       break;
@@ -1702,9 +1713,18 @@ export function handleCoderEvent(s, ev) {
         feedAppend(s, el("div", "feed-info", t("coder.notes.given", { file: ev.file })));
       } else if (ev.code === "notes_info") {
         feedAppend(s, el("div", "feed-info", t("coder.notes.info", { file: ev.file })));
+      } else if (ev.code === "model_changed") {
+        feedAppend(s, el("div", "feed-info", t("coder.controls.modelSwitched", { model: ev.model })));
+        if (!s.replaying) {
+          s.info.model = ev.model;
+          if (s.info.id === coder.activeId) _renderModelBar(s.info, ev.model);
+        }
       } else if (ev.code === "changed_by_build" || ev.code === "changed_by_check") {
         feedInfoOnce(s, t(ev.code === "changed_by_build" ? "coder.checks.byBuild" : "coder.checks.bySettings", { name: ev.name, files: ev.file }));
-      } else if (ev.text && feedInfoOnce(s, infoText(ev))) s.shownInfo.add(ev.text.trim());
+      } else if (ev.text && feedInfoOnce(s, infoText(ev))) {
+        s.shownInfo.add(ev.text.trim());
+        if (ev.command && /^(?:check|tests)_/.test(ev.code)) foldCommand(s.feedEl.lastElementChild, ev.command);
+      }
       break;
     }
     case "episodes_recalled": {
@@ -1739,7 +1759,7 @@ export function handleCoderEvent(s, ev) {
       flushAssistantBlock(s);
       s.steps = null;
       if (ev.role === "assistant") addMessageRow(s.feedEl, "assistant", ev.text || "", { label: t("coder.step.speaker") });
-      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text || "");
+      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_all ? "coder.final.runAll" : ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text || "");
       break;
     }
     case "asked": {
@@ -1820,8 +1840,8 @@ export function handleCoderEvent(s, ev) {
     case "keep_fixing": {
       showKeepFixing(s, ev);
       if (!ev.started) break;
-      handleCoderEvent(s, { type: "user", keep_fixing: true, run_tests: ev.tests,
-                            text: t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing") });
+      handleCoderEvent(s, { type: "user", keep_fixing: true, run_tests: ev.tests, run_all: ev.all,
+                            text: t(ev.all ? "coder.final.runAll" : ev.tests ? "coder.final.runTests" : "coder.final.keepFixing") });
       s.busy = true;
       if (s.info.id === coder.activeId) setCoderState("working");
       renderSessionSelect();
@@ -3599,6 +3619,30 @@ function _applyPendingModel(s) {
   if (s.pendingModel) _followSidebarModel(s, s.pendingModel);
 }
 
+/** The card with the two choices of the tests that run for the project of the session *s*, *chosen* as its info has them. */
+function testsCard(s, chosen) {
+  const card = el("div", "card");
+  card.append(el("b", "", t("coder.controls.testsTitle")), el("div", "sub", `${t("coder.controls.testsHint")} ${t("coder.controls.testsNow")}`), ...[["working", "coderTestsWhileWorking", ["changed", "all"]], ["end", "coderTestsAtEnd", ["changed", "all", "none"]]].flatMap(([when, field, values]) => {
+    const word = (value) => t(`settings.field.${field}.option.${value}`);
+    const label = el("label", "", t(`settings.field.${field}.label`)), pick = document.createElement("select");
+    pick.id = `ctl-tests-${when}`;
+    label.htmlFor = pick.id;
+    pick.append(new Option(t("coder.controls.testsAsSet", { choice: word(chosen[when].settings) }), ""), ...values.map((value) => new Option(word(value), value)));
+    pick.value = chosen[when].own || "";
+    pick.onchange = async () => {
+      pick.disabled = true;
+      try {
+        pick.value = (await postSessionSettings({ [`tests_${when}`]: pick.value || null }, s)).which_tests[when].own || "";
+      } catch (e) {
+        pick.value = s.info.which_tests?.[when].own || "";
+        toast(t("coder.controls.testsFailed") + e.message, true);
+      } finally { pick.disabled = false; }
+    };
+    return [label, pick];
+  }));
+  return card;
+}
+
 /** The running session's behaviour knobs. Reads back what the server actually
  *  applied rather than assuming the request took - a re-detect that found no
  *  check must not look like a check was set. */
@@ -3785,6 +3829,7 @@ export function openSessionControls() {
         const d = await postSessionSettings({ verify: v || null }, s);
         vIn.value = d.verify || "";
         showVerifyReason(d);
+        showFound(d);
         toast(d.verify_declined && d.verify ? t("coder.checks.declined")
           : d.verify ? t("coder.controls.verificationIs", { verify: d.verify }) : t("coder.controls.verificationOff"));
       } catch (e) { toast(t("coder.controls.verifySetFailed") + e.message, true); }
@@ -3798,6 +3843,7 @@ export function openSessionControls() {
         const d = await postSessionSettings({ auto_verify: true }, s);
         vIn.value = d.verify || "";
         showVerifyReason(d);
+        showFound(d);
         // A re-detect that found nothing is SAID, not left looking like a set.
         toast(d.verify_declined && d.verify ? t("coder.checks.declined")
           : d.verify ? t("coder.controls.verificationIs", { verify: d.verify })
@@ -3817,7 +3863,13 @@ export function openSessionControls() {
     vCard.appendChild(vReason);
     vCard.appendChild(vDeclined);
     vCard.appendChild(vAgain);
+    const vFound = el("div", "sub", t("coder.controls.verifyFound", { row: t("settings.field.coderTestsAtEnd.label") }));
+    const showFound = (d) => { vFound.hidden = !(d.verify && d.verify_found && d.which_tests); };
+    showFound(info);
+    vCard.appendChild(vFound);
     body.appendChild(vCard);
+    let tCard = info.which_tests ? testsCard(s, info.which_tests) : null;
+    if (tCard) body.appendChild(tCard);
 
     /* --- working directory (the REPL's /cd) --- */
     const cdCard = el("div", "card");
@@ -3846,7 +3898,13 @@ export function openSessionControls() {
         s.info = d;
         vIn.value = d.verify || "";
         showVerifyReason(d);
+        showFound(d);
         showChecksAnswer(d);
+        if (tCard && d.which_tests) {
+          const now = testsCard(s, d.which_tests);
+          tCard.replaceWith(now);
+          tCard = now;
+        }
         if (s.info.id === coder.activeId) $("coder-cwd").textContent = d.cwd;
         renderSessionSelect();
         toast(t("coder.controls.cwdSetToast") + d.cwd);

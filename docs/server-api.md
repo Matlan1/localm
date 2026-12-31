@@ -212,6 +212,10 @@ is a `409` that names the model, and nothing is loaded. It also works on `/v1/co
 `/v1/messages/count_tokens`, `/v1/responses` and Ollama's `/api/chat` and `/api/generate`. The routes for embeddings, reranking
 and speech do not take it: they load their model as always.
 
+A `/v1/chat/completions` or `/v1/messages/count_tokens` request with the header `X-Localm-Follow-Model: 1` is answered by
+the model in use, whatever it names, and does not change which model that is. The coder sends it for a session that
+follows the loaded model.
+
 The modes:
 
 | Mode | Moves a request |
@@ -1169,7 +1173,7 @@ These settings widen a trust boundary. Only the owner sees and changes them:
 | Network | `net_mode`, `net_allow`, `net_deny`, `net_allow_private`, `net_allow_model_downloads`, `net_search_url`, `web_search_services`, `credential_redirects`, `allow_network_drives` |
 | Privacy | `mode`, `chat_mode`, `coder_mode`, `privacy_keep`, `keep_diagnostics`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `temp_location` |
 | Models | `hf_trust_remote_code`, `embedding_model`, `spec_draft_model`, `binary_dir`, `llama_runtime_pin`, `llama_runtime_history` |
-| Coder | `coder_reviewer`, `coder_reviewer_model`, `coder_anthropic_model`, `coder_openai_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `coder_background_servers`, `coder_schedules`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server` |
+| Coder | `coder_reviewer`, `coder_reviewer_model`, `coder_anthropic_model`, `coder_openai_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `coder_background_servers`, `coder_schedules`, `coder_tests_while_working`, `coder_tests_at_end`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server` |
 | Browser | `browser_enabled`, `browser_engine`, `browser_allow`, `browser_deny`, `browser_custom_domain_rules` |
 | Knowledge | `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode` |
 | ComfyUI | `comfy_api_url`, `comfy_launch_cmd`, `comfy_workdir`, `comfy_output_dir` |
@@ -1800,7 +1804,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `POST /sessions/{id}/keep-fixing` | Goes on with the last task until its tests pass: `{"id"}`, the id of the newest `keep_fixing` event. 409 when that offer is gone. |
 | `POST /sessions/{id}/kept-asks` | Answers the line about tools that went missing from the project's `always_confirm` (`asks_kept` of the session): `{"put_back": true}` writes them into the file again, `false` lets them no longer ask. 403 for a shared key's session. |
 | `POST /sessions/{id}/estimate` | A plan for a task, without doing it: `{"text"}` |
-| `POST /sessions/{id}/settings` | Changes `auto_approve`, `scope`, `verify`, `auto_verify`, `plan_mode` |
+| `POST /sessions/{id}/settings` | Changes `auto_approve`, `scope`, `verify`, `auto_verify`, `plan_mode`, and for the project `tests_working` (`changed`, `all`) and `tests_end` (`changed`, `all`, `none`), `null` for the choice in the settings |
 | `POST /sessions/{id}/model`, `.../cwd` | Changes the model or the folder |
 | `POST /sessions/{id}/undo`, `.../compact` | Undoes the last change, or shortens the conversation |
 | `GET /sessions/{id}/files`, `.../files/diff`, `.../files/download` | The files it changed |
@@ -1814,9 +1818,11 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
 
 With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
-a session that is open already keeps its model, and a key that may not switch models gets the loaded one, except for a model
-another LocaLM answers with: every key that may use the coder may name that one. When that LocaLM ends, such a session gets no
-answer until the model is there again; nothing is loaded for it.
+and a session that is open already keeps its model.
+
+A key that may not switch models gets the loaded one, also when another one is loaded later. It may name a model that another
+LocaLM answers with. When that LocaLM ends, such a session gets no answer until the model is there again; nothing is loaded for
+it.
 
 A `409` means the session is busy or closed, or loading the model needs your consent (`confirm_required`). To agree, send the
 request again with the field named under [Agree to a load](#agree-to-a-load).

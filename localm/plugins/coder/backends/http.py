@@ -675,6 +675,13 @@ class HTTPBackend(BaseLLMBackend):
     session_mode: Optional[str] = None
     # False: a localm server is asked to load nothing for this backend's requests.
     loads_models: bool = True
+    # Returns the name of the model a localm server has in use. Every request then names
+    # that one (the backend's own model while it returns nothing) and carries
+    # FOLLOW_MODEL_HEADER, so the server answers with the model in use.
+    model_source: Optional[Callable[[], Optional[str]]] = None
+    # The model the server is making the active one right now, or None. The agent waits
+    # for that before a step (follow_loaded_model).
+    model_changing: Optional[Callable[[], Optional[str]]] = None
     _ANTHROPIC_VERSION = "2023-06-01"
 
     @property
@@ -1124,7 +1131,7 @@ class HTTPBackend(BaseLLMBackend):
         rest = list(messages)
         if rest and rest[0].get("role") == "system":
             system = str(rest.pop(0).get("content", ""))
-        body = {"model": self._model, "messages": rest}
+        body = {"model": self._asked_model(), "messages": rest}
         if not self.loads_models:
             body["load_model"] = False
         if system is not None:
@@ -1409,6 +1416,11 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity = None
         self._replies = 0
         self.ctx_unknown_reason = None
+
+    def _asked_model(self) -> str:
+        """The model the next request names: the one ``model_source`` returns, else this
+        backend's own."""
+        return (self.model_source() if self.model_source else None) or self._model
 
     def _note_routing(self, headers) -> None:
         """Record the ``note`` of the ``X-Localm-Model-Routing`` response header
@@ -1931,6 +1943,9 @@ class HTTPBackend(BaseLLMBackend):
             from localm.audit import SESSION_MODE_HEADER
             headers[SESSION_MODE_HEADER] = str(
                 getattr(self.session_mode, "value", self.session_mode))
+        if self.model_source is not None:
+            from localm.audit import FOLLOW_MODEL_HEADER
+            headers[FOLLOW_MODEL_HEADER] = "1"
         return headers
 
     def _chat_url(self) -> str:
@@ -1974,7 +1989,7 @@ class HTTPBackend(BaseLLMBackend):
         if thinking is not None and self._is_local_server:
             kwargs["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
         body = {
-            "model":    self._model,
+            "model":    self._asked_model(),
             "messages": self._with_untrusted_spans(messages),
             "stream":   stream,
             **self._extra,

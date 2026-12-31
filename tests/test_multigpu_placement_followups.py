@@ -653,3 +653,53 @@ class TestUnmatchedGpusKeepTheDefaultSplit:
                       main_gpu_index=None)
         params = _load(_backend(tmp_path), gpus, _registry(gpus), cfg, sized=False)
         assert params["gpu_split_ratios"] != {}
+
+
+class TestAChosenGpuThatWasNeverTold:
+    """With no GPU reading to match and no card name kept, a load goes on as llama.cpp's default
+    split and says so."""
+
+    REGISTRY = _registry(_torch_readings((20.0, False), (20.0, False), (20.0, False)))
+
+    def _load(self, tmp_path, gpus, status, registry=None, sized=True, **cfg):
+        from localm.inference.backends import gguf
+        b, said = _backend(tmp_path), []
+        with mock.patch.object(gguf.console, "print", lambda *a, **k: said.append(" ".join(map(str, a)))):
+            _load(b, gpus, registry or self.REGISTRY, _config(gpu_split_ratios=None, **cfg),
+                  status=status, last=bool(gpus), sized=sized)
+        return b, "\n".join(said)
+
+    @pytest.mark.parametrize("cfg, status, cards", [
+        (dict(gpu_split_indices=None, main_gpu_index=1), discover.GPU_PROBE_TIMEOUT, [1]),
+        (dict(gpu_split_indices=None, main_gpu_index=1), discover.GPU_PROBE_INCONCLUSIVE, [1]),
+        (dict(gpu_split_indices=[1, 2], main_gpu_index=None), discover.GPU_PROBE_TIMEOUT, [1, 2]),
+    ], ids=["main GPU, timed out", "main GPU, inconclusive", "two ticked, timed out"])
+    def test_the_load_and_the_page_say_it(self, tmp_path, cfg, status, cards):
+        from localm.inference.engine import Engine
+        b, said = self._load(tmp_path, [], status, **cfg)
+        assert b.untold_cards == cards
+        assert f"could not match {', '.join(f'GPU {n}' for n in cards)} to a graphics card" in said
+        assert Engine.gpu_placement.fget(SimpleNamespace(_backend=b))["untold_cards"] == cards
+
+    @pytest.mark.parametrize("gpus, status, cfg", [
+        ([], discover.GPU_PROBE_TIMEOUT,
+         dict(main_gpu_index=1, gpu_choice={"names": {"1": "RTX A4000"}, "news": []})),
+        (_torch_readings((20.0, False), (20.0, False), (20.0, False)), discover.GPU_PROBE_OK,
+         dict(main_gpu_index=1)),
+        ([], discover.GPU_PROBE_INCONCLUSIVE, dict(gpu_split_indices=[1, 2], main_gpu_index=None)),
+        ([], discover.GPU_PROBE_TIMEOUT, dict(main_gpu_index=None)),
+    ], ids=["told before", "the cards are read", "two ticked, held by their numbers", "nothing chosen"])
+    def test_nothing_is_said_otherwise(self, tmp_path, gpus, status, cfg):
+        b, said = self._load(tmp_path, gpus, status, **{"gpu_split_indices": None, **cfg})
+        assert b.untold_cards == [] and "could not match" not in said
+
+    def test_two_ticked_in_another_order_are_said_too(self, tmp_path):
+        b, said = self._load(tmp_path, [], discover.GPU_PROBE_TIMEOUT, sized=False,
+                             gpu_split_indices=[2, 1], main_gpu_index=None)
+        assert b.untold_cards == [2, 1] and "could not match GPU 2, GPU 1 to a graphics card" in said
+
+    def test_nothing_is_said_on_a_computer_with_one_card(self, tmp_path):
+        one = _registry(_torch_readings((20.0, False)))
+        b, _said = self._load(tmp_path, [], discover.GPU_PROBE_TIMEOUT, registry=one,
+                              gpu_split_indices=None, main_gpu_index=0)
+        assert b.untold_cards == []

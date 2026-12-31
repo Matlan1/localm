@@ -406,10 +406,11 @@ def _attachments_from_paths(paths: tuple) -> list:
 @click.option("-w", "--happened", default="", help="What actually happened?")
 @click.option("--no-log", "no_log", is_flag=True,
               help="Do not attach the debug log tail of the running localm server "
-                   "(or of this command when no server runs) even if one exists. "
-                   "Attached by default when present (debug mode only - a normal "
-                   "run has none to attach - and always scrubbed, never chat "
-                   "content).")
+                   "(or of this command when no server runs), or what the package "
+                   "installer printed in a failed update. Both are attached by "
+                   "default when present (the log in debug mode only - a normal "
+                   "run has none to attach) and always scrubbed, never chat "
+                   "content.")
 @click.option("-s", "--send", is_flag=True,
               help="Send it to the maintainer immediately via the hosted proxy - "
                    "no GitHub account needed. Works from any shell, interactive or "

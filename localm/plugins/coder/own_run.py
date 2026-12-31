@@ -467,6 +467,6 @@ def others(cwd: Path, root: Path, files: list[str], changed: Iterable[str], text
     foreign = sorted(name for name in names if not any(_belongs(root, file, name) or _mentions(root, file, name) for file in files))
     if _broken(text, cwd, root, [*asked, *changed], changed) or len(foreign) < len(names) or not names and _CRASHED.search(text):
         return False, foreign
-    here = re.compile("|".join(rf"(?<![\w.-]){re.escape(Path(file).name)}(?::line |[:(\[])\d" for file in {*asked, *changed}) or r"(?!)")
+    here = re.compile("|".join(rf"(?<![\w.-]){re.escape(Path(file).name)}(?::line |, line |[:(\[])\d" for file in {*asked, *changed}) or r"(?!)")
     return (False, []) if any(here.search(body) for _, body in _parse(text).sections) else (
         True, foreign or ["a test that the output does not name"])

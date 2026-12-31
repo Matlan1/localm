@@ -996,6 +996,7 @@ class _ContextMixin:
         def stream_unseen(self) -> bool: ...
         @property
         def stop_pending(self) -> bool: ...
+        def follow_loaded_model(self) -> bool: ...
         confirm_handler: Any
         server_side: bool
         _episode_store: Any
@@ -1034,6 +1035,7 @@ class _ContextMixin:
 
         def _rebuild_system_prompt(self) -> None: ...
         def _note_not_needed(self, reply) -> None: ...
+        def check_at_end(self) -> Any: ...
         _notes_marked: bool
 
         def _emit(self, event_type: str, **data) -> None: ...
@@ -1345,6 +1347,8 @@ class _ContextMixin:
         Returns True if compaction happened, False if there was nothing to compact.
         After a compaction the system prompt is rebuilt with the current project map.
         """
+        if not self.follow_loaded_model():
+            return False
         changed = self._compact_history()
         if changed:
             self._forget_language_notes()
@@ -1620,7 +1624,7 @@ ws     ::= [ \t\n\r]*
             logger.debug("coder compaction: changed-file stats unavailable: %r", e)
             stats = []
         verify_line = ""
-        verify_cmd = getattr(self, "verify_cmd", None)
+        verify_cmd = self.check_at_end() if getattr(self, "verify_cmd", None) is not None else None
         if verify_cmd is not None and not project_checks.verify_declined(self):
             from .. import verify as _verify
             state = (getattr(self, "_last_verify_state", None)

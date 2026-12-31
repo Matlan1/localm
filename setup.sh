@@ -15,20 +15,39 @@ export LOCALM_SETUP=1
 #   --uninstall (or uninstall / --rollback)  remove LocaLM from this folder
 #   --purge-data        with --uninstall: also delete the saved data
 #   --finish-uninstall  remove the folders an uninstall left for later
+#   --help, -h          show the options; any other option changes nothing
 #
 #  Setup keeps a journal (.localm-setup-journal) of the steps it begins and
 #  finishes. Run again after an interruption, it says where the last run stopped,
 #  reuses what finished, and redoes the step that was cut short from scratch.
 #   LOCALM_SETUP_ABORT_AFTER=<step> stops a run right after that step (a testing aid).
-YES=0; UNINSTALL=0; PURGE=0; FINISH=0; RUNTIME_OK=1; RETRY_HINT=""
+YES=0; UNINSTALL=0; PURGE=0; FINISH=0; RUNTIME_OK=1; RETRY_HINT=""; HELP=0; UNKNOWN=""
 for arg in "$@"; do
   case "$arg" in
     --yes|-y) YES=1 ;;
     --uninstall|--rollback|uninstall) UNINSTALL=1 ;;
     --purge-data) PURGE=1 ;;
     --finish-uninstall|finish-uninstall) FINISH=1 ;;
+    --help|-h) HELP=1 ;;
+    *) if [ -z "$UNKNOWN" ]; then UNKNOWN="$arg"; fi ;;
   esac
 done
+if [ "$HELP" = 1 ]; then
+  cat <<'EOF'
+Usage: bash setup.sh [options]
+Without options it installs LocaLM into this folder and asks as it goes.
+  --yes, -y           install with the default answers, asking nothing
+  --uninstall         remove LocaLM from this folder (also: uninstall, --rollback)
+  --purge-data        with --uninstall: also delete the saved data
+  --finish-uninstall  remove the folders an uninstall left for later
+  --help, -h          show this list
+EOF
+  exit 0
+fi
+if [ -n "$UNKNOWN" ]; then
+  printf 'setup.sh does not know the option "%s", so it changed nothing; "bash setup.sh --help" lists the options.\n' "$UNKNOWN" >&2
+  exit 1
+fi
 # An update that is not finished may replace this file: it is then started anew. One that
 # is still there then could not be undone; the new .venv ends it.
 LEFTUPDATE=0

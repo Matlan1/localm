@@ -21,21 +21,36 @@ set "LOCALM_SETUP=1"
 rem ---- command-line options ---------------------------------------------------
 rem    uninstall  (or --uninstall / --rollback)  remove LocaLM from this folder
 rem    --purge-data   with uninstall: also delete the saved data
-rem    --yes          with uninstall: do not ask
-rem    finish-uninstall   remove the folders an uninstall left for later
+rem    --yes, -y      with uninstall: do not ask
+rem    finish-uninstall (or --finish-uninstall)  remove the folders an uninstall left for later
+rem    --help, -h, /? show the options; any other option changes nothing
 set "UNINSTALL=0"
 set "PURGE=0"
 set "UNYES=0"
 set "FINISHONLY=0"
 set "LOCALM_UNINSTALL="
-for %%a in (%*) do (
-    if /i "%%~a"=="uninstall" set "UNINSTALL=1"
-    if /i "%%~a"=="--uninstall" set "UNINSTALL=1"
-    if /i "%%~a"=="--rollback" set "UNINSTALL=1"
-    if /i "%%~a"=="--purge-data" set "PURGE=1"
-    if /i "%%~a"=="--yes" set "UNYES=1"
-    if /i "%%~a"=="finish-uninstall" set "FINISHONLY=1"
-)
+set "SHOWHELP="
+set "BADOPT="
+:next_option
+if [%1]==[] goto options_done
+set "KNOWN="
+if /i "%~1"=="uninstall" (set "UNINSTALL=1" & set "KNOWN=1")
+if /i "%~1"=="--uninstall" (set "UNINSTALL=1" & set "KNOWN=1")
+if /i "%~1"=="--rollback" (set "UNINSTALL=1" & set "KNOWN=1")
+if /i "%~1"=="--purge-data" (set "PURGE=1" & set "KNOWN=1")
+if /i "%~1"=="--yes" (set "UNYES=1" & set "KNOWN=1")
+if /i "%~1"=="-y" (set "UNYES=1" & set "KNOWN=1")
+if /i "%~1"=="finish-uninstall" (set "FINISHONLY=1" & set "KNOWN=1")
+if /i "%~1"=="--finish-uninstall" (set "FINISHONLY=1" & set "KNOWN=1")
+if /i "%~1"=="--help" (set "SHOWHELP=1" & set "KNOWN=1")
+if /i "%~1"=="-h" (set "SHOWHELP=1" & set "KNOWN=1")
+if "%~1"=="/?" (set "SHOWHELP=1" & set "KNOWN=1")
+if not defined KNOWN if not defined BADOPT set "BADOPT=%~1"
+shift /1
+goto next_option
+:options_done
+if defined SHOWHELP goto show_help
+if defined BADOPT goto bad_option
 if not "%UNINSTALL%%FINISHONLY%"=="00" set "LOCALM_UNINSTALL=1"
 
 rem ---- an update that is not finished --------------------------------------------
@@ -1676,3 +1691,21 @@ for /f "usebackq delims=" %%r in (`powershell -NoProfile -Command ^
     set "ONEDRIVE_ROOT=%%r"
 )
 exit /b 0
+
+rem ===========================================================================
+rem  :show_help / :bad_option - the answers to the command line. Neither returns.
+rem ===========================================================================
+:show_help
+echo Usage: setup.bat [options]
+echo Without options it installs LocaLM into this folder and asks as it goes.
+echo   uninstall           remove LocaLM from this folder (also: --uninstall, --rollback)
+echo   --purge-data        with uninstall: also delete the saved data
+echo   --yes, -y           with uninstall: do not ask
+echo   finish-uninstall    remove the folders an uninstall left for later (also: --finish-uninstall)
+echo   --help, -h, /?      show this list
+exit /b 0
+:bad_option
+setlocal EnableDelayedExpansion
+echo setup.bat does not know the option "!BADOPT!", so it changed nothing; "setup.bat --help" lists the options.
+endlocal
+exit /b 1

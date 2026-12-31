@@ -268,6 +268,7 @@ def put_back(restore: Callable[[], job.Result], reinstall: Optional[Reinstall],
             reinstall(result.packages)
         except STEP_ERRORS as e:
             result.errors.append(str(e))
+            result.printed.extend(getattr(e, "__notes__", ()))
             if isinstance(e, Held):
                 result.held.append(e)
             break

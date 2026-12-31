@@ -1328,6 +1328,11 @@ DEFAULT_CONFIG: dict = {
     # job), "risky" (one that may run programs or can cost money) or "start" (none).
     # A folder's own answer wins; see plugins/coder/schedule_choices.py.
     "coder_schedules": "ask",
+    # Which tests run after a change, while the coder works ("changed" or "all") and at the
+    # end of a task ("changed", "all" or "none"). A project's own choice wins; see
+    # plugins/coder/which_tests.py.
+    "coder_tests_while_working": "changed",
+    "coder_tests_at_end": "changed",
     # How many coder background jobs one run or session, and the whole server,
     # may have running at once.
     "coder_background_jobs_per_run": 4,
@@ -1797,12 +1802,12 @@ class _LoopRead:
 
 
 def _on_event_loop_thread() -> bool:
-    """True when the calling thread is running an asyncio event loop."""
-    aio = sys.modules.get("asyncio")
-    if aio is None:
+    """True when the calling thread is running an asyncio event loop. False while asyncio is still being imported."""
+    running = getattr(sys.modules.get("asyncio"), "get_running_loop", None)
+    if running is None:
         return False
     try:
-        aio.get_running_loop()
+        running()
     except RuntimeError:
         return False
     return True
