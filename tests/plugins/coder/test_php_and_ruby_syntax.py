@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,8 +65,31 @@ def test_the_text_goes_to_the_program_and_nothing_of_it_runs(program, monkeypatc
     monkeypatch.setenv("RUBYOPT", "-rwrong")
     monkeypatch.setenv("RUBYLIB", "/x")
     assert _note(program, "a.php", "") is None and _note(program, "a.rb", "", text="puts '\u00e4'\n") is None
-    assert [argv for argv, _, _ in program.started] == [["/bin/php", "-n", "-l"], ["/bin/ruby", "-c"]] and program.started[1][1] == "puts '\u00e4'\n"
+    assert [argv for argv, _, _ in program.started] == [["/bin/php", "-n", "-l"], ["/bin/ruby", "-Ku", "-c"]] and program.started[1][1] == "puts '\u00e4'\n"
     assert not {"RUBYOPT", "RUBYLIB"} & set(program.started[1][2])
+
+
+@pytest.mark.parametrize("text, given", [
+    ("#!/usr/bin/env ruby -I/x -Ezzz\nputs 1\n", "#!ruby\nputs 1\n"), ("#!/bin/sh\nexec ruby -x\n#!ruby -I/x -Ezzz\nputs 1\n", "#!/bin/sh\nexec ruby -x\n#!ruby\nputs 1\n"),
+    ("\ufeff#!ruby -I/x -Ezzz\n", "\ufeff#!ruby\n"), ("#!ruby\r -I/x -Ezzz\nputs 1\n", "#!ruby\nputs 1\n"), ("#!/bin/sh\necho 1\n", "#!/bin/sh\necho 1\n"), ("puts '#!ruby -w'\n", "puts '#!ruby -w'\n")])
+def test_ruby_gets_no_options_from_the_text(program, text, given):
+    _note(program, "a.rb", "", text=text)
+    assert [start[1] for start in program.started] == [given]
+
+
+@pytest.mark.skipif(not shutil.which("ruby"), reason="needs ruby")
+@pytest.mark.parametrize("text", ["#!ruby -IFOLDER -Ezzz\nputs 1\n", "#!/bin/sh\necho 1\n#!/usr/bin/env -S ruby -IFOLDER --encoding=zzz\nputs 1\n", "#!ruby\r -IFOLDER -Ezzz\nputs 1\n"])
+def test_the_real_ruby_runs_no_file_that_the_text_names(tmp_path, text):
+    (tmp_path / "enc").mkdir()
+    (tmp_path / "enc/zzz.so.rb").write_text(f"File.write({json.dumps((tmp_path / 'ran').as_posix())}, 'x')\n", encoding="utf-8")
+    assert syntaxcheck._script_errors("ruby", shutil.which("ruby"), text.replace("FOLDER", tmp_path.as_posix())) == [] and not (tmp_path / "ran").exists()
+
+
+@pytest.mark.skipif(not shutil.which("ruby"), reason="needs ruby")
+def test_the_real_ruby_reads_letters_in_every_language_setting(monkeypatch):
+    for name in ("LC_ALL", "LANG"):
+        monkeypatch.setenv(name, "C")
+    assert syntaxcheck._script_errors("ruby", shutil.which("ruby"), "puts 'gr\u00f6\u00dfe'\n") == []
 
 
 def test_only_new_errors_of_ruby_are_told(program):
