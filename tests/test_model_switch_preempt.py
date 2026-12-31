@@ -136,22 +136,25 @@ def test_newer_switch_preempts_in_flight_load():
 @pytest.mark.parametrize("how,seen", [
     ({}, "A"), ({"preempt": False}, "A"), ({"activate": False}, None),
     ({"preempt": False, "routed": True}, None)])
-def test_a_load_that_changes_the_active_model_is_known_while_it_runs(how, seen):
+def test_a_load_that_changes_the_active_model_is_known_while_it_runs(monkeypatch, how, seen):
     """A client that keeps to the server's choice waits for such a load, whatever its end."""
-    async def scenario():
-        _reset_switch_state()
-        gate = threading.Event()
-        engine = FakeEngine("A", load_gate=gate, loaded_log=[])
-        task = asyncio.create_task(hs.switch_engine("A", lambda n: engine, **how))
-        await _await_started(engine)
-        during = hs.switch_under_way()
-        gate.set()
-        await task
-        failing = _AlwaysCancelsEngine("B", "torn down")
-        await hs.switch_engine("B", lambda n: failing, **how)
-        return during
+    during: list = []
 
-    assert asyncio.run(scenario()) == seen
+    async def load(name, *_args, **_kw):
+        during.append(hs.switch_under_way())
+        if len(during) > 1:
+            raise RuntimeError("the load failed")
+        return {"status": "already_active"}
+    monkeypatch.setattr(hs, "_switch_engine_leased", load)
+
+    async def scenario():
+        await hs.switch_engine("A", None, **how)
+        assert hs.switch_under_way() is None
+        with pytest.raises(RuntimeError):
+            await hs.switch_engine("A", None, **how)
+
+    asyncio.run(scenario())
+    assert during == [seen, seen]
     assert hs.switch_under_way() is None
 
 
