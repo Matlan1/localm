@@ -608,7 +608,10 @@ def test_an_older_exact_pin_of_the_same_build_family_is_updated(tmp_path, home, 
 def test_torch_args_asks_the_staged_tree_itself(tmp_path):
     root = Path(__file__).resolve().parents[1]
     from localm import hwdetect
-    assert uc.torch_args(root, "vulkan") == hwdetect.torch_pip_args("vulkan")
+    venv = tmp_path / "venv"
+    _dist(venv / "Lib" / "site-packages", "torch", "2.14.1", {"torch/__init__.py": b""})
+    have = hwdetect.installed_torch(venv)
+    assert uc.torch_args(root, "vulkan", venv) == hwdetect.torch_pip_args("vulkan", installed=have)
 
 
 # ------------------------------- the managed ComfyUI --------------------------
