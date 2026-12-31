@@ -1555,7 +1555,9 @@ def test_a_file_the_settings_leave_out_is_not_clean(bench, name, text):
     ("phpstan", "parameters:\n\tpaths:\n\t\t- src # code\n\tlevel: 5\n", False), ("phpstan", "parameters:\n    ignoreErrors:\n        -\n            paths:\n                - src/B.php\n", True),
     ("phpstan", "includes:\n    - conf/base.neon\nparameters:\n    paths: [src]\n", True), ("phpstan", "includes: [conf/level.neon]\nparameters:\n    paths: [src]\n", False),
     ("phpstan", "includes: [conf/none.neon]\nparameters:\n    paths: [src]\n", True), ("phpstan", "includes: [conf/more.neon]\nparameters:\n    paths: [src]\n", True),
-    ("phpstan", "includes: [conf/here.neon]\nparameters:\n    paths!: [src]\n", True), ("phpstan", "parameters: {paths: [src]}\n", True), ("phpstan", "\ufeffparameters:\n    \"paths\": [other]\n", True),
+    ("phpstan", "includes: [conf/here.neon]\nparameters:\n    paths!: [src]\n", True), ("phpstan", "includes: [conf/src.neon]\nparameters:\n    paths!: [other]\n", True),
+    ("phpstan", "includes: [conf/src.neon]\nparameters: {paths: [other]}\n", True), ("phpstan", "includes: [conf/src.neon]\n", False), ("phpstan", "parameters:\n    paths: [%env.CODE%]\n", True),
+    ("phpstan", "\ufeffparameters:\n    \"paths\": [other]\n", True),
     ("phpstan", "parameters:\n    paths:\n        - %rootDir%/../../../src\n", True), ("phpstan", "parameters:\n    paths: [%currentWorkingDirectory%]\n", True),
     ("phpcs", "<ruleset><!-- <file>src</file> --></ruleset>", True), ("phpstan", "parameters:\n  level: 5\n", True), ("phpstan", "parameters:\n  paths:\n    - .\n", True),
     ("phpcs", "<ruleset><file>src</file><file>./app/</file></ruleset>", False), ("phpcs", "<ruleset><file>.</file></ruleset>", True), ("phpcs", "<ruleset/>", True),
@@ -1566,6 +1568,7 @@ def test_a_file_the_settings_leave_out_is_not_clean(bench, name, text):
 def test_a_file_outside_of_what_the_settings_name_is_left_out(bench, name, settings, inside):
     _case(bench, name, 1)
     bench.write({next(iter(_CASES[name][0])): settings, "other/A.php": "x\n", "conf/base.neon": "parameters:\n    paths: [../other]\n", "conf/more.neon": "\ufeffincludes:\n    - base.neon\n",
+                 "conf/src.neon": "parameters:\n    paths: [%currentWorkingDirectory%/src]\n",
                  "conf/here.neon": "parameters:\n    paths: [%currentWorkingDirectory%/other]\n", "conf/level.neon": "includes: [level.neon]\nparameters:\n    level: 5\n"})
     run = bench.lint("other/A.php")
     assert bool(bench.started) is inside and (inside or run.notes == [f"{name} did not check other/A.php: the settings of the project leave it out"])
