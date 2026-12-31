@@ -2244,7 +2244,8 @@ async def _switch_free_own_media(loop, name: str) -> None:
     from localm.debuglog import logger as _dbg
     from localm.discover import FREE_SCOPE_DEVICE
 
-    loaded = await loop.run_in_executor(None, _vram.loaded_native_media_runtimes)
+    loaded = await loop.run_in_executor(
+        None, functools.partial(_vram.loaded_native_media_runtimes, on_chosen_cards=True))
     if not loaded:
         return
     before, fresh, scope = await loop.run_in_executor(None, _vram._vram_free_reading)
@@ -2283,7 +2284,8 @@ async def _switch_wait_for_busy_media(loop, budget: switch_admission.LoadBudget,
     step = switch_admission.EvictionStep
     if attempt.media_attempted:
         return None
-    if not await loop.run_in_executor(None, _vram.loaded_native_media_runtimes):
+    if not await loop.run_in_executor(
+            None, functools.partial(_vram.loaded_native_media_runtimes, on_chosen_cards=True)):
         return None
     attempt.media_attempted = True
     stopped, busy = await _stop_idle_media_for(loop, budget.name)

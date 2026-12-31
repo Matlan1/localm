@@ -50,7 +50,7 @@ def own_beside(backend: object = None) -> frozenset:
         ("another chat model", engine.others_loaded(backend)),
         ("a picture, music or video job", other_media_jobs() > 0),
         ("ComfyUI", bool(getattr(comfy, "_spawned_procs", None)))) if held and name}
-    return frozenset(names).union(f"the {name}" for name in loaded_native_media_runtimes())
+    return frozenset(names).union(f"the {name}" for name in loaded_native_media_runtimes(on_chosen_cards=True))
 
 
 def by_another(before: frozenset, now: frozenset) -> bool:

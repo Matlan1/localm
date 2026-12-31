@@ -2205,11 +2205,12 @@ class VramSizingMixin:
         :func:`gpu_registry.own_status` reports whether THIS process's own live
         status explains it (e.g. this server has another model resident while
         loading a second one). A native media runtime this process holds loaded
-        (``localm.vram.loaded_native_media_runtimes``) is named before either."""
+        (``localm.vram.loaded_native_media_runtimes``) is named before either, one
+        that lies on a card that is not chosen never."""
         self._named_peer = None
         try:
             from localm.vram import loaded_native_media_runtimes
-            media = loaded_native_media_runtimes()
+            media = loaded_native_media_runtimes(on_chosen_cards=True)
             if media:
                 return (f"this localm server's own {' and '.join(media)} "
                         f"{'is' if len(media) == 1 else 'are'} holding it - "

@@ -229,8 +229,8 @@ def test_unloading_everything_watches_every_card_something_lay_on(computer, monk
     hs._engines["kept"] = pc.model("kept", 1, _backend=_on(1))
     for module, asked, nothing in ((embedder, "loaded_dim", None), (reranker, "is_loaded", False), (speech, "is_loaded", False)):
         monkeypatch.setattr(module, asked, lambda nothing=nothing: nothing)
-    monkeypatch.setattr(vram, "stop_idle_native_media", dict)
-    monkeypatch.setattr(vram, "loaded_native_media_runtimes", list)
+    monkeypatch.setattr(vram, "stop_idle_native_media", lambda **k: {})
+    monkeypatch.setattr(vram, "loaded_native_media_runtimes", lambda **k: [])
     result = asyncio.run(hs.unload_all_models(keep=frozenset({"kept"}), media=media))
     assert result["unloaded_models"] == ["m"] and result["vram_freed"] is True and pc.waited == 0
     assert result["vram_before_bytes"] == before

@@ -289,6 +289,18 @@ def test_a_busy_engine_counts_for_a_chat_load_only_on_a_chosen_card(monkeypatch,
     assert vram.stop_idle_native_media(on_chosen_cards=True) == {k: vram.MEDIA_BUSY for k in named}
 
 
+@pytest.mark.parametrize("engine_on, named", [(0, []), (1, ["native image/video worker"])],
+                         ids=["on another card", "on the chosen card"])
+def test_only_an_engine_on_a_chosen_card_is_taken_for_memory_beside_a_load(monkeypatch, engine_on, named):
+    from localm.inference.backends.llamacpp import _disturbed, _sizing
+    _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=1)
+
+    assert {n for n in _disturbed.own_beside() if "image/video" in n} == {f"the {n}" for n in named}
+    hint = _sizing.VramSizingMixin._vram_holder_hint(type("B", (_sizing.VramSizingMixin,), {})())
+    assert ("image/video worker is holding it" in hint) == bool(named)
+
+
 def test_unloading_everything_stops_an_engine_on_any_card(monkeypatch):
     rt = _Runtimes(monkeypatch, sd_loaded=True)
     _cards_chosen(monkeypatch, engine_on=0, main=1)

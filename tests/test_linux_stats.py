@@ -282,7 +282,7 @@ def test_the_holder_hint_looks_for_the_saved_card(linux, drm, monkeypatch):
     from localm import gpu_registry, vram
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
     _driver_reading(monkeypatch, drm)
-    monkeypatch.setattr(vram, "loaded_native_media_runtimes", lambda: [])
+    monkeypatch.setattr(vram, "loaded_native_media_runtimes", lambda **k: [])
     monkeypatch.setattr(gpu_registry, "list_gpu_peers",
                         lambda: [{"model": "m", "port": 7, "gpu_index": 1}])
     monkeypatch.setattr(gpu_registry, "own_status", lambda: None)

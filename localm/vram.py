@@ -928,11 +928,14 @@ def _native_runtime_free(key: str,
     return _runtime_ops(key).free(cancel_check)
 
 
-def loaded_native_media_runtimes() -> list:
-    """Display names of the native media runtimes this process holds loaded.
+def loaded_native_media_runtimes(*, on_chosen_cards: bool = False) -> list:
+    """Display names of the native media runtimes this process holds loaded,
+    with *on_chosen_cards* only those that may lie on a chosen graphics card.
     Never raises."""
     names = []
     for key, name in _NATIVE_RUNTIME_NAME.items():
+        if on_chosen_cards and not _may_lie_on_a_chosen_card(key):
+            continue
         try:
             if _native_runtime_loaded(key):
                 names.append(name)

@@ -2396,9 +2396,9 @@ class _SharedBox:
         monkeypatch.setattr("localm.inference.speech.reset_speech",
                             lambda force=True: self._reset("speech"))
         monkeypatch.setattr("localm.vram.native_media_runtime_states",
-                            lambda: dict(self.media))
+                            lambda **k: dict(self.media))
         monkeypatch.setattr("localm.vram.loaded_native_media_runtimes",
-                            lambda: list(self.media))
+                            lambda **k: list(self.media))
         monkeypatch.setattr("localm.vram.stop_idle_native_media", self._stop_idle_media)
 
         def _ask_peer(**kwargs):
@@ -2418,7 +2418,7 @@ class _SharedBox:
         self.loaded.discard(kind)
         return was
 
-    def _stop_idle_media(self):
+    def _stop_idle_media(self, **kwargs):
         from localm.vram import MEDIA_BUSY, MEDIA_STOPPED
         out = {}
         for name, state in list(self.media.items()):
