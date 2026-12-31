@@ -64,6 +64,9 @@ def test_the_list_shows_the_keys_also_when_one_was_saved_with_such_a_name(client
 
     auth._edit_key(made["id"], edit, None)
     assert _listed(client) == {"old ?", "laptop"}
+    r = client.patch(f"/v1/keys/{made['id']}", json={"expires_in": 60},
+                     headers={"Authorization": f"Bearer {OWNER_KEY}"})
+    assert (r.status_code, r.json().get("name")) == (200, "old ?")
 
 
 # ---- who asks ----

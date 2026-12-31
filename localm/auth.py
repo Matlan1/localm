@@ -1296,7 +1296,7 @@ def list_keys() -> list:
     from localm import model_source_credentials
     saved, read_ok = model_source_credentials.own_credential_names()
     return [
-        {"id": r.get("id"), "name": _printable(r.get("name", "")),
+        {"id": r.get("id"), "name": _printable(str(r.get("name") or "")),
          "scopes": r.get("scopes", []), "can_chat": can_chat(r.get("scopes", [])),
          "created": r.get("created"),
          "expires": r.get("expires"), "last_used": r.get("last_used"),
@@ -1575,7 +1575,7 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
                                "this one. Without it nobody could manage this LocaLM over the page.")
 
     record = _edit_key(key_id, edit, problems, by)
-    return record and {"id": key_id, "name": record.get("name", ""),
+    return record and {"id": key_id, "name": _printable(str(record.get("name") or "")),
                        "scopes": S.normalize(record.get("scopes", [])),
                        "can_chat": can_chat(record.get("scopes", [])), "expires": record.get("expires")}
 
