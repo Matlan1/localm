@@ -1411,6 +1411,21 @@ ASR_MARKER = "<asr_text>"
 _ASR_LANGUAGE_RE = re.compile(r"language [^<\n]{0,40}" + re.escape(ASR_MARKER))
 
 
+# A reasoning block at the start of a reply in marks that scrub_text leaves as they are.
+_OTHER_THINKING = re.compile(r"\s*(?:\[THINK\].*\[/THINK\]|<\|START_THINKING\|>.*<\|END_THINKING\|>"
+                             r"|\u25c1think\u25b7.*\u25c1/think\u25b7)", re.IGNORECASE | re.DOTALL)
+_OTHER_OPENING = re.compile(r"\s*(?:\[THINK\]|<\|START_THINKING\|>|\u25c1think\u25b7)", re.IGNORECASE)
+
+
+def has_thinking(text: str) -> Optional[bool]:
+    """Whether the raw reply *text* has a reasoning block in it. None when it starts with
+    an opening mark that never ends."""
+    answer, reasoning = split_think(scrub_text(text))
+    if reasoning.strip() or lone_think_end(answer) or _OTHER_THINKING.match(text):
+        return True
+    return None if _OTHER_OPENING.match(text) else False
+
+
 def strip_asr_header(text: str) -> str:
     """*text* without the ``language <name>`` and ``<asr_text>`` header a
     Qwen3-ASR model opens each transcript with (``language None`` for a clip

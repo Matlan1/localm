@@ -108,6 +108,12 @@ def test_a_reply_a_stop_sequence_ended_did_not_repeat(stream):
     assert REPEATING_FIELD not in r.text
 
 
+def test_only_a_reply_that_ended_for_it_is_named():
+    from localm.inference.http_server import _repeated_answer
+    assert _repeated_answer("length", True, "x") == "x"
+    assert _repeated_answer("stop", True, "x") is None and _repeated_answer("length", False, "x") is None
+
+
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_the_completions_route_says_it_too(stream):
     with TestClient(create_app(_engine(LOOPS))) as client:

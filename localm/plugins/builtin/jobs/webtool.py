@@ -583,8 +583,7 @@ class _Replies:
     def next(self, messages: list, grammar_pair=None) -> str:
         """The next reply; the text up to the end of the first round for one that ended
         the run."""
-        from localm.cli.thinking import has_thinking
-        from localm.textnorm import first_round
+        from localm.textnorm import first_round, has_thinking
         text = self._ask(messages, grammar_pair)
         if self._repeated() and not self._second:
             self._second = True
