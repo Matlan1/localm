@@ -2,10 +2,13 @@
 """Links of a project that lead back to a folder above them or to each other: a look at the project ends at once and
 names each file one time."""
 
+import itertools
 import os
 
 import pytest
 from localm.plugins.coder import data_guard
+from localm.plugins.coder.agent.execution import _ExecutionMixin
+from localm.plugins.coder.agent.scope import _scope_pattern, scope_place
 from localm.plugins.coder.tools import files
 
 
@@ -85,8 +88,9 @@ def test_a_walk_enters_each_folder_once(tmp_path, few_calls):
 
     walked = [folder for folder, _, _ in data_guard.walk_near(tmp_path, followlinks=True)]
 
-    assert len(walked) == len({os.path.realpath(folder) for folder in walked}) == 10
-    assert not [folder for folder in walked if folder.count("node_modules") > 1]
+    # Each of the ten folders under its own path, a package and its node_modules once more by a link's name.
+    assert len({os.path.realpath(folder) for folder in walked}) == 10
+    assert len(walked) == 18
 
 
 def test_a_file_is_named_by_its_own_path_before_that_of_a_link(tmp_path):
@@ -101,6 +105,25 @@ def test_a_file_is_named_by_its_own_path_before_that_of_a_link(tmp_path):
     assert set(_found(tmp_path, "**")) >= {"a", "z", "z/f.txt"}
 
 
+def test_a_walk_goes_through_a_link_of_another_name(tmp_path):
+    (tmp_path / "checks").mkdir()
+    (tmp_path / "checks" / "f.txt").write_text("x\n", encoding="utf-8")
+    _link(tmp_path / "tests", tmp_path / "checks")
+
+    walked = {os.path.relpath(folder, tmp_path) for folder, _, _ in data_guard.walk_near(tmp_path, followlinks=True)}
+
+    assert {"checks", "tests"} <= walked
+
+
+def test_a_link_at_a_wildcard_comes_after_the_folder(tmp_path):
+    (tmp_path / "z" / "sub").mkdir(parents=True)
+    (tmp_path / "z" / "sub" / "f.txt").write_text("x\n", encoding="utf-8")
+    for name in "abcdefghijklmnop":
+        _link(tmp_path / name, tmp_path / "z")
+
+    assert _found(tmp_path, "*/**/*.txt") == ["z/sub/f.txt"]
+
+
 def test_what_only_a_link_leads_to_is_found(tmp_path):
     (tmp_path / ".kept").mkdir()
     (tmp_path / ".kept" / "f.txt").write_text("x\n", encoding="utf-8")
@@ -110,16 +133,36 @@ def test_what_only_a_link_leads_to_is_found(tmp_path):
     assert _found(tmp_path, "f.txt") == ["a/f.txt"]
 
 
-def test_a_link_in_the_scope_shows_a_folder_outside_it(tmp_path):
-    (tmp_path / "other").mkdir()
-    (tmp_path / "other" / "f.txt").write_text("x\n", encoding="utf-8")
-    (tmp_path / "src").mkdir()
-    _link(tmp_path / "src" / "lib", tmp_path / "other")
+class _Scoped(_ExecutionMixin):
+    def __init__(self, cwd, scope):
+        self.cwd, self.scope, self.restricted = cwd, scope, False
 
-    def allowed(name, folder=False):
-        return name.replace("\\", "/").startswith("src") or folder and name in ("", ".")
 
-    assert _found(tmp_path, "f.txt", _allowed=allowed)[0] == "src/lib/f.txt"
+@pytest.mark.parametrize("scope", ["src/**", "**/lib/*.txt", "*/lib/**", "src/lib/f.txt"])
+def test_a_link_in_the_scope_shows_a_folder_outside_it(tmp_path, scope):
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "other").mkdir()
+    (proj / "other" / "f.txt").write_text("word\n", encoding="utf-8")
+    _link(proj / "src" / "lib", proj / "other")
+    allowed = _Scoped(proj, scope)._scope_filter()
+
+    assert _found(proj, "f.txt", _allowed=allowed)[0] == "src/lib/f.txt"
+    if os.name == "nt":                 # grep and search_replace go through no symbolic link to a folder
+        assert "word" in files.tool_grep(data_guard.near_path(proj), "word", _allowed=allowed).output.split("## ", 1)[1]
+        done = files.tool_search_replace(data_guard.near_path(proj), "word", "other", _allowed=allowed)
+        assert "Replaced 1 match(es) in 1 file(s)" in done.output
+
+
+@pytest.mark.parametrize("scope", ["src/**", "**/a/*.py", "**.py", "a?/**/b", "*/a/**", "a/***/b"])
+def test_two_folders_with_one_place_in_a_scope_hold_the_same_of_it(scope):
+    names = ["", *("/".join(parts) for n in (1, 2, 3) for parts in itertools.product(("a", "b", "ab", "src"), repeat=n))]
+    held: dict = {}
+    for folder in names:
+        said = tuple(_scope_pattern(scope).match(f"{folder}/{below}".lstrip("/")) is not None
+                     for below in ("a/x.py", "b", "x.py", "a/b", "b/a/b"))
+        assert held.setdefault(scope_place(scope, folder), said) == said, folder
+    assert len(held) > 1
 
 
 @pytest.mark.parametrize("shape", ["to itself", "to each other", "below itself"])

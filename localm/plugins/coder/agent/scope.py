@@ -63,6 +63,41 @@ def _scope_pattern(scope: str) -> re.Pattern[str]:
     return rx
 
 
+def scope_place(scope: str, folder: str) -> frozenset:
+    """How far into *scope* the relative path *folder* reaches. For two folders with the same
+    answer the scope (:func:`_scope_pattern`) holds the same of the files below them."""
+    steps = re.findall(r"\*{2,}/|\*{2,}|.", scope, re.S)
+
+    def reached(places: set[tuple[int, bool]]) -> set[tuple[int, bool]]:
+        """*places* and those behind a ``*`` or ``**`` that stands for nothing."""
+        todo = list(places)
+        while todo:
+            at, within = todo.pop()
+            if not within and at < len(steps) and steps[at][0] == "*" and (at + 1, False) not in places:
+                places.add((at + 1, False))
+                todo.append((at + 1, False))
+        return places
+
+    # A place is a step of the scope, and whether it is within a folder that "**/" stands for.
+    places = reached({(0, False)})
+    for char in folder and folder.rstrip("/") + "/":
+        after: set[tuple[int, bool]] = set()
+        for at, within in places:
+            step = steps[at] if at < len(steps) else ""
+            if step.startswith("**"):
+                if not step.endswith("/"):
+                    after.add((at, False))
+                elif char != "/" or within:
+                    after.add((at, char != "/"))
+            elif step == "*":
+                if char != "/":
+                    after.add((at, False))
+            elif step == char or step == "?" and char != "/":
+                after.add((at + 1, False))
+        places = reached(after)
+    return frozenset(places)
+
+
 def _leads_to_scope(scope: str, rel: str) -> bool:
     """Whether a file of *scope* may lie under the folder *rel* or be found by the glob *rel*."""
     steps = scope.replace("\\", "/").split("/")

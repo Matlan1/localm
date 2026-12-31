@@ -2236,10 +2236,13 @@ def _outside(allowed: _Allowed, cwd: Path, path: Path, folder: bool = False) -> 
         str(path.relative_to(cwd) if path.is_relative_to(cwd) else path), folder)
 
 
-def _by_scope(allowed: _Allowed, cwd: Path) -> Callable[[str], bool]:
-    """The *group* of ``data_guard.near_glob``: a folder the scope leaves out is looked into again
-    where a link names it within the scope."""
-    return lambda folder: _outside(allowed, cwd, Path(folder), True)
+def _by_scope(allowed: _Allowed, cwd: Path) -> Callable[[str], object]:
+    """The *group* of ``data_guard.near_glob`` for *allowed*: two names of a folder count as one
+    only when the scope says the same of every file below them (``place`` of *allowed*)."""
+    place = getattr(allowed, "place", None)
+    if place is None:
+        return lambda folder: _outside(allowed, cwd, Path(folder), True)
+    return lambda folder: place(_os_path.relpath(folder, cwd))
 
 
 def _outside_note(count: int) -> str:

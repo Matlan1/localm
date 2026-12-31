@@ -476,7 +476,7 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
     *recursive*, ``**`` matches as ``*`` does. A path is listed once. ``**`` does not
     enter a folder below *base* whose name is in *prune*; its path is added to *pruned*. ``**`` looks into
     each folder once, under its own path before a link to it: what is found there is not listed again under
-    the names of other links. *group* tells paths apart for that: a folder is looked into once for each of its answers."""
+    the names of links. *group* tells paths apart for that: a folder is looked into once for each of its answers."""
     if os.path.isabs(pattern):
         if like_pathlib:
             raise NotImplementedError("Non-relative patterns are unsupported")
@@ -553,7 +553,9 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
             for entry in entries(folder):
                 if (not hidden and entry.name.startswith(".")) or not fnmatch.fnmatch(entry.name, part) or linked_away(entry):
                     continue
-                if not rest or is_folder(entry):
+                if rest and is_folder(entry) and (entry.is_symlink() or entry.is_junction()):
+                    links.append((entry.path, rest))
+                elif not rest or is_folder(entry):
                     step(entry.path, rest)
         else:
             child = os.path.join(folder, part)
@@ -572,16 +574,23 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
 def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:
     """``os.walk`` of *top*, top down, that looks through no link to another computer: such a link
     is in neither list. A folder that cannot be listed is left out. A folder that is a symlink is
-    entered only with *followlinks*. Each folder is entered once, links to folders last."""
-    folders = [(os.fspath(top), "")]
-    links: list[str] = []
-    entered: set[str] = set()
+    entered only with *followlinks*. Links to folders come last. A folder is entered once under
+    its own path and once for each name of a link to it, and through no link that leads to a
+    folder it lies in."""
+    folders = [(os.fspath(top), os.path.realpath(top), "")]
+    links: list[tuple[str, str]] = []           # each link, and the folder it lies in
+    entered: set[tuple[str, str]] = set()       # each folder, and the name of the link that led there
     while folders or links:
-        folder, real = folders.pop() if folders else (links.pop(0), "")
-        real = real or os.path.realpath(folder)
-        if real in entered:
+        if folders:
+            folder, real, name = folders.pop()
+        else:
+            folder, inside = links.pop(0)
+            real, name = os.path.realpath(folder), os.path.basename(folder)
+            if os.path.join(inside, "").startswith(os.path.join(real, "")):
+                continue
+        if (real, name) in entered:
             continue
-        entered.add(real)
+        entered.add((real, name))
         dirs: list[str] = []
         names: list[str] = []
         try:
@@ -597,12 +606,12 @@ def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], 
         except OSError:
             continue
         yield folder, dirs, names
-        for name in reversed(dirs):
-            path = os.path.join(folder, name)
+        for child in reversed(dirs):
+            path = os.path.join(folder, child)
             if not _is_link(path):
-                folders.append((path, os.path.join(real, name)))
+                folders.append((path, os.path.join(real, child), name))
             elif followlinks or not os.path.islink(path):
-                links.append(path)
+                links.append((path, real))
 
 
 def near_path(path) -> Path:

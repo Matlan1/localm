@@ -80,7 +80,7 @@ from ..left_open import refused_edits, without_made
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
 from .rights import NO_RIGHT
 from .run_nothing import refusal as run_nothing_refusal
-from .scope import _leads_to_scope, _scope_pattern
+from .scope import _leads_to_scope, _scope_pattern, scope_place
 
 # The file tools whose result carries the language note of the project part a
 # file sits in.
@@ -524,15 +524,29 @@ def _written_text(args) -> str:
     return args if isinstance(args, str) else ""
 
 
+class _ScopeFilter:
+    """``_allowed`` for a session with a scope: whether it holds a file, or with *folder*
+    a folder that may hold files of it. *place* tells how far into the scope a folder reaches
+    (``scope_place``)."""
+
+    def __init__(self, allows: Callable[..., bool], place: Callable[[str], object]) -> None:
+        self._allows, self.place = allows, place
+
+    def __call__(self, value: str, folder: bool = False) -> bool:
+        return self._allows(value, folder)
+
+
 class _SessionFilter:
     """``_allowed`` for a restricted session whose folder holds localm's data folder.
     Calling it answers whether the session may see a file or folder. A tool that
     counts what it leaves out asks ``hides`` first, so that nothing about the data
-    folder's contents is counted, and says ``data_note`` instead."""
+    folder's contents is counted, and says ``data_note`` instead. ``place`` is that of the
+    scope (``_ScopeFilter``), None without one."""
 
-    def __init__(self, scope: Optional[Callable[..., bool]],
+    def __init__(self, scope: Optional[_ScopeFilter],
                  hidden: Callable[[Path], bool], met: Callable[[], None]) -> None:
         self.scoped = scope is not None
+        self.place = scope.place if scope is not None else None
         self._scope, self._hidden, self._met = scope, hidden, met
 
     def hides(self, value: str) -> bool:
@@ -911,6 +925,12 @@ class _ExecutionMixin:
         return (_scope_pattern(self.scope).match(rel) is not None
                 or folder and _leads_to_scope(self.scope, rel))
 
+    def _scope_place(self, folder: str) -> object:
+        """How far into the active scope the path *folder* reaches (``scope_place``), None
+        for one outside the project."""
+        rel = self._scope_rel(folder)
+        return None if rel is None else scope_place(self.scope, rel)
+
     def _data_hidden(self) -> Optional[Callable[[Path], bool]]:
         """For a restricted session whose working folder holds localm's data folder,
         whether a path is in it, and so is not the session's to see. None for any
@@ -927,7 +947,7 @@ class _ExecutionMixin:
         """The check a tool that gathers files gets as ``_allowed``: the session's
         scope, and localm's data folder left out for a restricted session. None when
         neither applies."""
-        scoped = self._scope_allows if self.scope else None
+        scoped = _ScopeFilter(self._scope_allows, self._scope_place) if self.scope else None
         hidden = self._data_hidden()
         if hidden is None:
             return scoped
