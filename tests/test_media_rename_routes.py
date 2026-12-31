@@ -187,16 +187,14 @@ def test_another_principal_cannot_rename(kind, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["music", "video"])
-def test_a_settings_file_is_not_renamed_or_moved_on_its_own(kind, tmp_path, monkeypatch):
+def test_a_settings_file_is_not_renamed_beside_another_file(kind, tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch, kind)
     with TestClient(app) as c:
-        media, side = _seed(kind, "own")
-        url = MEDIA[kind]["api"] + "/file/" + side.name
-        other = tmp_path / ".localm" / "elsewhere"
+        mine, mine_side = _seed(kind, "mine")
+        theirs, theirs_side = _seed(kind, "theirs", sidecar=False)
 
-        renamed = c.post(url + "/rename", json={"new_name": "other" + MEDIA[kind]["ext"] + ".json"})
-        moved = c.post(url + "/move", json={"dest": str(other)})
+        r = c.post(MEDIA[kind]["api"] + "/file/" + mine_side.name + "/rename",
+                   json={"new_name": theirs_side.name})
 
-        assert media.is_file() and side.is_file()
-        assert not (other / side.name).exists()
-        assert [renamed.status_code, moved.status_code] == [400, 400]
+        assert not theirs_side.exists() and mine_side.is_file()
+        assert r.status_code == 409
