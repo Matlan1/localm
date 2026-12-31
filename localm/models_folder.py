@@ -115,6 +115,13 @@ def _is_folder(path: str, dev: int, ino: int) -> bool:
     return (st.st_dev, st.st_ino) == (dev, ino)
 
 
+def look_anew() -> None:
+    """Forget which folders ``below`` has looked at, and where the entries of a data folder that
+    are links lead to."""
+    _is_folder.cache_clear()
+    _linked_entries.cache_clear()
+
+
 def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:
     """*path* (resolved, or below no link) relative to *folder*, "" for the folder
     itself, however the folder is spelled; None when it does not lie in it. *top*:
@@ -153,6 +160,11 @@ def data_parts(path, home, top: Optional[os.stat_result] = None) -> tuple:
     kept = (is_data_entry(first) or is_data_entry(low) or low in _FILLED_BY_OTHERS
             or bool(aside) and is_data_entry(stem))
     return (low, *rest) if kept else ()
+
+
+def data_folders(home) -> list:
+    """The data folder *home*, and each folder that one of its entries is a link to."""
+    return [home, *(target for _name, target in _linked_entries(str(home), _changed_at(home)))]
 
 
 def _changed_at(folder) -> int:
