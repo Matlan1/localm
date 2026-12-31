@@ -142,7 +142,7 @@ def _drop_dynamic_rope(config) -> None:
     context to."""
     rope = getattr(config, "rope_settings", None)
     scaling = getattr(rope, "rope_scaling", None) or {}
-    if scaling.get("rope_type", scaling.get("type")) == "dynamic":
+    if rope is not None and scaling.get("rope_type", scaling.get("type")) == "dynamic":
         rope.rope_scaling = None
 
 
