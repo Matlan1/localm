@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import indexer, langdetect, left_behind, outline
+from localm.plugins.coder import indexer, langdetect, left_behind
 from localm.plugins.coder.outline import outline_source
 from localm.plugins.coder.session_tests import files_state
 from localm.plugins.coder.tools import cutoff
@@ -105,7 +105,7 @@ def test_the_map_and_the_outline_name_what_scripts_declare(tmp_path):
 
 def test_a_method_of_a_powershell_class_is_no_class():
     found = outline_source("class Cart {\n  [int] Sum() { return 1 }\n}\n", ".ps1").entries
-    assert [(entry.kind, bool(outline._TYPE.search(entry.kind))) for entry in found] == [("class_statement", True), ("class_method_definition", False)]
+    assert [entry.kind for entry in found] == ["class", "method"]
 
 
 @pytest.mark.parametrize("ending, before, after", [
