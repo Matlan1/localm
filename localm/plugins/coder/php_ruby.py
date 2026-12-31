@@ -251,7 +251,7 @@ def phpstan_settings(cwd: Path) -> str:
     folder, own = _cache_folder(cwd), _settings_file(cwd, "phpstan")
     folder.mkdir(exist_ok=True)
     replace_file(folder / "phpstan.neon", (f"includes:\n    - {json.dumps(own.resolve().as_posix())}\n"
-                                           f"parameters:\n    tmpDir: {json.dumps(folder.as_posix())}\n").encode("utf-8"))
+                                           f"parameters:\n    tmpDir: {json.dumps(folder.as_posix())}\n").encode())
     return f"--configuration={folder / 'phpstan.neon'}"
 
 
