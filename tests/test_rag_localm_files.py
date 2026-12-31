@@ -455,9 +455,12 @@ def test_an_answer_is_not_kept_for_the_next_one(home):
     folder = home.parent / "docs"
     folder.mkdir()
     (folder / "auth.json").write_text("x", encoding="utf-8")
-    assert LocalmFolders().hold(folder / "auth.json") is False
+    meta = {"docs": {str(folder / "auth.json"): {"chunks": 1}}}
+    assert LocalmFolders().hold(folder / "auth.json") is False and not is_own_secret(folder / "auth.json")
+    assert Collection._hidden_in(meta, "a key") == set()
     shutil.rmtree(folder)
     _link_folder(folder, home)
+    assert Collection._hidden_in(meta, "a key") == set(meta["docs"])
     assert LocalmFolders().hold(folder / "auth.json") is True
 
 

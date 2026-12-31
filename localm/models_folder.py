@@ -115,6 +115,11 @@ def _is_folder(path: str, dev: int, ino: int) -> bool:
     return (st.st_dev, st.st_ino) == (dev, ino)
 
 
+def look_anew() -> None:
+    """Forget which folders ``below`` has looked at."""
+    _is_folder.cache_clear()
+
+
 def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:
     """*path* (resolved, or below no link) relative to *folder*, "" for the folder
     itself, however the folder is spelled; None when it does not lie in it. *top*:
