@@ -109,7 +109,7 @@ def test_llama_model_has_mtp_detection():
             if key == "general.architecture":
                 return "qwen35moe"
             if key == "qwen35moe.mtp_head_count":
-                return "2"
+                return "1"
             return None
 
         with patch.object(api, "llama_model_meta_val_str", side_effect=fake_meta_val_qwen):
@@ -177,6 +177,39 @@ def test_every_allowlisted_architecture_is_accepted_with_metadata():
     for arch in sorted(api.MTP_GRAPH_ARCHITECTURES):
         supported, reason = _detect(arch, {f"{arch}.nextn_predict_layers": "1"})
         assert supported is True, f"{arch} is allowlisted but was refused ({reason})"
+
+
+def _layers(arch, count):
+    return _detect(arch, {f"{arch}.nextn_predict_layers": str(count)})
+
+
+@pytest.mark.parametrize("build, supported", [
+    (13799, True), (13800, True), (13798, False), (13361, False), (0, False)])
+def test_an_architecture_of_a_later_build_drafts_from_that_build_on(monkeypatch, build, supported):
+    """K-EXAONE's draft graph is in llama.cpp from b13799 on. An older build, and one of
+    unknown number, would run a second full decoder in its place."""
+    monkeypatch.setattr(api, "_upstream_build", lambda: build)
+    assert _layers("exaone-moe", 1) == (supported, "ok:exaone-moe" if supported
+                                        else "no-mtp-graph:exaone-moe")
+
+
+@pytest.mark.parametrize("arch", sorted(
+    (api.MTP_GRAPH_ARCHITECTURES | set(api.MTP_GRAPH_SINCE)) - api.MTP_SEVERAL_LAYERS))
+def test_two_draft_layers_are_refused_where_the_graph_takes_one(monkeypatch, arch):
+    """llama.cpp ends the process over the second layer (GGML_ASSERT in the draft graph)."""
+    monkeypatch.setattr(api, "_upstream_build", lambda: 99999)
+    assert _layers(arch, 1)[0] is True
+    assert _layers(arch, 2) == (False, f"no-mtp-graph:{arch}/2")
+
+
+@pytest.mark.parametrize("arch", sorted(api.MTP_SEVERAL_LAYERS))
+def test_several_draft_layers_are_taken_where_the_graph_can(arch):
+    assert _layers(arch, 3) == (True, f"ok:{arch}")
+
+
+def test_a_later_architecture_is_not_in_the_list_for_every_build():
+    assert not api.MTP_GRAPH_ARCHITECTURES & set(api.MTP_GRAPH_SINCE)
+    assert api.MTP_SEVERAL_LAYERS <= api.MTP_GRAPH_ARCHITECTURES
 
 
 def test_zero_or_unparsable_nextn_value_is_not_mtp():
@@ -1123,6 +1156,24 @@ def test_mtp_draft_vram_is_zero_when_the_architecture_has_no_real_mtp_graph():
     with patch("localm.model_manager.gguf.gguf_nextn_predict_layers",
                return_value=("glm4", 1)):
         assert b._mtp_draft_context_vram_bytes() == 0
+
+
+@pytest.mark.parametrize("declared, build", [(("qwen35", 2), 13800), (("exaone-moe", 1), 13683)])
+def test_mtp_draft_vram_is_zero_when_this_build_cannot_draft_with_it(monkeypatch, declared, build):
+    monkeypatch.setattr(api, "_upstream_build", lambda: build)
+    b = _mtp_sizing_backend()
+    with patch("localm.model_manager.gguf.gguf_nextn_predict_layers", return_value=declared):
+        assert b._mtp_draft_context_vram_bytes() == 0
+
+
+def test_mtp_draft_vram_is_charged_for_an_architecture_of_this_build(monkeypatch):
+    monkeypatch.setattr(api, "_upstream_build", lambda: 13800)
+    b = _mtp_sizing_backend()
+    with patch("localm.model_manager.gguf.gguf_nextn_predict_layers",
+               return_value=("exaone-moe", 1)), \
+         patch("localm.model_manager.gguf.gguf_mtp_draft_kv_bytes_per_token",
+               return_value=1000):
+        assert b._mtp_draft_context_vram_bytes() > 0
 
 
 def test_mtp_draft_vram_is_zero_when_no_nextn_layers_are_declared():

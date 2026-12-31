@@ -1184,9 +1184,8 @@ class VramSizingMixin:
             nextn = max(0, min(int(nextn), n_layer_all))
             mtp_on = bool(getattr(self, "mtp_enabled", False)) and nextn > 0
             if mtp_on:
-                from localm.inference.backends.llamacpp._api import (
-                    MTP_GRAPH_ARCHITECTURES)
-                mtp_on = arch in MTP_GRAPH_ARCHITECTURES
+                from localm.inference.backends.llamacpp._api import has_mtp_graph
+                mtp_on = has_mtp_graph(arch, nextn)
             output_bytes = (sizes.get("output.weight")
                             or sizes.get("token_embd.weight") or 0)
             output_bytes += sizes.get("output_norm.weight", 0)
@@ -1328,8 +1327,8 @@ class VramSizingMixin:
             nextn = max(0, min(int(nextn), n_layer))
             mtp_on = bool(getattr(self, "mtp_enabled", False)) and nextn > 0
             if mtp_on:
-                from localm.inference.backends.llamacpp._api import MTP_GRAPH_ARCHITECTURES
-                mtp_on = arch in MTP_GRAPH_ARCHITECTURES
+                from localm.inference.backends.llamacpp._api import has_mtp_graph
+                mtp_on = has_mtp_graph(arch, nextn)
             layer_bytes = [0] * n_layer
             expert_bytes = [0] * n_layer
             recurrent = set()
@@ -1655,7 +1654,7 @@ class VramSizingMixin:
         Eligibility is the SAME two-part gate llama_model_mtp_support checks
         on an already-loaded model (declared nextn metadata AND an
         architecture whose llama.cpp class actually builds an MTP graph -
-        MTP_GRAPH_ARCHITECTURES), read from the GGUF header directly so this
+        ``_api.has_mtp_graph``), read from the GGUF header directly so this
         can answer before any load exists. Never raises: a probe failure
         charges 0, the same as "not eligible". Memoised per instance - the
         file read happens once per load."""
@@ -1667,13 +1666,12 @@ class VramSizingMixin:
         charge = 0
         self._mtp_draft_score_per_token_cached = 0
         try:
-            from localm.inference.backends.llamacpp._api import (
-                MTP_GRAPH_ARCHITECTURES)
+            from localm.inference.backends.llamacpp._api import has_mtp_graph
             from localm.model_manager.gguf import (
                 gguf_mtp_draft_kv_bytes_per_token, gguf_nextn_predict_layers)
             path = Path(self.model_path)
             arch, nextn_layers = gguf_nextn_predict_layers(path)
-            if arch in MTP_GRAPH_ARCHITECTURES and nextn_layers > 0:
+            if has_mtp_graph(arch, nextn_layers):
                 kv_per_token = gguf_mtp_draft_kv_bytes_per_token(
                     path, nextn_layers, getattr(self, "kv_cache_type", None))
                 self._mtp_draft_kv_per_token_cached = int(kv_per_token)

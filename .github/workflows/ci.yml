@@ -261,6 +261,9 @@ jobs:
         run: python scripts/run_affected_tests.py --every-file ${{ matrix.shard }}/5 shard-out/files-${{ matrix.shard }}.txt
 
       - name: Tests (this shard)
+        env:
+          # A test that runs longer than this prints where each thread stands, and goes on.
+          PYTEST_ADDOPTS: "-o faulthandler_timeout=900"
         run: >-
           python -m pytest tests -p tests._shard
           --shard ${{ matrix.shard }}/5 --shard-files shard-out/files-${{ matrix.shard }}.txt
@@ -794,6 +797,8 @@ jobs:
       - name: Affected tests (this shard)
         env:
           PR_GATE_SHARD: ${{ matrix.shard }}
+          # A test that runs longer than this prints where each thread stands, and goes on.
+          PYTEST_ADDOPTS: "-o faulthandler_timeout=900"
         run: python scripts/run_affected_tests.py --plan "${{ runner.temp }}/pr-gate-plan/plan.json" --shard-env PR_GATE_SHARD --shard-out shard-out
 
       - name: Record this shard's result

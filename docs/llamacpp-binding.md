@@ -400,7 +400,7 @@ its own cache. `mtp_draft_tokens` allows 1 to 3 tokens per step (default 1).
 It works only if all of this is true:
 
 - The model has a draft head, and llama.cpp can run it for this architecture. The build is asked with `llama_model_has_mtp`. For a
-  build without that function, `MTP_GRAPH_ARCHITECTURES` in `_api.py` lists the architectures.
+  build without that function, `has_mtp_graph` in `_api.py` decides from the architecture, the number of draft layers and the build.
 - The build passes on the hidden state of the model. Some builds export that function only under a C++ name; `_symbols.py` finds it.
 - The cache can drop rejected tokens. A model with recurrent layers keeps extra copies of its state for this.
 

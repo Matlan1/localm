@@ -39,7 +39,12 @@ const mayAdd = (coll) => ["all", "add"].includes(caps.knowledge) && coll.may_wri
 /** Whether it may change *what* in it, one of its documents or *coll* itself. */
 const mayChange = (what, coll) => mayChangeAll(coll) || (mayAdd(coll) && what.own === true);
 
+// Which call of refreshKnowledgePage() is the latest. An earlier one that is still
+// waiting for its answers draws no list.
+let listTurn = 0;
+
 export async function refreshKnowledgePage() {
+  const turn = ++listTurn;
   const all = caps.knowledge === "all", adds = all || caps.knowledge === "add";
   for (const id of ["kb-embed-card", "kb-rerank-card", "kb-embed-choice"]) $(id).hidden = !all;
   $("kb-new").hidden = !adds;
@@ -49,17 +54,18 @@ export async function refreshKnowledgePage() {
   const embedStatus = await refreshEmbeddingPanel();
   const embedReady = !!(embedStatus && embedStatus.status === "ready");
   const box = $("kb-table");
-  if (!box) return;
-  box.replaceChildren();
+  if (!box || turn !== listTurn) return;
   let data;
   try {
     const r = await fetch("/api/rag/collections", { headers: authHeaders() });
     if (!r.ok) throw new Error(r.statusText);
     data = await r.json();
   } catch (e) {
-    box.appendChild(el("div", "sub", t("knowledge.loadFailed", { message: e.message })));
+    if (turn === listTurn) box.replaceChildren(el("div", "sub", t("knowledge.loadFailed", { message: e.message })));
     return;
   }
+  if (turn !== listTurn) return;
+  box.replaceChildren();
   const collections = data.collections || [];
   if (!collections.length) {
     box.appendChild(emptyState("book", t("knowledge.empty.title"),

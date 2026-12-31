@@ -373,7 +373,7 @@ class Plan:
 
     @property
     def extras(self) -> str:
-        return spec.extras(self.app_window)
+        return spec.extras(self.app_window, ROOT)
 
 
 class StepFailed(Exception):
@@ -1716,8 +1716,9 @@ class Wizard:
         # SETUP-Q: uv-install
         self.get_uv_var = tk.BooleanVar(value=spec.default_yes("uv-install"))
         # SETUP-Q: window-mode
+        self.appwin_note = spec.app_window_note(ROOT)
         self.appwin_var = tk.BooleanVar(
-            value=spec.default_choice("window-mode") == "app-window")
+            value=not self.appwin_note and spec.default_choice("window-mode") == "app-window")
         # SETUP-Q: global-command
         self.path_cmd_var = tk.BooleanVar(value=spec.default_yes("global-command"))
         # SETUP-Q: shortcut
@@ -2039,9 +2040,10 @@ class Wizard:
         self._heading(page, "Options", "The last few. None of these is required.")
         ttk.Checkbutton(page, text="Open LocaLM in its own app window instead of "
                                    "a browser tab",
-                        variable=self.appwin_var).pack(anchor="w")
+                        variable=self.appwin_var,
+                        state="disabled" if self.appwin_note else "normal").pack(anchor="w")
         if sys.platform.startswith("linux"):
-            ttk.Label(page, text=LINUX_APP_WINDOW_NOTE, style="Dim.TLabel",
+            ttk.Label(page, text=self.appwin_note or LINUX_APP_WINDOW_NOTE, style="Dim.TLabel",
                       wraplength=520).pack(anchor="w", padx=(22, 0))
         ttk.Checkbutton(page, text=GLOBAL_COMMAND_TEXT,
                         variable=self.path_cmd_var).pack(anchor="w")

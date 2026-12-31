@@ -367,6 +367,26 @@ class TestGgufSplitLayout:
         assert gguf_split_layout(a) is None
 
 
+@pytest.mark.parametrize("arch, nextn, build, used", [
+    ("qwen35moe", 1, 13170, True), ("qwen35moe", 2, 13800, False), ("step35", 3, 13800, True),
+    ("exaone-moe", 1, 13800, True), ("exaone-moe", 1, 13683, False), ("glm4", 1, 13800, False)])
+def test_draft_layers_are_loaded_and_charged_only_where_this_build_drafts(
+        tmp_path, monkeypatch, arch, nextn, build, used):
+    from localm.inference.backends.llamacpp import _api
+    from localm.inference.backends.llamacpp.llama import _draft_layers_usable
+    monkeypatch.setattr(_api, "_upstream_build", lambda: build)
+    path = _write_gguf(tmp_path / "m.gguf", arch=arch, block_count=6, vocab=1000, nextn=nextn,
+                       tensors=[("token_embd.weight", 4000), ("output.weight", 5000),
+                                *((f"blk.{il}.ffn.weight", 1000) for il in range(6))])
+    b = GgufBackend(str(path), n_ctx=4096, n_gpu_layers=99, mtp_enabled=True)
+    b._gguf_kv_bpt = 10
+    assert _draft_layers_usable(path) is used
+    assert b._placement_units().layer_bytes == [1000] * (6 - nextn) + [1000 if used else 0] * nextn
+    with mock.patch.object(discover, "implicit_split_devices", return_value=_devices([8, 8])), \
+            mock.patch.object(_loader, "native_lib_loaded", return_value=False):
+        assert b._implicit_split_inputs(99)["mtp_on"] is used
+
+
 class TestBackendWiring:
     """The parent computes the plan and hands the worker the mapping."""
 

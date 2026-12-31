@@ -56,13 +56,15 @@ SETUP_PATH = REPO / "localm" / "setup_llama" / "pins.py"
 
 # The detector every MTP decision must go through, and the constant it must read.
 DETECTOR = "llama_model_mtp_support"
+GRAPH_TEST = "has_mtp_graph"
 ALLOWLIST = "MTP_GRAPH_ARCHITECTURES"
 TAG_CONST = "MTP_ARCH_SOURCE_TAG"
+SEVERAL = "MTP_SEVERAL_LAYERS"
 
 # Architectures of a class with a graph_mtp that refresh() leaves out.
 LEFT_OUT = frozenset({
     "glm-loop",    # shares glm-dsa's class; its loader refuses a file with NextN layers
-    "exaone-moe",  # draft graph from b13799 on; an older build would run a second full decoder
+    "exaone-moe",  # draft graph from b13799 on: in MTP_GRAPH_SINCE of _api.py
 })
 
 # Setting this on a context params struct is what asks llama.cpp for an MTP
@@ -124,13 +126,15 @@ def _module_constants(path: Path) -> dict:
 
 
 def _detector_reads_allowlist() -> bool:
-    """True when the detector function body still mentions the allowlist."""
+    """True when the detector function body still mentions the allowlist, itself or
+    through GRAPH_TEST."""
     tree = ast.parse(API_PATH.read_text(encoding="utf-8"), filename=str(API_PATH))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == DETECTOR:
-            return any(isinstance(n, ast.Name) and n.id == ALLOWLIST
-                       for n in ast.walk(node))
-    return False
+    names = {node.name: {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+             for node in ast.walk(tree)
+             if isinstance(node, ast.FunctionDef) and node.name in (DETECTOR, GRAPH_TEST)}
+    detector = names.get(DETECTOR, set())
+    return ALLOWLIST in detector or (
+        GRAPH_TEST in detector and ALLOWLIST in names.get(GRAPH_TEST, set()))
 
 
 def _ungated_mtp_context_sites(root: Path) -> list:
@@ -284,6 +288,14 @@ def refresh(tag: str) -> set:
     return derived - LEFT_OUT
 
 
+def single_layer_again(tag: str, architectures) -> list:
+    """Those of *architectures* (MTP_SEVERAL_LAYERS) whose model file upstream at *tag* asks
+    for exactly one NextN layer."""
+    return [a for a in sorted(architectures)
+            if re.search(r"n_layer_nextn\s*==\s*1\b",
+                         _fetch(tag, "src/models/%s.cpp" % a.replace("_", "-")))]
+
+
 def main(argv: Optional[list] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--gate", action="store_true", help="exit 1 on a failure")
@@ -377,6 +389,7 @@ def main(argv: Optional[list] = None) -> int:
         print("re-deriving from upstream at %s ..." % tag)
         try:
             derived = refresh(tag)
+            single = single_layer_again(tag, consts.get(SEVERAL) or ())
         except Exception as exc:
             print("  refresh FAILED: %s: %s" % (type(exc).__name__, exc))
             return 2
@@ -387,6 +400,9 @@ def main(argv: Optional[list] = None) -> int:
             print("  MISSING from %s: %s" % (ALLOWLIST, ", ".join(missing)))
         if extra:
             print("  EXTRA in %s:   %s" % (ALLOWLIST, ", ".join(extra)))
+        if single:
+            failures.append("%s take exactly one draft layer at %s and are in %s"
+                            % (", ".join(single), tag, SEVERAL))
         if not missing and not extra:
             print("  allowlist matches upstream at %s" % tag)
         else:

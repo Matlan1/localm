@@ -97,10 +97,6 @@ class FamilyConfig(Config):
             self.rope_settings = self.read_rope_settings_default(RopeStyle.NEOX, config_dict=text)
         else:
             self.rope_settings = self.read_rope_settings_default(RopeStyle.NEOX)
-        scaling = self.rope_settings.rope_scaling or {}
-        if scaling.get("rope_type", scaling.get("type")) == "dynamic":
-            # Dynamic scaling changes nothing up to max_position_embeddings, which caps the context.
-            self.rope_settings.rope_scaling = None
 
 
 class FamilyModel(Model):
