@@ -326,7 +326,7 @@ def test_a_key_is_told_of_its_own_new_file_that_could_not_be_read(home):
         (home / "gui_images" / f"{name}.png.json").write_text("", encoding="utf-8")
     result = collection.resync(policy=_policy(home, sender=media), sender=media)
     said = _format_rag_result("m", result, [], embedded=False, had_vectors=False)
-    assert "empty.png.json" in said and "theirs" not in said
+    assert "1 skipped (nothing to index):\n  1 empty file" in said, said
 
 
 def test_the_terminal_keeps_whose_a_file_is(home):
