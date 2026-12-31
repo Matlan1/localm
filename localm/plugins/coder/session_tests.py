@@ -523,6 +523,10 @@ class SessionTests:
         self.__init__(self.cwd, self.written)
         vars(self).update(held, lost=lost)
 
+    def follow(self, cwd: Path) -> None:
+        """Start an empty record for the folder *cwd* the session moved to."""
+        self.__init__(cwd, self.written)
+
     def begin(self) -> None:
         """Keep the files as they are before the first call of the task that may write
         or run something. Does nothing after the first time."""
@@ -1200,11 +1204,35 @@ class SessionTests:
             needed or rest) else self.newest_unnamed()
         return not self.unproven
 
-    def not_run(self) -> int:
-        """How many test files of the project no green run since the last change is known to have run; 0 after a run of all tests."""
-        whole = any(run.state == "passed" and run.tool and not (run.part or run.files or run.folders)
-                    and not self.moved(run.began, code=True) for run in self.runs.values())
-        return 0 if whole else sum(not self._green(file) for file in self._own_tests())
+    def not_run(self) -> tuple[list[str], list[str]]:
+        """``(left, unsure)``: the test files of the project that no green run since the last change took in, and those of the
+        language and folder of a green run of all tests that does not show whether it ran them."""
+        whole = [run for run in self.runs.values() if run.state == "passed" and run.tool and not (run.part or run.files or run.folders)
+                 and not self.moved(run.began, code=True)]
+        left, unsure = [], []
+        for file in self._own_tests():
+            if not self._green(file):
+                path = (self.cwd / file).resolve()
+                (unsure if any(path.suffix.lower() in run.languages() and run.base.resolve() in path.parents for run in whole) else left).append(file)
+        return left, unsure
+
+    def runs_for(self, files: Iterable[str]) -> list[tuple[str, str]]:
+        """The *runner* and *path* of run_tests for all tests of each language and part of the project that the test *files* are of,
+        without those no tool can run."""
+        from .testrunners import NotRunnable, tool_for
+        from .tools import shell
+        found: dict[tuple[str, str], None] = {}
+        for kind, mine in _group(self.cwd, list(files))[0].items():
+            with contextlib.suppress(NotRunnable):
+                if kind == "python":
+                    found["unittest" if shell._is_python_unittest(shell._python_test_command(self.cwd)) else "pytest", "."] = None
+                elif kind == "js":
+                    found.update({(shell._package_manager(self.cwd / own), own or "."): None for own in _by_package(self.cwd, mine)})
+                for root, there in _by_tool(self.cwd, mine) if kind not in _BY_FILE else ():
+                    tool, _plan = tool_for(root, (self.cwd.resolve() / there[0]).relative_to(root).as_posix())
+                    called = next(entry.called for entry in languages.TEST_TOOLS if entry.name == tool)
+                    found[called, root.relative_to(self.cwd.resolve()).as_posix()] = None
+        return list(found)
 
     def newest_unnamed(self) -> bool:
         """Whether the newest run passed and does not say which tests did."""

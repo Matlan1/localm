@@ -958,6 +958,7 @@ class _LoopMixin:
 
     _only_tests: bool = False      # see run_tests_now
     _every_test: bool = False      # see run_all_tests_now
+    _all_stopped: bool = False     # the person stopped the last run_all_tests_now
     # True when the reply just read may end inside a call's value: the token
     # limit cut it, or the runaway guard stopped it.
     _reply_cut: bool = False
@@ -989,6 +990,7 @@ class _LoopMixin:
         def _newest_run(self) -> tuple: ...
         def _scope_filter(self) -> Any: ...
         def _note_only_checks(self, command: str, before: tuple) -> None: ...
+        def _note_test_run(self, call: ToolCall, result: ToolResult, took: float = 0.0, began: Optional[dict] = None) -> None: ...
 
         # Set by Agent (core.py).
         parent: Any
@@ -1326,18 +1328,43 @@ class _LoopMixin:
         """Whether the last run finished with the tests of the changed files alone, or with none by the person's choice or
         because no test was found for the change, so that :meth:`run_all_tests_now` can run all of them."""
         end = self._run_end
-        if end is None or self.parent is not None or end.end != FINISHED or not self._predone_checks_apply() or self.run_nothing:
+        if end is None or self.parent is not None or not self._predone_checks_apply() or self.run_nothing:
             return False
-        left = getattr(end.facts.not_tested, "group", "") in ("off", "uncovered")
-        return bool(end.facts.of_change and end.facts.others or left and self._session_tests._own_tests())
+        if end.end != FINISHED:
+            return self._all_stopped
+        left = getattr(end.facts.not_tested, "group", "") in ("off", "uncovered", "changed", "late")
+        return bool(end.facts.of_change or left and self._session_tests._own_tests())
 
     def run_all_tests_now(self, *, interactive: bool = False) -> str:
         """Run all tests of the project once, without a turn of the model, whatever the choice for the end of a task is."""
-        self._every_test = True
+        self._every_test, self._all_stopped = True, False
         try:
             return self.run_tests_now(interactive=interactive)
         finally:
-            self._every_test = False
+            self._every_test, self._all_stopped = False, self._user_stopped
+
+    def _run_tests_left_out(self, interactive: bool) -> None:
+        """Run all tests of each language and part of the project that no run took in yet, one after another."""
+        from ..tools.shell import tool_run_tests
+        tests = self._session_tests
+        todo = tests.runs_for(tests.not_run()[0])
+        if not todo or self._verify_refusal("tests: " + ", ".join(runner for runner, _ in todo), interactive, "tests") is not None:
+            return
+        for runner, path in todo:
+            if self.run_nothing or self.stop_pending:
+                break
+            name = runner + (f" ({path}/)" if path != "." else "")
+            said = f"running the tests with {name}"
+            self._emit("info", text=said, code="tests_with", name=name)
+            if interactive:
+                print_info(f"({said})")
+            began, start = tests.look(), time.monotonic()
+            result = tool_run_tests(self.cwd, runner=runner, path=path, _cancel=self._cancel_check)
+            self._note_test_run(ToolCall("run_tests", {"runner": runner, "path": path}, "", 0, 0), result, time.monotonic() - start, began)
+        if self.stop_pending:
+            self._stop_requested = False
+            self._break_off("stopped by the user")
+            self._user_stopped = True
 
     def _go_on_from_last_run(self, st, again: bool) -> None:
         """Keep *st*, what the running task has done so far; with *again* it starts with
@@ -1355,6 +1382,8 @@ class _LoopMixin:
         if self._only_tests:
             st.verify_checked_at = -1
             told = self._run_verify_gate("", interactive, st)
+            if told is None and self._every_test and not self._user_stopped:
+                self._run_tests_left_out(interactive)
             if told is None and not self._user_stopped:
                 told = self._run_session_tests_gate("", interactive, st)
             return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
@@ -3933,10 +3962,10 @@ class _LoopMixin:
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
             red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
         passed, cut = tests.passes(), cut_short(tests.last_run)
-        # What a command of the person's own ran is not known file by file.
-        own_check = self._last_verify_state == "passed" and self.verify_cmd is not None and not self.check_was_found()
-        chosen = of_the_change(tests) if passed and not own_check else None
-        others = tests.not_run() if chosen else 0
+        chosen = of_the_change(tests) if passed else None
+        left_out, unsure = tests.not_run() if chosen or passed and self._every_test else ([], [])
+        # Whether a command of the person's own, which is no known test run, ran the others too is not known.
+        others = 0 if self._last_verify_state == "passed" and self._own_words_check() else len(left_out)
         if tests.fixing and tests.cut and not cut:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
@@ -3962,8 +3991,8 @@ class _LoopMixin:
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed,
-                     of_change=chosen.files if chosen and others else (), others=others,
-                     every=len(tests._own_tests()) if self._every_test and passed and not tests.not_run() else 0, touched=tests.touched(),
+                     of_change=chosen.files if chosen and left_out else (), others=others,
+                     every=len(tests._own_tests()) if self._every_test and passed and not (left_out or unsure) else 0, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
                      by_check=by_check, barred=self.barred(request, changed, written, bool(denied)),
@@ -3993,7 +4022,7 @@ class _LoopMixin:
         if last and not tests.whole:
             return reason("large")
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
-        if self.wants_no_tests() and (not last or later):
+        if self.wants_no_tests() and not last:
             return reason("off")
         if later == ["?"]:
             return reason("unknown change")
@@ -4322,6 +4351,12 @@ class _LoopMixin:
     def wants_no_tests(self) -> bool:
         """Whether the person chose that no tests run at the end of a task and set no command of their own."""
         return self.tests_at_end().value == "none" and self.check_at_end() is None
+
+    def _own_words_check(self) -> bool:
+        """Whether the session's check is a command of the person's own that is no known test run."""
+        from ..testcalls import runner_call
+        from ..verify import command_text
+        return self.verify_cmd is not None and not self.check_was_found() and runner_call(command_text(self.verify_cmd)) is None
 
     def check_was_found(self) -> bool:
         """Whether LocaLM found the session's check command itself: nobody typed it or set it in a config."""

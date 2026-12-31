@@ -1717,7 +1717,7 @@ export function handleCoderEvent(s, ev) {
         feedInfoOnce(s, t(ev.code === "changed_by_build" ? "coder.checks.byBuild" : "coder.checks.bySettings", { name: ev.name, files: ev.file }));
       } else if (ev.text && feedInfoOnce(s, infoText(ev))) {
         s.shownInfo.add(ev.text.trim());
-        if (ev.command && hasKey(`coder.info.${ev.code}`)) foldCommand(s.feedEl.lastElementChild, ev.command);
+        if (ev.command && /^(?:check|tests)_/.test(ev.code)) foldCommand(s.feedEl.lastElementChild, ev.command);
       }
       break;
     }

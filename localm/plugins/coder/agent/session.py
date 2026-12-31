@@ -508,6 +508,9 @@ class _SessionMixin:
             there, files = Path(cwd).resolve(), {Path(self.cwd).resolve() / f: f for f in {*self._by_commands} - {*self._changed_files}}
             self._by_commands = {(f.relative_to(there) if f.is_relative_to(there) else f).as_posix(): self._by_commands[was] for f, was in files.items()}
             self._files_seen, self._looks, self._shell_baseline_captured, self._git_baseline = None, 2, False, None
+            self._session_tests.follow(cwd)
+            for kept in ("_change_seen", "_found_for_all"):
+                self.__dict__.pop(kept, None)
         self.cwd = cwd
         self._project_map = self._build_project_map(cwd)
         # An explicit --system override persists across a cwd change; otherwise

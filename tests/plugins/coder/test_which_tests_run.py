@@ -3,6 +3,7 @@
 person chose. Whole sessions over real pytest runs, only the replies of the model are scripted."""
 
 import json
+import shutil
 import sys
 from collections import Counter
 from pathlib import Path
@@ -214,6 +215,78 @@ def test_all_tests_are_offered_where_none_ran(tmp_path, choice, rel, offered):
     agent = _agent(root)
     _run(agent, _change(rel))
     assert agent.may_run_all_tests() is offered
+
+
+def _with_javascript(root, folder="web", ok=True):
+    (root / folder / "test").mkdir(parents=True)
+    (root / folder / "package.json").write_text('{"scripts": {"test": "node --test"}}', encoding="utf-8")
+    (root / folder / "test/sum.test.js").write_text(
+        'const { test } = require("node:test");\nconst fs = require("node:fs");\n'
+        f'test("sum", () => {{ fs.appendFileSync("../ran.txt", "js\\n"); if (!{str(ok).lower()}) throw new Error("no"); }});\n', encoding="utf-8")
+    return root
+
+
+@pytest.mark.skipif(not shutil.which("npm"), reason="needs npm")
+@pytest.mark.parametrize("ok", [True, False])
+def test_all_tests_are_those_of_every_language(tmp_path, ok):
+    root = _with_javascript(_project(tmp_path), ok=ok)
+    agent = _agent(root)
+    answer, _ = _run(agent, _change())
+    assert f"{MANY} other test files did not run]" in answer
+    answer = agent.run_all_tests_now()
+    assert _ran(root) == ONE + ALL_OF_THEM + Counter({"js": 1})
+    assert ("tests fail" in answer) is not ok
+    assert (f"[all tests pass ({MANY + 1} test files)]" in answer or "[tests pass]" in answer) is ok
+
+
+def test_no_number_stands_there_when_the_settings_leave_a_test_out(tmp_path):
+    root = _project(tmp_path)
+    (root / "pytest.ini").write_text("[pytest]\npythonpath = .\ntestpaths = tests\n", encoding="utf-8")
+    (root / "examples").mkdir()
+    (root / "examples/test_extra.py").write_text("def test_extra():\n    assert False\n", encoding="utf-8")
+    agent = _agent(root)
+    _run(agent, _change())
+    assert "[tests pass]" in agent.run_all_tests_now()
+
+
+def test_a_check_of_the_persons_own_does_not_make_it_all_tests(tmp_path):
+    root = _project(tmp_path)
+    agent = _agent(root, verify_cmd="python -c pass")
+    agent.typed_verify = "python -c pass"
+    answer, _ = _run(agent, _change(), _call("run_tests"))
+    assert "[tests of the changed files pass: tests/test_mod3.py]" in answer
+    assert agent.may_run_all_tests()
+
+
+def test_none_does_not_say_that_no_test_ran_when_one_did(tmp_path):
+    root = _project(tmp_path)
+    which_tests.choose(root, AT_END, "none")
+    answer, _ = _run(_agent(root), _change(), _call("run_tests"), _change("mod3.py", "    x = 3", "    x = 1 + 2"))
+    assert _ran(root) == ONE
+    assert "[not tested: mod3.py changed after the last test run began]" in answer
+
+
+def test_the_choices_hold_after_the_session_moved_to_another_folder(tmp_path):
+    first, second = _project(tmp_path), _project(tmp_path / "b")
+    agent = _agent(first)
+    _run(agent, _change())
+    agent.set_cwd(second)
+    answer, _ = _run(agent, _change())
+    assert _ran(second) == ONE and PASS_ONE in answer
+    which_tests.choose(second, AT_END, "none")
+    answer, _ = _run(agent, _change("mod4.py", "    return 4", "    return 3 + 1"))
+    assert _ran(second) == ONE and "[no tests ran]" in answer
+
+
+def test_the_button_stays_after_a_stop(tmp_path):
+    root = _project(tmp_path)
+    agent = _agent(root)
+    _run(agent, _change())
+    with patch.object(agent, "_run_verify_gate", side_effect=lambda *_a: agent.request_stop() or None):
+        agent.run_all_tests_now()
+    assert agent._run_end.end == "stopped" and agent.may_run_all_tests()
+    answer = agent.run_all_tests_now()
+    assert f"[all tests pass ({MANY} test files)]" in answer
 
 
 def test_a_whole_run_the_model_typed_counts_as_all(tmp_path):
