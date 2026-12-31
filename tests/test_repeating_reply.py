@@ -136,15 +136,21 @@ def test_an_answer_that_only_counts_its_rounds_ends_at_the_same_length():
     pytest.param(numbered("Step {n}: look at the word once more.\n", 1000), id="a number inside the line"),
 ])
 def test_a_right_numbered_text_is_written_whole(text):
-    assert ended_at(text) == -1 and first_round(text) == text
+    assert ended_at(text) == -1
+
+
+def test_first_round_leaves_different_numbered_lines_alone():
+    text = "".join(f"{n}. Task {n * 7 % 101} for room {n % 13}\n" for n in range(1, 1500))
+    assert first_round(text) == text
 
 
 @pytest.mark.parametrize("line", ["{n}. The same line.\n", "- {n}) The same line, " + "and on " * 60 + "\n"])
 def test_the_first_round_of_a_numbered_loop_keeps_its_number(line):
-    text = START + numbered(line, 200, first=95)
+    text = START + numbered(line, 200, first=99_999_990)
     kept = first_round(text)
     assert text.startswith(kept)
-    assert len(START + line.format(n=95)) - 5 <= len(kept) <= len(START + line.format(n=95))
+    whole = len(START + line.format(n=99_999_990))
+    assert whole - 5 <= len(kept) <= whole
 
 
 @pytest.mark.parametrize("size", [1, 7, 199, 450, 100_000])

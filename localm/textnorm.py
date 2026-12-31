@@ -1711,8 +1711,9 @@ def _repeated_unit(tail: str, answer: Optional[int] = None) -> int:
 
 # The number that opens a line of a list, also behind a quote, bullet, heading or bold mark.
 _LINE_NUMBER = re.compile(
-    r"(?m)^([ \t]*(?:>[ \t]*)?(?:[-*+][ \t]+)?(?:#{1,6}[ \t]+)?(?:\*\*|__)?)\d+([.)][ \t])")
-# A line longer than this has its opening behind it.
+    r"(?m)^([ \t]{0,40}(?:>[ \t]{0,9})?(?:[-*+][ \t]{1,9})?(?:#{1,6}[ \t]{1,9})?(?:\*\*|__)?)"
+    r"\d{1,9}([.)][ \t])")
+# A line longer than this has its opening behind it: longer than any _LINE_NUMBER.
 _LINE_OPENING = 200
 
 
