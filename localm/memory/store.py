@@ -2098,8 +2098,9 @@ class MemoryStore:
     def _dismissed_file(self) -> Path:
         return self._file.with_suffix(".corrections-dismissed.json")
 
-    def _load_dismissed(self) -> set:
-        """The set of correction dedup keys the user REJECTED. Consolidation skips
+    def _load_dismissed(self) -> dict:
+        """The correction dedup keys the user REJECTED, as the keys of a dict in the
+        order they were saved, the latest last. Consolidation skips
         re-proposing these, so a dismissed supersession does not reappear every pass
         while the contradicting session is still in the recent window. A
         corrupt/absent file is treated as empty.
@@ -2117,7 +2118,7 @@ class MemoryStore:
         data loss, and it self-heals on the next dismissal."""
         df = self._dismissed_file()
         if not df.is_file():
-            return set()
+            return {}
         # A present-but-UNREADABLE file (transient lock) RAISES via read_bytes:
         # collapsing it to an empty set would let resolve_correction's reject
         # branch rewrite the file with only the new key and wipe every prior
@@ -2136,16 +2137,17 @@ class MemoryStore:
             elif isinstance(data, list):
                 raw = data                       # unstamped bare array
             else:
-                return set()
-            return {tuple(k) for k in raw if isinstance(k, (list, tuple)) and k}
+                return {}
+            return dict.fromkeys(tuple(k) for k in raw if isinstance(k, (list, tuple)) and k)
         except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError, RecursionError):
             from localm.debuglog import logger as _dbg
             _dbg.warning(
                 "memory corrections-dismissed %s: unparseable, treating as an empty "
                 "dismissed set (self-heals on the next dismissal)", df)
-            return set()
+            return {}
 
-    def _save_dismissed(self, keys: set) -> None:
+    def _save_dismissed(self, keys: dict) -> None:
+        """Save the latest ``_CORRECTIONS_MAX`` of *keys*, which are in the order they were made."""
         df = self._dismissed_file()
         trimmed = list(keys)[-_CORRECTIONS_MAX:]        # bounded like the sidecar
         if not trimmed:
@@ -2168,7 +2170,7 @@ class MemoryStore:
                 left = [c for c in waiting if c.target_id not in gone]
                 if len(left) != lines:
                     self._save_corrections(left)
-                kept = {key for key in rejected if key[0] not in gone}
+                kept = {key: None for key in rejected if key[0] not in gone}
                 if len(kept) != len(rejected) or damaged:
                     self._save_dismissed(kept)
             except OSError as e:
@@ -2348,7 +2350,7 @@ class MemoryStore:
                 self._save()
                 try:
                     dismissed = self._load_dismissed()
-                    dismissed.add(corr.dedup_key())
+                    dismissed[corr.dedup_key()] = None
                     self._save_dismissed(dismissed)
                 except OSError as e:
                     # Dismissed file unreadable: do NOT rewrite it (that would wipe
