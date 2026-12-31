@@ -1263,26 +1263,27 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
 
     Kinds are tried in ``testrunners.preferred_order``: the user's language
     choice first, then cargo, go, js, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest,
-    python, cmake, meson, make. The kinds of PHP and Ruby come after all others where the project is first of
-    another language. A kind that cannot run falls through to the next. A
+    python, cmake, meson, make. Where the project is first of another language, the kinds of PHP and Ruby count
+    only with a composer.json, a Gemfile or a gemspec, and after its own tests. A kind that cannot run falls through to the next. A
     ``package.json`` without a ``test`` script and Python seen only weakly
     (see :func:`_python_evidence`) are used only when nothing else fits; a
     Python language choice counts any Python evidence as strong."""
     from ..data_guard import near_path
-    from ..langdetect import detect_languages
+    from ..langdetect import languages_by_files
     from ..testrunners import (BY_PATH, NotRunnable, build_plan, chosen_kinds, preferred_order,
                                present_kinds)
     cwd = near_path(cwd)
-    first = next((languages.tools_of(lang.name) for lang in detect_languages(cwd)), ())
     build = present_kinds(cwd)
     python = _python_evidence(cwd)
     if python == "weak" and "python" in chosen_kinds(cwd):
         python = "strong"
     blocked: Optional[str] = None
     late: list[str] = []
-    order = preferred_order(cwd)
-    behind = [kind for kind in order if kind in BY_PATH and kind not in (*first, *chosen_kinds(cwd))]
-    for kind in [kind for kind in order if kind not in behind] + behind:
+    own = {*next((languages.tools_of(lang.name) for lang in languages_by_files(cwd)), ()), *chosen_kinds(cwd)}
+    for kind in preferred_order(cwd):
+        if kind in BY_PATH and kind in build and kind not in own:
+            late += [kind] if _has_project_file(cwd, kind) else []
+            continue
         try:
             if kind == "cargo" and (cwd / "Cargo.toml").exists():
                 return kind, [_runner_path("cargo", cwd), "test", "--color=never"]
@@ -1309,7 +1310,12 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
                 late.append(kind)
     if blocked is not None:
         return "blocked", blocked
-    for kind in late:
+    for kind in sorted(late, key=lambda kind: 0 if kind == "python" else 2 if kind == "js" else 1):
+        if kind in BY_PATH:
+            try:
+                return "plan", build_plan(kind, cwd)
+            except NotRunnable as e:
+                return "blocked", str(e)
         if kind == "js":
             try:
                 return kind, _js_test_command(cwd, _package_manager(cwd))
@@ -1317,6 +1323,12 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
                 return "blocked", str(e)
         return kind, _python_test_command(cwd)
     return "none", _no_runner_message(cwd)
+
+
+def _has_project_file(cwd: Path, kind: str) -> bool:
+    """Whether a file that makes *cwd* a project of the language of the test tool *kind* lies there."""
+    lang = next(lang for lang in languages.KNOWN if kind in lang.test_tools)
+    return any((cwd / name).is_file() for name in lang.project_files) or any(next(cwd.glob(f"*{end}"), None) for end in lang.project_endings)
 
 
 _JS_TEST_SUFFIXES = languages.endings("reminded", "js")
