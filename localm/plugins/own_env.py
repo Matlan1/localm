@@ -6,8 +6,9 @@ not replace LocaLM's: its hash-locked requirements file is installed into
 ``<data dir>/envs/<plugin>/<key>`` (``uv pip install --target``), and the plugin's worker
 process puts that folder first on ``sys.path``. Nothing outside that folder changes, and
 an update of LocaLM leaves it alone. A folder is usable while its ``abi`` number (what the
-plugin's code needs from it) and Python version match, so a changed requirements file does
-not disable a working install; installing again builds the newer one and removes the old.
+plugin's code needs from it), system and Python version match, so a changed requirements file
+does not disable a working install; installing again builds the newer one and removes the old
+ones of the same system.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -26,13 +28,19 @@ from localm.plugins import deps
 STAMP = "localm-env.json"
 _STAGING = ".staging"
 _CACHE = ".cache"
+#: The longest path a Windows program opens unless long paths are switched on.
+_WINDOWS_PATH_MAX = 259
+#: How long the last rename is tried again on Windows while another program holds a file.
+_RENAME_SECONDS = 20.0
 
 
 @dataclass(frozen=True)
 class EnvSpec:
     """The ``[environment]`` table of a plugin manifest. ``requirements`` is the
     hash-locked file beside it; ``download_bytes`` and ``disk_bytes`` are what installing
-    it fetches and occupies."""
+    it fetches and occupies, ``longest_path`` the characters of its longest path below the
+    folder (0: not stated). ``system`` is ``sys.platform`` when the values come from the table
+    for this system."""
     requirements: str
     abi: int
     download_bytes: int
@@ -42,15 +50,23 @@ class EnvSpec:
     python: str = "3.12"
     finish: str = ""
     download_name: str = ""
+    longest_path: int = 0
+    system: str = ""
 
 
 def parse(table, manifest) -> Optional[EnvSpec]:
-    """The :class:`EnvSpec` of a manifest's ``[environment]`` table, None without one.
-    Raises ValueError naming *manifest* for a table that is not whole."""
+    """The :class:`EnvSpec` of a manifest's ``[environment]`` table for this system, None without
+    one. A table in it named like ``sys.platform`` (``[environment.win32]``) replaces its values
+    there. Raises ValueError naming *manifest* for a table that is not whole."""
     if table is None:
         return None
     if not isinstance(table, dict):
         raise ValueError(f"{manifest}: [environment] must be a table")
+    here, system = table.get(sys.platform), ""
+    if here is not None:
+        if not isinstance(here, dict):
+            raise ValueError(f"{manifest}: [environment.{sys.platform}] must be a table")
+        table, system = {**table, **here, "platform": sys.platform}, sys.platform
     names = {"requirements": str, "abi": int, "download_bytes": int, "disk_bytes": int}
     for key, kind in names.items():
         if not isinstance(table.get(key), kind):
@@ -62,7 +78,8 @@ def parse(table, manifest) -> Optional[EnvSpec]:
     return EnvSpec(table["requirements"], table["abi"], table["download_bytes"], table["disk_bytes"],
                    platform=str(table.get("platform", "linux")), machine=str(table.get("machine", "x64")),
                    python=str(table.get("python", "3.12")), finish=str(table.get("finish", "")),
-                   download_name=str(table.get("download_name", "")))
+                   download_name=str(table.get("download_name", "")),
+                   longest_path=int(table.get("longest_path", 0)), system=system)
 
 
 def supported(spec: EnvSpec) -> bool:
@@ -102,6 +119,8 @@ def _digest(requirements: Path) -> str:
 
 
 def _key(spec: EnvSpec, digest: str) -> str:
+    if spec.system:
+        return f"{spec.system}-{spec.abi}-{_python_tag()}-{digest[:8]}"
     return f"abi{spec.abi}-py{_python_tag()}-{digest[:12]}"
 
 
@@ -115,15 +134,16 @@ def _stamp(folder: Path) -> dict:
 
 def usable(name: str, spec: EnvSpec, requirements: Optional[Path] = None) -> Optional[Path]:
     """The environment folder of plugin *name* its code can run on: one whose stamp names
-    *spec*'s abi and this Python, the one built from *requirements* first. None when there
-    is none. Reads stamps only."""
+    *spec*'s abi and ``system`` and this Python, the one built from *requirements* first. None when
+    there is none. Reads stamps only."""
     root = env_root(name)
     try:
         folders = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
     except OSError:
         return None
     fits = [p for p in folders if not p.name.endswith(_STAGING)
-            and _stamp(p).get("abi") == spec.abi and _stamp(p).get("python") == _python_tag()]
+            and _stamp(p).get("abi") == spec.abi and _stamp(p).get("python") == _python_tag()
+            and _stamp(p).get("system", "") == spec.system]
     if not fits:
         return None
     if requirements is not None and requirements.is_file():
@@ -180,10 +200,44 @@ def room_refusal(spec: EnvSpec, root: Path) -> str:
             f"{gigabytes(free)}. Nothing was downloaded.")
 
 
+def _long_paths() -> bool:
+    """Whether this process opens paths over 259 characters. True off Windows."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    try:
+        return bool(ctypes.windll.ntdll.RtlAreLongPathsEnabled())
+    except (AttributeError, OSError):
+        return False
+
+
+def path_refusal(spec: EnvSpec, folder: Path) -> str:
+    """The sentence refusing an install into *folder* because Windows could not open its longest
+    path there, or ""."""
+    if not spec.longest_path or len(str(folder)) + 1 + spec.longest_path <= _WINDOWS_PATH_MAX or _long_paths():
+        return ""
+    return f"The path of LocaLM's data folder is too long for the files of this download on this Windows: {config.home_dir()}"
+
+
+def _put_in_place(staging: Path, target: Path) -> None:
+    """Rename *staging* to *target*. On Windows a rename that is refused is tried again for
+    ``_RENAME_SECONDS``: another program can still hold one of the new files."""
+    end = time.monotonic() + _RENAME_SECONDS
+    while True:
+        try:
+            staging.rename(target)
+            return
+        except PermissionError:
+            if sys.platform != "win32" or time.monotonic() >= end:
+                raise
+            time.sleep(0.5)
+
+
 def install(name: str, spec: EnvSpec, requirements: Path, *,
             finish: Optional[Callable[[Path, Callable[[str], None]], None]] = None,
             on_progress: deps.ProgressCb = None) -> deps.InstallResult:
-    """Build the environment of plugin *name* from *requirements* and drop the older ones.
+    """Build the environment of plugin *name* from *requirements* and drop the older ones of
+    this system.
     *finish* (the folder, a line sink) adapts and checks the built folder before it is put
     in place; what it raises fails the install. A failed install leaves the environments
     that were there. One install per plugin runs at a time."""
@@ -221,7 +275,7 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
         cache = root / _CACHE
         shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(cache, ignore_errors=True)
-        refusal = room_refusal(spec, root)
+        refusal = path_refusal(spec, staging) or room_refusal(spec, root)
         if refusal:
             return failed(refusal)
         say(f"Downloading {gigabytes(spec.download_bytes)} and installing "
@@ -240,17 +294,20 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
                 return failed(f"The install failed: {deps._tail(output)}", output)
             if finish is not None:
                 finish(staging, say)
-            (staging / STAMP).write_text(json.dumps(
-                {"abi": spec.abi, "python": _python_tag(), "requirements": digest}), encoding="utf-8")
+            stamp = {"abi": spec.abi, "python": _python_tag(), "requirements": digest}
+            if spec.system:
+                stamp["system"] = spec.system
+            (staging / STAMP).write_text(json.dumps(stamp), encoding="utf-8")
             shutil.rmtree(target, ignore_errors=True)
-            staging.rename(target)
+            _put_in_place(staging, target)
         except Exception as e:  # noqa: BLE001 - reported as the failed install, never as success.
             return failed(f"The install failed: {e}")
         finally:
             shutil.rmtree(staging, ignore_errors=True)
             shutil.rmtree(cache, ignore_errors=True)
         for old in root.iterdir():
-            if old.is_dir() and old != target:
+            other_system = (old / STAMP).is_file() and _stamp(old).get("system", "") != spec.system
+            if old.is_dir() and old != target and not other_system:
                 shutil.rmtree(old, ignore_errors=True)
         say("Done.")
         return deps.InstallResult(ok=True, installed=[name])

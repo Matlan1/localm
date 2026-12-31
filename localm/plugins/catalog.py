@@ -19,8 +19,9 @@ This module holds NO plugin code and imports nothing heavy; it is just data.
 
 from __future__ import annotations
 
+import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Optional
 
@@ -44,7 +45,7 @@ class CatalogEntry:
                                   # it out of every listing while an explicit
                                   # `localm plugin install <name>` still works
     opt_in: bool = False          # never part of "install everything"
-    needs_nvidia_linux: bool = False  # runs only on Linux with an NVIDIA GPU
+    needs_nvidia: bool = False    # runs only on x86-64 Windows or Linux with an NVIDIA GPU
     needs_driver: str = ""        # oldest NVIDIA driver version it runs with
     needs_capability: tuple = ()  # oldest NVIDIA compute capability it has code for
 
@@ -56,6 +57,9 @@ class CatalogEntry:
             return f"{GITHUB_BASE.rstrip('/')}/localm-plugin-{self.name}"
         return ""
 
+
+# What installing the exllama plugin's packages fetches and occupies on this system.
+_EXLLAMA_SIZE = "2.2 GB, 3.4 GB on disk" if sys.platform == "win32" else "3.1 GB, 5.6 GB on disk"
 
 # The bundled first-party catalog. Order is display order.
 CATALOG: tuple = (
@@ -80,9 +84,9 @@ CATALOG: tuple = (
     CatalogEntry("tts", "Text-to-speech (neural voices) for reading replies aloud"),
     CatalogEntry("mcp", "Expose your local models to MCP clients"),
     CatalogEntry("jobs", "Scheduled recurring tasks"),
-    CatalogEntry("exllama", "Run EXL2 and EXL3 models with ExLlama (NVIDIA GPU, Linux x86-64). "
-                 "Downloads its own PyTorch: 3.1 GB, 5.6 GB on disk",
-                 opt_in=True, needs_nvidia_linux=True, needs_driver="580", needs_capability=(7, 5)),
+    CatalogEntry("exllama", "Run EXL2 and EXL3 models with ExLlama (NVIDIA GPU, Windows or Linux x86-64). "
+                 f"Downloads its own PyTorch: {_EXLLAMA_SIZE}",
+                 opt_in=True, needs_nvidia=True, needs_driver="580", needs_capability=(7, 5)),
 )
 
 _BY_NAME = {e.name: e for e in CATALOG}
@@ -110,20 +114,29 @@ def names() -> tuple:
 
 
 @lru_cache(maxsize=1)
-def _card() -> Optional[tuple]:
-    """On an x86-64 Linux, new enough for the engines, with an NVIDIA GPU: ``(driver version,
-    compute capability of the newest card)``, "" and () for what was not read. None on every
-    other machine. Cached for the process; hwdetect never raises."""
+def _machine() -> tuple:
+    """``(card, sentence)`` of this machine, probed once per process; hwdetect never raises. *card* is
+    ``(driver version, compute capability of the newest card)`` of an NVIDIA GPU on an x86-64 Windows
+    or Linux new enough for the engines, "" and () for what was not read, None on every other machine.
+    *sentence* tells of an NVIDIA card there that has no working driver, "" without one."""
     from localm import hwdetect
-    if (hwdetect.platform_key() == "linux" and hwdetect.machine_arch() == "x64"
-            and not hwdetect.system_too_old()):
-        found = hwdetect.detect()
-        if "nvidia" in found.vendors:
-            return hwdetect.nvidia_driver_version(), max(found.cuda_caps, default=())
-    return None
+    if (hwdetect.platform_key() not in ("win32", "linux") or hwdetect.machine_arch() != "x64"
+            or hwdetect.system_too_old()):
+        return None, ""
+    found = hwdetect.detect()
+    if "nvidia" in found.vendors:
+        return (hwdetect.nvidia_driver_version(), max(found.cuda_caps, default=())), ""
+    if "nvidia" in found.driverless:
+        return None, hwdetect.driver_missing(replace(found, driverless=["nvidia"]))
+    return None, ""
 
 
-def _nvidia_linux() -> bool:
+def _card() -> Optional[tuple]:
+    """The NVIDIA card of :func:`_machine`, or None."""
+    return _machine()[0]
+
+
+def _nvidia_pc() -> bool:
     """Whether :func:`_card` found one."""
     return _card() is not None
 
@@ -136,11 +149,12 @@ _hardware_checked = False
 
 def check_hardware() -> None:
     """Run the hardware check :func:`offered` depends on and cache its answer.
-    The first call of a process runs ``lspci`` on Linux, for up to 8 s, so call
-    this off the event loop. Concurrent callers wait for one check. Never raises."""
+    The first call of a process asks the system for its display adapters (``lspci``,
+    PowerShell), for up to 8 s each, so call this off the event loop. Concurrent callers
+    wait for one check. Never raises."""
     global _hardware_checked
     with _hardware_check_lock:
-        _nvidia_linux()
+        _nvidia_pc()
         _hardware_checked = True
 
 
@@ -174,7 +188,7 @@ def card_obstacle(entry: CatalogEntry) -> str:
 
 def runnable_here(entry: CatalogEntry) -> bool:
     """False when *entry* needs hardware, a platform or a driver this machine lacks."""
-    return not entry.needs_nvidia_linux or (_nvidia_linux() and not card_obstacle(entry))
+    return not entry.needs_nvidia or (_nvidia_pc() and not card_obstacle(entry))
 
 
 def not_runnable_reason(entry: CatalogEntry) -> str:
@@ -184,11 +198,11 @@ def not_runnable_reason(entry: CatalogEntry) -> str:
     from localm import hwdetect
     if hwdetect.system_too_old():
         return hwdetect.system_too_old()
-    if hwdetect.platform_key() == "linux" and hwdetect.machine_arch() != "x64":
+    if hwdetect.platform_key() in ("win32", "linux") and hwdetect.machine_arch() != "x64":
         return "needs an x86-64 computer, which this one is not"
-    if _nvidia_linux():
+    if _nvidia_pc():
         return card_obstacle(entry)
-    return "needs Linux with an NVIDIA GPU, which this machine does not have"
+    return _machine()[1] or "needs Windows or Linux with an NVIDIA GPU, which this machine does not have"
 
 
 def offered_entry(entry: CatalogEntry) -> bool:

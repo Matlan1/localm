@@ -8,7 +8,8 @@ ExLlama's libraries the older names of two vector maths functions and builds a s
 library that supplies them, and it puts a newer libstdc++ beside them where the system's
 is too old. :func:`prepare` runs in the worker process before torch is imported.
 Triton, which ExLlama's kernels use, compiles small C parts when it first runs them;
-:func:`prepare` points it at the compiler the folder holds (zig), so the system needs none.
+:func:`prepare` points it at the compiler the folder holds (zig, on Windows Tiny C), so
+the system needs none.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import platform
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from pathlib import Path
 
 from localm.debuglog import logger
@@ -36,6 +38,8 @@ _SHIM_SOURCE = "#include <math.h>\n#include <immintrin.h>\n" + "".join(
 _CHECK = ("import sys, importlib.util as u; s = u.spec_from_file_location('envsetup', sys.argv[1]); "
           "m = u.module_from_spec(s); s.loader.exec_module(m); m.prepare(sys.argv[2], sys.argv[3]); "
           "import torch, triton, exllamav3")
+#: Added on Windows: builds and loads the C part Triton needs before its first kernel.
+_CHECK_COMPILER = "; from triton.backends.nvidia.driver import CudaUtils; CudaUtils()"
 
 
 def _cache_dir() -> Path:
@@ -76,11 +80,48 @@ def _triton_build(folder: str):
     return build
 
 
+def _readable(path: str) -> str:
+    """*path* as a program that knows only the letters of the system's own set opens it: its short
+    name where it has others. Raises RuntimeError when Windows keeps no short name for it."""
+    if sys.platform != "win32":
+        return path
+    try:
+        path.encode("mbcs", "strict")
+        return path
+    except UnicodeEncodeError:
+        pass
+    room = ctypes.create_unicode_buffer(1024)
+    short = room.value if ctypes.windll.kernel32.GetShortPathNameW(path, room, len(room)) else path
+    try:
+        short.encode("mbcs", "strict")
+    except UnicodeEncodeError:
+        raise RuntimeError("The path of LocaLM's data folder or of the temporary folder has letters the "
+                           f"ExLlama compiler cannot read: {path}") from None
+    return short
+
+
+def _prepare_windows(folder: str, cache_dir: Path) -> None:
+    """:func:`prepare` on Windows: Triton gets the compiler, headers and driver library that
+    triton-windows brings, for this process only."""
+    folder = _readable(folder)
+    sys.path.insert(0, folder)
+    tempfile.tempdir = _readable(tempfile.gettempdir())
+    triton = Path(folder) / "triton"
+    os.environ["CC"] = str(triton / "runtime" / "tcc" / "tcc.exe")
+    os.environ["CUDA_PATH"] = str(triton / "backends" / "nvidia")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    from triton import knobs
+    knobs.cache.dir = str(cache_dir / "triton")
+
+
 def prepare(folder: str, cache: str = "") -> None:
     """Make this process import the packages of *folder*: it goes first on ``sys.path``,
     the libraries an older Linux needs are loaded, and Triton compiles with the folder's
-    zig into *cache* (the data dir when empty). Call before torch is imported."""
+    compiler into *cache* (the data dir when empty). Call before torch is imported."""
     cache_dir = Path(cache) if cache else _cache_dir()
+    if sys.platform == "win32":
+        _prepare_windows(folder, cache_dir)
+        return
     sys.path.insert(0, folder)
     os.environ["TRITON_CACHE_DIR"] = str(cache_dir / "triton")
     compat = Path(folder) / COMPAT
@@ -99,9 +140,20 @@ def _older_than(version: str, limit: tuple) -> bool:
         return False
 
 
-def finish(folder: Path, say) -> None:
-    """Adapt the freshly installed *folder* to this system and check that torch and ExLlamaV3
-    import from it. Raises RuntimeError with the reason."""
+def _finish_windows(folder: Path) -> None:
+    """:func:`finish` on Windows before the check: what would keep the packages from loading."""
+    if len(list(folder.glob("exllamav3_ext*.pyd"))) != 1:
+        raise RuntimeError("the ExLlama library was not installed")
+    for path in (str(folder), tempfile.gettempdir()):
+        _readable(path)
+    from localm import vc_runtime
+    missing = vc_runtime.absent_from_system(folder / "torch" / "lib")
+    if missing:
+        raise RuntimeError(f"{', '.join(missing)} (the Microsoft Visual C++ runtime) - {vc_runtime.install_hint()}")
+
+
+def _finish_linux(folder: Path, say) -> None:
+    """:func:`finish` on Linux before the check: the libraries fitted to this system."""
     from localm.setup_llama import native_deps, older_glibc
     libraries = sorted(folder.glob("exllamav3_ext*.so"))
     if len(libraries) != 1:
@@ -122,9 +174,22 @@ def finish(folder: Path, say) -> None:
         if done.returncode != 0:
             raise RuntimeError(f"building the maths library for this Linux failed: {done.stderr[-2000:]}")
     native_deps._bundle_newer_libstdcxx(compat, libraries)
+
+
+def finish(folder: Path, say) -> None:
+    """Adapt the freshly installed *folder* to this system and check that torch and ExLlamaV3
+    import from it, on Windows also that Triton's compiler works. Raises RuntimeError with the
+    reason."""
+    windows = sys.platform == "win32"
+    if windows:
+        _finish_windows(folder)
+    else:
+        _finish_linux(folder, say)
     say("Checking that PyTorch and ExLlama load...")
-    done = subprocess.run([sys.executable, "-P", "-c", _CHECK, str(Path(__file__)), str(folder), str(_cache_dir())],
-                          capture_output=True, text=True, check=False)
+    done = subprocess.run([sys.executable, "-P", "-c", _CHECK + (_CHECK_COMPILER if windows else ""),
+                           str(Path(__file__)), str(folder), str(_cache_dir())],
+                          capture_output=True, text=True, check=False,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if done.returncode != 0:
         logger.debug("exllama import check failed: %s", done.stderr[-4000:])
         raise RuntimeError(f"the installed packages do not load: {done.stderr.strip()[-600:]}")

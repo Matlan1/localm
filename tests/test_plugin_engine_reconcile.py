@@ -375,7 +375,7 @@ def test_a_forced_reinstall_that_now_misses_a_required_plugin_is_disabled(env):
 def test_mcp_list_plugins_names_a_plugin_that_cannot_run_here(env, monkeypatch):
     from localm.plugins import catalog
     from localm.plugins.mcpserver.tools import plugin_admin
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: False)
     reply = plugin_admin.build()["list_plugins"]["handler"]({})
     text = " ".join(c["text"] for c in reply["content"])
     line = next(ln for ln in text.splitlines() if ln.startswith("exllama"))
@@ -500,7 +500,7 @@ def test_a_first_use_record_that_cannot_be_read_is_logged(env, monkeypatch, capl
 def test_cli_status_and_install_name_a_plugin_that_cannot_run_here(env, monkeypatch):
     import localm.cli as climod
     from localm.plugins import catalog
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: False)
     monkeypatch.setattr(climod, "_engine_manager",
                         lambda: PluginManager(None, installed_root=env / "installed"))
     r = CliRunner().invoke(climod.main, ["plugin", "status"])

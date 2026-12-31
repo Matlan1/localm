@@ -14,7 +14,7 @@ Some kinds need more than the model:
 
 - **GGUF**, also inside an Ollama store (`sha256-*` blobs), a llamafile, a Jan store, the Hugging Face cache or a split `-00001-of-0000N` set.
 - **Hugging Face folders** (`config.json` with `.safetensors`, `.bin`, `.pt` or `.pth` weights).
-- **EXL2 and EXL3 folders**, on Linux with an NVIDIA card.
+- **EXL2 and EXL3 folders**, on Windows and Linux with an NVIDIA card.
     - An EXL2 folder with only a `tokenizer.model` works too: LocaLM builds the `tokenizer.json` in its own folder and leaves the model folder as it is.
     - A model without a chat template completes text but does not chat; the public EXL2 uploads of Orion and Yi are such ones.
     - The public EXL2 upload of Index does not run: no `tokenizer.json` built from its `tokenizer.model` reads text the same way.

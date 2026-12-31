@@ -179,6 +179,11 @@ On Linux, PyTorch from PyPI depends on NVIDIA's CUDA packages, such as `nvidia-c
 yet. The `exllama` plugin downloads its own PyTorch with NVIDIA's CUDA packages, ExLlamaV3 (MIT)
 from its GitHub release, sentencepiece (Apache-2.0), protobuf (BSD-3-Clause) and zig (MIT), each pinned by sha256 in the plugin's requirements file.
 
+On Windows the plugin downloads `triton-windows` from PyPI in place of zig and NVIDIA's separate packages, also pinned by sha256. The
+package is MIT licensed. It contains the Tiny C Compiler (`tcc.exe`, `libtcc.dll`), for which it names no license; the TinyCC project's
+is LGPL-2.1. It also contains files of NVIDIA's CUDA toolkit (`ptxas.exe`, `cuda.h`, `cuda.lib`, `libdevice.10.bc`), whose header calls
+them proprietary. The PyTorch for Windows from pytorch.org contains NVIDIA's CUDA libraries.
+
 ### Not confirmed
 
 `rocm`, `rocm-sdk-core` and `rocm-sdk-libraries-gfx103x-all` (the `gpu` extra on Windows) come from AMD's package index

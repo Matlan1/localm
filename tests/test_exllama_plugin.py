@@ -162,11 +162,11 @@ class TestParentRefusals:
         assert "EXL2" in str(exc.value) and "NVIDIA" in str(exc.value)
         assert not b.loaded
 
-    def test_non_linux_is_refused(self, tmp_path, monkeypatch, no_spawn):
+    def test_another_system_is_refused(self, tmp_path, monkeypatch, no_spawn):
         monkeypatch.setattr("localm.hwdetect.detect", lambda: _Detection(["nvidia"], "found"))
-        monkeypatch.setattr(exl_backend.sys, "platform", "win32")
+        monkeypatch.setattr(exl_backend.sys, "platform", "darwin")
         b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)), fmt="exl3")
-        with pytest.raises(ModelRefusedError, match="on Linux with an NVIDIA GPU only"):
+        with pytest.raises(ModelRefusedError, match="on Windows and Linux with an NVIDIA GPU only"):
             b.load()
 
     def test_missing_packages_are_refused_with_the_install_command(

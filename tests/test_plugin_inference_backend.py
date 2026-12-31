@@ -426,21 +426,21 @@ class TestAdmission:
 
 
 class TestCatalogGate:
-    def test_exllama_is_listed_with_the_reason_without_an_nvidia_linux_machine(
+    def test_exllama_is_listed_with_the_reason_without_an_nvidia_pc(
             self, tmp_path, monkeypatch):
         from localm.plugins import catalog
         from localm.plugins.engine import PluginManager
-        monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
+        monkeypatch.setattr(catalog, "_nvidia_pc", lambda: False)
         mgr = PluginManager(FastAPI(), installed_root=tmp_path / "installed")
         rows = {p["name"]: p for p in mgr.api_state()["plugins"]}
         assert rows["exllama"]["available"] is True
         assert "NVIDIA" in rows["exllama"]["not_runnable_reason"]
         assert rows["memory"]["not_runnable_reason"] == ""
 
-    def test_exllama_is_listed_as_available_on_an_nvidia_linux_machine(self, tmp_path, monkeypatch):
+    def test_exllama_is_listed_as_available_on_an_nvidia_pc(self, tmp_path, monkeypatch):
         from localm.plugins import catalog
         from localm.plugins.engine import PluginManager
-        monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
+        monkeypatch.setattr(catalog, "_nvidia_pc", lambda: True)
         mgr = PluginManager(FastAPI(), installed_root=tmp_path / "installed")
         rows = {p["name"]: p for p in mgr.api_state()["plugins"]}
         assert rows["exllama"]["available"] is True
@@ -450,7 +450,7 @@ class TestCatalogGate:
     def test_an_explicit_install_still_works(self, tmp_path, monkeypatch):
         from localm.plugins import catalog
         from localm.plugins.engine import PluginManager
-        monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
+        monkeypatch.setattr(catalog, "_nvidia_pc", lambda: False)
         mgr = PluginManager(FastAPI(), installed_root=tmp_path / "installed")
         mgr.discover()
         mgr.install("exllama")
@@ -460,9 +460,9 @@ class TestCatalogGate:
 
     def test_offered_follows_the_machine(self, monkeypatch):
         from localm.plugins import catalog
-        monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
+        monkeypatch.setattr(catalog, "_nvidia_pc", lambda: False)
         assert catalog.offered("exllama") is False
-        monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
+        monkeypatch.setattr(catalog, "_nvidia_pc", lambda: True)
         assert catalog.offered("exllama") is True
         assert catalog.offered("memory") is True
         assert catalog.offered("not-in-the-catalog") is True
@@ -470,23 +470,26 @@ class TestCatalogGate:
     def test_the_description_says_it_downloads_its_own_pytorch(self):
         from localm.plugins import catalog
         e = catalog.get("exllama")
-        assert "Downloads its own PyTorch" in e.description and "Linux x86-64" in e.description
+        assert "Downloads its own PyTorch" in e.description and "Windows or Linux x86-64" in e.description
         assert e.opt_in is True
 
     @pytest.mark.parametrize("plat,vendors,expected", [
         ("linux", ["nvidia"], True), ("linux", ["amd"], False), ("linux", [], False),
-        ("win32", ["nvidia"], False), ("darwin", ["apple"], False)])
-    def test_the_runtime_check_needs_linux_and_nvidia(self, monkeypatch, plat, vendors, expected):
+        ("win32", ["nvidia"], True), ("win32", ["amd"], False), ("darwin", ["apple"], False)])
+    def test_the_runtime_check_needs_windows_or_linux_and_nvidia(self, monkeypatch, plat, vendors, expected):
         from localm import hwdetect
         from localm.plugins import catalog
         monkeypatch.setattr(hwdetect, "platform_key", lambda: plat)
+        monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+        monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
+        monkeypatch.setattr(hwdetect, "nvidia_driver_version", lambda: "595.10")
         monkeypatch.setattr(hwdetect, "detect",
                             lambda: hwdetect.Detection(vendors=vendors, recommended="cpu", source="t"))
-        catalog._card.cache_clear()
+        catalog._machine.cache_clear()
         try:
-            assert catalog._nvidia_linux() is expected
+            assert catalog._nvidia_pc() is expected
         finally:
-            catalog._card.cache_clear()
+            catalog._machine.cache_clear()
 
 
 class TestRunnerTypedLoadRefusal:
