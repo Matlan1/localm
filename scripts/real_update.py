@@ -456,9 +456,12 @@ def main(argv: list[str]) -> int:
         ["gh", "api", f"repos/{repo}/releases/latest"], check=True, capture_output=True, text=True)).stdout)["tag_name"]
     last = tag.lstrip("v")
     old, new = work / "last" / f"localm-{last}.zip", work / "new.zip"
+    # A depth in a checkout with its whole history would cut that history off.
+    shallow = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--is-shallow-repository"], check=True,
+                             capture_output=True, text=True).stdout.strip() == "true"
     fetch(f"the tag {tag}", lambda: subprocess.run(
-        ["git", "-C", str(REPO), "fetch", "--depth", "1", f"https://github.com/{repo}", f"refs/tags/{tag}:refs/tags/{tag}"],
-        check=True))
+        ["git", "-C", str(REPO), "fetch", *(["--depth", "1"] if shallow else []), f"https://github.com/{repo}",
+         f"refs/tags/{tag}:refs/tags/{tag}"], check=True))
     if (packed := pack(tag, old, None)) != last:
         raise Wrong(f"the tag {tag} holds version {packed}")
     root = work / "LocaLM"
