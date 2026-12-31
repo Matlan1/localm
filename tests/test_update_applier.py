@@ -150,14 +150,14 @@ class Update(Install):
 
     def apply(self, *, confirmed=(), starter: str = "0-0", restarting=(), ancestors=(),
               mode: str = applier.COMMAND, watch=None, relaunch=None, downgrade=False,
-              **env) -> subprocess.Popen:
+              stderr=subprocess.PIPE, **env) -> subprocess.Popen:
         """Start the applier with its hand-off and return it once it holds the update."""
         program = self.root / ".localm-update" / ID / "applier" / "update_mechanism"
         proc = subprocess.Popen(
             [sys.executable, "-I", "-S", str(program), "apply", str(self.root), ID,
              *(relaunch or ())],
             cwd=str(self.root), env=self.env(**env), stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **HIDDEN)
+            stdout=subprocess.PIPE, stderr=stderr, text=True, **HIDDEN)
         assert proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(json.dumps({
             "mode": mode, "starter": starter, "confirmed": list(confirmed),
@@ -166,7 +166,7 @@ class Update(Install):
             "ancestors": list(ancestors), **({"downgrade": True} if downgrade else {})}) + "\n")
         proc.stdin.close()
         proc.stdin = None   # communicate flushes an open stdin on POSIX
-        assert proc.stdout.readline().strip() == "ready", proc.stderr.read()
+        assert proc.stdout.readline().strip() == "ready", proc.stderr and proc.stderr.read()
         return proc
 
     def waiter(self) -> subprocess.Popen:

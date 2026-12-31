@@ -269,9 +269,8 @@ def test_the_verbatim_set_is_exactly_what_we_think_it_is():
         # hand-edited config.json.
         "llama_runtime_pin",
     }
-    # llama_runtime_history is ABSENT above: it has a list-coercion branch, so a
-    # non-list is rejected (expected a list) and list elements are stringified,
-    # and it never reaches the bare `return val` tail.
+    # llama_runtime_history is ABSENT above: it has a branch of its own, so anything
+    # but a list of objects is rejected and it never reaches the bare `return val` tail.
     from localm import settings_schema as ss
     with pytest.raises(ValueError, match="expected a list"):
         ss.validate_update({"llama_runtime_history": {"evil": "payload"}})

@@ -15,6 +15,25 @@ from .leftout import _CollectionLeftOut
 from .types import ProgressFn
 
 
+class _Skipped:
+    """Where a re-sync does not look: in what is *unavailable*, and in the roots *blocked* for it
+    but for the folders *parts* in them (each root as ``_partition_roots`` names it)."""
+
+    def __init__(self, unavailable: list, blocked: list, parts: list) -> None:
+        self._gone, self._blocked = ([Path(r["root"]) for r in found] for found in (unavailable, blocked))
+        self._parts = parts
+
+    def gone(self, path: Path) -> bool:
+        """Whether *path* lies in what is unavailable."""
+        return any(_path_within(path, r) for r in self._gone)
+
+    def hold(self, path: Path) -> bool:
+        """Whether *path* lies where the re-sync does not look."""
+        return self.gone(path) or (
+            any(_path_within(path, r) for r in self._blocked)
+            and not any(_path_within(path, p) for p in self._parts))
+
+
 class _CollectionResync(_CollectionLeftOut):
     """Mixin of ``Collection``: re-walking the indexed folders and reconciling
     vanished documents."""
@@ -43,21 +62,33 @@ class _CollectionResync(_CollectionLeftOut):
             ...
 
     def _resync_targets(self, policy, say, partition=None, kept=None):
-        """``(targets, unavailable, blocked, skipped_roots)`` of a re-sync: the
-        available roots and the re-indexable document files, the roots that are
-        unavailable or refused, and both of these together, under which nothing is flagged.
+        """``(targets, unavailable, blocked, parts, refused)`` of a re-sync: the available
+        roots, *parts* (``_own_parts``) and the re-indexable document files, the roots that are
+        unavailable or refused, what of which is left alone says ``_Skipped``, and *refused*
+        (``_own_parts``).
         *partition*: a ``_partition_roots`` answer to use instead of probing
         the roots again. *kept*: see ``_resyncable_files``. Reads the loaded
         collection only."""
         available, unavailable, blocked = (partition if partition is not None
                                            else self._partition_roots(policy, say))
-        # Roots that are not walked: no new file under them is indexed and none is flagged
-        # this run, and only credential-folder documents are pruned.
-        skipped_roots = [Path(r["root"]) for r in (unavailable + blocked)]
-        targets: list = list(available)
+        parts, lost, refused = self._own_parts(policy, available, blocked, say)
+        unavailable = unavailable + lost
+        targets: list = [*available, *parts]
         targets.extend(self._resyncable_files([Path(r["root"]) for r in unavailable], policy, say,
                                               kept, tuple(Path(r["root"]) for r in blocked)))
-        return targets, unavailable, blocked, skipped_roots
+        return targets, unavailable, blocked, parts, refused
+
+    def _own_parts(self, policy, available, blocked, say) -> tuple:
+        """``(parts, lost, refused)``: the folders of a key with folders of its own
+        (``key_scoped``) that lie in a root *blocked* for it, not the ones an *available* root
+        holds; and those of them that are unavailable or refused, as in ``_partition_roots`` and
+        with that root as ``own``."""
+        if not (policy or {}).get("key_scoped"):
+            return [], [], []
+        inside = {str(f): b["root"] for f in policy["allowed"] for b in blocked if _path_within(Path(f), Path(b["root"]))
+                  and not any(_path_within(Path(f), a) for a in available)}
+        parts, lost, refused = self._look_at(list(inside), policy, say)
+        return parts, *([{**r, "own": inside[r["root"]]} for r in found] for found in (lost, refused))
 
     def _prepare_resync_reads(self, *, describe_image_fn=None, transcribe_audio_fn=None,
                               on_progress=None, policy=None, force=False) -> tuple:
@@ -97,8 +128,10 @@ class _CollectionResync(_CollectionLeftOut):
             for args, kwargs in scan[2]:
                 say(*args, **kwargs)
         kept_for_owner: list = []
-        targets, unavailable, blocked, skipped_roots = self._resync_targets(
+        targets, unavailable, blocked, parts, refused = self._resync_targets(
             policy, say, partition, kept_for_owner)
+        # What it holds is not flagged this run, and only credential-folder documents are pruned.
+        skipped = _Skipped(unavailable, blocked, parts)
 
         # Snapshot the flagged-missing set BEFORE indexing: re-indexing a document
         # REPLACES its docs entry wholesale (_add_paths_locked), dropping the
@@ -113,20 +146,23 @@ class _CollectionResync(_CollectionLeftOut):
                 describe_image_fn=describe_image_fn,
                 transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                 policy=policy, force=force, allow_vector_loss=allow_vector_loss,
-                model_name=model_name, prepared=prepared, sender=sender)
+                model_name=model_name, prepared=prepared, sender=sender, parts=parts)
         else:
             result = {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                       "not_indexed": [], "truncated": [], "not_found": [],
                       "chunks": len(self._chunks), "key_files_kept_for_owner": 0}
         result["key_files_kept_for_owner"] += len(kept_for_owner)
-        if self._forget_tried_gone(skipped_roots):
+        if parts:
+            # One of *parts* can lie in another and is walked twice then.
+            result["not_indexed"] = list({i["path"]: i for i in result["not_indexed"]}.values())
+        if self._forget_tried_gone(skipped):
             self._save_meta()
 
         owner_only = set() if by_owner(policy) else self.hidden_from(sender or "")
         shown = {} if by_owner(policy) else {"shown": set(self._meta.get("docs", {})) - owner_only | {
             i["path"] for i in (*result["failed"], *result["not_indexed"]) if is_senders_own(i["path"], policy)}}
         missing, restored, pruned = self._reconcile_missing(
-            skipped_roots, was_missing=was_missing,
+            skipped, was_missing=was_missing,
             prune_missing=prune_missing, say=say)
         if pruned:
             self._save(on_progress)  # chunks and vectors changed
@@ -140,7 +176,8 @@ class _CollectionResync(_CollectionLeftOut):
             "chunks": len(self._chunks),
             "roots": self.roots(),
             "unavailable_roots": unavailable,
-            "blocked_roots": blocked,
+            "blocked_roots": [*(self._blocked_told(b, parts, skipped, targets) for b in blocked), *refused]
+                             if (policy or {}).get("key_scoped") else blocked,
             "missing": missing,
             "still_missing": sorted(
                 k for k, e in docs.items()
@@ -159,16 +196,29 @@ class _CollectionResync(_CollectionLeftOut):
         })
         return result
 
+    def _blocked_told(self, blocked: dict, parts: list, skipped: _Skipped, targets: list) -> dict:
+        """The root *blocked* as a key with folders of its own is told of it: with ``parts``,
+        those of *parts* in it, and ``not_looked``, the documents in it that this run left alone."""
+        root, read = Path(blocked["root"]), [t for t in targets if t.is_dir() and t not in parts]
+        singly = {str(t) for t in targets}
+        return {**blocked, "parts": [str(p) for p in parts if _path_within(p, root)], "not_looked": [
+            d for d in self._meta.get("docs", {}) if not str(d).startswith("upload:") and d not in singly and _path_within(Path(d), root)
+            and (skipped.gone(Path(d)) or skipped.hold(Path(d)) and not any(_path_within(Path(d), r) for r in read))]}
+
     def _partition_roots(self, policy: Optional[dict], say: ProgressFn):
         """Split the persisted roots into (available, unavailable, blocked).
 
         Availability is checked FIRST and reported, never assumed. ``is_dir()``
         answers most of that; see ``_unmounted_reason`` for the case it cannot
         see."""
+        return self._look_at(self.roots(), policy, say)
+
+    def _look_at(self, folders: list, policy: Optional[dict], say: ProgressFn) -> tuple:
+        """``_partition_roots`` for *folders*."""
         available: list = []
         unavailable: list = []
         blocked: list = []
-        for raw in self.roots():
+        for raw in folders:
             root = Path(raw)
             if not root.is_dir():
                 # is_dir() is False for gone, unreadable, AND replaced-by-a-file.
@@ -226,13 +276,13 @@ class _CollectionResync(_CollectionLeftOut):
             for key in self._meta.get("docs", {})
         )
 
-    def _forget_tried_gone(self, skipped_roots: list) -> bool:
+    def _forget_tried_gone(self, skipped: _Skipped) -> bool:
         """Drop the recorded reading outcomes, archive key files and chosen key
-        files of files that no longer exist, leaving those under *skipped_roots*
+        files of files that no longer exist, leaving those that *skipped* holds
         alone; whether any was dropped."""
         def is_gone(key) -> bool:
             p = Path(key)
-            if str(key).startswith("upload:") or any(_path_within(p, r) for r in skipped_roots):
+            if str(key).startswith("upload:") or skipped.hold(p):
                 return False
             try:
                 return not p.is_file()
@@ -290,7 +340,7 @@ class _CollectionResync(_CollectionLeftOut):
             out.append(p)
         return out
 
-    def _reconcile_missing(self, skipped_roots: list, *, was_missing: set,
+    def _reconcile_missing(self, skipped: _Skipped, *, was_missing: set,
                            prune_missing: bool, say: ProgressFn):
         """Flag documents whose file has vanished, clear the flag on ones that
         came back, and prune only when explicitly asked. A document whose source
@@ -315,7 +365,7 @@ class _CollectionResync(_CollectionLeftOut):
             if is_credential_path(p):
                 pruned.append(key)
                 continue
-            if any(_path_within(p, r) for r in skipped_roots):
+            if skipped.hold(p):
                 continue        # unreachable root: no verdict, no change
             try:
                 present = p.exists()

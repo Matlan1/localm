@@ -68,6 +68,9 @@ def test_what_setup_passed_as_detail_is_cleaned_too(reporter, monkeypatch, tmp_p
     monkeypatch.setenv("UV_INDEX_URL", "https://packages.corp.example/tok3n-in-path/simple")
     log = tmp_path / ".localm-setup-failure.log"
     log.write_text("=== setup step: x\n", encoding="utf-8")
+    digest = reporter._load_log_digest()
+    monkeypatch.setattr(reporter, "_load_log_digest", lambda: digest)
+    monkeypatch.setattr(reporter, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(reporter, "SETUP_FAILURE_LOG", log)
     detail = ("Installing LocaLM: https://packages.corp.example/tok3n-in-path/simple/torch/ "
               "Setup may not write to D:\\Clients\\Acme Corp\\venv.")
@@ -75,6 +78,9 @@ def test_what_setup_passed_as_detail_is_cleaned_too(reporter, monkeypatch, tmp_p
     shown = capsys.readouterr().out
     assert "Installing LocaLM" in shown
     assert "tok3n-in-path" not in shown and "Acme" not in shown
+    saved = list((tmp_path / "home" / "bug-reports").glob("bug-*.md"))
+    assert len(saved) == 1
+    assert "Acme" not in saved[0].read_text(encoding="utf-8")
 
 
 def test_the_no_python_reporter_cleans_the_same_paths(tmp_path):

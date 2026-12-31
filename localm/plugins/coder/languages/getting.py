@@ -6,7 +6,7 @@ SITES = {
     "npm": "nodejs.org", "yarn": "yarnpkg.com", "pnpm": "pnpm.io", "bun": "bun.sh", "deno": "deno.com",
     "mvn": "maven.apache.org", "maven": "maven.apache.org", "gradle": "gradle.org", "javac": "adoptium.net",
     "dotnet": "dotnet.microsoft.com", "cmake": "cmake.org", "ctest": "cmake.org", "gcc": "gcc.gnu.org", "clang": "llvm.org",
-    "clang-format": "llvm.org", "clang-tidy": "llvm.org", "meson": "mesonbuild.com", "make": "gnu.org/software/make",
+    "clang-format": "llvm.org", "clang-tidy": "llvm.org", "meson": "mesonbuild.com", "php": "php.net", "composer": "getcomposer.org", "ruby": "ruby-lang.org", "make": "gnu.org/software/make",
 }
 
 

@@ -114,7 +114,7 @@ _REST = 10
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
 # Version of the cached map. A map saved under another version is not used.
-_CACHE_VERSION = 5
+_CACHE_VERSION = 6
 
 
 def _lang_for_ext(ext: str) -> str:
@@ -244,7 +244,7 @@ def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileS
     """Read and index one file; never raises. None for a path that is gone, is a link, no
     regular file or a binary one, or lies outside the root. A file that cannot be read or indexed
     is listed by name only, with a line in the log."""
-    lang = _lang_for_ext(abs_path.suffix.lower())
+    lang = _lang_for_ext(languages.ending_of(abs_path.name))
     unread = FileSummary(path=rel, lang=lang, lines=-1)
     try:
         if os.path.islink(abs_path) or not _inside(abs_path, root_resolved):
@@ -253,15 +253,16 @@ def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileS
         if not stat.S_ISREG(st.st_mode):
             return None
         unread.mtime, unread.size = st.st_mtime, st.st_size
-        ending = abs_path.suffix.lower()
+        ending = languages.ending_of(abs_path.name)
         if ending in _SYMBOL_LANGS and ending not in _PLAIN_EXTS:      # .mts is a film as well
             with abs_path.open("rb") as fh:
                 head = fh.read(8192)
             if b"\0" in head and head[:2] not in (b"\xff\xfe", b"\xfe\xff"):
                 return None
         text = abs_path.read_text(encoding="utf-8", errors="ignore")
+        ending = languages.ending_of(abs_path.name, text)
         summary = FileSummary(
-            path=rel, lang=lang,
+            path=rel, lang=_lang_for_ext(ending),
             lines=text.count("\n") + (1 if text and not text.endswith("\n") else 0),
             symbols=names(text, ending, _MAX_SYMBOLS) if ending in _SYMBOL_LANGS else [],
             mtime=st.st_mtime, size=st.st_size)
@@ -381,10 +382,11 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 is_folder = entry.is_dir(follow_symlinks=False)
                 if is_folder and found.hidden is not None and found.hidden(Path(entry.path)):
                     continue
-                if not _enters(entry.name) and (is_folder or entry.name.startswith(".")):
+                enters = _enters(entry.name) and not (is_folder and languages.holds_packages(entry.path))
+                if not enters and (is_folder or entry.name.startswith(".")):
                     found.passed.append(f"{folder}/{entry.name}".lstrip("/"))
                     found.tracked += git.below(found.passed[-1]) if git else []
-                if is_folder and not _enters(entry.name):
+                if is_folder and not enters:
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
                 elif is_folder or not entry.name.startswith("."):
                     seen.append((f"{folder}/{entry.name}" if folder else entry.name, is_folder, patterns))
@@ -1010,7 +1012,7 @@ class ProjectMap:
             by_lang[f.lang] = by_lang.get(f.lang, 0) + 1
         for rel_path in self.unindexed_paths:
             by_lang = own.setdefault(rel_path.rpartition("/")[0], {})
-            lang = _lang_for_ext(os.path.splitext(rel_path)[1].lower())
+            lang = _lang_for_ext(languages.ending_of(rel_path))
             by_lang[lang] = by_lang.get(lang, 0) + 1
         for dir_key, by_lang in own.items():
             add(dir_key, by_lang)

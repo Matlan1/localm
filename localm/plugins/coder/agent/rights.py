@@ -13,7 +13,7 @@ import json
 import re
 import shlex
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..schedule_rights import starts
 
@@ -86,6 +86,7 @@ class _RightsMixin:
         cwd: Path
         restricted: bool
         _denied_unconfirmed: list
+        _session_tests: Any
 
         @property
         def plan_mode(self) -> bool: ...
@@ -165,7 +166,6 @@ class _RightsMixin:
         """What kept this run from doing what *request* needed, for its end. *changed* are the files that changed,
         *written* those the run wrote, which are named also when another call was *denied*. A test run refused after code changed counts only when *request* orders a program.
         With "run nothing" on a run that changed code says so in its line about the tests (``Facts.not_tested``)."""
-        from ..session_tests import is_code
         from .execution import denied_test
         ordered, commands, said = self._orders_what_it_may_not(request), [], []
         for name, key in self._refused_rights():
@@ -174,7 +174,7 @@ class _RightsMixin:
                 said.append(f"{_NOTHING[right]}, because {self.run_name} may not {_MAY_NOT[right]}")
             elif not denied_test(name, key, self.cwd):
                 commands.append(f"`{_command(key) or name}`")
-            elif ordered or not any(map(is_code, changed)):
+            elif ordered or not any(map(self._session_tests.is_code, changed)):
                 commands.append("the tests")
         commands = list(dict.fromkeys(commands))
         if commands:
@@ -182,7 +182,7 @@ class _RightsMixin:
             said.insert(0, f"{_names(commands)} {were} not run, because {self.run_name} may not run programs")
         elif ordered and self.restricted is True:
             said.insert(0, f"the task starts a program, but {self.run_name} may not run programs")
-        elif ordered and not any(map(is_code, changed)):
+        elif ordered and not any(map(self._session_tests.is_code, changed)):
             said.insert(0, 'the task starts a program, but "run nothing" is on')
             self._nothing_to_learn = True
         said = list(dict.fromkeys(said))

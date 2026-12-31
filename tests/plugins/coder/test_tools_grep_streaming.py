@@ -12,6 +12,7 @@ These tests hold three properties:
 - the caps are configurable, and 0 means no cap.
 """
 
+import os
 import tracemalloc
 
 import pytest
@@ -145,6 +146,33 @@ class TestSkipsAreReported:
         # One directory named, not "8 files" (5 files + 3 dir entries).
         assert "noise dir(s) node_modules" in r.output
         assert "8" not in r.output.split("[not searched")[1]
+
+    def test_a_noise_directory_is_not_walked(self, tmp_path, monkeypatch):
+        for i in range(20):
+            deep = tmp_path / "node_modules" / f"pkg{i}" / "lib"
+            deep.mkdir(parents=True)
+            (deep / "index.js").write_text("needle\n", encoding="utf-8")
+        (tmp_path / "a.py").write_text("needle\n", encoding="utf-8")
+        (tmp_path / ".git").mkdir()
+        listed = []
+        real = os.scandir
+
+        def counting(path="."):
+            listed.append(os.fspath(path))
+            return real(path)
+
+        monkeypatch.setattr(os, "scandir", counting)
+        r = tool_grep(tmp_path, "needle")
+
+        assert "a.py" in r.output and "noise dir(s) node_modules (" in r.output
+        assert not [p for p in listed if "pkg" in p]
+
+    def test_a_skipped_directory_inside_a_skipped_one_is_not_named(self, tmp_path):
+        inner = tmp_path / "node_modules" / "pkg" / "dist"
+        inner.mkdir(parents=True)
+        (inner / "i.js").write_text("needle\n", encoding="utf-8")
+        r = tool_grep(tmp_path, "needle", glob="*/**/*")
+        assert "noise dir(s) node_modules (" in r.output
 
     def test_a_noise_dir_named_in_the_glob_is_searched(self, project):
         """A directory named in the glob is searched even though it is in

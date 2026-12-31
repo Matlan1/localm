@@ -143,11 +143,11 @@ def test_names_and_aliases_are_never_shared():
 
 def test_a_partly_known_language_is_no_language_of_a_project(tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = "==3.12.*"\n')
-    for name in ("run.sh", "a.php", "b.php", "c.rb"):
+    for name in ("run.sh", "a.lua", "b.lua", "c.swift"):
         (tmp_path / name).write_text("")
     assert [lang.label() for lang in langdetect.detect_languages(tmp_path)] == ["Python 3.12"]
-    with pytest.raises(ValueError, match="unknown language 'php'"):
-        langdetect.parse_language_spec("php")
+    with pytest.raises(ValueError, match="unknown language 'lua'"):
+        langdetect.parse_language_spec("lua")
 
 
 def test_the_table_imports_nothing_that_reads_it():
@@ -170,12 +170,15 @@ _OTHER_LISTS = {
     "requirements.py _FILE_SUFFIXES": "how a file name looks in a request",
     "schedules.py _COMMAND": "how a command line looks, scripts by their ending",
     "session_tests.py _COUNTED": "files whose change outdates a test run",
+    "session_tests.py _USES": "how a test file names the code it tests, by test family",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "syntaxcheck.py other_syntax_note": "languages checked by release or standard",
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",
     "tools/shell.py _SCRIPT_BIN_SUFFIXES": "what a program installed by npm can be",
     "uses.py _ARROWS": "grammars in which -> stands before the name of a member",
     "versioncheck.py version_note": "languages checked by release or standard",
+    "tools/shell.py _TEST_LANGUAGES": "languages whose test files are handed to the test program by their path",
+    "tools/shell.py shown": "how Cargo, Go, npm and Python show in a project",
     "failure_report.py _JAVA_KEY": "how a stack trace names a place in the code",
 }
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
 from localm import textfile
-from .. import data_guard, uses
+from .. import data_guard, languages, uses
 from ..indexer import _SKIP_DIRS, _find_files, _Found, _shown
 from ..spill import spill
 from ..syntaxcheck import MAX_TREE_SITTER_BYTES
@@ -206,6 +206,7 @@ class _Search:
         self.look = _Found(Path(), 0, lambda: False)       # how the files were looked for
         self.part = ""                         # the file or folder whose places are listed with their lines
         self.endings: set[str] = set()         # of the files searched
+        self.scripts: dict[str, str] = {}      # files treated by another ending than their own -> that ending
         self.aside: list[str] = []             # hidden and ignored files that hold the name
         self.built: list[str] = []             # the same in folders such as build and dist
         self.marks: list[str] = []             # through what it may be called without its name
@@ -239,18 +240,15 @@ class _Search:
             if data_guard.protected_file(file, targets=targets):
                 self.localm += 1
                 continue
-            word, alike = uses.needle(self.name, file.suffix.lower())
             try:
-                data = _text_of(file, lambda data, code, word=word, alike=alike:
-                                word.encode(code).lower() in data.lower() if alike else word.encode(code) in data,
-                                overlay, late, self.name.isascii())
+                data = _text_of(file, lambda data, code, name=name: self._holds(name, data, code), overlay, late, self.name.isascii())
             except FileNotFoundError:
                 continue
             except (OSError, ValueError) as e:
                 self.lost.setdefault(_WHY.get(type(e), _UNREAD), []).append(name)
                 continue
             self.searched += 1
-            self.endings.add(file.suffix.lower())
+            self.endings.add(self._ending(name))
             if data is not None:
                 self._sort(name, data, late)
         output = [name for name in self.look.passed if name.rpartition("/")[2] in _SKIP_DIRS and (root / name).is_dir()]
@@ -267,27 +265,37 @@ class _Search:
         except TimeoutError:
             self.lost.setdefault(_SLOW, []).append(f"the files, for other ways to {self.name}")
 
+    def _ending(self, name: str) -> str:
+        return self.scripts.get(name) or os.path.splitext(name)[1].lower()
+
+    def _holds(self, name: str, data: bytes, code: str) -> bool:
+        """Whether *data*, the start or a further piece of the file *name*, may use the name. Keeps by which ending the file is treated."""
+        if name not in self.scripts and (ending := languages.ending_of(name, data[:1000].decode(code, "replace"))) != self._ending(name):
+            self.scripts[name] = ending
+        word, alike = uses.needle(self.name, self._ending(name))
+        return word.encode(code).lower() in data.lower() if alike else word.encode(code) in data
+
     def _ways(self, root: Path, names: list[str], overlay, late: Callable[[], bool]) -> None:
         """Look in *names* for other spellings and, without a use, for what may call it. May raise TimeoutError."""
         files, declared = [root / name for name in names], self._of(uses.DECLARED)
-        words = {(os.path.splitext(file)[1].lower(), use.word) for file, use in declared}
+        words = {(self._ending(file), use.word) for file, use in declared}
         ways = {way for ending, word in words or {(ending, None) for ending in self.endings}
                 for way in uses.other_spellings(self.name, ending, word)}
         for shown, rx, ending in sorted(ways):
-            held = _holding((file for file in files if file.name.lower().endswith(ending)), rx, overlay, late)
+            held = _holding((file for name, file in zip(names, files, strict=True) if ending in ("", self._ending(name))), rx, overlay, late)
             self.spelled += [f"{shown} in {name}" for name in _names(root, held[:1])]
         said = {word for _ending, word in words} | {use.word for _file, use in self._of(uses.OTHER)} & {"default export"}
         if self._of(uses.CALLED, uses.OTHER, uses.TEXT, uses.UNREAD):
             said &= {"default export"}
         elif _holding(sorted({root / file for file, _use in declared}), _BUILT, overlay, late) or _holding(
-                sorted({root / file for file, _use in declared if file.endswith(".rb")}), _BUILT_RUBY, overlay, late):
+                sorted({root / file for file, _use in declared if self._ending(file) == ".rb"}), _BUILT_RUBY, overlay, late):
             said.add("a name that its file puts together at run time")
         self.marks = sorted(said - {"", uses.NO_BODY, uses.VALUE})
 
     def _sort(self, name: str, data: bytes, late: Callable[[], bool]) -> None:
         """Sort the places in the file *name*; as text only when reading it as code takes
         too long. Never raises for the time."""
-        ending = os.path.splitext(name)[1].lower()
+        ending = self._ending(name)
         for seconds, as_code in ((_PARSE_S, True), (_TEXT_S, False)):
             try:
                 places, code = uses.find(data, ending, self.name, late, seconds, as_code)

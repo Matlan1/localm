@@ -53,6 +53,7 @@ _LABELS = ("pytest", "py.test", "unittest", "tox", "nox", "nose2", "nosetests", 
            "script tests.py", "script run_tests.py", "script test_a.py", "npm test", "npm test:unit",
            "yarn test", "pnpm test", "bun test", "deno test", "jest", "vitest", "mocha", "ava", "avalon",
            "jasmine", "node --test", "go", "go test", "gopher", "cargo", "cargo test", "maven", "mvn",
+           "composer test", "rake test", "rails test:models", "artisan test", "sail test", "pest", "minitest",
            "gradle", "rspec", "dotnet", "phpunit", "ctest", "meson", "make", "make test", "gmake test",
            "mingw32-make test", "just test", "cmake", "playwright", "")
 _COMMANDS = (["npm", "test"], ["C:/n/npm.CMD", "test"], ["yarn.cmd", "test"], ["pnpm", "test"],
@@ -184,13 +185,14 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
     assert named == {tool.name for tool in languages.TEST_TOOLS}
     started = {tool.name for tool in languages.STARTED}
     assert {name for lang in languages.KNOWN for name in lang.test_tools} == started
-    assert {tool.name for tool in languages.STARTED if not tool.by_name} == {"make"}
+    assert {tool.name for tool in languages.STARTED if not tool.by_name} == {"make", "composer"}
 
 
 # Lists of test tools or linters outside the tables, by file and name, and what
 # each is for.
 _OTHER_LISTS = {
     "testrunners.py picked": "the build tools whose test files are picked by the names of their classes",
+    "php_ruby.py PLANS": "test tool to the function that plans its run",
     "langdetect.py package_manager": "names a packageManager field may give",
     "orders.py _NAMED": "test tools a person names when they say whether to run the tests",
     "schedules.py _COMMAND": "how a command line looks",
@@ -213,11 +215,16 @@ _OTHER_LISTS = {
     "testresults.py _GRADLE_BUILDS": "tasks of Gradle that build and run no tests",
     "testresults.py _NOT_BUILT": "how a build tool says that the code does not compile",
     "testresults.py english_env": "programs that may start dotnet",
+    "testcalls.py _TASKS": "programs whose first word names a task",
+    "testresults.py found": "programs that a line of a composer script starts tests with",
+    "testresults.py held": "files of a project that can hold options of a test tool",
+    "testresults.py ANY_TOOL": "test tools that start others",
     "testresults.py _OWN": "test tool to the function that reads its command",
     "testresults.py _READERS": "test tool to the function that reads its output",
     "testrunners.py _PLANS": "test tool to the function that plans its run",
     "tools/shell.py _BUILD_RUNNERS": "name the model gives to the test tool",
     "tools/shell.py _run_tests": "name the model gives to the test tool",
+    "tools/shell.py shown": "how Cargo, Go, npm and Python show in a project",
 }
 
 

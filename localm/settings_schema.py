@@ -1980,6 +1980,10 @@ def _validate_one(key: str, val, field: SettingField, default):
             return _validate_background_value(key, val)
         if key == "user_name":
             return _validate_user_name(key, val)
+        if key == "llama_runtime_history":
+            if not isinstance(val, list) or not all(isinstance(entry, dict) for entry in val):
+                raise ValueError(f"{key}: expected a list of objects")
+            return val
         # plugins_enabled (list) / plugins (dict): managed by the engine, not the
         # settings form, but accepted with the right container type for the
         # GET->PATCH round-trip the GUI does.
@@ -2355,7 +2359,7 @@ class MediaField:
     options: Optional[list] = None
     image_only: bool = False       # fast_dequant only applies to the Flux image backend
     plugins: Optional[list] = None # restrict to these plugins only (e.g. ["music", "video"])
-    admin_only: bool = False       # requires an owner (ADMIN) principal to see or set
+    admin_only: bool = field(kw_only=True)  # requires an owner (ADMIN) principal to see or set
     default: Optional[str] = None  # value shown when neither the block nor a global key sets one
 
 
@@ -2369,7 +2373,8 @@ MEDIA_PLUGIN_FIELDS: list = [
     MediaField("backend", ("backend",), "", Widget.SELECT, "Generation backend",
                "\"Built in\" is the engine inside LocaLM (stable-diffusion.cpp), \"ComfyUI\" is "
                "ComfyUI. \"Automatic\" uses ComfyUI if it is set up, else the built-in one.",
-               options=["auto", "native", "comfy"], plugins=_NATIVE, default="auto"),
+               options=["auto", "native", "comfy"], plugins=_NATIVE, default="auto",
+               admin_only=False),
     MediaField("native_model", ("native", "model"), "", Widget.TEXT,
                "Native model",
                "A complete checkpoint or a diffusion model: a name from your list or a file path. "
@@ -2381,31 +2386,37 @@ MEDIA_PLUGIN_FIELDS: list = [
                "Which build of the engine (stable-diffusion.cpp) runs. \"Automatic\" picks one "
                "for your graphics card and uses the CPU only if no build works on the card.",
                options=["auto", "cpu", "vulkan", "cuda", "rocm", "metal"],
-               plugins=_NATIVE, default="auto"),
+               plugins=_NATIVE, default="auto",
+               admin_only=False),
     MediaField("native_steps", ("native", "steps"), "", Widget.TEXT, "Native sampling steps",
                "How many steps one image or video takes. More steps take longer. Blank uses what "
                "is recommended for the model.",
-               plugins=_NATIVE),
+               plugins=_NATIVE,
+               admin_only=False),
     MediaField("native_cfg_scale", ("native", "cfg_scale"), "", Widget.TEXT,
                "Native CFG scale",
                "How closely the result follows the prompt. At 1.0 the negative prompt has no "
                "effect. Blank uses what is recommended for the model.",
-               plugins=_NATIVE),
+               plugins=_NATIVE,
+               admin_only=False),
     MediaField("native_flow_shift", ("native", "flow_shift"), "", Widget.TEXT,
                "Native flow shift",
                "Flow shift of the model, a fine adjustment for video models such as Wan or "
-               "Hunyuan Video. Blank uses the recommended value if LocaLM knows the model.", plugins=_VIDEO_ONLY),
+               "Hunyuan Video. Blank uses the recommended value if LocaLM knows the model.", plugins=_VIDEO_ONLY,
+               admin_only=False),
     MediaField("native_sample_method", ("native", "sample_method"), "", Widget.TEXT,
                "Native sampler",
                "The sampler, which turns noise into the image or video, such as euler, euler_a, "
                "dpm++2m or lcm. Blank uses the model's default.",
-               plugins=_NATIVE),
+               plugins=_NATIVE,
+               admin_only=False),
     MediaField("native_embed_params", ("native", "embed_params"), "", Widget.TOGGLE,
                "Embed generation parameters in the PNG",
                "Writes the prompt, seed and settings into each PNG from the built-in generator, "
                "so you can load them again. Anyone who gets the image can read them. Never in "
                "privacy mode, the default.",
-               plugins=_IMAGE_ONLY),
+               plugins=_IMAGE_ONLY,
+               admin_only=False),
     MediaField("native_vae", ("native", "vae"), "", Widget.TEXT, "Native VAE",
                "VAE file: it turns the model's result into visible pixels. A name from your list "
                "or a file path. Blank uses the one that fits.", plugins=_NATIVE,
@@ -2445,17 +2456,20 @@ MEDIA_PLUGIN_FIELDS: list = [
                "From 0 to 1: when the noise drops under this value, the \"Native model\" "
                "(low-noise) file takes over. Blank uses 0.875. No effect if High Noise steps are "
                "entered on the \"Video\" page.",
-               plugins=_VIDEO_ONLY),
+               plugins=_VIDEO_ONLY,
+               admin_only=False),
     MediaField("backend", ("backend",), "", Widget.SELECT, "Music backend",
                "\"Built in\" is the engine inside LocaLM (ACE-Step), \"ComfyUI\" is ComfyUI. "
                "\"Automatic\" uses ComfyUI if it is set up, else the built-in one.",
-               options=["auto", "native", "comfy"], plugins=_MUSIC_ONLY, default="auto"),
+               options=["auto", "native", "comfy"], plugins=_MUSIC_ONLY, default="auto",
+               admin_only=False),
     MediaField("native_runtime", ("native", "runtime"), "", Widget.SELECT,
                "Native runtime",
                "What the built-in music engine runs on. \"Automatic\" picks the best for this "
                "computer and, if that fails, tries Vulkan, then the CPU. Only for ACE-Step 1.5.",
                options=["auto", "cuda", "vulkan", "cpu", "metal"],
-               plugins=_MUSIC_ONLY, default="auto"),
+               plugins=_MUSIC_ONLY, default="auto",
+               admin_only=False),
     MediaField("native_dit", ("native", "dit"), "", Widget.TEXT,
                "Native diffusion model",
                "The ACE-Step diffusion model: a name from your list or a file path. Blank uses "
@@ -2478,7 +2492,8 @@ MEDIA_PLUGIN_FIELDS: list = [
     MediaField("native_variant", ("native", "variant"), "", Widget.SELECT, "Native 1.5 variant",
                "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base "
                "(also for SFT models). \"As the model file says\" takes it from the config.json.",
-               options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
+               options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config",
+               admin_only=False),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
                "Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks "
                "for a fitting one. Must be blank for ACE-Step 1.5.",
@@ -2524,26 +2539,31 @@ MEDIA_PLUGIN_FIELDS: list = [
                "Whether the chat model is unloaded to make room on the graphics card: "
                "\"Automatic\" (only if both do not fit), \"Always\" or \"Never\". With \"Never\" "
                "it can be slow or fail.",
-               options=["auto", "always", "never"]),
+               options=["auto", "always", "never"],
+               admin_only=False),
     MediaField("delete_outputs", ("comfy", "delete_outputs"), "comfy_delete_outputs",
                Widget.TOGGLE, "Remove ComfyUI's copy after generating",
                "Removes ComfyUI's own copy and its history entry after LocaLM has saved its own. "
-               "Off by default; privacy mode always does it."),
+               "Off by default; privacy mode always does it.",
+               admin_only=False),
     MediaField("fast_dequant", ("comfy", "fast_dequant"), "comfy_fast_dequant",
                Widget.TOGGLE, "Fast GGUF dequant (fp16)",
                "If a workflow asks for the slow float32 setting for a GGUF model, LocaLM changes "
                "it to the model's fast one (fp16/bf16). On small cards this is often much faster.",
-               image_only=True),
+               image_only=True,
+               admin_only=False),
     MediaField("float_type", ("comfy", "float_type"), "comfy_float_type",
                Widget.SELECT, "Model weight dtype",
                "ComfyUI only: the precision the music or video model is loaded with. fp8 needs "
                "less memory. No effect on workflows with a complete checkpoint or a GGUF model.",
                options=["default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"],
-               plugins=["music", "video"]),
+               plugins=["music", "video"],
+               admin_only=False),
     MediaField("reload_after", ("reload_llm_after_generate",), "reload_llm_after_imagine",
                Widget.TOGGLE, "Reload chat model after generating",
                "Loads the chat model again as soon as the generation is finished. Off: only with "
-               "your next message. Turn it off if you generate several in a row."),
+               "your next message. Turn it off if you generate several in a row.",
+               admin_only=False),
 ]
 
 
@@ -2783,35 +2803,41 @@ class TtsField:
     step: Optional[float] = None
     gui: bool = True                # rendered in the GUI settings section
     advanced: bool = False          # secondary ("Advanced") box in the GUI
-    admin_only: bool = False        # requires an owner (ADMIN) principal to set
+    admin_only: bool = field(kw_only=True)  # requires an owner (ADMIN) principal to set
 
 
 # Order = display order in the GUI section.
 TTS_FIELDS: list = [
     TtsField("voice", Widget.SELECT, "Default voice",
              "The voice that reads replies. Each browser can choose its own in the chat, which "
-             "wins. The grade A to F rates its training data; A is best."),
+             "wins. The grade A to F rates its training data; A is best.",
+             admin_only=False),
     TtsField("speed", Widget.NUMBER, "Speaking speed",
              "How fast the voice speaks in the page, in every browser. 1.0 is normal. The speech "
              "route of the API always uses 1.0.",
-             min=TTS_SPEED_MIN, max=TTS_SPEED_MAX, step=0.05),
+             min=TTS_SPEED_MIN, max=TTS_SPEED_MAX, step=0.05,
+             admin_only=False),
     TtsField("model", Widget.SELECT, "Voice model",
              "The Kokoro model on Hugging Face that the browser downloads once and keeps. Blank = "
              "the default. For another, pick \"Custom (type your own)...\" and give its "
              "OWNER/NAME.",
-             options=[repo for repo, _ in TTS_MODEL_OPTIONS]),
+             options=[repo for repo, _ in TTS_MODEL_OPTIONS],
+             admin_only=False),
     TtsField("device", Widget.SELECT, "Compute device",
              "What the voice runs on. \"Automatic\" is the processor. webgpu (graphics card) "
              "gives distorted sound on many cards; pick it only to test whether it works for you.",
-             options=list(TTS_DEVICES), advanced=True),
+             options=list(TTS_DEVICES), advanced=True,
+             admin_only=False),
     TtsField("dtype", Widget.SELECT, "Model precision",
              "\"Automatic\" is fp32, which sounds best. fp16 and q8 are smaller downloads and "
              "sound worse; q8 can crackle.",
-             options=list(TTS_DTYPES), advanced=True),
+             options=list(TTS_DTYPES), advanced=True,
+             admin_only=False),
     # Not in the GUI: exactly one engine is implemented (see TTS_ENGINES).
     TtsField("engine", Widget.SELECT, "Engine",
              "Speech engine the plugin uses.",
-             options=list(TTS_ENGINES), gui=False),
+             options=list(TTS_ENGINES), gui=False,
+             admin_only=False),
     # These two become a SCRIPT url and a WASM base url that every browser
     # client loads from, so setting them is code injection into every user's
     # page. admin_only, confined to the plugin's own asset folder by the
@@ -2854,6 +2880,49 @@ def tts_admin_only_fields() -> set:
     """Block keys a non-owner ``config:write`` key must not set, and must not
     see the resolved value of either (see tts_schema_json's *is_owner*)."""
     return {f.key for f in TTS_FIELDS if f.admin_only}
+
+
+def _without_paths(block: dict, paths: list, withheld: Optional[str]) -> dict:
+    """A copy of *block* without the values at *paths*, each a tuple of nested
+    keys, or with *withheld* in their place."""
+    out = dict(block)
+    for *parents, leaf in paths:
+        node = out
+        for part in parents:
+            child = node.get(part)
+            if not isinstance(child, dict):
+                break
+            node[part] = node = dict(child)
+        else:
+            if leaf in node:
+                if withheld is None:
+                    del node[leaf]
+                else:
+                    node[leaf] = withheld
+    return out
+
+
+def shown_plugin_blocks(plugins: dict, loaded_secrets: dict, *,
+                        withheld: Optional[str] = None) -> dict:
+    """*plugins* (``config["plugins"]``) as a settings answer may hold it for any
+    caller: the block of each plugin whose setting fields are known, without the
+    values of its SECRET fields, or with *withheld* in their place. Fields are
+    known from localm's own lists (picture, music, video and speech, switched
+    off or not) and, for a loaded plugin, from *loaded_secrets*
+    (``PluginManager.secret_setting_keys``). No other plugin's block is in the
+    result."""
+    out: dict = {}
+    for name, block in plugins.items():
+        paths = [(key,) for key in loaded_secrets.get(name, ())]
+        if name == TTS_PLUGIN:
+            paths += [(f.key,) for f in TTS_FIELDS if f.widget == Widget.SECRET]
+        elif name in MEDIA_PLUGINS:
+            paths += [f.block_path for f in media_fields_for(name) if f.widget == Widget.SECRET]
+        elif name not in loaded_secrets:
+            continue
+        if isinstance(block, dict):
+            out[name] = _without_paths(block, paths, withheld)
+    return out
 
 
 def _tts_options(f: TtsField) -> Optional[list]:

@@ -8,7 +8,7 @@ import pytest
 
 from localm.plugins.coder.failure_report import failing_ids
 from localm.plugins.coder.parser import ToolCall
-from localm.plugins.coder.run_end import Facts, Said, decide
+from localm.plugins.coder.run_end import NONE_FAILED, Facts, Said, decide
 from localm.plugins.coder.testcalls import RED, may_run_tests, only_tests, runner_call, speaks_of_tests, unknown_run
 from localm.plugins.coder.tools.base import ToolResult
 from tests.plugins.coder.test_what_a_test_run_proves import _Project
@@ -65,7 +65,8 @@ def test_a_known_tool_behind_another_program_is_read(project, command):
     project.run(red, code=1, command=command)
     assert [run.names for run in project.tests.open_reds()] == [{name}] and _says(project) == "failed" and not project.proven()
     project.run(green, command=command)
-    assert not project.tests.open_reds() and _says(project) == "passed"
+    silent = command in ("bundle exec rspec", "php vendor/bin/phpunit")          # these do not name the tests that passed
+    assert not project.tests.open_reds() and project.agent._last_run_said().startswith(NONE_FAILED if silent else "passed")
 
 
 @pytest.mark.parametrize("command", ["python check_all.py", "make test-integration"])
