@@ -257,6 +257,13 @@ _GO_FILE = "check.go"
 _TOOL_ERROR_RE = re.compile(rf"(?:-->\s*)?(?:<stdin>|\b{re.escape(_GO_FILE)}):(\d+):(\d+):?[ \t]*(.*)")
 
 
+def _started(argv: list[str], text: str) -> subprocess.CompletedProcess:
+    """The finished run of *argv* with *text* as its input, in the folder of the program and without options for ruby in the environment."""
+    env = {name: value for name, value in user_command_env().items() if name not in ("RUBYOPT", "RUBYLIB")}
+    return subprocess.run(argv, input=text.encode("utf-8"), capture_output=True, timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
+                          cwd=os.path.dirname(argv[0]) or None, check=False, env=env)
+
+
 def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
     """``(line, message)`` of each error that a parse-only formatter reports in *text*, [] when it parsed. gofmt
     (``-e`` at the end) gets a file: on stdin it accepts a piece of one. Raises OSError when it could not
@@ -266,9 +273,7 @@ def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
         if argv[-1] == "-e":
             (Path(folder) / _GO_FILE).write_text(text, encoding="utf-8", newline="")
             argv = [*argv, str(Path(folder) / _GO_FILE)]
-        done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True, timeout=TOOL_TIMEOUT_S,
-                              creationflags=_NO_WINDOW, cwd=os.path.dirname(argv[0]) or None, check=False,
-                              env=user_command_env())
+        done = _started(argv, text)
     if done.returncode == 0:
         return []
     err = (done.stderr or b"").decode("utf-8", "replace")
@@ -296,9 +301,7 @@ _RUBY_LINE_RE = re.compile(r"^>? *(\d+) \||^ *\| +\^[ ^~]*(\S.*)$", re.M)
 def _script_errors(language: str, exe: str, text: str) -> list[tuple[int, str]]:
     """``(line, message)`` of each error that php or ruby, *exe*, reports in *text* without running it, [] when it is good; php
     names only the first one. Raises as :func:`_run_formatter` does."""
-    env = {name: value for name, value in user_command_env().items() if name not in ("RUBYOPT", "RUBYLIB")}
-    done = subprocess.run([exe, "-n", "-l"] if language == "php" else [exe, "-c"], input=text.encode("utf-8"), capture_output=True,
-                          timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW, cwd=os.path.dirname(exe) or None, check=False, env=env)
+    done = _started([exe, "-n", "-l"] if language == "php" else [exe, "-c"], text)
     if done.returncode == 0:
         return []
     said = f"{(done.stdout or b'').decode('utf-8', 'replace')}\n{(done.stderr or b'').decode('utf-8', 'replace')}".replace("\r\n", "\n")
