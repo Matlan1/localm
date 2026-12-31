@@ -123,7 +123,7 @@ def _typed(monkeypatch, tmp_path, name):
 
 
 @pytest.mark.parametrize("name, state, shown", [
-    ("phpunit11_all", {"state": "passed", "detail": ""}, "PHPUnit"),
+    ("phpunit10_all", {"state": "passed", "detail": ""}, "PHPUnit"),
     ("minitest5_fail", {"state": "failed", "detail": "exit 1"}, "Run options"),
     ("minitest5_broken_source", {"state": "failed", "detail": "an error stopped it before a test ran"}, "An error stopped it before a test ran."),
     ("bundle_setup_lacking_onefile", None, "No test ran: no_such_gem_here is not installed."),
