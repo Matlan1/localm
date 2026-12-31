@@ -29,6 +29,7 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
 import localm.inference.http_server as _hs
+from localm.audit import FOLLOW_MODEL_HEADER
 from localm import scopes
 from localm.inference.backends.base import (
     RAW_PROMPT_UNSUPPORTED_MESSAGE, EmbedBatchTooLargeError,
@@ -319,8 +320,9 @@ def register(app: FastAPI, ctx) -> None:
                           route.resolved, describe_gpu_placement(routed_placement))
 
         if engine is None:
-            engine = await _hs.get_engine(req.model, on_status=say, caller=request,
-                                          only_loaded=only_loaded)
+            engine = await _hs.get_engine(
+                req.model, on_status=say, caller=request, only_loaded=only_loaded,
+                keep_active=bool(request.headers.get(FOLLOW_MODEL_HEADER)))
         # Report the model that actually answered when the request named none
         # or was routed. Both an omitted field (None) and an explicit "" are
         # falsy and fall through to engine.display_name; an explicit "localm"
@@ -758,6 +760,10 @@ def register(app: FastAPI, ctx) -> None:
 
         if not req.messages:
             raise HTTPException(400, "'messages' must not be empty")
+
+        # A request that follows the model in use names none.
+        if request.headers.get(FOLLOW_MODEL_HEADER):
+            req = req.model_copy(update={"model": None})
 
         # Plain-dict messages for the backend. Hoisted above engine resolution
         # because capability routing reads them to decide which model answers.

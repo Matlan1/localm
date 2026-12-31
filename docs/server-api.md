@@ -212,6 +212,10 @@ is a `409` that names the model, and nothing is loaded. It also works on `/v1/co
 `/v1/messages/count_tokens`, `/v1/responses` and Ollama's `/api/chat` and `/api/generate`. The routes for embeddings, reranking
 and speech do not take it: they load their model as always.
 
+A `/v1/chat/completions` or `/v1/messages/count_tokens` request with the header `X-Localm-Follow-Model: 1` is answered by
+the model in use, whatever it names, and does not change which model that is. The coder sends it for a session that
+follows the loaded model.
+
 The modes:
 
 | Mode | Moves a request |

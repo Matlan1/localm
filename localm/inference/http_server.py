@@ -3524,7 +3524,8 @@ def _resolve_unnamed_model_name() -> str | None:
 
 def switch_under_way() -> Optional[str]:
     """The model that is being made the active one right now, or None."""
-    return next(reversed(_switches_in_flight), None) if _switches_in_flight else None
+    under_way = list(_switches_in_flight)
+    return under_way[-1] if under_way else None
 
 
 def model_to_follow() -> Optional[str]:
@@ -3708,7 +3709,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                      allow_embedding: bool = False,
                      spare_busy: bool = False,
                      caller: Optional[Request] = None,
-                     only_loaded: bool = False) -> Engine:
+                     only_loaded: bool = False,
+                     keep_active: bool = False) -> Engine:
     """Resolve the engine for *model_name*, loading it if necessary. The 404 for
     an unknown name lists the registered ones only when *caller* is a request that
     may list models. An
@@ -3738,6 +3740,10 @@ async def get_engine(model_name: str | None, *, load: bool = True,
 
     With *only_loaded* (a request's ``load_model: false``) nothing is loaded or reloaded:
     a resident model is returned as it is, and any other name gets a 409.
+
+    With *keep_active* (a request with ``FOLLOW_MODEL_HEADER``) *model_name* must be
+    None: the model is ``model_to_follow()`` and the request never changes which
+    model is active while one is.
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
@@ -3805,6 +3811,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                             "Load a model first or name one explicitly.")
 
     await _refuse_non_chat_model(name, registry, allow_embedding=allow_embedding)
+
+    # Read again here: nothing below is awaited before the engine is taken.
+    if keep_active:
+        name = model_to_follow() or name
+        activate = activate and (not _active_model_name or _active_model_name == name)
 
     # `not unloading`: never hand back (and let the caller pin) an engine that an
     # eviction/unload path is mid-freeing - that is the pin-arrives-during-the-

@@ -487,11 +487,13 @@ class _SessionMixin:
         self._audit.notice(
             "model_switch", f"switched model {old_model} -> {model} at turn {self.turns}")
 
-    def follow_loaded_model(self) -> None:
+    def follow_loaded_model(self) -> bool:
         """Take over the model the server has in use now (``set_model``), when the
         backend follows it (``model_source``) and it is another one than this agent's.
         ``on_model_followed`` is then called with its name. While another model is being
-        made that one (``model_changing``) this says so and waits, until a stop of the task."""
+        made that one (``model_changing``) this says so and waits, until a stop of the task.
+
+        Returns False when a stop ended that wait, else True."""
         changing = getattr(self.backend, "model_changing", None)
         coming = changing() if callable(changing) else None
         if callable(changing) and isinstance(coming, str) and coming:
@@ -499,13 +501,16 @@ class _SessionMixin:
                        code="waiting_for_model", args={"model": coming})
             while changing() and not self.stop_pending:
                 time.sleep(0.1)
+            if self.stop_pending:
+                return False
         source = getattr(self.backend, "model_source", None)
         name = source() if callable(source) else None
         if not isinstance(name, str) or not name or name == self._model_name:
-            return
+            return True
         self.set_model(name)
         if self.on_model_followed is not None:
             self.on_model_followed(name)
+        return True
 
     @in_payers_environment
     def set_cwd(self, cwd: Path) -> None:

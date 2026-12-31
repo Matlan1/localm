@@ -70,7 +70,6 @@ _IDENTIFY_MAX_BYTES = 4096
 
 
 # Seconds between two looks at whether the server's model is still being changed.
-_MODEL_CHANGE_POLL_S = 0.1
 
 
 class CoderAuthError(RuntimeError):
@@ -1419,9 +1418,7 @@ class HTTPBackend(BaseLLMBackend):
 
     def _asked_model(self) -> str:
         """The model the next request names: the one ``model_source`` returns, else this
-        backend's own. Waits while that choice is being changed."""
-        while self.model_changing is not None and self.model_changing():
-            time.sleep(_MODEL_CHANGE_POLL_S)
+        backend's own."""
         return (self.model_source() if self.model_source else None) or self._model
 
     def _note_routing(self, headers) -> None:
@@ -1945,6 +1942,9 @@ class HTTPBackend(BaseLLMBackend):
             from localm.audit import SESSION_MODE_HEADER
             headers[SESSION_MODE_HEADER] = str(
                 getattr(self.session_mode, "value", self.session_mode))
+        if self.model_source is not None:
+            from localm.audit import FOLLOW_MODEL_HEADER
+            headers[FOLLOW_MODEL_HEADER] = "1"
         return headers
 
     def _chat_url(self) -> str:

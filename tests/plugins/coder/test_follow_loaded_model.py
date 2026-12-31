@@ -109,6 +109,30 @@ def test_a_stop_ends_the_wait_for_the_model(tmp_path, monkeypatch):
     assert backend.asked == []
 
 
+def test_a_stop_during_the_wait_leaves_the_history_as_it_is(tmp_path, monkeypatch):
+    from localm.plugins.coder.agent import session
+    backend = _Server({"a": 32000}, [])
+    agent = _agent(tmp_path, backend)
+    for text in ("One.", "Two.", "Three."):
+        agent.run_task(text)
+    asked, kept = len(backend.asked), len(agent._messages)
+    backend.model_changing = lambda: "b"
+    monkeypatch.setattr(session.time, "sleep", lambda _seconds: agent.request_stop())
+    assert agent.compact() is False
+    assert (len(backend.asked), len(agent._messages)) == (asked, kept)
+
+
+def test_only_a_following_backend_says_so_to_its_server():
+    from localm.audit import FOLLOW_MODEL_HEADER
+    from localm.plugins.coder.backends import http
+    backend = http.HTTPBackend("http://127.0.0.1:9/v1", "a", localm_server=True)
+    assert FOLLOW_MODEL_HEADER not in backend._headers()
+    backend.model_source = lambda: "b"
+    backend.model_changing = lambda: "b"
+    assert backend._headers()[FOLLOW_MODEL_HEADER] == "1"
+    assert backend._asked_model() == "b"
+
+
 def test_shortening_by_hand_takes_the_loaded_model_first(tmp_path):
     backend = _Server({"a": 32000, "b": 4000}, [])
     agent = _agent(tmp_path, backend)
