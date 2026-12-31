@@ -485,6 +485,7 @@ class SessionTests:
         self.now: dict = {}
         self.own_tests: Optional[list[str]] = None      # see ``_own_tests``, until the next ``look``
         self.start: Optional[dict] = None
+        self.commits: dict[Optional[Path], str] = {}       # the commit a repository was at when the task began
         self.whole = True          # the folder is small enough to look at all of it
         self.runs: dict[str, TestRun] = {}       # the newest of each key, oldest first
         self.job_starts: list[tuple[float, dict]] = []
@@ -516,7 +517,7 @@ class SessionTests:
 
     def reset(self, same: bool = False) -> None:
         """Start the record of a new task; that of a further round of the *same* one keeps how the files were and what failed."""
-        names = ("job_starts", "whole", "before", *(("start", "red", "kept", "baseline", "failed_before", "asked", "made", "failures") if same else ()))
+        names = ("job_starts", "whole", "before", *(("start", "commits", "red", "kept", "baseline", "failed_before", "asked", "made", "failures") if same else ()))
         held, lost = {name: getattr(self, name) for name in names}, self.lost.union(*(red.failing for red in self.runs.values())) if same else set()
         self.__init__(self.cwd, self.written)
         vars(self).update(held, lost=lost)
@@ -527,11 +528,24 @@ class SessionTests:
         if self.start is None:
             found = self.look()
             self.start = found if self.start is None else self.start
+            self._keep_uncommitted()
             tests, held = [(rel, was) for rel, was in self.start.items() if test_file_kind(rel)], self.before
             self.before = {}
             for rel, was in tests if sum(was[0] for _, was in tests) <= _MOST_KEPT else ():
                 with contextlib.suppress(OSError):
                     self.before[rel, was] = held.get((rel, was)) or (self.cwd / rel).read_bytes()
+
+    def _keep_uncommitted(self) -> None:
+        """Keep the commit the project is at, and what its changed files hold that are not committed, at most ``_MOST_COMPARED``."""
+        from .tools.git import run_git
+        at = run_git(("rev-parse", "HEAD"), self.cwd, timeout=10)
+        if at.returncode != 0 or at.timed_out:
+            return
+        self.commits[_repository_of(self.cwd / "x")] = str(at.stdout or "").strip()
+        listed = run_git(("diff", "--name-only", "--relative", "-z", "HEAD"), self.cwd, timeout=10)
+        for rel in str(listed.stdout or "").split("\0")[:_MOST_COMPARED] if listed.returncode == 0 and not listed.timed_out else ():
+            if rel in (self.start or {}) and is_code(rel):
+                self.keep(rel)
 
     def taken(self) -> list[str]:
         """The test files of before the task that have fewer assertions now, or more lines that switch off a test they had. What stands in another changed file now went there, and one table of cases (``parametrize``) can hold
@@ -890,7 +904,8 @@ class SessionTests:
         def plain(name: str) -> str:
             return re.sub(r"[\W_]", "", name).lower()
         names = set(map(plain, red.names))
-        return {f for f in self._own_tests() if plain(Path(f).stem) in names} or set(self._needed(self.changed()))
+        ran_in = os.path.relpath(red.base.resolve(), self.cwd.resolve())
+        return {f for f in self._own_tests(f"{Path(ran_in).as_posix()}/x") if plain(Path(f).stem) in names} or set(self._needed(self.changed()))
 
     def _own_tests(self, rel: str = "") -> list[str]:
         """The test files that can belong to the file *rel*: those of the project, without the folders git ignores and without other
@@ -903,13 +918,14 @@ class SessionTests:
         return self.own_tests
 
     def _changed_names(self, rel: str) -> set[str]:
-        """:func:`changed_names` of the file *rel* since the task began. What it held then is what a write tool kept, else what the
-        last commit has; none when neither is there."""
+        """:func:`changed_names` of the file *rel* since the task began. What it held then is what ``begin`` or a write tool
+        kept, else what the commit of then has; none when neither is there."""
         was = (self.start or {}).get(rel)
         held = b"" if was is None else self.kept.get((rel, was))
         if held is None:
             from .tools.git import run_git
-            shown = run_git(("show", f"HEAD:./{rel}"), self.cwd, timeout=10)
+            path = self.cwd / rel
+            shown = run_git(("show", f"{self.commits.get(_repository_of(path), 'HEAD')}:./{path.name}"), path.parent, timeout=10)
             if shown.returncode != 0 or shown.timed_out:
                 return set()
             return changed_names(self._text(rel), textfile.line_feeds(str(shown.stdout or "")), rel)
@@ -1279,9 +1295,15 @@ def _is_working_copy(folder: Path) -> bool:
         return False
 
 
-def _plain_name(rel: str) -> str:
-    """The name of the file *rel* without its endings and the words test and spec."""
-    return re.sub(r"tests?|specs?|[\W_]", "", Path(rel).name.split(".")[0].lower())
+def _repository_of(path: Path) -> Optional[Path]:
+    """The folder of the repository or working copy that the file *path* lies in, None without one."""
+    return next((folder for folder in path.parents if (folder / ".git").exists()), None)
+
+
+def _plain_name(test: str) -> str:
+    """The name of the test file *test* without its endings and the word test or spec at its start or end."""
+    stem = re.sub(r"^(?:test|spec)s?[_-]|[_-](?:test|spec)s?$|(?<=[a-z\d])(?:Test|Spec)s?$|^Test(?=[A-Z])", "", Path(test).name.split(".")[0])
+    return re.sub(r"[\W_]", "", stem.lower())
 
 
 def changed_names(text: str, before: str, rel: str) -> set[str]:
@@ -1389,7 +1411,7 @@ def covering_tests(cwd: Path, written: list[str], tests_for: Optional[Callable[[
         mine = named + [t for t in same_kind if t not in named and uses(t)]
         if len(mine) > _MAX_COVERING_PER_FILE:
             said = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, sorted(names_of(rel)))) or '(?!)'})(?!\w)")
-            by_name, plain = {t for t in named if uses(t)}, _plain_name(rel)
+            by_name, plain = {t for t in named if uses(t)}, re.sub(r"[\W_]", "", (path.parent.name if path.stem in ("__init__", "mod") else path.stem).lower())
             mine.sort(key=lambda t: (_plain_name(t) != plain, t not in by_name, -len(set(said.findall(text_of(t)))), t in named))      # noqa: B023
         mine = [*([rel] if test_file_kind(rel, cwd) else []), *mine][:_MAX_COVERING_PER_FILE]
         if mine:

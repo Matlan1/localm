@@ -7,9 +7,15 @@ import subprocess
 import pytest
 
 from localm.plugins.coder.session_tests import (
-    _MAX_COVERING_PER_FILE, SessionTests, changed_names, covering_tests)
+    _MAX_COVERING_PER_FILE, SessionTests, TestRun, _plain_name, changed_names, covering_tests)
 
 _MOD = "def total(cart):\n    return sum(cart)\n\n\ndef discount(cart):\n    return 0\n"
+
+
+def _committed(root):
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "start")):
+        _git(root, *args)
+    return root
 
 
 def _git(folder, *args):
@@ -115,3 +121,56 @@ def test_with_few_tests_all_of_them_are_chosen(tmp_path):
 ])
 def test_the_names_of_what_changed(rel, before, after, names):
     assert changed_names(after, before, rel) == names
+
+
+@pytest.mark.parametrize("name, test, before", [
+    ("contest", "test_con", False), ("cart", "test_cart", True), ("cart", "cart_test", True), ("cart", "cart.test", True),
+    ("Cart", "CartTest", True), ("inspect", "test_in", False)])
+def test_the_name_of_a_test_is_compared_without_the_word_test(name, test, before):
+    assert (_plain_name(f"tests/{test}.py") == name.lower()) is before
+
+
+def _many(folder=""):
+    return {f"{folder}tests/test_a{n:02}.py": "from shop import cart\ncart.total([])\n" for n in range(_MAX_COVERING_PER_FILE + 5)} | {
+        f"{folder}shop/cart.py": _MOD, f"{folder}tests/test_z.py": "from shop import cart\ncart.discount([])\n"}
+
+
+def test_the_text_of_the_start_counts_after_a_commit_and_with_changes_from_before(tmp_path):
+    root = _committed(_put(tmp_path, _many()))
+    (root / "shop/cart.py").write_text(_MOD.replace("sum(cart)", "sum(cart) + 0 * len(cart)"), encoding="utf-8", newline="\n")
+    tests = SessionTests(root)
+    tests.begin()
+    text = (root / "shop/cart.py").read_text(encoding="utf-8").replace("return 0\n", "return 1\n")
+    (root / "shop/cart.py").write_text(text, encoding="utf-8", newline="\n")
+    tests.look()
+    assert tests._changed_names("shop/cart.py") == {"discount"}
+
+
+def test_the_names_are_known_after_the_coder_committed(tmp_path):
+    root = _committed(_put(tmp_path, _many()))
+    tests = SessionTests(root)
+    tests.begin()
+    (root / "shop/cart.py").write_text(_MOD.replace("return 0", "return 1"), encoding="utf-8", newline="\n")
+    _git(root, "commit", "-qam", "change")
+    tests.look()
+    assert tests._changed_names("shop/cart.py") == {"discount"}
+    assert "tests/test_z.py" in tests._needed(tests.changed())
+
+
+def test_the_names_are_known_in_a_repository_inside(tmp_path):
+    root = _committed(_put(tmp_path / "p", {"a.py": ""}))
+    _committed(_put(root / "inner", {"shop/cart.py": _MOD}))
+    tests = SessionTests(root)
+    tests.begin()
+    (root / "inner/shop/cart.py").write_text(_MOD.replace("return 0", "return 1"), encoding="utf-8", newline="\n")
+    tests.look()
+    assert tests._changed_names("inner/shop/cart.py") == {"discount"}
+
+
+def test_a_failed_run_in_another_working_copy_is_about_the_tests_of_that_copy(tmp_path):
+    root = _committed(_put(tmp_path / "p", {"src/calc.c": "int one(void) { return 1; }\n", "tests/test_math.c": "assert(1);\n"}))
+    _git(root, "worktree", "add", "-q", "--detach", "wt/one")
+    tests = SessionTests(root)
+    tests.begin()
+    red = TestRun("run_shell", {}, "ctest", "failed", "k", root / "wt/one", names={"test_math"})
+    assert tests._files_of(red) == {"wt/one/tests/test_math.c"}
