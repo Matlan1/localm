@@ -2962,7 +2962,7 @@ export function memoryConversation(conv = currentConv()) {
       rows.push({ role: "user", content: msgText(m) });
     } else if (m.role === "assistant") {
       rows.push({ role: "assistant", content: typeof m.content === "string"
-        ? assistantHistoryText(m.content, false) : msgText(m) });
+        ? assistantHistoryText(sentText(m), false) : msgText(m) });
     }
   }
   return rows;

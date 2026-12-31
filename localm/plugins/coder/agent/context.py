@@ -3377,11 +3377,11 @@ ws     ::= [ \t\n\r]*
             if callable(close):
                 close()
             if not stopped_early and not watched:
-                self._repeating = self._localm_repeated(full)
+                self._repeating = self._localm_repeated(full, "".join(reasoning_parts))
             self._reply_finish = "" if stopped_early or self._repeating else _finish_reason(self.backend)
             self._note_dropped_grammar()
             self._note_lone_reasoning(read)
-            self._note_repeating("".join(reasoning_parts))
+            self._note_repeating(full, "".join(reasoning_parts))
             # Whatever the text streamed so far (on_token/on_reasoning are
             # caller-supplied and can raise), the turn is recorded before any
             # exception continues past this point - see
@@ -3395,25 +3395,36 @@ ws     ::= [ \t\n\r]*
         """Whether a reply that came whole only repeats itself at the end of its *answer*
         or, without one, of its *reasoning*; a localm says so itself."""
         if getattr(self.backend, "is_localm", False) is True:
-            return self._localm_repeated(answer)
+            return self._localm_repeated(answer, reasoning)
         from localm.textnorm import RepeatWatch
         answered = isinstance(answer, str) and bool(answer.strip())
         return RepeatWatch(thinking=not answered).feed(
             answer if answered else reasoning if isinstance(reasoning, str) else "")
 
-    def _localm_repeated(self, answer: str) -> bool:
-        """Whether the localm that made the reply just read ended it because it only
-        repeated itself, or its *answer* did so until the whole context window was full."""
+    def _localm_repeated(self, answer: str, reasoning: str) -> bool:
+        """Whether the localm that made the reply just read (*answer*, after *reasoning*)
+        ended it because it only repeated itself, or the reply reached the end of the
+        context window with one text over and over in half of that window or more."""
+        if getattr(self.backend, "last_repeating", False) is True:
+            return True
+        if (_finish_reason(self.backend) != "length" or not self._reply_fits_window()
+                or "max_tokens" in self.gen_kwargs):
+            return False
         from localm.textnorm import first_round
-        return getattr(self.backend, "last_repeating", False) is True or (
-            _finish_reason(self.backend) == "length" and self._reply_fits_window()
-            and "max_tokens" not in self.gen_kwargs and first_round(answer) != answer)
+        again = len(answer) - len(first_round(answer))
+        usage = getattr(self.backend, "last_usage", None)
+        tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        window = self._known_ctx_window()
+        return bool(again and window and isinstance(tokens, int)
+                    and 2 * tokens * again >= window * (len(answer) + len(reasoning)))
 
-    def _note_repeating(self, reasoning: str) -> None:
+    def _note_repeating(self, answer: str, reasoning: str) -> None:
         """Keep whether the reply just read had thinking in it, and record one that was
         ended because it only repeated itself."""
         self._reply_thought = bool(reasoning or self._lone_reasoning)
         if self._repeating:
+            from localm.textnorm import has_thinking
+            self._reply_thought = self._reply_thought or has_thinking(answer) is not False
             _log.info("coder reply ended: it only repeated itself")
             self._audit.notice("repeating_reply", "the reply was ended: it only repeated itself")
 
@@ -3518,7 +3529,7 @@ ws     ::= [ \t\n\r]*
                         iter([result]),
                         tool_names=set(_agent.TOOL_REGISTRY) - self.hidden_tools,
                         schemas=self._call_schemas())))
-                    self._note_repeating(reasoning)
+                    self._note_repeating(result, reasoning)
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
                     self._audit.llm(result, tokens=self._total_tokens, reasoning=reasoning, **self._by())

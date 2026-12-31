@@ -155,6 +155,13 @@ test("a refused turn ending in a web result marks both, and neither is resent", 
     "the refused rows are not resent");
 });
 
+test("the memory pass gets a reply that repeated itself up to its first round", async () => {
+  const { window } = await setup("input-latest");
+  const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" },
+    { role: "assistant", content: "One. " + "Two. ".repeat(50), repeated: 9 }] };
+  assert.equal(window.memoryConversation(conv)[1].content, "One. Two.");
+});
+
 test("refused rows are left out of the memory pass and the token estimate", async () => {
   const { window } = await setup("input-latest");
   const plain = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };

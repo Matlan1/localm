@@ -114,21 +114,71 @@ def test_a_file_that_only_repeats_is_not_written_half(tmp_path):
     assert "reply limit is unchanged" in notes[0]
 
 
-def test_a_loop_that_fills_the_whole_window_is_no_reply_that_was_too_long(tmp_path):
-    body = json.dumps({"name": "write_file", "args": {"path": "big.txt", "content": "x"}})[:-3]
-    backend = _localm("<tool_call>\n" + body + "0" * 9000, "I leave it.")
+def _first_is_cut(monkeypatch, backend, window: int) -> None:
+    """The first reply of *backend* ends at "length", its window is *window* tokens and a
+    character of a reply is a token."""
     worker = backend.engine._backend._runner
     whole = worker.chat_stream
 
-    def full_window(**kw):
+    def cut(**kw):
         yield from whole(**kw)
         if len(worker.requests) == 1:
             worker.last_done = {**worker.last_done, "finish_reason": "length"}
 
-    worker.chat_stream = full_window
+    monkeypatch.setattr(worker, "chat_stream", cut)
+    monkeypatch.setattr(worker, "count_messages_tokens", lambda messages: 2000)
+    monkeypatch.setattr(worker, "count_tokens", len)
+    monkeypatch.setattr(context_mod._ContextMixin, "_known_ctx_window", lambda self: window)
+
+
+def test_a_loop_that_fills_the_whole_window_is_no_reply_that_was_too_long(tmp_path, monkeypatch):
+    body = json.dumps({"name": "write_file", "args": {"path": "big.txt", "content": "x"}})[:-3]
+    backend = _localm("<tool_call>\n" + body + "0" * 9000, "I leave it.")
+    _first_is_cut(monkeypatch, backend, 16384)
     agent, _said, _events = _run(tmp_path, backend, "what would big.txt hold?")
     assert [t for t in _texts(agent, "user") if "kept repeating itself" in t]
     assert not (tmp_path / "big.txt").exists() and agent._reply_limit is None
+
+
+@pytest.mark.parametrize("reply", [
+    '<tool_call>\n{"name": "write_file", "args": {"path": "grid.txt", "content": "'
+    + "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\\n" * 40,
+    "The week:\n" + ("- up at seven\n- work\n- a walk\n- read a book until it is late\n" * 40)])
+def test_right_text_with_equal_lines_that_is_cut_short_is_no_repetition(tmp_path, monkeypatch, reply):
+    backend = _localm(reply, "I leave it.")
+    _first_is_cut(monkeypatch, backend, 16384)
+    agent, _said, events = _run(tmp_path, backend, "what would grid.txt hold?")
+    told = "\n".join(_texts(agent, "user"))
+    assert "kept repeating itself" not in told and "[repetition]" not in told
+    assert _codes(events) == [] and agent._run_end.tests()["repeating"] is False
+
+
+def test_thinking_in_other_marks_is_asked_again_without_thinking(tmp_path):
+    backend = _localm("[THINK]" + START + ROUND * 40, "It adds two numbers.")
+    agent, _said, events = _run(tmp_path, backend)
+    assert [r.get("thinking") for r in _requests(backend)] == [None, False]
+    assert _codes(events) == ["repeating_quiet"]
+    assert not [t for t in _texts(agent, "assistant") if "[THINK]" in t]
+
+
+def test_a_call_shown_as_an_example_before_the_repetition_is_named_too(tmp_path, monkeypatch):
+    from localm.plugins.coder.agent.loop import _LoopMixin
+    monkeypatch.setattr(_LoopMixin, "_loose_calls_to_check", lambda self, calls: list(calls))
+    monkeypatch.setattr(_LoopMixin, "_ask_if_calls_meant",
+                        lambda self, loose, *a, **k: {id(c): False for c in loose})
+    from localm.plugins.coder.agent import loop as loop_mod
+    whole = loop_mod._dedupe_calls
+
+    def loosely_written(calls, *a, **k):
+        for call in calls:
+            call.lenient = True
+        return whole(calls, *a, **k)
+
+    monkeypatch.setattr(loop_mod, "_dedupe_calls", loosely_written)
+    backend = _localm("Like this:\n" + WRITE + "\n" + ROUND * 200, "Done.")
+    agent, _said, events = _run(tmp_path, backend, "how would you write a.txt?")
+    assert _codes(events) == ["repeating_told"]
+    assert [t for t in _texts(agent, "user") if "[nothing ran]" in t and "[repetition]" in t]
 
 
 def test_on_the_last_turn_it_is_the_turn_limit_that_ends_the_run(tmp_path):

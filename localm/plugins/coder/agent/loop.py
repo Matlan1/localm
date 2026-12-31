@@ -32,7 +32,7 @@ from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.pathsafe import with_disk_names
 from localm.textguard import written_out
-from localm.textnorm import first_round, strip_think
+from localm.textnorm import first_round, has_thinking, strip_think
 from ..audit import SessionMode
 from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
@@ -1755,6 +1755,8 @@ class _LoopMixin:
                     continue
 
                 # ---- there are tool calls --------------------------------
+                again = (self._after_repeating(interactive)
+                         if self._repeating and not self._runaway_reason else "")
                 # A loosely written call is run, or offered for approval, only
                 # once the model was asked whether it meant this call.
                 self._add_assistant(response)
@@ -1774,7 +1776,8 @@ class _LoopMixin:
                         and len(loose) == len(calls)):
                     self._loose_answers = {}
                     self._show_examples(response, parsed_calls, interactive)
-                    self._send_example_back(interactive, repeat_nudge)
+                    self._send_example_back(
+                        interactive, "\n\n".join(n for n in (repeat_nudge, again) if n))
                     continue
                 if shown and (st.example_replies > 1 or not turns_left):
                     # Shown again after the model was told that nothing ran, or
@@ -1816,8 +1819,8 @@ class _LoopMixin:
                         f"{self._call_flood_reason}: only the calls up to there were "
                         "read, and a call repeated with the same arguments ran once. "
                         "Read the results above before you write the next call.")
-                if self._repeating and not self._runaway_reason:
-                    result_blocks.append(self._after_repeating(interactive))
+                if again:
+                    result_blocks.append(again)
                 # A call refused for its format or as an example is no evidence
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
@@ -2460,7 +2463,7 @@ class _LoopMixin:
         (``_after_repeating``). When the next reply does the same, the
         run ends: returns its final text then, else ""."""
         st.repeating += 1
-        kept = response if response.strip() else ""
+        kept = response if response.strip() and has_thinking(response) is not None else ""
         if st.repeating < 2:
             note = self._after_repeating(interactive)
             if kept:

@@ -57,7 +57,7 @@ changes it comes only once: again after another choice, another model, or a repl
 
 A small model can get stuck and write the same text again and again. LocaLM ends such a reply, and a line under it says so:
 
-- While the model thinks, after the fifth time.
+- While the model thinks, once the text stands there five times and fills 1,000 characters or more.
 - In the answer, once its last 20,000 characters are one text over and over. A reply that reaches **Max tokens per reply** first
   (4,096 as delivered) ends there as always.
 
