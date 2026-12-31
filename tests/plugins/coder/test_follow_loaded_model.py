@@ -77,6 +77,37 @@ def test_the_history_is_shortened_for_the_smaller_window_before_the_request(tmp_
     assert seen and set(seen) == {4000}
 
 
+def test_a_step_waits_while_the_model_is_being_changed(tmp_path, monkeypatch):
+    from localm.plugins.coder.agent import session
+    (tmp_path / "a.txt").write_text("hello\n")
+    backend = _Server({"a": 32000, "b": 9000}, [(READ, "a"), ("The file says hello.", "b")])
+    looks = iter([False, True, True, True, False])
+    backend.model_changing = lambda: next(looks, False)
+    waited: list = []
+
+    def sleep(_seconds):
+        waited.append(len(backend.asked))
+        backend.in_use = "b"
+    monkeypatch.setattr(session.time, "sleep", sleep)
+    agent = _agent(tmp_path, backend)
+    said: list = []
+    agent.on_event = lambda event: said.append(event)
+    agent.run_task("What does a.txt say?")
+    assert waited and set(waited) == {1}
+    assert backend.asked[:2] == [("a", 32000), ("b", 9000)]
+    assert any("Loading model" in str(event) for event in said)
+
+
+def test_a_stop_ends_the_wait_for_the_model(tmp_path, monkeypatch):
+    from localm.plugins.coder.agent import session
+    backend = _Server({"a": 32000}, [])
+    backend.model_changing = lambda: True
+    agent = _agent(tmp_path, backend)
+    monkeypatch.setattr(session.time, "sleep", lambda _seconds: agent.request_stop())
+    agent.run_task("Hello.")
+    assert backend.asked == []
+
+
 def test_shortening_by_hand_takes_the_loaded_model_first(tmp_path):
     backend = _Server({"a": 32000, "b": 4000}, [])
     agent = _agent(tmp_path, backend)

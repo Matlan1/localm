@@ -1533,7 +1533,7 @@ def test_after_an_unload_such_a_session_asks_for_the_last_model_in_use(tmp_path,
         assert _asks_for(session)[0] == "m"
 
 
-def test_while_the_owners_choice_loads_such_a_session_asks_for_it(tmp_path, monkeypatch):
+def test_while_the_owner_switches_such_a_session_waits_for_the_new_model(tmp_path, monkeypatch):
     from localm.inference import http_server as hs
     app, proj, _headers = _owner(tmp_path, monkeypatch)
     active = {"name": "m"}
@@ -1541,15 +1541,23 @@ def test_while_the_owners_choice_loads_such_a_session_asks_for_it(tmp_path, monk
     monkeypatch.setattr(hs, "_active_model_name", None)
     monkeypatch.setattr(hs, "_last_active_model_name", None)
     monkeypatch.setattr(hs, "_default_model_name", "startup")
-    monkeypatch.setattr(hs, "_switch_desired", "chosen")
-    monkeypatch.setattr(hs, "_loads_in_flight", {"chosen": 1})
+    monkeypatch.setattr(hs, "_switches_in_flight", {"chosen": 1})
     key = _scoped(app)
     with TestClient(app) as client:
         session = app.state.coder_sessions.get(_start(client, key, proj))
-        assert _asks_for(session)[0] == "m"
+        backend = session.agent.backend
+        assert backend.model_changing() is True and backend.model_source() == "m"
         active["name"] = ""
+        assert backend.model_source() == "chosen"
+
+        def ended(_seconds):
+            active["name"] = "chosen"
+            hs._switches_in_flight.clear()
+        from localm.plugins.coder.backends import http
+        monkeypatch.setattr(http.time, "sleep", ended)
         assert _asks_for(session)[0] == "chosen"
-        hs._loads_in_flight.clear()
+        assert backend.model_changing() is False
+        active["name"] = ""
         assert _asks_for(session)[0] == "startup"
 
 

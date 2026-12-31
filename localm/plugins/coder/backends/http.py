@@ -69,6 +69,10 @@ _IDENTIFY_MAX_BYTES = 4096
 # keeps the existing behaviour.
 
 
+# Seconds between two looks at whether the server's model is still being changed.
+_MODEL_CHANGE_POLL_S = 0.1
+
+
 class CoderAuthError(RuntimeError):
     """The inference server rejected the request for auth reasons (401/403).
 
@@ -676,6 +680,8 @@ class HTTPBackend(BaseLLMBackend):
     # Returns the name of the model a localm server has in use; every request asks for
     # that one, and the backend's own model only while it returns nothing.
     model_source: Optional[Callable[[], Optional[str]]] = None
+    # Whether that choice is being changed right now; no request is made meanwhile.
+    model_changing: Optional[Callable[[], bool]] = None
     _ANTHROPIC_VERSION = "2023-06-01"
 
     @property
@@ -1412,7 +1418,9 @@ class HTTPBackend(BaseLLMBackend):
 
     def _asked_model(self) -> str:
         """The model the next request names: the one ``model_source`` returns, else this
-        backend's own."""
+        backend's own. Waits while that choice is being changed."""
+        while self.model_changing is not None and self.model_changing():
+            time.sleep(_MODEL_CHANGE_POLL_S)
         return (self.model_source() if self.model_source else None) or self._model
 
     def _note_routing(self, headers) -> None:

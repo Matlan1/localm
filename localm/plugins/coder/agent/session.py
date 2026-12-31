@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -486,7 +487,14 @@ class _SessionMixin:
     def follow_loaded_model(self) -> None:
         """Take over the model the server has in use now (``set_model``), when the
         backend follows it (``model_source``) and it is another one than this agent's.
-        ``on_model_followed`` is then called with its name."""
+        ``on_model_followed`` is then called with its name. While the owner changes that
+        model (``model_changing``) this waits for it, or for a stop of the task."""
+        changing = getattr(self.backend, "model_changing", None)
+        if callable(changing) and changing() is True:
+            from localm.inference.backends.base import LOADING_MODEL_STATUS
+            self._emit("status", text=LOADING_MODEL_STATUS)
+            while changing() and not self.stop_pending:
+                time.sleep(0.1)
         source = getattr(self.backend, "model_source", None)
         name = source() if callable(source) else None
         if not isinstance(name, str) or not name or name == self._model_name:

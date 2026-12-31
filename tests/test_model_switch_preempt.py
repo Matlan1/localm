@@ -133,6 +133,26 @@ def test_newer_switch_preempts_in_flight_load():
     assert hs._engine.loaded
 
 
+@pytest.mark.parametrize("how,seen", [({}, True), ({"activate": False}, False), ({"preempt": False}, False)])
+def test_only_a_users_own_switch_counts_as_one_under_way(how, seen):
+    """A client that keeps to the server's choice waits for such a switch, whatever its end."""
+    async def scenario():
+        _reset_switch_state()
+        gate = threading.Event()
+        engine = FakeEngine("A", load_gate=gate, loaded_log=[])
+        task = asyncio.create_task(hs.switch_engine("A", lambda n: engine, **how))
+        await _await_started(engine)
+        during = hs.switch_under_way()
+        gate.set()
+        await task
+        failing = _AlwaysCancelsEngine("B", "torn down")
+        await hs.switch_engine("B", lambda n: failing, **how)
+        return during
+
+    assert asyncio.run(scenario()) is seen
+    assert hs.switch_under_way() is False
+
+
 def test_rapid_switches_coalesce_to_latest():
     """Three quick selections: the abandoned two never load, the last one wins.
     The queued-but-not-started middle switch is dropped without loading."""
