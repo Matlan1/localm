@@ -29,12 +29,13 @@ def prepare(root: Path, update_id: str, uv: str, *, say: Say) -> int:
     this code is in, with the uv at *uv*, and write them to the update's folder
     (``steps_update.PREPARED``). Returns the exit status, 1 with ``refused`` in that
     file when the update cannot be made."""
-    from localm.update_mechanism import disk, mover, steps, steps_update
+    from localm.update_mechanism import disk, mover, packages, steps, steps_update
     work = mover.work_folder(root, update_id)
     try:
         prepared = _prepare(Path(root), update_id, uv, say)
     except (PrepareFailed, *steps.STEP_ERRORS) as e:
-        disk.write_json(work / steps_update.PREPARED, {"refused": str(e)})
+        disk.write_json(work / steps_update.PREPARED,
+                        {"refused": str(e), "output": packages.printed(e)})
         return 1
     except Exception as e:
         import traceback

@@ -465,12 +465,14 @@ class Result:
     file and package that is not as it should be, *packages* the packages among them
     (:class:`.mover.Outcome`): installing exactly those again and calling again puts
     the old version back. *notes* are lines for the user; *held* has each
-    :class:`.disk.Held` and :class:`Busy` behind an error or note. Calling again goes on from there."""
+    :class:`.disk.Held` and :class:`Busy` behind an error or note. *printed* has what uv
+    printed for the errors of it. Calling again goes on from there."""
     state: str
     errors: list = field(default_factory=list)
     packages: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     held: list = field(default_factory=list)
+    printed: list = field(default_factory=list)
 
     def note(self, text: str, e: BaseException) -> None:
         """Add the note *text* on the error *e*."""

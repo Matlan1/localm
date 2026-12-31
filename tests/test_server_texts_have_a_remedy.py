@@ -401,6 +401,13 @@ LOAD_FUNCTIONS = {"setup_llama/load_probe.py": ("_informative_error_line", "_nam
 SETUP_REPAIRS = "Run localm's setup again, which repairs that."
 
 
+def _with_uv_lines(message: ast.expr) -> ast.JoinedStr:
+    """The sentence ``packages.refused`` makes of *message*: the message, then uv's lines."""
+    parts = message.values if isinstance(message, ast.JoinedStr) else [message]
+    return ast.JoinedStr(values=[*parts, ast.Constant(value=": "),
+                                 ast.FormattedValue(value=ast.Name(id="output"), conversion=-1)])
+
+
 def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
     raw, seen = [], 0
     said = [describe_missing({"vcruntime140.dll": ["ggml.dll"], "vulkan-1.dll": ["ggml-vulkan.dll"]}),
@@ -418,6 +425,8 @@ def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
                     value = node.args[0]
                 if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
                     value = node.exc.args[0]
+                    if ast.unparse(node.exc.func).endswith("refused"):
+                        value = _with_uv_lines(value)
                 options = [value]
                 while any(isinstance(one, ast.IfExp) for one in options):
                     options = [part for one in options for part in ((one.body, one.orelse) if isinstance(one, ast.IfExp) else (one,))]
