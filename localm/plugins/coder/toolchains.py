@@ -851,12 +851,13 @@ class LanguageContext:
     def context_line(self) -> str:
         """The line the model is given: ``Project language: Python 3.14
         (pyproject.toml ...); also JavaScript (package.json). Write code this
-        version accepts.``, followed by the project's parts with languages of
+        version accepts.`` (a language that only the source files show stands without
+        a source), followed by the project's parts with languages of
         their own when there are any. "" when nothing is known."""
         langs = self.languages()
         line = ""
         if langs:
-            parts = [f"{lang.label()} ({lang.source})" if lang.source else lang.label()
+            parts = [f"{lang.label()} ({lang.source})" if lang.source and lang.files is None else lang.label()
                      for lang in langs]
             line = "Project language: " + parts[0]
             if len(parts) > 1:

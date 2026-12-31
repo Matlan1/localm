@@ -142,7 +142,7 @@ def test_a_folder_without_a_build_file_has_the_languages_of_its_source_files(tmp
         ("python", "", "2 source files", 2), ("javascript", "", "1 source file", 1)]
     ctx = resolve_context(tmp_path)
     assert ctx.context_line().startswith(
-        "Project language: Python (2 source files); also JavaScript (1 source file).\n")
+        "Project language: Python; also JavaScript.\n")
     assert ctx.languages(tmp_path / "deep" / "b.py") == ()
 
 
@@ -161,6 +161,11 @@ def test_a_count_that_was_ended_names_no_number(tmp_path, monkeypatch):
             langdetect._cache.clear()
             [lang] = detect_languages(tmp_path)
         assert (lang.name, lang.source, lang.files) == ("python", "source files", 0), limit
+
+
+def test_a_large_folder_does_not_hide_the_language_of_another(tmp_path):
+    _files(tmp_path, *(f"a/{n}.py" for n in range(2200)), *(f"z/{n}.js" for n in range(2100)))
+    assert [(lang.name, lang.files) for lang in detect_languages(tmp_path)] == [("python", 2200), ("javascript", 2100)]
 
 
 def test_loose_files_of_a_drive_or_of_the_users_own_folder_are_not_counted(tmp_path, monkeypatch):

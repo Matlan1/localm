@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
@@ -36,7 +37,7 @@ _ALIASES = languages.aliases()
 _EXTENSIONS = languages.by_ending("counted")
 _FILE_LANGUAGES = languages.by_ending("file")
 
-_COUNT_LIMIT = 2000
+_COUNT_LIMIT = 20_000
 _COUNT_FOLDERS = 500
 _COUNT_DEPTH = 8
 _READ_LIMIT = 512 * 1024
@@ -558,20 +559,23 @@ def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
 def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
     """How many source files of each language sit in *root* (at most
     ``_COUNT_LIMIT`` files in ``_COUNT_FOLDERS`` folders and ``_COUNT_DEPTH``
-    folders deep, skipping the folders the project map skips and the parts with
-    build files of their own), and whether none of these limits ended the count."""
+    folders deep, the upper folders first, skipping links, the folders the project
+    map skips and the parts with build files of their own), and whether none of
+    these limits ended the count."""
     counts: dict[str, int] = {}
     seen = folders = 0
     whole = True
-    stack = [(root, 0)]
-    while stack:
+    queue = deque([(root, 0)])
+    while queue:
         if seen >= _COUNT_LIMIT or folders >= _COUNT_FOLDERS:
             return counts, False
-        folder, depth = stack.pop()
+        folder, depth = queue.popleft()
         folders += 1
         try:
             entries = list(os.scandir(folder))
         except OSError:
+            continue
+        if depth and any(_is_build_file(entry.name) for entry in entries):
             continue
         for entry in entries:
             if seen >= _COUNT_LIMIT:
@@ -579,12 +583,12 @@ def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
             try:
                 if entry.is_dir(follow_symlinks=False):
                     if (entry.name in _SKIP_DIRS or entry.name.startswith(".")
-                            or entry.name in PROJECT_VENV_NAMES):
+                            or entry.name in PROJECT_VENV_NAMES or entry.is_junction()):
                         continue
-                    if depth >= _COUNT_DEPTH or folders + len(stack) >= _COUNT_FOLDERS:
+                    if depth >= _COUNT_DEPTH:
                         whole = False
-                    elif not has_build_file(Path(entry.path)):
-                        stack.append((Path(entry.path), depth + 1))
+                    else:
+                        queue.append((Path(entry.path), depth + 1))
                     continue
             except OSError:
                 continue
@@ -642,6 +646,10 @@ _cache: dict[str, tuple[tuple, tuple[ProjectLanguage, ...], float]] = {}
 _cache_lock = threading.Lock()
 
 
+def _is_build_file(name: str) -> bool:
+    return name in _MANIFESTS or name.endswith(_MANIFEST_SUFFIXES)
+
+
 def _signature(root: Path) -> tuple[tuple, list[Path]]:
     """The cache key of *root* and its build-file entries."""
     root = near_path(root)
@@ -655,7 +663,7 @@ def _signature(root: Path) -> tuple[tuple, list[Path]]:
         name = entry.name
         found = root / name
         try:
-            if name in _MANIFESTS or name.endswith(_MANIFEST_SUFFIXES):
+            if _is_build_file(name):
                 st = found.stat()
                 entries.append(found)
                 key.append((name, st.st_mtime_ns, st.st_size))
