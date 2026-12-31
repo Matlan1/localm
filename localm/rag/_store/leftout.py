@@ -13,7 +13,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 
 from localm.rag import store as _st
 from localm.debuglog import logger as _log
@@ -23,7 +23,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
-from .confine import is_credential_path, is_localm_file, is_own_secret, owned_parts
+from .confine import LocalmFolders, is_credential_path, is_localm_file, is_own_secret, owned_parts
 from .names import Names
 
 
@@ -155,18 +155,21 @@ def is_key_name(name: str, text: str) -> bool:
     return is_secret_index_name(name) and not holds_no_key(name, text)
 
 
-def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optional[str]:
+def only_for_owner(source: str, entry: dict, archive: Optional[dict],
+                   folders: Optional[LocalmFolders] = None) -> Optional[str]:
     """Why only the owner can search the indexed document *source*, as far as its docs
     *entry* and its record *archive* say: "key" for a key file, "localm" for a file localm
-    wrote for itself, "inside" for an archive holding key files, None for any other document."""
+    wrote for itself, "inside" for an archive holding key files, None for any other document.
+    *folders*: one for all documents that are asked for the same answer."""
     if entry.get(_BY_KEY):
         return None
     name = member_parts(source.removeprefix("upload:"))[-1]
+    may_be_localms = not source.startswith("upload:") and (folders or LocalmFolders()).hold(source)
     if (entry.get(_KEY_FILE)
             or is_secret_index_name(name) and not name.lower().endswith(".asc")
-            or not source.startswith("upload:") and is_own_secret(source)):
+            or may_be_localms and is_own_secret(source)):
         return "key"
-    if not source.startswith("upload:") and is_localm_file(source):
+    if may_be_localms and is_localm_file(source):
         return "localm"
     return "inside" if archive and (archive["in"] or archive["no_text"]) else None
 
@@ -617,17 +620,23 @@ class _CollectionLeftOut:
         return self._hidden_in(self._meta, sender)
 
     @staticmethod
-    def _hidden_in(meta: dict, sender: Optional[str]) -> set:
-        if sender is None:
-            return set()
-        archives = tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
-        docs = meta.get("docs")
-        why = {source: only_for_owner(source, entry, archives.get(source))
-               for source, entry in (docs if isinstance(docs, dict) else {}).items()
-               if isinstance(entry, dict) and sender not in senders(entry)}
-        own = _own_localm(docs, sender) if "localm" in why.values() else set()
-        return {source for source, kind in why.items()
-                if kind == "key" or kind == "localm" and source not in own}
+    def _each_hidden(meta: dict, sender: str) -> Iterator[tuple]:
+        """``(source, whether the key *sender* is not shown it)`` of each document of *meta*,
+        worked out one after another."""
+        archives, docs = tidy_left_out(dict(meta)).get(_ARCHIVES) or {}, meta.get("docs")
+        docs = docs if isinstance(docs, dict) else {}
+        folders, own = LocalmFolders(), None
+        for source, entry in docs.items():
+            why = None
+            if isinstance(entry, dict) and sender not in senders(entry):
+                why = only_for_owner(source, entry, archives.get(source), folders)
+            if why == "localm" and own is None:
+                own = _own_localm(docs, sender)
+            yield source, why == "key" or why == "localm" and source not in own
+
+    @classmethod
+    def _hidden_in(cls, meta: dict, sender: Optional[str]) -> set:
+        return set() if sender is None else {source for source, hidden in cls._each_hidden(meta, sender) if hidden}
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when only other keys
@@ -641,7 +650,7 @@ class _CollectionLeftOut:
         docs, opened = meta.get("docs"), opened_block(meta)
         if sender is None or not isinstance(docs, dict) or opened.get("by"):
             return True
-        return len(cls._hidden_in(meta, sender)) < len(docs) if docs else not opened
+        return not all(hidden for _source, hidden in cls._each_hidden(meta, sender)) if docs else not opened
 
     def _upload_key(self, filename: str, digest: str, sender: Optional[str],
                     limited: bool) -> str:
@@ -702,7 +711,7 @@ class _CollectionLeftOut:
         """The documents only the owner may search: key files, archives holding some, and
         files localm wrote for itself. A document another key uploaded is none, nor one the key *sender* sent too."""
         docs, run = self._meta.get("docs") or {}, KeyRun(self)
-        own = _own_localm(docs, sender)
+        own, folders = _own_localm(docs, sender), LocalmFolders()
         closed: set = set()
         seen: set = set()
         for c in self._chunks:
@@ -716,7 +725,7 @@ class _CollectionLeftOut:
                     or is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
                     or (maybe_archive(source) and run.held(source))
-                    or (not source.startswith("upload:") and (is_own_secret(source)
+                    or (not source.startswith("upload:") and folders.hold(source) and (is_own_secret(source)
                                                                  or source not in own and is_localm_file(source)))):
                 closed.add(source)
         return closed
