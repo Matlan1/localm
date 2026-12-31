@@ -2751,7 +2751,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
 
     holder = comfy_port_holder(api_url)
     if holder is not None:
-        return False, comfy_port_held_message(api_url, holder)
+        return False, ComfyNotRunning(comfy_port_held_message(api_url, holder), "held", api_url,
+                                      holder=holder.get("name"), pid=holder.get("pid"))
 
     if _is_managed_target(api_url, cfg):
         from localm.media.managed_comfy import (managed_comfy_paths,
