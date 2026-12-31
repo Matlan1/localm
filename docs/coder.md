@@ -399,6 +399,7 @@ changed:
 - Ruff, Flake8, mypy, Pyright, basedpyright and Black
 - ESLint, Biome and Prettier
 - golangci-lint, Clippy and rustfmt
+- PHPStan, Psalm, PHP CS Fixer, PHP_CodeSniffer and Pint, as Composer installed them, and RuboCop and Standard Ruby
 - Checkstyle, Spotless, ktlint and detekt
 - `dotnet format`, Fantomas, clang-format and clang-tidy
 

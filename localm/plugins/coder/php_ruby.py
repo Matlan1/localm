@@ -147,4 +147,22 @@ def ruby_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str, p
     return TestPlan(kind, (("test", (*argv, *picks)),), note=note, timeout=None)
 
 
+_GEMS = {"rubocop": "rubocop", "standardrb": "standard"}
+
+
+def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Optional[list[str]]:
+    """What starts the linter *program* of PHP or Ruby in *cwd*: from the packages of the project, a gem the Gemfile does not name
+    from those installed for ruby. None when it is not there, as far as that shows without a start."""
+    gem = _GEMS.get(program)
+    try:
+        exe = _exe(cwd, ctx, "ruby" if gem else "php", "")
+        found = None if gem else _program(cwd, _composer_json(cwd), program)
+    except NotRunnable:
+        return None
+    if not gem:
+        return [exe, found] if found else None
+    named = any(re.search(rf"(?<![\w-]){gem}(?![\w-])", _read(cwd / name)) for name in (*_GEMFILES, "Gemfile.lock", "gems.locked"))
+    return [exe, _START, gem, program] if named else [exe, "-S", program]
+
+
 PLANS: dict[str, Callable] = {"pest": php_plan, "phpunit": php_plan, "composer": php_plan, "rspec": ruby_plan, "minitest": ruby_plan}

@@ -262,6 +262,9 @@ def _start_of(cwd: Path, linter: languages.Linter) -> Optional[list[str]]:
     program, start, context = linter.name.split(" ")[0], linter.start, active_context()
     if start in ("gradle", "maven"):
         return offline_build(cwd, start)
+    if start in ("vendor", "gem"):
+        from .php_ruby import linter_start
+        return linter_start(cwd, context, program)
     if start == "python" or start == "ruff" and not find_ruff():
         return [find_any_python(cwd).python or "", "-m", program]
     if start == "node":
