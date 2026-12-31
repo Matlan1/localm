@@ -935,20 +935,27 @@ def test_a_file_that_cannot_be_read_is_not_tried_for_each_document(home, monkeyp
 
 
 def test_threads_that_keep_places_at_once_lose_none(home, monkeypatch):
+    """While nothing can be written, so that only the process knows them."""
     models_folder.add_places(home, {str(home): ""})
     _started_again()
-    real = models_folder._read
+    real, reading, kept = models_folder._read, threading.Event(), threading.Event()
 
     def slowly(folder):
-        kept = real(folder)
-        time.sleep(0.05)
-        return kept
+        found = real(folder)
+        if not reading.is_set():
+            reading.set()
+            kept.wait(1)
+        return found
+
+    def refused(*a, **k):
+        raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(models_folder, "_read", slowly)
-    ways = [str(home.parent / f"way{n}") for n in range(6)]
-    threads = [threading.Thread(target=models_folder.add_places, args=(home, {way: ""})) for way in ways]
-    threads += [threading.Thread(target=models_folder.places, args=(home,)) for _ in range(3)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(60)
-    assert set(models_folder.places(home)) == set(_kept(home)) == {str(home), *ways}
+    monkeypatch.setattr(models_folder, "_change", refused)
+    way = str(home.parent / "way")
+    first = threading.Thread(target=models_folder.places, args=(home,))
+    first.start()
+    assert reading.wait(10)
+    models_folder.add_places(home, {way: ""})
+    kept.set()
+    first.join(10)
+    assert set(models_folder.places(home)) == {str(home), way}
