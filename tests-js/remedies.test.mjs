@@ -498,8 +498,8 @@ test("what keeps the ExLlama packages from a computer is told in the language of
   assert.equal(p.pageText("needs an x86-64 computer, which this one is not"), LANGS.de["said.needsX64"]);
   assert.equal(p.pageText(`The path of LocaLM's data folder is too long for the files of this download on this Windows: ${home}`),
     LANGS.de["said.pathTooLong"].replace("{path}", home));
-  assert.ok(p.pageText("The install failed: The path of LocaLM's data folder or of the temporary folder has letters the ExLlama "
-    + `compiler cannot read: ${home}`).endsWith(LANGS.de["said.pathLetters"].replace("{path}", home)));
+  assert.equal(p.pageText("The path of LocaLM's data folder or of the temporary folder has letters the ExLlama "
+    + `compiler cannot read: ${home}`), LANGS.de["said.pathLetters"].replace("{path}", home));
 });
 
 test("a damaged engine for pictures is told in the language of the page", async () => {

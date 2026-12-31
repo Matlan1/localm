@@ -89,15 +89,15 @@ def supported(spec: EnvSpec) -> bool:
             and _python_tag() == spec.python)
 
 
-def load_finish(path: Path) -> Callable:
-    """The ``finish(folder, say)`` function of the module file *path*."""
+def load_module(path: Path):
+    """The module file *path*: its ``finish(folder, say)`` and, where it has one, ``refusal(root)``."""
     import importlib.util
     spec = importlib.util.spec_from_file_location(f"_localm_env_{path.parent.name}", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot import {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.finish
+    return module
 
 
 def gigabytes(size: int) -> str:
@@ -235,11 +235,13 @@ def _put_in_place(staging: Path, target: Path) -> None:
 
 def install(name: str, spec: EnvSpec, requirements: Path, *,
             finish: Optional[Callable[[Path, Callable[[str], None]], None]] = None,
+            refusal: Optional[Callable[[Path], str]] = None,
             on_progress: deps.ProgressCb = None) -> deps.InstallResult:
     """Build the environment of plugin *name* from *requirements* and drop the older ones of
     this system.
     *finish* (the folder, a line sink) adapts and checks the built folder before it is put
-    in place; what it raises fails the install. A failed install leaves the environments
+    in place; what it raises fails the install. *refusal* (the folder of the environments)
+    gives a sentence that refuses the install before the download, or "". A failed install leaves the environments
     that were there. One install per plugin runs at a time."""
     from filelock import FileLock, Timeout
 
@@ -275,9 +277,9 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
         cache = root / _CACHE
         shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(cache, ignore_errors=True)
-        refusal = path_refusal(spec, staging) or room_refusal(spec, root)
-        if refusal:
-            return failed(refusal)
+        refused = path_refusal(spec, staging) or (refusal(root) if refusal else "") or room_refusal(spec, root)
+        if refused:
+            return failed(refused)
         say(f"Downloading {gigabytes(spec.download_bytes)} and installing "
             f"{gigabytes(spec.disk_bytes)} into {root}...")
         env = config.contained_pip_env()

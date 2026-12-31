@@ -2760,11 +2760,9 @@ class PluginManager:
             deps._emit(on_progress, message)
             return deps.InstallResult(ok=False, failed=[spec.name], error=message)
         folder = Path(spec.path or ".")
-        finish = None
-        if env.finish:
-            finish = own_env.load_finish(folder / env.finish)
-        return own_env.install(spec.name, env, folder / env.requirements, finish=finish,
-                               on_progress=on_progress)
+        module = own_env.load_module(folder / env.finish) if env.finish else None
+        return own_env.install(spec.name, env, folder / env.requirements, finish=getattr(module, "finish", None),
+                               refusal=getattr(module, "refusal", None), on_progress=on_progress)
 
     def get_dep_task(self, name: str):
         """The in-flight or finished dependency-install task for *name*, if any."""

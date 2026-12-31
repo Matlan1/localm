@@ -140,12 +140,21 @@ def _older_than(version: str, limit: tuple) -> bool:
         return False
 
 
+def refusal(root: Path) -> str:
+    """The sentence refusing an install below *root* before it downloads, or "": on Windows, for a
+    path the compiler cannot read."""
+    try:
+        for path in (str(root), tempfile.gettempdir()):
+            _readable(path)
+    except RuntimeError as e:
+        return str(e)
+    return ""
+
+
 def _finish_windows(folder: Path) -> None:
     """:func:`finish` on Windows before the check: what would keep the packages from loading."""
     if len(list(folder.glob("exllamav3_ext*.pyd"))) != 1:
         raise RuntimeError("the ExLlama library was not installed")
-    for path in (str(folder), tempfile.gettempdir()):
-        _readable(path)
     from localm import vc_runtime
     missing = vc_runtime.absent_from_system(folder / "torch" / "lib")
     if missing:

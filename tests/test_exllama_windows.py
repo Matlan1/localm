@@ -20,6 +20,7 @@ from localm import hwdetect, pyinstall, uv_tool, vc_runtime
 from localm.plugins import catalog, deps, own_env
 from localm.plugins.builtin.exllama import backend as exl_backend
 from localm.plugins.builtin.exllama import envsetup
+from localm.plugins.engine import PluginManager
 from tests.test_exllama_plugin import EXL3_QUANT, HI, _model_dir, backend_env, fakes  # noqa: F401
 
 PLUGIN = Path(catalog.__file__).parent / "builtin" / "exllama"
@@ -146,6 +147,25 @@ def test_a_data_folder_too_deep_for_this_windows_downloads_nothing(requirements,
     result = own_env.install("p", deep, requirements)
     assert not result.ok and "is too long for the files of this download on this Windows" in result.error
     assert uv == []
+
+
+def test_what_the_plugin_cannot_use_is_said_before_the_download(requirements, uv):
+    seen: list = []
+    result = own_env.install("p", WINDOWS, requirements, refusal=lambda root: seen.append(root) or "Not here.")
+    assert not result.ok and result.error == "Not here." and uv == []
+    assert seen == [own_env.env_root("p")] and seen[0].is_dir()
+    assert own_env.install("p", WINDOWS, requirements, refusal=lambda root: "").ok
+
+
+def test_the_engine_asks_the_plugin_before_the_download(monkeypatch):
+    manager = PluginManager(None)
+    monkeypatch.setattr(own_env, "supported", lambda env: True)
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: True)
+    manager.set_installed_state("exllama", True)
+    given: dict = {}
+    monkeypatch.setattr(own_env, "install", lambda *a, **kw: given.update(kw) or deps.InstallResult(ok=True))
+    assert manager.install_plugin_deps("exllama").ok
+    assert given["refusal"](own_env.env_root("p")) == "" and callable(given["finish"])
 
 
 @pytest.mark.parametrize("over,long_paths,refused", [(0, False, False), (1, False, True), (1, True, False)])
@@ -286,7 +306,9 @@ def test_a_path_the_compiler_cannot_read_gets_its_short_name_or_is_refused(tmp_p
         short = envsetup._readable(str(strange))
     except RuntimeError as e:
         assert "letters the ExLlama compiler cannot read" in str(e) and str(strange) in str(e)
+        assert envsetup.refusal(strange) == str(e)
     else:
+        assert envsetup.refusal(strange) == ""
         short.encode("mbcs", "strict")
         assert os.path.samefile(short, strange)
 
