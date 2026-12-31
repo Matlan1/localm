@@ -418,6 +418,8 @@ class BackgroundJob:
                 time.sleep(_POLL_INTERVAL)
         while self.left:
             time.sleep(_LEFT_INTERVAL)
+            if not self.left:
+                break
             found = self._find_left(False) or self._find_left()
             with self._lock:
                 before = self.left

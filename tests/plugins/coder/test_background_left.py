@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -637,3 +638,12 @@ def test_bg_lists_it_under_running(leave, capsys):
     _handle_command_extended("bg", "", None)
     out = capsys.readouterr().out
     assert "Running" in out and "Finished" not in out
+
+
+def test_the_watcher_of_a_job_stopped_meanwhile_does_not_look_again(monkeypatch):
+    job, looks = bg.BackgroundJob("left"), []
+    job.state, job.left = "done", 1
+    job._find_left = lambda search=True: looks.append(search) or []
+    monkeypatch.setattr(bg, "time", SimpleNamespace(sleep=lambda _seconds: setattr(job, "left", 0), monotonic=time.monotonic))
+    job._watch()
+    assert looks == []
