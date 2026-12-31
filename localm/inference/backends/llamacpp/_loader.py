@@ -1346,9 +1346,13 @@ def _resolve_gpu_memory():
     handles = _ggml_dev_handles()
     type_fn = _ggml_sym(handles, "ggml_backend_dev_type")
     mem_fn = _ggml_sym(handles, "ggml_backend_dev_memory")
-    gpus = _non_cpu_devices(handles) if mem_fn else None
+    if not (type_fn and mem_fn):
+        return None
+    gpus = _non_cpu_devices(handles)
     if gpus is None:
         return None
+    type_fn.restype = ctypes.c_int
+    type_fn.argtypes = [ctypes.c_void_p]
     mem_fn.restype = None
     mem_fn.argtypes = [ctypes.c_void_p,
                        ctypes.POINTER(ctypes.c_size_t),
