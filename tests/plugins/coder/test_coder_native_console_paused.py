@@ -13,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from localm import debuglog
+from localm.plugins.coder import which_tests
 from localm.plugins.coder.cli import _main
 
 
@@ -61,6 +62,7 @@ def session(monkeypatch):
     agent = MagicMock()
     agent._patch_chunks = []
     agent.notes_news.return_value = None
+    agent.tests_at_end.return_value = which_tests.Choice(which_tests.ALL, False)
     agent._project_map.file_count.return_value = 0
     seen = []
 

@@ -3516,7 +3516,7 @@ export const I18N_EN = {
   "settings.field.coderTestsWhileWorking.option.changed": "Tests of the changed files",
   "settings.field.coderTestsWhileWorking.option.all": "All tests",
   "settings.field.coderTestsAtEnd.label": "Tests at the end of a task",
-  "settings.field.coderTestsAtEnd.help": "What LocaLM runs itself before a task ends. If a project has no more than 30 test files, all of them run in place of the tests of the changed files. A command you set yourself always runs. A project can have its own choice.",
+  "settings.field.coderTestsAtEnd.help": "What LocaLM runs itself before a task ends. With up to 30 test files, all of them run in place of those of the changed files. A command you set yourself always runs. A project can have its own choice.",
   "settings.field.coderTestsAtEnd.short": "Which tests LocaLM runs before a task ends.",
   "settings.field.coderTestsAtEnd.option.changed": "Tests of the changed files",
   "settings.field.coderTestsAtEnd.option.all": "All tests",

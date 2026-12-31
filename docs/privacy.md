@@ -138,7 +138,7 @@ when, and with which models.
 | `activity/` | Work that is running, such as a download, and the id of the key that started it. In privacy mode the entry goes when the work ends, unless **Keep diagnostics** is on. |
 | `run/` | The running server, locks, during a restart the name of the loaded model, and the address and job id of a running [private ComfyUI job](#when-comfyui-makes-the-media) |
 | `cache/` | Downloads, compiled code for your graphics card, converted music models |
-| `coder-hook-trust.json`, `coder-job-choices.json`, `coder-schedule-choices.json` | Which projects you trust, and your answers about background jobs and about jobs the coding agent schedules, with the folders they are for |
+| `coder-hook-trust.json`, `coder-job-choices.json`, `coder-schedule-choices.json`, `coder-test-choices.json` | Which projects you trust, your answers about background jobs and about jobs the coding agent schedules, and which tests run in a project, with the folders they are for |
 | `launcher.json` | Your last choices in the launcher window, with the model and the project folder for the coding agent |
 | `gallery_index/` | Which key made each kept image, song or video |
 | `comfy-launched-*.json`, `comfy-launch-*.log` | For a ComfyUI that LocaLM started: its address, process and command line, and, outside privacy mode, everything it prints |
