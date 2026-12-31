@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import indexer, langdetect
+from localm.plugins.coder import indexer, langdetect, left_behind, outline
+from localm.plugins.coder.outline import outline_source
 from localm.plugins.coder.session_tests import files_state
 from localm.plugins.coder.tools import cutoff
 from localm.plugins.coder.tools.outline import tool_outline_file
@@ -100,6 +101,19 @@ def test_the_map_and_the_outline_name_what_scripts_declare(tmp_path):
     assert mapped["lib.sh"].symbols == ["log-line"]
     assert "Get-Thing" in tool_outline_file(tmp_path, "Thing.psm1").output
     assert "adds two numbers" in tool_outline_file(tmp_path, "tests/add.bats").output
+
+
+def test_a_method_of_a_powershell_class_is_no_class():
+    found = outline_source("class Cart {\n  [int] Sum() { return 1 }\n}\n", ".ps1").entries
+    assert [(entry.kind, bool(outline._TYPE.search(entry.kind))) for entry in found] == [("class_statement", True), ("class_method_definition", False)]
+
+
+@pytest.mark.parametrize("ending, before, after", [
+    (".sh", "total() {\n  echo 1\n}\nmain() {\n  total\n}\n", "main() {\n  total\n}\n"),
+    (".ps1", "function Get-Total { 1 }\nGet-Total\n", "Get-Total\n"),
+])
+def test_nothing_is_said_about_what_an_edit_of_a_script_left_behind(ending, before, after):
+    assert left_behind.gone("run" + ending, before, after, lambda: False) is None
 
 
 @pytest.mark.parametrize("text, open_at_the_end", [(BATS, False), (BATS.rstrip("}\n") + "\n", True)])

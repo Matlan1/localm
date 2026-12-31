@@ -290,6 +290,21 @@ def test_only_the_whole_name_counts_in_a_file_read_as_text(text, ending, name, l
     assert not code and [use.line for use in found] == lines
 
 
+@pytest.mark.parametrize("text, ending, name, places", [
+    ("Get-Item -Path .\nRemove-Item x\n", ".ps1", "Item", []),
+    ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "get", []),
+    ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "total", []),
+    ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "venv", [(3, "other")]),
+    ("echo $((total-1))\n", ".sh", "total", [(1, "other")]),
+    ("function global:Get-Total { 1 }\nMyModule\\Get-Total\n", ".ps1", "Get-Total", [(1, "declared"), (2, "called")]),
+    (".\\bin\\total.ps1\n", ".ps1", "total", [(1, "called")]),
+    ("$rate = 1\n$Script:rate = 2\nWrite-Output \"$rate items\"\n", ".ps1", "rate", [(1, "declared"), (2, "declared"), (3, "other")]),
+])
+def test_only_a_whole_name_of_a_script_counts(text, ending, name, places):
+    found, code = uses.find(text.encode("utf-8"), ending, name, lambda: False, 5)
+    assert code and _kinds(found) == places
+
+
 @pytest.mark.parametrize("text, ending", [("get-total\nGet-Totals\n", ".ps1"), ("GET-TOTAL\n", ".psm1")])
 def test_a_powershell_name_counts_in_capital_and_small_letters(text, ending):
     found, code = uses.find(text.encode("utf-8"), ending, "Get-Total", lambda: False, 5)

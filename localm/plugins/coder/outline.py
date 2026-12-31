@@ -231,7 +231,7 @@ def _outline_regex(text: str, lang: str) -> list[OutlineEntry]:
 # ---------------------------------------------------------------------------
 
 _PARSE_S = 5.0          # seconds for one file
-_TYPE = re.compile(r"class|struct(?!or)|union|enum|interface|trait|protocol(?!_f)|record|object|type(?!_element)|namespace|module|concept"
+_TYPE = re.compile(r"class(?!_method|_property)|struct(?!or)|union|enum|interface|trait|protocol(?!_f)|record|object|type(?!_element)|namespace|module|concept"
                    r"|^(?:impl|mod)(?:_|$)|^(?:alias|delegate|exception|given)_")
 _HOLDER = re.compile(r"namespace|module|^mod_item$")       # what it holds is outer
 _UNSAID = re.compile(r"impl|namespace")                    # gives no name to the map

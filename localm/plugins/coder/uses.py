@@ -17,7 +17,9 @@ from typing import Any, Callable, Iterator, Optional
 from localm import textfile
 
 from . import grammars, languages
+from .languages.powershell import POWERSHELL
 from .languages.queries import QUERIES
+from .languages.shell import SHELL
 
 # The kinds of a place, in the order an answer shows them.
 DECLARED, CALLED, OTHER, TEXT, UNREAD, COMMENT = "declared", "called", "other", "text", "unread", "comment"
@@ -65,7 +67,7 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|wraps|(?:async)?contextmanager|abstractmethod|overload|final|deprecated|obsolete|inline|must_use"
                         r"|derive|allow|warn|deny|doc|cfg|repr|suppress\w*|null\w*|notnull|nonnull|jvm\w+|serializable|serial"
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
-_CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$|_type_defn$")
+_CLASS_LIKE = re.compile(r"^(?!class_(?:method|property)_)(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$|_type_defn$")
 # A header that is C++ and no C.
 _CPP = re.compile(rb"^[ \t]*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^[ \t]*(?:class|namespace)[ \t]+\w+", re.M)
 # A declaration that only its own body can use.
@@ -120,17 +122,25 @@ def needle(name: str, ending: str) -> tuple[str, bool]:
     return short or whole, bool(_ANY_CASE.search(ending))
 
 
+# The endings of scripts, where a hyphen between letters goes on with a name (``Get-Item``, ``apt-get``).
+_SCRIPTS = frozenset((*SHELL.endings, *POWERSHELL.endings))
+# What may stand in a node of a script's name before the name, and behind it.
+_BEFORE_NAME = re.compile(rb"(?:.*[$:\\/{])?", re.S)
+_BEHIND_NAME = re.compile(rb"\}?(?:\.(?:sh|bash|ps1|psm1))?")
+
+
 def _pattern(name: str, ending: str) -> re.Pattern[bytes]:
     """*name* in UTF-8 text where no ASCII letter goes on with it, or behind ``\\n``, ``\\r`` or ``\\t``; ``save!`` and ``empty?`` end
     where they are written, and are other names than ``save`` in Ruby. ``$`` is a letter of a name in
-    JavaScript and TypeScript."""
+    JavaScript and TypeScript. In a script a hyphen between a letter and the name goes on with it."""
     whole, short = _written(name, ending)
     letter = rb"[\w" + (b"$" if ending in _DOLLAR else b"") + b"]"
     end = b""
     if whole[-1].isalnum() or whole[-1] in "_$":
-        end = b"(?!" + letter + (rb"|[!?](?!=)" if ending == ".rb" else b"") + b")"
+        end = b"(?!" + letter + (rb"|[!?](?!=)" if ending == ".rb" else b"") + (rb"|-[A-Za-z_]" if ending in _SCRIPTS else b"") + b")"
     words = b"|".join(re.escape(word.encode("utf-8")) for word in (whole, short) if word)
-    return re.compile(b"(?:(?<!" + letter + rb")|(?<=\\[nrt]))(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
+    start = b"(?:(?<!" + letter + rb")|(?<=\\[nrt]))" + (rb"(?<![A-Za-z0-9_]-)" if ending in _SCRIPTS else b"")
+    return re.compile(start + b"(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
 
 
 # Letters of the scripts that put no space between a word and the next or what is added to it: Thai, Lao, Burmese, Khmer, Japanese,
@@ -351,6 +361,8 @@ def _place(root: Any, start: int, end: int, rows: set[int]) -> tuple[str, str]:
     node = root.descendant_for_byte_range(start, end)
     if node is None:
         return UNREAD, ""
+    if node.type == "variable" and node.parent is not None and node.parent.type.startswith("expandable"):
+        return OTHER, _word(node)                                    # PowerShell reads a variable inside its text
     kinds = " ".join(n.type for n in (node, node.parent) if n is not None)
     long = root.has_error and node.end_point.row - node.start_point.row > _RUNAWAY_LINES
     for kind, rx in ((COMMENT, _COMMENT), (TEXT, _STRING)):
@@ -381,7 +393,8 @@ def _places(ending: str, data: bytes, hits: list[tuple[int, int]], late: Callabl
         if bisect_left(starts, node.start_byte) < bisect_right(starts, node.end_byte):
             name = last_name(node)
             at = bisect_left(starts, name.start_byte) if name is not None else 0
-            if name is not None and at < len(hits) and hits[at][1] <= name.end_byte:
+            if name is not None and at < len(hits) and hits[at][1] <= name.end_byte and (key not in ("bash", "powershell") or (
+                    _BEFORE_NAME.fullmatch(data, name.start_byte, hits[at][0]) and _BEHIND_NAME.fullmatch(data, hits[at][1], name.end_byte))):
                 if word != VALUE and declaration and key in ("c", "cpp") and _is_macro(declaration, name, data):
                     kinds[starts[at]] = OTHER, "macro"
                 else:
