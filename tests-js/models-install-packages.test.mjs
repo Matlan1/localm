@@ -91,7 +91,7 @@ test("install packages: cancelling the list installs nothing", async () => {
   const { window, calls } = await open([NEEDS]);
   const clicked = rowButton(window, "kimi", "install packages").onclick();
   await settle(10);
-  assert.equal(rowButton(window, "kimi", "install packages")?.disabled, false, "nothing is installed while it asks");
+  assert.equal(rowButton(window, "kimi", "install packages")?.disabled, false, "the button is not busy while it asks");
   const body = window.document.getElementById("modal-body").textContent;
   assert.ok(body.includes("timm 1.0.30") && body.includes("torchvision 0.24.0"), body);
   assert.ok(body.includes("from pypi.org"), body);
