@@ -161,7 +161,8 @@ def _names(text: str, words: list[str]) -> list[str]:
 
 def _pieces(words: list[str]) -> list[str]:
     """The numbers in *words*, those written out as digits, and the words, cut at other signs."""
-    return [_COUNTED.get(without_accents(piece.lower()), piece) for word in words for piece in re.findall(r"\d+(?:[.,]\d+)*|[^\W\d_]+", word)]
+    return [_COUNTED.get(without_accents(m.group().lower())) or m.group() for word in words
+            for m in re.finditer(r"\d+(?:[.,]\d+)*|[^\W\d_]+", word)]
 
 
 def _begins(words: list[str]) -> set:
@@ -194,15 +195,20 @@ def another_thing(stored: str, new: str) -> bool:
     return not (_begins(_told(stored)[1]) <= _begins(_told(new)[1]) and _has_names(new, stored))
 
 
+def _somebody(text: str) -> bool:
+    """Whether *text* names a person of the user's; "son" is one in English only."""
+    return names_a_person(text if language(text) == "en" else re.sub(r"\bson\b", "", text))
+
+
 def another_person(stored: str, new: str) -> bool:
     """True when only one of *stored* and *new* names a person of the user's ("wife"), and *new*
     no name or number."""
-    return names_a_person(new) != names_a_person(stored) and not _names(new, _told(new)[1])
+    return _somebody(new) != _somebody(stored) and not _names(new, _told(new)[1])
 
 
 def about_somebody_else(stored: str, new: str) -> bool:
     """True when *new* names a person of the user's and *stored* does not."""
-    return names_a_person(new) and not names_a_person(stored)
+    return _somebody(new) and not _somebody(stored)
 
 
 def says_something_else_too(stored: str, new: str) -> bool:

@@ -52,7 +52,7 @@ def _held(home) -> dict:
     ("User lives in Berlin", "User moved to Munich"), ("User is a nurse", "User works as a pilot"), ("User's name is Rosa", "El usuario se llama Rosa"),
     ("User's wife is called Anna", "User is divorced"), ("Der Nutzer hei\u00dft Rosa", "Der Name des Nutzers ist Rosi"), ("User is 41 years old", "User turned 42"), ("User eats meat every day", "User is off meat"),
     ("Der Nutzer wohnt in Kiel", "Der Nutzer ist nach L\u00fcbeck gezogen"), ("Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren.", "Der Nutzer raucht nicht mehr."),
-    ("Der Nutzer arbeitet als Hebamme", "Der Nutzer ist Pilot"), ("Der Nutzer ist verheiratet", "Der Nutzer hat eine Freundin"),
+    ("Der Nutzer arbeitet als Hebamme", "Der Nutzer ist Pilot"), ("Der Nutzer ist verheiratet", "Der Nutzer ist geschieden"),
     ("L'utilisateur habite \u00e0 Lyon", "L'utilisateur a d\u00e9m\u00e9nag\u00e9 \u00e0 Lille"), ("L'utilisateur vit \u00e0 Metz", "L'utilisateur a emm\u00e9nag\u00e9 \u00e0 Lille"), ("L'utilisateur a arr\u00eat\u00e9 l'alcool", "L'utilisateur ne boit plus d'alcool"),
     ("L'utilisateur a 5 ans", "L'utilisateur a f\u00eat\u00e9 son anniversaire"), ("L'utilisateur est professeur", "L'utilisateur travaille dans une librairie"),
     ("El usuario vive en Sevilla", "El usuario se ha mudado a M\u00e1laga"), ("El usuario estudia alem\u00e1n", "El usuario ya no aprende alem\u00e1n"),

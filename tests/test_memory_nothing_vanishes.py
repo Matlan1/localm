@@ -143,7 +143,7 @@ def _writes(monkeypatch):
 
 @pytest.mark.parametrize("block", range(6))
 def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypatch, block):
-    """20 memories of 10 passes each per block. Every kind of step has to come up in every block."""
+    """30 memories of 10 passes each per block. Every kind of step has to come up in every block."""
     steps: Counter = Counter()
     land = consolidate._land
 
@@ -154,7 +154,7 @@ def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypa
         return outcome
     monkeypatch.setattr(consolidate, "_land", counted)
     acts: Counter = Counter()
-    for seed in range(block * 20, block * 20 + 20):
+    for seed in range(block * 30, block * 30 + 30):
         run = _Run(seed, tmp_path / str(seed), acts)
         for _ in range(10):
             run.now += run.dice.choice([60, 86_400])
