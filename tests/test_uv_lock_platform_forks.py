@@ -320,7 +320,8 @@ def test_each_package_setup_installs_has_a_file_for_each_system_the_docs_name(lo
 
 @pytest.mark.parametrize("system", [s for s in SYSTEMS if s != "Intel Mac"])
 def test_only_an_intel_mac_gets_the_older_cryptography(lock, system):
-    found = [p["version"] for p in reachable_packages(lock, systems()[system][0], ())
+    """With every extra and group. The dependency review allows the advisories of the older one."""
+    found = [p["version"] for p in reachable_packages(lock, systems()[system][0])
              if p["name"] == "cryptography"]
     assert len(found) == 1
     assert Version(found[0]) >= Version("50.0.1")
