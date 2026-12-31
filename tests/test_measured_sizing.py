@@ -903,7 +903,6 @@ def test_the_estimate_readout_names_why_the_runtime_gave_no_figures(
 def test_the_estimate_readout_reads_the_load_with_the_settings_that_are_saved(
         tmp_path, monkeypatch, home):
     from localm.config import load_config
-    from localm.inference import engine
     cfg = dict(load_config(), kv_cache_type="q8_0", mtp_enabled=True,
                mtp_draft_tokens=2, moe_cache_mib=512, parallel_slots=2)
     monkeypatch.setattr("localm.config.load_config", lambda: cfg)
