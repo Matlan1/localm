@@ -4015,7 +4015,7 @@ class LlamaCpp:
                             # No explicit accept: llama_sampler_sample() accepts
                             # internally (see the note in _generate).
                             token = _sample_token(sampler, self._ctx_ptr, -1)
-                            eog = self._tokenizer.is_eog(token)
+                            eog = self._loaded_tokenizer().is_eog(token)
                             emit = (token if scorer is None or eog
                                     else scorer.score(self._ctx_ptr, -1, token))
                         if eog:

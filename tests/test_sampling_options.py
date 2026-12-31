@@ -199,8 +199,9 @@ def test_a_grammar_line_of_the_image_loop_stays_off_the_console(monkeypatch, cap
     monkeypatch.setattr(L, "_build_sampler", lambda **kw: object())
     monkeypatch.setattr(L, "_sample_token", sample)
     monkeypatch.setattr(L.pretokenizer_guard, "check_text", lambda *a: None)
-    monkeypatch.setattr(L.api, "llama_decode", lambda *a: 0)
-    monkeypatch.setattr(L.api, "llama_batch_free", lambda *a: None)
+    native = MagicMock()                    # no llama.cpp library is needed
+    native.llama_decode.return_value = 0
+    monkeypatch.setattr(L, "api", native)
     llm = _llm(monkeypatch)
     llm._mtmd = MagicMock(marker="<image>", encode_count=0)
     llm._mtmd.tokenize.return_value = MagicMock(n_tokens=8, chunks=[])
