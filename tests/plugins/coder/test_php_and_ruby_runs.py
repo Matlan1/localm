@@ -18,7 +18,7 @@ from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.session_tests import SessionTests
 from localm.plugins.coder.shown_tests import shown_tests
-from localm.plugins.coder.testcalls import runner_call
+from localm.plugins.coder.testcalls import run_words, runner_call
 from localm.plugins.coder.testresults import _ANSI, FAILED, NONE, RAN, STOPPED, UNSURE, read_failed, read_run, test_program as program_of
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult
@@ -66,7 +66,7 @@ def test_each_failing_test_has_its_section(name):
     ("rake test:prepare", None), ("rake -T test", None), ("rake", None), ("ruby -Itest -Ilib test/a_test.rb", "minitest"),
     ("ruby -I test spec/a_spec.rb", "minitest"), ("ruby app.rb", None), ("ruby -e 'puts 1'", None),
     ("ruby -Itest -e \"Dir['test/*_test.rb'].each { |f| require f }\"", "minitest"), ("ruby -rbundler/setup -S rspec", "rspec"),
-    ("ruby -c test/a_test.rb", None), ("ruby -wc test/a_test.rb", None), ("rake -D test", None), ("rake -W test", None),
+    ("ruby -c test/a_test.rb", None), ("ruby -wc test/a_test.rb", None), ("ruby -cw test/a_test.rb", None), ("rake -D test", None), ("rake -W test", None),
     ("php phpunit.phar", "phpunit"), ("php composer.phar test", "composer"), ("composer -d api test", "composer"),
     ("composer exec phpunit", "phpunit"), ("composer exec -- pest", "pest"), ("./vendor/bin/sail test", "pest"),
     ("vendor/bin/sail artisan test", "pest"), ("ruby x/bundled.rb rspec-core rspec --color", "rspec"), ("bundle exec rspec", "rspec"), ("bundle install", None), ("bin/rspec spec", "rspec"),
@@ -85,6 +85,8 @@ _UNIT, _RAILS, _RSPEC = "OK (3 tests, 3 assertions)\n", "3 runs, 3 assertions, 0
     ("composer.json", '{"scripts": {"test": "phpunit --list-tests"}}', "composer test", _UNIT, NONE),
     ("composer.json", '{"scripts": {"test": ["@lint", "@all"], "all": "phpunit --list-tests", "lint": "@test"}}', "composer test", _UNIT, NONE),
     ("composer.json", '{"scripts": {"test": "phpunit", "cs:check": "php-cs-fixer fix --dry-run --diff"}}', "composer test", _UNIT, RAN),
+    ("composer.json", '{"scripts": {"test": ["@refactor", "phpunit"], "refactor": "rector --dry-run"}}', "composer test", _UNIT, RAN),
+    ("composer.json", '{"scripts": {"test": ["pest --list-tests", "phpunit"]}}', "composer test", _UNIT, RAN),
     ("composer.json", '{"scripts": ["--dry-run"]}', "composer test", _UNIT, RAN), ("composer.json", "{", "composer test", _UNIT, RAN),
     ("Rakefile", 'RSpec::Core::RakeTask.new { |t| t.rspec_opts = "--dry-run" }\n', "rake spec", _RSPEC, NONE),
     ("Rakefile", 'task(:release) { sh "gem release --dry-run" }\n', "rake test", _RAILS, RAN),
@@ -170,7 +172,7 @@ def test_each_of_several_totals_counts(tool, first, second):
     ("composer test:lint", "\n  PASS   ............ 12 files\n", UNSURE),
     ("composer test", "No tests executed!\n", NONE), ("composer test", "No tests executed!\n12 passed in 0.10s\n", RAN),
     ("composer test", "No tests executed!\n3 scenarios (3 passed)\n", RAN),
-    ("vendor/bin/pest", "  Tests:  2 passed\n  Time:   0.14s\n", RAN), ("vendor/bin/pest", "  Tests:  2 skipped\n", NONE),
+    ("vendor/bin/pest", "  Tests:  2 passed\n  Time:   0.14s\n", RAN), ("vendor/bin/pest", "  Tests:  2 skipped\n  Time:   0.14s\n", NONE),
     ("rake spec", "2 examples, 0 failures, 1 error occurred outside of examples\n", FAILED),
 ])
 def test_a_green_exit_code_alone_says_little(command, output, state):
@@ -184,6 +186,13 @@ def test_a_green_exit_code_alone_says_little(command, output, state):
     ("bundle exec rspec", "bundler: command not found: rspec\nInstall missing gem executables with `bundle install`\n", (NONE, "rspec was not found")),
     ("php artisan test", "\n   FAIL  Tests\\Unit\\ATest\n  \u2a2f basic\n\n  \u2022 Tests\\Unit\\ATest > basic\n  wrong\n\n  Tests:  1 failed, 1 passed\n  Time:   0.14s\n", ("", "")),
     ("vendor/bin/phpunit", "PHPUnit 11.5\n\n..PHP Fatal error:  Allowed memory size of 9 bytes exhausted in a.php on line 3\n", ("", "")),
+    ("vendor/bin/phpunit --testdox", "Calc\n \u2714 Adds\nPHP Fatal error:  Allowed memory size of 9 bytes exhausted in a.php on line 3\n", ("", "")),
+    ("php artisan test", "  \u2713 adds    0.01s\nPHP Fatal error:  Allowed memory size of 9 bytes exhausted in a.php on line 3\n", ("", "")),
+    ("rspec", "..*F\nx.rb:1:in 'x': failed to allocate memory (NoMemoryError)\n", ("", "")),
+    ("vendor/bin/pest", "bash: vendor/bin/pest: No such file or directory\n", (NONE, "vendor/bin/pest was not found")),
+    ("vendor/bin/pest", "/usr/bin/env: 'php': No such file or directory\n", (NONE, "php was not found")),
+    ("composer test", "> phpunit\nsh: 1: phpunit: not found\nScript phpunit handling the test event returned with error code 127\n", (NONE, "phpunit was not found")),
+    ("vendor/bin/phpunit", "PHPUnit 11.5\n\nsh: 1: convert: not found\n", ("", "")),
     ("rspec --format failures", "./spec/a_spec.rb:3:expected 4\n", ("", "")),
     ("php a.php; phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", ("", "")),
     ("phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", (STOPPED, "an error stopped it before a test ran")),
@@ -193,7 +202,7 @@ def test_what_a_red_exit_code_means(command, output, state):
 
 
 def test_the_older_form_of_pest_names_its_failing_tests():
-    text = "\n   FAIL  Tests\\Unit\\ATest\n\n  \u2022 Tests\\Unit\\ATest > basic\n  Failed asserting that false is true.\n\n  Tests:  1 failed, 1 passed\n"
+    text = "\n   FAIL  Tests\\Unit\\ATest\n\n  \u2022 Tests\\Unit\\ATest > basic\n  Failed asserting that false is true.\n\n  Tests:  1 failed, 1 passed\n  Time:   0.14s\n"
     assert failing_ids(text) == {"Tests\\Unit\\ATest > basic"}
     assert "Failed asserting" in failure_report(text)
 
@@ -221,8 +230,19 @@ def test_another_task_takes_no_failure_back(tmp_path, red, green):
 @pytest.mark.parametrize("command, part", [
     ("vendor/bin/pest", False), ("php vendor/bin/pest", False), ("php artisan test", False), ("php vendor/bin/phpunit", False), ("composer test", False),
     ("bundle exec rake test", False), ("bin/rails test", False), ("vendor/bin/pest --group math", True), ("vendor/bin/pest --testsuite Unit", True),
-    ("vendor/bin/pest --dirty", True), ("php artisan test --filter a", True), ("composer test:unit", True), ("bin/rails test:models", True),
+    ("composer -d api test", True), ("composer --working-dir=api test", True), ("php -d memory_limit=1G vendor/bin/phpunit", False),
+    ("bin/rails test:all", False), ("php artisan test --parallel --processes=4", False), ("vendor/bin/pest --dirty", True), ("php artisan test --filter a", True), ("composer test:unit", True), ("bin/rails test:models", True),
 ])
 def test_what_a_run_is_a_part_of(tmp_path, command, part):
     tests = _recorded(tmp_path, (command, _UNIT))
     assert [run.part for run in tests.runs.values()] == [part]
+
+
+@pytest.mark.parametrize("output, state", [("  Tests: 0 passed, 0 failed\n", "unread"), ("Tests:       2 passed, 2 total\nTime:        1 s\n", RAN)])
+def test_a_line_of_another_tool_is_not_taken_for_the_total_of_pest(output, state):
+    assert read_run("npm test", output)[0] == state
+
+
+def test_a_folder_called_spec_stays_a_folder_for_other_tools():
+    assert run_words("npm --prefix spec test") == (["--prefix", "spec"], ["--prefix", "spec"])
+    assert run_words("bundle exec rake spec") == ([], [])

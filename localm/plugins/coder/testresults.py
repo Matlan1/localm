@@ -560,7 +560,8 @@ def _only_lists(program: Optional[str], command: Union[list, tuple, str], cwd: O
         held["Rakefile"] = " ".join(re.findall(r"rspec_opts\b([^\n]*)", held["Rakefile"])).replace('"', " ").replace("'", " ")
     if "composer.json" in held:
         held["composer.json"] = _composer_script(held["composer.json"], words)
-    found = next((name for name, text in held.items() if _LISTS.search(text)), "")
+    found = next((name for name, text in held.items() if (lines := [line for line in text.splitlines() if name != "composer.json" or re.search(
+        r"\b(?:phpunit|pest|paratest|artisan test)\b", line)]) and all(map(_LISTS.search, lines) if name == "composer.json" else [_LISTS.search(text)])), "")
     return f"{found} has the tests only listed" if found else ""
 
 
@@ -645,7 +646,7 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
     if program == "gradle" and cwd is not None and _GRADLE_NO_MATCH.findall(text) == re.findall(r"^Execution failed for task .*$", text, re.M) != []:
         return NONE if (state := _gradle_reports(text, cwd, True)[0]) != RAN else state, "no test matches" if state != RAN else ""
     if program and _BY_NAME[program].covers in ((".php",), (".rb",)):
-        return _stopped(program, text, project or cwd)
+        return _stopped(program, text, project or cwd, command)
     if program not in _NOT_BUILT:
         return "", ""
     broken, tested, failed = _NOT_BUILT[program]
@@ -664,25 +665,29 @@ _LACKING = re.compile(r"Could not find gem '(?P<gem>[^']+)'|Could not find (?P<g
 
 
 # How a shell, Windows and Bundler say that a program is not there.
-_NOT_FOUND = re.compile(r"^(?:.*: )?(?P<shell>[\w./\\-]+): (?:command )?not found$|^bundler: command not found: (?P<bundler>\S+)"
+_NOT_FOUND = re.compile(r"^(?:.*: )?'?(?P<shell>[\w./\\-]+)'?: (?:(?:command )?not found|No such file or directory)$|^bundler: command not found: (?P<bundler>\S+)"
                         r"|^'\"?(?P<cmd>[^'\"\n]+)\"?' is not recognized as an internal or external command", re.M)
 # What stands in an output when an error came before the first test, and what shows that tests had begun.
 _NOT_BEGUN = re.compile(r"\(\w*(?:Error|Exception)\)$|SyntaxError\b|^An error occurred (?:while loading|inside PHPUnit)|^rake aborted!|^invalid option"
                         r"|^Cannot open bootstrap|^Usage:|Could not read XML|^Premature end|^Test file \".*\" not found|^ +[\w\\]*(?:Error|Exception) *$"
                         r"|There was an error parsing `|you must first set `config|^(?:PHP )?(?:Parse|Fatal) error:", re.M)
-_BEGUN = re.compile(r"^# Running:$|^Started$|^[.FEWSRIDN]+(?: +\d+ / \d+ \(|PHP |Fatal |$)", re.M)
+_BEGUN = re.compile(r"^# Running:$|^Started$|^ +[\u2713\u2a2f\u2714\u2718] |^[.FEWSRIDN*]+(?: +\d+ / \d+ \(|PHP |Fatal |$)", re.M)
 
 
-def _stopped(program: str, text: str, cwd: Optional[Path]) -> tuple[str, str]:
+def _stopped(program: str, text: str, cwd: Optional[Path], command: Union[list, tuple, str]) -> tuple[str, str]:
     """:func:`read_failed` for the test programs of PHP and Ruby."""
     from .own_run import not_in_project
+    from .testcalls import INTERPRETERS, _name
     state, why = _READERS[program](text)
     if state in (FAILED, RAN):
         return "", ""
     if state == NONE:
         return NONE, why
     if len(lines := [line for line in text.splitlines() if line.strip()]) <= 5 and (absent := _NOT_FOUND.search("\n".join(line.strip() for line in lines))):
-        return NONE, f"{next(filter(None, absent.groups()))} was not found"
+        lost, words = next(filter(None, absent.groups())), command.split() if isinstance(command, str) else list(map(str, command))
+        if _name(lost) in {*map(_name, words), *INTERPRETERS, *_PROGRAMS} or absent.group("cmd") and any(
+                word.strip("\"'").replace("\\", "/").startswith(f"{lost}/") for word in words):
+            return NONE, f"{lost} was not found"
     if lacks := _LACKING.search(text):
         return NONE, f"{next(filter(None, lacks.groups()))} is not installed"
     if cwd is not None and (lacks := not_in_project(text, cwd)):
@@ -713,8 +718,8 @@ def _ruby(text: str) -> tuple[str, str]:
     return NONE, "rspec found no examples" if totals else "no test matches" if "Nothing ran for filter: " in text else "the test files hold no tests"
 
 
-# "  Tests:    2 failed, 1 skipped, 3 passed (4 assertions)", in older versions without the assertions. Jest adds "total".
-_PEST_TOTAL = re.compile(r"^[ \t]*Tests:[ \t]+((?:\d++ (?!total)[a-z]++(?:, )?)++)(?: \(\d+ assertions?\))?[ \t]*$", re.M)
+# "  Tests:    2 failed, 1 skipped, 3 passed (4 assertions)", in older versions the time below it instead of the assertions.
+_PEST_TOTAL = re.compile(r"^[ \t]*Tests:[ \t]+((?:\d++ [a-z]++(?:, )?)++)(?: \(\d+ assertions?\)|[ \t]*\n[ \t]*Time:)", re.M)
 
 
 def _php(text: str) -> tuple[str, str]:

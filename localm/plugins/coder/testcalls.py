@@ -281,7 +281,7 @@ def _ruby_script(words: list[str]) -> Optional[list[str]]:
     while at < len(words) and words[at].startswith("-") and words[at] != "--":
         if words[at] == "-S":
             return words[at + 1:]
-        if re.fullmatch(r"-[wW]?c|-h|--(?:help|version|syntax.*)", words[at]):
+        if re.fullmatch(r"-[wW]?c[wW]?|-h|--(?:help|version|syntax.*)", words[at]):
             return None
         if words[at] == "-e":
             return ["ruby_test_file", *words[at + 2:]] if re.search(
@@ -433,12 +433,12 @@ _SHOWS_ONLY = re.compile(
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
     r"|cache-clear|no-cov|passWithNoTests|strict-markers|strict-config)|--?(?:timeout|cov|cov-report|basetemp"
-    r"|dist|count|numprocesses|bail|junitxml|junit-xml|watch|watchAll)(?:=.*)?")
+    r"|dist|count|numprocesses|processes|bail|junitxml|junit-xml|watch|watchAll)(?:=.*)?")
 _TAKES_WORD = frozenset({"--tb", "--color", "--durations", "--capture", "--reporter", "--maxfail",
                          "--timeout", "--cov-report", "--basetemp", "--dist", "-n", "-W",
                          "--numprocesses"})
 # Words before the runner that move the run elsewhere, and variables that pick no tests.
-_ELSEWHERE = re.compile(r"-[Cfpw]|--(?:directory|prefix|cwd|dir|file|project|workspace|filter|workdir|projects|project-dir|tests)(?:=.*)?|-pl|-D(?:it\.)?test=.*")
+_ELSEWHERE = re.compile(r"-[Cfpw]|--(?:directory|working-dir|prefix|cwd|dir|file|project|workspace|filter|workdir|projects|project-dir|tests)(?:=.*)?|-pl|-D(?:it\.)?test=.*")
 # Options of Maven and Gradle with a value in the next word.
 _BUILD_VALUES = frozenset({"-pl", "--projects", "-P", "-x", "-T", "--tests", "--exclude-task", "--activate-profiles", "--project-dir"})
 _SAME_VARIABLES = re.compile(r"(?:CI|PYTHONPATH|PYTHONDONTWRITEBYTECODE|NO_COLOR|FORCE_COLOR)=.*")
@@ -467,7 +467,7 @@ def _split_at_runner(words: list[str]) -> tuple[list[str], list[str]]:
     when it is a test file); all of them before when none does."""
     for i, word in enumerate(words):
         name = _name(word)
-        if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test", "nextest", "spec")
+        if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test", "nextest") or name == "spec" and {"rake", "rails"} & set(map(_name, words[:i]))
                 or _TEST_SCRIPT.match(name) or _TEST_TASK.match(name)):
             one_file = name.startswith("test_") or name.endswith("_test.py")
             return words[:i], words[i if one_file else i + 1:]
@@ -519,7 +519,7 @@ def _place(before: list[str]) -> tuple[list[str], list[str]]:
         elif word.startswith("-"):
             value = _has_value(before, at, before=True) and not (_SHOWS_ONLY.fullmatch(word) or word in ("-m", "-u", "-B"))
             kept += [bare] if value else []
-            unsure += [bare] if value and _ELSEWHERE.fullmatch(word) else []
+            unsure += [bare] if value and (_ELSEWHERE.fullmatch(word) or word == "-d" and "composer" in map(_name, before[:at])) else []
             value = value and "=" not in word and (word in _BUILD_VALUES or not re.match(r"-[A-Za-z].", word))
             if re.fullmatch(r"-\d(?:\.\d+)?(?:-\d+)?|-V:\S+", word):
                 kept.append(bare)
@@ -562,7 +562,7 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
     entered += [folder for w in programs if (folder := _own_folder(w))]
     kept, unsure = [*entered, *kept], [*entered, *unsure]
     # A task such as test:unit runs some of the tests.
-    if call.runner.split()[0] in _TASKS and re.search("[:._-]", task := call.runner.partition(" ")[2]):
+    if call.runner.split()[0] in _TASKS and re.search("[:._-](?!all$)", task := call.runner.partition(" ")[2]):
         kept, unsure = [*kept, task], [*unsure, task]
     # nextest leaves out the doc tests that cargo test runs.
     kept += ["nextest"] if call.runner == "cargo" and "nextest" in words else []
