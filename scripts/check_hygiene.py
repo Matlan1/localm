@@ -2697,13 +2697,10 @@ def _codeql_barrier_import_violations(files: list[Path]) -> list[str]:
                 called = relative_names[func.id]
             elif isinstance(func, ast.Name) and func.id in storekit_reads:
                 called = storekit_reads[func.id]
-            elif isinstance(func, ast.Attribute) and func.attr in _CODEQL_STOREKIT_BARRIERS \
-                    and isinstance(func.value, ast.Name) \
-                    and relative_names.get(func.value.id) == "storekit":
-                called = func.attr
-            elif isinstance(func, ast.Attribute) and func.attr in _CODEQL_BARRIER_NAMES \
-                    and isinstance(func.value, ast.Name) \
-                    and func.value.id in relative_names:
+            elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and (
+                    func.attr in _CODEQL_BARRIER_NAMES and func.value.id in relative_names
+                    or func.attr in _CODEQL_STOREKIT_BARRIERS
+                    and relative_names.get(func.value.id) == "storekit"):
                 called = func.attr
             if called:
                 problems.append(
