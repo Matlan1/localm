@@ -267,13 +267,21 @@ def _confine(cwd: Path, path: str) -> Path:
     callers, so that one case is handled in this function rather than by
     relaxing the primitive for every caller.
 
+    A path that leads through a link of *cwd* to another computer the person did
+    not say yes to is refused before anything resolves it (``data_guard.far_share``).
     Unless a link on the way leads to another computer, *cwd* is taken as a plain
     path, so that every local link is followed.
     """
     if path in (".", ""):
         return cwd.resolve()
-    from ..data_guard import allowed_shares, follow_links
-    full = os.path.join(str(cwd), path)
+    from ..data_guard import allowed_shares, far_share, follow_links
+    # The links are read on the text that is opened below, without the blanks around it.
+    named = path.strip()
+    full = os.path.join(str(cwd), named)
+    share = None if pathsafe.is_unc_or_device_path(named) else far_share(full, cwd)
+    if share is not None:
+        raise PermissionError(f"'{path}' leads to another computer and is not followed." if share
+                              else f"'{path}' goes through more links than are followed.")
     try:
         local = follow_links(full, str(cwd), allowed_shares(full))[1] is None
     except (OSError, ValueError):

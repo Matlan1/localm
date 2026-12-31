@@ -20,6 +20,7 @@ from localm.storekit import atomic_write, replace_file
 from localm import textfile
 from ..indexer import ProjectMap
 from ..audit import SessionMode
+from ..data_guard import YES_IN_TERMINAL, YES_ON_PAGE, far_share
 from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
@@ -162,7 +163,7 @@ class _PersistenceMixin:
                 continue
             out.append({
                 "path": key, "writes": entry["writes"], "created": False,
-                "exists": (self.cwd / key).is_file(),
+                "exists": far_share(self.cwd / key, self.cwd) is not None or (self.cwd / key).is_file(),
                 "last_tool": entry["last_tool"], "captured": True,
             })
         return out
@@ -189,7 +190,8 @@ class _PersistenceMixin:
                 "path": key,
                 "writes": e["writes"],
                 "created": e["original"] is None,
-                "exists": abs_path.is_file(),
+                # A link to another computer is there and is not looked behind.
+                "exists": far_share(abs_path, self.cwd) is not None or abs_path.is_file(),
                 "last_tool": e["last_tool"],
             })
         return out
@@ -205,14 +207,14 @@ class _PersistenceMixin:
         unified diff adds and removes; a created file counts every line as
         added, a deleted one every original line as removed), or None for both
         when either side is over ``_STATS_MAX_BYTES``, the current file cannot
-        be read, or the entry comes after the first *limit* entries (None: no
+        be read or leads to another computer, or the entry comes after the first *limit* entries (None: no
         limit). Never raises."""
         snapshot = dict(self._changed_files)   # cross-thread read safety
         out = []
         for n, entry in enumerate(self._changed_files_of(snapshot)):
             raw = snapshot[entry["path"]]
             added = removed = None
-            if limit is not None and n >= limit:
+            if (limit is not None and n >= limit) or far_share(self.cwd / entry["path"], self.cwd) is not None:
                 out.append({**entry, "added": None, "removed": None})
                 continue
             try:
@@ -262,6 +264,9 @@ class _PersistenceMixin:
             old_text = (textfile.decode(original)
                         if original is not None else "")
             abs_path = (self.cwd / key)
+            if far_share(abs_path, self.cwd) is not None:
+                parts.append(f"{key}: not compared, it is behind a link that is not followed.\n")
+                continue
             try:
                 new_text = (textfile.decode(abs_path.read_bytes())
                             if abs_path.is_file() else "")
@@ -1052,6 +1057,14 @@ class _PersistenceMixin:
         path: Path = entry["path"]
         old: bytes | None = entry["old_content"]
         try:
+            share = far_share(path, self.cwd)
+            if share is not None:
+                # A yes covers the computers the question about links names, and no other.
+                from ..hook_trust import link_shares
+                yes_at = YES_ON_PAGE if self.__dict__.get("page") else YES_IN_TERMINAL
+                where = f"; {yes_at}" if share.lower() in link_shares(self.cwd) else ""
+                what = "is now a link to another computer" if share else "goes through more links than are followed"
+                return (f"not restored: {path} {what}{where}", False)
             if old is None:
                 # File didn't exist before - delete it
                 if path.exists():

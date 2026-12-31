@@ -33,8 +33,11 @@ the shell half.
 from __future__ import annotations
 
 import errno
+import fnmatch
 import ntpath
 import os
+import re
+import stat
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
@@ -123,6 +126,8 @@ def _match(norm_path: Optional[str], targets: Targets, *, tree: bool) -> Optiona
 
 
 _MAX_LINK_HOPS = 32
+# The most links read to tell whether a longer way leads to another computer.
+_LONG_WAY_HOPS = 1024
 
 
 def _is_link(path: str) -> bool:
@@ -204,11 +209,11 @@ def share_of(path: str) -> str:
 
 
 def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
-                 mapped: bool = False) -> tuple[Optional[str], Optional[str]]:
+                 mapped: bool = False, hops: int = _MAX_LINK_HOPS) -> tuple[Optional[str], Optional[str]]:
     """``(real, away)`` of *path* for the project at *root*, every link on the way read before
     anything follows it. *real* is where the path ends up, with *away* None. *real* is None when
     a link leads to the network or device path or mapped network drive *away* (a mapped drive is
-    followed with *mapped*), and both are None when the links go in a circle. The drives and
+    followed with *mapped*), and both are None when more than *hops* links are on the way, as in a circle. The drives and
     shares of :func:`_near_drives`, those in *allowed* (lower case) and the one a project folder
     holding *path* lies on itself (:func:`project_path`) are followed."""
     near = _near_drives(root)
@@ -217,7 +222,7 @@ def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
     def away(one: str) -> bool:
         return _leads_away(one, near, mapped) and share_of(one).lower() not in allowed
 
-    for _hop in range(_MAX_LINK_HOPS):
+    for _hop in range(hops):
         if away(path) or away(path := os.path.abspath(path)):
             return None, path
         target = _first_link_target(path)
@@ -385,6 +390,150 @@ class _NearPath(type(Path())):
 
     def resolve(self, strict: bool = False):
         return super().resolve(strict) if self._is_near() else self.absolute()
+
+
+#: Where a person who said no to a project's links gives a yes, on the Coder page and in a terminal.
+YES_ON_PAGE = "the yes is given on the hooks card"
+YES_IN_TERMINAL = "the yes is given with --trust-hooks"
+
+def far_share(path, root) -> Optional[str]:
+    """The share that *path*, of the project at *root*, leads to through a link and may not be opened on;
+    ``""`` when the links on the way go on past what can be followed, which is not opened either; None when
+    it may be: no link on the way leads to another computer, the share is one the person said yes to, or
+    *path* does not lie in *root*. Only links are read."""
+    full = os.path.join(str(root), str(path))
+    if not os.path.normcase(os.path.abspath(full)).startswith(os.path.join(os.path.normcase(os.path.abspath(root)), "")):
+        return None
+    try:
+        allowed = allowed_shares(full)
+        real, away = follow_links(full, str(root), allowed)
+        if real is None and away is None:
+            # A way of many links is read further, to see whether one of them leads away.
+            real, away = follow_links(full, str(root), allowed, hops=_LONG_WAY_HOPS)
+    except (OSError, ValueError):
+        return None
+    if real is None and away is None:
+        return ""
+    share = share_of(away or "")
+    if not share or share.startswith(("\\\\.\\", "\\\\?\\")):
+        return None
+    return share
+
+
+def is_far_link(path, root) -> bool:
+    """Whether the folder entry *path* is itself a link that :func:`far_share` refuses."""
+    return _is_link(str(path)) and far_share(path, root) is not None
+
+
+def far_note(names: Iterable[str], unfollowed: Iterable[str] = ()) -> str:
+    """The lines that say which links were left out: *names* lead to another computer, *unfollowed*
+    have more links on the way than are followed. "" for none."""
+    out = ""
+    for found, one, more in ((names, "it is a link to another computer", "they are links to another computer"),
+                             (unfollowed, "too many links lie on the way", "too many links lie on the way")):
+        found = sorted(set(found))
+        if found:
+            shown = ", ".join(found[:10]) + (f" and {len(found) - 10} more" if len(found) > 10 else "")
+            out += f"\n[Left out, because {more if len(found) > 1 else one}: {shown}.]"
+    return out
+
+
+# The most parts a pattern of near_glob may have.
+_MAX_GLOB_PARTS = 100
+
+
+def listed_as_folder(link) -> bool:
+    """Whether the link at the path *link* stands for a folder, told without following it; True where the
+    system does not say. No folder on the way to it may be a link that is not followed."""
+    if os.name != "nt":
+        return True
+    try:
+        return bool(os.lstat(link).st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+    except OSError:
+        return True
+
+
+def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False,
+              recursive: bool = True) -> list[str]:
+    """The paths *pattern* matches below the folder *base*, a relative pattern with ``*``, ``?``, ``[...]``
+    and ``**``, looking into no link of the project at *root* that :func:`far_share` refuses; each such link
+    is added to *refused*. As ``glob.glob(..., recursive=True)`` matches; with *like_pathlib* as
+    ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder. Without
+    *recursive*, ``**`` matches as ``*`` does. A path is listed once."""
+    if os.path.isabs(pattern):
+        if like_pathlib:
+            raise NotImplementedError("Non-relative patterns are unsupported")
+        parts = list(Path(pattern).parts)
+        base, pattern = parts[0], os.sep.join(parts[1:])
+    parts = re.split(r"[\\/]", str(pattern))
+    if len(parts) > _MAX_GLOB_PARTS:
+        raise RecursionError(f"a pattern of more than {_MAX_GLOB_PARTS} parts is not walked")
+    found: list[str] = []
+
+    def note(path: str) -> None:
+        refused.add(os.path.relpath(path, str(root)).replace(os.sep, "/"))
+
+    def away(path: str) -> bool:
+        if not is_far_link(path, root):
+            return False
+        note(path)
+        return True
+
+    def entries(folder: str) -> list[os.DirEntry]:
+        try:
+            with os.scandir(folder) as listing:
+                return list(listing)
+        except OSError:
+            return []
+
+    def linked_away(entry: os.DirEntry) -> bool:
+        return (entry.is_symlink() or entry.is_junction()) and away(entry.path)
+
+    def is_folder(entry: os.DirEntry) -> bool:
+        try:
+            return entry.is_dir()
+        except OSError:
+            return False
+
+    def step(folder: str, left: list[str]) -> None:
+        if not left:
+            found.append(folder)
+            return
+        part, rest = left[0], left[1:]
+        if part == "":
+            if os.path.isdir(folder):
+                step(os.path.join(folder, ""), rest)
+        elif part == "**" and recursive:
+            step(folder, rest)
+            for entry in entries(folder):
+                if not like_pathlib and entry.name.startswith("."):
+                    continue
+                if (entry.is_symlink() or entry.is_junction()) and is_far_link(entry.path, root):
+                    # A file is named by the part of the pattern that would have matched it.
+                    if not rest or listed_as_folder(entry.path):
+                        note(entry.path)
+                    continue
+                if is_folder(entry) and not (like_pathlib and entry.is_symlink()):
+                    step(entry.path, left)
+                elif not rest and not like_pathlib:
+                    found.append(entry.path)
+        elif any(char in part for char in "*?["):
+            hidden = like_pathlib or part.startswith(".")
+            for entry in entries(folder):
+                if (not hidden and entry.name.startswith(".")) or not fnmatch.fnmatch(entry.name, part) or linked_away(entry):
+                    continue
+                if not rest or is_folder(entry):
+                    step(entry.path, rest)
+        else:
+            child = os.path.join(folder, part)
+            if not away(child) and os.path.lexists(child):
+                step(child, rest)
+
+    if far_share(base, root) is not None:
+        note(str(base))
+    elif os.path.isdir(base):
+        step(str(base), parts)
+    return list(dict.fromkeys(found))
 
 
 def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:
@@ -842,6 +991,11 @@ class HiddenFilter:
 
     def __call__(self, path: Path) -> bool:
         full = os.path.join(str(self._cwd), str(path))
+        # A link that is not followed, and what lies behind it, is judged by the folder the link stands in.
+        # What is no link and lies in a folder already judged is behind none.
+        if full not in self._folders and (os.path.dirname(full) not in self._folders or _is_link(full)):
+            while far_share(full, self._cwd) is not None:
+                full = os.path.dirname(full)
         if full in self._folders or os.path.isdir(full) or _is_link(full):
             return self._folder(full)
         return self._folder(os.path.dirname(full))

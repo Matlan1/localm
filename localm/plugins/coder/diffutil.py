@@ -17,6 +17,8 @@ from localm.pathsafe import is_unc_or_device_path
 
 from localm import textfile
 
+from .data_guard import far_share
+
 
 _NO_NEWLINE_MARKER = "\\ No newline at end of file\n"
 
@@ -61,8 +63,10 @@ def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
     """``(content, readable)`` for diff purposes.
 
     ``readable`` is False ONLY when the file EXISTS and could not be read (a
-    lock, a permission denial). A file that does not exist yet is ``("", True)``:
-    a new file is a known, honest empty, not a failure.
+    lock, a permission denial), or when the path leads through a link to another
+    computer the person did not say yes to, which is not looked at. A file that
+    does not exist yet is ``("", True)``: a new file is a known, honest empty,
+    not a failure.
 
     Use this at any CONSENT surface. ``read_old_content`` collapses the two into
     ``""``, and ``print_diff_preview``'s own contract reads ``""`` as "the file
@@ -73,6 +77,8 @@ def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
     """
     if not path_arg:
         return "", True
+    if far_share(cwd / path_arg, cwd) is not None:
+        return "", False
     abs_path = (cwd / path_arg).resolve()
     if not abs_path.is_file():
         return "", True                    # a new file: an honest empty

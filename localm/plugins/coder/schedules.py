@@ -20,6 +20,7 @@ from typing import Callable, Optional
 from localm.audit import mode_writes
 
 from localm import textfile
+from .data_guard import far_share
 from . import schedule_choices, schedule_rights
 from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
@@ -620,7 +621,7 @@ class Schedules:
             if file["exists"] and not file.get("captured"):
                 path = Path(agent.cwd) / file["path"]
                 try:
-                    if path.stat().st_size > _READ_AT_MOST:
+                    if far_share(path, agent.cwd) is not None or path.stat().st_size > _READ_AT_MOST:
                         return []
                     texts[file["path"]] = textfile.read_text(path)
                 except OSError:

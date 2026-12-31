@@ -1259,6 +1259,9 @@ def _dotdot_after_link(path: str, root: str) -> bool:
             continue
         attrs = getattr(st, "st_file_attributes", 0)
         if stat.S_ISLNK(st.st_mode) or os.path.isjunction(current):
+            from .data_guard import far_share
+            if far_share(current, root) is not None:
+                return True
             linked = True
             continue
         opaque_link = bool(attrs & _REPARSE_POINT) or (
@@ -1325,11 +1328,15 @@ def _operand_ok(tok: str, current: str, root: str, root_real: str) -> bool:
     if norm is None or not _inside(norm, root) or _secret_kind(norm):
         return False
     path = tok if _canon(tok) is not None else os.path.join(current, tok)
+    from .data_guard import near_glob
     try:
+        # A path that leads to another computer is not looked at (_dotdot_after_link): the person is asked about the command.
         if _dotdot_after_link(path, root):
             return False
-        hits = glob.glob(path) if any(ch in tok for ch in "*?") else [path]
-        return all(_real_inside(p, root, root_real) for p in hits)
+        hits, far = [path], set()
+        if any(ch in tok for ch in "*?"):
+            hits = near_glob(root, os.path.relpath(path, root), root, far, recursive=False)
+        return not far and all(_real_inside(p, root, root_real) for p in hits)
     except (OSError, ValueError, RecursionError):
         return False
 
@@ -1608,6 +1615,9 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
     path that is not a plain relative path, and submodules nested deeper than
     :data:`_MAX_SUBMODULE_DEPTH` also make the answer True. Raises OSError or
     ValueError when a file cannot be read."""
+    from .data_guard import far_share
+    if far_share(dotgit, root) is not None:
+        return True
     root_real = _real(root)
     prefix = os.path.realpath(root).rstrip(os.sep) + os.sep
     real = os.path.realpath(dotgit)
@@ -1636,6 +1646,9 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
         seen.add(real)
         if primary is None:
             primary = real
+        if any(far_share(os.path.join(real, name), root) is not None
+               for name in ("config", "config.worktree", "commondir", "hooks", "modules")):
+            return True
         configs += [(os.path.join(real, "config"), True),
                     (os.path.join(real, "config.worktree"), True)]
         if _has_hook(os.path.join(real, "hooks")):
