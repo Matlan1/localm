@@ -144,7 +144,7 @@ def test_earlier_wordings_do_not_count_for_the_share_of_facts_with_a_vector(open
     assert store._vector_status(model.embed) == (False, "low_coverage")
 
 
-def test_vectors_of_two_sizes_are_not_compared(open_store):
+def test_a_wordings_vector_of_another_size_is_made_again(open_store):
     model = Model()
     open_store().add(_fact("User lives in Munich", "User is a nurse"))
     _fill(open_store(), model)
@@ -153,17 +153,76 @@ def test_vectors_of_two_sizes_are_not_compared(open_store):
     store._vec_file().write_text(json.dumps(file), encoding="utf-8")
     diag: dict = {}
     open_store().recall("Where is my home?", embed_fn=model.embed, diagnostics=diag)
-    assert diag["degrade_reason"] == "dim_mismatch"
-    assert _learn(open_store(), "Somebody took care of patients", model, "ADD")["status"] == "ok"
+    assert diag["degrade_reason"] is None and open_store().lacks_vector()
+    _fill(open_store(), model)
+    assert {len(v) for v in _file(open_store())["past"].values()} == {len(TOPICS) + 1}
 
 
-@pytest.mark.parametrize("past", ["x", [1], {"a": "b"}, {"a": []}, None])
+def test_vectors_of_earlier_wordings_do_not_keep_another_model_out(open_store):
+    first, second = Model(), Model(size=3)
+    fact = open_store().add(_fact("User lives in Munich", "User is a nurse"))
+    _fill(open_store(), first)
+    open_store().update(fact.id, text="User lives in Berlin")
+    assert _file(open_store())["vectors"] == {} and len(_file(open_store())["past"]) == 1
+    open_store().add(_fact(MILA))
+    _fill(open_store(), second)
+    file = _file(open_store())
+    assert not open_store().lacks_vector() and len(file["vectors"]) == 2
+    assert {len(v) for v in (*file["vectors"].values(), *file["past"].values())} == {len(TOPICS) + 4}
+
+
+def test_a_long_fact_alone_is_found_by_what_it_said_before(open_store):
+    model = Model()
+    open_store().add(_fact("User keeps a garden and writes about it. " * 16, "User is a nurse"), any_length=True)
+    _fill(open_store(), model)
+    diag: dict = {}
+    assert len(open_store().recall("Who took care of patients?", embed_fn=model.embed, diagnostics=diag)) == 1
+    assert next(iter(diag["matches"].values())).past == ("User is a nurse",)
+
+
+def test_a_text_that_has_a_vector_is_not_embedded_again(open_store):
+    model = Model()
+    for record in (_fact("User lives in Munich", "User is a nurse"), _fact("User works as a pilot", "User is a nurse"), _fact("User is a nurse")):
+        open_store().add(record)
+    _fill(open_store(), model)
+    assert sorted(model.asked) == ["User is a nurse", "User lives in Munich", "User works as a pilot"]
+    store = open_store()
+    changed = [r for r in store.all() if r.text == "User lives in Munich"]
+    changed[0].text = "User is a nurse"
+    assert store.texts_to_embed(changed) == []
+
+
+def test_undoing_a_correction_keeps_the_vector_of_what_it_undoes(open_store):
+    model = Model()
+    fact = open_store().add(_fact("User lives in Berlin", source="user"), embed_fn=model.embed)
+    assert open_store()._archive_forgotten([open_store().get(fact.id)])
+    open_store().update(fact.id, text="User lives in Munich", embed_fn=model.embed)
+    vector = _file(open_store())["vectors"][fact.id]
+    assert open_store().restore_forgotten(fact.id).text == "User lives in Berlin"
+    assert _file(open_store())["past"] == {_text_fp("User lives in Munich"): vector}
+    assert fact.id not in _file(open_store())["vectors"]
+
+
+@pytest.mark.parametrize("mark", [["a"], {"a": 1}, 7])
+def test_a_damaged_fingerprint_costs_only_its_vector(open_store, mark):
+    model = Model()
+    fact = open_store().add(_fact("User lives in Munich", "User is a nurse"))
+    _fill(open_store(), model)
+    store, file = open_store(), _file(open_store())
+    file["fp"][fact.id] = mark
+    store._vec_file().write_text(json.dumps(file), encoding="utf-8")
+    assert open_store()._vectors == {} and len(open_store()._past) == 1
+    _fill(open_store(), model)
+    assert not open_store().lacks_vector()
+
+
+@pytest.mark.parametrize("past", ["x", [1], {"a": "b"}, {"a": []}, None, "words"])
 def test_a_damaged_part_of_the_file_costs_only_the_vectors_in_it(open_store, past):
     model = Model()
     fact = open_store().add(_fact("User lives in Munich", "User is a nurse"))
     _fill(open_store(), model)
     store, file = open_store(), _file(open_store())
-    file["past"] = past
+    file["past"] = {k: ["x"] * 6 for k in file["past"]} if past == "words" else past
     store._vec_file().write_text(json.dumps(file), encoding="utf-8")
     assert fact.id in open_store()._vectors and open_store().lacks_vector()
     _fill(open_store(), model)

@@ -763,10 +763,10 @@ class MemoryStore:
                 if not isinstance(vecs, dict):
                     raise ValueError("vector sidecar has an unexpected structure")
                 ids = {r.id for r in self._records}
-                self._vectors = {k: v for k, v in vecs.items() if k in ids and v}
+                self._vectors = {k: v for k, v in vecs.items() if k in ids and _is_vector(v)}
                 fps = data.get("fp") if isinstance(data, dict) else None
                 if isinstance(fps, dict):
-                    self._vec_fp = {k: fps[k] for k in self._vectors if fps.get(k)}
+                    self._vec_fp = {k: str(fps[k]) for k in self._vectors if fps.get(k)}
                     self._vec_saved = {k: fps.get(k) for k in vecs}
                 parts = data.get("parts") if isinstance(data, dict) else None
                 if isinstance(parts, dict):
@@ -776,11 +776,10 @@ class MemoryStore:
                         self._vec_saved.update({(k,): p.get("fp") for k, p in parts.items() if isinstance(p, dict)})
                 past = data.get("past") if isinstance(data, dict) else None
                 if isinstance(past, dict):
-                    self._past = {k: v for k, v in past.items() if isinstance(v, list) and v}
+                    self._past = {k: v for k, v in past.items() if _is_vector(v)}
                     if self._vec_saved is not None:
                         self._vec_saved.update({("past", k): "" for k in past})
                 self._drop_stale_vectors()
-                self._dim = _first_dim(self._vectors) or _first_dim(self._past)
             except (json.JSONDecodeError, OSError, ValueError, RecursionError) as exc:
                 # The sidecar EXISTS but is corrupt/unreadable: degrade to no
                 # vectors (recall falls back to lexical BM25) and warn - unlike an
@@ -874,7 +873,7 @@ class MemoryStore:
         so a vector of an earlier text is neither used nor saved beside the new one.
         A vector without a fingerprint (an older sidecar) is taken as current. A text that became
         an earlier wording takes its vector along, one that is a record's text again gives it
-        back, and those of wordings no record has go."""
+        back, and those of wordings no record has, or of another size than the store's, go."""
         texts = {r.id: _text_fp(r.text) for r in self._short()}
         held = {**self._past, **{self._vec_fp[k]: v for k, v in self._vectors.items() if k in self._vec_fp}}
         wanted = {_text_fp(w.text) for r in self._records for w in wordings.earlier(r)}
@@ -888,6 +887,8 @@ class MemoryStore:
         self._vectors = {k: v for k, v in self._vectors.items()
                          if k in texts and self._vec_fp.get(k, texts[k]) == texts[k]}
         self._vec_fp = {k: texts[k] for k in self._vectors}
+        self._dim = _first_dim(self._vectors) or self._dim
+        self._past = {fp: v for fp, v in self._past.items() if self._dim in (None, len(v))}
 
     def _put_vector(self, record: MemoryRecord, embed_fn: Optional[EmbedFn]) -> bool:
         """Give *record* the vector *embed_fn* (an ``embed_ahead`` result or None)
@@ -1289,7 +1290,7 @@ class MemoryStore:
             _give_way(waiting)
             if allowed is not None and not allowed():
                 return 0
-            vec = self._embed_one(text, embed_fn)
+            vec = vectors.get(text) or self._embed_one(text, embed_fn)
             if vec is not None:
                 vectors[text] = vec
                 ready.append((mem_id, text))
@@ -1426,10 +1427,10 @@ class MemoryStore:
     def texts_to_embed(self, records, changed_ids=()) -> list[str]:
         """The texts of *records* that a ``replace`` with them will need a vector
         for: those without one here, with another text than here, or in
-        *changed_ids*. A long one gets its vectors by ``backfill_vectors`` alone."""
+        *changed_ids*, but not an earlier wording that has one. A long one gets its vectors by ``backfill_vectors`` alone."""
         return [r.text for r in records if len(r.text) <= SHORT_TEXT_LEN
-                if r.id not in self._vectors or r.id in (changed_ids or ())
-                or self._vec_fp.get(r.id) != _text_fp(r.text)]
+                if (r.id not in self._vectors or r.id in (changed_ids or ())
+                    or self._vec_fp.get(r.id) != _text_fp(r.text)) and _text_fp(r.text) not in self._past]
 
     # --------------------------------------------------------- retrieval -- #
     def _vector_status(self, embed_fn: Optional[EmbedFn],
@@ -1447,10 +1448,10 @@ class MemoryStore:
         language the embedding model cannot tell apart)."""
         if embed_fn is None or getattr(embed_fn, "unavailable", False):
             return False, "no_embedder"
-        if not self._vectors:
-            return False, "no_vectors"
         n = len(self._short())
-        if n == 0 or len(self._vectors) / n < VEC_COVERAGE:
+        if not self._vectors and (n or not self._past):
+            return False, "no_vectors"
+        if n and len(self._vectors) / n < VEC_COVERAGE:
             return False, "low_coverage"
         if len({len(v) for v in (*self._vectors.values(), *self._past.values())}) != 1:
             return False, "dim_mismatch"
@@ -1536,7 +1537,7 @@ class MemoryStore:
                 diagnostics["degrade_reason"] = reason
             return None
         # _vector_status verified a single shared dimension across all vectors.
-        stored_dim = len(next(iter(self._vectors.values())))
+        stored_dim = _first_dim(self._vectors or self._past)
         try:
             qvec = embed_fn([query])[0]
         except Exception:
@@ -1591,7 +1592,7 @@ class MemoryStore:
                 # eligibility signal; lexical eligibility still applies, so recall
                 # degrades to lexical rather than erroring.
                 qv = None
-            stored_dim = len(next(iter(self._vectors.values())))
+            stored_dim = _first_dim(self._vectors or self._past)
             if qv and len(qv) == stored_dim:
                 cos = self._cosines(query, qv, embed_fn)
         # An EPISODIC synth summary must share distinctive content words with the
@@ -1658,7 +1659,7 @@ class MemoryStore:
             from localm.debuglog import logger as _dbg
             _dbg.debug("memory query embed failed: %s", e)
             return 0.0
-        if not vector or len(vector) != len(next(iter(self._vectors.values()))):
+        if not vector or len(vector) != _first_dim(self._vectors or self._past):
             return 0.0
         return max(self._cosines(text, vector, embed_fn), default=0.0)
 
@@ -2069,7 +2070,7 @@ class MemoryStore:
                 live.created, live.updated, live.last_used = snapshot.created, now, now
                 all_kept = wordings.adopt(live, snapshot)
                 record = live
-            self._drop_vector(record.id)
+            self._drop_stale_vectors()
             self._put_vector(record, embed_fn)
             self._save()
             try:
@@ -2528,6 +2529,10 @@ def _text_fp(text: str) -> str:
     left over from an earlier text (a save cut between the two files) is dropped on
     load and re-embedded instead of being used for the new text."""
     return hashlib.sha1((text or "").encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _is_vector(value) -> bool:
+    return isinstance(value, list) and bool(value) and set(map(type, value)) <= {int, float}
 
 
 def _first_dim(vectors: dict) -> Optional[int]:
