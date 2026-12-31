@@ -166,6 +166,7 @@ from typing import NamedTuple
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import code_units  # noqa: E402
+import judging_tests  # noqa: E402
 import page_tests  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -252,7 +253,7 @@ _TESTS_PY = ("tests/*.py",)
 _GUI_STATIC = "localm/plugins/gui/static/"
 _PLUGIN_STATIC = "localm/plugins/builtin/*/static/*"
 _GUI_JS = (_GUI_STATIC + "*.js",)
-_BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
+_BUILTIN_PLUGINS = ("localm/plugins/builtin/*.toml",)
 _WORKFLOWS = (".github/workflows/*",)
 _RERANK_CORPUS = ("tests/fixtures/rag_rerank_eval/*",)
 _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
@@ -320,12 +321,12 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_memory_priority_every_process.py": (
         _LOCALM_PY, "parses every localm/*.py for the process spawns that must lower memory priority"),
     "tests/test_no_job_objects.py": (_PY, "greps every .py under localm, scripts and tests for job-object calls"),
-    "tests/test_info_unusable_temp_and_home_cfg.py": (
-        _LOCALM_PY, "runs `python -m localm info` from the checkout in a subprocess"),
     "tests/test_update_old_code_is_gone.py": (
         _LOCALM_PY, "scans every localm module for the names of the old update swap"),
-    "tests/test_procs_repair.py": (_LOCALM_PY,
-                                   "copies the localm package into an install of its own and starts it"),
+    "tests/test_procs_repair.py": (
+        ("localm/__main__.py", "localm/cli/__init__.py", "localm/cli/_core.py", "localm/cli/doctor.py", "localm/procs*.py",
+         "localm/updater*.py", "localm/update_mechanism/*"),
+        "copies the localm package into an install of its own and starts its repair there"),
     "tests/test_embedding_model_writers_refuse_a_chat_model.py": (
         _LOCALM_PY, "reads every localm/*.py for embedding_model config writers"),
     "tests/test_streaming_response_closes_body.py": (_LOCALM_PY, "reads every localm/*.py for StreamingResponse uses"),
@@ -346,12 +347,6 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "greps the checkout for AMD ROCm torch builds"),
     "tests/test_no_gitignored_path_leak.py": (_PY, "scans the string literals of every tracked .py"),
     "tests/test_no_stray_encoding_cookie.py": (_PY, "reads the first lines of every .py"),
-    "tests/test_check_hygiene.py": (("*",), "runs the hygiene checks over every tracked file"),
-    "tests/test_check_hygiene_layering.py": (_LOCALM_PY, "checks import direction over every localm module"),
-    "tests/test_check_hygiene_response_keys.py": (_LOCALM_PY, "checks the JSON keys of every tracked route"),
-    "tests/test_check_hygiene_import_baseline.py": (_LOCALM_PY, "counts the deferred imports of every localm module"),
-    "tests/test_check_hygiene_import_cycles.py": (_LOCALM_PY, "checks every localm module for import cycles"),
-    "tests/test_check_hygiene_sw_cache.py": ((_GUI_STATIC + "*",), "checks the service worker against the static tree"),
     "tests/test_bump_uv_pin.py": (("*",), "lists every tracked file outside tests/ and scripts/ that pins uv"),
     "tests/test_bump_koboldcpp_pin.py": (("*",), "greps every tracked file for the koboldcpp pin"),
     "tests/test_bump_sdcpp_pin.py": (("*",), "lists every tracked file for the sd.cpp pin"),
@@ -412,13 +407,15 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                   "setup.bat", "installer/gui.py"),
                                  "reads setup_llama, sdcpp, setup.bat and the GUI installer for the Visual C++ offer"),
     "tests/test_docs_reaudit_enumerations.py": (
-        ("docs/*", "localm/inference/routes/*.py", "localm/inference/backends/llamacpp/*.py"),
+        ("localm/inference/routes/*.py", "localm/inference/backends/llamacpp/*.py"),
         "compares the documented route and backend modules with the folders"),
     "tests/test_pretokenizer_guard.py": (("localm/inference/routes/*.py",), "reads every inference route module"),
-    "tests/test_models_page.py": (_BUILTIN_PLUGINS + ("localm/media/*", "localm/inference/backends/*.py"),
+    "tests/test_models_page.py": (("localm/plugins/builtin/*",) + ("localm/media/*", "localm/inference/backends/*.py"),
                                   "lists every plugin, media runtime and backend"),
-    "tests/test_builtin_manifests.py": (_BUILTIN_PLUGINS, "reads every built-in plugin manifest"),
-    "tests/test_builtin_plugins_contract.py": (_BUILTIN_PLUGINS, "reads every built-in plugin manifest"),
+    "tests/test_builtin_manifests.py": ((*_BUILTIN_PLUGINS, "localm/plugins/builtin/*/plug.py"),
+                                        "reads every built-in plugin manifest and looks for the module it names"),
+    "tests/test_builtin_plugins_contract.py": ((*_BUILTIN_PLUGINS, _PLUGIN_STATIC),
+                                               "reads every built-in plugin manifest and the page file it names"),
     "tests/test_scopes.py": (_BUILTIN_PLUGINS, "reads every built-in plugin manifest"),
     "tests/test_gui.py": (_GUI_JS, "serves one discovered GUI script"),
     "tests/test_gui_esm_integrity.py": (_GUI_JS, "parses every GUI app and page module"),
@@ -470,12 +467,10 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         (*_RERANK_CORPUS, "localm/rag/*.py"),
         "replays the search gates over the evaluation corpus"),
     "tests/test_rag_rerank_stage.py": (_RERANK_CORPUS, "ingests the evaluation corpus"),
-    "tests/test_affected_tests.py": (_PY, "selects over the real import graph of the checkout"),
-    "tests/test_affected_tests_indirect_reach.py": (_PY, "selects over the real import graph of the checkout"),
     "tests/test_page_tests.py": (("tests-js/*.test.mjs",), "chooses among every tests-js test for a changed word"),
     "tests/test_gui_tests_scope.py": (("tests-js/*", "localm/plugins/builtin/*"),
                                       "resolves the files every tests-js source reads"),
-    "tests/test_tree_scanners_registered.py": (_PY, "finds the folder walks of every test and script"),
+    "tests/test_tree_scanners_registered.py": (("tests/*.py", "scripts/*.py"), "finds the folder walks of every test and script"),
     "tests/test_native_fault_debug_log_hint.py": (("localm/inference/*.py",), "scans every localm/inference .py"),
     "tests/test_debug_scrub.py": (_TESTS_PY, "walks the AST of every test file for delenv of LOCALM_DEBUG"),
     "tests/test_real_gguf_gate.py": (_TESTS_PY, "scans every test file for broad skips around model loads"),
@@ -506,8 +501,19 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "reads every plugin module for routes that answer with an event stream"),
 }
 # Test files that walk a folder of the checkout, or load a module that does,
-# while their result does not depend on what that folder holds, with how.
+# while their result does not depend on what that folder holds, or is looked at another
+# way (the hygiene step of the pull request, the night), with how.
 _NOT_TREE_SCANNERS: dict[str, str] = {
+    "tests/test_ci_scope.py": "tries the choice of jobs; who names a file nothing reads is looked at in the night",
+    "tests/test_affected_tests.py": "tries the choice of tests, partly on the checkout: what it finds there is looked at in the night",
+    "tests/test_affected_tests_indirect_reach.py": "tries the choice of tests, partly on the checkout: what it finds there is looked at in the night",
+    "tests/test_check_hygiene.py": "tries the hygiene check, which itself runs over every file on every pull request",
+    "tests/test_check_hygiene_import_baseline.py": "tries the hygiene check, which itself runs over every file on every pull request",
+    "tests/test_check_hygiene_import_cycles.py": "tries the hygiene check, which itself runs over every file on every pull request",
+    "tests/test_check_hygiene_layering.py": "tries the hygiene check, which itself runs over every file on every pull request",
+    "tests/test_check_hygiene_response_keys.py": "tries the hygiene check, which itself runs over every file on every pull request",
+    "tests/test_check_hygiene_sw_cache.py": "tries the hygiene check, which itself runs over every file on every pull request",
+    "tests/test_info_unusable_temp_and_home_cfg.py": "starts `localm info` of the checkout and looks through none of its folders",
     "tests/test_acestep_v1_parts.py": "lays the official part files out in a models folder in tmp_path",
     "tests/test_check_hygiene_non_ascii_paths.py": "runs the hygiene file list on a repository in tmp_path",
     "tests/test_check_hygiene_no_child_console_print.py": "reads the fixed module list check_hygiene names",
@@ -559,13 +565,52 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
 # on both systems. test_the_registry_matches_the_walks_of_the_checkout refuses a
 # file whose reading tests touch the system (tests/_tree_walks.py system_signs).
 _TEXT_SCANS: dict[str, str] = {
+    "tests/test_config_read_at_the_call.py": "parses the text of localm/*.py",
+    "tests/test_merge_policy.py": "reads the text of every tracked file",
+    "tests/test_no_gitignored_path_leak.py": "reads the text of localm/*.py, tests/*.py, scripts/*.py",
+    "tests/plugins/coder/test_child_environment.py": "reads the text of localm/plugins/coder/*.py",
+    "tests/plugins/coder/test_language_table.py": "reads the text of localm/plugins/coder/*.py",
+    "tests/plugins/coder/test_run_nothing.py": "reads the text of localm/plugins/coder/*.py",
+    "tests/plugins/coder/test_step_table.py": "reads the text of localm/plugins/coder/*.py",
+    "tests/test_bump_koboldcpp_pin.py": "reads the text of every tracked file",
+    "tests/test_bump_sdcpp_pin.py": "reads the text of every tracked file",
+    "tests/test_ci_schedule_split.py": "reads the text of .github/workflows/*",
+    "tests/test_crash_watchdog_coder_jobs.py": "reads the text of localm/*.py",
+    "tests/test_ctrlc_clean_stop.py": "reads the text of localm/*.py",
+    "tests/test_debug_content_in_reports.py": "reads the text of localm/*.py",
+    "tests/test_debug_scrub.py": "reads the text of tests/*.py",
+    "tests/test_discover.py": "reads the text of localm/*.py",
+    "tests/test_docs_cli_examples_use_real_flags.py": "reads the text of docs/*, README.md",
+    "tests/test_docs_pages.py": "reads the text of docs/*, README.md, localm/*.py",
+    "tests/test_embedding_model_writers_refuse_a_chat_model.py": "reads the text of localm/*.py",
+    "tests/test_export_openapi.py": "reads the text of docs/*",
+    "tests/test_fault_trace_threads.py": "reads the text of localm/*.py",
+    "tests/test_gui_esm_integrity.py": "reads the text of localm/plugins/gui/static/*.js",
+    "tests/test_gui_js_route_contract.py": "reads the text of localm/*.py, localm/plugins/gui/static/*.js",
+    "tests/test_media_backend_capabilities.py": "reads the text of localm/*.py",
+    "tests/test_models_page.py": "reads the text of localm/plugins/builtin/*, localm/media/*, localm/inference/backends/*.py",
+    "tests/test_mtp_arch_allowlist.py": "reads the text of localm/*.py",
+    "tests/test_old_second_card.py": "reads the text of localm/*.py",
+    "tests/test_package_folders.py": "reads the text of localm/*.py",
+    "tests/test_process_tree_guard.py": "reads the text of localm/*.py",
+    "tests/test_rag_store_live_lookups.py": "reads the text of localm/rag/_store/*.py",
+    "tests/test_real_gguf_gate.py": "reads the text of tests/*.py",
+    "tests/test_selfcmd.py": "reads the text of localm/*.py",
+    "tests/test_settings_page.py": "reads the text of docs/settings.md, localm/*.py, launcher.pyw",
+    "tests/test_setup_llama_live_lookups.py": "reads the text of localm/setup_llama/*.py",
+    "tests/test_store_lock_create_refused.py": "reads the text of localm/*.py",
+    "tests/test_tk_root.py": "reads the text of tests/*.py",
+    "tests/test_torch_chat_on_chosen_cards.py": "reads the text of localm/*.py",
+    "tests/test_tree_scanners_registered.py": "reads the text of localm/*.py, tests/*.py, scripts/*.py",
+    "tests/test_update_old_code_is_gone.py": "reads the text of localm/*.py",
+    "tests/test_watch_route.py": "reads the text of localm/plugins/*.py, localm/plugins/gui/static/app/watch.js",
+    "tests/test_workflow_pip_installs_are_hash_pinned.py": "reads the text of .github/workflows/*, .github/requirements/*",
     "tests/plugins/coder/test_no_hardcoded_call_examples.py": "parses the text of localm/plugins/coder/*.py",
     "tests/plugins/coder/test_providers.py": "searches the text of localm/plugins/*.py",
     "tests/plugins/coder/test_write_tool_callers.py": "searches the text of localm/*.py",
     "tests/test_amx_weights_windows.py": "searches the text of localm/*.py",
     "tests/test_bugreport.py": "searches the text of docs/*",
     "tests/test_bugreport_live_lookups.py": "parses the text of tests/*.py and localm/bugreport/*.py",
-    "tests/test_check_hygiene_import_cycles.py": "parses the text of localm/*.py",
     "tests/test_config_reads_off_the_loop.py": "parses the text of localm/*.py",
     "tests/test_config_write.py": "parses the text of localm/plugins/*.py",
     "tests/test_doctor_exit_and_findings.py": "searches the text of localm/*.py",
@@ -618,6 +663,31 @@ _TOOL_SCANS = frozenset({"tests/test_tree_scanners_registered.py", "tests/test_c
 #: Opens the reason of a test file selected by a change that tool_change() accepts:
 #: it runs on Linux only.
 LINUX_ONLY = "[linux] "
+#: The test files that try the choice of tests and the checks of the pull request itself.
+#: A change outside TOOL_FOLDERS does not select them, whatever they name or import: the
+#: names of localm's files in them are samples.
+TOOL_TESTS = frozenset(f"tests/test_{name}.py" for name in (
+    "affected_tests", "affected_tests_conftest", "affected_tests_indirect_reach", "check_hygiene",
+    "check_hygiene_import_baseline", "check_hygiene_import_cycles", "check_hygiene_layering",
+    "check_hygiene_non_ascii_paths", "check_hygiene_push", "check_hygiene_response_keys", "check_hygiene_sw_cache",
+    "ci_scope", "merge_policy", "run_affected_tests", "tests_since"))
+TOOL_FOLDERS = ("scripts/", "tests/", ".github/workflows/", ".github/rulesets/")
+#: The files of the checkout whose name is a common sample in tests, with the test files that
+#: read them. A test file that only spells such a name is not selected for it.
+#: tests/test_affected_tests.py refuses one that names the file in the checkout and is not here.
+_READ_BY: dict[str, tuple[str, ...]] = {
+    "README.md": ("tests/test_readme_claims.py", "tests/test_readme_license.py",
+                  "tests/test_security_doc_enumerations.py", "tests/test_uv_installer_pin.py"),
+    ".github/requirements/README.md": (),
+    "CHANGELOG.md": ("tests/test_changelog_endpoint.py", "tests/test_docs_site_version_line.py", "tests/test_version.py"),
+    "LICENSE": ("tests/test_docker_image_files.py",),
+    ".gitattributes": ("tests/plugins/coder/test_restricted_git_paths.py",),
+    ".gitignore": ("tests/test_install_manifest.py", "tests/test_procs.py", "tests/test_update_mechanism.py"),
+    "package.json": ("tests/test_ci_scope.py", "tests/test_server_switch_entry_points.py"),
+    "package-lock.json": (),
+}
+#: Opens the reason of a scanning test file that also reads the changed file by its name.
+_BY_NAME = "reads by its name "
 #: Opens the reason of a test file that only _TREE_SCANNERS selects (--why).
 SCAN_ONLY = "[scan] "
 _ROOT_DECLARATIONS = ("dependencies", "optional-dependencies", "dev-dependencies")
@@ -2160,9 +2230,14 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
            forced: list[str] | None = None,
            scanned: set[str] | None = None) -> dict[str, list[str]]:
     """{test file: reasons} for the test files *changed* affects, as _by_file finds them. Of the test files that only
-    localm modules select whose change can be read by definition (_by_definition), those about the changed definitions."""
+    localm modules select whose change can be read by definition (_by_definition), those about the changed definitions,
+    and the scans. A file of TOOL_TESTS stays when what changed in TOOL_FOLDERS or in the dependency files selects it."""
     scans: set[str] = set() if scanned is None else scanned
     reasons = _by_file(changed, graph, depth, base_ref, max_share, held, reach, forced, scans)
+    if len(reasons) < len(graph.test_files) and TOOL_TESTS & set(reasons):
+        tools = [rel for rel in changed if rel.startswith(TOOL_FOLDERS) or rel in _DEPENDENCY_FILES]
+        needed = set(_by_file(tools, graph, depth, base_ref, max_share)) if tools else set()
+        reasons = {t: why for t, why in reasons.items() if t not in TOOL_TESTS or t in needed or t in scans}
     known, about = _by_definition(changed, graph, base_ref)
     if not known or len(reasons) == len(graph.test_files):
         return reasons
@@ -2171,7 +2246,11 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     helpers = {user for mod in known.values() for user in graph.reverse.get(mod, ()) if not graph.sources[user].startswith("localm/")}
     kept |= graph.tests_importing(helpers)
     reading = {t for t, (patterns, _) in _TREE_SCANNERS.items() for rel in known if any(fnmatch.fnmatchcase(rel, p) for p in patterns)}
-    return {t: [about[t], *whys] if t in about else whys for t, whys in reasons.items() if t in kept or t in about or t in reading}
+    alone = {t for t, whys in reasons.items() if t in reading and t not in kept and t not in about
+             and not any(why.startswith(_BY_NAME) for why in whys)}
+    scans |= alone
+    return {t: [about[t], *whys] if t in about else [why for why in whys if " under " in why] if t in alone else whys
+            for t, whys in reasons.items() if t in kept or t in about or t in reading}
 
 
 def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HEAD",
@@ -2264,6 +2343,9 @@ def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "
             if under and t in graph.test_imports:
                 add(t, f"{why} under {under[0]}: {rel} changed")
                 scans[t] = scans.get(t, 0) + 1
+                if t in judging_tests.JUDGES and (rel in judging_tests.ALSO_READS.get(t, ())
+                                                  or rel not in _READ_BY and _whole_file_name(Path(rel).name).search(test_text(t))):
+                    add(t, f"{_BY_NAME}{rel}, which changed")
 
     changed_modules: set[str] = set()
     facades: set[str] = set()
@@ -2306,7 +2388,11 @@ def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "
                 needles.append(_Needle(f"names {Path(rel).name}", Path(rel).stem, _spelled(rel)))
         else:
             name = Path(rel).name
-            if name:
+            if rel in _READ_BY:
+                for t in _READ_BY[rel]:
+                    if t in graph.test_imports:
+                        add(t, f"reads {rel}, which changed")
+            elif name:
                 needles.append(_Needle(f"names {name}", name, _whole_file_name(name)))
     scripts = {m for m in changed_modules if graph.sources.get(m, "").startswith("scripts/")}
     for user, hop in sorted(graph.importers(scripts, depth).items()):
@@ -2359,7 +2445,7 @@ def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "
 
 
 def _is_doc(rel: str) -> bool:
-    return rel.startswith("docs/") or rel == "mkdocs.yml" or ("/" not in rel and rel.endswith(".md"))
+    return rel.startswith("docs/") or rel in ("mkdocs.yml", "LICENSE") or ("/" not in rel and rel.endswith(".md"))
 
 
 def tool_change(changed: list[str], graph: Graph) -> bool:
