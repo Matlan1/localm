@@ -1085,6 +1085,7 @@ def pull_model(
     allow_local: bool = True,
     keep_anyway: bool = False,
     legacy_formats: bool = False,
+    comfy_plugin: Optional[str] = None,
 ) -> bool:
     """Download a model from HuggingFace or a URL, then scan it.
 
@@ -1112,7 +1113,7 @@ def pull_model(
             model_spec, name, expected_sha256=expected_sha256, redownload=redownload,
             mmproj_spec=mmproj_spec, model_type=model_type, store=store, dest_dir=dest_dir,
             register=register, type_is_hint=type_is_hint, allow_local=allow_local,
-            legacy_formats=legacy_formats)
+            legacy_formats=legacy_formats, comfy_plugin=comfy_plugin)
     finally:
         _KEEP.reset(token)
     keep_anyway = kept["keep"]
@@ -1203,6 +1204,7 @@ def _pull_model_unscanned(
     type_is_hint: bool = False,
     allow_local: bool = True,
     legacy_formats: bool = False,
+    comfy_plugin: Optional[str] = None,
 ) -> bool:
     """Download a model from HuggingFace or a URL.
 
@@ -1218,7 +1220,8 @@ def _pull_model_unscanned(
     registry when *register* is False. Only supported for a single-file HF
     spec (``owner/repo:file`` or ``owner/repo/file.gguf``) - a bare-repo
     snapshot or a direct URL pull with *dest_dir* set is refused rather than
-    silently downloading to MODELS_DIR anyway.
+    silently downloading to MODELS_DIR anyway. *comfy_plugin* names the media plugin
+    whose ComfyUI a file in ``comfyui-models`` is for (:func:`_pull_gguf_file`).
 
     *type_is_hint* says an explicit *model_type* is a suggestion (a search
     result's badge), not the user's choice: the entry is registered with it, and
@@ -1299,10 +1302,10 @@ def _pull_model_unscanned(
             "mmproj": mmproj_spec, "type": model_type, "redownload": redownload,
             "dest_dir": str(dest_dir) if dest_dir is not None else None,
             "register": register, "type_is_hint": type_is_hint,
-            "legacy_formats": legacy_formats}) as outcome:
+            "legacy_formats": legacy_formats, "comfy_plugin": comfy_plugin}) as outcome:
         res = _pull_remote(model_spec, spec, name, expected_sha256, redownload,
                            mmproj_spec, model_type, dest_dir, register, type_is_auto,
-                           type_user_set, legacy_formats)
+                           type_user_set, legacy_formats, comfy_plugin)
         outcome["ok"] = bool(res)
     return res
 
@@ -1318,7 +1321,8 @@ def _pull_remote(model_spec: str, spec: str, name: Optional[str],
                  expected_sha256: Optional[str], redownload: bool,
                  mmproj_spec: Optional[str], model_type: str,
                  dest_dir: Optional[Path], register: bool, type_is_auto: bool,
-                 type_user_set: bool, legacy_formats: bool = False) -> bool:
+                 type_user_set: bool, legacy_formats: bool = False,
+                 comfy_plugin: Optional[str] = None) -> bool:
     """The remote half of :func:`pull_model`: *spec* is *model_spec* resolved
     by ``resolve_spec`` and is not a local path."""
     from rich.markup import escape
@@ -1453,7 +1457,7 @@ def _pull_remote(model_spec: str, spec: str, name: Optional[str],
                                    redownload=redownload, model_type=detected_type,
                                    dest_dir=dest_dir, register=register,
                                    type_is_auto=type_is_auto, type_user_set=type_user_set,
-                                   mmproj_spec=mmproj_spec,
+                                   mmproj_spec=mmproj_spec, comfy_plugin=comfy_plugin,
                                    pinned_starter=bool(starter_pin), **rev_kw)
         else:
             # owner/repo  (no filename) -> full HuggingFace snapshot
@@ -2666,6 +2670,36 @@ def _record_url(hf_hub_url, repo_id: str, rel: str, **kw) -> Optional[str]:
         return None
 
 
+def _are_there(folder: Path, parts: "list[str]", digest_of) -> bool:
+    """Whether every file of *parts* lies in *folder* with the digest ``digest_of(part)``
+    gives, which is said then. False for one without a known digest or that cannot be read."""
+    from rich.markup import escape
+    try:
+        if not all((folder / part).is_file() for part in parts):
+            return False
+        for part in parts:
+            want = digest_of(part)
+            if not want or _verify_digest(
+                    folder / part, purpose="to check the file already here").lower() != want.lower():
+                return False
+    except OSError as e:
+        logger.warning("could not check the files in %s: %s", folder, e)
+        return False
+    console.print(f"[yellow]Already downloaded:[/yellow] {escape(parts[0])} is in {escape(str(folder))}")
+    return True
+
+
+def _say_not_found(path: Path, plugin: Optional[str]) -> None:
+    """Say it when the person's own ComfyUI does not find the file *path* that is now in
+    LocaLM's folder for it (``comfy_own.not_found_note``)."""
+    from rich.markup import escape
+
+    from localm.media.comfy_own import not_found_note
+    note = not_found_note(path, plugin)
+    if note:
+        console.print(f"[yellow]{escape(note)}[/yellow]")
+
+
 def _pull_gguf_file(
     spec: str,
     name: Optional[str],
@@ -2679,6 +2713,7 @@ def _pull_gguf_file(
     pinned_starter: bool = False,
     revision: Optional[HfRevision] = None,
     type_user_set: bool = False,
+    comfy_plugin: Optional[str] = None,
 ) -> bool:
     """Download a single file from a HuggingFace repo (despite the name, not
     restricted to .gguf - any single-file ``owner/repo:filename`` spec dispatches
@@ -2694,7 +2729,10 @@ def _pull_gguf_file(
     ``_mkdir_or_explain`` instead of ``ensure_dirs()``. ``register`` still
     controls whether the download is added to localm's own model registry -
     a file routed elsewhere (e.g. for ComfyUI, not for localm's own chat-model
-    catalog) should normally pass ``register=False``.
+    catalog) should normally pass ``register=False``. ``comfy_plugin`` is the media
+    plugin whose ComfyUI a file in ``comfyui-models`` is for: when a ComfyUI of the
+    person's own has the files already, with their published digests, nothing is
+    downloaded or registered, and when it does not find them here, that is said.
 
     ``pinned_starter`` marks *expected_sha256* as the digest localm pins for a
     starter model rather than one the user typed, which changes only the
@@ -2794,6 +2832,13 @@ def _pull_gguf_file(
     model_name = _sanitize_name(name or default_name)
     dest = base_dir / filename
 
+    if comfy_plugin and not redownload and not dest.exists():
+        from localm.media.comfy_own import their_folder
+        theirs = their_folder(base_dir, comfy_plugin)
+        if theirs is not None and _are_there(theirs, all_parts, lambda part: _published_digest(
+                repo_id, f"{remote_dir}/{part}" if remote_dir else part, revision)):
+            return True
+
     if register and _refuse_name_held_by_external_file(model_name, dest):
         return False
 
@@ -2810,6 +2855,8 @@ def _pull_gguf_file(
         if done and dest_dir is not None:
             from localm.media.comfy_own import note_download
             note_download(dest)
+        if done and comfy_plugin:
+            _say_not_found(dest, comfy_plugin)
         return done
     except PullInFlight as e:
         console.print(f"[red]Download already in progress:[/red] {escape(str(e))}")
@@ -6079,7 +6126,11 @@ def _pull_civitai_file(
     The file goes into the folder for the ComfyUI the image plugin uses (see
     media.managed_comfy.comfy_models_dest_dir), and into localm's own models
     folder when no ComfyUI is set up, where the native media backends find it
-    through the registry.
+    through the registry. When that ComfyUI is one of the person's own and would not find
+    the file, a person at the terminal is asked where it goes
+    (:func:`comfy_place.ask_place`), and anybody else is told afterwards. A file it has
+    already is registered there and not downloaded, unless ``comfy_downloads`` is
+    ``comfyui``, with which it is the destination itself.
 
     *file_id*, when given, selects one file among the version's files (see
     sources.CivitAISource.resolve_download); otherwise the primary file (or
@@ -6106,7 +6157,8 @@ def _pull_civitai_file(
     from rich.markup import escape
 
     from . import sources as _sources
-    from localm.media.comfy_own import note_download
+    from .comfy_place import ask_place
+    from localm.media.comfy_own import CIVITAI_PLUGIN, note_download, their_folder
     from localm.media.managed_comfy import comfy_models_dest_dir
 
     try:
@@ -6125,7 +6177,10 @@ def _pull_civitai_file(
 
     reg_type = resolved.model_type if model_type == "auto" else model_type
 
-    dest_dir = comfy_models_dest_dir(resolved.comfy_subfolder, plugin="image")
+    if not ask_place(resolved.filename, resolved.size_bytes, resolved.comfy_subfolder or "", redownload):
+        return False
+
+    dest_dir = comfy_models_dest_dir(resolved.comfy_subfolder, plugin=CIVITAI_PLUGIN)
     if dest_dir is None:
         dest_dir = _mm.MODELS_DIR
 
@@ -6149,6 +6204,13 @@ def _pull_civitai_file(
     verify_digest = resolved.sha256 or want
 
     model_name = _sanitize_name(name or Path(filename).stem)
+
+    def _register_at(path: Path) -> bool:
+        return not register or _kept_user_type(
+            _mm._register_with_dedup(model_name, path, resolved.source_tag,
+                                     digest=verify_digest, model_type=reg_type,
+                                     type_user_set=type_user_set),
+            type_user_set)
 
     def _already_here() -> bool:
         if not verify_digest:
@@ -6185,16 +6247,15 @@ def _pull_civitai_file(
                         if owners else "")
                 console.print(f"[dim]{held}{_civitai_next_step(others)}[/dim]")
                 return False
-        if register:
-            return _kept_user_type(
-                _mm._register_with_dedup(model_name, dest, resolved.source_tag,
-                                         digest=verify_digest, model_type=reg_type,
-                                         type_user_set=type_user_set),
-                type_user_set)
-        return True
+        _say_not_found(dest, CIVITAI_PLUGIN)
+        return _register_at(dest)
 
     if dest.exists() and not redownload:
         return _already_here()
+
+    theirs = their_folder(dest_dir, CIVITAI_PLUGIN)
+    if theirs is not None and not redownload and _are_there(theirs, [filename], lambda _part: verify_digest):
+        return _register_at(theirs / filename)
 
     from ..config import _mkdir_or_explain
     _mkdir_or_explain(dest_dir, is_home=False)
@@ -6213,6 +6274,7 @@ def _pull_civitai_file(
                 type_user_set=type_user_set)
         if done:
             note_download(dest)
+            _say_not_found(dest, CIVITAI_PLUGIN)
         return done
     except PullInFlight as e:
         console.print(f"[red]Download already in progress:[/red] {escape(str(e))}")

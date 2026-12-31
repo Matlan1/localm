@@ -505,13 +505,31 @@ def build_extra_model_paths_config(cfg: Optional[dict] = None) -> dict:
     return config
 
 
+# ComfyUI's older names of two folder types; both names list the same files.
+_SAME_TYPE = {"unet": "diffusion_models", "clip": "text_encoders"}
+
+
+def listed_in_models_dir(folder_type: str, folder, inside: bool = False) -> bool:
+    """Whether *folder* is the one of ``comfyui-models`` that its entry already names for
+    *folder_type*, or, with *inside*, lies in it."""
+    try:
+        parts: tuple[str, ...] = Path(os.path.normcase(os.path.abspath(folder))).relative_to(
+            os.path.normcase(os.path.abspath(managed_comfy_paths().models_dir))).parts
+    except ValueError:
+        return False
+    if not parts or parts[0] not in _MODEL_FOLDER_TYPES or (len(parts) > 1 and not inside):
+        return False
+    return _SAME_TYPE.get(parts[0], parts[0]) == _SAME_TYPE.get(folder_type, folder_type)
+
+
 def registered_model_folders(reg: Optional[dict] = None) -> dict:
     """``{ComfyUI folder type: [folder, ...]}``: the folders of the models
     registered with localm that a ComfyUI loader can use, each under the type
     of ``REGISTERED_TYPE_FOLDERS`` (an all-in-one checkpoint under
     ``checkpoints``), sorted, without repeats. Read in place, never copied. A
     registered folder (a diffusers or Hugging Face model), a GGUF chat-model
-    LoRA, a file that is gone and a network or device path are left out; a
+    LoRA, a file that is gone, a network or device path and a folder that the entry
+    of ``comfyui-models`` names (``listed_in_models_dir``) are left out; a
     path with a line break or surrounding blanks cannot be written to the file
     and is left out with a warning. Never raises."""
     from localm.media.sdcpp import families
@@ -549,7 +567,8 @@ def registered_model_folders(reg: Optional[dict] = None) -> dict:
             continue
         if folder_type == "diffusion_models" and families.inspect_file(path).kind == "checkpoint":
             folder_type = "checkpoints"
-        out.setdefault(folder_type, set()).add(folder)
+        if not listed_in_models_dir(folder_type, folder):
+            out.setdefault(folder_type, set()).add(folder)
     return {k: sorted(v) for k, v in sorted(out.items())}
 
 
@@ -798,6 +817,20 @@ def registered_folders_in_file() -> list[str]:
     except (OSError, UnicodeDecodeError):
         return []
     return _section_lines(text, REGISTERED_SECTION)
+
+
+def folders_beside_models_dir(section: list[str]) -> set[tuple[str, str]]:
+    """``(ComfyUI folder type, folder)`` of a registered-model *section*
+    (``registered_folders_in_file``) without the folders in ``comfyui-models`` whose
+    files its own entry lists."""
+    out: set[tuple[str, str]] = set()
+    kind = ""
+    for line in section[1:]:
+        if not line.startswith("    "):
+            kind = line.strip().split(":", 1)[0]
+        elif not listed_in_models_dir(kind, line.strip(), inside=True):
+            out.add((kind, line.strip()))
+    return out
 
 
 def refresh_extra_model_paths(cfg: Optional[dict] = None) -> tuple[bool, list]:

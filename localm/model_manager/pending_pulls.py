@@ -41,7 +41,7 @@ _ORPHAN_ID_RE = re.compile(r"\Aorphan-[0-9a-f]{24}\Z")
 _REQUEST_KEYS = ("spec", "name", "sha256", "mmproj", "type", "redownload",
                  "dest_dir", "register", "type_is_hint")
 # Keys a record holds only when they are set.
-_OPTIONAL_KEYS = ("legacy_formats",)
+_OPTIONAL_KEYS = ("legacy_formats", "comfy_plugin")
 
 
 class UnknownPull(KeyError):
@@ -683,6 +683,8 @@ def resume_args(rec: dict) -> list[str]:
         args += ["--redownload"]
     if req.get("dest_dir"):
         args += ["--comfy-dest-dir", str(req["dest_dir"])]
+    if req.get("comfy_plugin"):
+        args += ["--comfy-plugin", str(req["comfy_plugin"])]
     if req.get("register") is False:
         args += ["--no-register"]
     if req.get("legacy_formats"):

@@ -240,10 +240,15 @@ def build(engines: EngineCache) -> dict[str, dict]:
             return _text_result(f"pulled and registered as {name!r} but NOT loaded: {refusal}",
                                  is_error=True)
         suffix = f" ({note})" if note else ""
+        from localm.config import load_registry
+        path = (load_registry().get(name) or {}).get("path")
+        if path and _CIVITAI.fullmatch(repo):
+            from localm.media import comfy_own
+            unfound = comfy_own.not_found_note(path, comfy_own.CIVITAI_PLUGIN)
+            suffix += f" {unfound}" if unfound else ""
 
         if not load:
             return _text_result(f"pulled and registered as {name!r} (not loaded){suffix}")
-        from localm.config import load_registry
         from localm.model_manager.registry import NON_CHAT_TYPES
         if (load_registry().get(name) or {}).get("model_type") in NON_CHAT_TYPES:
             return _text_result(f"{name!r} was downloaded and added. It is not a chat model, so "

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
-import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, keepReason, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
+import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, keepReason, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, sayComfyLink, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
@@ -4713,13 +4713,6 @@ if (_settingsFilterBox) {
   _settingsFilterBox.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); clearSettingsFilter(); }
   });
-}
-
-/** Say what a save, answered with *saved*, did to the link in the person's ComfyUI: that it
- *  was added, and what could not be done. */
-function sayComfyLink(saved) {
-  if (saved.comfy_link_added) toast(t("said.comfyLinkAdded"));
-  for (const warning of saved.warnings || []) toast(warning, true);
 }
 
 /** Save one media plugin's block: POST only the fields the user changed (so an

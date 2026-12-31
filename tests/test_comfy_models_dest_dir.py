@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """comfy_models_dest_dir(): destination routing for a downloaded ComfyUI model
-file: LocaLM's comfyui-models folder for its own ComfyUI, the folder that
-comfy_downloads names for one of the person's own, and nowhere
+file: LocaLM's comfyui-models folder for its own ComfyUI and, unless
+comfy_downloads says "comfyui", for one of the person's own, and nowhere
 known-safe when no ComfyUI folder is configured."""
 
 from pathlib import Path
@@ -39,15 +39,14 @@ def _install_managed(home_dir: Path) -> mc.ManagedComfyPaths:
 
 
 class TestComfyModelsDestDir:
-    @pytest.mark.parametrize("choice", ["localm", "link"])
+    @pytest.mark.parametrize("choice", [None, "localm", "link", "something else"])
     def test_external_with_workdir_keeps_it_in_localms_folder(self, home, choice):
+        assert cfg.DEFAULT_CONFIG["comfy_downloads"] == "localm"
         cfg_dict = {"comfy_workdir": r"D:\my\comfy", "comfy_downloads": choice}
         assert mc.comfy_models_dest_dir("unet", cfg_dict) == home / "comfyui-models" / "unet"
 
-    @pytest.mark.parametrize("choice", [None, "comfyui", "something else"])
-    def test_external_with_workdir_saves_there_otherwise(self, home, choice):
-        assert cfg.DEFAULT_CONFIG["comfy_downloads"] == "comfyui"
-        cfg_dict = {"comfy_workdir": r"D:\my\comfy", "comfy_downloads": choice}
+    def test_external_with_workdir_saves_there_when_chosen(self, home):
+        cfg_dict = {"comfy_workdir": r"D:\my\comfy", "comfy_downloads": "comfyui"}
         dest = mc.comfy_models_dest_dir("unet", cfg_dict)
         assert dest == Path(r"D:\my\comfy") / "models" / "unet"
 

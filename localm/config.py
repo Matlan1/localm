@@ -1192,11 +1192,11 @@ DEFAULT_CONFIG: dict = {
     # (provisioning is stages S2/S3) and never modifies the user's own ComfyUI.
     # See localm/media/managed_comfy.py.
     "comfy_target": "own",
-    # Where models downloaded for a ComfyUI of the user's own go. "comfyui" (default) =
-    # that ComfyUI's own models folder; "localm" = <data>/comfyui-models, told to a
-    # ComfyUI localm starts; "link" = the same, and a folder of localm's own under that
-    # ComfyUI's custom_nodes loads it at every start. See localm/media/comfy_own.py.
-    "comfy_downloads": "comfyui",
+    # Where models downloaded for a ComfyUI of the user's own go. "localm" (default) =
+    # <data>/comfyui-models, told to a ComfyUI localm starts; "link" = the same, and a
+    # folder of localm's own under that ComfyUI's custom_nodes loads it at every start;
+    # "comfyui" = that ComfyUI's own models folder. See localm/media/comfy_own.py.
+    "comfy_downloads": "localm",
     # EXPERIMENTAL, default OFF: per-component GPU placement for media generation.
     # When on, and the running ComfyUI offers the multigpu Select*Device nodes
     # AND a 2+ card split is configured, localm injects those nodes so the text

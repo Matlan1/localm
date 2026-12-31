@@ -2716,6 +2716,88 @@ function _toastDownloadEnded(status, filename) {
   }
 }
 
+/** Ask the server what is to be asked before a download for the person's own ComfyUI:
+ *  *about* is {spec, legacy_formats} for CivitAI, {filename, class_type, input_name, plugin}
+ *  for a file of a workflow. Resolves what chooseComfyPlace() shows, or null when nothing is
+ *  asked. Throws when the server refuses or cannot be reached. */
+export async function comfyPlace(about) {
+  const r = await fetch("/api/models/comfy-place", {
+    method: "POST", headers: authHeaders(), body: JSON.stringify(about),
+  });
+  const place = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(place.detail || r.statusText);
+  return place.ask ? place : null;
+}
+
+/** Ask where the download of *place* (comfyPlace()) goes. A link or the ComfyUI itself is
+ *  saved as the setting "comfy_downloads". Resolves true to go on with the download (a file
+ *  that is there is not fetched again), false when the person cancelled or closed the box.
+ *  Throws when the setting was not saved. */
+export async function chooseComfyPlace(place) {
+  const { filename, exists, ways } = place;
+  const size = place.size_bytes ? fmtBytes(place.size_bytes) : "";
+  const ours = { folder: place.localm_dir }, theirs = { folder: place.comfyui_dir, size };
+  const says = exists ? {
+    title: t("common.comfyPlace.thereTitle", { filename }),
+    body: t("common.comfyPlace.thereBody"),
+    link: t("common.comfyPlace.thereLinkWhat"),
+    comfyui: t(size ? "common.comfyPlace.thereComfyuiWhat" : "common.comfyPlace.thereComfyuiWhatNoSize", theirs),
+  } : {
+    title: t("common.comfyPlace.title", { filename }),
+    body: size ? t("common.comfyPlace.body", { size }) : t("common.comfyPlace.bodyNoSize"),
+    link: t("common.comfyPlace.linkWhat", ours),
+    comfyui: t("common.comfyPlace.comfyuiWhat", theirs),
+    localm: ours.folder ? t("common.comfyPlace.localmWhat", ours) : t("common.comfyPlace.localmWhatNoFolder"),
+  };
+  const pick = await new Promise((resolve) => {
+    let watch = null;
+    const finish = (value) => {
+      clearInterval(watch);
+      $("modal").style.display = "none";
+      resolve(value);
+    };
+    openModal(says.title, (body) => {
+      body.appendChild(el("p", "", says.body));
+      const list = el("ul");
+      const row = el("div", "actions");
+      const cancel = el("button", "btn-secondary", t("common.modal.cancel"));
+      cancel.onclick = () => finish(null);
+      row.appendChild(cancel);
+      for (const way of ways) {
+        const name = t(`common.comfyPlace.${way}`);
+        const item = el("li");
+        item.appendChild(el("strong", "", name));
+        item.appendChild(el("div", "sub", says[way]));
+        list.appendChild(item);
+        const btn = el("button", "btn-secondary", name);
+        btn.onclick = () => finish(way);
+        row.appendChild(btn);
+      }
+      body.appendChild(list);
+      if (!ways.includes("comfyui")) body.appendChild(el("p", "sub", t("common.comfyPlace.ownerSetting")));
+      body.appendChild(row);
+    });
+    watch = setInterval(() => {
+      if ($("modal").style.display === "none") finish(null);
+    }, 200);
+  });
+  if (!pick || pick === "localm") return !!pick;
+  const r = await fetch("/v1/config", {
+    method: "PATCH", headers: authHeaders(), body: JSON.stringify({ comfy_downloads: pick }),
+  });
+  const saved = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(pageText(saved.detail || r.statusText));
+  sayComfyLink(saved);
+  return true;
+}
+
+/** Say what a save, answered with *saved*, did to the link in the person's ComfyUI: that it
+ *  was added, and what could not be done. */
+export function sayComfyLink(saved) {
+  if (saved.comfy_link_added) toast(t("said.comfyLinkAdded"));
+  for (const warning of saved.warnings || []) toast(warning, true);
+}
+
 /** Offer to download ONE curated missing model (repo/file/size shown in full,
  *  a real Download button - never a silent auto-pull). Resolves true whether
  *  the user downloads or skips (either way the caller proceeds to its real
@@ -2755,6 +2837,16 @@ function _offerModelDownload(missingModel, log, plugin) {
       dl.onclick = async () => {
         dl.disabled = true; skip.disabled = true; dl.textContent = t("common.modelDownload.starting");
         try {
+          const place = missingModel.native ? null : await comfyPlace({
+            filename, plugin: plugin || null,
+            class_type: missingModel.class_type || "", input_name: missingModel.input_name || "",
+          });
+          if (settled) return;
+          if (place) {
+            settled = true;
+            clearInterval(watch);
+            if (!await chooseComfyPlace(place)) { resolve(true); return; }
+          }
           const r = missingModel.native
             ? await fetch("/api/models/pull", {
               method: "POST", headers: authHeaders(),

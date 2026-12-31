@@ -748,13 +748,16 @@ def spec_drafts(model):
               help="Internal: route a single-file HF pull to this directory "
                    "instead of <data dir>/models (used by the GUI's ComfyUI "
                    "missing-model download flow).")
+@click.option("--comfy-plugin", default=None, hidden=True,
+              help="Internal: with --comfy-dest-dir, the media plugin whose ComfyUI "
+                   "the file is for; one that ComfyUI has already is not downloaded.")
 @click.option("--remote-only", "remote_only", is_flag=True, hidden=True,
               help="Internal: treat MODEL_SPEC as a remote spec even when it "
                    "names a file or folder on this machine.")
 @click.option("--register/--no-register", default=True, hidden=True,
               help="Internal: whether to add the download to localm's own "
-                   "model registry (off for a file routed to --comfy-dest-dir, "
-                   "which belongs to ComfyUI, not localm's chat-model catalog).")
+                   "model registry (off for a file routed into the models folder "
+                   "of a ComfyUI of your own).")
 @click.option("--list-interrupted", "list_interrupted", is_flag=True,
               help="List downloads that stopped before finishing (and partial "
                    "files no download claims), then exit.")
@@ -777,7 +780,7 @@ def spec_drafts(model):
                    "Such a file can run code when it is loaded; it is checked before it "
                    "goes into your models.")
 def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
-         comfy_dest_dir, register, remote_only, list_interrupted, resume, delete_id,
+         comfy_dest_dir, comfy_plugin, register, remote_only, list_interrupted, resume, delete_id,
          dismiss_id, keep_anyway, legacy_formats):
     """Download a model from HuggingFace, CivitAI, or a URL.
 
@@ -798,9 +801,10 @@ def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
 
     \b
     CivitAI model VERSION id (checkpoints/LoRAs/VAEs for image generation;
-    find one with `localm search --source civitai`). Lands in the folder for the
-    ComfyUI that images use (for one of your own, see the setting
-    comfy_downloads), or in <data dir>/models when no ComfyUI is set up:
+    find one with `localm search --source civitai`). Lands in
+    <data dir>/comfyui-models, or in <data dir>/models when no ComfyUI is set up.
+    If your own ComfyUI would not find it there, you are asked where it goes (the
+    setting comfy_downloads):
       localm pull civitai:135867
       localm pull civitai:135867:99264
 
@@ -840,14 +844,15 @@ def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
             _offer_interrupted(model_spec, name)
         rc = _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
                        comfy_dest_dir, register, type_hint, remote_only=remote_only,
-                       keep_anyway=keep_anyway, legacy_formats=legacy_formats)
+                       keep_anyway=keep_anyway, legacy_formats=legacy_formats,
+                       comfy_plugin=comfy_plugin)
     if rc:
         sys.exit(rc)
 
 
 def _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
               comfy_dest_dir, register, type_hint=False, remote_only=False,
-              keep_anyway=False, legacy_formats=False) -> int:
+              keep_anyway=False, legacy_formats=False, comfy_plugin=None) -> int:
     """Run one pull as ``localm pull`` does; returns its exit code (0, 1, or
     130 when Ctrl+C stopped it)."""
     from ..model_manager.pull import forget_stopped_download
@@ -858,7 +863,8 @@ def _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
                         dest_dir=comfy_dest_dir, register=register,
                         type_is_hint=type_hint, allow_local=not remote_only,
                         keep_anyway=keep_anyway,
-                        **({"legacy_formats": True} if legacy_formats else {}))
+                        **({"legacy_formats": True} if legacy_formats else {}),
+                        **({"comfy_plugin": comfy_plugin} if comfy_plugin else {}))
     except KeyboardInterrupt:
         click.echo("\n" + _stopped_pull_message(), err=True)
         return 130
@@ -1006,7 +1012,8 @@ def _resume_interrupted(r: dict, keep_anyway: bool = False) -> int:
                      req.get("type") or "auto", None,
                      Path(req["dest_dir"]) if req.get("dest_dir") else None,
                      req.get("register") is not False, bool(req.get("type_is_hint")),
-                     keep_anyway=keep_anyway, legacy_formats=bool(req.get("legacy_formats")))
+                     keep_anyway=keep_anyway, legacy_formats=bool(req.get("legacy_formats")),
+                     comfy_plugin=req.get("comfy_plugin"))
 
 
 def _delete_one(key: str) -> bool:

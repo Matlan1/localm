@@ -148,7 +148,7 @@ class TestPreflightRoute:
         assert entry["source"]["repo"] == "city96/FLUX.1-dev-gguf"
         assert entry["source"]["file"] == "flux1-dev-Q8_0.gguf"
         assert entry["source"]["size_bytes"] == 12_708_281_504
-        assert entry["dest_dir"] == str(Path(str(tmp_path / "external-comfy")) / "models" / "unet")
+        assert entry["dest_dir"] == str(tmp_path / ".localm" / "comfyui-models" / "unet")
 
     def test_dest_dir_resolves_via_plugin_only_workdir(self, scoped_app, tmp_path):
         """NEW-COMFY-DOWNLOAD-DEST-IGNORES-PLUGIN-WORKDIR: media_preflight
@@ -159,6 +159,7 @@ class TestPreflightRoute:
         import localm.config as _cfg
         cfg = _cfg.load_config()
         cfg["plugins"] = {"image": {"comfy": {"workdir": str(tmp_path / "per-plugin-comfy")}}}
+        cfg["comfy_downloads"] = "comfyui"
         _cfg.save_config(cfg)
 
         fake_info = {
@@ -312,10 +313,11 @@ def wan_on_hf(no_hf):
     return no_hf
 
 
-def _workdir(tmp_path):
+def _workdir(tmp_path, downloads="comfyui"):
     import localm.config as _cfg
     cfg = _cfg.load_config()
     cfg["comfy_workdir"] = str(tmp_path / "external-comfy")
+    cfg["comfy_downloads"] = downloads
     _cfg.save_config(cfg)
     return tmp_path / "external-comfy"
 
@@ -406,6 +408,25 @@ class TestPullComfySourceFromASearch:
             f"Comfy-Org/Wan-2.1:{WAN_PATH}"]
         assert "--sha256" not in captured["args"]
         assert r.status_code == 200, r.text
+
+    def test_a_file_for_localms_folder_goes_on_the_model_list_under_a_free_name(
+            self, scoped_app, tmp_path, monkeypatch, wan_on_hf):
+        import localm.config as _cfg
+        _workdir(tmp_path, "localm")
+        stem = WAN.removesuffix(".safetensors")
+        _cfg.save_registry({stem: {"path": str(tmp_path / "elsewhere.safetensors"),
+                                   "source": "local"}})
+        captured = _capture_start_cli(monkeypatch)
+        with TestClient(scoped_app) as c:
+            r = c.post("/api/models/pull-comfy-source", json={
+                "filename": WAN, "plugin": "video",
+                "class_type": "UNETLoader", "input_name": "unet_name"})
+        assert r.status_code == 200, r.text
+        assert captured["args"] == [
+            "pull", "--type", "diffusion-unet", "--comfy-dest-dir",
+            str(tmp_path / ".localm" / "comfyui-models" / "unet"), "--type-hint",
+            "--name", f"{stem}-2", "--comfy-plugin", "video", "--",
+            f"Comfy-Org/Wan-2.1:{WAN_PATH}"]
 
     def test_without_the_slot_an_unknown_file_is_still_400(
             self, scoped_app, tmp_path, monkeypatch, wan_on_hf):
@@ -512,6 +533,7 @@ class TestPullComfySourceRoute:
         captured = _capture_start_cli(monkeypatch)
         cfg = _cfg.load_config()
         cfg["plugins"] = {"image": {"comfy": {"workdir": str(tmp_path / "per-plugin-comfy")}}}
+        cfg["comfy_downloads"] = "comfyui"
         _cfg.save_config(cfg)
         with TestClient(scoped_app) as c:
             r = c.post("/api/models/pull-comfy-source",
@@ -545,12 +567,126 @@ class TestPullComfySourceRoute:
         captured = _capture_start_cli(monkeypatch)
         cfg = _cfg.load_config()
         cfg["comfy_workdir"] = str(tmp_path / "external-comfy")
+        cfg["comfy_downloads"] = "comfyui"
         _cfg.save_config(cfg)
         with TestClient(scoped_app) as c:
             r = c.post("/api/models/pull-comfy-source",
                        json={"filename": "ae.safetensors", "plugin": "not-a-real-plugin"})
         assert r.status_code == 200, r.text
         assert str(tmp_path / "external-comfy" / "models" / "vae") in captured["args"]
+
+
+class TestComfyPlaceRoute:
+    """POST /api/models/comfy-place: what the page asks before a download."""
+
+    BODY = {"filename": "ae.safetensors", "plugin": "image"}
+
+    @pytest.fixture(autouse=True)
+    def _comfyui_is_down(self, monkeypatch):
+        monkeypatch.setattr("localm.media.comfy_client._comfy_alive", lambda *a, **k: False)
+
+    @pytest.fixture
+    def lora(self, monkeypatch):
+        """CivitAI has the LoRA x.safetensors of 4 bytes; the list gets what is asked of it."""
+        from types import SimpleNamespace
+        asked = []
+
+        def _resolve(self, version, file_id=None, **kw):
+            asked.append((version, file_id, kw))
+            return SimpleNamespace(comfy_subfolder="loras", filename="x.safetensors", size_bytes=4)
+        monkeypatch.setattr("localm.model_manager.sources.CivitAISource.resolve_download", _resolve)
+        return asked
+
+    def _ask(self, app, body, **kw):
+        with TestClient(app) as c:
+            r = c.post("/api/models/comfy-place", json=body, **kw)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def test_asks_with_size_and_both_folders(self, scoped_app, tmp_path):
+        workdir = _workdir(tmp_path, "localm")
+        assert self._ask(scoped_app, self.BODY) == {
+            "ask": True, "exists": False, "ways": ["link", "comfyui", "localm"],
+            "filename": "ae.safetensors", "size_bytes": 335_304_388,
+            "localm_dir": str(tmp_path / ".localm" / "comfyui-models" / "vae"),
+            "comfyui_dir": str(workdir / "models" / "vae")}
+
+    def test_whoever_chose_their_comfyui_is_never_asked(self, scoped_app, tmp_path, lora):
+        import localm.config as _cfg
+        _workdir(tmp_path, "comfyui")
+        for body in (self.BODY, {"spec": "civitai:12"}):
+            assert self._ask(scoped_app, body) == {"ask": False}
+        assert _cfg.load_config()["comfy_downloads"] == "comfyui"
+
+    def test_does_not_ask_without_a_comfyui_folder_or_a_source(self, scoped_app, tmp_path, monkeypatch):
+        from localm.model_manager.sources import ModelSourceError
+        assert self._ask(scoped_app, self.BODY) == {"ask": False}
+        _workdir(tmp_path, "localm")
+        assert self._ask(scoped_app, {"filename": "nobody-has-it.bin"}) == {"ask": False}
+
+        def _unknown(*a, **kw):
+            raise ModelSourceError("no such version")
+        monkeypatch.setattr("localm.model_manager.sources.CivitAISource.resolve_download", _unknown)
+        assert self._ask(scoped_app, {"spec": "civitai:12"}) == {"ask": False}
+
+    def test_a_workflow_file_in_a_subfolder_is_asked_about_there(self, scoped_app, tmp_path, wan_on_hf):
+        workdir = _workdir(tmp_path, "localm")
+        out = self._ask(scoped_app, {**LOOKUP, "filename": f"wan\\{WAN}"})
+        assert out["filename"] == WAN
+        assert out["comfyui_dir"] == str(workdir / "models" / "unet" / "wan")
+
+    def test_a_civitai_download_is_asked_about_with_its_own_size(self, scoped_app, tmp_path, lora):
+        _workdir(tmp_path, "localm")
+        out = self._ask(scoped_app, {"spec": "civitai:12:34", "legacy_formats": True})
+        assert lora == [("12", "34", {"include_legacy_formats": True})]
+        assert (out["filename"], out["size_bytes"]) == ("x.safetensors", 4)
+        assert out["localm_dir"].endswith("loras")
+
+    @pytest.mark.parametrize("folder, asks", [("theirs", False), ("ours", True)])
+    def test_a_file_that_is_there_already(self, scoped_app, tmp_path, lora, folder, asks):
+        theirs = _workdir(tmp_path, "localm") / "models" / "loras"
+        there = theirs if folder == "theirs" else tmp_path / ".localm" / "comfyui-models" / "loras"
+        there.mkdir(parents=True)
+        (there / "x.safetensors").write_bytes(b"1234")
+        out = self._ask(scoped_app, {"spec": "civitai:12"})
+        assert out["ask"] is asks
+        if asks:
+            assert (out["exists"], out["ways"]) == (True, ["link", "comfyui"])
+
+    def test_a_civitai_download_follows_the_image_plugins_start_command(self, scoped_app, tmp_path, lora):
+        import localm.config as _cfg
+        _workdir(tmp_path, "localm")
+        _cfg.update_config(lambda c: c.update(
+            comfy_launch_cmd="docker start comfyui",
+            plugins={"image": {"comfy": {"launch_cmd": "python main.py"}}}))
+        assert self._ask(scoped_app, {"spec": "civitai:12", "plugin": "video"}) == {"ask": False}
+        assert self._ask(scoped_app, {**self.BODY, "plugin": "video"})["ask"] is True
+
+    def test_a_key_that_is_not_the_owners_gets_no_paths_and_no_choice(self, scoped_app, tmp_path):
+        from localm import auth
+        _workdir(tmp_path, "localm")
+        writer = _hdr(auth.create_key("writer", [S.MODELS_WRITE], fs_access="host")["key"])
+        out = self._ask(scoped_app, self.BODY, headers=writer)
+        assert out["ask"] is True and out["ways"] == ["localm"]
+        assert out["localm_dir"] is None and out["comfyui_dir"] is None
+        assert str(tmp_path) not in json.dumps(out)
+
+    def test_the_lookup_and_the_check_name_no_folder_to_such_a_key(
+            self, scoped_app, tmp_path, wan_on_hf):
+        from localm import auth
+        from localm.media import comfy_client as cc
+        _workdir(tmp_path, "localm")
+        writer = _hdr(auth.create_key("writer", [S.MODELS_WRITE], fs_access="host")["key"])
+        workflow = tmp_path / "wf.json"
+        workflow.write_text(json.dumps({"1": {"class_type": "VAELoader",
+                                              "inputs": {"vae_name": "ae.safetensors"}}}), encoding="utf-8")
+        info = {"VAELoader": {"input": {"required": {"vae_name": [["other.safetensors"], {}]}}}}
+        with TestClient(scoped_app) as c, patch.object(cc, "comfy_object_info", return_value=info), \
+                patch("localm.image_gen.comfy.workflow_path", return_value=workflow):
+            found = c.post("/api/models/comfy-source/lookup", json=LOOKUP, headers=writer).json()
+            [missing] = c.post("/api/media/image/preflight", json={}, headers=writer).json()["missing"]
+        assert found["status"] == "found" and found["dest_dir"] is None
+        assert missing["source"] and missing["dest_dir"] is None
 
 
 class TestComfyRoutesAreScoped:

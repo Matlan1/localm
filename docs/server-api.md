@@ -2011,6 +2011,7 @@ These exist while the page is served: with `localm gui`, or after `localm gui` j
 | `GET /api/models` | `models:read`, or `chat` for the model in use | All models with every detail the page shows. `?type=` filters. |
 | `GET /api/models/shortcuts`, `GET /api/models/roles` | `models:read` | The starter models, and what models are used for |
 | `POST /api/models/pull` | `models:write` | Downloads one: `spec`, and `name`, `mmproj`, `sha256`, `model_type`. Returns `job_id`. |
+| `POST /api/models/comfy-place` | `models:write` | Whether your own ComfyUI would find a download: `spec` (`civitai:...`), or `filename`, `class_type` and `input_name` of a workflow file. If not, `ask` is true and `ways` lists what `comfy_downloads` can be set to. |
 | `GET /api/models/pulls/interrupted`, `POST .../{id}/resume`, `/delete`, `/dismiss` | `models:write` | Downloads that stopped |
 | `POST /api/models/pull/discard`, `POST /api/models/pulls/orphans/{id}/delete` | `models:write` | Deletes parts of a download |
 | `POST /api/models/load`, `POST /api/models/unload` | `models:write` | As the `/v1` routes, but [asks first](#agree-to-a-load) |

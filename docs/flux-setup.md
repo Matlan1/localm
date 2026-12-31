@@ -180,7 +180,7 @@ apply to all three there. The last one is in the box **My own ComfyUI**, which i
 | Fast GGUF dequant (fp16) | `comfy_fast_dequant` | On. Speeds up GGUF models of the FLUX type. |
 | Model weight dtype, for music and video | `comfy_float_type` | The workflow's own. The `fp8` choices need less memory. No effect on GGUF models. |
 | Split media across GPUs (experimental) | `comfy_gpu_placement` | Off. Puts text encoder and VAE on a second card. |
-| Downloaded models for your ComfyUI | `comfy_downloads` | `comfyui`: in the `models` folder of your ComfyUI. See [below](#where-downloaded-models-go). |
+| Downloaded models for your ComfyUI | `comfy_downloads` | `localm`: in localm's folder. See [below](#where-downloaded-models-go). |
 
 The folder, command and address are not used while localm's own ComfyUI is installed and in use. The environment variable
 `FLUX_API_URL` still is: if it is set, localm uses that address in place of its own ComfyUI.
@@ -192,9 +192,9 @@ ComfyUI** in Settings > Media decides where it goes. In a terminal it is `localm
 
 | Value | Where the file goes | When your ComfyUI lists it |
 |---|---|---|
-| `comfyui` (default) | The `models` folder of your ComfyUI | Always |
-| `localm` | `comfyui-models` in the [data folder](data.md) | When localm started ComfyUI and could tell it about the folder |
+| `localm` (default) | `comfyui-models` in the [data folder](data.md) | When localm started ComfyUI and could tell it about the folder |
 | `link` | The same folder | However you start ComfyUI, from its next start |
+| `comfyui` | The `models` folder of your ComfyUI | Always |
 
 - **`localm`:** when localm starts ComfyUI, it adds `--extra-model-paths-config` with a file that names its folders. It does so only if
   the start command runs `main.py` with Python, or a script that passes its arguments on to `main.py` (`%*` in a `.bat` file, `"$@"` in
@@ -204,6 +204,16 @@ ComfyUI** in Settings > Media decides where it goes. In a terminal it is `localm
 - **`link`:** localm puts a small folder, `localm_model_paths`, into `custom_nodes` of your ComfyUI. ComfyUI reads localm's folders
   through it at every start, unless custom nodes are switched off. Another choice, another ComfyUI folder or uninstalling localm
   removes it again. If it cannot be written, or your ComfyUI folder is on the network, the setting is not saved and localm says why.
+
+With `localm`, if your ComfyUI would not find a file, localm asks before the download, on the page and in a terminal: add the link, save
+into ComfyUI, or download it all the same. The first two change the setting for later downloads too.
+
+A download that nobody watches, in a script or through MCP, goes to localm's folder and says that ComfyUI does not find it. With an API key that is not the owner's, the page
+offers only the download.
+
+A file that your ComfyUI has already is not downloaded again. If only localm's folder has it, localm says so and offers the link or a
+second download into your ComfyUI. With `comfyui` it is downloaded into your ComfyUI without a question. localm copies no file between
+the two folders. What a workflow download puts into localm's folder is on the model list, so you can see and remove it there.
 
 With `localm` or `link`, ComfyUI also gets the folders of the models you added to localm yourself, as they were when localm last
 started it or you last changed these settings. Files that are already in your ComfyUI stay there.

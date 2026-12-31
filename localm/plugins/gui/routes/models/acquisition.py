@@ -15,12 +15,13 @@ from localm import scopes
 from localm.debuglog import logger
 from localm.inference._threadpool_timeout import (ThreadCallTimeout,
                                                   run_in_threadpool_bounded)
-from localm.inference.http_server import (effective_fs_access, path_formatter,
-                                          principal_id, require_fs_host,
-                                          require_scope)
+from localm.inference.http_server import (caller_is_operator, effective_fs_access,
+                                          path_formatter, principal_id,
+                                          require_fs_host, require_scope)
 from localm.executor import get_plugin_executor
 from localm.plugins.gui.routes.models._context import ModelRouteContext
-from localm.plugins.gui.web import (ComfyPullRequest, ComfySourceLookupRequest,
+from localm.plugins.gui.web import (ComfyPlaceRequest, ComfyPullRequest,
+                                    ComfySourceLookupRequest,
                                     InterruptedDismissRequest,
                                     InterruptedResumeRequest,
                                     MediaPreflightRequest, PullDiscardRequest,
@@ -468,16 +469,58 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             return base
         return base.joinpath(*download.subdir.split("/"))
 
+    def _pull_place(download, plugin):
+        """``(destination, extra pull arguments)`` of *download*: the destination as
+        ``_download_dest``. A file that goes into ``comfyui-models`` is put on the model
+        list, under the name it has there or a free one; one that goes into the person's
+        own ComfyUI is not."""
+        from localm.config import home_dir, load_registry
+        from localm.model_manager.registry import _unique_registry_name, find_aliases_by_path
+        from localm.models_folder import COMFY_MODELS
+        dest = _download_dest(download, plugin)
+        if dest is None or home_dir() / COMFY_MODELS not in dest.parents:
+            return dest, ["--no-register"]
+        file, reg = dest / PurePosixPath(download.path).name, load_registry()
+        name = next(iter(find_aliases_by_path(file, reg)), None) or _unique_registry_name(reg, file.stem)
+        return dest, ["--type-hint", "--name", name, *(["--comfy-plugin", plugin] if plugin else [])]
+
+    def _comfy_place(req, plugin):
+        """The file name, its size and what is asked about it (``comfy_own.place_question``),
+        for ``model_comfy_place``; None when nothing is asked or its source is not known."""
+        from localm.media import comfy_own
+        from localm.model_manager import sources
+        from localm.model_manager.comfy_resolve import lookup_comfy_download
+        from localm.netpolicy import NetworkPolicyError
+        if req.spec:
+            version, _, file_id = req.spec.strip().removeprefix("civitai:").partition(":")
+            try:
+                found = sources.CivitAISource().resolve_download(
+                    version, file_id or None, include_legacy_formats=req.legacy_formats)
+            except (sources.ModelSourceError, NetworkPolicyError) as e:
+                logger.debug("nothing is asked about %s, its download says why: %s", req.spec, e)
+                return None
+            plugin, folder, name = comfy_own.CIVITAI_PLUGIN, found.comfy_subfolder or "", found.filename
+        else:
+            found = lookup_comfy_download(req.filename, req.class_type, req.input_name).download
+            if found is None:
+                return None
+            folder = "/".join(filter(None, (found.comfy_subfolder, found.subdir)))
+            name = PurePosixPath(found.path).name
+        question = comfy_own.place_question(folder, name, found.size_bytes, plugin)
+        return question and (name, found.size_bytes, question)
+
     @app.post("/api/media/{kind}/preflight",
               dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
-    async def media_preflight(kind: str, req: MediaPreflightRequest):
+    async def media_preflight(kind: str, req: MediaPreflightRequest, request: Request):
         """Read-only pre-check for missing ComfyUI models. Returns
         {"status": "verified"|"unavailable", "missing": [...], "warning": str}.
         "unavailable" means the check itself could not run (the workflow
         template failed to build); "missing" is [] in that case too, so a
         caller must read status rather than infer success from an empty
         list. "verified" means the check ran to completion, whether or not
-        it found anything missing."""
+        it found anything missing. ``dest_dir`` of an entry is null for a key that
+        is not the owner's."""
+        is_owner = caller_is_operator(request)
         if kind not in ("image", "video", "music"):
             raise HTTPException(404, f"Unknown media kind: {kind}")
         if kind == "image" and req.lora_name:
@@ -597,7 +640,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     # tests/test_comfy_media_routes_offloaded.py.
                     dest_dir = _download_dest(download, kind)
                     entry["source"] = _source_json(download)
-                    entry["dest_dir"] = str(dest_dir) if dest_dir is not None else None
+                    entry["dest_dir"] = str(dest_dir) if dest_dir is not None and is_owner else None
                 else:
                     refusal = search_refusal(slot.filename, slot.class_type,
                                              slot.input_name)
@@ -613,14 +656,16 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     @app.post("/api/models/comfy-source/lookup",
               dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
-    async def model_comfy_source_lookup(req: ComfySourceLookupRequest):
+    async def model_comfy_source_lookup(req: ComfySourceLookupRequest, request: Request):
         """Find where to download one missing ComfyUI workflow model file: the
         curated table, else a HuggingFace search by exact file name
         (comfy_resolve.lookup_comfy_download), which makes network requests.
 
         Returns {"status", "source", "dest_dir", "reason", "detail"}. status is
         one of comfy_resolve's LOOKUP_* values; source and dest_dir are set only
-        when it is "found", and reason only when it is "unsupported"."""
+        when it is "found", and reason only when it is "unsupported"; dest_dir is
+        null for a key that is not the owner's."""
+        is_owner = caller_is_operator(request)
         from localm.model_manager.comfy_resolve import lookup_comfy_download
         from localm.plugins.media_config import MEDIA_PLUGINS
         for value in (req.filename, req.class_type, req.input_name):
@@ -635,7 +680,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             if lookup.download is not None:
                 out["source"] = _source_json(lookup.download)
                 dest = _download_dest(lookup.download, plugin)
-                out["dest_dir"] = str(dest) if dest is not None else None
+                out["dest_dir"] = str(dest) if dest is not None and is_owner else None
             return out
 
         try:
@@ -643,11 +688,42 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Looking up the model source timed out: {e}") from e
 
+    @app.post("/api/models/comfy-place",
+              dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
+    async def model_comfy_place(req: ComfyPlaceRequest, request: Request):
+        """What the page asks before a download for the person's own ComfyUI that this
+        ComfyUI would not find: a CivitAI file (*spec*) or a missing workflow file.
+
+        Returns {"ask": false}, or {"ask": true, "exists", "ways", "filename",
+        "size_bytes", "localm_dir", "comfyui_dir"}: *exists* when LocaLM's folder holds
+        the file already, *ways* the values of comfy_downloads to choose from ("localm":
+        download it there all the same), *size_bytes* null when it is not known. A key
+        that is not the owner's may not change the setting: it gets no other way than
+        "localm", and null for both folders."""
+        from localm.plugins.media_config import MEDIA_PLUGINS
+        if any(len(v) > _MAX_SLOT_FIELD
+               for v in (req.spec, req.filename, req.class_type, req.input_name)):
+            raise HTTPException(400, "Field too long")
+        try:
+            asked = await run_in_threadpool_bounded(
+                _comfy_place, req, req.plugin if req.plugin in MEDIA_PLUGINS else None,
+                timeout=_LOOKUP_TIMEOUT)
+        except ThreadCallTimeout as e:
+            raise HTTPException(504, f"Checking your ComfyUI timed out: {e}") from e
+        if asked is None:
+            return {"ask": False}
+        name, size, question = asked
+        is_owner = caller_is_operator(request)
+        return {"ask": True, "exists": question.exists, "filename": name, "size_bytes": size,
+                "ways": [way for way in question.ways if is_owner or way == "localm"],
+                "localm_dir": str(question.ours) if is_owner else None,
+                "comfyui_dir": str(question.theirs) if is_owner else None}
+
     @app.post("/api/models/pull-comfy-source",
               dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_pull_comfy_source(req: ComfyPullRequest, request: Request):
-        """Download one ComfyUI workflow model file into the ComfyUI models
-        folder. The source comes from the curated table, else, when
+        """Download one ComfyUI workflow model file into the folder for the ComfyUI
+        in use (``_pull_place``). The source comes from the curated table, else, when
         class_type and input_name are given, from
         comfy_resolve.lookup_comfy_download for that slot; the client never
         names a repository or path. 400 when neither has a source. When the
@@ -655,9 +731,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         resolved now differs from them, and nothing is downloaded.
 
         Requires host filesystem access, the same gate /api/models/scan uses on
-        the same folder: the destination is `<comfy_workdir>/models/<subfolder>`
-        unless the managed ComfyUI instance is active, and comfy_workdir may be
-        a UNC path."""
+        the same folder: the destination can be `<comfy_workdir>/models/<subfolder>`,
+        and comfy_workdir may be a UNC path."""
         from localm.model_manager.comfy_resolve import (
             curated_comfy_download, lookup_comfy_download,
         )
@@ -688,8 +763,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         # comfy_workdir).
         plugin = req.plugin if req.plugin in MEDIA_PLUGINS else None
         try:
-            dest_dir = await run_in_threadpool_bounded(
-                _download_dest, source, plugin, timeout=20.0)
+            dest_dir, extra = await run_in_threadpool_bounded(
+                _pull_place, source, plugin, timeout=20.0)
         except ThreadCallTimeout as e:
             raise HTTPException(
                 504, f"Resolving the ComfyUI download destination timed out: {e}") from e
@@ -699,8 +774,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 "No ComfyUI folder is configured to download into - set the "
                 "'ComfyUI folder' field in Settings > Media (per-plugin or "
                 "shared), or enable the managed ComfyUI instance.")
-        args = ["pull", "--type", source.model_type, "--comfy-dest-dir", str(dest_dir),
-                "--no-register"]
+        args = ["pull", "--type", source.model_type, "--comfy-dest-dir", str(dest_dir), *extra]
         if source.sha256:
             args += ["--sha256", source.sha256]
         args += ["--", source.spec]

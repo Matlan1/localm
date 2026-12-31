@@ -2291,6 +2291,16 @@ def restart_comfy(api_url: Optional[str] = None, on_progress=None,
                         workdir=workdir)
 
 
+def started_with_paths_file(api_url: str) -> bool:
+    """Whether the running ComfyUI at *api_url* was started by localm with the file of its model
+    folders (``comfy_own.with_paths_file``), as its launch record says. Never raises."""
+    from localm.media import comfy_launch_record as rec
+    from localm.models_folder import COMFY_PATHS_FILE
+    record = rec.read_record(api_url)
+    return (record is not None and any(COMFY_PATHS_FILE in word for word in record["cmdline"])
+            and rec.adopt(record)[0] == rec.MATCH)
+
+
 def _prepare_own_comfy(launch_cmd: str, workdir: Optional[str], cfg: dict, _say) -> str:
     """Before the person's own ComfyUI is started: make its link match the settings, bring
     a start script of an earlier LocaLM up to date (``comfy_own.renew_launcher``) and
@@ -2417,18 +2427,19 @@ def _started_with_folders(api_url: str, paths_file: Path, on_disk: list) -> list
 
 def _running_note(api_url: str) -> str:
     """``"ComfyUI is running."``, plus ``STALE_MODEL_FOLDERS`` when *api_url* is
-    localm's own ComfyUI and the folders of the registered models differ from
-    the ones it was started with (:func:`_started_with_folders`), on every call
+    localm's own ComfyUI and the folders of the registered models, those in
+    ``comfyui-models`` aside, differ from the ones it was started with (:func:`_started_with_folders`), on every call
     until it restarts. The file is rewritten for its next start."""
     if _is_managed_target(api_url):
-        from localm.media.managed_comfy import (managed_comfy_paths,
+        from localm.media.managed_comfy import (folders_beside_models_dir,
+                                                managed_comfy_paths,
                                                 refresh_extra_model_paths,
                                                 registered_folders_in_file)
         on_disk = registered_folders_in_file()
         refresh_extra_model_paths()
         started = _started_with_folders(
             api_url, managed_comfy_paths().extra_model_paths, on_disk)
-        if started != registered_folders_in_file():
+        if folders_beside_models_dir(started) != folders_beside_models_dir(registered_folders_in_file()):
             return "ComfyUI is running. " + STALE_MODEL_FOLDERS
     return "ComfyUI is running."
 

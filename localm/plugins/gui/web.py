@@ -524,6 +524,17 @@ class ComfyPullRequest(BaseModel):
     file: str | None = None
 
 
+class ComfyPlaceRequest(BaseModel):
+    # What is about to be downloaded for the ComfyUI in use: a civitai: spec, or a
+    # missing workflow file with the input that needs it, as ComfySourceLookupRequest.
+    spec: str = ""
+    legacy_formats: bool = False
+    filename: str = ""
+    class_type: str = ""
+    input_name: str = ""
+    plugin: str | None = None
+
+
 class ComfySourceLookupRequest(BaseModel):
     # A missing workflow model file and the workflow input that needs it, as a
     # preflight response named them.

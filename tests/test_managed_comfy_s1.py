@@ -628,6 +628,31 @@ def test_a_running_managed_comfyui_says_a_restart_lists_new_models(home, tmp_pat
         assert ok and msg.endswith(comfy_client.STALE_MODEL_FOLDERS)
 
 
+def test_a_download_into_comfyui_models_needs_no_restart_and_no_second_entry(
+        home, tmp_path, monkeypatch):
+    _install_managed(home)
+    cfg.save_config({**cfg.load_config(), "comfy_target": "own"})
+    url = mc.managed_comfy_api_url()
+    mc.write_extra_model_paths()
+    monkeypatch.setitem(comfy_client._launched_model_folders, url,
+                        mc.registered_folders_in_file())
+    monkeypatch.setattr(comfy_client, "spawned_pid", lambda u=None: 4242)
+    monkeypatch.setattr(comfy_client, "is_comfy_confirmed", lambda u=None: True)
+    models = home / "comfyui-models"
+    vae = _st(models / "vae" / "a.safetensors", ["decoder.conv_in.weight"])
+    nested = _st(models / "vae" / "sub" / "b.safetensors", ["decoder.conv_in.weight"])
+    _register({"a": (vae, "vae"), "b": (nested, "vae")})
+    for _ in range(2):
+        assert comfy_client.ensure_comfy(url) == (True, "ComfyUI is running.")
+    assert _registered_yaml()[mc.REGISTERED_SECTION] == {"vae": str(nested.parent)}
+
+    # In the folder of another type its loader would not find it: that one is named.
+    other = _st(models / "checkpoints" / "c.safetensors", ["decoder.conv_in.weight"])
+    _register({"a": (vae, "vae"), "b": (nested, "vae"), "c": (other, "vae")})
+    assert comfy_client.ensure_comfy(url)[1].endswith(comfy_client.STALE_MODEL_FOLDERS)
+    assert str(other.parent) in _registered_yaml()[mc.REGISTERED_SECTION]["vae"].splitlines()
+
+
 def test_a_managed_comfyui_another_process_started_says_so_on_every_job(
         home, tmp_path, monkeypatch):
     _install_managed(home)

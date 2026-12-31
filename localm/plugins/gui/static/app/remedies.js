@@ -1443,6 +1443,10 @@ export const REMEDIES = {
       "The link was added. ComfyUI offers the files from its next start."] },
     { "to": "said.comfyNotTold", "says": [
       "LocaLM cannot tell the ComfyUI in {folder} about its folder at the start, so it does not find the files. With the link it finds them."] },
+    { "to": "said.comfyNotFoundThere", "says": [
+      "This file is in LocaLM's folder, where your ComfyUI does not find it. The setting \"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with \"link\" your ComfyUI finds that folder, with \"comfyui\" downloads are saved into your ComfyUI."] },
+    { "to": "said.comfyFileThere", "says": [
+      "Already downloaded: {name} is in {folder}"] },
     { "to": "said.comfyLinkNotSaved", "says": [
       "The setting was not saved: {why}"] },
     { "to": "why.comfyNoNodes", "says": [

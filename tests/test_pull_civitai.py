@@ -50,6 +50,11 @@ def fake_registry(tmp_path, monkeypatch):
     return store, models_dir
 
 
+@pytest.fixture
+def comfyui_is_down(monkeypatch):
+    monkeypatch.setattr("localm.media.comfy_client._comfy_alive", lambda *a, **k: False)
+
+
 class _FakeStreamResponse:
     def __init__(self, body: bytes, status_code: int = 200, headers=None):
         self.body = body
@@ -296,12 +301,12 @@ class TestPullCivitaiFile:
         shown = shown.replace("".join(str(models_dir).split()), "")
         assert "comfy" not in shown.lower()
 
-    def test_a_comfy_workdir_still_receives_the_file_in_its_subfolder(
+    def test_a_comfy_workdir_receives_the_file_in_its_subfolder_when_chosen(
             self, fake_registry, tmp_path, monkeypatch):
         store, models_dir = fake_registry
         workdir = tmp_path / "ComfyUI"
         _wire_real_destination(monkeypatch, _resolved(),
-                               {"comfy_workdir": str(workdir)})
+                               {"comfy_workdir": str(workdir), "comfy_downloads": "comfyui"})
 
         assert _pull_civitai_file("135867", None) is True
 
@@ -310,14 +315,13 @@ class TestPullCivitaiFile:
         assert not (models_dir / "add-detail-xl.safetensors").exists()
         assert Path(store["add-detail-xl"]["path"]) == landed
 
-    def test_when_chosen_the_file_stays_in_localms_folder_and_is_remembered(
-            self, fake_registry, tmp_path, monkeypatch):
+    def test_the_file_stays_in_localms_folder_and_is_remembered(
+            self, fake_registry, tmp_path, monkeypatch, comfyui_is_down):
         from localm.media import comfy_own
         from localm.media.managed_comfy import managed_comfy_paths
         store, _models_dir = fake_registry
         workdir = tmp_path / "ComfyUI"
-        _wire_real_destination(monkeypatch, _resolved(),
-                               {"comfy_workdir": str(workdir), "comfy_downloads": "localm"})
+        _wire_real_destination(monkeypatch, _resolved(), {"comfy_workdir": str(workdir)})
 
         assert _pull_civitai_file("135867", None) is True
 
@@ -326,11 +330,36 @@ class TestPullCivitaiFile:
         assert Path(store["add-detail-xl"]["path"]) == landed
         assert comfy_own.own_downloads() == ["loras/add-detail-xl.safetensors"]
 
+    @pytest.mark.parametrize("choice, other, downloads", [
+        ("localm", b"fake-lora-bytes", 0), ("localm", b"something else!", 1), ("comfyui", b"fake-lora-bytes", 1)],
+        ids=["theirs counts", "another file does not", "localms does not for a download into theirs"])
+    def test_a_file_in_the_other_folder(self, fake_registry, tmp_path, monkeypatch, comfyui_is_down,
+                                        choice, other, downloads):
+        from localm.media.managed_comfy import managed_comfy_paths
+        store, _models_dir = fake_registry
+        workdir, name = tmp_path / "ComfyUI", "add-detail-xl.safetensors"
+        theirs, ours = workdir / "models" / "loras", managed_comfy_paths().models_dir / "loras"
+        there, dest = (theirs, ours) if choice == "localm" else (ours, theirs)
+        _wire_real_destination(monkeypatch, _resolved(),
+                               {"comfy_workdir": str(workdir), "comfy_downloads": choice})
+        fetched = []
+        monkeypatch.setattr("localm.netpolicy.pinned_request", lambda method, url, **kw: (
+            fetched.append(url) or _FakeStreamResponse(b"fake-lora-bytes")))
+        there.mkdir(parents=True)
+        (there / name).write_bytes(other)
+
+        assert _pull_civitai_file("135867", None) is True
+
+        assert len(fetched) == downloads and (dest / name).exists() is bool(downloads)
+        assert (there / name).read_bytes() == other
+        assert Path(store["add-detail-xl"]["path"]) == (dest if downloads else there) / name
+
     def test_the_image_plugins_own_comfyui_receives_the_file(
             self, fake_registry, tmp_path, monkeypatch):
         shared, image = tmp_path / "shared", tmp_path / "image"
         _wire_real_destination(monkeypatch, _resolved(), {
-            "comfy_workdir": str(shared), "plugins": {"image": {"comfy": {"workdir": str(image)}}}})
+            "comfy_workdir": str(shared), "comfy_downloads": "comfyui",
+            "plugins": {"image": {"comfy": {"workdir": str(image)}}}})
 
         assert _pull_civitai_file("135867", None) is True
 

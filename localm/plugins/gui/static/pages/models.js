@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, chooseComfyPlace, comfyPlace, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
@@ -4556,6 +4556,18 @@ $("pull-start").onclick = async () => {
       t("models.civitai.legacyConfirm"));
     if (!go) return;
     payload.legacy_formats = true;
+  }
+  if (spec.startsWith("civitai:")) {
+    $("pull-start").disabled = true;
+    try {
+      const place = await comfyPlace({ spec, legacy_formats: !!payload.legacy_formats });
+      if (place && !await chooseComfyPlace(place)) return;
+    } catch (e) {
+      toast(t("models.pull.failedException", { message: e.message }), true);
+      return;
+    } finally {
+      $("pull-start").disabled = false;
+    }
   }
   await runPull(payload);
 };

@@ -71,7 +71,7 @@ def test_missing_model_detected_downloaded_and_preflight_now_passes(
     comfy_workdir = home.parent / "external-comfy"
     dest_dir = mc.comfy_models_dest_dir(
         source.comfy_subfolder,
-        {"managed_comfy_enabled": False, "comfy_workdir": str(comfy_workdir)})
+        {"comfy_workdir": str(comfy_workdir), "comfy_downloads": "comfyui"})
     assert dest_dir == comfy_workdir / "models" / "unet"
 
     # 4. Download it (HF network layer mocked), routed to dest_dir and not

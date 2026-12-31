@@ -674,7 +674,7 @@ def test_comfy_launch_argv_safety(tmp_path, monkeypatch):
     # spawns.
     cfg = {"comfy_launch_cmd": 'Z:\\path\\python.exe main.py --port 8188',
            "comfy_workdir": str(tmp_path), "comfy_launch_timeout": 30,
-           "comfy_disable_auto_launch": True}
+           "comfy_downloads": "comfyui", "comfy_disable_auto_launch": True}
     
     spawned = []
     def fake_popen(argv, **kw):
