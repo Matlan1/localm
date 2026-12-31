@@ -665,7 +665,7 @@ _LACKING = re.compile(r"Could not find gem '(?P<gem>[^']+)'|Could not find (?P<g
 
 
 # How a shell, Windows and Bundler say that a program is not there.
-_NOT_FOUND = re.compile(r"^(?:.*: )?'?(?P<shell>[\w./\\-]+)'?: (?:(?:command )?not found|No such file or directory)$|^bundler: command not found: (?P<bundler>\S+)"
+_NO_PROGRAM = re.compile(r"^(?:.*: )?'?(?P<shell>[\w./\\-]+)'?: (?:(?:command )?not found|No such file or directory)$|^bundler: command not found: (?P<bundler>\S+)"
                         r"|^'\"?(?P<cmd>[^'\"\n]+)\"?' is not recognized as an internal or external command", re.M)
 # What stands in an output when an error came before the first test, and what shows that tests had begun.
 _NOT_BEGUN = re.compile(r"\(\w*(?:Error|Exception)\)$|SyntaxError\b|^An error occurred (?:while loading|inside PHPUnit)|^rake aborted!|^invalid option"
@@ -683,7 +683,7 @@ def _stopped(program: str, text: str, cwd: Optional[Path], command: Union[list, 
         return "", ""
     if state == NONE:
         return NONE, why
-    if len(lines := [line for line in text.splitlines() if line.strip()]) <= 5 and (absent := _NOT_FOUND.search("\n".join(line.strip() for line in lines))):
+    if len(lines := [line for line in text.splitlines() if line.strip()]) <= 5 and (absent := _NO_PROGRAM.search("\n".join(line.strip() for line in lines))):
         lost, words = next(filter(None, absent.groups())), command.split() if isinstance(command, str) else list(map(str, command))
         if _name(lost) in {*map(_name, words), *INTERPRETERS, *_PROGRAMS} or absent.group("cmd") and any(
                 word.strip("\"'").replace("\\", "/").startswith(f"{lost}/") for word in words):
