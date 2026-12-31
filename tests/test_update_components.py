@@ -611,7 +611,7 @@ def test_torch_args_asks_the_staged_tree_itself(tmp_path):
     venv = tmp_path / "venv"
     _dist(venv / "Lib" / "site-packages", "torch", "2.14.1", {"torch/__init__.py": b""})
     have = hwdetect.installed_torch(venv)
-    assert uc.torch_args(root, "vulkan", venv) == hwdetect.torch_pip_args("vulkan", installed=have)
+    assert uc.torch_args(root, "cuda", venv) == hwdetect.torch_pip_args("cuda", installed=have)
 
 
 # ------------------------------- the managed ComfyUI --------------------------
