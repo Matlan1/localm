@@ -163,6 +163,13 @@ def test_only_the_changed_files_of_a_large_folder_are_opened(tmp_path, monkeypat
     assert tests.changed() == ["data/9", "data/run"]
 
 
+def test_a_script_is_judged_by_what_it_holds_now(tmp_path):
+    tests = _session(_written(tmp_path, {"tool": "x\n"}))
+    for text, code in (("puts 1\n", False), (RUBY, True), ("puts 2\n", False)):
+        _written(tmp_path, {"tool": text})
+        assert tests.is_code("tool") == code
+
+
 def test_a_script_that_is_gone_was_code(tmp_path):
     tests = _session(_written(tmp_path, {"bin/tool": RUBY, "notes": "x\n"}))
     for name in ("bin/tool", "notes"):
