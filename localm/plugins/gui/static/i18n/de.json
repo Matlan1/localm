@@ -1641,7 +1641,7 @@
   "knowledge.access.searches": "liest nur: Sein Recht ist „Wissen: nur suchen“",
   "knowledge.access.noRight": "hat zurzeit keinen Zugriff auf Wissen",
   "knowledge.access.choice": "{name}: Zugriff",
-  "knowledge.access.others": "Für alle anderen Schlüssel bleibt diese Sammlung unsichtbar. Ausnahmen: Schlüssel mit Admin sehen jede Sammlung, und Schlüssel mit Coder (full) können sie über Befehle auslesen.",
+  "knowledge.access.others": "Für alle anderen Schlüssel bleibt diese Sammlung unsichtbar. Ausnahmen: Schlüssel mit Admin sehen jede Sammlung, und Schlüssel mit Coder (full) können sie über Befehle lesen und ändern.",
   "knowledge.access.badge.owner": "nur ich",
   "knowledge.access.badge.keys.one": "nur {count} Schlüssel",
   "knowledge.access.badge.keys.other": "nur {count} Schlüssel",

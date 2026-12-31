@@ -191,11 +191,11 @@ The choice is there when you have such a key. In a terminal it is `localm rag ac
 The collection stays hidden from all other keys: in the list, a search, a chat, the coder and a scheduled job. This holds at
 once, and so does "read": what such a key is adding right now stops at its next step. Text that is already in a chat stays there.
 
-If a key wants to make a collection with that name, it is told that the name is not available. A key you make later gets such a
-collection only when you tick it, and if the file that says who may use it is damaged, only you can.
+If a key wants to make a collection with that name, it is told that the name is not available. So is a key that may only read one in
+which nothing is shown to it, such as one with only your key files. A key you make later gets such a collection only when you tick it, and if the file that says who may use it is damaged, only you can.
 
-Two kinds of keys reach every collection: those with `admin`, and those with `coder:full`, which can read every file on this
-computer through commands.
+Two kinds of keys reach every collection and can change it, whatever you choose here: those with `admin`, and those with
+`coder:full`, which can read and change every file on this computer through commands.
 
 LocaLM moves such a collection to `rag/closed.d` in its data folder. Version 0.3.7 and older do not look there: after going back to
 one of them nobody sees the collection, and it is there again with the newer version. If you made one with the same name in the

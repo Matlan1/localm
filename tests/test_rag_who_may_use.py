@@ -225,7 +225,7 @@ def test_removed_new_and_admin_keys(kb):
     kb.access("keys", "finds")
     auth.change_key(kb.ids["finds"], scopes=["chat"])
     told = kb.ask("owner", "GET", "/kb").json()["access"]
-    assert told["who"] == "keys" and {"id": kb.ids["finds"], "name": "finds", "right": None, "may": "write"} in told["keys"], "still ticked"
+    assert told["who"] == "keys" and {"id": kb.ids["finds"], "name": "finds", "right": None, "may": "read"} in told["keys"], "still ticked"
     assert kb.ask("boss", "PUT", "/kb/access", who="all").status_code == 200 and kb.found("new", "marmalade") == 1
 
 
@@ -673,7 +673,8 @@ def test_a_key_is_told_whether_it_may_change_a_collection(kb):
 def test_write_gives_no_more_than_the_right_of_the_key(kb):
     said = kb.access("keys", full="write", adds="write", finds="write")
     assert {k["name"]: (k["right"], k["may"]) for k in said["keys"]} == {
-        "full": ("rag", "write"), "adds": ("rag:add", "write"), "finds": ("rag:search", "write")}
+        "full": ("rag", "write"), "adds": ("rag:add", "write"), "finds": ("rag:search", "read")}
+    assert only_keys("kb")[kb.hash_of("finds")] == "read", "so it does not start to write when it gets more rights"
     assert kb.ask("adds", "POST", "/kb/remove-doc", path="upload:a.md").status_code == 403
     assert kb.ask("finds", "POST", "/kb/upload", **BODY["upload"]).status_code == 403
     assert "added" in str(kb.upload("adds", "mine.md", "pears")) and "added" in str(kb.upload("full", "more.md", "plums"))
@@ -693,6 +694,11 @@ def test_a_list_of_0_3_8_means_write_and_a_new_one_gives_it_no_more(kb):
     listed.write_text(json.dumps(sorted([kb.hash_of("full"), kb.hash_of("adds")])), encoding="utf-8")
     assert only_keys("kb") == {kb.hash_of("full"): "write", kb.hash_of("adds"): "write"}
     assert "added" in str(kb.upload("full", "more.md", "plums"))
+    listed.write_text(json.dumps([kb.hash_of("finds")]), encoding="utf-8")
+    seen = kb.ask("owner", "GET", "/kb").json()["access"]
+    assert {k["name"]: k["may"] for k in seen["keys"]}["finds"] == "read"
+    kb.ask("owner", "PUT", "/kb/access", who="keys", keys={k["id"]: k["may"] for k in seen["keys"] if k["may"]}, before=seen)
+    assert only_keys("kb") == {kb.hash_of("finds"): "read"}, "what the owner saw is what stands there after the next click"
 
 
 @pytest.mark.parametrize("entry", [["read"], ["K", "write"], ["K", "Read"], ["K", 1], ["K", "read", "x"], [["K"], "read"], {"K": "read"}, 7, None])
@@ -728,7 +734,25 @@ def test_a_choice_made_from_an_old_view_changes_nothing(kb):
     assert r.status_code == 409 and "changed elsewhere" in r.json()["detail"]
     assert only_keys("kb") == {kb.hash_of("full"): "read"}
     now = kb.ask("owner", "GET", "/kb").json()["access"]
+    both: list = []
+    two = [threading.Thread(target=lambda n=n: both.append(kb.ask(
+        "owner", "PUT", "/kb/access", who="keys", keys={ids[n]: "read"}, before=now).status_code)) for n in ("adds", "finds")]
+    with store._collection_lock("kb"):
+        for t in two:
+            t.start()
+        for t in two:
+            t.join(60)
+    assert sorted(both) == [200, 409], "of two at once one is told"
+    now = kb.ask("owner", "GET", "/kb").json()["access"]
     assert kb.ask("owner", "PUT", "/kb/access", who="keys", keys={ids["full"]: "write"}, before=now).status_code == 200
+
+
+def test_a_selected_key_that_became_admin_is_not_said_to_read(kb):
+    from localm.cli.rag import rag_group
+    kb.access("keys", full="read", adds="read")
+    auth.change_key(kb.ids["full"], scopes=["admin"], allow_privileged=True)
+    assert [k["name"] for k in kb.ask("owner", "GET", "/kb").json()["access"]["keys"]] == ["adds", "finds"]
+    assert "full" not in CliRunner().invoke(rag_group, ["access", "kb"]).output
 
 
 def test_a_key_that_may_only_read_does_not_open_a_collection_by_its_name(kb):
@@ -789,10 +813,11 @@ def test_the_terminal_says_what_each_key_may(kb):
     code, said = run("access", "kb", "--key", "full", "write", "--key", "adds", "write", "--key", "finds", "write")
     assert code == 0 and said.startswith("kb: only you, ")
     for part in ("key 'full' (read and write)", "key 'adds' (read and write, only what it added)",
-                 "key 'finds' (read and write, but its right is search only)"):
+                 "key 'finds' (read, its right is search only)"):
         assert part in said and part in run("list")[1]
-    assert "key 'finds' (read)" in run("access", "kb", "--key", "finds", "read")[1] and only_keys("kb") == {kb.hash_of("finds"): "read"}
+    assert "key 'full' (read)" in run("access", "kb", "--key", "full", "read")[1]
+    assert run("access", "kb", "--key", "finds", "write")[0] == 0 and only_keys("kb") == {kb.hash_of("finds"): "read"}
     auth.change_key(kb.ids["finds"], scopes=["chat"])
-    assert "key 'finds' (read, but it has no access to Knowledge)" in run("access", "kb")[1]
+    assert "key 'finds' (has no access to Knowledge now)" in run("access", "kb")[1]
     assert run("access", "kb", "--key", "full")[0] == run("access", "kb", "--key", "full", "own")[0] == 2
     assert only_keys("kb") == {kb.hash_of("finds"): "read"}

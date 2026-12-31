@@ -308,18 +308,21 @@ def rag_list():
 
 
 def _who(only_keys, keys: dict) -> str:
-    """Who may use a collection with the list *only_keys*, in words: of each key what was
-    chosen for it, and its own right (``scopes.knowledge_right``) when that is less."""
+    """Who may use a collection with the list *only_keys*, in words: of each key what it may do
+    there, and why that is less than what was chosen; without those that may do everything (ADMIN)."""
     from .. import scopes
     if only_keys is None:
         return "every key with Knowledge"
 
     def may(h: str) -> str:
         right = scopes.knowledge_right(set(keys[h]["scopes"]))
-        less = {scopes.RAG_ADD: "only what it added", scopes.RAG_SEARCH: "but its right is search only"}
-        return ("read" if only_keys[h] == "read" else "read and write" + (f", {less[right]}" if right in less else "")
-                ) + ("" if right else ", but it has no access to Knowledge")
-    return ", ".join(["only you", *(f"key '{keys[h]['name']}' ({may(h)})" for h in only_keys if h in keys)])
+        if right in (None, scopes.RAG_SEARCH):
+            return "read, its right is search only" if right else "has no access to Knowledge now"
+        if only_keys[h] == "read":
+            return "read"
+        return "read and write" + (", only what it added" if right == scopes.RAG_ADD else "")
+    return ", ".join(["only you", *(f"key '{keys[h]['name']}' ({may(h)})" for h in only_keys
+                                    if h in keys and scopes.ADMIN not in keys[h]["scopes"])])
 
 
 @rag_group.command("access")
@@ -349,7 +352,7 @@ def rag_access(collection, everyone, only_me, chosen):
             ids = ", ".join(keys[h]["id"] for h in found)
             raise click.UsageError(f"{len(found)} keys are called '{name}'. Their IDs: {ids}" if found
                                    else f"No key with Knowledge has this name: {name}")
-        only[found[0]] = may
+        only[found[0]] = scopes.knowledge_choice(set(keys[found[0]]["scopes"]), may)
     with _refuse_if_locked(console), _refuse_bad_path(console):
         coll = Collection(collection, load=False)
         _require_collection(console, coll, collection)

@@ -149,6 +149,12 @@ def knowledge_right(held: set[str]) -> str | None:
     return next((right for right in (RAG, RAG_ADD, RAG_SEARCH) if grants(held, right)), None)
 
 
+def knowledge_choice(held: set[str], may: str | None) -> str | None:
+    """*may*, what a collection lets a key do ("read", "write" or None), as far as its scopes
+    *held* go: "read" for "write" at one that only searches."""
+    return "read" if may and knowledge_right(held) == RAG_SEARCH else may
+
+
 def is_part_of(smaller: str, scope: str) -> bool:
     """Whether *smaller* is one of localm's smaller variants of *scope*."""
     return scope in _INCLUDED_IN.get(smaller, ())

@@ -1340,7 +1340,7 @@ function paintAccess(box, name, access, pick = access.who) {
       const give = (may) => send("keys", may ? { ...others(k.id), [k.id]: may } : others(k.id));
       row.appendChild(line("checkbox", k.name, !!k.may, (e) => give(e.target.checked && (searches ? "read" : "write"))));
       if (!k.may) continue;
-      if (!searches || k.may === "write") {
+      if (k.right && !searches) {
         const choice = row.appendChild(el("select"));
         choice.setAttribute("aria-label", t("knowledge.access.choice", { name: k.name }));
         for (const may of ["read", "write"]) choice.add(new Option(t(`knowledge.access.${may}`), may, false, k.may === may));
@@ -1393,7 +1393,7 @@ export async function kbInfoModal(name) {
     }
     // Stored vectors were built under a different embedding model than the
     // active one, the same signal as the table's "re-embed needed" badge.
-    if (data.dim_mismatch === true) {
+    if (data.dim_mismatch === true && mayChangeAll(data)) {
       body.appendChild(warnLine(t("knowledge.info.dimMismatch"), "var(--yellow)"));
     }
     // A re-sync flags documents whose source file has vanished rather than

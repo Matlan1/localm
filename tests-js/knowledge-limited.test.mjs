@@ -68,7 +68,7 @@ for (const may of ["all", "add", "search"]) {
 
 for (const right of ["all", "add"]) {
   test(`a key with "${right}" that may only read a collection is offered only to read it`, async () => {
-    const p = await page(right, { may_write: false });
+    const p = await page(right, { may_write: false, dim_mismatch: true });
     assert.deepEqual(p.rows().map((r) => r.map((l) => l.replace(/[^a-z]/gi, "").toLowerCase())), [["search", "info"], ["search", "info"]]);
     assert.equal(p.$("kb-new").hidden, false, "it can still make one of its own");
     assert.doesNotMatch(p.win.document.querySelector("#kb-table .corrupt-badge").title, /Repair/i);
@@ -79,6 +79,7 @@ for (const right of ["all", "add"]) {
     await settle();
     assert.match(p.$("modal-body").textContent, /theirs\.md/);
     assert.deepEqual(p.labels(p.$("modal-body")), []);
+    assert.doesNotMatch(p.$("modal-body").textContent, /in its row/, "no word of a button it has not");
   });
 }
 
@@ -208,12 +209,12 @@ test("the owner chooses who may use a collection, and each click counts", async 
 
 test("beside each selected key stands what it may do, and what its own right makes of it", async () => {
   const p = await info({ who: "keys", keys: [...KEYS, { id: "3", name: "tablet", right: "rag:add", may: "write" },
-    { id: "4", name: "kitchen", right: "rag:search", may: null }, { id: "5", name: "old kitchen", right: "rag:search", may: "write" },
-    { id: "6", name: "radio", right: null, may: "read" }, { id: "7", name: "guest", right: "rag", may: null }] });
+    { id: "4", name: "kitchen", right: "rag:search", may: null }, { id: "5", name: "old kitchen", right: "rag:search", may: "read" },
+    { id: "6", name: "radio", right: null, may: "write" }, { id: "7", name: "guest", right: "rag", may: null }] });
   assert.deepEqual(p.beside("phone"), ["read and write", ""]);
   assert.deepEqual(p.beside("tablet"), ["read and write", "changes only what was added with it"]);
-  assert.deepEqual(p.beside("old kitchen"), ["read and write", 'only reads: its right is "Knowledge: search only"']);
-  assert.deepEqual(p.beside("radio"), ["read", "has no access to Knowledge now"]);
+  assert.deepEqual(p.beside("old kitchen"), [null, 'only reads: its right is "Knowledge: search only"']);
+  assert.deepEqual(p.beside("radio"), [null, "has no access to Knowledge now"]);
   assert.deepEqual(p.beside("guest"), [null, ""], "no choice before it is selected");
   assert.match(p.body.textContent, /Write means add, replace and remove, as far as the key's own right goes\./);
   assert.equal(p.body.querySelector("select").getAttribute("aria-label"), "phone: access");
@@ -225,7 +226,7 @@ test("beside each selected key stands what it may do, and what its own right mak
   assert.deepEqual(p.beside("guest"), ["read and write", ""]);
   await p.click("kitchen");
   assert.deepEqual(p.beside("kitchen"), [null, 'only reads: its right is "Knowledge: search only"']);
-  const kept = { 1: "read", 2: "write", 3: "read", 5: "write", 6: "read" };
+  const kept = { 1: "read", 2: "write", 3: "read", 5: "read", 6: "write" };
   assert.deepEqual(p.sent.at(-1), ["PUT", "keys", { ...kept, 7: "write", 4: "read" }]);
 });
 

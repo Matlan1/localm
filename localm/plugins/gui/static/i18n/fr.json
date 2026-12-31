@@ -1659,7 +1659,7 @@
   "knowledge.access.searches": "lit seulement : son droit est « Connaissances : chercher seulement »",
   "knowledge.access.noRight": "n'a actuellement pas accès aux Connaissances",
   "knowledge.access.choice": "{name} : accès",
-  "knowledge.access.others": "Cette collection reste invisible pour les autres clés. Exceptions : les clés Admin voient toutes les collections, et celles avec Coder complet peuvent la lire au moyen de commandes.",
+  "knowledge.access.others": "Cette collection reste invisible pour les autres clés. Exceptions : les clés Admin voient toutes les collections, et celles avec Coder complet peuvent la lire et la modifier au moyen de commandes.",
   "knowledge.access.badge.owner": "moi seulement",
   "knowledge.access.badge.keys.one": "{count} clé seulement",
   "knowledge.access.badge.keys.other": "{count} clés seulement",

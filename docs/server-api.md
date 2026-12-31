@@ -1576,8 +1576,9 @@ create, upload, add, remove and delete, of its own only. These routes exist whil
 
 Routes that run as a job return `{"job_id"}`. [Follow it](#running-operations) under that id.
 
-`access` has `who` and `keys`. Each key has its `id`, `name`, `right` (`rag`, `rag:add`, `rag:search` or null) and `may`: `read`, `write` or null. With
-`who` `keys`, `may` is what you chose, with `all` it is what the key can do there now. `write` never gives more than `right`. Any other key
+The list and the details show the owner who may use a collection as `access`, with `who` and `keys`. Each key has its `id`, `name`, `right` (`rag`, `rag:add`, `rag:search` or null) and `may`: `read`, `write` or null. With
+`who` `keys`, `may` is what you chose, with `all` it is what the key can do there now. `write` never gives more than `right`, and a key with
+`rag:search` always has `read`. Any other key
 finds `may_write` in the list and the details: whether it may change the collection. If it may not, the routes that change one answer 403.
 
 ### Search a collection

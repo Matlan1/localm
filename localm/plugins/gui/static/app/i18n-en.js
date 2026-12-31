@@ -1754,7 +1754,7 @@ export const I18N_EN = {
   "knowledge.access.searches": "only reads: its right is \"Knowledge: search only\"",
   "knowledge.access.noRight": "has no access to Knowledge now",
   "knowledge.access.choice": "{name}: access",
-  "knowledge.access.others": "This collection stays hidden from all other keys. Exceptions: keys with full admin see every collection, and keys with Coder (full) can read it through commands.",
+  "knowledge.access.others": "This collection stays hidden from all other keys. Exceptions: keys with full admin see every collection, and keys with Coder (full) can read and change it through commands.",
   "knowledge.access.badge.owner": "only me",
   "knowledge.access.badge.keys.one": "only {count} key",
   "knowledge.access.badge.keys.other": "only {count} keys",

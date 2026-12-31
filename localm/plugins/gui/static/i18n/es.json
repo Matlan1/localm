@@ -1659,7 +1659,7 @@
   "knowledge.access.searches": "solo lee: su permiso es «Conocimiento: solo buscar»",
   "knowledge.access.noRight": "ahora no tiene acceso a Conocimiento",
   "knowledge.access.choice": "{name}: acceso",
-  "knowledge.access.others": "Esta colección permanece oculta para las demás claves. Excepciones: las claves con acceso a todo ven todas las colecciones, y las que tienen Coder completo pueden leerla mediante comandos.",
+  "knowledge.access.others": "Esta colección permanece oculta para las demás claves. Excepciones: las claves con acceso a todo ven todas las colecciones, y las que tienen Coder completo pueden leerla y cambiarla mediante comandos.",
   "knowledge.access.badge.owner": "solo yo",
   "knowledge.access.badge.keys.one": "solo {count} clave",
   "knowledge.access.badge.keys.other": "solo {count} claves",

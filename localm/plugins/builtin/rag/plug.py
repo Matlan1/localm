@@ -44,6 +44,7 @@ import base64
 import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -1195,21 +1196,26 @@ async def rag_detail(name: str, request: Request):
 def _access(only_keys: Optional[dict], keys: dict) -> dict:
     """Who may use a collection with the list *only_keys*, for the owner, as ``access``: ``who`` ("all",
     "owner" or "keys") and ``keys``, each of *keys* (``auth.keys_for``) with a right to
-    Knowledge or on the list as ``{"id", "name", "right", "may"}``: its right to Knowledge
-    (``scopes.knowledge_right``), and "read", "write" or None, as the list says; without a list
-    what its right allows. Empty when there are no keys."""
+    Knowledge or on the list, but for one that may do everything (ADMIN), as ``{"id", "name",
+    "right", "may"}``: its right to Knowledge (``scopes.knowledge_right``), and "read", "write"
+    or None, as the list and its right say (``scopes.knowledge_choice``). Empty when there are no keys."""
     from localm import scopes
 
     def tell(h: str, k: dict) -> dict:
-        right = scopes.knowledge_right(set(k["scopes"]))
-        may = only_keys.get(h) if only_keys is not None else "read" if right == scopes.RAG_SEARCH else "write"
-        return {"id": k["id"], "name": k["name"], "right": right, "may": may}
+        held = set(k["scopes"])
+        may = "write" if only_keys is None else only_keys.get(h)
+        return {"id": k["id"], "name": k["name"], "right": scopes.knowledge_right(held),
+                "may": scopes.knowledge_choice(held, may)}
 
-    told = [tell(h, k) for h, k in keys.items() if k["holds"] or h in (only_keys or ())]
+    told = [tell(h, k) for h, k in keys.items()
+            if k["holds"] or h in (only_keys or ()) and scopes.ADMIN not in k["scopes"]]
     if not told:
         return {}
     who = "all" if only_keys is None else "keys" if any(k["may"] for k in told) else "owner"
     return {"access": {"who": who, "keys": told}}
+
+
+_access_lock = threading.Lock()
 
 
 @_router.put("/api/rag/collections/{name}/access")
@@ -1226,14 +1232,19 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
     name = _get_collection_unloaded(name).name
     keys = auth.keys_for(scopes.RAG_SEARCH)
     held = only_keys(name)
-    if req.before is not None and req.before != _access(held, keys).get("access"):
-        raise HTTPException(409, f"Who may use '{name}' was changed elsewhere meanwhile.")
     if unknown := set(req.keys) - {k["id"] for h, k in keys.items() if k["holds"] or h in (held or ())}:
         raise HTTPException(400, f"No key with Knowledge has this id: {', '.join(sorted(unknown))}")
-    only = None if req.who == "all" else {h: req.keys[k["id"]] for h, k in keys.items()
-                                          if req.who == "keys" and k["id"] in req.keys}
+    only = None if req.who == "all" else {
+        h: scopes.knowledge_choice(set(k["scopes"]), req.keys[k["id"]]) for h, k in keys.items()
+        if req.who == "keys" and k["id"] in req.keys}
+
+    def save() -> None:
+        with _access_lock:
+            if req.before is not None and req.before != _access(only_keys(name), keys).get("access"):
+                raise HTTPException(409, f"Who may use '{name}' was changed elsewhere meanwhile.")
+            set_access(name, only)
     try:
-        await _write_off_loop(lambda: set_access(name, only), request)
+        await _write_off_loop(save, request)
     except OSError as e:
         raise HTTPException(409, f"Nothing was changed for '{name}': the choice could not be saved ({e.strerror or e}).") from e
     return _access(only_keys(name), keys)
