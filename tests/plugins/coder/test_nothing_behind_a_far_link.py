@@ -419,7 +419,8 @@ def test_a_listing_and_a_search_say_what_they_left_out(traced):
     assert not refused.ok and "another computer" in refused.output
 
 
-def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path):
+@pytest.mark.parametrize("on_page", [False, True])
+def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page):
     proj, trace = traced
     away = tmp_path / "elsewhere" / "undo_target.txt"
     away.write_text("on the other computer\n", encoding="utf-8")
@@ -430,9 +431,14 @@ def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path):
     _link(proj / "sub" / "local.py", away)
     trace.hits.clear()
 
+    if on_page:
+        agent.__dict__["page"] = object()
+
     said = agent.undo()
 
-    assert "another computer" in said and data_guard.YES_IS_GIVEN in said
+    named = data_guard.YES_ON_PAGE if on_page else data_guard.YES_IN_TERMINAL
+    assert "another computer" in said and named in said
+    assert ("--trust-hooks" in said) is not on_page and ("hooks card" in said) is on_page
     assert not trace.hits, trace.found()
     assert away.read_text(encoding="utf-8") == "on the other computer\n"
 

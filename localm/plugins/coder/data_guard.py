@@ -390,8 +390,9 @@ class _NearPath(type(Path())):
         return super().resolve(strict) if self._is_near() else self.absolute()
 
 
-#: Where a person who said no to a project's links gives a yes.
-YES_IS_GIVEN = "the yes is given on the hooks card of the page, or with --trust-hooks"
+#: Where a person who said no to a project's links gives a yes, on the Coder page and in a terminal.
+YES_ON_PAGE = "the yes is given on the hooks card"
+YES_IN_TERMINAL = "the yes is given with --trust-hooks"
 
 def far_share(path, root) -> Optional[str]:
     """The share that *path*, of the project at *root*, leads to through a link and may not be opened on;

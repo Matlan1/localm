@@ -63,8 +63,10 @@ def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
     """``(content, readable)`` for diff purposes.
 
     ``readable`` is False ONLY when the file EXISTS and could not be read (a
-    lock, a permission denial). A file that does not exist yet is ``("", True)``:
-    a new file is a known, honest empty, not a failure.
+    lock, a permission denial), or when the path leads through a link to another
+    computer the person did not say yes to, which is not looked at. A file that
+    does not exist yet is ``("", True)``: a new file is a known, honest empty,
+    not a failure.
 
     Use this at any CONSENT surface. ``read_old_content`` collapses the two into
     ``""``, and ``print_diff_preview``'s own contract reads ``""`` as "the file
