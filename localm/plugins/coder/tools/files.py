@@ -40,7 +40,7 @@ from .base import (
 from .. import data_guard as _data_guard
 from localm import textfile
 from ..indexer import _SKIP_DIRS, _TEXT_EXTS
-from ..languages import endings as _endings
+from ..languages import ending_of, endings as _endings
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
@@ -505,17 +505,20 @@ def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
     """Notes for the files in *written* (with their text before) whose syntax check cannot refuse
     a change: a ``.py`` file of a project whose Python version is not installed
     (:func:`python_fallback_note`), and other source files
-    (:func:`other_syntax_note`). The text is read from disk; a file that cannot
-    be read gets no note."""
+    (:func:`other_syntax_note`), those without an ending by their name or first line. The text is read from disk; a file that cannot
+    be read, is too large or, without an ending, is no text gets no note."""
     notes: list[str] = []
     for p, before in written.items():
-        if p.suffix.lower() not in CHECKED_SUFFIXES:
+        ending = ending_of(p.name)
+        if ending and ending not in CHECKED_SUFFIXES:
             continue
         try:
             if p.stat().st_size > MAX_TREE_SITTER_BYTES:
                 continue
             text = textfile.read_text(p)
         except OSError:
+            continue
+        if not ending and (ending_of(p.name, text) not in CHECKED_SUFFIXES or "\0" in text):
             continue
         if p.suffix.lower() == ".py":
             judge = current_python_judge(path=p)

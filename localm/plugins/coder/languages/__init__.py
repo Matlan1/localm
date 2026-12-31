@@ -9,7 +9,9 @@ package imports nothing else from localm.
 
 from __future__ import annotations
 
+import os
 import re
+from fnmatch import fnmatchcase
 from typing import Optional
 
 from . import c_family, dotnet, go, javascript, jvm, partly, python, rust
@@ -19,14 +21,16 @@ from .testtools import STARTED, TYPED
 
 __all__ = ["ALL", "DENO_FILES", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "WRITTEN_BY_CLANG", "Language", "Lexer",
            "Linter", "TestTool", "aliases", "build_files", "by_ending",
-           "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
-           "of_ending", "of_file", "test_family", "tools_of"]
+           "ending_of", "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
+           "of_ending", "of_file", "program_of", "test_family", "tools_of"]
 
 # Every entry.
 ALL: tuple[Language, ...] = (
     *python.LANGUAGES, *jvm.LANGUAGES, *c_family.LANGUAGES, *dotnet.LANGUAGES,
     *javascript.LANGUAGES, *go.LANGUAGES, *rust.LANGUAGES, *partly.LANGUAGES)
 _BY_ENDING = {ending: lang for lang in ALL for ending in lang.endings}
+_BY_NAME = {name.lower(): ending for lang in ALL for name, ending in lang.names.items()}
+_BY_PROGRAM = {program: ending for lang in ALL for program, ending in lang.started_by.items()}
 # The languages a project can have.
 KNOWN: tuple[Language, ...] = tuple(lang for lang in ALL if not lang.partly)
 # Every program that runs tests.
@@ -56,6 +60,26 @@ def by_ending(use: str) -> dict[str, str]:
 def of_ending() -> dict[str, str]:
     """Ending -> language name for every ending of every entry."""
     return {ending: lang.name for lang in ALL for ending in lang.endings}
+
+
+def program_of(text: str) -> str:
+    """The program that the first line of the script *text* names (``bash`` for ``#!/usr/bin/env bash``), "" without such a line."""
+    line = text[:500].removeprefix("\ufeff").partition("\n")[0]
+    words = line[2:].split() if line.startswith("#!") else []
+    if words and words[0].rpartition("/")[2] == "env":
+        words = [word for word in words[1:] if not word.startswith("-") and "=" not in word]
+    return words[0].rpartition("/")[2] if words else ""
+
+
+def ending_of(path: str, text: str = "") -> str:
+    """The lowercase ending by which the file *path* is treated: its own; for a file without one, or with one no language has,
+    that of its name (``Rakefile``); for one without an ending that of the program in the first line of its *text*. "" when none is known."""
+    name = path.replace("\\", "/").rpartition("/")[2].lower()
+    ending = os.path.splitext(name)[1].removesuffix(".")
+    if ending in _BY_ENDING:
+        return ending
+    named = next((_BY_NAME[pattern] for pattern in _BY_NAME if fnmatchcase(name, pattern)), "")
+    return named or ending or _BY_PROGRAM.get(re.sub(r"(?<![-.\d])[-.\d]+$", "", program_of(text)), "")
 
 
 def of_file(path: str) -> Optional[Language]:

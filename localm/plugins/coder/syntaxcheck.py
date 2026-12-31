@@ -326,7 +326,7 @@ def other_syntax_note(path: Path, text: str,
     """A ``[syntax check]`` note for a written non-Python source file whose
     text does not parse, or None (it parses, the text *before* had the same errors,
     the extension is not one checked, or no checker is available). Never raises; never refuses anything."""
-    suffix = path.suffix.lower()
+    suffix = languages.ending_of(path.name, text)
     entry = _GRAMMARS.get(suffix)
     if entry is None or suffix == ".py" or not before and (lang := languages.of_file(path.name)) and lang.only_changes:
         return None

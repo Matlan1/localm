@@ -170,7 +170,8 @@ class Language:
     files that mark its build's root. ``version_program`` is the arguments and
     the pattern that read an installed program's version. ``outline`` holds
     ``(kind, pattern)`` pairs: group 1 is the indentation, group 2 the name.
-    ``folders`` hold
+    ``names`` maps the name of a file, or a pattern of it, whatever its capitals, to the ending it is treated by, ``started_by``
+    the program in the first line of a script without an ending. ``folders`` hold
     installed packages or build output. ``test_family`` groups the languages
     one test runner takes. ``test_files`` matches the path of a test file, ``test_inside`` the text of any other file
     that holds tests, ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
@@ -182,6 +183,8 @@ class Language:
     name: str
     shown: str
     endings: tuple[str, ...]
+    names: Mapping[str, str] = field(default_factory=dict)
+    started_by: Mapping[str, str] = field(default_factory=dict)
     aliases: tuple[str, ...] = ()
     not_in: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     grammar: str = ""
