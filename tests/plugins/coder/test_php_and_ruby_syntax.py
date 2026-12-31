@@ -55,6 +55,8 @@ def _note(program, name, *said, text="new\n", before=None):
     ("Rakefile", _RUBY_NEW, "ruby reports an error in Rakefile: line 3: unexpected 'end'; expected a `)` to close the parameters; line 4: expected an `end` to close the `class` statement"),
     ("a.rb", "-:1: warning: mismatched indentations\n-:2: warning: unused literal ignored\n-:3: warning: x\n-:4: syntax error, unexpected end-of-input\n",
      "ruby reports an error in a.rb: line 4: syntax error, unexpected end-of-input"),
+    ("a.rb", "/opt/my ruby/bin/ruby: -:1: unknown or invalid encoding in the magic comment (ArgumentError)\n> 1 | # encoding: zzz\n    |             ^~~\n  2 | puts 1\n",
+     "ruby reports an error in a.rb: line 1: unknown or invalid encoding in the magic comment (ArgumentError)"),
     ("a.rb", "ruby: -:1: syntax error found (SyntaxError)\n", "ruby reports an error in a.rb: line 1: syntax error found"),
 ])
 def test_what_the_program_says_is_told(program, name, said, note):
