@@ -1103,18 +1103,6 @@ STALL_WINDOW_S = 30.0
 STALL_MIN_BYTES = 1024
 
 
-def _head_too_slow(seconds: float, deadline: Optional[float], total_timeout: Optional[float],
-                   url: str) -> Exception:
-    """The error of a response head that took longer than *seconds*: the total
-    time ran out, or the headers stalled."""
-    import time
-
-    from localm.netpin import HeadStalled, ReadBudgetExceeded
-    if deadline is not None and total_timeout is not None and time.monotonic() >= deadline:
-        return ReadBudgetExceeded(total_timeout, url)
-    return HeadStalled(seconds, url)
-
-
 def safe_fetch_bytes(
     url: str,
     *,
@@ -1176,7 +1164,8 @@ def safe_fetch_bytes(
     """
     import time
 
-    from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled, head_limit
+    from localm.netpin import (_CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled,
+                               head_limit, head_too_slow)
 
     deadline = (time.monotonic() + total_timeout
                 if total_timeout is not None else None)
@@ -1217,11 +1206,11 @@ def safe_fetch_bytes(
                 except Exception as e:
                     if head is None or not head.passed:
                         raise
-                    raise _head_too_slow(head.seconds, deadline, total_timeout, url) from e
+                    raise head_too_slow(head.seconds, deadline, total_timeout, url) from e
             if head is not None and head.passed:
                 # The shut connection can also read as headers that ended early.
                 resp.close()
-                raise _head_too_slow(head.seconds, deadline, total_timeout, url)
+                raise head_too_slow(head.seconds, deadline, total_timeout, url)
             try:
                 if resp.is_redirect or resp.is_permanent_redirect:
                     location = resp.headers.get("Location", "")

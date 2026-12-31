@@ -88,6 +88,16 @@ class HeadStalled(requests.exceptions.Timeout):
         self.url = url
 
 
+def head_too_slow(seconds: float, deadline: Optional[float], total_timeout: Optional[float],
+                  url: str) -> requests.exceptions.Timeout:
+    """The error of a response head that took longer than *seconds*:
+    ``ReadBudgetExceeded`` once the *deadline* of a call with *total_timeout*
+    has passed, else ``HeadStalled``."""
+    if deadline is not None and total_timeout is not None and time.monotonic() >= deadline:
+        return ReadBudgetExceeded(total_timeout, url)
+    return HeadStalled(seconds, url)
+
+
 class ReadStalled(requests.exceptions.Timeout):
     """A response body arrived too slowly: fewer than *least* bytes in *seconds*."""
 
