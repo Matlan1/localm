@@ -235,6 +235,7 @@ _TYPE = re.compile(r"class|struct(?!or)|union|enum|interface|trait|protocol(?!_f
                    r"|^(?:impl|mod)(?:_|$)|^(?:alias|delegate|exception|given)_")
 _HOLDER = re.compile(r"namespace|module|^mod_item$")       # what it holds is outer
 _UNSAID = re.compile(r"impl|namespace")                    # gives no name to the map
+_ABOVE = re.compile(r"^(?:decorator|attribute_item|attributes)$")      # stands beside its declaration, before it
 _NO_NESTING = frozenset({"c", "cpp"})                      # no function lies in a function there
 
 
@@ -273,6 +274,24 @@ def _end(node: Any, ends: dict[int, int]) -> int:
     return ends[node.id]
 
 
+def _begin(declaration: Any, data: bytes) -> int:
+    """Where *declaration* begins with what belongs to it above: a C++ template line, and the decorators or attributes a
+    grammar puts beside it instead of into it."""
+    node = declaration
+    while True:
+        before = node.start_byte
+        while before and data[before - 1] in b" \t\r\n\f":
+            before -= 1
+        if before and data[before - 1] not in b"{};":
+            above = node.prev_named_sibling
+            while above is not None and (_ABOVE.match(above.type) or "comment" in above.type):
+                node = above if _ABOVE.match(above.type) else node
+                above = above.prev_named_sibling
+        if node.parent is None or node.parent.type != "template_declaration":
+            return node.start_byte
+        node = node.parent
+
+
 def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: bool,
                 late: Callable[[], bool]) -> dict[int, _Found]:
     """What the queries of the grammar *key* find under *root*, by the place of the name; with *values*
@@ -292,7 +311,7 @@ def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: boo
             unnamed = (name is None or not name.is_named or bool(_UNSAID.match(kind))
                        or macro and declaration.child_by_field_name("type") is None)
             found.setdefault(at, _Found(
-                declaration.start_byte, _end(declaration, ends), "value" if which == "values" else kind,
+                _begin(declaration, data), _end(declaration, ends), "value" if which == "values" else kind,
                 _declaration_text(declaration, at, data, starts),
                 "" if unnamed or name is None else data[at:name.end_byte].decode("utf-8", "replace")))
     rows: dict[tuple[int, int], set[int]] = {}                  # the lines of the names of one declaration
