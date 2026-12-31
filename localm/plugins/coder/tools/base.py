@@ -272,14 +272,14 @@ def _confine(cwd: Path, path: str) -> Path:
     """
     if path in (".", ""):
         return cwd.resolve()
-    from ..data_guard import allowed_shares, far_links, far_share, follow_links
-    full = os.path.join(str(cwd), path)
-    share = None if pathsafe.is_unc_or_device_path(path) else far_share(full, cwd)
-    if share:
-        raise PermissionError(f"'{path}' leads to another computer and is not followed.")
-    # Past what can be followed, one of the project's links to another computer may lie on the way.
-    if share == "" and far_links(str(cwd)):
-        raise PermissionError(f"'{path}' goes through more links than are followed.")
+    from ..data_guard import allowed_shares, far_share, follow_links
+    # The links are read on the text that is opened below, without the blanks around it.
+    named = path.strip()
+    full = os.path.join(str(cwd), named)
+    share = None if pathsafe.is_unc_or_device_path(named) else far_share(full, cwd)
+    if share is not None:
+        raise PermissionError(f"'{path}' leads to another computer and is not followed." if share
+                              else f"'{path}' goes through more links than are followed.")
     try:
         local = follow_links(full, str(cwd), allowed_shares(full))[1] is None
     except (OSError, ValueError):

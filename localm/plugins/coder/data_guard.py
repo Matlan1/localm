@@ -126,6 +126,8 @@ def _match(norm_path: Optional[str], targets: Targets, *, tree: bool) -> Optiona
 
 
 _MAX_LINK_HOPS = 32
+# The most links read to tell whether a longer way leads to another computer.
+_LONG_WAY_HOPS = 1024
 
 
 def _is_link(path: str) -> bool:
@@ -207,11 +209,11 @@ def share_of(path: str) -> str:
 
 
 def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
-                 mapped: bool = False) -> tuple[Optional[str], Optional[str]]:
+                 mapped: bool = False, hops: int = _MAX_LINK_HOPS) -> tuple[Optional[str], Optional[str]]:
     """``(real, away)`` of *path* for the project at *root*, every link on the way read before
     anything follows it. *real* is where the path ends up, with *away* None. *real* is None when
     a link leads to the network or device path or mapped network drive *away* (a mapped drive is
-    followed with *mapped*), and both are None when the links go in a circle. The drives and
+    followed with *mapped*), and both are None when more than *hops* links are on the way, as in a circle. The drives and
     shares of :func:`_near_drives`, those in *allowed* (lower case) and the one a project folder
     holding *path* lies on itself (:func:`project_path`) are followed."""
     near = _near_drives(root)
@@ -220,7 +222,7 @@ def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
     def away(one: str) -> bool:
         return _leads_away(one, near, mapped) and share_of(one).lower() not in allowed
 
-    for _hop in range(_MAX_LINK_HOPS):
+    for _hop in range(hops):
         if away(path) or away(path := os.path.abspath(path)):
             return None, path
         target = _first_link_target(path)
@@ -403,7 +405,11 @@ def far_share(path, root) -> Optional[str]:
     if not os.path.normcase(os.path.abspath(full)).startswith(os.path.join(os.path.normcase(os.path.abspath(root)), "")):
         return None
     try:
-        real, away = follow_links(full, str(root), allowed_shares(full))
+        allowed = allowed_shares(full)
+        real, away = follow_links(full, str(root), allowed)
+        if real is None and away is None:
+            # A way of many links is read further, to see whether one of them leads away.
+            real, away = follow_links(full, str(root), allowed, hops=_LONG_WAY_HOPS)
     except (OSError, ValueError):
         return None
     if real is None and away is None:

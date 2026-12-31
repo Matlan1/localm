@@ -470,19 +470,39 @@ def test_the_tracer_sees_a_read_through_a_link(traced):
     assert trace.hits
 
 
-def test_a_link_behind_too_many_links_is_not_followed(traced):
+def test_a_far_link_at_the_end_of_a_long_way_is_not_followed(traced):
     proj, trace = traced
     _link(proj / "again", proj, is_dir=True)
-    deep = "again/" * 40 + "src/a.py"
+    # Two folders down, where the question about links does not look.
+    deep = "again/" * 40 + "deep/er/package.json"
     trace.hits.clear()
 
-    assert data_guard.far_share(proj / deep, proj) == ""
     refused = tool_files.tool_read_file(data_guard.near_path(proj), deep)
     found = tool_files.tool_search_files(data_guard.near_path(proj), "again/" * 40 + "src/*").output
 
-    assert not refused.ok and "more links than are followed" in refused.output
-    assert "again/again" not in found.split("[Left out")[0] and "too many links lie on the way" in found
+    assert not refused.ok and "another computer" in refused.output
+    assert "again/again" not in found.split("[Left out")[0]
     assert not trace.hits, trace.found()
+
+
+@pytest.mark.parametrize("named", [" src/a.py", "\tsrc/a.py", "src/a.py "])
+def test_blanks_around_a_path_open_no_way_behind_a_link(traced, named):
+    proj, trace = traced
+    trace.hits.clear()
+
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), named)
+
+    assert not refused.ok and "another computer" in refused.output
+    assert not trace.hits, trace.found()
+
+
+def test_a_path_through_a_circle_of_links_is_refused(traced):
+    proj, _trace = traced
+    _link(proj / "sub" / "round", proj / "sub" / "round")
+
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), "sub/round/x")
+
+    assert not refused.ok and "more links than are followed" in refused.output
 
 
 def test_a_session_is_not_told_of_a_link_outside_its_scope(traced):
