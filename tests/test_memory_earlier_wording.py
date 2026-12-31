@@ -137,8 +137,8 @@ def test_no_room_for_one_more_wording_makes_a_fact_of_its_own(home):
 
 def test_what_is_kept_fits_the_way_back(home):
     fact = MemoryRecord(text="a" * 400)
-    while put_on_top(fact, "\u00e4" * 300 + str(len(earlier(fact))), 5.0):
-        pass
+    kept = [put_on_top(fact, "\u00e4" * 300 + str(n), 5.0) for n in range(12)]
+    assert kept == sorted(kept, reverse=True) and not kept[-1]
     assert 1000 < len(fact.meta[EARLIER]) <= MAX_CHARS
     plug.MemoryBack(**{**fact.to_dict(), "next": None})
 
