@@ -12,7 +12,7 @@ import pytest
 
 from localm import auth, runtime_location
 from localm.media import gallery
-from localm.models_folder import DATA_DIRS, set_own_data_files
+from localm.models_folder import DATA_DIRS, set_data_file_owners
 from localm.rag._store.leftout import only_owner_is_told
 from localm.rag.store import Collection, ConfinementError, confine_index_path, indexing_policy
 
@@ -31,7 +31,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cfg, "CONFIG_FILE", data / "config.json")
     (tmp_path / "install").mkdir()
     monkeypatch.setattr(runtime_location, "install_root", lambda: tmp_path / "install")
-    set_own_data_files(gallery.is_own_data_file)
+    set_data_file_owners(gallery.DataFileOwners)
     for rel, word in {**FILES, **OWN}.items():
         (data / rel).parent.mkdir(parents=True, exist_ok=True)
         (data / rel).write_text(f"Something about {word}.", encoding="utf-8")
@@ -40,7 +40,7 @@ def home(tmp_path, monkeypatch):
 
 def _galleries(home, **owners):
     """The list of who made which picture: a=KEY for a.png."""
-    (home / "gallery_index").mkdir()
+    (home / "gallery_index").mkdir(exist_ok=True)
     (home / "gallery_index" / "image.json").write_text(
         json.dumps({f"{name}.png": key for name, key in owners.items()}), encoding="utf-8")
 
@@ -165,10 +165,82 @@ def test_a_folder_of_the_data_folder_that_is_a_link_is_closed_too(home):
     confine_index_path(elsewhere.parent / "free.txt", _policy(home.parent, sender=_key(["rag"])))
 
 
-def test_a_model_list_set_aside_is_closed(home):
-    (home / "registry.json.unreadable-20261231-120000").write_text("{}", encoding="utf-8")
+@pytest.mark.parametrize("name", ["registry.json", "registry.json.bak"])
+def test_a_model_list_set_aside_is_closed(home, name):
+    aside = home / f"{name}.unreadable-20261231-120000"
+    aside.write_text("{}", encoding="utf-8")
     with pytest.raises(ConfinementError):
-        confine_index_path(home / "registry.json.unreadable-20261231-120000", _policy(home, sender=_key(["rag"])))
+        confine_index_path(aside, _policy(home, sender=_key(["rag"])))
+
+
+def test_a_text_stays_with_the_key_whose_file_was_read(home):
+    alice, bob = _key(["rag", "image"]), _key(["rag", "image"])
+    _galleries(home, a=alice)
+    _add("m", home, alice)
+    side = home / "gui_images" / "a.png.json"
+    side.unlink()
+    _galleries(home)
+    assert _found("m", alice) == {"palladium", "iridium"} and "a.png.json" in _listed("m", alice)
+    side.write_text("Something about osmium.", encoding="utf-8")
+    _galleries(home, a=bob)
+    assert _found("m", bob) == {"palladium"} and _listed("m", bob) == {"note.txt"}
+    _add("m", home)
+    assert _found("m", bob) == {"palladium", "osmium"} and _found("m", alice) == {"palladium"}
+
+
+def test_a_revoked_key_finds_nothing_of_it(home):
+    made = auth.create_key("k", ["rag", "image"])
+    media = auth.key_hash_of(made["id"])
+    _galleries(home, a=media)
+    _add("m", home, media)
+    assert _found("m", media) == {"palladium", "iridium"}
+    auth.revoke_key(made["id"])
+    assert _found("m", media) == {"palladium"}
+
+
+def test_a_key_takes_out_the_text_of_its_deleted_file(home):
+    media = _key(["rag", "image"])
+    _galleries(home, a=media)
+    collection, _ = _add("m", home, media)
+    (home / "gui_images" / "a.png.json").unlink()
+    _galleries(home)
+    name = next(d["path"] for d in collection.detail(sender=media)["docs"] if d["path"].endswith("a.png.json"))
+    assert collection.remove_doc(name, sender=media)
+    assert _found("m", None) == {"palladium"}
+
+
+def test_a_file_nobody_read_since_is_its_makers_once_it_is_added_again(home):
+    media = _key(["rag", "image"])
+    _add("m", home)
+    _galleries(home, a=media)
+    assert _found("m", media) == {"palladium"}
+    _add("m", home, media)
+    assert _found("m", media) == {"palladium", "iridium"}
+
+
+def test_each_list_is_read_once_per_look(home, monkeypatch):
+    media = _key(["rag", "image"])
+    names = [f"p{n}" for n in range(30)]
+    for name in names:
+        (home / "gui_images" / f"{name}.png.json").write_text(f"picture {name}", encoding="utf-8")
+    _galleries(home, **dict.fromkeys(names, media))
+    collection, _ = _add("m", home, media)
+    for entry in collection._meta["docs"].values():
+        entry.pop("file_of", None)
+    asked = []
+
+    def count(where, what):
+        real = getattr(where, what)
+        monkeypatch.setattr(where, what, lambda *a: asked.append(what) or real(*a))
+
+    count(auth, "grant_for_key_hash")
+    count(gallery, "_read_effective")
+    assert len(collection.detail(sender=media)["docs"]) == 31
+    for what in ("grant_for_key_hash", "_read_effective"):
+        assert 0 < asked.count(what) < 6, asked
+    asked.clear()
+    assert collection.open_view(media).query("picture", k=5)
+    assert len(asked) < 12, asked
 
 
 def test_a_key_gets_its_own_in_a_collection_where_the_owner_added_it(home):
@@ -211,7 +283,7 @@ def test_a_key_is_told_of_its_own_file_that_is_gone(home):
     collection, _ = _add("m", home, media)
     (home / "gui_images" / "a.png.json").unlink()
     result = collection.resync(policy=_policy(home, sender=media), sender=media)
-    said = _format_rag_result("m", result, [], embedded=False, had_vectors=False, sender=media)
+    said = _format_rag_result("m", result, [], embedded=False, had_vectors=False)
     assert "a.png.json" in said and "c1.json" not in said
 
 

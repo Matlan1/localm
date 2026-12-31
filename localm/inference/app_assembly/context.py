@@ -58,7 +58,7 @@ def init_app_state(app: FastAPI) -> None:
     # Whose a file in the data folder is, for what a key may add to and find in Knowledge.
     from localm import models_folder
     from localm.media import gallery
-    models_folder.set_own_data_files(gallery.is_own_data_file)
+    models_folder.set_data_file_owners(gallery.DataFileOwners)
 
     # Per-process "shell token": in open mode the management routes require
     # this token, which the loopback GUI shell injects into the SPA (web.py

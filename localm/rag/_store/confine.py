@@ -53,26 +53,21 @@ def is_localm_file(path) -> bool:
     return bool(data_parts(path, home_dir())) or bool(below(path, install_root() / mover.FOLDER))
 
 
-def is_senders_own(path, sender: Optional[str], top: Optional[os.stat_result] = None) -> bool:
-    """Whether the localm file *path* (``is_localm_file``) is one of the key *sender*
-    (``principal_id``) now (``models_folder.is_own_data_file``). Never a copy an update keeps.
-    *top*: see ``data_parts``."""
-    from localm import models_folder
+def owned_parts(path, top: Optional[os.stat_result] = None) -> tuple:
+    """``data_parts`` of a file that can be a key's own; empty for any other, also one in a
+    copy an update keeps. *top*: see ``data_parts``."""
     from localm.config import home_dir
-    parts = data_parts(path, home_dir(), top) if sender else ()
-    return sender is not None and bool(parts) and not models_folder.in_data_copy("/".join(parts)) and (
-        models_folder.is_own_data_file(sender, parts))
+    from localm.models_folder import in_data_copy
+    parts = data_parts(path, home_dir(), top)
+    return () if in_data_copy("/".join(parts)) else parts
 
 
-def any_senders_own(sources, sender: str) -> bool:
-    """Whether one of the documents *sources* is a localm file of the key *sender*
-    (``is_senders_own``)."""
-    from localm.config import home_dir
-    try:
-        top = os.stat(home_dir())
-    except OSError:
-        return False
-    return any(not s.startswith("upload:") and is_senders_own(s, sender, top) for s in sources)
+def _is_senders_own(path, policy: dict) -> bool:
+    """Whether the localm file *path* (``is_localm_file``) is one of the key of *policy* now:
+    in what it may use (``DataFileOwners.reaches``) or made by it."""
+    sender, owners = policy.get("sender"), policy.get("owners")
+    parts = owned_parts(path) if sender and owners is not None and owners.reach(sender) is not None else ()
+    return bool(parts) and (owners.reaches(sender, parts) or owners.maker(parts) == sender)
 
 
 def in_index_dir(p) -> bool:
@@ -144,9 +139,10 @@ def indexing_policy(cfg: Optional[dict] = None,
 
     *owner* marks the caller as the owner (``caller_is_operator``), who may name
     a key or password file; for any other caller such a file is refused, and so is one
-    localm wrote for itself, unless it is that of the key *sender* (``is_senders_own``).
+    localm wrote for itself, unless it is that of the key *sender* (``_is_senders_own``).
     """
-    own = {"sender": sender} if sender else {}
+    from localm.models_folder import data_file_owners
+    own = {"sender": sender, "owners": data_file_owners()} if sender else {}
     # Loaded once, before the key_roots branch, so a key-scoped caller also
     # reads the owner's allow_network_drives setting.
     if cfg is None:
@@ -280,7 +276,7 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
 
     What localm wrote for itself, in its data directory (LOCALM_HOME) or for an update
     (``is_localm_file``), is refused to every caller but the owner, with
-    ``reason='secret_file'``, unless it is the caller's own (``is_senders_own``).
+    ``reason='secret_file'``, unless it is the caller's own (``_is_senders_own``).
 
     With a *policy* (the HTTP API passes ``indexing_policy()``):
       - ``whitelist``: *p* must be within your home folder, the working directory,
@@ -322,7 +318,7 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
             f"Only the owner can index the folder of the collections: {p}",
             path=rp, reason="index_dir")
     if (not by_owner(policy) and not rp.is_dir() and is_localm_file(rp)
-            and not is_senders_own(rp, policy.get("sender"))):
+            and not _is_senders_own(rp, policy)):
         raise ConfinementError(
             f"{rp.name} was not added: only the owner can add files that LocaLM "
             f"keeps for itself.",

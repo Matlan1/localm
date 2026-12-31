@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from localm.storekit import READ_ABSENT, READ_CURRENT, atomic_write, read_json_state, store_lock
 
@@ -149,8 +149,9 @@ def data_parts(path, home, top: Optional[os.stat_result] = None) -> tuple:
         return ()
     first, *rest = Path(rel).parts if rel else ("",)
     low = first.lower()
+    stem, aside, _when = low.partition(".unreadable-")
     kept = (is_data_entry(first) or is_data_entry(low) or low in _FILLED_BY_OTHERS
-            or any(low.startswith(f"{name}.unreadable-") for name in DATA_FILES))
+            or bool(aside) and is_data_entry(stem))
     return (low, *rest) if kept else ()
 
 
@@ -173,21 +174,21 @@ def _linked_entries(home: str, _changed: int) -> tuple:
     return tuple(out)
 
 
-#: Says whether the file at these parts (``data_parts``) belongs to the key with this hash
-#: (``principal_id``); set by the server, which knows keys and galleries.
-_own_data_files: Optional[Callable[[str, tuple], bool]] = None
+#: Makes the look at whose the files of the data folder are (``media.gallery.DataFileOwners``);
+#: set by the server, which knows keys and galleries.
+_data_file_owners: Optional[Callable[[], Any]] = None
 
 
-def set_own_data_files(says: Callable[[str, tuple], bool]) -> None:
-    """Make *says* the answer of :func:`is_own_data_file`."""
-    global _own_data_files
-    _own_data_files = says
+def set_data_file_owners(make: Callable[[], Any]) -> None:
+    """Make *make* the answer of :func:`data_file_owners`."""
+    global _data_file_owners
+    _data_file_owners = make
 
 
-def is_own_data_file(sender: str, parts: tuple) -> bool:
-    """Whether the file at *parts* (``data_parts``) belongs to the key *sender*. False in a
-    program without a server."""
-    return _own_data_files is not None and _own_data_files(sender, parts)
+def data_file_owners() -> Any:
+    """A new look at whose the files of the data folder are, for one request or one run: it
+    reads each list once. None in a program without a server, where no file is a key's."""
+    return _data_file_owners() if _data_file_owners is not None else None
 
 
 def is_secret_entry(rel: str) -> bool:

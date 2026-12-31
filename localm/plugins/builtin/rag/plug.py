@@ -1165,7 +1165,7 @@ async def rag_detail(name: str, request: Request):
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
     for doc in peeked["docs"] if sender is None else ():
-        for mark in ("by", "limited"):
+        for mark in ("by", "limited", "file_of"):
             doc.pop(mark, None)
         if "sent_by" in doc:
             doc["sent_by"] = len(doc["sent_by"])
@@ -1721,10 +1721,12 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         key_roots=key_roots, sender=_caller(request)["sender"])
     owner_only = coll.hidden_from(_caller(request)["sender"])
 
-    def told(path: str) -> bool:
-        return owner or not only_owner_is_told(path, owner_only, _caller(request)["sender"])
-
     docs = coll.documents()
+    shown = set(docs) - owner_only
+
+    def told(path: str) -> bool:
+        return owner or not only_owner_is_told(path, owner_only, shown)
+
     if owner_only.issuperset(docs):
         detail = (f"'{name}' index is corrupt and has no indexed documents to "
                    "rebuild from." if coll.corrupt else

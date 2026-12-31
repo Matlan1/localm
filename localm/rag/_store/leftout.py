@@ -12,7 +12,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from localm.rag import store as _st
 from localm.debuglog import logger as _log
@@ -22,7 +22,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
-from .confine import is_credential_path, is_localm_file, is_own_secret, is_senders_own
+from .confine import is_credential_path, is_localm_file, is_own_secret, owned_parts
 from .names import Names
 
 
@@ -53,6 +53,8 @@ _SENT_BY = "sent_by"
 # or made although it was there with only documents that key is not shown, {"by": [the key
 # that made it], empty when it was deleted, "at": when, "name": as typed}.
 _BY = "by"
+# In the docs entry of a file of a gallery: the key that had made it when it was read.
+_FILE_OF = "file_of"
 _LIMITED = "limited"
 _SENT_AS = "sent_as"
 _MADE_BY = "made_by"
@@ -85,12 +87,42 @@ def names_key_file(path: str) -> bool:
             or is_own_secret(path))
 
 
-def only_owner_is_told(path: str, owner_only: set, sender: Optional[str] = None) -> bool:
+def only_owner_is_told(path: str, owner_only: set, shown: Iterable[str] = ()) -> bool:
     """Whether nobody but the owner is told of the file *path*: a document of *owner_only*
     (``Collection.owner_only``), one with the name of a key file or in a credential folder, or
-    one localm wrote for itself that is not the key *sender*'s own."""
+    one localm wrote for itself, but for the documents *shown*, which the key is shown."""
     return (path in owner_only or names_key_file(path) or is_credential_path(path)
-            or is_localm_file(path) and not is_senders_own(path, sender))
+            or path not in shown and is_localm_file(path))
+
+
+def _own_localm(docs: Any, sender: Optional[str]) -> set:
+    """The documents of *docs* (the docs block of meta.json) that localm wrote for itself and the
+    key *sender* is shown: a file in what the key may use now (``DataFileOwners.reaches``), and a
+    file of a gallery whose text was read while it was that key's (``_FILE_OF``; without that
+    note one the key added and has now). Empty for a key that is gone."""
+    from localm.config import home_dir
+    from localm.models_folder import data_file_owners
+    owners = data_file_owners() if sender and isinstance(docs, dict) else None
+    reach = owners.reach(sender) if owners is not None else None
+    if owners is None or reach is None:
+        return set()
+
+    def made(entry: dict) -> Optional[str]:
+        return entry.get(_FILE_OF) or entry.get(_BY)
+
+    maybe = [s for s, e in docs.items() if isinstance(e, dict) and not s.startswith("upload:")
+             and (reach or made(e) == sender)]
+    try:
+        top = os.stat(home_dir()) if maybe else None
+    except OSError:
+        return set()
+
+    def own(source: str) -> bool:
+        parts = owned_parts(source, top)
+        return bool(parts) and (owners.reaches(sender, parts) or made(docs[source]) == sender and (
+            _FILE_OF in docs[source] or owners.maker(parts) == sender))
+
+    return {s for s in maybe if own(s)}
 
 
 def _below(path: str, root: str) -> bool:
@@ -559,8 +591,9 @@ class _CollectionLeftOut:
         why = {source: only_for_owner(source, entry, archives.get(source))
                for source, entry in (docs if isinstance(docs, dict) else {}).items()
                if isinstance(entry, dict) and sender not in senders(entry)}
+        own = _own_localm(docs, sender) if "localm" in why.values() else set()
         return {source for source, kind in why.items()
-                if kind == "key" or kind == "localm" and not is_senders_own(source, sender)}
+                if kind == "key" or kind == "localm" and source not in own}
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when only other keys
@@ -614,6 +647,7 @@ class _CollectionLeftOut:
         """The documents only the owner may search: key files, archives holding some, and
         files localm wrote for itself. A document another key uploaded is none, nor one the key *sender* sent too."""
         docs, run = self._meta.get("docs") or {}, KeyRun(self)
+        own = _own_localm(docs, sender)
         closed: set = set()
         seen: set = set()
         for c in self._chunks:
@@ -628,7 +662,7 @@ class _CollectionLeftOut:
                                     c.get("text") or "")
                     or (maybe_archive(source) and run.held(source))
                     or (not source.startswith("upload:") and (is_own_secret(source)
-                                                                 or is_localm_file(source) and not is_senders_own(source, sender)))):
+                                                                 or source not in own and is_localm_file(source)))):
                 closed.add(source)
         return closed
 

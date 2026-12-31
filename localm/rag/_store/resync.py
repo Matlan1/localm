@@ -122,6 +122,7 @@ class _CollectionResync(_CollectionLeftOut):
             self._save_meta()
 
         owner_only = set() if by_owner(policy) else self.hidden_from(sender or "")
+        shown = {} if by_owner(policy) else {"shown": set(self._meta.get("docs", {})) - owner_only}
         missing, restored, pruned = self._reconcile_missing(
             skipped_roots, was_missing=was_missing,
             prune_missing=prune_missing, say=say)
@@ -145,7 +146,7 @@ class _CollectionResync(_CollectionLeftOut):
             "restored": restored,
             "pruned": pruned,
             # For a run that is not the owner's: the documents only the owner is told of.
-            "owner_only": owner_only,
+            "owner_only": owner_only, **shown,
             "missing_total": sum(
                 1 for e in docs.values()
                 if isinstance(e, dict) and e.get("missing")),

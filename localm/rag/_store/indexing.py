@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from localm.debuglog import logger as _log
+from localm.models_folder import data_file_owners
 from localm.pathsafe import resolve_keeping_mapped_drive
 from localm.rag import store as _st
 
@@ -25,8 +26,8 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
-from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file
-from .leftout import (_BY, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
+from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file, owned_parts
+from .leftout import (_BY, _FILE_OF, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
                       _CollectionLeftOut, is_key_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
@@ -437,6 +438,9 @@ class _CollectionIndexing(_CollectionLeftOut):
                    if force and not allow_vector_loss else frozenset())
         if known_only:
             paths = [p for p in paths if str(p) in self._meta["docs"]]
+        owners = data_file_owners()
+        if policy and policy.get("sender"):
+            policy = {**policy, "owners": owners}
         # confine_index_path returns the RESOLVED path it validated, and that is
         # what the walk below starts from, rather than the caller's original
         # string. With no policy it enforces only the hard floor.
@@ -447,6 +451,11 @@ class _CollectionIndexing(_CollectionLeftOut):
         # before the expand, so an add that finds no indexable file still records
         # the folder.
         owner = by_owner(policy)
+
+        def file_of(path: str) -> dict:
+            made = owners.maker(owned_parts(path)) if owners is not None else None
+            return {_FILE_OF: made} if made else {}
+
         keys = KeyRun(self, owner, key_files, named)
         keys.limited_to = sender if limited else None
         roots_changed = self._record_roots(paths, keys)
@@ -548,6 +557,9 @@ class _CollectionIndexing(_CollectionLeftOut):
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
                     meta_dirty = True
+                if (whose := file_of(key)) and known.get(_FILE_OF) != whose[_FILE_OF]:
+                    known.update(whose)
+                    meta_dirty = True
                 skipped += 1
                 _finished(index)
                 continue
@@ -614,7 +626,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
-                **_brought_by(known if known else {_BY: sender, _LIMITED: limited}),
+                **_brought_by(known if known else {_BY: sender, _LIMITED: limited}), **file_of(key),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")

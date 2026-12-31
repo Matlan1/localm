@@ -970,12 +970,11 @@ def _run_rag(job: Job) -> str:
             f"skipped, so nothing under it was indexed or flagged ({why}).{gone}")
     return _format_rag_result(name, result, lines,
                               embedded=embed_fn is not None,
-                              had_vectors=had_vectors, owner=owner, sender=sender, name_of=name_of, said=said)
+                              had_vectors=had_vectors, owner=owner, name_of=name_of, said=said)
 
 
 def _format_rag_result(name: str, result: dict, lines: list, *,
                        embedded: bool, had_vectors: bool, owner: bool = False,
-                       sender: Optional[str] = None,
                        name_of: Callable = str, said: Callable = str) -> str:
     """Render a re-sync result as the job's output.
 
@@ -985,7 +984,7 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     semantic search, which pushes vector coverage down and can drop the whole
     collection to BM25.
 
-    Without *owner* the text is for another key, *sender*: the documents only the owner is told of
+    Without *owner* the text is for another key: the documents only the owner is told of
     (``only_owner_is_told``) are neither named nor counted, nor are all chunks, and it does
     not say that there are some. *name_of* writes a document or folder path, *said* an
     error or progress text (``Collection.told_for``)."""
@@ -995,11 +994,11 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
            f"{result['updated']} updated, {result['skipped']} unchanged - "
            + (f"{count_noun(result['chunks'], 'chunk')} over " if owner else "")
            + f"{len(result['roots'])} folder(s)"]
-    owner_only = result.get("owner_only") or set()
+    owner_only, shown = result.get("owner_only") or set(), result.get("shown") or set()
 
     def told(items: list, path=lambda item: item) -> list:
         """The *items* this text may name."""
-        return [i for i in items if owner or not only_owner_is_told(path(i), owner_only, sender)]
+        return [i for i in items if owner or not only_owner_is_told(path(i), owner_only, shown)]
 
     missing, restored, pruned = (told(result[k]) for k in ("missing", "restored", "pruned"))
     still_gone = sorted({*missing, *told(result.get("still_missing") or [])})
