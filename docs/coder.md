@@ -381,8 +381,10 @@ You can choose, in Settings > Plugins > Coder for all projects and for one proje
 | **Tests while the coder works** | tests of the changed files, all tests | `/verify tests changed\|all\|default` |
 | **Tests at the end of a task** | tests of the changed files, all tests, none | `/verify end changed\|all\|none\|default` |
 
-**Run all tests** under the last line of a task, or `/verify run`, runs all of them once. If you ask the agent for all tests, it runs
-all. A verification command you set yourself always runs as it is. The choice for one project is kept in LocaLM's data folder, not in
+**Run all tests** under the last line of a task, or `/verify run`, runs all of them once, in every language of the
+project. For tests that cannot run, a line says why.
+
+If you ask the agent for all tests, it runs all. A verification command you set yourself always runs as it is. The choice for one project is kept in LocaLM's data folder, not in
 the project, so a project from somebody else cannot change it.
 
 ### Which tests it finds
