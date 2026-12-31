@@ -698,6 +698,7 @@ class VramSizingMixin:
         free_raw, total = cls._free_total_vram_bytes()
         src = "torch"
         if free_raw is None and len(_driver_cards) > 1:
+            _dbg.debug("free-vram read: unmeasurable (several cards have no one figure)")
             return None
         if free_raw is None:
             from localm.inference.backends.llamacpp import _loader
