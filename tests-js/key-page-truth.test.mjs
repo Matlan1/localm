@@ -85,7 +85,7 @@ for (const rights of [["image"], ["models:read"], ["config:read"], ["rag"], [], 
 for (const rights of [["image"], ["chat"]]) {
   test(`the page of a key with ${rights} notices that the server is gone`, async () => {
     const { window, server, $ } = await open(rights);
-    const shown = () => $("reconnect-overlay").style.display !== "none";
+    const shown = () => !!$("reconnect-overlay") && $("reconnect-overlay").style.display !== "none";
     await window.refreshModels();
     assert.equal(shown(), false);
     server.gone = true;
