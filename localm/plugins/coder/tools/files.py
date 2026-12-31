@@ -2807,8 +2807,12 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     files: list[Path] = []
     skipped_noise: set = set()
     for folder in map(Path, pruned):
-        if not _in_data(_allowed, cwd, folder) and _holds_something(folder):
-            skipped_noise.add(folder.name)
+        # Named by the outermost noise directory below the search root.
+        noise_at = next(i for i in range(len(base.parts), len(folder.parts))
+                        if folder.parts[i] in prune_dirs)
+        if (not _in_data(_allowed, cwd, Path(*folder.parts[:noise_at + 1]))
+                and _holds_something(folder)):
+            skipped_noise.add(folder.parts[noise_at])
     skipped_binary = skipped_large = skipped_localm = left_out = 0
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:

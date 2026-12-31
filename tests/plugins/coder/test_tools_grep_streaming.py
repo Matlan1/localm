@@ -167,6 +167,13 @@ class TestSkipsAreReported:
         assert "a.py" in r.output and "noise dir(s) node_modules (" in r.output
         assert not [p for p in listed if "pkg" in p]
 
+    def test_a_skipped_directory_inside_a_skipped_one_is_not_named(self, tmp_path):
+        inner = tmp_path / "node_modules" / "pkg" / "dist"
+        inner.mkdir(parents=True)
+        (inner / "i.js").write_text("needle\n", encoding="utf-8")
+        r = tool_grep(tmp_path, "needle", glob="*/**/*")
+        assert "noise dir(s) node_modules (" in r.output
+
     def test_a_noise_dir_named_in_the_glob_is_searched(self, project):
         """A directory named in the glob is searched even though it is in
         _SKIP_DIRS (which holds build/dist/target/venv)."""
