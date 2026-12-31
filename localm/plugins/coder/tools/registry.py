@@ -683,7 +683,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "Returns pass/fail counts and failure output."
         ),
         params={
-            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, pnpm, bun, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest, ctest, meson, make", "required": False},
+            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, pnpm, bun, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest, bats, pester, ctest, meson, make", "required": False},
             "path":       {"type": "string", "description": "Limit run to a file or directory (default: whole project)", "required": False},
             "extra_args": {"type": "string", "description": "Extra arguments appended to the test command", "required": False},
             "tests":      {"type": "string", "description": "'failed' to run only the tests that failed, or the names of tests as a run prints them, one name per line. Works for every runner but make and composer", "required": False},

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm.plugins.coder import doctor, languages, session_tests, testrunners
+from localm.plugins.coder import session_tests, testrunners
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.languages import testpicks
 from localm.plugins.coder.shown_tests import shown_tests
@@ -164,18 +164,6 @@ def test_bats_picks_the_named_tests_as_whole_names():
 def test_only_a_test_file_of_pester_belongs_to_pester():
     assert testrunners.tool_of_file("Calc.Tests.ps1") == testrunners.tool_of_file("sub/calc.tests.ps1") == "pester"
     assert testrunners.tool_of_file("Calc.ps1") == testrunners.tool_of_file("calc.bats") == ""
-
-
-def test_the_coder_starts_neither_yet():
-    known = {lang.name: lang for lang in languages.KNOWN}
-    assert [testrunners.starts(known[name]) for name in ("shell", "powershell", "ruby", "python")] == [False, False, True, True]
-
-
-def test_the_doctor_names_no_test_tool_and_no_lack_for_scripts(tmp_path):
-    entries = [SimpleNamespace(name=name, label=lambda name=name: name) for name in ("shell", "powershell")]
-    ctx = SimpleNamespace(languages=lambda: entries, parts=list)
-    checks = doctor.check_languages(tmp_path, ctx)
-    assert [(c.status, "tests:" in c.detail) for c in checks] == [(doctor.OK, False)] * 2
 
 
 @pytest.mark.parametrize("runner, path, reaches", [

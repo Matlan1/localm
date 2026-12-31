@@ -138,13 +138,13 @@ _COMPOSER = TestTool(
 _SCRIPTS = {"project_files": "scripts have none", "module_files": _NO_MODULES}
 
 _BATS = TestTool(
-    name="bats", labels="bats", covers=(".bats",), programs={"bats": "bats"}, asks="name", counts=True,
+    name="bats", labels="bats", covers=(".bats",), programs={"bats": "bats"}, asks="name", counts=True, by_path=True,
     by_name={"bats": testpicks.bats}, picks=r"-f|--filter(?:-status|-tags)?", without=_SCRIPTS,
 )
 
 # Pester's test files are named by their ending; no tool tests the other PowerShell files.
 _PESTER = TestTool(
-    name="pester", labels="pester", covers=(".ps1",), programs={"invoke-pester": "Invoke-Pester"}, asks="name", counts=True,
+    name="pester", labels="pester", covers=(".ps1",), programs={"invoke-pester": "Invoke-Pester"}, asks="name", counts=True, by_path=True,
     runs=r"(?i)\.tests\.ps1$", only_runs=True, by_name={"pester": testpicks.pester},
     picks=r"-(?:FullNameFilter|TagFilter|Tag|TestName|ExcludeTagFilter)", without=_SCRIPTS,
 )

@@ -49,6 +49,12 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     argument list or a typed command line, runs; None for any other command. Of
     a line joined with ``&&`` the last part counts. What php, ruby and ``bundle exec`` start counts as the program."""
     from .testcalls import INTERPRETERS, _name, started
+    if isinstance(command, (list, tuple)) and len(command) > 1:      # the start lines of LocaLM itself
+        program = _name(str(command[0]))
+        if program == "bash" and _name(str(command[1])) == "bats":
+            return "bats"
+        if program in ("pwsh", "powershell") and any(str(word).startswith("& { param(") and "Invoke-Pester" in str(word) for word in command):
+            return "pester"
     last = command if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1].split()
     return called(started(command or "", INTERPRETERS) if last and _name(str(last[0])) in INTERPRETERS else command)
 
@@ -774,7 +780,10 @@ _PESTER_BROKEN = re.compile(r"^(?:Container failed|BeforeAll \\ AfterAll failed|
                             r"|^ *\[-\] .*\.[Tt]ests\.ps1 failed with:", re.M)
 # What a shell and PowerShell say when bats or Pester is not there.
 _NO_BATS = re.compile(r"(?:^|: )bats: (?:command )?not found$|^'bats' is not recognized", re.M)
-_NO_PESTER = re.compile(r"module 'Pester'[^\n]{0,200}? was not loaded because no valid module file|The term 'Invoke-Pester' is not recognized")
+_NO_PESTER = re.compile(r"module 'Pester'[^\n]{0,200}? was not loaded because no valid module file|The term 'Invoke-Pester' is not recognized"
+                        r"|^Pester was not found\r?$", re.M)
+# What LocaLM's own line says when only an older Pester is there.
+_OLD_PESTER = re.compile(r"^Pester [\d.]+ is too old for LocaLM to start; Pester 5 or newer is needed", re.M)
 
 
 def _bats(text: str) -> tuple[str, str]:
@@ -814,6 +823,8 @@ def _pester(text: str) -> tuple[str, str]:
 
 def _script_failed(program: str, text: str) -> tuple[str, str]:
     """:func:`read_failed` for bats and Pester."""
+    if program == "pester" and (old := _OLD_PESTER.search(text)):
+        return NONE, old.group()
     if (_NO_BATS if program == "bats" else _NO_PESTER).search(text):
         return NONE, f"{'bats' if program == 'bats' else 'Pester'} was not found"
     state, why = _READERS[program](text)

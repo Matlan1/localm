@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""bats and Pester: which files of a project are their tests, and how a run of them is started.
+
+Pester is always given files, as it runs every test file below a folder it is given. bats is given the folders that hold
+test files when all of them are meant, since it takes those of the folder itself."""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path, PurePosixPath
+from typing import Callable, Optional
+
+from .languages.getting import comes_from
+from .testrunners import NotRunnable, TestPlan, _which
+from .toolchains import LanguageContext
+
+_TEST_FILE = {"bats": r"\.bats$", "pester": r"(?i)\.tests\.ps1$"}
+# Where a project keeps a bats of its own.
+_OWN_BATS = ("node_modules/bats/bin/bats", "test/bats/bin/bats", "tests/bats/bin/bats", "bats/bin/bats")
+# The line that runs Pester: it sets exit code and filters, and says in its own words when no Pester 5 is there.
+# It holds no double quote, which Windows PowerShell would lose on the way.
+_PESTER = ("& { param([string[]]$Path, [string[]]$FullNameFilter, [string[]]$Tag, [string[]]$ExcludeTag) "
+           "Import-Module Pester -MinimumVersion 5.0 -ErrorAction SilentlyContinue; "
+           "if (-not (Get-Command New-PesterConfiguration -ErrorAction SilentlyContinue)) { "
+           "$old = Get-Module -ListAvailable Pester | Sort-Object Version -Descending | Select-Object -First 1; "
+           "if ($old) { 'Pester ' + $old.Version + ' is too old for LocaLM to start; Pester 5 or newer is needed' } "
+           "else { 'Pester was not found' }; exit 1 }; "
+           "$c = New-PesterConfiguration; $c.Run.Exit = $true; $c.Run.Path = $Path; "
+           "if ($FullNameFilter) { $c.Filter.FullName = $FullNameFilter }; if ($Tag) { $c.Filter.Tag = $Tag }; "
+           "if ($ExcludeTag) { $c.Filter.ExcludeTag = $ExcludeTag }; Invoke-Pester -Configuration $c }")
+# The characters PowerShell reads as a single quote.
+_QUOTES = re.compile("(['\u2018\u2019\u201a\u201b])")
+# Windows takes about 32,000 characters for a whole command.
+_COMMAND_ROOM = 24_000
+
+
+def vendored(cwd: Path, rel: str) -> bool:
+    """Whether the file *rel* lies in a repository inside the project, or in a bats that the project holds."""
+    folders = (cwd / part for part in PurePosixPath(rel).parents)
+    return any((folder / ".git").exists() or (folder / "bin" / "bats").is_file() for folder in folders if folder != cwd)
+
+
+def test_files(cwd: Path, kind: str, under: str = "") -> list[str]:
+    """The test files of *kind* (``bats``, ``pester``) in *cwd*, or in its folder *under*, relative to *cwd*. Those of
+    packages and of what :func:`vendored` names are left out."""
+    from .session_tests import _test_files
+    inside = f"{under.rstrip('/')}/" if under else ""
+    return [rel for rel in _test_files(cwd)
+            if re.search(_TEST_FILE[kind], rel) and rel.startswith(inside) and not vendored(cwd, rel)]
+
+
+def present(kind: str, cwd: Path) -> bool:
+    """Whether the project in *cwd* has tests of bats or Pester, as *kind* says."""
+    from .php_ruby import _has_files
+    return _has_files(cwd, _TEST_FILE[kind]) and bool(test_files(cwd, kind))
+
+
+def _bats(cwd: Path) -> list[str]:
+    """The command that starts bats: the one the project holds, else the one on PATH, on Windows run by the bash of Git
+    for Windows. Raises :class:`NotRunnable` without them."""
+    missing = NotRunnable("bats was not found." + comes_from("bats"))
+    own = next((str(cwd / place) for place in _OWN_BATS if (cwd / place).is_file()), None)
+    found = own or _which("bats", cwd)
+    if not found:
+        raise missing
+    if sys.platform != "win32":
+        if not own:
+            return [found]
+        if not (bash := _which("bash", cwd)):
+            raise missing
+        return [bash, found]
+    if not own and Path(found).suffix:       # the starter npm puts on PATH
+        found = str(Path(found).parent / "node_modules" / "bats" / "bin" / "bats")
+        if not Path(found).is_file():
+            raise missing
+    git = _which("git", cwd)
+    bash = next((folder / "bin" / "bash.exe" for folder in (Path(git).parents[:3] if git else ())
+                 if (folder / "bin" / "bash.exe").is_file()), None)
+    if bash is None:
+        raise NotRunnable("Git for Windows was not found." + comes_from("git"))
+    return [str(bash), found]
+
+
+def _meant(cwd: Path, kind: str, path: str, shown: str) -> list[str]:
+    """The test files of *kind* that *path* names: the file itself, else those in the folder, all of the project for ""."""
+    if path and (cwd / path).is_file():
+        if not re.search(_TEST_FILE[kind], path):
+            raise NotRunnable(f"{path} is no test file of {shown}.")
+        return [path]
+    if not (files := test_files(cwd, kind, path)):
+        raise NotRunnable(f"{path or 'The project'} holds no test file of {shown}.")
+    return files
+
+
+def bats_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str, picks: tuple[str, ...]) -> TestPlan:
+    command = _bats(cwd)
+    files = _meant(cwd, "bats", path, "bats (*.bats)")
+    if not (path and (cwd / path).is_file()):
+        files = sorted({PurePosixPath(rel).parent.as_posix() for rel in files})
+    return TestPlan(kind, (("test", (*command, *picks, *files)),), timeout=None)
+
+
+def _quoted(word: str) -> str:
+    """*word* as one text of PowerShell."""
+    return "'" + _QUOTES.sub(r"\1\1", word) + "'"
+
+
+def pester_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str, picks: tuple[str, ...]) -> TestPlan:
+    shell = _which("pwsh", cwd) or (_which("powershell", cwd) if sys.platform == "win32" else None)
+    if not shell:
+        raise NotRunnable("PowerShell was not found." + comes_from("pwsh"))
+    files = _meant(cwd, "pester", path, "Pester (*.Tests.ps1)")
+    words = [_PESTER, "-Path", ",".join(_quoted(f"./{rel}") for rel in files)]
+    values: dict[str, list[str]] = {}       # an option of the line -> what stands behind it
+    option = ""
+    for word in picks:
+        if re.fullmatch(r"-[A-Za-z]+", word):
+            option = word
+            values.setdefault(option, [])
+        else:
+            values.setdefault(option, []).append(word)
+    for option, given in values.items():
+        words += [option] if option else []
+        words += [",".join(map(_quoted, given))] if given else []
+    text = " ".join(words)
+    if len(text) > _COMMAND_ROOM:
+        raise NotRunnable("There are too many test files to name in one command. Run a folder or a file of them with path.")
+    return TestPlan(kind, (("test", (shell, "-NoProfile", "-NonInteractive", "-Command", text)),), timeout=None)
+
+
+PLANS: dict[str, Callable] = {"bats": bats_plan, "pester": pester_plan}

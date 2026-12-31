@@ -173,6 +173,12 @@ def _has_dotnet_project(cwd: Path) -> bool:
     return False
 
 
+def _by_path(kind: str):
+    """The module that knows the tests of the *kind* of :data:`BY_PATH`."""
+    from . import php_ruby, script_tests
+    return script_tests if kind in script_tests.PLANS else php_ruby
+
+
 def present_kinds(cwd: Path) -> list[str]:
     """The build-tool kinds whose project files are in *cwd*, in the order of
     ``languages.STARTED``."""
@@ -182,8 +188,7 @@ def present_kinds(cwd: Path) -> list[str]:
         if tool.name == "make":
             return _makefile_target(cwd) is not None
         if tool.by_path:
-            from .php_ruby import present
-            return present(tool.name, cwd)
+            return _by_path(tool.name).present(tool.name, cwd)
         return any((cwd / name).is_file() for name in tool.project_files)
     return [tool.name for tool in languages.STARTED if there(tool)]
 
@@ -732,8 +737,7 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
         if reason:
             raise NotRunnable(reason)
     if kind in BY_PATH:
-        from .php_ruby import PLANS
-        return PLANS[kind](kind, cwd, ctx, "" if path in (".", "./") else path, tuple(picks))
+        return _by_path(kind).PLANS[kind](kind, cwd, ctx, "" if path in (".", "./") else path, tuple(picks))
     if kind not in _PLANS:
         raise ValueError(f"unknown build kind {kind!r}")
     plan = _PLANS[kind](cwd, ctx, subdir)

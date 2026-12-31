@@ -1303,7 +1303,7 @@ class _LoopMixin:
         end, tests = self._run_end, self._session_tests
         return bool(end is not None and self.parent is None and end.end == FINISHED
                     and getattr(end.facts.not_tested, "group", "") == "order"
-                    and tests.start is not None and any(map(tests.is_code, tests.changed()))
+                    and tests.start is not None and tests.needs_run()
                     and self._predone_checks_apply() and not self.run_nothing)
 
     def run_tests_now(self, *, interactive: bool = False) -> str:
@@ -3956,7 +3956,7 @@ class _LoopMixin:
         tests = self._session_tests
         if again := tests.not_again():
             return again
-        if not any(map(tests.is_code, changed)):
+        if not tests.needs_run():
             known = self._verify_unproven or self.says_no() or (reason("checks") if self._checks_refused else "")
             return known if self._last_verify_state == "inconclusive" else ""
         if no := self.says_no():
@@ -4591,7 +4591,7 @@ class _LoopMixin:
         if tests.start is None:
             return None
         tests.look()
-        if not any(map(tests.is_code, tests.changed())):
+        if not tests.needs_run():
             return None
         if getattr(st, "asked_at", None) == self._work_done():
             st.session_tests_settled = True
