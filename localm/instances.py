@@ -794,6 +794,7 @@ def fetch_any_whoami(scheme: str, port: int, timeout: float,
     :func:`fetch_whoami`."""
     import requests
     from localm.bindhost import is_own_address, self_connect_host, url_host
+    from localm.loopback_http import direct
     if bind_host is not None and not isinstance(bind_host, str):
         logger.warning("whoami probe refused: registry entry's host %r is not a "
                        "string; not dialing it", bind_host)
@@ -819,7 +820,7 @@ def fetch_any_whoami(scheme: str, port: int, timeout: float,
         return None
     try:
         r = requests.get(url, timeout=timeout, verify=verify,
-                         allow_redirects=False)
+                         allow_redirects=False, **direct(url))
     except requests.RequestException:
         return None
     if r.status_code != 200:

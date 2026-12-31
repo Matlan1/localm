@@ -443,7 +443,7 @@ def test_cli_unload_all_uses_discovered_instance(cli_runner, monkeypatch):
     captured = {}
 
     def fake_post(url, headers=None, params=None, timeout=None, verify=None,
-                  allow_redirects=True):
+                  allow_redirects=True, proxies=None):
         captured.update(url=url, params=params)
         return _fake_response(payload={"status": "unloaded",
                                        "unloaded_models": ["model-a", "model-b"]})
@@ -466,7 +466,7 @@ def test_cli_unload_targeted_passes_model_param(cli_runner, monkeypatch):
     captured = {}
 
     def fake_post(url, headers=None, params=None, timeout=None, verify=None,
-                  allow_redirects=True):
+                  allow_redirects=True, proxies=None):
         captured.update(params=params)
         return _fake_response(payload={"status": "unloaded",
                                        "unloaded_models": ["model-a"]})
@@ -489,7 +489,7 @@ def test_cli_unload_targeted_noop_reports_honestly_not_as_success(cli_runner, mo
     monkeypatch.setattr("localm.instances.find_attachable", lambda home, root: fake_entry)
 
     def fake_post(url, headers=None, params=None, timeout=None, verify=None,
-                  allow_redirects=True):
+                  allow_redirects=True, proxies=None):
         return _fake_response(payload={"status": "already_unloaded", "model": "model-a"})
 
     with patch("requests.post", side_effect=fake_post), \

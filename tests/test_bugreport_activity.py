@@ -102,7 +102,7 @@ def test_the_config_route_asks_at_once():
 
     from localm.inference.routes import config
     source = inspect.getsource(config)
-    assert (source.index("update_config, lambda cfg") < source.index("activity.recheck()")
+    assert (source.index("update_config, _apply") < source.index("activity.recheck()")
             < source.index("set_credentials, cred_updates"))
 
 

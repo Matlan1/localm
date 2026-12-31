@@ -167,15 +167,16 @@ def test_an_address_of_this_machines_own_network_card_bypasses_the_proxy(monkeyp
     without the environment's proxy, the same as loopback; any other host keeps it."""
     import ipaddress
 
-    from localm import bindhost, selfclient
+    from localm import bindhost
     monkeypatch.setattr(bindhost, "_interface_addresses",
                         lambda: frozenset({ipaddress.ip_address("192.0.2.5")}))
-    off = {"http": None, "https": None, "all": None}
-    assert selfclient._proxies("http://192.0.2.5:8080/v1/server/restart") == off
-    assert selfclient._proxies("http://[::1]:8080/") == off
-    assert selfclient._proxies("http://localhost:8080/") == off
-    assert selfclient._proxies("http://198.51.100.7:8080/") is None
-    assert selfclient._proxies("http://localhost.example:8080/") is None
+    from localm.loopback_http import direct
+    off = {"proxies": {"http": None, "https": None, "all": None}}
+    assert direct("http://192.0.2.5:8080/v1/server/restart") == off
+    assert direct("http://[::1]:8080/") == off
+    assert direct("http://localhost:8080/") == off
+    assert direct("http://198.51.100.7:8080/") == {}
+    assert direct("http://localhost.example:8080/") == {}
 
 
 def test_a_request_to_this_machines_own_server_never_goes_through_a_proxy(monkeypatch):
@@ -230,8 +231,9 @@ def test_a_request_to_this_machines_own_server_never_goes_through_a_proxy(monkey
         server.shutdown()
         server.server_close()
     assert ("POST", "/v1/server/restart") in asked
+    from localm.loopback_http import direct
     for url in ("http://127.0.0.1:1/", "http://[::1]:1/", "https://localhost/",
                 "http://127.5.6.7/"):
-        assert selfclient._proxies(url) == {"http": None, "https": None, "all": None}
-    assert selfclient._proxies("http://192.0.2.5:8/") is None
-    assert selfclient._proxies("http://localhost.example/") is None
+        assert direct(url) == {"proxies": {"http": None, "https": None, "all": None}}
+    assert direct("http://192.0.2.5:8/") == {}
+    assert direct("http://localhost.example/") == {}

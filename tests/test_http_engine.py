@@ -28,7 +28,7 @@ def test_chat_stream_yields_tokens(monkeypatch):
     captured = {}
 
     def fake_post(url, json=None, headers=None, stream=None, timeout=None,
-                  allow_redirects=True):
+                  allow_redirects=True, proxies=None):
         captured.update(url=url, json=json, headers=headers)
         return _sse("Hel", "lo", " world")
 
@@ -232,7 +232,7 @@ def test_context_capacity_follows_the_server(monkeypatch):
     calls = []
     ceilings = iter([8192, 196608])
 
-    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True, proxies=None):
         calls.append((url, headers))
         r = MagicMock()
         r.status_code = 200
@@ -301,7 +301,7 @@ def test_refresh_asks_the_server_to_recompute_the_ceiling(monkeypatch):
     eng = HttpEngine("http://x/v1", token="t", model="m")
     urls = []
 
-    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True, proxies=None):
         urls.append(url)
         r = MagicMock()
         r.status_code = 200

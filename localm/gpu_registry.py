@@ -194,6 +194,7 @@ def _get_status(scheme: str, port: int, timeout: float, dial: str,
     bearer credential when given."""
     import requests
     from localm.bindhost import url_host
+    from localm.loopback_http import direct
     url = f"{scheme}://{url_host(dial)}:{int(port)}{STATUS_PATH}"
     try:
         from localm.tls import requests_verify
@@ -205,7 +206,7 @@ def _get_status(scheme: str, port: int, timeout: float, dial: str,
     headers = {"Authorization": f"Bearer {token}"} if token else None
     try:
         r = requests.get(url, timeout=timeout, verify=verify, allow_redirects=False,
-                         headers=headers)
+                         headers=headers, **direct(url))
     except requests.RequestException:
         return None
     return _status_object(r)
@@ -425,6 +426,7 @@ def _post_json(url: str, body: dict, timeout: float):
     """POST *body* as JSON to a loopback *url*; the response, or None on a
     transport error."""
     import requests
+    from localm.loopback_http import direct
     try:
         from localm.tls import requests_verify
         verify = requests_verify(url)
@@ -434,7 +436,7 @@ def _post_json(url: str, body: dict, timeout: float):
         return None
     try:
         return requests.post(url, json=body, timeout=timeout, verify=verify,
-                             allow_redirects=False)
+                             allow_redirects=False, **direct(url))
     except requests.RequestException as e:
         logger.debug("gpu_registry: POST %s failed: %s", url, e)
         return None

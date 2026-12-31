@@ -316,6 +316,7 @@ def _mount_remote_gui(entry: dict) -> str | None:
     # answer on the IPv4 loopback, and this call is what turns a headless
     # server into a GUI one.
     from localm.bindhost import self_connect_host, url_host
+    from localm.loopback_http import direct
     url = (f"{scheme}://{url_host(self_connect_host(entry.get('host')))}"
            f":{port}/v1/surfaces/gui")
     try:
@@ -325,7 +326,7 @@ def _mount_remote_gui(entry: dict) -> str | None:
         return f"could not determine TLS verification ({type(e).__name__})"
     try:
         r = requests.post(url, headers={"Authorization": f"Bearer {token}"},
-                          timeout=5, verify=verify)
+                          timeout=5, verify=verify, **direct(url))
     except requests.RequestException as e:
         return f"it did not answer ({type(e).__name__})"
     if r.status_code == 200:
@@ -449,11 +450,12 @@ def _running_session_modes(existing: dict) -> dict:
     from localm import tls
     from localm.auth import resolve_bearer_headers
     from localm.jsonreply import response_json
+    from localm.loopback_http import direct
     url = f"{_existing_base_url(existing)}/config"
     try:
         r = requests.get(url, headers=resolve_bearer_headers(existing.get("token")),
                          timeout=5, allow_redirects=False,
-                         verify=tls.requests_verify(url))
+                         verify=tls.requests_verify(url), **direct(url))
         if r.status_code != 200:
             return {}
         body = response_json(r)
@@ -1236,8 +1238,7 @@ def _held_by_localm(port: int, host: str) -> bool:
     for scheme in ("https", "http"):
         url = f"{scheme}://{url_host(self_connect_host(host))}:{port}/whoami"
         try:
-            reply = local_request("GET", url, timeout=0.7, verify=False,
-                                  proxies={"http": None, "https": None, "all": None})
+            reply = local_request("GET", url, timeout=0.7, verify=False)
             if reply.status_code == 200 and reply.json().get("app") == APP_NAME:
                 return True
         except (requests.RequestException, ValueError, AttributeError, RecursionError):

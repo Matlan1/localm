@@ -883,7 +883,7 @@ class TestAPeerRoutedModelIsNotSkipped:
                 return iter([b'{"model": "big", "choices": []}'])
 
         def fake_post(url, data=None, headers=None, stream=None, timeout=None,
-                      verify=None, allow_redirects=None):
+                      verify=None, allow_redirects=None, proxies=None):
             sent.append(json.loads(data))
             return Resp()
 

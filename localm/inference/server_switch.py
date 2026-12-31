@@ -50,6 +50,7 @@ def switch_server_model(base_url: str, token: Optional[str],
 
     from localm import tls
     from localm.jsonreply import response_json
+    from localm.loopback_http import direct
     from localm.model_source_credentials import header_key
     url = f"{base_url.rstrip('/')}/models/load"
     try:
@@ -59,7 +60,7 @@ def switch_server_model(base_url: str, token: Optional[str],
     try:
         resp = requests.post(url, json={"model": model}, headers=headers,
                              timeout=SWITCH_TIMEOUT_S, allow_redirects=False,
-                             verify=tls.requests_verify(url))
+                             verify=tls.requests_verify(url), **direct(url))
     except requests.RequestException as e:
         return None, f"it could not be reached: {e}"
     try:
