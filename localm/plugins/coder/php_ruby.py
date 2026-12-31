@@ -6,16 +6,24 @@ Each program is started as the script it is, by php or ruby, with the packages t
 
 from __future__ import annotations
 
+import atexit
 import json
 import re
+import shutil
 import sys
+import tempfile
 from fnmatch import fnmatch
+from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path
+from posixpath import normpath
+from textwrap import dedent
 from typing import Callable, Iterable, Optional
 
 from . import languages
 from .data_guard import local_path, walk_near
 from .languages.getting import comes_from
+from .marks import without
 from .testrunners import NotRunnable, TestPlan, _read, _which
 from .toolchains import LanguageContext
 
@@ -155,7 +163,8 @@ _GEMS = {"rubocop": "rubocop", "standardrb": "standard"}
 def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Optional[list[str]]:
     """What starts the linter *program* of PHP or Ruby in *cwd*: from the packages of the project, a gem the Gemfile does not name
     from those installed for ruby. None when it is not there, as far as that shows without a start. On Windows RuboCop asks for
-    the line ends of Windows by itself: that rule is left out unless the settings of the project name it."""
+    the line ends of Windows by itself: that rule is left out unless the settings of the project name it. Raises
+    :class:`NotRunnable` for settings with which it does more than look (:func:`_check_rubocop`)."""
     gem = _GEMS.get(program)
     try:
         exe = _exe(cwd, ctx, "ruby" if gem else "php", "")
@@ -164,38 +173,102 @@ def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Opt
         return None
     if not gem:
         return [exe, found] if found else None
+    _check_rubocop(cwd)
     named = any(re.search(rf"(?<![\w-]){gem}(?![\w-])", _read(cwd / name)) for name in (*_GEMFILES, "Gemfile.lock", "gems.locked"))
     own = any("Layout/EndOfLine" in _read(cwd / name) for name in (".rubocop.yml", ".standard.yml"))
     return [*([exe, _START, gem, program] if named else [exe, "-S", program]), *(["--except", "Layout/EndOfLine"] if sys.platform == "win32" and not own else [])]
 
 
-# How the settings of a linter of PHP name the files and folders it looks at.
-_LOOKS_AT = {"phpstan": (r"^[ \t]*paths:[ \t]*\[([^\]]*)\]", r"^[ \t]*paths:[ \t]*\n((?:[ \t]*-[^\n]*\n?)+)"), "phpcs": (r"<file>([^<]+)",), "psalm": (r"\bname=[\"']([^\"']+)",)}
+def _listed(text: str, key: str, inside: str = "") -> list[str]:
+    """The values of *key* in the YAML or NEON *text*, at the top or in its part *inside*, without comments and quotes."""
+    lines = [line for line in (re.sub(r"(?:^|(?<=\s))#.*", "", line).expandtabs(4).rstrip() for line in text.splitlines()) if line]
+    if inside:
+        lines = lines[lines.index(f"{inside}:") + 1:] if f"{inside}:" in lines else []
+        lines = dedent("\n".join(takewhile(lambda line: line[0] == " ", lines))).splitlines()
+    at = next((at for at, line in enumerate(lines) if re.match(rf"{key}\s*:", line)), len(lines))
+    first, below = "".join(lines[at:at + 1]).partition(":")[2].strip(), lines[at + 1:]
+    if first.startswith("["):
+        values = " ".join([first, *below]).partition("]")[0][1:].split(",")
+    else:
+        values = [first] if first else [line.strip()[1:] for line in takewhile(lambda line: line.lstrip()[:1] == "-", below)]
+    return [value.strip(" '\"") for value in values if value.strip()]
 
 
-def left_out(cwd: Path, program: str, file: str) -> bool:
-    """Whether the settings of the linter *program* of PHP in *cwd* leave the *file* out: they name what it looks at and not
-    this file, or Pint's settings exclude it."""
-    linter = next(one for one in languages.LINTERS if one.name == program)
-    text = next(filter(None, (_read(cwd / name) for name in linter.files)), "")
+# Options in a file .rubocop with which RuboCop writes files or starts a server; letters behind one dash can stand together.
+_WRITES = re.compile(r"-[^-cfrsCo]*[aAxo]\S*|--(?:auto-?correct(?:-all)?|safe-auto-correct|fix-layout|disable-uncorrectable|out|auto-gen-config"
+                     r"|regenerate-todo|(?:re)?(?:start-)?server)")
+
+
+def _check_rubocop(cwd: Path) -> None:
+    """Raises :class:`NotRunnable` when the settings of RuboCop in *cwd* have it write files, start a server or download other settings."""
+    if any(_WRITES.fullmatch(word.partition("=")[0]) for word in _read(cwd / ".rubocop").split()):
+        raise NotRunnable("its settings have it write files or start a server")
+    left, seen = [cwd / ".rubocop.yml", cwd / ".standard.yml"], set()
+    while left:
+        if (file := left.pop()) in seen:
+            continue
+        seen.add(file)
+        for name in (value for key in ("inherit_from", "extend_config") for value in _listed(_read(file), key)):
+            if re.match(r"https?://", name):
+                raise NotRunnable(f"it would have to download its settings from {name}")
+            left += [file.parent / name] if local_path(name, str(file.parent)) is not None else []
+
+
+@lru_cache
+def _cache_folder(cwd: Path) -> Path:
+    """A folder outside of the project *cwd* that is gone when this process ends."""
+    folder = Path(tempfile.mkdtemp(prefix="localm-phpstan-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
+
+def _settings_file(cwd: Path, program: str) -> Path:
+    files = [cwd / name for name in next(one for one in languages.LINTERS if one.name == program).files]
+    return next((file for file in files if file.is_file()), files[0])
+
+
+def phpstan_settings(cwd: Path) -> str:
+    """The option with which PHPStan keeps its cache out of the project *cwd*, "" when its settings name no folder for it."""
+    own = _settings_file(cwd, "phpstan")
+    if not _listed(_read(own), "tmpDir", "parameters"):
+        return ""
+    made = _cache_folder(cwd) / "phpstan.neon"
+    made.write_text(f"includes:\n    - {json.dumps(own.resolve().as_posix())}\nparameters:\n    tmpDir: {json.dumps(made.parent.as_posix())}\n", encoding="utf-8")
+    return f"--configuration={made}"
+
+
+# What Pint leaves out by itself, unless it is given the file by its name.
+_PINT_FOLDERS = ("bootstrap/cache", "build", "node_modules", "storage")
+_PINT_FILES = ("_ide_helper*.php", ".phpstorm.meta.php")
+
+
+def left_out(cwd: Path, program: str, file: str) -> str:
+    """Why the linter *program* of PHP is not asked about the *file* in *cwd*: its settings name what it looks at and not this file,
+    or it excludes it. "" when it is asked, also when the settings name a place that is not clear."""
+    text, name = _read(_settings_file(cwd, program)), Path(file).name
 
     def among(places: Iterable[str]) -> bool:
-        named = [re.sub(r"^%\w+%/", "", place.strip(" \t\r\n'\"").replace("\\", "/")).removeprefix("./").rstrip("/") for place in places]
-        return any(place in ("", ".") or fnmatch(file, place) or fnmatch(file, f"{place}/*") for place in named)
+        named = [normpath(re.sub(r"^%currentWorkingDirectory%/?", "./", place.strip().replace("\\", "/"))) for place in places]
+        return any(place.startswith(("..", "/", "%")) or place == "." or fnmatch(file, place) or fnmatch(file, f"{place}/*") for place in named)
 
     if program == "pint":
         try:
             settings = json.loads(text)
         except (ValueError, RecursionError):
-            return False
+            settings = None
         lists = {key: [str(one) for one in value] for key, value in settings.items() if isinstance(value, list)} if isinstance(settings, dict) else {}
-        return among(lists.get("exclude", ())) or among(lists.get("notPath", ())) or any(fnmatch(Path(file).name, name) for name in lists.get("notName", ()))
-    if program == "psalm":
-        text = text.partition("<projectFiles")[2].partition("</projectFiles>")[0].partition("<ignoreFiles")[0]
-    found = [held for pattern in _LOOKS_AT.get(program, ()) for held in re.findall(pattern, text, re.M)]
+        out = among((*_PINT_FOLDERS, *lists.get("exclude", ()), *lists.get("notPath", ()))) or any(
+            fnmatch(name, one) for one in (*_PINT_FILES, *lists.get("notName", ())))
+        return "the settings of the project leave it out" if out else "it is a template" if name.endswith(".blade.php") else ""
+    text = without(text, "<!--", "-->") if program != "phpstan" else text
     if program == "phpstan":
-        found = [re.sub(r"^\s*-", "", part) for held in found for part in re.split(r"[,\n]", held) if part.strip()]
-    return bool(found) and not among(found)
+        found = [f"{Path(other).parent.as_posix()}/{place}" if other else place for other in ("", *_listed(text, "includes"))
+                 if not other or local_path(other, str(cwd)) is not None for place in _listed(_read(cwd / other) if other else text, "paths", "parameters")]
+    elif program == "psalm":
+        found = re.findall(r"\bname=[\"']([^\"']+)", text.partition("<projectFiles")[2].partition("</projectFiles>")[0].partition("<ignoreFiles")[0])
+    else:
+        found = re.findall(r"<file>([^<]+)", text)
+    return "the settings of the project leave it out" if found and not among(found) and program != "php-cs-fixer" else ""
 
 
 PLANS: dict[str, Callable] = {"pest": php_plan, "phpunit": php_plan, "composer": php_plan, "rspec": ruby_plan, "minitest": ruby_plan}

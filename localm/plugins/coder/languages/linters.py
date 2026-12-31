@@ -10,9 +10,6 @@ from .testtools import _CARGO_ENV, _GO_ENV, _JS_ENV, _LOCKS, _RUBY_ENV
 _JS = ("javascript", "typescript")
 _PY = ("python",)
 _PHP, _RUBY = ("php",), ("ruby",)
-# Options in a file .rubocop with which RuboCop writes files or starts a server.
-_RUBOCOP_WRITES = ((r"(?:^|(?<=\s))(?:-[aAxo]|--(?:auto-?correct\S*|safe-auto-?correct|fix-layout|disable-uncorrectable|out|auto-gen-config|regenerate-todo|server))(?=[\s=]|$)",
-                    "its settings have it write files or start a server"),)
 _CODE = ("js", "mjs", "cjs", "ts", "mts", "cts")
 _RC = ("", ".json", ".yml", ".yaml", ".js", ".cjs")
 _BIOME = ("biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc")
@@ -145,7 +142,7 @@ LINTERS = (
     Linter("clang-tidy", ("c", "cpp"), "clang-tidy", ("--quiet", "-p", "{database}"), (".clang-tidy",), over="each", warns=True, reads=(".clang-tidy",),
            unless=((WRITTEN_BY_CLANG + r"|[\s'\"\[,]-M(?:[DFJ]|MD)", "its settings have it write a file"),),
            idle=r"^Error parsing \S.*\.clang-tidy", stops=r"\[clang-diagnostic-error\]$"),
-    Linter("phpstan", _PHP, "vendor", ("analyse", "--no-progress", "--error-format=raw", "--memory-limit=-1"),
+    Linter("phpstan", _PHP, "vendor", ("analyse", "{settings}", "--no-progress", "--error-format=raw", "--memory-limit=-1"),
            ("phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"), stops=r":Syntax error, ", idle=r"^Unexpected item '",
            finding=(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):(?P<rest>\S.+)$",)),
     Linter("psalm", _PHP, "vendor", ("--no-progress", "--no-cache"), ("psalm.xml", "psalm.xml.dist"),
@@ -156,11 +153,11 @@ LINTERS = (
            idle=r"^PHP (?:Parse|Fatal) error: |\bcontain unknown fixers: ", stops=r"^Files that were not fixed due to errors",
            finding=(r"^ +\d+\) (?P<file>(?![/\\]|[A-Za-z]:)\S.*\.\w+)$",)),
     Linter("phpcs", _PHP, "vendor", ("-q", "--no-cache", "--report=emacs"), ("phpcs.xml", ".phpcs.xml", "phpcs.xml.dist", ".phpcs.xml.dist"),
-           unless=((r"<arg\s[^<>]*\bname=[\"']report-", "its settings have it write a report into a file"),)),
+           unless=((r"<arg\s[^<>]*\bname=[\"']report-(?!width\b)", "its settings have it write a report into a file"),)),
     Linter("pint", _PHP, "vendor", ("--test",), ("pint.json",), env={"COLUMNS": "500"}, stops=r"^ *! \S.*\bParse error: ",
            count=r"^ *(?:PASS|FAIL) +\.+ (?P<count>\d+) files?", finding=(r"^ *\u2a2f (?P<file>\S.*?\.php) ++(?P<rest>\S.*?) *$",)),
     Linter("rubocop", _RUBY, "gem", ("--force-exclusion", "--cache", "false", "--format", "emacs", "--format", "simple"), (".rubocop.yml",),
-           reads=(".rubocop",), env={"RUBOCOP_OPTS": "", **dict(_RUBY_ENV)}, unless=_RUBOCOP_WRITES, puts_back=_LOCKS,
+           env={"RUBOCOP_OPTS": "", **dict(_RUBY_ENV)}, puts_back=_LOCKS,
            count=r"^(?P<count>\d+) files? inspected", stops=r": Lint/Syntax: "),
     Linter("standardrb", _RUBY, "gem", ("--no-fix", "--force-exclusion", "--format", "emacs", "--format", "simple"), (".standard.yml",), env=dict(_RUBY_ENV),
            puts_back=_LOCKS, count=r"^(?P<count>\d+) files? inspected", stops=r": Lint/Syntax: "),

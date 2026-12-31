@@ -1481,13 +1481,59 @@ def test_the_line_ends_of_this_computer_are_no_rule_of_the_project(tmp_path, mon
     assert php_ruby.linter_start(tmp_path, None, "rubocop") == ["/bin/ruby", "-S", "rubocop", *(["--except", "Layout/EndOfLine"] if left_out else [])]
 
 
-@pytest.mark.parametrize("options", ["--autocorrect", "-A\n", "--format progress --out x.txt", "--auto-correct-all", "--server"])
+@pytest.mark.parametrize("options", ["--autocorrect", "-A\n", "--format progress --out x.txt", "--auto-correct-all", "--server", "-aD", "-DA", "--start-server"])
 def test_rubocop_with_options_that_write_is_not_started(bench, options):
     file, _ = _case(bench, "rubocop", 1)
     bench.write({".rubocop": options})
     assert "its settings have it write files or start a server" in bench.lint(file).notes[0] and not bench.started
-    bench.write({".rubocop": "--display-cop-names\n--parallel"})
+    bench.write({".rubocop": "--display-cop-names -fsimple\n--parallel --no-server", ".rubocop.yml": "# Run with -a to correct.\nMy/Cop:\n  Reference:\n    - https://example.org/x\n"})
     assert bench.lint(file).state == "clean"
+
+
+@pytest.mark.parametrize("files", [
+    {".rubocop.yml": "inherit_from: https://example.org/a.yml\n"}, {".rubocop.yml": "inherit_from:\n  - base.yml\n  - 'http://example.org/a.yml'\n"},
+    {".rubocop.yml": "inherit_from: [conf/base.yml]\n", "conf/base.yml": "inherit_from: more.yml\n", "conf/more.yml": "inherit_from: https://example.org/a.yml\n"}])
+def test_rubocop_with_settings_from_the_network_is_not_started(bench, files):
+    file, _ = _case(bench, "rubocop", 1)
+    bench.write(files)
+    assert "it would have to download its settings from http" in bench.lint(file).notes[0] and not bench.started
+
+
+def test_settings_that_name_each_other_are_read_once(bench):
+    file, _ = _case(bench, "rubocop", 1)
+    bench.write({".rubocop.yml": "inherit_from: a.yml\n", "a.yml": "inherit_from: .rubocop.yml\n"})
+    assert bench.lint(file).state == "clean"
+
+
+@pytest.mark.parametrize("settings, moved", [("parameters:\n    tmpDir: var/phpstan # cache\n    paths: [src]\n", True), ("parameters:\n    level: 5\n", False)])
+def test_the_cache_of_phpstan_stays_out_of_the_project(bench, settings, moved):
+    file, _ = _case(bench, "phpstan", 1)
+    bench.write({"phpstan.neon": settings})
+    bench.lint(file)
+    given = [Path(word.partition("=")[2]) for word in bench.started[0][0] if word.startswith("--configuration=")]
+    assert bool(given) is moved
+    if moved:
+        text = given[0].read_text(encoding="utf-8")
+        assert (bench.folder / "phpstan.neon").resolve().as_posix() in text and f'tmpDir: "{given[0].parent.as_posix()}"' in text
+        assert not given[0].is_relative_to(bench.folder)
+
+
+@pytest.mark.parametrize("name, arg, started", [("report-width", "120", True), ("report-file", "r.txt", False), ("report-full", "r.txt", False)])
+@pytest.mark.parametrize("comment", [False, True])
+def test_which_reports_of_phpcs_go_into_a_file(bench, name, arg, started, comment):
+    file, _ = _case(bench, "phpcs", 1)
+    line = f'<arg name="{name}" value="{arg}"/>'
+    bench.write({"phpcs.xml.dist": f"<ruleset>{f'<!-- {line} -->' if comment else line}</ruleset>"})
+    bench.lint(file)
+    assert bool(bench.started) is (started or comment)
+
+
+@pytest.mark.parametrize("name, why", [("storage/x.php", "the settings of the project leave it out"), ("_ide_helper_models.php", "the settings of the project leave it out"),
+                                       ("resources/a.blade.php", "it is a template")])
+def test_what_pint_leaves_out_by_itself(bench, name, why):
+    _case(bench, "pint", 1)
+    bench.write({name: "x\n"})
+    assert bench.lint(name).notes == [f"pint did not check {name}: {why}"] and not bench.started
 
 
 def test_phpcs_with_a_report_in_a_file_is_not_started(bench):
@@ -1506,14 +1552,18 @@ def test_a_file_the_settings_leave_out_is_not_clean(bench, name, text):
 
 @pytest.mark.parametrize("name, settings, inside", [
     ("phpstan", "parameters:\n    level: 5\n    paths:\n        - src/\n        - other/One.php\n    tmpDir: x\n", False), ("phpstan", "parameters:\n  paths: [src, 'other']\n", True),
-    ("phpstan", "parameters:\n  paths:\n    - %currentWorkingDirectory%/other\n", True), ("phpstan", "parameters:\n  level: 5\n", True), ("phpstan", "parameters:\n  paths:\n    - .\n", True),
+    ("phpstan", "parameters:\n  paths:\n    - %currentWorkingDirectory%/other\n", True), ("phpstan", "parameters:\n    paths:\n        - src # code\n        # more\n\n        - other # x\n", True),
+    ("phpstan", "parameters:\n\tpaths:\n\t\t- src # code\n\tlevel: 5\n", False), ("phpstan", "parameters:\n    ignoreErrors:\n        -\n            paths:\n                - src/B.php\n", True),
+    ("phpstan", "includes:\n    - conf/base.neon\nparameters:\n    paths: [src]\n", True), ("phpstan", "includes: [vendor/none.neon]\nparameters:\n    paths: [src]\n", False),
+    ("phpstan", "parameters:\n    paths:\n        - %rootDir%/../../../src\n", True), ("phpstan", "parameters:\n    paths: [%currentWorkingDirectory%]\n", True),
+    ("phpcs", "<ruleset><!-- <file>src</file> --></ruleset>", True), ("phpstan", "parameters:\n  level: 5\n", True), ("phpstan", "parameters:\n  paths:\n    - .\n", True),
     ("phpcs", "<ruleset><file>src</file><file>./app/</file></ruleset>", False), ("phpcs", "<ruleset><file>.</file></ruleset>", True), ("phpcs", "<ruleset/>", True),
     ("psalm", '<psalm><projectFiles><directory name="src"/><ignoreFiles><directory name="other"/></ignoreFiles></projectFiles></psalm>', False),
     ("psalm", '<psalm><projectFiles><directory name="src"/><file name="other/A.php"/></projectFiles></psalm>', True),
     ("pint", '{"exclude": ["other"]}', False), ("pint", '{"notName": ["A.*"]}', False), ("pint", '{"notPath": ["other/A.php"]}', False), ("pint", '{"exclude": ["build"], "preset": "psr12"}', True), ("pint", "{", True)])
 def test_a_file_outside_of_what_the_settings_name_is_left_out(bench, name, settings, inside):
     _case(bench, name, 1)
-    bench.write({next(iter(_CASES[name][0])): settings, "other/A.php": "x\n"})
+    bench.write({next(iter(_CASES[name][0])): settings, "other/A.php": "x\n", "conf/base.neon": "parameters:\n    paths: [../other]\n"})
     run = bench.lint("other/A.php")
     assert bool(bench.started) is inside and (inside or run.notes == [f"{name} did not check other/A.php: the settings of the project leave it out"])
 

@@ -127,7 +127,7 @@ class LintRun:
 def _bare(path: Path) -> str:
     """The text of the settings file *path*, that of a build file without its comments."""
     text = _read(path)
-    if path.suffix == ".xml" or path.suffix.endswith("proj"):
+    if path.name.endswith((".xml", ".xml.dist", "proj")):
         return without(text, "<!--", "-->")
     return without_comments(text, IN_LINE) if ".gradle" in path.name else text
 
@@ -386,9 +386,11 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     """*argv* with its ``{words}`` filled in: the first of the *files*, the edition of its Rust crate, the id of the
     execution that sets up Maven's checkstyle, where Go takes modules from, the options with which golangci-lint prints
     its report and writes none, patterns of the *files* for Spotless, the option that keeps Black from the cache its
-    settings name, and the folder of ``compile_commands.json``."""
+    settings name, the one that keeps that of PHPStan out of the project, and the folder of ``compile_commands.json``."""
     file = files[0]
     def value(word: re.Match) -> str:
+        if word.group(1) == "settings":
+            return php_ruby.phpstan_settings(cwd)
         if word.group(1) == "refs":         # a tsconfig.json that only names other projects is checked with those
             return "-b" if re.search(r'"references"\s*:', _read(cwd / "tsconfig.json")) else ""
         if word.group(1) == "build":
@@ -427,7 +429,7 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
             raise NotRunnable("compile_commands.json has it write a file")
         return str(found[0].parent)
     return [part.replace("{file}", file) for arg in argv for part in re.sub(
-        r"\{(refs|build|edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
+        r"\{(settings|refs|build|edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
 
 
 def _pattern(name: str) -> str:
@@ -875,10 +877,10 @@ def run_lint(cwd: Path, files: list[str],
     for name in linters:
         linter, stopped = _BY_NAME[name], False
         mine = sorted({Path(f).as_posix() for f in (files if only is None else only[name]) if _concerns(cwd, linter, f)})
-        if linter.start == "vendor" and (out := [file for file in mine if php_ruby.left_out(cwd, name, file)]):
+        if linter.start == "vendor" and (out := {file: why for file in mine if (why := php_ruby.left_out(cwd, name, file))}):
             mine = [file for file in mine if file not in out]
-            why = "the settings of the project leave it out"
-            run.notes.append(Said(f"{name} did not check {', '.join(out)}: {why}", code="lint_skipped", name=name, files=", ".join(out), why=why))
+            run.notes += [Said(f"{name} did not check {', '.join(those)}: {why}", code="lint_skipped", name=name, files=", ".join(those), why=why)
+                          for why, those in grouped([*out], out.__getitem__).items()]
         if not mine or compiled and linter.compiles == "build":
             continue
         if name in watch.barred:
