@@ -40,7 +40,7 @@ const mayAdd = (coll) => ["all", "add"].includes(caps.knowledge) && coll.may_wri
 const mayChange = (what, coll) => mayChangeAll(coll) || (mayAdd(coll) && what.own === true);
 
 // Which call of refreshKnowledgePage() is the latest. An earlier one that is still
-// waiting for its answers draws nothing.
+// waiting for its answers draws no list.
 let listTurn = 0;
 
 export async function refreshKnowledgePage() {
