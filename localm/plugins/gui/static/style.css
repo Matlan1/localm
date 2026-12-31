@@ -3081,6 +3081,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .modal-head button:hover { color: var(--red); }
 .modal-body { padding: 14px 16px; overflow-y: auto; font-size: 13px; }
 .modal-body .modal-message { white-space: pre-line; }
+.modal-body .modal-message + .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 /* A remote image the proxy refused (helpers.js showBlockedImage). Reads as a
    deliberate note, not a broken image. */
 .img-blocked {

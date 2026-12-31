@@ -47,10 +47,10 @@ def kb(tmp_path, monkeypatch):
             return self.client.request(method, f"/api/rag/collections{at}", json=body or None,
                                        headers={"Authorization": f"Bearer {keys[who]}"})
 
-        def upload(self, who, name, text, coll="kb"):
+        def upload(self, who, name, text, coll="kb", same_name="replace"):
             """The status, or the lines of the job."""
             content = base64.b64encode(text.encode()).decode()
-            r = self.ask(who, "POST", f"/{coll}/upload", embed=False,
+            r = self.ask(who, "POST", f"/{coll}/upload", embed=False, same_name=same_name,
                          files=[{"filename": name, "content_b64": content}])
             if r.status_code != 200:
                 return r.status_code

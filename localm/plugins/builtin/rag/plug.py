@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 import time
@@ -160,6 +161,11 @@ class RagUploadRequest(BaseModel):
     # Also add the files inside an uploaded archive that look like keys, passwords
     # or certificates. Owner only: any other key's upload goes in whole.
     key_files: bool = False
+    # What to do with a file whose name a document with another text has: "replace" that
+    # text, or "keep" both. None: ask (409).
+    same_name: Literal["replace", "keep"] | None = None
+    # The ``seen`` of that 409: "replace" is asked again when these documents changed since.
+    seen: str | None = None
 
 
 class EmbeddingModelRequest(BaseModel):
@@ -1212,6 +1218,20 @@ async def rag_delete(name: str, request: Request):
     return {"status": "deleted", "name": name}
 
 
+def _same_name_question(conflicts: dict, req) -> Optional[dict]:
+    """The 409 body that asks what becomes of the documents *conflicts*
+    (``Collection.upload_conflicts``), None when *req* has answered it."""
+    seen = hashlib.sha256(repr(sorted(conflicts.items())).encode("utf-8", "replace")).hexdigest()[:16]
+    if not conflicts or req.same_name == "keep" or req.same_name and req.seen in (None, seen):
+        return None
+    names = sorted(key.removeprefix("upload:") for key in conflicts)
+    return {"needs_confirm": True, "reason": "same_name", "names": names, "seen": seen, "detail": (
+        f"This collection holds another text under the same name: {', '.join(names[:5])}"
+        + (f" and {len(names) - 5} more" if len(names) > 5 else "") + ". LocaLM does not keep "
+        'uploaded files. Send "same_name": "replace" to delete the earlier text, or "keep" to '
+        "save the new file beside it under a name with a number.")}
+
+
 def _refuse_reindex(req, who: dict) -> None:
     """403 for ``reindex`` from a key that may change only what it added."""
     if req.reindex and who["limited"]:
@@ -1444,6 +1464,12 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         except Exception as exc:
             raise HTTPException(400, f"content_b64 is not valid base64: {item.filename}") from exc
         uploads.append({"filename": item.filename, "data": data})
+    conflicts = await asyncio.get_running_loop().run_in_executor(
+        get_plugin_executor(), lambda: coll.upload_conflicts(uploads, **who))
+    question = _same_name_question(conflicts, req)
+    if question is not None:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content=question)
     # The whole request is already decoded here, so the job reports a real
     # denominator from its first event. add_uploads has no per-file progress signal,
     # so this is a single t=0 report of the total.
@@ -1472,7 +1498,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job, coll)),
                 force=req.reindex, allow_vector_loss=req.confirm,
                 owner=owner, key_files=req.key_files, on_progress=_job_progress(job, coll),
-                **who)
+                may_replace=conflicts if req.same_name == "replace" else {}, **who)
         except (ValueError, CollectionLockedError) as e:
             # A dimension change, or another process still writing this collection:
             # reported on the stream rather than a crash.
