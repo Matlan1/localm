@@ -808,3 +808,42 @@ def test_probe_names_an_interrupted_session_hidden_behind_a_newer_finished_one(
         assert probe["state"] == "interrupted" and probe["id"] == ids[0]
         assert probe["alternative"]["id"] == ids[1]
         assert probe["alternative"]["state"] == "finished"
+
+
+def test_the_page_gets_the_saved_time_with_its_time_zone(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime
+
+    from localm.plugins.coder.agent.checkpoint import _checkpoint_path_for
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    app = _coder_app(tmp_path, monkeypatch, api_key="ownersecret")
+    app.state.root_dir = str(proj)
+    owner = {"Authorization": "Bearer ownersecret"}
+
+    with TestClient(app) as client:
+        saved = {}
+        for finished in (False, True):
+            made = client.post("/api/coder/sessions", headers=owner,
+                               json={"cwd": str(proj), "mode": "log"})
+            sess = app.state.coder_sessions.get(made.json()["id"])
+            sess.agent.__dict__["_run_finished"] = finished
+            _seed_checkpoint(app, made.json()["id"], [{"role": "user", "content": "task"}])
+            file = _checkpoint_path_for(proj, sess.checkpoint_id)
+            saved[sess.checkpoint_id] = json.loads(file.read_text(encoding="utf-8"))["interrupted_at"]
+
+        probe = client.get("/api/coder/resumable", headers=owner, params={"cwd": str(proj)}).json()
+        listed = client.get("/api/coder/dormant", headers=owner, params={"cwd": str(proj)}).json()
+        rows = [probe, probe["alternative"], *listed["projects"][0]["sessions"]]
+        assert len(rows) == 4
+        for row in rows:
+            shown = datetime.fromisoformat(row["interrupted_at"])
+            assert shown.tzinfo is not None
+            assert shown == datetime.fromisoformat(saved[row["id"]]).astimezone()
+
+
+@pytest.mark.parametrize("stamp", [None, "", "earlier", 5])
+def test_a_saved_time_that_cannot_be_read_stays_as_it_is(stamp):
+    from localm.plugins.builtin.coder.plug import _with_zone
+    assert _with_zone({"id": "a", "interrupted_at": stamp}) == {"id": "a", "interrupted_at": stamp}
+    assert _with_zone({"id": "a"}) == {"id": "a"}
