@@ -391,8 +391,9 @@ def _auth_headers(api_key: Optional[str]) -> dict:
 
 def forward_body(route: PeerRoute, raw: bytes) -> bytes:
     """*raw*, a JSON request body, rewritten for *route*'s peer: ``model`` names
-    the model the way the peer does, and ``pin_model`` is true so the peer
-    answers with exactly that model. A body that is not a JSON object is
+    the model the way the peer does, ``pin_model`` is true so the peer
+    answers with exactly that model, and ``load_model``, which is about this
+    LocaLM, is left out. A body that is not a JSON object is
     returned unchanged."""
     try:
         data = json.loads(raw)
@@ -402,6 +403,7 @@ def forward_body(route: PeerRoute, raw: bytes) -> bytes:
         return raw
     data["model"] = route.peer_model or route.model
     data["pin_model"] = True
+    data.pop("load_model", None)
     return json.dumps(data).encode("utf-8")
 
 

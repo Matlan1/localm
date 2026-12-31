@@ -91,7 +91,8 @@ class MessagesRequest(_Base):
 
 
 class CountTokensRequest(_Base):
-    """``POST /v1/messages/count_tokens``."""
+    """``POST /v1/messages/count_tokens``. *load_model* as in ``ChatRequest``."""
+    load_model: Optional[bool] = None
 
 
 def thinking_enabled(thinking: Optional[dict[str, Any]]) -> bool:

@@ -769,7 +769,8 @@ def register(app: FastAPI, ctx) -> None:
             None, functools.partial(
                 _hs.plan_capability_route, req.model, messages,
                 req.required_capabilities, pin_model=req.pin_model,
-                min_context=req.min_context, autoswitch=req.model_autoswitch))
+                min_context=req.min_context, autoswitch=req.model_autoswitch,
+                resident_only=req.load_model is False))
         if req.route_without_asking:
             route = route.accept_suggestion()
             if route.accepted:
@@ -795,6 +796,8 @@ def register(app: FastAPI, ctx) -> None:
                 _peer, request, "/v1/chat/completions",
                 body=peer_routing.forward_body(_peer, await request.body()),
                 headers=_capability_route_header(route)), req)
+        if req.load_model is False:
+            _hs.require_loaded(route.resolved)
 
         try:
             tools = validate_tools(req.tools)

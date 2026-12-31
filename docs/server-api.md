@@ -205,6 +205,7 @@ The other model is loaded for that request only. `model` in the reply says which
 | `context_reserve` | Tokens the loaded window should hold. Does not affect the choice; it counts when the model loads next. |
 | `model_autoswitch` | The mode for this request: `off`, `image`, `ask`, `loaded`, `auto` or `eager` |
 | `route_without_asking` | `true`: use a model that would normally need your consent, see below |
+| `load_model` | `false`: load nothing for this request. Only a loaded model answers it, or one another LocaLM answers with; otherwise a `409`. |
 
 The modes:
 
@@ -338,7 +339,7 @@ LocaLM adds these fields. A client library sends them through its option for ext
 | `grammar` | A GBNF grammar the reply must follow, see [Grammars](#grammars) |
 | `chat_template_kwargs` | `{"enable_thinking": false}` turns reasoning off, `true` turns it on where the model can switch. Other keys are ignored. |
 | `cache_prompt` | `false`: reuse nothing from earlier requests, see [Behaviour notes](#behaviour-notes). Default `true`. |
-| `pin_model`, `required_capabilities`, `min_context`, `context_reserve`, `model_autoswitch`, `route_without_asking` | [Which model answers](#which-model-answers) |
+| `pin_model`, `required_capabilities`, `min_context`, `context_reserve`, `model_autoswitch`, `route_without_asking`, `load_model` | [Which model answers](#which-model-answers) |
 
 A request counts as coding, for `repeat_penalty`, when it has `tools` that may be called, or when the model's name marks it as a
 code model (`coder`, `codellama`, `codestral`, `devstral` and similar). The setting for it is `coding_repeat_penalty`.
@@ -1806,7 +1807,8 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 
 With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
 a session that is open already keeps its model, and a key that may not switch models gets the loaded one, except for a model
-another LocaLM answers with: every key that may use the coder may name that one.
+another LocaLM answers with: every key that may use the coder may name that one. When that LocaLM ends, such a session gets no
+answer until the model is there again; nothing is loaded for it.
 
 A `409` means the session is busy or closed, or loading the model needs your consent (`confirm_required`). To agree, send the
 request again with the field named under [Agree to a load](#agree-to-a-load).

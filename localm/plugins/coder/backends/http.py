@@ -671,6 +671,8 @@ class HTTPBackend(BaseLLMBackend):
     # or None. When set, requests to a localm server carry it in
     # X-Localm-Session-Mode, and the server records them no less privately.
     session_mode: Optional[str] = None
+    # False: a localm server is asked to load nothing for this backend's requests.
+    loads_models: bool = True
     _ANTHROPIC_VERSION = "2023-06-01"
 
     @property
@@ -761,6 +763,7 @@ class HTTPBackend(BaseLLMBackend):
             required_capabilities=self.required_capabilities,
             trusted_peer=True, **self._extra)
         child.session_mode = self.session_mode
+        child.loads_models = self.loads_models
         return child
 
     @property
@@ -1113,6 +1116,8 @@ class HTTPBackend(BaseLLMBackend):
         if rest and rest[0].get("role") == "system":
             system = str(rest.pop(0).get("content", ""))
         body = {"model": self._model, "messages": rest}
+        if not self.loads_models:
+            body["load_model"] = False
         if system is not None:
             body["system"] = system
         try:
@@ -1971,6 +1976,8 @@ class HTTPBackend(BaseLLMBackend):
         if self._is_local_server:
             if not self.model_pinned:
                 body["pin_model"] = False
+            if not self.loads_models:
+                body["load_model"] = False
             if self.required_capabilities:
                 body["required_capabilities"] = list(self.required_capabilities)
             body.setdefault("context_reserve", self.AGENT_CONTEXT_RESERVE)

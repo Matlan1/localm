@@ -482,6 +482,17 @@ def test_the_backend_counts_the_prompt_with_the_servers_tokenizer(stub_factory):
     assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
 
 
+def test_a_backend_that_loads_nothing_says_so_when_it_counts(stub_factory):
+    stub = stub_factory()
+    backend = _url_backend(stub)
+    backend.count_prompt_tokens([{"role": "user", "content": "hello"}])
+    backend.loads_models = False
+    backend.count_prompt_tokens([{"role": "user", "content": "hello"}])
+    sent = [body for (_m, path, _auth, body) in stub.posts() if "count_tokens" in path]
+    assert [body.get("load_model") for body in sent] == [None, False]
+    assert backend.for_model("other").loads_models is False
+
+
 def test_a_server_that_is_not_a_localm_cannot_count(stub_factory):
     stub = stub_factory(localm=False)
     assert _url_backend(stub).count_prompt_tokens(

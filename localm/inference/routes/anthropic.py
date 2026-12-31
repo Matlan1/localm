@@ -155,6 +155,8 @@ def register(app: FastAPI, ctx) -> None:
             return await peer_routing.forward(
                 peer, request, "/v1/messages/count_tokens",
                 body=peer_routing.forward_body(peer, await request.body()))
+        if req.load_model is False:
+            _hs.require_loaded(route.resolved)
         engine = None
         if route.routed:
             engine = await _hs.get_engine(route.resolved, activate=False, load=False)

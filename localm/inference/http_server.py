@@ -4643,6 +4643,14 @@ def _busy_model_names(*, exclude: str = "") -> list[str]:
     return out
 
 
+def require_loaded(name: Optional[str]) -> None:
+    """Raise the 409 of a request with ``load_model: false`` unless *name* is loaded here."""
+    if not _is_reusable(_engines.get(name or "")):
+        raise HTTPException(
+            409, f"'{name}' does not answer now: it is not loaded in this LocaLM, and no "
+            "other LocaLM answers with it. Nothing was loaded for this request.")
+
+
 def models_in_use(names) -> list[str]:
     """Those of *names* that are resident and answering a request, or whose
     last request started or ended less than ``_IN_USE_RECENT_S`` seconds ago.

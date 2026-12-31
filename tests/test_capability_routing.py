@@ -1031,6 +1031,38 @@ class TestAPeerRoutedModelIsARoutingTarget:
         assert blob["routed"] is True and blob["resolved"] == "tooly"
 
 
+class TestARequestThatLoadsNothing:
+    """``load_model: false``: only a loaded model answers, or another LocaLM's."""
+
+    def test_a_model_that_is_not_loaded_is_refused_and_stays_so(self, server):
+        client, engines = server
+        r = _ask(client, model="tooly", load_model=False)
+        assert r.status_code == 409, r.text
+        assert "Nothing was loaded" in r.json()["detail"] and "'tooly'" in r.json()["detail"]
+        assert "tooly" not in engines and _answering_model(engines) == []
+
+    def test_a_loaded_model_answers(self, server):
+        client, engines = server
+        assert _ask(client, model="plain", load_model=False).status_code == 200
+        assert _answering_model(engines) == ["plain"]
+
+    def test_a_gap_moves_it_to_no_model_that_would_be_loaded(self, server):
+        client, engines = server
+        r = _ask(client, model="plain", pin_model=False, load_model=False,
+                 required_capabilities=["tool_use"])
+        assert r.status_code == 200, r.text
+        assert _answering_model(engines) == ["plain"] and "tooly" not in engines
+
+    def test_counting_tokens_loads_nothing_either(self, server):
+        client, engines = server
+        body = {"messages": [{"role": "user", "content": "hi"}], "load_model": False}
+        r = client.post("/v1/messages/count_tokens", json={**body, "model": "tooly"})
+        assert r.status_code == 409, r.text
+        assert "tooly" not in engines
+        assert client.post("/v1/messages/count_tokens",
+                           json={**body, "model": "plain"}).json()["input_tokens"] == 5
+
+
 class TestCoderRoutingNote:
     """An unpinned coder session is told which model answers its requests."""
 

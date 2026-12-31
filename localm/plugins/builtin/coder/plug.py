@@ -1135,7 +1135,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
     if (restricted and not req.pin and req.model
             and _needs_engine_switch(req.model, active_model())):
         req = req.model_copy(update={"model": None})
-    if req.model and req.model != active_model():
+    not_active = bool(req.model) and req.model != active_model()
+    if req.model and not_active:
         if restricted and _needs_engine_switch(req.model, active_model()):
             raise HTTPException(
                 403, "Switching models needs the owner key; a scoped key uses the "
@@ -1204,6 +1205,10 @@ async def create_session(req: CreateSessionRequest, request: Request):
         notes.append(pin_note)
     if hasattr(backend, "session_mode"):
         backend.session_mode = parse_mode(session_mode).value
+    # A session whose key may not switch models and whose model another LocaLM answers
+    # with keeps this server from loading that model once the other LocaLM is gone.
+    if restricted and not_active and backend_info.get("backend") == "local":
+        backend.loads_models = False
     if req.native_tools and not backend.supports_native_tools:
         notes.append(
             "native_tools was not applied: this session talks to localm's own "
@@ -1695,6 +1700,8 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
                                           ram_ok=req.ram_ok)
 
     _set_session_model(session, req.model, pinned=req.pin)
+    if is_local:
+        session.agent.backend.loads_models = not (restricted and req.model != active_model())
     return _for_caller(request, session.info(), "cwd")
 
 

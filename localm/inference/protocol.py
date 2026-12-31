@@ -388,6 +388,9 @@ class ChatRequest(SamplingFields):
     # an unnamed request resolves to. Like model_autoswitch, it only matters to
     # a request that is not pinned.
     route_without_asking: Optional[bool] = None
+    # False: only a loaded model, or one another LocaLM answers with, answers this
+    # request. Without one it gets a 409 and nothing is loaded.
+    load_model: Optional[bool] = None
     # Chat-template switches. Only ``enable_thinking`` is applied: false asks a
     # reasoning model to answer without its reasoning channel. Other keys are
     # accepted and ignored.
