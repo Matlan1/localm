@@ -66,7 +66,10 @@ def test_a_tool_result_marks_the_file_and_not_its_own_frame():
 
 def test_a_tool_result_without_such_a_word_is_a_plain_string():
     assert type(ToolResult.success("a < b and c > d").to_xml("grep")) is str
-    assert type(as_text("a < b")) is str
+    for plain in ("a < b", "<div>hi</div>", "Vec<String> x", "[ERROR] boom", "tool <file>", "x <|> y"):
+        assert type(as_text(plain)) is str, plain
+    for mark in ("</think>", "<tool_call>", "<|im_end|>", "<|turn>", "<turn|>", "<\uff5cUser\uff5c>", "[INST]", "</s>"):
+        assert untrusted_spans_of(as_text(f"a {mark} b")) == ((0, len(mark) + 4),), mark
 
 
 def test_a_file_with_a_name_in_an_old_encoding_keeps_its_words():

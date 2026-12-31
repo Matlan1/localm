@@ -191,8 +191,15 @@ def untrusted_span(text) -> _Untrusted:
     return _Untrusted(neutralise("" if text is None else str(text)))
 
 
-# A word a chat template can use as a mark: ``<think>``, ``</tool_call>``, ``<|user|>``, ``[INST]``.
-_MARK_RE = re.compile(r"<[|/]{0,2}[A-Za-z_][\w.:-]{0,60}\|?>|\[/?[A-Z_]{2,40}\]")
+# A word of a chat template that can be a mark: anything like ``<think>``, ``<|user|>`` or ``[INST]``.
+_TEMPLATE_WORD_RE = re.compile(r"<[|/]{0,2}[A-Za-z_][\w.:-]{0,60}\|?>|\[/?[A-Z_]{2,40}\]")
+# The marks the models' vocabularies hold, in a text; other tags (``<div>``, ``[ERROR]``) are none.
+_MARK_RE = re.compile(
+    r"<[|\uff5c][^\s<>|\uff5c]{1,60}[|\uff5c]?>|</?[A-Za-z_]\w{0,60}\|>"
+    r"|</?(?:think|tools?|tool_calls?|tool_response|arg_key|arg_value|(?:start|end)_of_\w{1,20}|begin_of_\w{1,20}"
+    r"|image_soft_token|image|video|audio|s|bos|eos|pad|unk|mask|unused\d{1,4})>"
+    r"|\[/?(?:INST|THINK|TOOL_[A-Z]{1,20}|AVAILABLE_TOOLS|SYSTEM_PROMPT|MODEL_SETTINGS|ARGS|CALL_ID|IMG(?:_[A-Z]{1,8})?"
+    r"|(?:BEGIN_)?AUDIO)\]")
 _KNOWN_MARKS = ("<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>")
 
 
@@ -211,7 +218,7 @@ def whole_marks(template: Optional[str], encode: Callable[[str], list[int]],
     still turns into one token, and that :func:`cut_marks` turns into several with the
     same text."""
     found = []
-    for mark in dict.fromkeys([*_KNOWN_MARKS, *_MARK_RE.findall(template or "")]):
+    for mark in dict.fromkeys([*_KNOWN_MARKS, *_TEMPLATE_WORD_RE.findall(template or "")]):
         if len(encode(mark)) == 1:
             cut = _cut_of(mark)
             parts = [encode(mark[:cut]), encode(mark[cut:])]
