@@ -56,7 +56,8 @@ The list **Thinking** under the message box decides for this chat whether the mo
 changes it comes only once: again after another choice, another model, or a reply that did go as chosen.
 
 A small model can get stuck and write the same text again and again. LocaLM ends such a reply, and a line under it says so: while the
-model thinks, after the fifth time; in the answer, once its last 20,000 characters are one text over and over. A reply that reaches
+model thinks, after the fifth time; in the answer, once its last 20,000 characters are one text over and over (with a small context earlier: half as many characters as the context
+has tokens). A reply that reaches
 **Max tokens per reply** first (4,096 as delivered) ends there as always. If the model was thinking, the button **Answer without
 thinking** asks once more without it. The first reply stays beside the new one.
 

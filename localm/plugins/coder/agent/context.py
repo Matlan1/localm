@@ -3258,7 +3258,8 @@ ws     ::= [ \t\n\r]*
         # A localm ends a reply that only repeats itself by itself.
         from localm.textnorm import RepeatWatch
         watched = getattr(self.backend, "is_localm", False) is not True
-        thinking_watch, answer_watch = RepeatWatch(thinking=True), RepeatWatch(thinking=False)
+        thinking_watch = RepeatWatch(thinking=True)
+        answer_watch = RepeatWatch(thinking=False, window=self._known_ctx_window() if watched else None)
         status_kw = {"on_status": on_status} if on_status is not None else {}
 
         def _capture_reasoning(piece: str) -> None:
@@ -3398,7 +3399,7 @@ ws     ::= [ \t\n\r]*
         from localm.textnorm import RepeatWatch
         text = answer if isinstance(answer, str) and answer.strip() else ""
         said = reasoning if isinstance(reasoning, str) else ""
-        return RepeatWatch(thinking=False).feed(text) or not text and RepeatWatch(thinking=True).feed(said)
+        return RepeatWatch(thinking=False, window=self._known_ctx_window()).feed(text) or not text and RepeatWatch(thinking=True).feed(said)
 
     def _note_repeating(self, reasoning: str) -> None:
         """Keep whether the reply just read had thinking in it, and record one that was

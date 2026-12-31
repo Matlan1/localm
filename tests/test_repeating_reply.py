@@ -40,7 +40,10 @@ def test_thinking_ends_with_the_fifth_time(size):
     assert fifth - 5 <= at < fifth + 200 + size
 
 
-@pytest.mark.parametrize("unit", ["Let me check the file again.\n", "=", "0 0 0 1 ", ROUND * 12])
+LONG_ROUND = "".join(f"Step {n}: I look at line {n * 7} of the file and compare it.\n" for n in range(70))
+
+
+@pytest.mark.parametrize("unit", ["Let me check the file again.\n", "=", "0 0 0 1 ", LONG_ROUND])
 def test_the_repeated_text_may_be_short_or_long(unit):
     need = max(1000, 5 * len(unit))
     at = ended_at("<think>" + START + unit * (need // len(unit) + 300))
@@ -71,6 +74,13 @@ def test_a_right_answer_is_written_whole(text):
 def test_an_endless_answer_ends(unit):
     at = ended_at("Here it is:\n" + unit * (60_000 // len(unit)))
     assert 20_000 <= at <= 20_000 + len("Here it is:\n") + 204
+
+
+def test_a_small_window_is_not_filled_by_it():
+    # A digit is a token of its own.
+    assert 8192 <= ended_at("0" * 60_000, window=16384) <= 8192 + 204
+    assert ended_at("Here is your planner:\n\n" + WEEK * 8, window=4096) == -1
+    assert ended_at("0" * 60_000, window=1_000_000) >= 20_000
 
 
 def test_a_loop_in_the_answer_is_told_from_one_in_the_thinking():

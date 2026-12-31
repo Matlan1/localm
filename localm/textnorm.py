@@ -1679,7 +1679,7 @@ def _note_marker_flood() -> None:
 # A reply that only repeats itself: one text of at most _REPEAT_UNIT characters, over and
 # over at the end of what was written. In the thinking it ends the reply once it stands there
 # _REPEAT_TIMES times and fills _REPEAT_THINKING characters, in the answer once it fills
-# _REPEAT_ANSWER characters.
+# _REPEAT_ANSWER characters, or half as many as the model's window has tokens where that is less.
 _REPEAT_UNIT = 4000
 _REPEAT_TIMES = 5
 _REPEAT_THINKING = 1000
@@ -1689,9 +1689,10 @@ _REPEAT_LOOK = 200
 _REPEAT_PROBE = 48
 
 
-def _repeated_unit(tail: str, thinking: bool) -> int:
+def _repeated_unit(tail: str, answer: Optional[int] = None) -> int:
     """The length of the text that the end of *tail* repeats often enough to end the
-    reply, by the rule for *thinking* or the one for an answer; 0 when there is none."""
+    reply: by the rule for thinking, or over *answer* characters for an answer; 0 when
+    there is none."""
     size = len(tail)
     probe = tail[-_REPEAT_PROBE:]
     at = tail.rfind(probe, 0, size - 1) if size >= _REPEAT_THINKING else -1
@@ -1701,7 +1702,7 @@ def _repeated_unit(tail: str, thinking: bool) -> int:
             return 0
         least = max(_REPEAT_THINKING, _REPEAT_TIMES * unit)
         if size >= least and tail[unit - least:] == tail[-least:-unit]:
-            need = least if thinking else _REPEAT_ANSWER
+            need = least if answer is None else max(least, answer)
             whole = size >= need and tail[unit - need:] == tail[-need:-unit]
             return unit if whole else 0
         at = tail.rfind(probe, 0, at + len(probe) - 1)
@@ -1712,11 +1713,13 @@ class RepeatWatch:
     """Finds the place where a reply only repeats itself, whatever the pieces it arrives
     in. *thinking* says whether the text fed is thinking (True) or an answer (False); None
     for a reply that holds both, which is then told apart as :class:`ThinkSplitter` does
-    with *exit_marker*."""
+    with *exit_marker*. *window* is the model's context window in tokens, when known."""
 
-    def __init__(self, exit_marker=None, *, thinking: Optional[bool] = None) -> None:
+    def __init__(self, exit_marker=None, *, thinking: Optional[bool] = None,
+                 window: Optional[int] = None) -> None:
         self._exit_marker = exit_marker
         self._thinking = thinking
+        self._most = min(_REPEAT_ANSWER, window // 2) if window else _REPEAT_ANSWER
         self._parts: list[str] = []
         self._tail = ""
         self._new: list[str] = []
@@ -1734,13 +1737,13 @@ class RepeatWatch:
             return False
         self._tail = (self._tail + "".join(self._new))[-_REPEAT_ANSWER:]
         self._new, self._new_size = [], 0
-        if self._thinking is not False and _repeated_unit(self._tail, True):
+        if self._thinking is not False and _repeated_unit(self._tail):
             if self._thinking or not self._answer and self._ends_in_thinking():
                 return True
             self._answer = True
         else:
             self._answer = False
-        return not self._thinking and bool(_repeated_unit(self._tail, False))
+        return not self._thinking and bool(_repeated_unit(self._tail, self._most))
 
     def _ends_in_thinking(self) -> bool:
         self._parts = ["".join(self._parts)]
@@ -1752,7 +1755,7 @@ class RepeatWatch:
 def first_round(text: str) -> str:
     """*text* up to the end of the first round when it only repeats itself at its end
     (``_REPEAT_TIMES`` times and ``_REPEAT_THINKING`` characters or more), else *text*."""
-    unit = _repeated_unit(text[-_REPEAT_ANSWER:], True)
+    unit = _repeated_unit(text[-_REPEAT_ANSWER:])
     if not unit:
         return text
     start = len(text) - unit

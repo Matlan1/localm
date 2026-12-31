@@ -362,7 +362,7 @@ test("an answer that repeated itself without thinking has the line and no button
 test("no lookup starts from a reply that only repeated itself", async () => {
   const c = await boot({ web: true });
   await c.fresh();
-  await c.ask({ text: '<tool_call>{"name": "fetch_url", "args": {"url": "https://example.com"}}</tool_call> and on', finish: "length", repeating: 0 });
+  await c.ask({ think: '<tool_call>{"name": "fetch_url", "args": {"url": "https://example.com"}}</tool_call> hm hm', text: "", finish: "length", repeating: 0 });
   await sleep(100);
   assert.equal(c.s.sent.length, 1);
 });

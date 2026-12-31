@@ -49,7 +49,7 @@ from localm import textfile
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order
-from ..run_end import NONE_FAILED, NOT_FINISHED, REPEATING, TESTS_FAIL, named_order
+from ..run_end import NONE_FAILED, NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _PATCH_MODE_ELIGIBLE_TOOLS, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -2478,7 +2478,7 @@ class _LoopMixin:
             print_assistant_response(said, name=self.name)
         if kept:
             self._add_assistant(kept)
-        self._break_off(REPEATING)
+        self._break_off("the model only repeated itself")
         return said
 
     def _cut_by_window(self) -> bool:
