@@ -656,10 +656,10 @@ class _CollectionLeftOut:
         own = known.get(_BY) == sender
         if sender is None or known and own and not known.get(_SENT_AS):
             return plain
-        if renamed:
-            return renamed[0]
         if known and known.get("hash") == digest:
             return plain
+        if renamed:
+            return renamed[0]
         hidden = plain in self.hidden_from(sender)
         if hidden or not known and is_secret_index_name(member_parts(filename)[-1]):
             code = hashlib.sha256(f"{sender}/{filename}".encode("utf-8", "replace")).hexdigest()

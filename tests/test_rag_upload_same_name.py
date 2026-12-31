@@ -148,6 +148,12 @@ def test_after_keep_both_the_question_is_about_the_document_of_that_name(kb):
     assert kb.texts() == {"note.txt": "zebras", "plan.txt": "third", "plan (2).txt": "second"}
 
 
+def test_the_text_that_is_there_already_is_not_asked_about(kb):
+    assert kb.send("full", ("note.txt", "lions"), same_name="keep")["code"] == 200
+    assert kb.send("full", ("note.txt", "zebras"))["code"] == 200
+    assert kb.texts() == {"note.txt": "zebras", "note (2).txt": "lions"}
+
+
 def test_an_archive_kept_beside_is_told_with_the_name_it_was_sent_under(kb):
     import io
     import zipfile
