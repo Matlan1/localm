@@ -596,6 +596,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # The implicit split's unresolved per-device shortfall for the current
         # load, appended to a load-failure message. Set in _load_native.
         self._split_fit_note = ""
+        # The chosen cards the last load could not match and may have gone beyond (discover.untold_spread).
+        self.untold_cards: list = []
 
     def _report_split_fit(self, plan) -> None:
         """Tell the user what the implicit split's per-device fit decided:
@@ -1411,7 +1413,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                      list_gpus, llama_settings, main_gpu_of_its_own,
                                      load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
-                                     single_gpu_index, single_gpu_placement)
+                                     single_gpu_index, single_gpu_placement, untold_spread, SplitPlacement)
 
         def _read_before():
             try:
@@ -1536,6 +1538,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             worker_split = {} if worker_split is None else worker_split
             if main_gpu is None:
                 main_gpu = main_gpu_of_its_own(saved, planned)
+
+        # keep_default hands the worker an empty mapping, as a placement that names no device does.
+        self.untold_cards = (untold_spread(planned, SplitPlacement({}, 0) if keep_default else placement,
+                                           bool(vram_before))
+                             if gpu_layers != 0 and gpu_devices is None else [])
+        if self.untold_cards:
+            console.print(f"[yellow]⚠ gpu:[/yellow] LocaLM could not match "
+                          f"{', '.join(f'GPU {n}' for n in self.untold_cards)} to a graphics card this time, "
+                          "so this model may lie on several cards. It looks again at the next load.")
 
         # The context ceiling is sized from the devices this load uses: a fit
         # that leaves devices out bounds it by the devices it keeps, and a
