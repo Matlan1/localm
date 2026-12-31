@@ -569,7 +569,7 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
     before, after = _split_at_runner(words)
     if call.runner == "pester":          # a path is a target like any other, several with commas; -Output only changes what is printed
         after = [piece for at, w in enumerate(after) if w.lower() not in ("-path", "-output") and not (at and after[at - 1].lower() == "-output")
-                 for piece in w.split(",") if piece]
+                 for piece in re.sub(r"(?i)^-path:", "", w).split(",") if piece]
     elif call.runner == "bats":
         after = [w for at, w in enumerate(after) if w not in _BATS_SHOWS | _BATS_SHOWS_VALUE and not (at and after[at - 1] in _BATS_SHOWS_VALUE)]
     kept, unsure = _place(before)
@@ -805,13 +805,16 @@ _RED_LINE = re.compile(
     r"|(?:FAILED|ERROR) \S+::\S.*|FAILED \((?:failures|errors)=.*\)"
     r"|\s*Tests:?\s+(?:\d+ [a-z]+(?:, | \| )){0,8}[1-9]\d* failed\b.*"
     r"|\S{1,4} fail [1-9]\d*|\s*[1-9]\d* failing|--- FAIL: .*|FAIL(?:\t.*)?"
-    r"|test result: FAILED\..*"
-    r"|(?:Tests )?Passed: \d+,? Failed: [1-9].*|(?:Container failed|BeforeAll . AfterAll failed): [1-9].*)\s*$")
+    r"|test result: FAILED\..*)\s*$")
 _GREEN_LINE = re.compile(
     r"^(?:=*\s*(?:\d+ [a-z]+, ){0,8}[1-9]\d* passed\b.* in [\d.]+s\b.*"
     r"|\s*Tests:?\s+(?:\d+ [a-z]+(?:, | \| )){0,8}[1-9]\d* passed\b.*"
     r"|\S{1,4} pass [1-9]\d*|\s*[1-9]\d* passing\b.*|ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)).*"
-    r"|test result: ok\. [1-9]\d* passed.*|(?:Tests )?Passed: [1-9]\d*,? Failed: 0\b.*)\s*$")
+    r"|test result: ok\. [1-9]\d* passed.*)\s*$")
+# The result lines of Pester, which count only for a run of Pester: other programs print such words too.
+_PESTER_RED = re.compile(r"^(?:(?:Tests )?Passed: \d+,? Failed: [1-9]|(?:Container failed|BeforeAll . AfterAll failed): [1-9]"
+                         r"| *\[-\] .*\.[Tt]ests\.ps1 failed with:)")
+_PESTER_GREEN = re.compile(r"^(?:Tests )?Passed: [1-9]\d*,? Failed: 0\b")
 _UNITTEST_RAN = re.compile(r"^Ran [1-9]\d* tests? in ")
 _UNITTEST_OK = re.compile(r"^OK(?: \([^)]*\))?\s*$")
 _LINE_MAX = 500
@@ -824,19 +827,20 @@ def verdict(text: str, runner: str = "") -> str:
     """``failed`` when a result line of a test runner in *text* reports a
     failure, ``passed`` when one reports passed tests and none a failure, ""
     when *text* has no such line. For one run of the *runner* ``pytest`` the
-    last line with its totals decides, when there is one."""
+    last line with its totals decides, when there is one; for ``pester`` the lines of Pester are read."""
     if runner == "pytest":
         totals = [line for line in _ANSI.sub("", text or "").splitlines()
                   if len(line) <= _LINE_MAX and _PYTEST_TOTAL.match(line)]
         text = totals[-1] if totals else text
+    fails, passes = (_PESTER_RED, _PESTER_GREEN) if runner == "pester" else (_RED_LINE, _GREEN_LINE)
     green = ran = False
     for line in _ANSI.sub("", text or "").splitlines():
         if len(line) > _LINE_MAX:
             continue
-        if _RED_LINE.match(line):
+        if fails.match(line):
             return RED
         ran = ran or bool(_UNITTEST_RAN.match(line))
-        green = green or bool(_GREEN_LINE.match(line)) or (ran and bool(_UNITTEST_OK.match(line)))
+        green = green or bool(passes.match(line)) or (ran and bool(_UNITTEST_OK.match(line)))
     return PASSED if green else ""
 
 
@@ -947,7 +951,7 @@ def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = 
     it. False when *text* has a result line (:func:`verdict`). *cwd* is the
     folder a ``cd`` at the start of the command is looked up in."""
     text = _ANSI.sub("", text or "")
-    if verdict(text):
+    if verdict(text, "pester" if call.runner == "pester" else ""):
         return False
     if cut_off_before(call) or _said_not_started(call, code, text):
         return True

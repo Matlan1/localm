@@ -769,7 +769,8 @@ _BATS_TOTAL = re.compile(r"^(\d+) tests?, (\d+) failures?(?:, (\d+) skipped)?", 
 _TAP_LEFT_OUT = re.compile(r" # (?:skip|todo)\b", re.I)
 # The totals of Pester 5 and newer and of Pester 3, and what it counts beside its tests.
 _PESTER_TOTAL = re.compile(r"^(?:Tests )?Passed: (\d+),? Failed: (\d+),? Skipped: (\d+)", re.M)
-_PESTER_BROKEN = re.compile(r"^(?:Container failed|BeforeAll \\ AfterAll failed|BeforeAll/AfterAll failed): [1-9]", re.M)
+_PESTER_BROKEN = re.compile(r"^(?:Container failed|BeforeAll \\ AfterAll failed|BeforeAll/AfterAll failed): [1-9]"
+                            r"|^ *\[-\] .*\.[Tt]ests\.ps1 failed with:", re.M)
 # What a shell and PowerShell say when bats or Pester is not there.
 _NO_BATS = re.compile(r"(?:^|: )bats: (?:command )?not found$|^'bats' is not recognized", re.M)
 _NO_PESTER = re.compile(r"module 'Pester'[^\n]{0,200}? was not loaded because no valid module file|The term 'Invoke-Pester' is not recognized")

@@ -238,7 +238,7 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
     ended with exit *code* and printed *text*. The exit code counts when it is
     the runner's, else the result lines in *text*; of several test runs only a
     failure. A run with an option that runs no test says nothing."""
-    if call.asks_only or (cut_off_before(call) and not verdict(text)):
+    if call.asks_only or (cut_off_before(call) and not verdict(text, "pester" if call.runner == "pester" else "")):
         return None
     said = verdict(text, "" if call.several else call.runner)
     if call.own_exit and (call.last or not said):
@@ -3522,7 +3522,7 @@ class _ExecutionMixin:
         if run["state"] == "passed" and all_skipped(text):
             self._tests_not_begun = reason("skipped")
             return
-        if run["state"] == "passed" and call.name != "run_tests" and verdict(text) != PASSED and (
+        if run["state"] == "passed" and call.name != "run_tests" and verdict(text, "pester" if runner == "pester" else "") != PASSED and (
                 job or typed is None or not typed.plain) and not (
                 typed and typed.own_exit and _by_any_tool(text)[0] == RAN):
             run = {"state": "unknown", "detail": ""}

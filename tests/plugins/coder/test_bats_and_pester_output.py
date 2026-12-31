@@ -9,6 +9,7 @@ from localm.plugins.coder import doctor, languages, session_tests, testrunners
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.languages import testpicks
 from localm.plugins.coder.shown_tests import shown_tests
+from localm.plugins.coder.testcalls import verdict
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.testresults import FAILED, NONE, RAN, SKIPPED, STOPPED, UNREAD, UNSURE, judged_by, read_failed, read_run
 from tests.plugins.coder.test_what_a_test_run_proves import _Project
@@ -276,4 +277,39 @@ def test_pester_takes_several_files_with_commas(tmp_path, monkeypatch):
     project = _Project(tmp_path, monkeypatch, "A.Tests.ps1", **{"B.Tests.ps1": "old"})
     (tmp_path / "B.Tests.ps1").write_text("changed too")
     project.run(PESTER_GOOD, command='pwsh -c "Invoke-Pester -Path A.Tests.ps1,B.Tests.ps1"')
+    assert project.proven()
+
+
+@pytest.mark.parametrize("command", ["python -m unittest -v 2>&1 | tee log.txt", "go test -v ./... | tee log.txt"])
+def test_the_words_of_pester_in_another_run_fail_nothing(command):
+    assert verdict("Passed: 4, Failed: 1\nOK\n", "go") == "" and verdict("Passed: 4 Failed: 0\n", "") == ""
+
+
+def test_the_lines_of_pester_count_for_pester():
+    assert verdict("Tests Passed: 1, Failed: 1, Skipped: 0\n", "pester") == "failed"
+    assert verdict("Passed: 2 Failed: 0 Skipped: 0\n", "pester") == "passed"
+    shortened = "[-] Discovery in /work/Load.Tests.ps1 failed with:\nTests Passed: 3, Failed: 0, Skipped: 0\n"
+    assert verdict(shortened, "pester") == "failed"
+    assert read_run('pwsh -c "Invoke-Pester" | findstr Tests', shortened)[0] == FAILED
+
+
+@pytest.mark.parametrize("command, folder, other", [
+    ("bats test", "test", "test/deep/b.bats"),
+    ("bats .", "", "test/b.bats"),
+])
+def test_bats_without_r_covers_no_test_file_of_a_subfolder(tmp_path, monkeypatch, command, folder, other):
+    first = f"{folder}/a.bats" if folder else "a.bats"
+    (tmp_path / other).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / first).parent.mkdir(parents=True, exist_ok=True)
+    project = _Project(tmp_path, monkeypatch, first, **{other: "old"})
+    (tmp_path / other).write_text("changed too")
+    project.run("1..1\nok 1 adds\n", command=command)
+    assert not project.proven()
+    project.run("1..2\nok 1 adds\nok 2 more\n", command=command.replace("bats ", "bats -r "))
+    assert project.proven()
+
+
+def test_pester_takes_a_path_joined_by_a_colon(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "A.Tests.ps1")
+    project.run(PESTER_GOOD, command='pwsh -c "Invoke-Pester -Path:A.Tests.ps1"')
     assert project.proven()

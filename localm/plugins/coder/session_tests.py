@@ -95,7 +95,8 @@ class TestRun:
     in all, as skipped and as run, over *parts* total lines, *empty* the Go packages without
     a test. *place* are the words that say where it ran, None when they do not
     tell, and *picked* those that pick tests. *again* are the failing tests that passed in later
-    runs of a part, the newest of which began with the files *again_at*. *unnamed* is True when it does not say which tests passed."""
+    runs of a part, the newest of which began with the files *again_at*. *unnamed* is True when it does not say which tests passed.
+    *all_tests* is True when the folders it names hold every test file of its tool."""
     __test__ = False
     tool: str
     args: dict
@@ -133,6 +134,11 @@ class TestRun:
     again: set = field(default_factory=set)
     again_at: Optional[dict] = None
     unnamed: bool = False
+    all_tests: bool = False
+
+    def leaves_out_below(self, path: Path) -> bool:
+        """Whether *path* is a test file that this run, one of bats without ``-r``, does not start from a folder above it."""
+        return self.runner == "bats" and path.suffix.lower() == ".bats" and not _BATS_RECURSES & set(str(self.args.get("command") or "").split())
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
@@ -148,13 +154,13 @@ class TestRun:
         for a file of none, in a folder above it, that of no other package, with ``flat`` in the same folder."""
         above, base, suffix = list(path.parents), self.base.resolve(), path.suffix.lower()
         covered = self.languages()
-        if self.files or self.folders or base not in above or not covered or suffix not in covered and suffix in _TESTED:
+        if self.files or self.folders and not self.all_tests or base not in above or not covered or suffix not in covered and suffix in _TESTED:
             return False
         own = tool_of_file(path.name)
         if any(tool.name == own and not re.match(tool.labels, self.runner) for tool in languages.TEST_TOOLS):
             return False
         below = above[:above.index(base)]
-        return not (below and self.flat()) and not any(
+        return not (below and (self.flat() or self.leaves_out_below(path))) and not any(
             (folder / name).is_file() for folder in below for name in ("package.json", "go.mod", "Cargo.toml"))
 
     def label(self) -> str:
@@ -772,7 +778,7 @@ class SessionTests:
         if rel in run.files or rel in run.shown:
             return True
         if run.files or run.folders:
-            return any(f in ([path.parent] if run.flat() else path.parents) for f in run.folders) and (
+            return any(f in ([path.parent] if run.flat() or run.leaves_out_below(path) else path.parents) for f in run.folders) and (
                 path.suffix.lower() in run.languages())
         if _CODE_SUFFIXES.get(path.suffix) not in _BY_FILE:
             return run.reaches(path)
@@ -864,7 +870,7 @@ class SessionTests:
         new.part, new.picked = new.part or bool(asked), new.picked | asked
         if new.folders and not (new.files or new.part) and runner in ("bats", "pester") and self._holds_all(
                 new.folders, runner, runner == "pester" or bool(_BATS_RECURSES & set(kept))):
-            new.folders = []                        # these folders hold every test file of the tool: a run of all
+            new.all_tests = True
         new.place = None if words is None or moved else tuple(sorted(place))
         if call and tool != "run_tests" and _BUILDS_NOTHING.search(call.part) and self._changed_since_built():
             new.part, new.own_way = True, False
@@ -1100,7 +1106,7 @@ class SessionTests:
             if name in new.names or name in new.passed - new.skipped and (file or over) or (
                     whole and entry.key != new.key and name not in new.skipped and (
                         numbers == "all" and over and red.place == new.place and red.languages() == new.languages() != []
-                        and (not (new.files or new.folders) or bool(red.failing) and all(self._covers(new, f) for f in red.failing))
+                        and (not (new.files or new.folders and not new.all_tests) or bool(red.failing) and all(self._covers(new, f) for f in red.failing))
                         or file and self._covers(new, file) and numbers != "doubt" and (
                             new.left_out <= red.left_out or bool(self.moved(entry.began, code=True))))):
                 del self.left[name]
@@ -1117,7 +1123,7 @@ class SessionTests:
                 del self.runs[red.key]
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             wide = not red.more or bool(red.files) and red.files <= new.files or not (
-                new.files or new.folders) and above in (red.base.resolve(), *red.base.resolve().parents)
+                new.files or new.folders and not new.all_tests) and above in (red.base.resolve(), *red.base.resolve().parents)
             gone = {f for f in red.failing if wide and not red.exact and self._covers(new, f)}
             if red.state == "failed":
                 self._prove({n for n in red.names if gone and gone == red.failing or n.split("::", 1)[0] in gone}, new, red)
