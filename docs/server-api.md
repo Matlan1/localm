@@ -1814,7 +1814,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
 
 With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
-a session that is open already keeps its model, and a key that may not switch models gets the loaded one, except for a model
+a session that is open already keeps its model, and a key that may not switch models gets the loaded one, also when it changes later, except for a model
 another LocaLM answers with: every key that may use the coder may name that one. When that LocaLM ends, such a session gets no
 answer until the model is there again; nothing is loaded for it.
 

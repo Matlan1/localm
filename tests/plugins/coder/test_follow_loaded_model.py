@@ -74,7 +74,7 @@ def test_the_history_is_shortened_for_the_smaller_window_before_the_request(tmp_
     seen: list = []
     agent._maybe_compact = lambda interactive: seen.append(agent._known_ctx_window())
     agent.run_task("Go on.")
-    assert seen == [4000]
+    assert seen and set(seen) == {4000}
 
 
 def test_shortening_by_hand_takes_the_loaded_model_first(tmp_path):
