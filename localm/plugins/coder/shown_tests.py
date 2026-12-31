@@ -81,6 +81,7 @@ def shown_tests(text: str) -> Shown:
     """Read the output *text* of a test run."""
     passed, skipped, failed = set(), set(), set()
     sums, counted, listed, hidden, parts, pest, scripted = dict.fromkeys(_NUMBERS, 0), 0, 0, False, 0, "", 0
+    planned = re.search(r"^1\.\.\d+\s*$", text or "", re.MULTILINE)       # bats has this line in front of its tests
     for line in _ANSI.sub("", text or "").splitlines():
         line = line.rstrip()
         if len(line) > _LINE_MAX:
@@ -91,6 +92,8 @@ def shown_tests(text: str) -> Shown:
             end = {".": "ok", "S": "skipped", "+": "ok", "-": "FAIL", "!": "skipped"}.get(end, end)
             name = _name(next(value for key, value in said.items() if not key.endswith("_end")))
             if "bats" in said:                                  # bats has no line with its totals
+                if not planned:
+                    continue
                 scripted += 1
                 name, skip, _why = name.partition(" # skip")
                 end = "skipped" if skip else end

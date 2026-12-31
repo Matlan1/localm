@@ -35,9 +35,11 @@ _UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S.*)$")
 _UNITTEST_RULE = re.compile(r"^(?:={70}|-{70})$")
 _UNITTEST_SUMMARY = re.compile(r"^FAILED \((.+)\)$")
 
-# A failed test of the Test Anything Protocol, with a dash behind the number (node) or without (bats).
-_TAP_FAIL = re.compile(r"^(\s*)not ok \d+ (?:- )?(.+)$")
-_TAP_ANY = re.compile(r"^\s*(?:not )?ok \d+ |^# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms|Subtest)\b|^1\.\.\d+")
+_TAP_FAIL = re.compile(r"^(\s*)not ok \d+ - (.+)$")
+_TAP_ANY = re.compile(r"^\s*(?:not )?ok \d+ - |^# |^1\.\.\d+")
+# bats prints the plan of the Test Anything Protocol and result lines without a dash behind the number.
+_BATS_PLAN = re.compile(r"^1\.\.\d+$")
+_BATS_FAIL = re.compile(r"^not ok \d+ (?!- )(.+)$")
 _SPEC_GROUP = re.compile(r"^✖ failing tests:")
 _SPEC_ITEM = re.compile(r"^test at ")
 _SPEC_NAME = re.compile(r"^\s*✖ (.+?)(?: \([\d.]+ms\))?$")
@@ -277,6 +279,15 @@ def _parse_tap(lines: list[str]) -> _Parsed:
     return _Parsed(_node_summary(lines), sections, [n for n, _ in sections], _JS_KEY)
 
 
+def _parse_bats(lines: list[str]) -> _Parsed:
+    sections = []
+    for i, line in enumerate(lines if any(map(_BATS_PLAN.match, lines)) else ()):
+        if found := _BATS_FAIL.match(line):
+            end = next((j for j in range(i + 1, len(lines)) if not lines[j].startswith("#")), len(lines))
+            sections.append((found.group(1), "\n".join(lines[i:end])))
+    return _Parsed("", sections, [name for name, _ in sections], _JS_KEY)
+
+
 def _node_summary(lines: list[str]) -> str:
     counts = {}
     for ln in lines:
@@ -398,7 +409,7 @@ def _parse(text: str) -> _Parsed:
 
 
 def _parse_raw(lines: list[str]) -> _Parsed:
-    for parser in (_parse_pytest, _parse_unittest, _parse_spec, _parse_tap, _parse_jest,
+    for parser in (_parse_pytest, _parse_unittest, _parse_spec, _parse_tap, _parse_bats, _parse_jest,
                    _parse_vitest, _parse_mocha):
         parsed = parser(lines)
         if parsed.sections:

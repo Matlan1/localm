@@ -9,7 +9,9 @@ from localm.plugins.coder import doctor, languages, session_tests, testrunners
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.languages import testpicks
 from localm.plugins.coder.shown_tests import shown_tests
-from localm.plugins.coder.testresults import FAILED, NONE, RAN, SKIPPED, STOPPED, UNREAD, UNSURE, read_failed, read_run, test_program
+from localm.plugins.coder.tools import shell
+from localm.plugins.coder.testresults import FAILED, NONE, RAN, SKIPPED, STOPPED, UNREAD, UNSURE, judged_by, read_failed, read_run
+from tests.plugins.coder.test_what_a_test_run_proves import _Project
 
 BATS_GOOD = "1..2\nok 1 adds\nok 2 adds zero\n"
 BATS_FAIL = ("1..3\nok 1 other\nnot ok 2 is wrong\n# (in test file test/wrong.bats, line 3)\n#   `[ 1 -eq 2 ]' failed\n"
@@ -56,9 +58,19 @@ PESTER3_FAIL = ("Describing Calc\n [+] adds 318ms\n [-] is wrong 89ms\n   Expect
     ("pwsh build.ps1", None),
     ('pwsh -c "npm test"', None),
     ('pwsh -c "Invoke-Pester; exit $LASTEXITCODE"', "pester"),
+    ('pwsh -c "& { Invoke-Pester }"', "pester"),
+    ('pwsh -c "(Invoke-Pester)"', "pester"),
+    ('powershell -NoProfile -Command "& {Import-Module Pester; Invoke-Pester}"', "pester"),
+    ('& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c Invoke-Pester', "pester"),
+    ("cmd /c pwsh -c Invoke-Pester", "pester"),
+    ('bash -c "pwsh -c Invoke-Pester"', "pester"),
+    ('pwsh -c "Invoke-Pester | Out-Host"', "pester"),
+    ('pwsh -c "Invoke-Pester" | findstr Passed', "pester"),
+    ('pwsh -c "Get-Command Invoke-Pester"', None),
+    ('git commit -m "run Invoke-Pester"', None),
 ])
 def test_a_command_that_runs_bats_or_pester_is_known(command, program):
-    assert test_program(command) == program
+    assert judged_by(command) == program
 
 
 @pytest.mark.parametrize("command, output, state", [
@@ -166,3 +178,60 @@ def test_the_doctor_names_no_test_tool_and_no_lack_for_scripts(tmp_path):
 def test_which_files_a_run_takes_in(tmp_path, runner, path, reaches):
     run = session_tests.TestRun("", {}, runner, "passed", "", Path(tmp_path))
     assert run.reaches(tmp_path.resolve() / path) is reaches
+
+
+# --- what the session keeps of such a run -----------------------------------
+
+
+@pytest.mark.parametrize("command", [
+    'pwsh -c "& { Invoke-Pester }"', 'pwsh -c "Invoke-Pester; exit $LASTEXITCODE"', 'pwsh -c "Invoke-Pester | Out-Host"',
+    "cmd /c pwsh -c Invoke-Pester",
+])
+def test_a_wrapped_pester_run_with_failed_tests_is_not_taken_for_a_pass(tmp_path, monkeypatch, command):
+    project = _Project(tmp_path, monkeypatch, "Calc.Tests.ps1")
+    result = project.run(PESTER_FAIL, command=command)
+    assert "<note>Tests failed" in result.output
+    assert not project.proven() and project.tests.reds()
+
+
+@pytest.mark.parametrize("one, every, output", [
+    ("bats test/a.bats", "bats test", "1..1\nok 1 adds\n"),
+    ('pwsh -c "Invoke-Pester -Path test/a.Tests.ps1"', 'pwsh -c "Invoke-Pester -Path test"', PESTER_GOOD),
+])
+def test_a_run_of_one_test_file_does_not_count_for_the_others(tmp_path, monkeypatch, one, every, output):
+    ending = ".bats" if "bats" in one else ".Tests.ps1"
+    (tmp_path / "test").mkdir()
+    project = _Project(tmp_path, monkeypatch, f"test/a{ending}", **{f"test/b{ending}": "old"})
+    (tmp_path / "test" / f"b{ending}").write_text("changed too")
+    project.run(output, command=one)
+    assert not project.proven()
+    project.run(output, command=every)
+    assert project.proven()
+
+
+@pytest.mark.parametrize("red, green", [
+    ('pwsh -NoProfile -c "Invoke-Pester -Path ."', 'pwsh -NoProfile -c "Invoke-Pester"'),
+    ('pwsh -c "Invoke-Pester -Path Calc.Tests.ps1 -Output Detailed"', 'pwsh -c "Invoke-Pester"'),
+])
+def test_a_green_run_of_all_tests_closes_a_failed_pester_run(tmp_path, monkeypatch, red, green):
+    project = _Project(tmp_path, monkeypatch, "Calc.Tests.ps1")
+    project.run(PESTER_FAIL.replace("/work", str(tmp_path)), command=red)
+    assert project.tests.reds()
+    project.change()
+    project.run(PESTER_GOOD, command=green)
+    assert not project.tests.reds() and project.proven()
+
+
+def test_a_background_pester_run_with_failed_tests_is_judged_by_its_output(tmp_path, monkeypatch):
+    state = {"state": "done", "result": {"exit_code": 0}, "shown": "", "label": 'pwsh -c "Invoke-Pester"', "started_at": 1, "elapsed": 1}
+    job = SimpleNamespace(output=lambda: (PESTER_FAIL, "", 0), cwd=tmp_path)
+    monkeypatch.setattr(shell, "_find_job", lambda *args, **kwargs: (job, None))
+    monkeypatch.setattr(shell, "_render_job", lambda found: (PESTER_FAIL, "job", False, state))
+    monkeypatch.setattr(shell, "_job_facts", lambda st, tests: {})
+    assert shell.tool_check_shell_job(tmp_path, "1").tests_state == FAILED
+
+
+def test_a_line_like_that_of_bats_replaces_no_name_of_another_tool():
+    go = "=== RUN   TestRetry\n    x_test.go:9: retried\nnot ok 3 attempts left\n--- FAIL: TestRetry (0.00s)\nFAIL\nFAIL\tex/r\t0.1s\n"
+    assert failing_ids(go) == {"TestRetry", "ex/r"}
+    assert shown_tests(go).failed == {"TestRetry"}

@@ -30,11 +30,14 @@ from localm import textfile
 
 # The code whose covering tests are looked up: ending -> test family.
 _CODE_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files for ending in lang.used_in("reminded")}
-_SUFFIX = "(?:" + "|".join(ending[1:] for ending in _CODE_SUFFIXES) + ")"
+# The endings with which a command or its output can name a test file, also of a language whose code is not looked up.
+_NAMED_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files
+                   for ending in lang.used_in("reminded") or lang.endings}
+_SUFFIX = "(?:" + "|".join(ending[1:] for ending in _NAMED_SUFFIXES) + ")"
 _FILE_NAME = re.compile(rf"(?<![\w/.\\-])((?:[A-Za-z]:)?[/\\]?(?:[\w.-]+[/\\])*[\w.-]+\.{_SUFFIX})\b")
 # A line of a runner's output that reports a failure or shows where one happened.
 _FAILURE_LINE = re.compile(
-    rf"\bFAILED\b|\bERROR\b|^\s*FAIL\s|Error\b|Traceback|\.{_SUFFIX}:(?:line )?\d+|^E ")
+    rf"\bFAILED\b|\bERROR\b|^\s*FAIL\s|Error\b|Traceback|\.{_SUFFIX}(?::(?:line )?|[,:] line )\d+|^E ")
 # The test families whose runners name a file with its folder and run the files they are given.
 _BY_FILE = ("python", "js")
 _TESTED = frozenset(ending for tool in languages.TEST_TOOLS if not tool.only_runs for ending in tool.covers)
@@ -746,7 +749,7 @@ class SessionTests:
             file = (base / name).resolve()
             if file.is_file():
                 found |= {file.relative_to(root).as_posix()} if file.is_relative_to(root) else set()
-            elif _CODE_SUFFIXES[file.suffix] not in _BY_FILE:
+            elif _NAMED_SUFFIXES[file.suffix] not in _BY_FILE:
                 named = {f for f in self.now if f.rsplit("/", 1)[-1] == name.rsplit("/", 1)[-1]}
                 found |= {f for f in named if f"/{name}".endswith(f"/{f}") or f.endswith(f"/{name}")} or named
         return {f for f in found if test_file_kind(f, self.cwd)}

@@ -493,7 +493,7 @@ def tool_run_shell(
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
 
-    from ..testresults import NONE, NOT_BUILT, UNSURE, english_env, read_failed, read_run
+    from ..testresults import NONE, NOT_BUILT, UNSURE, english_env, judged_by, read_failed, read_run
     env = english_env(command, env)
     if _offline_git:
         from .git import NO_LAZY_FETCH
@@ -541,7 +541,7 @@ def tool_run_shell(
     rc = result.returncode
     status = "ok" if rc == 0 else f"exit {rc}"
     state = why = ""
-    if is_test_command(command):
+    if is_test_command(command) or judged_by(command) == "pester":
         folder = entered_folder(command, cwd)[0]
         state, why = read_failed(command, combined, project=folder) if rc else read_run(command, combined, folder)
     said = _said(state, why)
@@ -904,6 +904,9 @@ def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
             and (st["result"] or {}).get("exit_code") is not None):
         out, err, _dropped = job.output()
         result.test_command, result.test_output = command, _job_text(out, err)
+        from ..testresults import judged_by, read_run
+        if st["result"]["exit_code"] == 0 and judged_by(command) == "pester":       # its exit code says nothing
+            result.tests_state = read_run(command, result.test_output)[0]
         result.test_started = float(st.get("started_at") or 0)
         result.test_took = float(st.get("elapsed") or 0)
     return result

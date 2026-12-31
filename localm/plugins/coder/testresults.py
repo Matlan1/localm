@@ -48,16 +48,19 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     ``maven``, ``ctest``, ``js`` for npm and yarn ...) whose tests *command*, an
     argument list or a typed command line, runs; None for any other command. Of
     a line joined with ``&&`` the last part counts. What php, ruby and ``bundle exec`` start counts as the program."""
-    from .testcalls import _WORD, INTERPRETERS, _name, _shell_text, started
-    words = list(map(str, command)) if isinstance(command, (list, tuple)) else _WORD.findall(str(command or "").split("&&")[-1])
-    if words and _name(words[0]) in ("powershell", "pwsh"):
-        said = _shell_text(_name(words[0]), words[1:]).split(";")
-        return "pester" if any(called(part.strip()) == "pester" for part in said) else None
-    typed = "" if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1]
-    if ";" in typed and called(typed.rsplit(";", 1)[-1].strip()) == "pester":       # behind Import-Module Pester
-        return "pester"
-    last = command if isinstance(command, (list, tuple)) else typed.split()
+    from .testcalls import INTERPRETERS, _name, started
+    last = command if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1].split()
     return called(started(command or "", INTERPRETERS) if last and _name(str(last[0])) in INTERPRETERS else command)
+
+
+def judged_by(command: Union[list, tuple, str, None]) -> Optional[str]:
+    """:func:`test_program`, and ``pester`` for a typed line in which Pester runs anywhere, also behind other commands, a
+    shell or a pipe: its exit code says nothing about its tests, so its output is read."""
+    from .testcalls import runner_call
+    program = test_program(command)
+    if program is None and isinstance(command, str) and (call := runner_call(command)) and not call.asks_only:
+        return "pester" if call.runner == "pester" else None
+    return program
 
 
 def called(command: Union[list, tuple, str, None]) -> Optional[str]:
@@ -498,7 +501,7 @@ def read_run(command: Union[list, tuple, str], output: str, cwd: Optional[Path] 
     make takes the meaning from its exit code."""
     from .testcalls import _MAKES, _WORD, _name, _split, all_skipped, started
     command = started(command)
-    program = test_program(command)
+    program = judged_by(command)
     if why := _only_lists(program, command, cwd):
         return NONE, why
     state, why = read_tests(program, output)
@@ -643,7 +646,7 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
     from .testcalls import _split, started
     if isinstance(command, str) and not all(map(_ENTERS_ONLY.match, _split(command)[0][:-1])):
         return "", ""
-    program, text = test_program(started(command)), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    program, text = judged_by(started(command)), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
     if program == "js" and _NPM_STUB.search(text) and _by_any_tool(text)[0] == UNREAD:
         return NONE, NO_SCRIPT
     if program in (None, "js") and _JS_NO_FILES.search(text) and _by_any_tool(text)[0] in (UNREAD, UNSURE):

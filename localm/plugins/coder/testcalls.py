@@ -429,6 +429,9 @@ def runner_call(command: str) -> Optional[RunnerCall]:
 _SHOWS_ONLY = re.compile(
     r"-[qvslxB]+|-r(?!un)\w+|--|--?(?:verbose|quiet|silent|showlocals|no-header|no-summary|disable-warnings"
     r"|nologo|nocapture|exitfirst|batch-mode)|--(?:tb|color|durations|capture|reporter|maxfail|console)(?:=.*)?")
+# Options of bats that only change what it prints.
+_BATS_SHOWS = frozenset({"-t", "--tap", "-p", "--pretty", "-T", "--timing", "--print-output-on-failure",
+                         "--show-output-of-passing-tests", "--verbose-run"})
 # Options that can change the result, not which tests run.
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
@@ -467,6 +470,8 @@ def _split_at_runner(words: list[str]) -> tuple[list[str], list[str]]:
     when it is a test file); all of them before when none does."""
     for i, word in enumerate(words):
         name = _name(word)
+        if name in ("bats", "invoke-pester"):       # every word behind them is theirs, a folder ``test`` too
+            return words[:i], words[i + 1:]
         if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test", "nextest") or name == "spec" and {"rake", "rails"} & set(map(_name, words[:i]))
                 or _TEST_SCRIPT.match(name) or _TEST_TASK.match(name)):
             one_file = name.startswith("test_") or name.endswith("_test.py")
@@ -559,6 +564,10 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
         entered += [p for p in _split(given)[0] if re.match(r"[\s(]*(?:cd|pushd)\s", p)]
         words = words[:at] + _WORD.findall(_without_redirect(inner.part))
     before, after = _split_at_runner(words)
+    if call.runner == "pester":          # a path is a target like any other, and -Output only changes what is printed
+        after = [w for at, w in enumerate(after) if w.lower() not in ("-path", "-output") and not (at and after[at - 1].lower() == "-output")]
+    elif call.runner == "bats":
+        after = [w for w in after if w not in _BATS_SHOWS]
     kept, unsure = _place(before)
     programs = [w for w in words[:len(before) + 1] if _name(w) in _STARTS_IT | _RUNNERS or _PYTHON.fullmatch(_name(w))]
     entered += [folder for w in programs if (folder := _own_folder(w))]
