@@ -293,7 +293,7 @@ class TestForward:
         captured = {}
 
         def fake_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             captured["url"] = url
             captured["data"] = data
             captured["headers"] = headers
@@ -567,7 +567,7 @@ class TestChatCompletionsForwarding:
 
     def test_routed_model_is_forwarded_and_never_touches_local_engines(self, monkeypatch):
         def fake_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             return _FakePeerResponse(
                 chunks=(b'{"id": "x", "choices": [{"message": {"content": "hi"}}]}',))
 
@@ -592,7 +592,7 @@ class TestChatCompletionsForwarding:
         sent = []
 
         def fake_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             sent.append((url, json.loads(data)))
             return _FakePeerResponse(chunks=(b'{"choices": [{"text": "ok"}]}',))
 
@@ -616,7 +616,7 @@ class TestChatCompletionsForwarding:
 
     def test_completions_route_also_forwards(self, monkeypatch):
         def fake_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             assert url.endswith("/v1/completions")
             return _FakePeerResponse(chunks=(b'{"choices": [{"text": "ok"}]}',))
 
@@ -757,7 +757,7 @@ class TestForwardRefusesANonLoopbackRoute:
         calls = []
 
         def fake_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             calls.append((url, headers))
             return _FakePeerResponse()
 
@@ -793,7 +793,7 @@ class TestForwardRefusesANonLoopbackRoute:
         calls = []
 
         def fake_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             calls.append((url, headers))
             return _FakePeerResponse()
 
@@ -943,7 +943,7 @@ class TestRoutesLock:
         acquired = []
 
         def probing_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             def probe():
                 got = peer_routing._ROUTES_LOCK.acquire(blocking=False)
                 acquired.append(got)
@@ -1010,7 +1010,7 @@ class TestPeerSchemeIsPinnedToo:
         calls = []
 
         def fake_post(url, data=None, headers=None, stream=None, timeout=None, verify=None,
-                      allow_redirects=None):
+                      allow_redirects=None, proxies=None):
             calls.append((url, headers))
             return _FakePeerResponse()
 

@@ -19,7 +19,7 @@ def test_context_capacity_retries_after_early_failure(monkeypatch):
 
     calls = {"n": 0}
 
-    def flaky_get(url, headers=None, timeout=None, allow_redirects=True):
+    def flaky_get(url, headers=None, timeout=None, allow_redirects=True, proxies=None):
         calls["n"] += 1
         if calls["n"] == 1:
             # First call: model not loaded yet -> a non-200 (must NOT latch None).

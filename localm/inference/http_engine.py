@@ -126,9 +126,11 @@ class HttpEngine:
         never raises."""
         try:
             import requests
+
+            from localm.loopback_http import direct
             resp = requests.get(f"{self._base}/config" + ("?refresh=1" if refresh else ""),
                                 headers=self._headers(), timeout=15,
-                                allow_redirects=False)
+                                allow_redirects=False, **direct(self._base))
             if resp.status_code == 200:
                 v = resp.json().get("effective_ctx_max")
                 if isinstance(v, int) and v > 0:
@@ -220,6 +222,8 @@ class HttpEngine:
         ``localm_error["routing"]``) when it carries one; it is None otherwise."""
         import requests
 
+        from localm.loopback_http import direct
+
         body: dict = {
             "model": model or self._model or self.display_name,
             "messages": messages,
@@ -257,7 +261,7 @@ class HttpEngine:
             resp = requests.post(f"{self._base}/chat/completions",
                                  json=body, headers=headers,
                                  stream=True, timeout=self._chat_timeout(),
-                                 allow_redirects=False)
+                                 allow_redirects=False, **direct(self._base))
         except requests.RequestException as e:
             raise RuntimeError(
                 f"Could not reach the localm server at {self._base}: {e}") from e
@@ -376,10 +380,13 @@ def remote_model_status(base_url: str, token: Optional[str] = None,
 
     Best-effort labelling only; never gates the attach."""
     import requests
+
+    from localm.loopback_http import direct
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         r = requests.get(f"{base_url.rstrip('/')}/models",
-                         headers=headers, timeout=timeout, allow_redirects=False)
+                         headers=headers, timeout=timeout, allow_redirects=False,
+                         **direct(base_url))
         if r.status_code >= 300:
             return "unknown", None
         body = r.json() or {}
@@ -427,11 +434,14 @@ def remote_model_identity(base_url: str, token: Optional[str], model_id: str,
     report it; all three are None when the request fails or is refused."""
     import requests
     from urllib.parse import quote
+
+    from localm.loopback_http import direct
     ident: dict = {"file": None, "size": None, "sha256": None}
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         r = requests.get(f"{base_url.rstrip('/')}/models/{quote(model_id, safe='')}",
-                         headers=headers, timeout=timeout, allow_redirects=False)
+                         headers=headers, timeout=timeout, allow_redirects=False,
+                         **direct(base_url))
         if r.status_code != 200:
             return ident
         body = r.json()

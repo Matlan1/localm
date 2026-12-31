@@ -22,6 +22,7 @@ from ._core import (console, main, _complete_model_name,
                     running_server, server_call)
 from ..bindhost import is_own_address, self_connect_host, url_host
 from ..debuglog import logger
+from ..loopback_http import direct
 from ..selfclient import read_activity
 
 
@@ -3224,7 +3225,7 @@ def stop_cmd(instance_id, stop_all, timeout):
             try:
                 resp = requests.post(f"{url}/v1/server/shutdown", headers=headers,
                                      timeout=5, verify=tls.requests_verify(url),
-                                     allow_redirects=False)
+                                     allow_redirects=False, **direct(url))
                 if resp.status_code in (401, 403):
                     # The server refused the credential. Fall back to ending
                     # the process directly.
