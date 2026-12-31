@@ -1735,10 +1735,10 @@ class _LoopMixin:
                     response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
-                ended = self._repeating_reply(response, calls, tool_names, interactive, st)
-                if ended is not None:
-                    final_response = ended
-                    if ended:
+                stuck = self._repeating_reply(response, calls, tool_names, interactive, st)
+                if stuck is not None:
+                    final_response = stuck
+                    if stuck:
                         break
                     continue
 
