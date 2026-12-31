@@ -302,11 +302,11 @@ A project from somebody else can contain things that run programs or steer the a
     push this includes the hooks of a target folder on this computer or on a network drive.
   - A run that nobody watches commits or pushes in such a repository only with `--yes`, or as a scheduled job that may run commands.
 - **Links to another computer.** A project can hold links to a network share, for example a `package.json` that really lies there.
-  Until you say yes, LocaLM does not follow them: not when it reads the project by itself, not when it looks whether a command
-  only reads, not for `/undo` and not where it shows what a session changed. The model's file tools and a file you name with `@` stay inside the project folder, so they
-  read nothing behind such a link whatever you answered, except `read_env` without a path, which after a yes reads a linked
-  `.env`; and after a no they do not look there. A search or a listing says
-  which links it left out.
+  - Until you say yes, LocaLM does not follow them: not when it reads the project by itself, not when it looks whether a command
+    only reads, not for `/undo` and not where it shows what a session changed.
+  - The model's file tools and a file you name with `@` stay inside the project folder, so they read nothing behind such a link
+    whatever you answered. After a no they do not look there, and a search or a listing says which links it left out.
+  - `read_env` without a path is the one exception: after a yes it reads a linked `.env`.
   - One question names them and the share: in a terminal session before the project is read, on the page on a card when the first
     task starts. On the page only the owner is asked.
   - Your answer holds for this session, and as long as it is open also for others on the same folder, or, if you say so, until the
