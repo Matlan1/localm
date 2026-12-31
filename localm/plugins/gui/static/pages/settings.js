@@ -3231,7 +3231,8 @@ let _ownComfy = null;
 
 /** Show the folders *own* (``own_comfy`` of /v1/media/config) of the person's own ComfyUI
  *  with where its downloaded models are kept, and a Save for that; no box without one.
- *  Under the choice of LocaLM's folder stands which of them cannot be told about it. A box
+ *  Under the choice of LocaLM's folder stands which of them cannot be told about it, under
+ *  that and the link which run on another computer. A box
  *  that already shows all this is left as it is, and a choice not saved yet is kept. */
 function renderOwnComfyBox(own) {
   const { place, field } = _ownComfy;
@@ -3241,9 +3242,10 @@ function renderOwnComfyBox(own) {
   const old = place.firstChild && _settingsControls.find(c => c.field.key === "comfy_downloads");
   place.replaceChildren();
   _settingsControls = _settingsControls.filter(c => c.field.key !== "comfy_downloads");
-  const untold = (own || []).filter((one) => one.can_be_told === false)
-    .map(({ folder }) => t("said.comfyNotTold", { folder })).join(" ");
-  const ctrl = shown !== "[]" && field && buildSettingControl({ ...field, says: { localm: untold } });
+  const say = (some) => (own || []).filter(some)
+    .map(({ folder, elsewhere }) => t(elsewhere ? "said.comfyElsewhere" : "said.comfyNotTold", { folder })).join(" ");
+  const says = { localm: say((one) => one.can_be_told === false), link: say((one) => one.elsewhere) };
+  const ctrl = shown !== "[]" && field && buildSettingControl({ ...field, says });
   if (!ctrl) return;
   _settingsControls.push(ctrl);
   const box = el("div", "media-comfy-box");

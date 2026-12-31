@@ -1441,12 +1441,17 @@ export const REMEDIES = {
   "answers": [
     { "to": "said.comfyLinkAdded", "says": [
       "The link was added. ComfyUI offers the files from its next start."] },
+    { "to": "said.comfyElsewhere", "says": [
+      "The ComfyUI in {folder} runs on another computer and does not find files in LocaLM's folder."] },
     { "to": "said.comfyNotTold", "says": [
       "LocaLM cannot tell the ComfyUI in {folder} about its folder at the start, so it does not find the files. With the link it finds them."] },
     { "to": "said.comfyNotFoundThere", "says": [
-      "This file is in LocaLM's folder, where your ComfyUI does not find it. The setting \"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with \"link\" your ComfyUI finds that folder, with \"comfyui\" downloads are saved into your ComfyUI."] },
+      "This file is in LocaLM's folder, where your ComfyUI does not find it. The setting \"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with \"link\" your ComfyUI finds that folder, with \"comfyui\" downloads are saved into your ComfyUI.",
+      "This file is in LocaLM's folder, where your ComfyUI on another computer does not find it. The setting \"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with \"comfyui\" downloads are saved into your ComfyUI."] },
     { "to": "said.comfyFileThere", "says": [
-      "Already downloaded: {name} is in {folder}"] },
+      "Already downloaded: {name} is in {folder}."] },
+    { "to": "said.comfyFileBySize", "says": [
+      "This file was recognised by its name and size only, so it was not added to the model list."] },
     { "to": "said.comfyLinkNotSaved", "says": [
       "The setting was not saved: {why}"] },
     { "to": "why.comfyNoNodes", "says": [
@@ -1577,6 +1582,8 @@ export const REMEDIES = {
       "{path}: {why}"] }
   ],
   "answerParts": [
+    { "to": "said.comfyElsewhere", "says": [
+      "The ComfyUI in {folder} runs on another computer and does not find files in LocaLM's folder."] },
     { "to": "why.comfyNoNodes", "says": [
       "There is no custom_nodes folder in {folder}, so no link was added there."] },
     { "to": "why.comfyOnNetwork", "says": [

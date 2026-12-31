@@ -471,15 +471,21 @@ def test_the_page_learns_which_own_comfyui_is_used_for_what(client, tmp_path):
         return client.get("/v1/media/config").json()["own_comfy"]
     assert asked() == []
     _save(comfy_workdir=str(shared), plugins={"music": {"comfy": {"workdir": str(music)}}})
-    assert asked() == [{"folder": str(shared), "plugins": ["image", "video"], "can_be_told": False},
-                       {"folder": str(music), "plugins": ["music"], "can_be_told": False}]
+    assert asked() == [{"folder": str(shared), "plugins": ["image", "video"], "can_be_told": False,
+                        "elsewhere": False},
+                       {"folder": str(music), "plugins": ["music"], "can_be_told": False, "elsewhere": False}]
     r = client.post("/v1/media/config/music", json={"launch_cmd": "python main.py"})
     assert [own["can_be_told"] for own in r.json()["own_comfy"]] == [False, True]
     assert r.json()["own_comfy"] == asked()
     r = client.post("/v1/media/config/music", json={"workdir": ""})
     # One of the three starts it in a way that takes no folder.
     assert r.json()["own_comfy"] == [
-        {"folder": str(shared), "plugins": ["image", "music", "video"], "can_be_told": False}]
+        {"folder": str(shared), "plugins": ["image", "music", "video"], "can_be_told": False, "elsewhere": False}]
+    # One of them on another computer stands apart.
+    r = client.post("/v1/media/config/music", json={"api_url": FAR})
+    assert [(own["plugins"], own["elsewhere"]) for own in r.json()["own_comfy"]] == [
+        (["image", "video"], False), (["music"], True)]
+    client.post("/v1/media/config/music", json={"api_url": ""})
     _managed()
     assert asked() == []
 
@@ -502,12 +508,41 @@ def test_a_key_that_is_not_the_owners_is_not_told_the_folder(client, tmp_path):
 
 
 CANNOT = "cannot tell the ComfyUI in"
+FAR = "http://192.0.2.7:8188"
+
+
+def _elsewhere(comfy: Path) -> str:
+    return f"The ComfyUI in {comfy} runs on another computer and does not find files in LocaLM's folder."
+
+
+def test_a_comfyui_on_another_computer_is_said_to_be_one_and_gets_no_link(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    before = _save(comfy_workdir=str(comfy), comfy_api_url=FAR, comfy_downloads="comfyui")
+    assert comfy_own.after_save(before, {**before, "comfy_downloads": "localm"}).not_told == [_elsewhere(comfy)]
+    assert comfy_own.save_choice("link") == ("The setting was not saved: " + _elsewhere(comfy), [])
+    assert not _link(comfy).exists() and cfg.load_config()["comfy_downloads"] == "comfyui"
+
+    # A link from before it moved there goes, and one that is still there does not count.
+    here = _save(comfy_api_url=URL, comfy_downloads="link")
+    assert comfy_own.sync_link().added
+    result = comfy_own.after_save(here, _save(comfy_api_url=FAR))
+    assert result.problems == [_elsewhere(comfy)] and not _link(comfy).exists()
+    comfy_link.write_link(comfy, home)
+    assert comfy_own.will_offer(cfg.load_config()) is False
+
+
+def test_a_folder_used_here_and_from_another_computer_keeps_its_link(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    _save(comfy_workdir=str(comfy), comfy_downloads="link", plugins={"video": {"comfy": {"api_url": FAR}}})
+    result = comfy_own.sync_link()
+    assert result.added and result.problems == []
+    assert comfy_own.will_offer(cfg.load_config(), "image") is True
+    assert comfy_own.will_offer(cfg.load_config(), "video") is False
 
 
 @pytest.mark.parametrize("settings, told", [
     ({"comfy_launch_cmd": "python main.py"}, True),
     ({"comfy_launch_cmd": "docker start comfyui"}, False),
-    ({"comfy_launch_cmd": "python main.py", "comfy_api_url": "http://192.0.2.7:8188"}, False),
     ({}, False),
     ({"comfy_launch_cmd": 'python "main.py'}, os.name == "nt"),
     ({"comfy_launch_cmd": "python main.py",
@@ -516,7 +551,7 @@ CANNOT = "cannot tell the ComfyUI in"
       "plugins": {"image": {"comfy": {"launch_cmd": "docker start comfyui"}}}}, False),
     ({"comfy_launch_cmd": "docker start comfyui",
       "plugins": {p: {"comfy": {"launch_cmd": "python main.py"}} for p in ("image", "music", "video")}}, True),
-], ids=["python", "docker", "other computer", "no start command", "open quote", "last plugin", "first plugin",
+], ids=["python", "docker", "no start command", "open quote", "last plugin", "first plugin",
         "each plugin"])
 def test_choosing_localms_folder_says_when_comfyui_cannot_be_told(home, tmp_path, settings, told):
     comfy = _comfy(tmp_path / "c")
@@ -864,14 +899,34 @@ def test_what_is_asked_depends_on_where_the_file_lies(home, tmp_path):
     (ours / "x.safetensors").write_bytes(b"1234")
     assert (_ask().exists, _ask().ways) == (True, ["link", "comfyui"])
     assert _ask(size=5).exists is False
+    _save(comfy_api_url=FAR)
+    assert _ask().ways == ["comfyui"] and _ask(again=True).ways == ["comfyui", "localm"]
+    assert comfy_own.not_found_note(ours / "x.safetensors", "image") == comfy_own.NOT_FOUND_ELSEWHERE
+    _save(comfy_api_url=URL)
+    assert comfy_own.not_found_note(ours / "x.safetensors", "image") == comfy_own.NOT_FOUND_THERE
     assert _ask(again=True).ways == ["link", "comfyui", "localm"]
 
-    theirs.mkdir(parents=True)
-    (theirs / "x.safetensors").write_bytes(b"1234")
-    assert _ask() is None
+    for folder in (theirs, theirs / "SDXL" / "style"):
+        folder.mkdir(parents=True)
+        (folder / "x.safetensors").write_bytes(b"1234")
+        assert _ask() is None and _ask(size=5) is not None
+        (folder / "x.safetensors").unlink()
+    assert _ask() is not None
     _managed()
-    (theirs / "x.safetensors").unlink()
     assert _ask() is None
+
+
+def test_a_file_of_their_comfyui_is_found_once_in_folders_that_lead_in_a_circle(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    _save(comfy_workdir=str(comfy))
+    top = comfy / "models" / "loras"
+    (top / "sub").mkdir(parents=True)
+    (top / "sub" / "x.safetensors").write_bytes(b"1234")
+    _alias(top, top / "sub" / "round")
+    # A workflow's own subfolder is looked for in the whole folder of the type.
+    for folder in ("loras", "loras/other"):
+        assert comfy_own.their_files(home / "comfyui-models" / folder, "x.safetensors", 4) == [
+            top / "sub" / "x.safetensors"]
 
 
 def test_a_link_that_is_gone_is_put_back_and_only_else_asked_about(home, tmp_path):
@@ -885,15 +940,17 @@ def test_a_link_that_is_gone_is_put_back_and_only_else_asked_about(home, tmp_pat
 # --------------------------- a download from CivitAI --------------------------- #
 
 LORA = b"lora weights"
+LORA_SHA256 = hashlib.sha256(LORA).hexdigest()
 
 
-def _civitai(monkeypatch) -> list:
-    """CivitAI has the LoRA x.safetensors. Returns the list of what is downloaded from it."""
+def _civitai(monkeypatch, sha256=LORA_SHA256) -> list:
+    """CivitAI has the LoRA x.safetensors and lists *sha256* for it. Returns the list of what is
+    downloaded from it."""
     from localm.model_manager.sources import CivitAISource, ResolvedDownload
     monkeypatch.setenv("LOCALM_NET_MODE", "ask")
     monkeypatch.setattr(CivitAISource, "resolve_download", lambda self, ref, file=None, **kw: ResolvedDownload(
         url="https://civitai.com/api/download/models/7", filename="x.safetensors", source_tag=f"civitai:{ref}",
-        model_type="lora", size_bytes=len(LORA), sha256=hashlib.sha256(LORA).hexdigest(),
+        model_type="lora", size_bytes=len(LORA), sha256=sha256,
         comfy_subfolder="loras", file_id="70"))
     fetched: list = []
 
@@ -949,10 +1006,37 @@ def test_the_terminal_offers_no_second_download_into_the_same_folder(lora, monke
     ours, theirs, fetched = lora
     ours.parent.mkdir(parents=True)
     ours.write_bytes(LORA)
-    _code, said = _pull_at_terminal(monkeypatch, typed)
-    assert "x.safetensors is already downloaded" in said and "Download anyway" not in said
+    code, said = _pull_at_terminal(monkeypatch, typed)
+    assert code == 0 and "x.safetensors is already downloaded" in said and "Download anyway" not in said
+    assert "Nothing was downloaded" not in said
+    assert ("Cancelled. The file stays as it is." in said) is (choice == "localm")
     assert cfg.load_config()["comfy_downloads"] == choice
     assert len(fetched) == downloads and theirs.exists() is bool(downloads) and ours.read_bytes() == LORA
+
+
+@pytest.mark.parametrize("deep", [(), ("SDXL",)], ids=["in the folder", "below it"])
+@pytest.mark.parametrize("sha256", ["listed", None], ids=["checksum", "no checksum"])
+def test_what_their_comfyui_has_is_not_downloaded_and_said(lora, monkeypatch, sha256, deep):
+    ours, theirs, fetched = lora
+    if not sha256:
+        fetched = _civitai(monkeypatch, None)
+    file = theirs.parent.joinpath(*deep, theirs.name)
+    file.parent.mkdir(parents=True)
+    file.write_bytes(LORA)
+    code, said = _pull_at_terminal(monkeypatch, "")
+    assert code == 0 and fetched == [] and not ours.exists() and "Your choice" not in said
+    assert f"Already downloaded: x.safetensors is in {file.parent}." in said
+    assert ("recognised by its name and size only" in said) is (sha256 is None)
+    assert [e["path"] for e in cfg.load_registry().values()] == ([str(file)] if sha256 else [])
+
+
+def test_a_file_of_another_size_is_not_recognised(lora, monkeypatch):
+    ours, theirs, _fetched = lora
+    fetched = _civitai(monkeypatch, None)
+    theirs.parent.mkdir(parents=True)
+    theirs.write_bytes(LORA + b"more")
+    code, said = _pull_at_terminal(monkeypatch, "3\n")
+    assert code == 0 and "Your choice" in said and len(fetched) == 1 and ours.read_bytes() == LORA
 
 
 def test_a_link_that_cannot_be_made_downloads_nothing(lora, monkeypatch):
@@ -1017,6 +1101,12 @@ def test_over_mcp_the_result_says_that_comfyui_does_not_find_it(lora, monkeypatc
     assert comfy_own.NOT_FOUND_THERE in _said("x")
     comfy_own.write_link(lora[1].parents[2], cfg.HOME_DIR)
     assert comfy_own.NOT_FOUND_THERE not in _said("x")
+    # What their ComfyUI has, known by name and size only, is not on the list.
+    lora[0].unlink()
+    _civitai(monkeypatch, None)
+    lora[1].parent.mkdir(parents=True)
+    lora[1].write_bytes(LORA)
+    assert _said("y") == "Nothing was added as 'y': this computer has the file already."
 
 
 # ------------------------------ a workflow download ------------------------------ #
@@ -1047,7 +1137,7 @@ def test_a_workflow_file_their_comfyui_has_is_not_downloaded_again(home, tmp_pat
                              register=True, type_is_hint=True)
     assert pull() is True
     assert asked == [] and not ours.exists() and cfg.load_registry() == {}
-    assert f"ae.safetensors is in {theirs}" in " ".join(capsys.readouterr().out.split())
+    assert f"ae.safetensors is in {theirs}." in " ".join(capsys.readouterr().out.split())
     # Another file of that name is not it.
     (theirs / "ae.safetensors").write_bytes(b"another")
     monkeypatch.setattr("localm.model_manager.pull._policy_head",

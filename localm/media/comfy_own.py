@@ -92,15 +92,18 @@ def own_folders(cfg: dict) -> list[str]:
 
 
 def own_comfys(cfg: dict) -> list[dict]:
-    """``[{"folder", "plugins", "can_be_told"}]``: each ComfyUI folder of the person's own that
-    *cfg* names, as it is written there, with the media plugins that use it and whether
-    every start of it can be given localm's folder (``_can_be_told``). Empty while localm's
-    own ComfyUI is in use."""
+    """``[{"folder", "plugins", "can_be_told", "elsewhere"}]``: each ComfyUI folder of the
+    person's own that *cfg* names, as it is written there, with the media plugins that use it,
+    whether every start of it can be given localm's folder (``_can_be_told``) and whether it
+    runs on another computer (``_local_address``); a folder used both ways stands there
+    twice. Empty while localm's own ComfyUI is in use."""
     out: list[dict] = []
     for plugin, workdir, command, url in _starts(cfg):
-        same = next((own for own in out if same_path(own["folder"], workdir)), None)
+        elsewhere = not _local_address(url)
+        same = next((own for own in out if same_path(own["folder"], workdir)
+                     and own["elsewhere"] is elsewhere), None)
         if same is None:
-            out.append(same := {"folder": workdir, "plugins": [], "can_be_told": True})
+            out.append(same := {"folder": workdir, "plugins": [], "can_be_told": True, "elsewhere": elsewhere})
         same["plugins"].append(plugin)
         same["can_be_told"] = same["can_be_told"] and _can_be_told(workdir, command, url)
     return out
@@ -128,6 +131,12 @@ def _start(cfg: dict, block: dict) -> tuple[str, str, str]:
     folder, command, url = (str(block.get(key) or cfg.get(f"comfy_{key}") or "")
                             for key in ("workdir", "launch_cmd", "api_url"))
     return folder, command, url
+
+
+def _start_of(cfg: dict, plugin: Optional[str]) -> tuple[str, str, str]:
+    """``_start`` of *plugin*, the shared settings alone without one."""
+    from localm.media.managed_comfy import plugin_comfy_blocks
+    return _start(cfg, plugin_comfy_blocks(cfg, plugin)[plugin] if plugin else {})
 
 
 def _among(path: str, paths: list[str]) -> bool:
@@ -196,6 +205,10 @@ def write_paths_file(cfg: dict) -> Path:
 #  Making the link match the settings                                          #
 # --------------------------------------------------------------------------- #
 
+#: Said of a ComfyUI for which neither the link nor a start by localm helps.
+_ELSEWHERE = "The ComfyUI in {folder} runs on another computer and does not find files in LocaLM's folder."
+
+
 @dataclass
 class LinkResult:
     """What ``sync_link`` did: whether a ComfyUI folder got a new link, whether one holds a
@@ -243,7 +256,8 @@ def _place(comfy: str, home: Path, out: LinkResult) -> None:
 def sync_link(cfg: Optional[dict] = None) -> LinkResult:
     """Make the links in the person's ComfyUI folders match the settings *cfg* (the
     saved ones when None): one in each ComfyUI folder in use with ``comfy_downloads``
-    ``link``, none anywhere else. While localm's own ComfyUI is in use there is
+    ``link``, none anywhere else and none in one that runs only on another computer, which
+    could not read localm's folders. While localm's own ComfyUI is in use there is
     none. Running it again changes nothing. What could not be done is in
     ``problems``, a ComfyUI folder on a network path among it; a folder that is away is tried again next time. Never raises
     OSError."""
@@ -254,9 +268,14 @@ def sync_link(cfg: Optional[dict] = None) -> LinkResult:
     home = home_dir()
     out = LinkResult()
     linking = choice(cfg) == LINK and not managed_comfy_active(cfg)
-    wanted = own_folders(cfg) if linking else []
-    out.problems = [f"The ComfyUI folder {folder} is on the network, so no link was added there."
-                    for folder in _workdirs(cfg) if linking and is_unc_or_device_path(folder)]
+    owns = own_comfys(cfg) if linking else []
+    here = [str(comfy_folder(own["folder"])) for own in owns if not own["elsewhere"]]
+    away = [own["folder"] for own in owns if own["elsewhere"] and not _among(str(comfy_folder(own["folder"])), here)]
+    wanted = [comfy for comfy in own_folders(cfg) if not _among(comfy, [str(comfy_folder(f)) for f in away])
+              ] if linking else []
+    out.problems = [_ELSEWHERE.format(folder=folder) for folder in away] + [
+        f"The ComfyUI folder {folder} is on the network, so no link was added there."
+        for folder in _workdirs(cfg) if linking and is_unc_or_device_path(folder) and folder not in away]
     if not wanted and not read_state(home)["links"]:
         return out
     try:
@@ -304,10 +323,11 @@ def after_save(before: dict, after: dict) -> LinkResult:
     for the link differs from *before*. With the choice ``localm``, and when it or how a
     ComfyUI is started is new, ``not_told`` names each ComfyUI whose start cannot be given
     the folder (``_can_be_told``)."""
-    keys = (SETTING, "comfy_workdir", "comfy_target", "plugins")
+    keys = (SETTING, "comfy_workdir", "comfy_api_url", "comfy_target", "plugins")
     out = sync_link(after) if any(before.get(k) != after.get(k) for k in keys) else LinkResult()
     if choice(after) == KEEP and (choice(before) != KEEP or _starts(before) != _starts(after)):
-        out.not_told = [f"LocaLM cannot tell the ComfyUI in {own['folder']} about its folder at the start, so it "
+        out.not_told = [_ELSEWHERE.format(folder=own["folder"]) if own["elsewhere"] else
+                        f"LocaLM cannot tell the ComfyUI in {own['folder']} about its folder at the start, so it "
                         "does not find the files. With the link it finds them."
                         for own in own_comfys(after) if not own["can_be_told"]]
     return out
@@ -351,6 +371,10 @@ CIVITAI_PLUGIN = "image"
 NOT_FOUND_THERE = ("This file is in LocaLM's folder, where your ComfyUI does not find it. The setting "
                    "\"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with \"link\" your "
                    "ComfyUI finds that folder, with \"comfyui\" downloads are saved into your ComfyUI.")
+#: The same of one that runs on another computer.
+NOT_FOUND_ELSEWHERE = ("This file is in LocaLM's folder, where your ComfyUI on another computer does not find it. The "
+                       "setting \"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with "
+                       "\"comfyui\" downloads are saved into your ComfyUI.")
 
 
 def their_folder(folder, plugin: Optional[str] = None, cfg: Optional[dict] = None) -> Optional[Path]:
@@ -366,18 +390,42 @@ def their_folder(folder, plugin: Optional[str] = None, cfg: Optional[dict] = Non
     return comfy_folder(target.workdir) / "models" / Path(folder).relative_to(ours)
 
 
+def their_files(folder, name: str, size: Optional[int], plugin: Optional[str] = None,
+                cfg: Optional[dict] = None) -> list[Path]:
+    """The files *name* of *size* bytes (None: any size) that the person's own ComfyUI has, in
+    the folder of the model type of *folder* (``their_folder``) or anywhere below it."""
+    from localm.config import home_dir
+    theirs = their_folder(folder, plugin, cfg)
+    if theirs is None:
+        return []
+    deeper = len(Path(folder).relative_to(home_dir() / COMFY_MODELS).parts) - 1
+    out: list[Path] = []
+    seen: set[str] = set()
+    for here, dirs, names in os.walk([theirs, *theirs.parents][max(deeper, 0)], followlinks=True):
+        real = os.path.realpath(here)
+        if real in seen:
+            dirs.clear()
+            continue
+        seen.add(real)
+        out += [path for path in (Path(here) / n for n in names if os.path.normcase(n) == os.path.normcase(name))
+                if os.path.isfile(path) and (not size or os.path.getsize(path) == size)]
+    return out
+
+
 def will_offer(cfg: dict, plugin: Optional[str] = None) -> bool:
     """Whether the person's own ComfyUI, the one *plugin* uses, finds a download that goes
-    where ``comfy_downloads`` says: into that ComfyUI, into a folder its link names, or into
-    one it was started with. When it does not run, how localm starts it counts
+    where ``comfy_downloads`` says: into that ComfyUI, or, when it runs on this computer, into a
+    folder its link names or one it was started with. When it does not run, how localm starts it counts
     (``_can_be_told``). Asks its address whether it runs."""
     from localm.config import home_dir
     from localm.media import comfy_client
-    from localm.media.managed_comfy import plugin_comfy_blocks
     from localm.pathsafe import is_unc_or_device_path
-    folder, command, url = _start(cfg, plugin_comfy_blocks(cfg, plugin)[plugin] if plugin else {})
+    folder, command, url = _start_of(cfg, plugin)
     if choice(cfg) == SAVE_THERE:
         return True
+    address = _local_address(url)
+    if not address:
+        return False
     try:
         owner = None if is_unc_or_device_path(folder) else link_owner(comfy_folder(folder))
     except OSError as e:
@@ -385,20 +433,20 @@ def will_offer(cfg: dict, plugin: Optional[str] = None) -> bool:
         owner = None
     if owner is not None and same_folder(owner, home_dir()):
         return True
-    address = _local_address(url)
-    if address and comfy_client._comfy_alive(address):
+    if comfy_client._comfy_alive(address):
         return comfy_client.started_with_paths_file(address)
     return _can_be_told(folder, command, url)
 
 
 def not_found_note(path, plugin: Optional[str]) -> str:
-    """``NOT_FOUND_THERE`` when the file *path*, downloaded for *plugin*, lies in
-    ``comfyui-models`` and the person's own ComfyUI does not find it there, else ""."""
+    """``NOT_FOUND_THERE`` or ``NOT_FOUND_ELSEWHERE`` when the file *path*, downloaded for
+    *plugin*, lies in ``comfyui-models`` and the person's own ComfyUI does not find it there,
+    else ""."""
     from localm.config import load_config
     cfg = load_config()
     if their_folder(Path(path).parent, plugin, cfg) is None or will_offer(cfg, plugin):
         return ""
-    return NOT_FOUND_THERE
+    return NOT_FOUND_THERE if _local_address(_start_of(cfg, plugin)[2]) else NOT_FOUND_ELSEWHERE
 
 
 @dataclass
@@ -416,22 +464,21 @@ def place_question(folder: str, name: str, size: Optional[int], plugin: Optional
                    again: bool = False) -> Optional[PlaceQuestion]:
     """What to ask before the file *name* of *size* bytes (None: not known) is downloaded into
     *folder* (below ``models``) for the person's own ComfyUI. None when nothing is to be
-    asked: there is none, it finds the file (``will_offer``) or has it. With *again* a file
-    that is there does not count."""
+    asked: there is none, it finds the file (``will_offer``) or has it (``their_files``). A link
+    is no way for one on another computer. With *again* a file that is there does not count."""
     from localm.config import home_dir, load_config
     cfg = load_config()
     ours = home_dir() / COMFY_MODELS / folder
-    theirs = their_folder(ours, plugin, cfg)
+    theirs, file = their_folder(ours, plugin, cfg), ours / Path(name).name
 
     if choice(cfg) == LINK:
         sync_link(cfg)
-
-    def there(path: Path) -> bool:
-        return not again and os.path.isfile(path) and (not size or os.path.getsize(path) == size)
-    if theirs is None or there(theirs / Path(name).name) or will_offer(cfg, plugin):
+    if theirs is None or will_offer(cfg, plugin) or (
+            not again and their_files(ours, file.name, size, plugin, cfg)):
         return None
-    exists = there(ours / Path(name).name)
-    ways = [LINK] * (choice(cfg) != LINK) + [SAVE_THERE] + [KEEP] * (not exists)
+    exists = not again and os.path.isfile(file) and (not size or os.path.getsize(file) == size)
+    link_helps = choice(cfg) != LINK and bool(_local_address(_start_of(cfg, plugin)[2]))
+    ways = [LINK] * link_helps + [SAVE_THERE] + [KEEP] * (not exists)
     return PlaceQuestion(exists, ways, ours, theirs)
 
 

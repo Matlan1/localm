@@ -2670,23 +2670,39 @@ def _record_url(hf_hub_url, repo_id: str, rel: str, **kw) -> Optional[str]:
         return None
 
 
-def _are_there(folder: Path, parts: "list[str]", digest_of) -> bool:
-    """Whether every file of *parts* lies in *folder* with the digest ``digest_of(part)``
-    gives, which is said then. False for one without a known digest or that cannot be read."""
+def _found_in_their_comfyui(folder: Path, parts: "list[str]", digest_of, plugin: str,
+                            size: Optional[int] = None) -> Optional[Path]:
+    """The first of the files *parts*, a download into *folder*, where the person's own ComfyUI
+    (the one *plugin* uses) has all of them side by side (``comfy_own.their_files``), which is
+    said then; else None. Each has the digest ``digest_of(part)`` gives; a single file without
+    one has *size* bytes instead."""
     from rich.markup import escape
-    try:
-        if not all((folder / part).is_file() for part in parts):
-            return False
-        for part in parts:
-            want = digest_of(part)
-            if not want or _verify_digest(
-                    folder / part, purpose="to check the file already here").lower() != want.lower():
-                return False
-    except OSError as e:
-        logger.warning("could not check the files in %s: %s", folder, e)
-        return False
-    console.print(f"[yellow]Already downloaded:[/yellow] {escape(parts[0])} is in {escape(str(folder))}")
-    return True
+
+    from localm.media.comfy_own import their_files
+    files = their_files(folder, parts[0], None, plugin)
+    wanted = {part: digest_of(part) for part in parts} if files else {}
+    by_size = len(parts) == 1 and not wanted.get(parts[0]) and bool(size)
+
+    def right(file: Path) -> bool:
+        if by_size:
+            return file.stat().st_size == size
+        return all((file.parent / part).is_file() for part in parts) and all(
+            want and _verify_digest(file.parent / part, purpose="to check the file already here").lower()
+            == want.lower() for part, want in wanted.items())
+    for file in files:
+        try:
+            if not right(file):
+                continue
+        except OSError as e:
+            logger.warning("could not check %s: %s", file, e)
+            continue
+        console.print(f"[yellow]Already downloaded:[/yellow] {escape(parts[0])} is in "
+                      f"{escape(str(file.parent))}.")
+        if by_size:
+            console.print("This file was recognised by its name and size only, so it was not added to the "
+                          "model list.")
+        return file
+    return None
 
 
 def _say_not_found(path: Path, plugin: Optional[str]) -> None:
@@ -2833,10 +2849,9 @@ def _pull_gguf_file(
     dest = base_dir / filename
 
     if comfy_plugin and not redownload and not dest.exists():
-        from localm.media.comfy_own import their_folder
-        theirs = their_folder(base_dir, comfy_plugin)
-        if theirs is not None and _are_there(theirs, all_parts, lambda part: _published_digest(
-                repo_id, f"{remote_dir}/{part}" if remote_dir else part, revision)):
+        if _found_in_their_comfyui(base_dir, all_parts, lambda part: _published_digest(
+                repo_id, f"{remote_dir}/{part}" if remote_dir else part, revision)
+                or (expected_sha256 if part == filename else None), comfy_plugin):
             return True
 
     if register and _refuse_name_held_by_external_file(model_name, dest):
@@ -6129,8 +6144,9 @@ def _pull_civitai_file(
     through the registry. When that ComfyUI is one of the person's own and would not find
     the file, a person at the terminal is asked where it goes
     (:func:`comfy_place.ask_place`), and anybody else is told afterwards. A file it has
-    already is registered there and not downloaded, unless ``comfy_downloads`` is
-    ``comfyui``, with which it is the destination itself.
+    already is registered there and not downloaded (one recognised by name and size only is
+    not registered), unless ``comfy_downloads`` is ``comfyui``, with which it is the
+    destination itself.
 
     *file_id*, when given, selects one file among the version's files (see
     sources.CivitAISource.resolve_download); otherwise the primary file (or
@@ -6158,7 +6174,7 @@ def _pull_civitai_file(
 
     from . import sources as _sources
     from .comfy_place import ask_place
-    from localm.media.comfy_own import CIVITAI_PLUGIN, note_download, their_folder
+    from localm.media.comfy_own import CIVITAI_PLUGIN, note_download
     from localm.media.managed_comfy import comfy_models_dest_dir
 
     try:
@@ -6253,9 +6269,10 @@ def _pull_civitai_file(
     if dest.exists() and not redownload:
         return _already_here()
 
-    theirs = their_folder(dest_dir, CIVITAI_PLUGIN)
-    if theirs is not None and not redownload and _are_there(theirs, [filename], lambda _part: verify_digest):
-        return _register_at(theirs / filename)
+    theirs = None if redownload else _found_in_their_comfyui(
+        dest_dir, [filename], lambda _part: verify_digest, CIVITAI_PLUGIN, resolved.size_bytes)
+    if theirs is not None:
+        return not verify_digest or _register_at(theirs)
 
     from ..config import _mkdir_or_explain
     _mkdir_or_explain(dest_dir, is_home=False)

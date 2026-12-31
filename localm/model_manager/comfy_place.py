@@ -30,6 +30,7 @@ TEXTS_THERE = {
                              "on. This also counts for later downloads."),
     "comfyui": ("Save into ComfyUI", "It is downloaded again{size}, to {theirs}. This also counts for later "
                                      "downloads."),
+    "cancel": ("Cancel", "The file stays as it is."),
 }
 
 
@@ -41,8 +42,9 @@ def person_at_terminal() -> bool:
 def ask_place(name: str, size: int | None, folder: str, again: bool) -> bool:
     """Ask the person at the terminal what :func:`comfy_own.place_question` finds for a CivitAI
     download, *again* as there, and save the choice of a link or of their ComfyUI. False when
-    nothing is to be downloaded: cancelled, or the choice could not be saved, which is said.
-    True without a question when there is none or nobody to ask."""
+    the pull is to end: cancelled, or the choice could not be saved, which is said. True also
+    without a question, when there is none or nobody to ask, and for a file that is there and
+    stays as it is."""
     import click
     from rich.markup import escape
     question = (comfy_own.place_question(folder, name, size, comfy_own.CIVITAI_PLUGIN, again)
@@ -60,8 +62,8 @@ def ask_place(name: str, size: int | None, folder: str, again: bool) -> bool:
         console.print(f"  {number}. [bold]{label}[/bold]: {escape(what.format(**known))}")
     way = ways[click.prompt("Your choice", type=click.IntRange(1, len(ways))) - 1]
     if way == "cancel":
-        console.print("Cancelled. Nothing was downloaded.")
-        return False
+        console.print("Cancelled. " + ("The file stays as it is." if question.exists else "Nothing was downloaded."))
+        return question.exists
     if way == comfy_own.KEEP:
         return True
     refusal, said = comfy_own.save_choice(way)

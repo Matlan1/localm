@@ -666,10 +666,16 @@ class TestComfyPlaceRoute:
         from localm import auth
         _workdir(tmp_path, "localm")
         writer = _hdr(auth.create_key("writer", [S.MODELS_WRITE], fs_access="host")["key"])
+        there = tmp_path / ".localm" / "comfyui-models" / "vae" / "ae.safetensors"
         out = self._ask(scoped_app, self.BODY, headers=writer)
         assert out["ask"] is True and out["ways"] == ["localm"]
         assert out["localm_dir"] is None and out["comfyui_dir"] is None
         assert str(tmp_path) not in json.dumps(out)
+        # It could choose nothing for a file that is there already.
+        there.parent.mkdir(parents=True)
+        with open(there, "wb") as f:
+            f.truncate(335_304_388)
+        assert self._ask(scoped_app, self.BODY, headers=writer) == {"ask": False}
 
     def test_the_lookup_and_the_check_name_no_folder_to_such_a_key(
             self, scoped_app, tmp_path, wan_on_hf):

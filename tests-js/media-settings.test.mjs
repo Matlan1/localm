@@ -381,6 +381,16 @@ test("the line under LocaLM's folder says which ComfyUI cannot be told, and stay
   assert.match(says(), /when LocaLM starts it/);
 });
 
+test("for a ComfyUI on another computer neither LocaLM's folder nor the link is said to help", async () => {
+  const { win, find } = await ownComfyPage({ own: [{ ...OWN[0], can_be_told: false, elsewhere: true }], chosen: "localm" });
+  const says = () => find().closest("[data-field-key]").querySelector(".setting-help").textContent;
+  for (const value of ["localm", "link"]) {
+    find().value = value;
+    find().dispatchEvent(new win.Event("change", { bubbles: true }));
+    assert.equal(says(), "The ComfyUI in D:\\comfy runs on another computer and does not find files in LocaLM's folder.");
+  }
+});
+
 test("the line is right as soon as the page opens with LocaLM's folder chosen", async () => {
   const { find } = await ownComfyPage({ own: [{ ...OWN[0], can_be_told: false }], chosen: "localm" });
   assert.match(find().closest("[data-field-key]").querySelector(".setting-help").textContent,

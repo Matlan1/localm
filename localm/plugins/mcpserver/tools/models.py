@@ -234,14 +234,17 @@ def build(engines: EngineCache) -> dict[str, dict]:
             return _text_result(f"pull failed for {spec!r} - see server stderr for detail."
                                 f"{_why_not_added(held, spec, legacy_formats)}", is_error=True)
 
+        from localm.config import load_registry
+        path = (load_registry().get(name) or {}).get("path")
+        if not path and _CIVITAI.fullmatch(repo):
+            return _text_result(f"Nothing was added as {name!r}: this computer has the file already.")
+
         from localm.model_manager.model_scan import load_check
         refusal, note = load_check(name, keep_anyway=keep_anyway)
         if refusal is not None:
             return _text_result(f"pulled and registered as {name!r} but NOT loaded: {refusal}",
                                  is_error=True)
         suffix = f" ({note})" if note else ""
-        from localm.config import load_registry
-        path = (load_registry().get(name) or {}).get("path")
         if path and _CIVITAI.fullmatch(repo):
             from localm.media import comfy_own
             unfound = comfy_own.not_found_note(path, comfy_own.CIVITAI_PLUGIN)

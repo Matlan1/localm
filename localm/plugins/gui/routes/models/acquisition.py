@@ -699,7 +699,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         the file already, *ways* the values of comfy_downloads to choose from ("localm":
         download it there all the same), *size_bytes* null when it is not known. A key
         that is not the owner's may not change the setting: it gets no other way than
-        "localm", and null for both folders."""
+        "localm", is not asked when that is none, and gets null for both folders."""
         from localm.plugins.media_config import MEDIA_PLUGINS
         if any(len(v) > _MAX_SLOT_FIELD
                for v in (req.spec, req.filename, req.class_type, req.input_name)):
@@ -714,8 +714,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             return {"ask": False}
         name, size, question = asked
         is_owner = caller_is_operator(request)
-        return {"ask": True, "exists": question.exists, "filename": name, "size_bytes": size,
-                "ways": [way for way in question.ways if is_owner or way == "localm"],
+        ways = [way for way in question.ways if is_owner or way == "localm"]
+        if not ways:
+            return {"ask": False}
+        return {"ask": True, "exists": question.exists, "filename": name, "size_bytes": size, "ways": ways,
                 "localm_dir": str(question.ours) if is_owner else None,
                 "comfyui_dir": str(question.theirs) if is_owner else None}
 

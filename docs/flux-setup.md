@@ -200,19 +200,25 @@ ComfyUI** in Settings > Media decides where it goes. In a terminal it is `localm
   the start command runs `main.py` with Python, or a script that passes its arguments on to `main.py` (`%*` in a `.bat` file, `"$@"` in
   a `.sh` file). The start script that localm itself can create does; the `run_nvidia_gpu.bat` of the portable ComfyUI does not.
 
-  If localm cannot tell your ComfyUI, also because it runs on another computer, it says so under the choice and when you save the setting.
+  If localm cannot tell your ComfyUI, it says so under the choice and when you save the setting.
 - **`link`:** localm puts a small folder, `localm_model_paths`, into `custom_nodes` of your ComfyUI. ComfyUI reads localm's folders
   through it at every start, unless custom nodes are switched off. Another choice, another ComfyUI folder or uninstalling localm
   removes it again. If it cannot be written, or your ComfyUI folder is on the network, the setting is not saved and localm says why.
 
+A ComfyUI on another computer cannot read localm's folder, neither with `localm` nor with `link`. For it, localm offers no link, and only
+`comfyui` helps.
+
 With `localm`, if your ComfyUI would not find a file, localm asks before the download, on the page and in a terminal: add the link, save
 into ComfyUI, or download it all the same. The first two change the setting for later downloads too.
 
-A download that nobody watches, in a script or through MCP, goes to localm's folder and says that ComfyUI does not find it. With an API key that is not the owner's, the page
-offers only the download.
+A download that nobody watches, in a script or through MCP, goes to localm's folder and says that ComfyUI does not
+find it. With an API key that is not the owner's, the page offers only the download, and asks nothing about a file that is there already.
 
-A file that your ComfyUI has already is not downloaded again. If only localm's folder has it, localm says so and offers the link or a
-second download into your ComfyUI. With `comfyui` it is downloaded into your ComfyUI without a question. localm copies no file between
+A file that your ComfyUI has already, in the folder for its type or anywhere below it, is not downloaded again. localm compares its
+checksum. If CivitAI lists none, name and size have to match, and localm says so and does not add the file to the model list.
+
+If only localm's folder has the file, localm says so and offers the link or a second download into your ComfyUI. If you cancel, it stays
+as it is. With `comfyui` it is downloaded into your ComfyUI without a question. localm copies no file between
 the two folders. What a workflow download puts into localm's folder is on the model list, so you can see and remove it there.
 
 With `localm` or `link`, ComfyUI also gets the folders of the models you added to localm yourself, as they were when localm last

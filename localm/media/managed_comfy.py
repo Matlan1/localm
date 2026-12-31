@@ -513,13 +513,14 @@ def listed_in_models_dir(folder_type: str, folder, inside: bool = False) -> bool
     """Whether *folder* is the one of ``comfyui-models`` that its entry already names for
     *folder_type*, or, with *inside*, lies in it."""
     try:
-        parts: tuple[str, ...] = Path(os.path.normcase(os.path.abspath(folder))).relative_to(
+        parts = Path(os.path.normcase(os.path.abspath(folder))).relative_to(
             os.path.normcase(os.path.abspath(managed_comfy_paths().models_dir))).parts
     except ValueError:
         return False
-    if not parts or parts[0] not in _MODEL_FOLDER_TYPES or (len(parts) > 1 and not inside):
+    head = parts[0] if parts else ""
+    if head not in _MODEL_FOLDER_TYPES or (len(parts) > 1 and not inside):
         return False
-    return _SAME_TYPE.get(parts[0], parts[0]) == _SAME_TYPE.get(folder_type, folder_type)
+    return _SAME_TYPE.get(head, head) == _SAME_TYPE.get(folder_type, folder_type)
 
 
 def registered_model_folders(reg: Optional[dict] = None) -> dict:

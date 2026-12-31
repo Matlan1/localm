@@ -125,9 +125,6 @@ test("a key that is not the owner's sees no folder and only the download itself"
   assert.deepEqual(buttons(win).map((b) => b.textContent), ["Cancel", "Download anyway"]);
   assert.ok(said(win).includes("It goes to LocaLM's folder,") && said(win).includes("The owner of this LocaLM"));
   assert.doesNotMatch(said(win), /null|undefined/);
-  const there = await openQuestion([], { place: { ...HIDDEN, exists: true, ways: [] } });
-  assert.deepEqual(buttons(there).map((b) => b.textContent), ["Cancel"]);
-  assert.ok(said(there).includes("The owner of this LocaLM"));
 });
 
 test("without a question the download starts as before", async () => {
@@ -158,9 +155,26 @@ test("what a download says when ComfyUI does not find it is in the page's words,
   const { window: win } = loadApp({ fetchImpl: makeFetch([]) });
   await ticks();
   const source = readFileSync(new URL("../localm/media/comfy_own.py", import.meta.url), "utf8");
-  const written = [.../NOT_FOUND_THERE = \(([\s\S]*?")\)/.exec(source)[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)]
-    .map(([, piece]) => piece.replaceAll('\\"', '"')).join("");
-  const page = win.pageText(written);
-  assert.ok(written.includes("comfy_downloads") && !page.includes("comfy_downloads"), page);
-  assert.match(page, /Downloaded models for your ComfyUI/);
+  for (const name of ["NOT_FOUND_THERE", "NOT_FOUND_ELSEWHERE"]) {
+    const pieces = new RegExp(`${name} = \\(([\\s\\S]*?")\\)`).exec(source)[1].matchAll(/"((?:[^"\\]|\\.)*)"/g);
+    const written = [...pieces].map(([, piece]) => piece.replaceAll('\\"', '"')).join("");
+    const page = win.pageText(written);
+    assert.ok(written.includes("comfy_downloads") && !page.includes("comfy_downloads"), page);
+    assert.match(page, /Downloaded models for your ComfyUI/);
+  }
+});
+
+test("what a download says of a file their ComfyUI has is in the page's language", async () => {
+  const { window: win } = loadApp({ fetchImpl: async (url) => json(
+    String(url).includes("i18n/de.json") ? JSON.parse(readFileSync(
+      new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf8")) : {}) });
+  await ticks();
+  await win.applyLanguage("de");
+  assert.equal(win.pageText("Already downloaded: x.safetensors is in D:\\a b\\loras."),
+    "Schon heruntergeladen: x.safetensors liegt in D:\\a b\\loras.");
+  assert.match(win.pageText("This file was recognised by its name and size only, so it was not added to the model list."),
+    /^Diese Datei wurde nur an Name und Größe erkannt/);
+  assert.equal(win.pageText("The setting was not saved: The ComfyUI in D:\\comfy runs on another computer and does not "
+    + "find files in LocaLM's folder."), "Die Einstellung wurde nicht gespeichert: Das ComfyUI in D:\\comfy läuft auf "
+    + "einem anderen Computer und findet Dateien im Ordner von LocaLM nicht.");
 });
