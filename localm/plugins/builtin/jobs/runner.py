@@ -902,6 +902,7 @@ def _run_rag(job: Job) -> str:
     from localm import models_folder
     from localm.media import gallery
     from localm.rag import Collection, CollectionLockedError, NotThere, OnlyReads
+    from localm.rag._store.leftout import only_owner_is_told
     from localm.rag.store import indexing_policy, may_use, may_write
 
     models_folder.set_data_file_owners(gallery.DataFileOwners)
@@ -962,13 +963,16 @@ def _run_rag(job: Job) -> str:
     told = coll.folders_for(sender)
     result["roots"] = told
     for kind in ("unavailable_roots", "blocked_roots"):
-        result[kind] = [r for r in result[kind] if r["root"] in told]
+        result[kind] = [r for r in result[kind] if r["root"] in told or r.get("own") in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
-    looked_at = any(result[k] for k in ("added", "updated", "skipped", "failed", "not_indexed"))
-    if result["roots"] and len(skipped) >= len(result["roots"]) and not looked_at:
+    roots_gone = [r for r in result["unavailable_roots"] if "own" not in r]
+    roots_left = [r for r in skipped if "own" not in r]
+    looked_at = any(result[k] for k in ("added", "updated", "skipped", "failed", "not_indexed")) or bool(key_roots) and any(
+        not only_owner_is_told(p, result["owner_only"], result["shown"]) for p in (*result["missing"], *result["restored"]))
+    if result["roots"] and len(roots_left) >= len(result["roots"]) and not looked_at:
         why = "; ".join(f"{name_of(r['root'])}: {said(r['reason'])}" for r in skipped[:5])
         gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
-                "on the Knowledge page.") if result["unavailable_roots"] else ""
+                "on the Knowledge page.") if roots_gone else ""
         raise JobError(
             f"Nothing was synced: every indexed folder of '{name}' was "
             f"skipped, so nothing under it was indexed or flagged ({why}).{gone}")
@@ -1028,7 +1032,13 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     for kind, left in (("unavailable_roots", "nothing under it was indexed or flagged"),
                        ("blocked_roots", "no new file was taken from it")):
         for r in result[kind]:
-            out.append(f"skipped folder {name_of(r['root'])}: {said(r['reason'])} ({left})")
+            others = len(told(r.get("not_looked") or []))
+            if r.get("parts"):
+                out.append(f"folder {name_of(r['root'])}: only the folders of this key in it were looked at"
+                           + (f"; {count_noun(others, 'other document')} in it not" if others else ""))
+                continue
+            out.append(f"skipped folder {name_of(r['root'])}: {said(r['reason'])} ({left}"
+                       + (f"; {count_noun(others, 'document')} in it not looked at" if others else "") + ")")
     not_indexed = told(result.get("not_indexed") or [], lambda i: i["path"])
     failed = told(result["failed"], lambda f: f["path"])
     if not_indexed:

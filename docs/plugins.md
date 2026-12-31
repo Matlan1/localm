@@ -285,7 +285,9 @@ limit = int(host.plugin_config().get("max_results") or 5)
   `LIST`.
 - A `NUMBER` arrives as a decimal number, `8.0` for 8. Convert it if you need a whole one.
 - `admin_only=True` hides a field from everybody but the owner. Use it for secrets, commands, addresses and script URLs.
-- The value of a `SECRET` field is never sent to the page.
+- The value of a `SECRET` field is never sent to the page. `GET /v1/config`, its schema route and `localm info` leave it
+  out too, for the owner as well. While a plugin is not loaded, LocaLM does not know which of its values are secret and
+  shows none of its settings there.
 - Changing settings needs the `config:write` permission. A key that may only use the plugin cannot change them.
 - An empty value sets a field back to its default. A `TOGGLE` takes only true or false.
 

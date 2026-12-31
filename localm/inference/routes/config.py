@@ -56,6 +56,58 @@ def _keys_at(block: dict, paths: list) -> dict:
     return out
 
 
+def _hide_plugin_secrets(cfg: dict, manager) -> None:
+    """Rewrite ``cfg["plugins"]``, in place, to what an answer may hold of it for
+    any caller (``settings_schema.shown_plugin_blocks``).
+
+    *manager* is the app's plugin manager, or None. Mutates the per-request dict
+    from load_config(), never disk.
+    """
+    from localm.settings_schema import shown_plugin_blocks
+    plugins = cfg.get("plugins")
+    if isinstance(plugins, dict):
+        cfg["plugins"] = shown_plugin_blocks(
+            plugins, manager.secret_setting_keys() if manager else {})
+
+
+def _merge_blocks(stored: dict, sent: dict) -> None:
+    """Merge *sent* into *stored*, in place, at every depth: a key that is not
+    sent stays, a null removes it."""
+    for key, value in sent.items():
+        if value is None:
+            stored.pop(key, None)
+        elif isinstance(value, dict):
+            if not isinstance(stored.get(key), dict):
+                stored[key] = {}
+            _merge_blocks(stored[key], value)
+        else:
+            stored[key] = value
+
+
+def _unchanged_echo(key: str, value, stored: dict) -> bool:
+    """Whether *value* is the stored value of *key* sent back and saving it would
+    change or refuse it: a key localm keeps itself, or one of another version."""
+    if key not in stored or value != stored[key]:
+        return False
+    from localm.settings_schema import validate_update
+    try:
+        return validate_update({key: value})[key] != value
+    except ValueError:
+        return True
+
+
+def _without_unchanged(body: dict, stored: dict) -> dict:
+    """*body* without the values that are in force already and whose saving would
+    change config.json or be refused: those :func:`_unchanged_echo` names, and, in
+    a body that holds every key that counts as a choice once stored, such a key."""
+    from localm.config import keys_kept_when_set
+    kept = keys_kept_when_set()
+    whole = kept <= body.keys()
+    return {k: v for k, v in body.items()
+            if not (whole and k in kept and v == stored.get(k))
+            and not _unchanged_echo(k, v, stored)}
+
+
 def _drop_owner_only_plugin_values(cfg: dict, manager) -> None:
     """Remove from ``cfg["plugins"]``, in place, what a caller that is not the
     owner may not read. A media, text-to-speech or ``add_settings()`` plugin's
@@ -211,6 +263,7 @@ def register(app: FastAPI, ctx) -> None:
             # "plugins" is engine_managed, which gates the WRITE only and is never
             # popped above; the owner-only values in it are removed here.
             _drop_owner_only_plugin_values(cfg, getattr(request.app.state, "plugin_manager", None))
+        _hide_plugin_secrets(cfg, getattr(request.app.state, "plugin_manager", None))
         # Read-only extras for the frontend (skipped by the settings form): the
         # server's session mode now, the mode the GUI chat runs under, and the
         # coder default a new session starts with. A non-owner caller's chat is
@@ -256,6 +309,7 @@ def register(app: FastAPI, ctx) -> None:
         config = load_config()
         if not is_owner:
             _drop_owner_only_plugin_values(config, getattr(request.app.state, "plugin_manager", None))
+        _hide_plugin_secrets(config, getattr(request.app.state, "plugin_manager", None))
         fields = schema_json(values=config, is_owner=is_owner)
         problem = await run_in_threadpool(_start_model_problem, config)
         next(f for f in fields if f["key"] == "start_model")["problem"] = problem
@@ -282,7 +336,7 @@ def register(app: FastAPI, ctx) -> None:
         readonly = {"effective_mode", "effective_chat_mode", "effective_coder_mode",
                     "effective_net_mode", "net_mode_from_env", "warnings",
                     "effective_ctx_max", "effective_ctx_model",
-                    "effective_ctx_model_key", "instance_id",
+                    "effective_ctx_model_key", "instance_id", "config_version",
                     "instance_port", "tool_format", "chat_template_reasoning",
                     "tool_call_markers", "sampler_start"}
         # `confirm` is this route's own protocol flag, not a config key: stripped
@@ -323,6 +377,10 @@ def register(app: FastAPI, ctx) -> None:
                     "plugin's own endpoint (/v1/tts/config, /v1/media/config/"
                     "<plugin>, /api/plugins/<name>/enable), which validates the "
                     "value and enforces its own permission.")
+        # Sending back what GET returned leaves such a value as it is.
+        from localm.config import load_config as _read_stored
+        as_stored = await run_in_threadpool(_read_stored)
+        body = _without_unchanged(body, as_stored)
         # Stored credentials (CREDENTIAL_KEYS: tokens and API keys) are not in
         # DEFAULT_CONFIG and must never reach config.json: popped out of body and
         # validated here, then written to their own owner-only file after
@@ -439,10 +497,17 @@ def register(app: FastAPI, ctx) -> None:
         # It is internally atomic (one in-memory mutation, one atomic file
         # replace under its own lock), so abandoning this await cannot leave a
         # half-written file.
+        def _apply(cfg: dict) -> None:
+            sent = validated.get("plugins")
+            cfg.update({k: v for k, v in validated.items() if k != "plugins"})
+            if sent is not None:
+                if not isinstance(cfg.get("plugins"), dict):
+                    cfg["plugins"] = {}
+                _merge_blocks(cfg["plugins"], sent)
+
         try:
             result = await run_in_threadpool_bounded(
-                update_config, lambda cfg: cfg.update(validated),
-                timeout=_CONFIG_RMW_TIMEOUT_S)
+                update_config, _apply, timeout=_CONFIG_RMW_TIMEOUT_S)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Saving the config timed out: {e}") from e
         except ConfigUnreadable as e:
@@ -475,13 +540,15 @@ def register(app: FastAPI, ctx) -> None:
         # update_config() returns the FULL merged config, not just the changed
         # keys, so an admin_only field's value is stripped from a non-owner's
         # response echo - the same boundary get_config applies above.
+        result = dict(result)
         if save_warnings:
-            result = {**result, "warnings": save_warnings}
-        if is_owner:
-            return result
-        for k in admin_only_keys():
-            result.pop(k, None)
-        _drop_owner_only_plugin_values(result, getattr(request.app.state, "plugin_manager", None))
+            result["warnings"] = save_warnings
+        manager = getattr(request.app.state, "plugin_manager", None)
+        if not is_owner:
+            for k in admin_only_keys():
+                result.pop(k, None)
+            _drop_owner_only_plugin_values(result, manager)
+        _hide_plugin_secrets(result, manager)
         return result
 
     # ---------------------------------------------------------------- #
