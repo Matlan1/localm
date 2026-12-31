@@ -105,6 +105,59 @@ def test_nothing_is_no_loop():
     assert not any(watch.feed("") for _ in range(500))
 
 
+def numbered(line: str, times: int, first: int = 1) -> str:
+    return "".join(line.format(n=n) for n in range(first, first + times))
+
+
+OPENINGS = ["{n}. ", "{n}) ", "- {n}. ", "  * {n}) ", "## {n}. ", "**{n}. ", "> {n}. "]
+
+
+@pytest.mark.parametrize("opening", OPENINGS)
+@pytest.mark.parametrize("size", [1, 150])
+def test_thinking_that_only_counts_its_rounds_ends(opening, size):
+    line = opening + "Wait, I look at the word once more and count its letters from the start.\n"
+    before = "<think>" + START
+    at = ended_at(before + numbered(line, 60, first=7), size)
+    assert 1000 <= at < len(before) + 1500
+
+
+def test_an_answer_that_only_counts_its_rounds_ends_at_the_same_length():
+    text = numbered("{n}. Check the file again and repair what is wrong in it.\n", 1500)
+    at = ended_at("Here it is:\n" + text)
+    plain = 20_000 + len(numbered("{n}", len(text[:at].splitlines())))
+    assert plain - 400 <= at <= plain + 400
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param(numbered("{n}. ______________________\n", 200), id="a form with 200 empty lines"),
+    pytest.param("".join(f"{n}. Task {n * 7 % 101} for room {n % 13}\n" for n in range(1, 1500)), id="1500 tasks"),
+    pytest.param(numbered("{n}\n", 5000), id="only numbers"),
+    pytest.param(numbered("INSERT INTO t VALUES ({n}, 'user{n}');\n", 1000), id="rows of a table"),
+    pytest.param(numbered("Step {n}: look at the word once more.\n", 1000), id="a number inside the line"),
+])
+def test_a_right_numbered_text_is_written_whole(text):
+    assert ended_at(text) == -1 and first_round(text) == text
+
+
+@pytest.mark.parametrize("line", ["{n}. The same line.\n", "- {n}) The same line, " + "and on " * 60 + "\n"])
+def test_the_first_round_of_a_numbered_loop_keeps_its_number(line):
+    text = START + numbered(line, 200, first=95)
+    kept = first_round(text)
+    assert text.startswith(kept)
+    assert len(START + line.format(n=95)) - 5 <= len(kept) <= len(START + line.format(n=95))
+
+
+@pytest.mark.parametrize("size", [1, 7, 199, 450, 100_000])
+def test_the_text_without_its_numbers_is_the_same_in_any_pieces(size):
+    from localm.textnorm import _LINE_NUMBER, _Unnumbered
+    text = (numbered("{n}. short\n", 30) + "  - 12) " + "long 7. line " * 60 + "\n"
+            + numbered("**{n}. bold** 3. three\n\n", 40) + " " * 300 + "5. late\n17. last")
+    seen, end = _Unnumbered(), ""
+    for at in range(0, len(text), size):
+        end = seen.feed(text[at:at + size])
+    assert end == _LINE_NUMBER.sub(r"\1\2", text)[-20_000:]
+
+
 @pytest.mark.parametrize("times", [5, 6.4, 40])
 def test_first_round_keeps_what_stands_before_the_second(times):
     loop = ROUND * int(times) + ROUND[:int(len(ROUND) * (times % 1))]
