@@ -100,9 +100,10 @@ localm config require_auth true
 ### When a key is revoked, expires or loses a right
 
 Its coding sessions, open answers and running jobs end. After a revoke or an expiry its browsers are signed out too, and its
-scheduled jobs are skipped. A key that lost a right can start new work with the rights it still has. **Block chat** alone ends nothing.
+scheduled jobs are skipped. A key that lost a right can start new work with the rights it still has. **Block chat** alone ends only
+a chat job of that key that is running.
 
-These run to their end: an update of llama.cpp or ComfyUI, the setup for a new graphics card, the removal of a model, and the
+These run to their end: an update of llama.cpp or ComfyUI, the setup for a new graphics card, the removal of a model or of the managed ComfyUI, and the
 download of the embedding or speech model.
 
 ### Browser login
@@ -127,7 +128,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `image`, `video`, `music` | Generate media |
 | `voice`, `tts` | Speech to text, text to speech |
 | `web` | Search the web and read pages through this computer |
-| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection), unless the key is limited to [folders of its own](rag.md#per-key-folder-scoping). Files with your credentials stay yours: such a key is not shown them and cannot remove or replace them. |
+| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection), unless the key is limited to [folders of its own](rag.md#per-key-folder-scoping). Files whose names say that they hold keys or passwords stay yours: such a key is not shown them and cannot remove or replace them. |
 | `rag:add` | Search Knowledge, upload documents and make collections. Changes, replaces and removes only what this key added; a file whose name is taken goes in under another name. It adds folders of this computer only when it has [its own](rag.md#per-key-folder-scoping). |
 | `rag:search` | Search Knowledge, nothing else |
 | `memory` | Read and change its own memory, separate from yours |
@@ -179,7 +180,8 @@ Some features read or write files by their own rules:
   folder is not left out if it lies in one of them. If you set **Indexing folder rule** to **All but denied folders**, every folder is allowed
   except those you denied. `--rag-root` replaces all this with the folders you name for that key. See [Knowledge](rag.md).
 - **Folders such as `~/.ssh`** are always refused for Knowledge. Files that look like keys or passwords can be added and found only
-  by the owner, except those a key uploaded itself. If the owner uploaded the same file before, only the owner and that key find it.
+  by the owner, except those a key uploaded itself. If the owner uploaded the same file under the same name before, only the owner
+  and that key find it.
 - **Media** reads a source picture only from the uploads folder and the galleries, and refuses files that are not pictures. These
   folders are shared: a media key can use a picture that another key made.
 - **The MCP image tool** writes only new picture files, into its own folder or the image gallery.
@@ -303,8 +305,8 @@ A project from somebody else can contain things that run programs or steer the a
   LocaLM does not follow them when it reads the project by itself until you say yes.
   - One question names them and the share: in a terminal session before the project is read, on the page on a card when the first
     task starts. On the page only the owner is asked.
-  - Your answer holds for this session or, if you say so, until the links change. `--trust-hooks` says yes. Files left out are
-    named once per session.
+  - Your answer holds for this session, and as long as it is open also for others on the same folder, or, if you say so, until the
+    links change. `--trust-hooks` says yes. Files left out are named once per session.
   - A job and `--ci` ask nothing: they use a yes you kept. A job that the server runs also uses a "this session" answer while
     the session that gave it is open.
   - Once they are read, a `mode` the project pins that keeps less holds for the session from then on.

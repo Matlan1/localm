@@ -58,7 +58,8 @@ The mode decides what LocaLM writes on its own. Folders are inside the [data fol
 | **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; a message or a reply is cut at 2,000 characters, a text of a tool step at 200, and the log says how long such a text was. Generated images, music and video, each with a `.json` file that holds the prompt. |
 | **Keep everything** (`full`) | The same as `log`, plus a readable Markdown transcript of each session. |
 
-A reply that breaks off, for example when you press Stop, is in the log and the transcript as far as it came, marked `stopped`.
+A reply in a chat on the page that breaks off, for example when you press Stop, is in the log and the transcript as far as it came,
+marked `stopped`. The log of a coding session holds such a reply without the mark.
 
 The defaults:
 
@@ -316,8 +317,9 @@ localm gui --keep-diagnostics
 ```
 
 For `serve` and `run`, set the environment variable `LOCALM_KEEP_DIAGNOSTICS=1`. `localm run --no-server` writes a debug log only with
-`--debug`. The debug log and crash trace change at the next server start. The freeze trace
-starts at the next server start and stops at once. The rest changes at once.
+`--debug`. The debug log changes at the next server start, the crash trace when a model is loaded the next time. The freeze trace
+starts at the next server start and stops at once; what LocaLM writes into its file when it finds itself frozen follows a change at
+once. The rest changes at once.
 
 ### What is in these files
 
@@ -505,7 +507,7 @@ LocaLM does not delete session logs, transcripts or job results on its own.
 | Lessons of the coding agent | `localm coder --forget-episodes` in the project folder. This also deletes the unfinished ones in `coder/pending_lessons/`. Only the time of the deletion is kept. |
 | Your memory | `localm memory clear`. The memory of other API keys stays, see [Delete everything](memory.md#delete-everything). |
 | Images, music, video | **Delete** in the History of their page |
-| Images made through [MCP](mcp.md) | Delete the files in `mcp-images/` |
+| Images made through [MCP](mcp.md) | Delete the files in `mcp-images/`, and in `gui_images/` those a program put there by a full path |
 | A job and its results | `localm job remove JOB` |
 | A Knowledge collection | `localm rag rm COLLECTION`. Your own files stay. |
 | An uploaded file | **Settings > System > Upload files > Remove** |
