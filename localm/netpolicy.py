@@ -918,6 +918,10 @@ def _behind_proxy(host: str) -> str:
     return f"LocaLM could not open {host} through the proxy."
 
 
+#: OpenSSL's number for a certificate that names another host.
+_OTHER_NAME = 62
+
+
 class _Route:
     """The connections of one session to one host when a proxy is on the way (see
     ``netpin.RoutedAdapter``). Each way is tried with its own check: the direct one dials
@@ -989,17 +993,68 @@ class _Route:
             raise ServerNotProven(str(exc), _behind_proxy(self.host)) from exc
 
     def distrusted(self, exc: BaseException) -> None:
-        """Raise NotReached with the name of the authority when a proxy led to a server
-        whose certificate this computer does not trust; return for the direct way."""
+        """Raise NotReached with the reason when the TLS handshake with a server behind a
+        proxy failed; return for the direct way."""
         if self._way is None or self._way.direct:
             return
+        import ssl
+
         from localm.wayout import proof
-        issuer = proof.issuer_shown(self._way, self.host)
-        raise NotReached(
-            f"The connection to {self.host} through the proxy {self._way.label} is signed by "
-            f"'{issuer}', which this computer does not trust." if issuer else
-            f"The connection to {self.host} through the proxy {self._way.label} is not secure "
-            f"({exc}).", _behind_proxy(self.host)) from exc
+        cause: Optional[BaseException] = exc
+        while cause is not None and not isinstance(cause, ssl.SSLCertVerificationError):
+            cause = cause.__cause__ or (cause.args[0] if cause.args and isinstance(
+                cause.args[0], BaseException) else None)
+        there = f"The server behind the proxy {self._way.label}"
+        if cause is None:
+            said = f"The connection to {self.host} through the proxy {self._way.label} broke off ({exc})."
+        elif cause.verify_code == _OTHER_NAME:
+            said = f"{there} is not {self.host}: its certificate is for another name."
+        else:
+            issuer = proof.issuer_shown(self._way, self.host)
+            said = (f"The connection to {self.host} through the proxy {self._way.label} is signed by "
+                    f"'{issuer}', which this computer does not trust." if issuer else
+                    f"{there} has a certificate for {self.host} that is not valid ({cause.verify_message}).")
+        raise NotReached(said, _behind_proxy(self.host)) from exc
+
+
+#: How long LocaLM remembers whether a host answers over https behind a proxy.
+_ENCRYPTED_KEPT_S = 600.0
+_ENCRYPTED_TIMEOUT_S = 10.0
+_encrypted: dict = {}
+
+
+def encrypted_first(url: str) -> str:
+    """The https address of the same page for an http *url* on port 80 that would go
+    through a proxy, when the host answers there and shows who it is; else *url*.
+    ``check_url`` must have passed on *url*."""
+    import time
+
+    from localm.wayout import routes
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "http" or (parsed.port or 80) != 80:
+        return url
+    host = _canonical_host(parsed.hostname or "")
+    try:
+        if all(way.direct for way in routes.ways(url)):
+            return url
+    except (routes.WayUnknown, ValueError):
+        return url                             # the session that follows says what is wrong
+    known = _encrypted.get(host)
+    if known is None or known[1] < time.monotonic():
+        import requests
+        name = f"[{host}]" if ":" in host else host
+        try:
+            with _session_for(f"https://{name}/") as session:
+                session.get(f"https://{name}/", headers={"Host": host, "User-Agent": _USER_AGENT},
+                            timeout=_ENCRYPTED_TIMEOUT_S, stream=True, allow_redirects=False).close()
+            answers = True
+        except (NetworkPolicyError, requests.RequestException, OSError) as exc:
+            logger.debug("network: %s does not answer over https behind the proxy: %s", host, exc)
+            answers = False
+        if len(_encrypted) > 512:
+            _encrypted.clear()
+        known = _encrypted[host] = (answers, time.monotonic() + _ENCRYPTED_KEPT_S)
+    return parsed._replace(scheme="https", netloc=parsed.netloc.removesuffix(":80")).geturl() if known[0] else url
 
 
 def _not_found(host: str) -> str:
@@ -1011,6 +1066,11 @@ def _refuse_inside_name(host: str, inside_too: bool) -> None:
     """Refuse *host*, a name only the proxy can look up, when it names something inside by
     its form or by this computer's own domain. With *inside_too* only the names of cloud
     secrets are refused."""
+    from localm.wayout import tunnel
+    try:
+        tunnel.tunnel_host(host)
+    except ValueError:
+        raise NetworkPolicyError(f"'{host}' is not a host name; refusing it.") from None
     if host in _METADATA_NAMES:
         raise NetworkPolicyError(_link_local_refusal(host))
     if inside_too or _literal_ip(host) is not None:
@@ -1128,6 +1188,8 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
     body; the connection is closed on the way out."""
     check_cancelled(cancelled)
     check_url(url, allow_when_off=allow_when_off, search_backend=search_backend)
+    if method.upper() in ("GET", "HEAD") and not search_backend:
+        url = encrypted_first(url)
     session = _session_for(url, **({"search_backend": True} if search_backend else {}),
                            **({"ipv4_only": True} if ipv4_only else {}))
     headers = {**(kwargs.pop("headers", None) or {}),
@@ -1369,6 +1431,7 @@ def safe_fetch_bytes(
     for _ in range(_MAX_REDIRECTS + 1):
         check_cancelled(cancelled)
         check_url(current, allow_when_off=allow_when_off)
+        current = encrypted_first(current)
         parsed = urllib.parse.urlparse(current)
         hop_headers = (extra_headers if original_origin is not None
                        and _origin(current) == original_origin else None)

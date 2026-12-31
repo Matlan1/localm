@@ -29,7 +29,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import socket
-import ssl
 import threading
 import time
 from typing import Any, Callable, Iterator, Optional, Sequence, TypeVar, Union
@@ -309,7 +308,7 @@ class _RoutedHTTPSConnection(_RoutedMixin, _PinnedHTTPSConnection):
     def connect(self):
         try:
             super().connect()
-        except (ssl.SSLError, UrllibSSLError) as exc:
+        except (OSError, UrllibSSLError) as exc:
             self._localm_route.distrusted(exc)
             raise
         try:
