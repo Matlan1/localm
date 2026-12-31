@@ -368,6 +368,9 @@ LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, Pe
 minitest and test-unit (also under Rails and rake), pytest, CMake, Meson, and a Makefile with a `test`
 or `check` target. The tool has to be installed. If a project has several, a language you set yourself goes first.
 
+A bats or Pester run that the agent types as a shell command is read the same way, including a Pester run whose failed tests
+end with exit code 0. LocaLM does not start these two itself.
+
 In a PHP project the tests run with the Pest or PHPUnit that Composer installed there. In a Ruby project they run with the gems of the
 `Gemfile`, and `Gemfile.lock` is put back afterwards if Bundler rewrote it. In a Laravel project with cached settings the run does not
 use the cache, so the tests keep to the test settings instead of your real database.

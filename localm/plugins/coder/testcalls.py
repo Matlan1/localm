@@ -429,6 +429,12 @@ def runner_call(command: str) -> Optional[RunnerCall]:
 _SHOWS_ONLY = re.compile(
     r"-[qvslxB]+|-r(?!un)\w+|--|--?(?:verbose|quiet|silent|showlocals|no-header|no-summary|disable-warnings"
     r"|nologo|nocapture|exitfirst|batch-mode)|--(?:tb|color|durations|capture|reporter|maxfail|console)(?:=.*)?")
+# Options of bats that only change what it prints.
+_BATS_SHOWS = frozenset({"-t", "--tap", "-p", "--pretty", "-T", "--timing", "--print-output-on-failure",
+                         "--show-output-of-passing-tests", "--verbose-run"})
+# Options of bats whose next word is how it runs or prints, never which tests; and those that take in the folders below.
+_BATS_SHOWS_VALUE = frozenset({"-j", "--jobs", "-F", "--formatter", "--report-formatter", "-o", "--output"})
+_BATS_RECURSES = re.compile(r"--recursive|-[A-Za-z]*r[A-Za-z]*")
 # Options that can change the result, not which tests run.
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
@@ -467,6 +473,8 @@ def _split_at_runner(words: list[str]) -> tuple[list[str], list[str]]:
     when it is a test file); all of them before when none does."""
     for i, word in enumerate(words):
         name = _name(word)
+        if name in ("bats", "invoke-pester"):       # every word behind them is theirs, a folder ``test`` too
+            return words[:i], words[i + 1:]
         if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test", "nextest") or name == "spec" and {"rake", "rails"} & set(map(_name, words[:i]))
                 or _TEST_SCRIPT.match(name) or _TEST_TASK.match(name)):
             one_file = name.startswith("test_") or name.endswith("_test.py")
@@ -559,6 +567,11 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
         entered += [p for p in _split(given)[0] if re.match(r"[\s(]*(?:cd|pushd)\s", p)]
         words = words[:at] + _WORD.findall(_without_redirect(inner.part))
     before, after = _split_at_runner(words)
+    if call.runner == "pester":          # a path is a target like any other, several with commas; -Output only changes what is printed
+        after = [piece for at, w in enumerate(after) if w.lower() not in ("-path", "-output") and not (at and after[at - 1].lower() == "-output")
+                 for piece in re.sub(r"(?i)^-path:", "", w).split(",") if piece]
+    elif call.runner == "bats":
+        after = [w for at, w in enumerate(after) if w not in _BATS_SHOWS | _BATS_SHOWS_VALUE and not (at and after[at - 1] in _BATS_SHOWS_VALUE)]
     kept, unsure = _place(before)
     programs = [w for w in words[:len(before) + 1] if _name(w) in _STARTS_IT | _RUNNERS or _PYTHON.fullmatch(_name(w))]
     entered += [folder for w in programs if (folder := _own_folder(w))]
@@ -580,6 +593,8 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
         kept += [] if shows else [word.strip("\"'")]
         unsure += [] if same else [word.strip("\"'")]
         skip = 0 if skip or word not in _TAKES_WORD else 1 if shows else 2
+    if call.runner == "bats":
+        unsure = [w for w in unsure if not _BATS_RECURSES.fullmatch(w)]
     return kept, unsure
 
 
@@ -661,6 +676,21 @@ def runs_tests(command: str) -> bool:
     """True when any part of the shell *command* runs tests, also when its exit
     code need not be the runner's (``pytest | tail``)."""
     return runner_call(command) is not None
+
+
+def runs_pester(command: str) -> bool:
+    """True when any part of the shell *command* runs Pester: also a part of the command that a shell or ``ssh`` is given."""
+    if len(command) > _COMMAND_MAX:
+        return False
+    for part in _split(_closer(command.strip()))[0]:
+        words = _WORD.findall(part)
+        given = next((text for i, w in enumerate(words) if _name(w) in _SHELLS and (text := _shell_text(_name(w), words[i + 1:]))), "")
+        if given and len(given) < len(command):
+            if runs_pester(given):
+                return True
+        elif (call := _part_call(part)) and call.runner in ("pester", "invoke-pester") and not call.asks_only:
+            return True
+    return False
 
 
 def may_run_tests(command: str) -> bool:
@@ -796,6 +826,10 @@ _GREEN_LINE = re.compile(
     r"|\s*Tests:?\s+(?:\d+ [a-z]+(?:, | \| )){0,8}[1-9]\d* passed\b.*"
     r"|\S{1,4} pass [1-9]\d*|\s*[1-9]\d* passing\b.*|ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)).*"
     r"|test result: ok\. [1-9]\d* passed.*)\s*$")
+# The result lines of Pester, which count only for a run of Pester: other programs print such words too.
+_PESTER_RED = re.compile(r"^(?:(?:Tests )?Passed: \d+,? Failed: [1-9]|(?:Container failed|BeforeAll . AfterAll failed): [1-9]"
+                         r"| *\[-\] .*\.[Tt]ests\.ps1 failed with:)")
+_PESTER_GREEN = re.compile(r"^(?:Tests )?Passed: [1-9]\d*,? Failed: 0\b")
 _UNITTEST_RAN = re.compile(r"^Ran [1-9]\d* tests? in ")
 _UNITTEST_OK = re.compile(r"^OK(?: \([^)]*\))?\s*$")
 _LINE_MAX = 500
@@ -808,19 +842,20 @@ def verdict(text: str, runner: str = "") -> str:
     """``failed`` when a result line of a test runner in *text* reports a
     failure, ``passed`` when one reports passed tests and none a failure, ""
     when *text* has no such line. For one run of the *runner* ``pytest`` the
-    last line with its totals decides, when there is one."""
+    last line with its totals decides, when there is one; for ``pester`` the lines of Pester are read."""
     if runner == "pytest":
         totals = [line for line in _ANSI.sub("", text or "").splitlines()
                   if len(line) <= _LINE_MAX and _PYTEST_TOTAL.match(line)]
         text = totals[-1] if totals else text
+    fails, passes = (_PESTER_RED, _PESTER_GREEN) if runner == "pester" else (_RED_LINE, _GREEN_LINE)
     green = ran = False
     for line in _ANSI.sub("", text or "").splitlines():
         if len(line) > _LINE_MAX:
             continue
-        if _RED_LINE.match(line):
+        if fails.match(line):
             return RED
         ran = ran or bool(_UNITTEST_RAN.match(line))
-        green = green or bool(_GREEN_LINE.match(line)) or (ran and bool(_UNITTEST_OK.match(line)))
+        green = green or bool(passes.match(line)) or (ran and bool(_UNITTEST_OK.match(line)))
     return PASSED if green else ""
 
 
@@ -931,7 +966,7 @@ def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = 
     it. False when *text* has a result line (:func:`verdict`). *cwd* is the
     folder a ``cd`` at the start of the command is looked up in."""
     text = _ANSI.sub("", text or "")
-    if verdict(text):
+    if verdict(text, "pester" if call.runner == "pester" else ""):
         return False
     if cut_off_before(call) or _said_not_started(call, code, text):
         return True

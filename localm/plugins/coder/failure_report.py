@@ -37,6 +37,9 @@ _UNITTEST_SUMMARY = re.compile(r"^FAILED \((.+)\)$")
 
 _TAP_FAIL = re.compile(r"^(\s*)not ok \d+ - (.+)$")
 _TAP_ANY = re.compile(r"^\s*(?:not )?ok \d+ - |^# |^1\.\.\d+")
+# bats prints the plan of the Test Anything Protocol and result lines without a dash behind the number.
+_BATS_PLAN = re.compile(r"^1\.\.\d+$")
+_BATS_FAIL = re.compile(r"^not ok \d+ (?!- )(.+)$")
 _SPEC_GROUP = re.compile(r"^✖ failing tests:")
 _SPEC_ITEM = re.compile(r"^test at ")
 _SPEC_NAME = re.compile(r"^\s*✖ (.+?)(?: \([\d.]+ms\))?$")
@@ -162,6 +165,10 @@ _TOOLS = (
     # Pest and the test command of Laravel
     _Tool(re.compile(r"^ +(?:FAILED|\u2022) +((?>\S.*? > )(?:(?! {2}).)*+)(?: {2,}\S+)?$"), re.compile(r"^ +(?:\u2500{10,}|Tests: )"), re.compile(r"^ +(Tests: +\d+ (?!.*\btotal\b).*)$"),
           re.compile(r"Failed asserting|Error|Exception|\.php:\d+|\u279c"), has=re.compile(r"^ +Tests: +\d+ (?!.*\btotal\b)")),
+    # Pester, also the Pester 3 of Windows; a file or block that failed as a whole has no time
+    _Tool(re.compile(r"^ *\[-\] (?:Discovery in )?((?:(?! \d+(?:\.\d+)?m?s(?: \(|$)| failed(?: with:)?$).)+)(?: \d+(?:\.\d+)?m?s(?: \(.*\))?| failed(?: with:)?)$"), re.compile(r"^ *\[[+!-]\] |^ *(?:Describing|Context) |^Running tests from |^Tests completed"),
+          re.compile(r"^(?:Tests )?Passed: \d+.*"), re.compile(r"Expected|But was|Exception|\.ps1:\d+|\.ps1: line \d+"),
+          has=re.compile(r"^Tests completed in ")),
     # PHPUnit
     _Tool(re.compile(r"^\d+\) (\S+::\S.*|[\w\\]+)$"), re.compile(r"^(?:--|FAILURES!|ERRORS!)$"),
           re.compile(r"^Tests: \d+, .*"), re.compile(r"Failed asserting|Error|Exception|\.php:\d+"),
@@ -270,6 +277,15 @@ def _parse_tap(lines: list[str]) -> _Parsed:
         name = head.group(2) if head else ""
         sections.append((name, "\n".join(body).rstrip()))
     return _Parsed(_node_summary(lines), sections, [n for n, _ in sections], _JS_KEY)
+
+
+def _parse_bats(lines: list[str]) -> _Parsed:
+    sections = []
+    for i, line in enumerate(lines if any(map(_BATS_PLAN.match, lines)) else ()):
+        if found := _BATS_FAIL.match(line):
+            end = next((j for j in range(i + 1, len(lines)) if not lines[j].startswith("#")), len(lines))
+            sections.append((found.group(1), "\n".join(lines[i:end])))
+    return _Parsed("", sections, [name for name, _ in sections], _JS_KEY)
 
 
 def _node_summary(lines: list[str]) -> str:
@@ -393,7 +409,7 @@ def _parse(text: str) -> _Parsed:
 
 
 def _parse_raw(lines: list[str]) -> _Parsed:
-    for parser in (_parse_pytest, _parse_unittest, _parse_spec, _parse_tap, _parse_jest,
+    for parser in (_parse_pytest, _parse_unittest, _parse_spec, _parse_tap, _parse_bats, _parse_jest,
                    _parse_vitest, _parse_mocha):
         parsed = parser(lines)
         if parsed.sections:

@@ -174,6 +174,7 @@ _OTHER_LISTS = {
     "session_tests.py _USES": "how a test file names the code it tests, by test family",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "syntaxcheck.py other_syntax_note": "languages checked by release or standard",
+    "testresults.py _READERS": "test tool to the reader of its output",
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",
     "testcalls.py _SHELLS": "programs that run a command line given to them",
     "tools/shell.py _SCRIPT_BIN_SUFFIXES": "what a program installed by npm can be",

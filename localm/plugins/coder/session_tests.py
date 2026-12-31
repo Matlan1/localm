@@ -25,19 +25,23 @@ from .data_guard import near_path, walk_near
 from . import languages
 from .shown_tests import Shown, shown_tests
 from .testresults import narrows
+from .testcalls import _BATS_RECURSES
 from .testrunners import TEST_IDLE_TIMEOUT_S, tool_of_file
 from localm import textfile
 
 # The code whose covering tests are looked up: ending -> test family.
 _CODE_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files for ending in lang.used_in("reminded")}
-_SUFFIX = "(?:" + "|".join(ending[1:] for ending in _CODE_SUFFIXES) + ")"
+# The endings with which a command or its output can name a test file, also of a language whose code is not looked up.
+_NAMED_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files
+                   for ending in lang.used_in("reminded") or lang.endings}
+_SUFFIX = "(?:" + "|".join(ending[1:] for ending in _NAMED_SUFFIXES) + ")"
 _FILE_NAME = re.compile(rf"(?<![\w/.\\-])((?:[A-Za-z]:)?[/\\]?(?:[\w.-]+[/\\])*[\w.-]+\.{_SUFFIX})\b")
 # A line of a runner's output that reports a failure or shows where one happened.
 _FAILURE_LINE = re.compile(
-    rf"\bFAILED\b|\bERROR\b|^\s*FAIL\s|Error\b|Traceback|\.{_SUFFIX}:(?:line )?\d+|^E ")
+    rf"\bFAILED\b|\bERROR\b|^\s*FAIL\s|Error\b|Traceback|\.{_SUFFIX}(?::(?:line )?|[,:] line )\d+|^E ")
 # The test families whose runners name a file with its folder and run the files they are given.
 _BY_FILE = ("python", "js")
-_TESTED = frozenset(ending for tool in languages.TEST_TOOLS for ending in tool.covers)
+_TESTED = frozenset(ending for tool in languages.TEST_TOOLS if not tool.only_runs for ending in tool.covers)
 # An option that picks some of the tests; the word after it is its value.
 _PICKS = re.compile(r"-[kmt]|--(?:lf|last-failed|ff|failed-first|sw|stepwise|deselect|grep|filter"
                     r"|testNamePattern|test-name-pattern)(?:=.*)?")
@@ -91,7 +95,8 @@ class TestRun:
     in all, as skipped and as run, over *parts* total lines, *empty* the Go packages without
     a test. *place* are the words that say where it ran, None when they do not
     tell, and *picked* those that pick tests. *again* are the failing tests that passed in later
-    runs of a part, the newest of which began with the files *again_at*. *unnamed* is True when it does not say which tests passed."""
+    runs of a part, the newest of which began with the files *again_at*. *unnamed* is True when it does not say which tests passed.
+    *all_tests* is True when the folders it names hold every test file of its tool."""
     __test__ = False
     tool: str
     args: dict
@@ -129,6 +134,12 @@ class TestRun:
     again: set = field(default_factory=set)
     again_at: Optional[dict] = None
     unnamed: bool = False
+    all_tests: bool = False
+
+    def leaves_out_below(self, path: Path) -> bool:
+        """Whether *path* is a test file that this run, one of bats without ``-r``, does not start from a folder above it."""
+        return self.runner == "bats" and path.suffix.lower() == ".bats" and not any(
+            _BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
@@ -144,13 +155,13 @@ class TestRun:
         for a file of none, in a folder above it, that of no other package, with ``flat`` in the same folder."""
         above, base, suffix = list(path.parents), self.base.resolve(), path.suffix.lower()
         covered = self.languages()
-        if self.files or self.folders or base not in above or not covered or suffix not in covered and suffix in _TESTED:
+        if self.files or self.folders and not self.all_tests or base not in above or not covered or suffix not in covered and suffix in _TESTED:
             return False
         own = tool_of_file(path.name)
         if any(tool.name == own and not re.match(tool.labels, self.runner) for tool in languages.TEST_TOOLS):
             return False
         below = above[:above.index(base)]
-        return not (below and self.flat()) and not any(
+        return not (below and (self.flat() or self.leaves_out_below(path))) and not any(
             (folder / name).is_file() for folder in below for name in ("package.json", "go.mod", "Cargo.toml"))
 
     def label(self) -> str:
@@ -738,6 +749,14 @@ class SessionTests:
             and re.search(r"\.py(?:::(?:(?!\.py::)\S)+)?\s+(?:PASSED|FAILED|[.FEsxX]+(?:\s|$))|\b(?:PASS|FAIL)\b|[\u2713\u2714\u221a\u276f\u00d7]",
                           ln)), base)
 
+    def _holds_all(self, folders: list[Path], runner: str, below: bool) -> bool:
+        """Whether *folders* hold every test file of *runner* (``bats``, ``pester``) in the project, those of a repository
+        inside it left out; with *below* also in their subfolders."""
+        root, kind = self.cwd.resolve(), "shell" if runner == "bats" else "powershell"
+        files = [path for rel in self.now if test_file_kind(rel) == kind and (path := root / rel)
+                 and not any((folder / ".git").exists() for folder in path.parents if root in folder.parents)]
+        return bool(files) and all(any(f in (path.parents if below else (path.parent,)) for f in folders) for path in files)
+
     def _test_files_in(self, text: str, base: Path) -> set[str]:
         """The test files in the project that *text*, printed in *base*, names. Where runners leave the folder out (all
         but ``_BY_FILE``), a name that is no file there stands for all files of that name, or those in its folders."""
@@ -746,7 +765,7 @@ class SessionTests:
             file = (base / name).resolve()
             if file.is_file():
                 found |= {file.relative_to(root).as_posix()} if file.is_relative_to(root) else set()
-            elif _CODE_SUFFIXES[file.suffix] not in _BY_FILE:
+            elif _NAMED_SUFFIXES[file.suffix] not in _BY_FILE:
                 named = {f for f in self.now if f.rsplit("/", 1)[-1] == name.rsplit("/", 1)[-1]}
                 found |= {f for f in named if f"/{name}".endswith(f"/{f}") or f.endswith(f"/{name}")} or named
         return {f for f in found if test_file_kind(f, self.cwd)}
@@ -760,7 +779,7 @@ class SessionTests:
         if rel in run.files or rel in run.shown:
             return True
         if run.files or run.folders:
-            return any(f in ([path.parent] if run.flat() else path.parents) for f in run.folders) and (
+            return any(f in ([path.parent] if run.flat() or run.leaves_out_below(path) else path.parents) for f in run.folders) and (
                 path.suffix.lower() in run.languages())
         if _CODE_SUFFIXES.get(path.suffix) not in _BY_FILE:
             return run.reaches(path)
@@ -850,6 +869,9 @@ class SessionTests:
             new.own_way = new.own_way or not (named or picks or _CHOOSES.fullmatch(word) or word in new.picked and runner.startswith("cargo"))
             picks = bool(_CHOOSES.fullmatch(word)) and "=" not in word
         new.part, new.picked = new.part or bool(asked), new.picked | asked
+        if new.folders and not (new.files or new.part) and runner in ("bats", "pester") and self._holds_all(
+                new.folders, runner, runner == "pester" or any(map(_BATS_RECURSES.fullmatch, kept))):
+            new.all_tests = True
         new.place = None if words is None or moved else tuple(sorted(place))
         if call and tool != "run_tests" and _BUILDS_NOTHING.search(call.part) and self._changed_since_built():
             new.part, new.own_way = True, False
@@ -1085,7 +1107,7 @@ class SessionTests:
             if name in new.names or name in new.passed - new.skipped and (file or over) or (
                     whole and entry.key != new.key and name not in new.skipped and (
                         numbers == "all" and over and red.place == new.place and red.languages() == new.languages() != []
-                        and (not (new.files or new.folders) or bool(red.failing) and all(self._covers(new, f) for f in red.failing))
+                        and (not (new.files or new.folders and not new.all_tests) or bool(red.failing) and all(self._covers(new, f) for f in red.failing))
                         or file and self._covers(new, file) and numbers != "doubt" and (
                             new.left_out <= red.left_out or bool(self.moved(entry.began, code=True))))):
                 del self.left[name]
@@ -1102,7 +1124,7 @@ class SessionTests:
                 del self.runs[red.key]
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             wide = not red.more or bool(red.files) and red.files <= new.files or not (
-                new.files or new.folders) and above in (red.base.resolve(), *red.base.resolve().parents)
+                new.files or new.folders and not new.all_tests) and above in (red.base.resolve(), *red.base.resolve().parents)
             gone = {f for f in red.failing if wide and not red.exact and self._covers(new, f)}
             if red.state == "failed":
                 self._prove({n for n in red.names if gone and gone == red.failing or n.split("::", 1)[0] in gone}, new, red)
