@@ -1,0 +1,25 @@
+{
+ "tests": [
+  "tests/plugins/coder/test_stream_hiding_tool_calls.py",
+  "tests/plugins/coder/test_cut_off_reasons_and_head_fragments.py",
+  "tests/plugins/coder/test_qwen_xml_value_ends.py",
+  "tests/plugins/coder/test_loose_call_format.py",
+  "tests/plugins/coder/test_assistant_text_correction.py",
+  "tests/plugins/coder/test_native_tool_format_wiring.py"
+ ],
+ "proofs": [
+  {
+   "name": "square-bracket openers are matched",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/agent/context.py",
+     "old": "\"<|tool_call\", \"[tool_call]\", \"[tool_calls]\")",
+     "new": "\"<|tool_call\")"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_stream_hiding_tool_calls.py::TestSquareBracketWrappers::test_the_call_is_hidden_and_the_prose_is_not"
+   ]
+  }
+ ]
+}
