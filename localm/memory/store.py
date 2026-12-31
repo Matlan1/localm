@@ -1188,41 +1188,42 @@ class MemoryStore:
 
     def semantic_nearest(self, text: str, records: list,
                          embed_fn: Optional[EmbedFn]) -> tuple:
-        """(index into *records*, cosine) of the record most semantically similar
-        to *text*, or (-1, 0.0) when no embedder, no stored vectors, or a dim
-        mismatch. Used by consolidation to catch PARAPHRASED contradictions that
-        share few tokens ('lives in Berlin' vs 'moved to Munich'), which the
-        lexical matcher misses, so they reach the ADD/UPDATE/DELETE decision
-        instead of blind-accumulating. Compares against THIS store's cached
+        """The first of ``semantic_near``, or (-1, 0.0) when it is empty."""
+        return next(iter(self.semantic_near(text, records, embed_fn)), (-1, 0.0))
+
+    def semantic_near(self, text: str, records: list, embed_fn: Optional[EmbedFn]) -> list[tuple]:
+        """(index into *records*, cosine) of the records with a cosine over 0 to *text*, the most
+        similar first; [] when no embedder, no stored vectors, or a dim mismatch. A record counts
+        by the nearest of what it says and said before. Consolidation finds with it what a new
+        sentence in other words is about ('lives in Berlin' vs 'moved to Munich'). Compares
+        against THIS store's cached
         vectors keyed by record id. With an English-only model two texts that are
         not in English are not compared. Long records are left out (``passage_like``)."""
         if embed_fn is None or not self._vectors:
-            return -1, 0.0
+            return []
         if isinstance(embed_fn, DeferredEmbed):
             embed_fn.ensure()
         asked = telling_words(text) if english_only(embed_fn) else None
         try:
             qvec = embed_fn([text])[0]
         except EmbedderUnavailable:
-            return -1, 0.0
+            return []
         except Exception as e:
             from localm.debuglog import logger as _dbg
-            _dbg.debug("memory semantic_nearest query embed failed: %s", e)
-            return -1, 0.0
+            _dbg.debug("memory semantic_near query embed failed: %s", e)
+            return []
         if not qvec:
-            return -1, 0.0
+            return []
         qdim = len(qvec)
-        best_i, best_s = -1, 0.0
+        best: dict[int, float] = {}
         for i, r in enumerate(records):
             for text in (r.text, *(w.text for w in wordings.earlier(r))) if len(r.text) <= SHORT_TEXT_LEN else ():
                 vec = self._vector_of(r, text)
                 if (not vec or len(vec) != qdim
                         or (asked is not None and foreign_language(asked | self._telling(text)))):
                     continue
-                s = _cosine(qvec, vec)
-                if s > best_s:
-                    best_i, best_s = i, s
-        return best_i, best_s
+                best[i] = max(best.get(i, 0.0), _cosine(qvec, vec))
+        return sorted(((i, s) for i, s in best.items() if s > 0), key=lambda found: -found[1])
 
     def passage_like(self, text: str, embed_fn: Optional[EmbedFn], bar: float) -> str:
         """What the long records say about the short *text*: the part in which its topic words

@@ -51,11 +51,12 @@ def language(text: str) -> str:
 _AROUND = ".,;:!?\u2026\u3002\uff01\uff1f\"\u201c\u201d\u201e\u00ab\u00bb()[]"
 
 
-def words_of(text: str) -> list[str]:
-    """The words of *text*, cut at spaces, without the articles of its language and without the
+def words_of(text: str, lang: str = "") -> list[str]:
+    """The words of *text*, cut at spaces, without the articles of its language (*lang*, default:
+    what ``language`` says) and without the
     punctuation around them. Every sign in or at a word counts ("-5", ".5", "C++", "A-", "1/2",
     "Tarek's"), and capital letters do, except for the first word."""
-    articles, out = _ARTICLES[language(text)], []
+    articles, out = _ARTICLES[lang or language(text)], []
     for word in unicodedata.normalize("NFC", text).split():
         bare = word.strip(_AROUND)
         if bare[:1].isdigit() and word[:1] == ".":

@@ -45,13 +45,15 @@ _THIRD = re.compile(r"(?:the |der |die |l['\u2019]|el |la )?(?:user|(?:be)?nutze
 _FIRST = re.compile(r"(?:(?P<s>my)|i|ich|je|yo)(?: |(?=['\u2019](?:m|ve) ))|j['\u2019]", re.IGNORECASE)
 _AS_THIRD = {"am": "is", "'m": "is", "\u2019m": "is", "have": "has", "'ve": "has", "\u2019ve": "has", "bin": "ist",
              "habe": "hat", "suis": "est", "ai": "a", "soy": "es", "tengo": "tiene"}
+#: What joins two sentences about one person.
+_AND = frozenset("and und et y e".split())
 #: What the first and the third person of a verb end with.
 _VERB_ENDINGS = frozenset(["", "s", "es", "e", "t", "o", "a"])
 
 
-def _words(text: str) -> list[str]:
-    fillers = _FILLERS[language(text)]
-    return [w for w in words_of(_YEARS_OLD.sub("", _NEGATED.sub(" not", text))) if w not in fillers]
+def _words(text: str, lang: str = "") -> list[str]:
+    lang = lang or language(text)
+    return [w for w in words_of(_YEARS_OLD.sub("", _NEGATED.sub(" not", text)), lang) if w not in _FILLERS[lang]]
 
 
 def _told(text: str) -> tuple[Optional[str], list[str]]:
@@ -61,7 +63,7 @@ def _told(text: str) -> tuple[Optional[str], list[str]]:
     third = _THIRD.match(text)
     if not (m := third or _FIRST.match(text)):
         return None, _words(text)
-    words = _words(text[m.end():])
+    words = _words(text[m.end():], language(text))
     if not third:
         words = [_AS_THIRD.get(w, w) for w in words[:1]] + words[1:]
     return "their" if m["s"] else "self", words
@@ -88,6 +90,23 @@ def says_the_same(stored: str, new: str) -> bool:
 def stands_in(text: str, new: str) -> bool:
     """True when *new* is one of the sentences of *text*."""
     return any(says_the_same(sentence, new) for sentence in _SENTENCE_ENDS.split(text))
+
+
+def joins_only(stored: list[str], new: str) -> bool:
+    """True when *new* joins with "and" what several sentences of *stored* say about the person
+    in the same words: "User lives in Bern and plays chess" beside "User lives in Bern" and
+    "User plays chess". One part that stands nowhere makes it False."""
+    whose, words = _told(new)
+    parts: list[list[str]] = [[]]
+    for word in words:
+        if word in _AND:
+            parts.append([])
+        else:
+            parts[-1].append(word)
+    if whose != "self" or len(parts) < 2:
+        return False
+    held = [said for who, said in map(_told, stored) if who == "self"]
+    return all(part in held for part in parts)
 
 
 def says_it_too(stored: str, new: str) -> bool:
