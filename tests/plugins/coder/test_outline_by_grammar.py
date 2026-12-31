@@ -755,3 +755,20 @@ def test_a_name_fsharp_gives_in_another_form_is_not_gone(before, after, names_go
 def test_what_belongs_to_a_declaration_above_it_is_part_of_its_lines(ending, text, lines):
     found = {entry.text: (entry.start, entry.end) for entry in outline_source(text, ending).entries}
     assert {name: found.get(name) for name in lines} == lines
+
+
+@pytest.mark.parametrize("ending, one", [(".js", "function f() {}\n"), (".rb", "def f\nend\n"), (".ts", "@A()\nclass C {}\n")])
+def test_where_a_declaration_begins_costs_the_same_in_a_long_file(ending, one):
+    from localm.plugins.coder import outline, uses
+
+    class Counted(bytes):
+        taken = 0
+
+        def __getitem__(self, at):
+            Counted.taken += len(range(*at.indices(len(self)))) if isinstance(at, slice) else 1
+            return super().__getitem__(at)
+    data = one.encode() * 300
+    _key, root, _rows = uses.read_code(data, ending, lambda: False, 10)
+    for child in root.children:
+        outline._begin(child, Counted(data))
+    assert Counted.taken < 10 * len(root.children)

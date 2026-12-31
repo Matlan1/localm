@@ -308,7 +308,10 @@ def _begin(declaration: Any, data: bytes) -> int:
     grammar puts beside it instead of into it."""
     node = declaration
     while True:
-        if data[:node.start_byte].rstrip()[-1:] not in (b"", b"{", b"}", b";"):
+        before = node.start_byte
+        while before and data[before - 1] in b" \t\r\n\f":
+            before -= 1
+        if before and data[before - 1] not in b"{};":
             above = node.prev_named_sibling
             while above is not None and (_ABOVE.match(above.type) or "comment" in above.type):
                 node = above if _ABOVE.match(above.type) else node
