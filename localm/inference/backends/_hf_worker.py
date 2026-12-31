@@ -23,6 +23,7 @@ GPU: uses torch.cuda (which maps to ROCm on AMD systems with PyTorch+ROCm).
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import inspect
 import io
@@ -1004,7 +1005,7 @@ class _XgrammarProcessor:
     """
 
     def __init__(self, compiled):
-        self._compiled = compiled
+        self.compiled = compiled
         self._matchers: Optional[list] = None
         self._bitmask: Any = None
         self._prefilled = False
@@ -1013,9 +1014,9 @@ class _XgrammarProcessor:
         import xgrammar as xgr
         batch = input_ids.shape[0]
         if self._matchers is None:
-            self._matchers = [xgr.GrammarMatcher(self._compiled) for _ in range(batch)]
+            self._matchers = [xgr.GrammarMatcher(self.compiled) for _ in range(batch)]
             self._bitmask = xgr.allocate_token_bitmask(
-                batch, self._compiled.tokenizer_info.vocab_size)
+                batch, self.compiled.tokenizer_info.vocab_size)
         elif batch != len(self._matchers):
             raise RuntimeError(f"batch size changed from {len(self._matchers)} to {batch} "
                                "during grammar-constrained generation")
@@ -1054,6 +1055,11 @@ class _SafeGrammarProcessor:
     def __init__(self, inner):
         self._inner = inner
         self._failed = False
+
+    @property
+    def compiled(self):
+        """The wrapped processor's ``xgrammar.CompiledGrammar``."""
+        return self._inner.compiled
 
     @property
     def failed(self) -> bool:
@@ -1573,6 +1579,13 @@ def _grammar_processor(grammar: Optional[str], tokenizer, model):
         # xgrammar cannot compile gets the same answer.
         raise InvalidGrammarError(
             f"grammar could not be compiled ({type(e).__name__}: {e})") from e
+
+
+def _grammar_takes(processors, text: str) -> bool:
+    """Whether a reply under the grammar of *processors* (``_grammar_processor``) may
+    start with *text*."""
+    import xgrammar as xgr
+    return xgr.GrammarMatcher(processors[0].compiled).accept_string(text)
 
 
 _DECODER_STACK_NAMES = ("layers", "h", "blocks", "layer")
@@ -2948,8 +2961,7 @@ class HFWorker:
                 vision_cache.clear()
 
         # --- Tokenize / process ---
-        # The open <think> the prompt ends with (reply_opener_of).
-        opener = ""
+        rendered = ""   # the prompt the chat template wrote
         if raw_prompt is not None:
             inputs = tokenizer(raw_prompt, return_tensors="pt").to(model.device)
             if int(inputs["input_ids"].shape[-1]) == 0:
@@ -2966,7 +2978,7 @@ class HFWorker:
                     raise
                 raise UnsupportedInputError(
                     TOKENIZER_TEMPLATE_MEDIA_MESSAGE.format(f"{type(e).__name__}: {e}")) from e
-            opener = reply_opener_of(text, grammar)
+            rendered = text
             if fallback_template is not None:
                 _require_media_placeholders(self._processor, text, len(images), len(audios))
             # add_special_tokens=False: the template already emitted the model's
@@ -3025,7 +3037,7 @@ class HFWorker:
                 **template_kwargs,
             )
             prompt = thinking_prompt(text, _chat_template_text(tokenizer), thinking)
-            opener = reply_opener_of(prompt, grammar)
+            rendered = prompt
             # add_special_tokens=False: the chat template already emits the
             # model's BOS (Gemma <bos>, Llama-3 <|begin_of_text|>, Mistral <s>),
             # so re-tokenizing with the tokenizer default would prepend a SECOND
@@ -3108,6 +3120,7 @@ class HFWorker:
         # then picks only from the still-legal tokens. Raises if xgrammar is
         # absent or the grammar does not compile.
         lp = _grammar_processor(grammar, tokenizer, model)
+        opener = reply_opener_of(rendered, grammar, functools.partial(_grammar_takes, lp))
         grammar_guard = next((p for p in (lp or []) if isinstance(p, _SafeGrammarProcessor)),
                              None)
         penalty = None

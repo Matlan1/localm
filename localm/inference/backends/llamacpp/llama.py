@@ -2779,6 +2779,25 @@ class LlamaCpp:
             raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
         _free_sampler(sampler)
 
+    def _grammar_takes(self, grammar: str, text: str) -> bool:
+        """Whether a reply under *grammar* may start with *text*. False for a grammar
+        the native parser rejects."""
+        tokenizer = self._loaded_tokenizer()
+        with _grammar_parse_stderr(grammar):
+            sampler = api.llama_sampler_init_grammar(
+                tokenizer._vocab, grammar.encode(), b"root")
+        if sampler is None:
+            return False
+        try:
+            held = _GrammarSampler(None, sampler)
+            for token in tokenizer.encode(text, add_bos=False):
+                if not held.allows(token):
+                    return False
+                api.llama_sampler_accept(sampler, token)
+            return True
+        finally:
+            api.llama_sampler_free(sampler)
+
     def _create_batch(self, tokens: list[int], start_pos: int, logits_at_last_only: bool = True) -> LlamaBatch:
         n = len(tokens)
         batch = api.llama_batch_init(n, 0, 1)
@@ -3876,7 +3895,8 @@ class LlamaCpp:
                         prompt, api.llama_model_chat_template(self._model_ptr), thinking)
                 if opener_box is not None:
                     opener_box.append(reply_opener_of(
-                        prompt, None if grammar_lazy else grammar))
+                        prompt, None if grammar_lazy else grammar,
+                        functools.partial(self._grammar_takes, grammar)))
                 bos_markers = ("<bos>", "<s>", "﻿")
                 add_special = not any(prompt.startswith(m) for m in bos_markers)
                 # mtmd_tokenize runs the same pre-tokenizer over the text parts
@@ -6950,7 +6970,9 @@ class LlamaCpp:
                 prompt = thinking_prompt(
                     prompt, api.llama_model_chat_template(self._model_ptr), thinking)
             if not going_to_vision:
-                reply_opener = reply_opener_of(prompt, None if grammar_lazy else grammar)
+                reply_opener = reply_opener_of(
+                    prompt, None if grammar_lazy else grammar,
+                    functools.partial(self._grammar_takes, grammar))
             tokens = self._tokenizer.encode(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges)
 

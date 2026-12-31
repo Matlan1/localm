@@ -130,14 +130,18 @@ def test_reply_opener_of(prompt, opener):
     assert reply_opener_of(prompt) == opener
 
 
-@pytest.mark.parametrize("grammar, opener", [
-    (None, "<think>"), ("", "<think>"),
-    ('root ::= "yes" | "no"', ""),
-    ('root ::= ("<think>" [^<]* "</think>")? "yes"', ""),
-    ('root ::= [^<]* "</think>" "yes"', "<think>")])
-def test_a_reply_a_grammar_holds_starts_in_the_reasoning_only_when_the_grammar_closes_it(
-        grammar, opener):
-    assert reply_opener_of("<|im_start|>assistant\n<think>\n", grammar) == opener
+@pytest.mark.parametrize("grammar, takes, opener", [
+    (None, False, "<think>"), ("", False, "<think>"),
+    ('root ::= "yes" | "no"', False, ""),
+    ('root ::= ("<think>" [^<]* "</think>")? "yes"', False, ""),
+    ('root ::= [^<]{9,} "</think>" "yes"', False, "<think>"),
+    ("root ::= [^!]*", True, "<think>")])
+def test_a_reply_a_grammar_holds_starts_in_the_reasoning_only_when_it_can_close_it(
+        grammar, takes, opener):
+    prompt, asked = "<|im_start|>assistant\n<think>\n", []
+    assert reply_opener_of(prompt, grammar, lambda text: asked.append(text) or takes) == opener
+    assert set(asked) <= {"</think>"}
+    assert reply_opener_of("<|im_start|>assistant\n", grammar, lambda text: True) == ""
 
 
 def test_a_reply_from_an_open_think_prompt_splits_into_reasoning_and_answer():

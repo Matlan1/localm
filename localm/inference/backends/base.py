@@ -851,6 +851,7 @@ def messages_contain_audio(messages: list[dict]) -> bool:
 
 
 _THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
 _EMPTY_THINK_BLOCK = "<think>\n\n</think>\n\n"
 _HARMONY_ASSISTANT = "<|start|>assistant"
 _HARMONY_FINAL = "<|channel|>final<|message|>"
@@ -912,16 +913,23 @@ def thinking_prompt(prompt: str, template: Optional[str], thinking: Optional[boo
     return prompt
 
 
-def reply_opener_of(prompt: str, grammar: Optional[str] = None) -> str:
+def reply_opener_of(prompt: str, grammar: Optional[str] = None,
+                    takes: Optional[Callable[[str], bool]] = None) -> str:
     """``"<think>"`` when the rendered chat *prompt* ends inside an open
     ``<think>`` block (only white space after its last ``<think>``), so the
-    reply starts in the reasoning; else ``""``. A *grammar* that holds the reply
-    from its first token (never a lazy one) leaves no reasoning: ``""``, unless it
-    closes a ``<think>`` block it does not open itself."""
-    if grammar and ("</think>" not in grammar or _THINK_OPEN in grammar):
-        return ""
+    reply starts in the reasoning; else ``""``.
+
+    *grammar* is one that holds the reply from its first token; pass None for a lazy
+    one. Under it the answer is ``""`` unless the reply can close the block: the grammar
+    has a ``</think>`` and no ``<think>`` of its own, or *takes* (whether a reply under
+    the grammar may start with a text) says so of ``</think>``."""
     _head, sep, tail = prompt.rpartition(_THINK_OPEN)
-    return _THINK_OPEN if sep and not tail.strip() else ""
+    if not sep or tail.strip():
+        return ""
+    if grammar and not (_THINK_CLOSE in grammar and _THINK_OPEN not in grammar
+                        or takes is not None and takes(_THINK_CLOSE)):
+        return ""
+    return _THINK_OPEN
 
 
 class BaseBackend(ABC):
