@@ -53,7 +53,7 @@ _PART_WITH = languages.part_with()
 # The languages no project file names, with the number of files from which they count beside another language.
 _BESIDE = {lang.name: lang.beside for lang in languages.KNOWN if lang.beside}
 # A line of a PowerShell script or module manifest that names the oldest version it takes.
-_PS_VERSION = re.compile(r"(?im)^[ \t]*(?:#requires\b[^\n]*?[ \t]-version[ \t]+|PowerShellVersion[ \t]*=[ \t]*['\"])(\d+(?:\.\d+)?)")
+_PS_VERSION = re.compile(r"(?im)^[ \t]*(?:#requires\b[^\n]*?[ \t]-version[ \t]+|PowerShellVersion[ \t]*=[ \t]*['\"])(\d{1,4}(?:\.\d{1,4})?)(?!\d)")
 _PS_FILES_READ = 40
 
 
@@ -611,6 +611,16 @@ def _ruby(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
 #  Mixed projects: order by manifest, then by source file count                 #
 # --------------------------------------------------------------------------- #
 
+def _script_text(path: Path) -> str:
+    """:func:`_read` for a PowerShell file, which may be UTF-16 and may start with a byte order mark."""
+    try:
+        with path.open("rb") as f:
+            data = f.read(_READ_LIMIT)
+    except OSError:
+        return ""
+    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+
+
 def _powershell_version(root: Path) -> tuple[str, str]:
     """``(version, file)`` of the newest version that a module manifest or a ``#Requires`` line in *root* itself asks for,
     ``("", "")`` for none. At most ``_PS_FILES_READ`` files are read, manifests first."""
@@ -621,7 +631,7 @@ def _powershell_version(root: Path) -> tuple[str, str]:
     except OSError:
         return "", ""
     found = [(match, name) for name in sorted(names, key=lambda n: (not n.lower().endswith(".psd1"), n))[:_PS_FILES_READ]
-             for match in _PS_VERSION.findall(_read(root / name))]
+             for match in _PS_VERSION.findall(_script_text(root / name))]
     return max(found, key=lambda one: tuple(int(part) for part in one[0].split(".")), default=("", ""))
 
 
@@ -675,20 +685,26 @@ def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
     return counts, whole
 
 
-def _of_loose_files(root: Path) -> tuple[ProjectLanguage, ...]:
-    """The languages of the source files in *root*, a folder without a build
-    file, most files first; one of ``_BESIDE`` beside another language only with that many files.
-    Empty for a drive's root and the user's own folder."""
+def _too_wide(root: Path) -> bool:
+    """Whether *root* is a drive's root or the user's own folder, whose files say nothing about a project."""
     try:
         home = near_path(Path.home())
     except (OSError, RuntimeError):
         home = None
     root = near_path(os.path.abspath(root))
-    if root.parent == root or root == home:
+    return root.parent == root or root == home
+
+
+def _of_loose_files(root: Path) -> tuple[ProjectLanguage, ...]:
+    """The languages of the source files in *root*, a folder without a build
+    file, most files first; those of ``_BESIDE`` after the others, and beside another language only with that many files.
+    Empty for a drive's root and the user's own folder."""
+    if _too_wide(root):
         return ()
+    root = near_path(os.path.abspath(root))
     counts, whole = _count_sources(root)
     other = any(name not in _BESIDE for name in counts)
-    return tuple(_by_files(root, name, n, whole) for name, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return tuple(_by_files(root, name, n, whole) for name, n in sorted(counts.items(), key=lambda item: (item[0] in _BESIDE, -item[1], item[0]))
                  if not other or n >= _BESIDE.get(name, 0))
 
 
@@ -701,10 +717,13 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
     found += [lang for lang in (_php(root, names), _ruby(root, names), _python(root, names)) if lang is not None]
     if not found and not entries:
         return _of_loose_files(root)
-    counts, whole = _count_sources(root)
-    # Scripts come after the languages that build files name.
+    counts, whole = ({}, False) if len(found) < 2 and _too_wide(root) else _count_sources(root)
+    # Scripts come after the languages that build files name. Where these name none, scripts join only when no other
+    # source file is there: with one, ``languages_by_files`` goes by the source files.
+    alone = not found and whole and all(name in _BESIDE for name in counts)
     scripts = [_by_files(root, name, counts[name], whole) for name, least in sorted(
-        _BESIDE.items(), key=lambda item: (-counts.get(item[0], 0), item[0])) if counts.get(name, 0) >= (least if found else 1)]
+        _BESIDE.items(), key=lambda item: (-counts.get(item[0], 0), item[0]))
+        if (found or alone) and counts.get(name, 0) >= (least if found else 1)]
     if len(found) < 2:
         return (*found, *scripts)
     # A Gemfile or a composer.json beside another language can serve its tools alone.

@@ -553,6 +553,11 @@ def parse_language_entry(spec: str) -> tuple[str, str, str]:
     return folder, name, version
 
 
+def takes_toolchain(language: str) -> bool:
+    """Whether the program of *language* can be named (``--toolchain``)."""
+    return language in _PROBES
+
+
 def parse_toolchain_spec(spec: str) -> tuple[str, str, str]:
     """``(folder, language, path)`` from ``language=path`` or
     ``folder/language=path`` (``frontend/node=C:\\\\node\\\\node.exe``). Raises

@@ -20,7 +20,7 @@ function primaryLanguage() {
   const typed = ($("setup-language")?.value || "").split(",")
     .map((one) => one.trim()).find((one) => one && !one.includes("/="));
   if (typed) return typed.split("@")[0].trim().toLowerCase();
-  return languageState.detected.length ? languageState.detected[0].name : "";
+  return languageState.detected.find((one) => one.toolchain !== false)?.name || "";
 }
 
 function renderToolchainLabel() {

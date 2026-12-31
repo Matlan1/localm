@@ -37,7 +37,10 @@ def _scripts(count: int, ending: str = ".sh") -> dict[str, str]:
     ({"install.ps1": "Write-Output 1\n"}, ["PowerShell"]),
     ({"Makefile": "all:\n\techo\n", "run.sh": "echo\n"}, ["Shell"]),
     ({"main.py": "x = 1\n", **_scripts(4)}, ["Python"]),
-    ({"main.py": "x = 1\n", **_scripts(5)}, ["Shell", "Python"]),
+    ({"main.py": "x = 1\n", **_scripts(5)}, ["Python", "Shell"]),
+    ({"app.rb": "1\n", **_scripts(7)}, ["Ruby", "Shell"]),
+    ({"Makefile": "all:\n", "main.py": "x = 1\n", "build.sh": "echo\n"}, []),
+    ({"Makefile": "all:\n", "main.py": "x = 1\n", **_scripts(6)}, []),
     ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(4)}, ["Python"]),
     ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(9)}, ["Python", "Shell"]),
     ({"pyproject.toml": "[project]\n", **_scripts(6, ".psm1")}, ["Python", "PowerShell"]),
@@ -54,6 +57,27 @@ def test_scripts_are_a_language_of_the_project(tmp_path, files, expected):
 def test_the_version_a_script_asks_for_is_named(tmp_path, files, expected):
     [found] = langdetect.detect_languages(_written(tmp_path, files))
     assert (found.label(), found.source) == expected
+
+
+def test_a_script_beside_a_makefile_leaves_the_source_files_to_name_the_language(tmp_path):
+    _written(tmp_path, {"Makefile": "all:\n", "a.py": "1\n", "b.py": "2\n", "build.sh": "echo\n"})
+    assert [lang.name for lang in langdetect.languages_by_files(tmp_path)] == ["python"]
+
+
+def test_the_home_folder_gets_no_script_language(tmp_path, monkeypatch):
+    _written(tmp_path, {"package.json": "{}\n", **_scripts(9)})
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert _labels(tmp_path) == ["JavaScript"]
+
+
+@pytest.mark.parametrize("data, label", [
+    (b"\xef\xbb\xbf#Requires -Version 7.2\r\n", "PowerShell 7.2 or newer"),
+    ("#Requires -Version 5.1\r\n".encode("utf-16"), "PowerShell 5.1 or newer"),
+    (b"#Requires -Version " + b"9" * 5000 + b"\n", "PowerShell"),
+])
+def test_a_version_is_read_from_the_files_powershell_writes(tmp_path, data, label):
+    (tmp_path / "a.ps1").write_bytes(data)
+    assert _labels(tmp_path) == [label]
 
 
 @pytest.mark.parametrize("spoken, name", [("shell", "shell"), ("bash", "shell"), ("sh", "shell"), ("pwsh", "powershell"), ("PowerShell", "powershell")])

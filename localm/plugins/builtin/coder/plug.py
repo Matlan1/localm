@@ -2718,8 +2718,8 @@ async def coder_languages(request: Request, cwd: str = ""):
     """What the coder detects for the project at *cwd* and what is installed,
     for the setup form's language field.
 
-    ``detected``: ``[{"name", "version", "label", "source", "files"}]``, primary first,
-    for the folder itself (``files``: ``ProjectLanguage.files``). ``parts``: ``[{"folder", "detected": [...]}]``,
+    ``detected``: ``[{"name", "version", "label", "source", "files", "toolchain"}]``, primary first,
+    for the folder itself (``files``: ``ProjectLanguage.files``; ``toolchain``: whether its program can be named). ``parts``: ``[{"folder", "detected": [...]}]``,
     the project's folders with build files of their own, each with what was
     detected there (the same entries).
     ``installed``: the Pythons on this machine ``[{"language", "version",
@@ -2740,7 +2740,7 @@ async def coder_languages(request: Request, cwd: str = ""):
         from localm.plugins.coder.project_config import ProjectConfigUnreadable
         from localm.plugins.coder.toolchains import (
             ToolchainError, installed_pythons, missing_python, python_install_refusal,
-            session_context)
+            session_context, takes_toolchain)
         notes: list[str] = []
         project: dict = {}
         try:
@@ -2755,7 +2755,7 @@ async def coder_languages(request: Request, cwd: str = ""):
 
         def _entries(langs):
             return [{"name": lang.name, "version": lang.version, "label": lang.label(),
-                     "source": lang.source, "files": lang.files} for lang in langs]
+                     "source": lang.source, "files": lang.files, "toolchain": takes_toolchain(lang.name)} for lang in langs]
 
         detected = _entries(detect_languages(root))
         parts = [{"folder": folder, "detected": _entries(detect_languages(root / folder))}
