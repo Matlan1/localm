@@ -1971,6 +1971,7 @@ def tool_run_tests(
     _cancel=None,
     _changed: list | None = None,
     _failed: list | None = None,
+    _may_start: Optional[Callable[[], bool]] = None,
 ) -> ToolResult:
     """
     Run the project's test suite and return the result.
@@ -2003,6 +2004,8 @@ def tool_run_tests(
     module of a Maven, Gradle or CMake build (a folder with its own pom.xml,
     build.gradle or CMakeLists.txt under the root's) runs that module's tests
     from the root build.
+
+    A run without *tests* starts no program once *_may_start* says no.
     """
     if isinstance(tests, (list, tuple)):
         tests = "\n".join(map(str, tests))
@@ -2019,7 +2022,7 @@ def tool_run_tests(
         return ToolResult.error("tests takes names of tests. Give options with extra_args.")
     if names:
         return _run_named(cwd, runner, path, extra_args, names, _cancel, _changed)
-    return _run_tests(cwd, runner, path, extra_args, _cancel, _changed)
+    return _run_tests(cwd, runner, path, extra_args, _cancel, _changed, may_start=_may_start)
 
 
 def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None,

@@ -956,6 +956,7 @@ export const I18N_EN = {
   "coder.info.tests_running": "Tests of this task are running: {files}",
   "coder.info.tests_again": "Tests are running again",
   "coder.info.tests_with": "Tests are running: {name}",
+  "coder.info.tests_not_run": "The tests did not run ({name}): {why}",
   "coder.info.tests_cut": "The tests of this task gave no sign for a long time and were ended. That is no failure; the coder is told so",
   "coder.info.tests_others": "Tests of other files fail. They may have failed before; the coder is told so",
   "coder.info.tests_failed": "Tests of this task fail ({count}). The coder corrects it (round {round})",

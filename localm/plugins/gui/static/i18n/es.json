@@ -799,6 +799,7 @@
   "coder.info.tests_running": "Se ejecutan pruebas de esta tarea: {files}",
   "coder.info.tests_again": "Las pruebas se ejecutan otra vez",
   "coder.info.tests_with": "Se ejecutan pruebas: {name}",
+  "coder.info.tests_not_run": "Las pruebas no se ejecutaron ({name}): {why}",
   "coder.info.tests_cut": "Las pruebas de esta tarea no dieron señales durante mucho tiempo y se terminaron. No es un fallo; se le dice a Coder",
   "coder.info.tests_others": "Fallan pruebas de otros archivos. Quizá ya fallaban antes; se le dice a Coder",
   "coder.info.tests_failed": "Fallan pruebas de esta tarea ({count}). Coder lo corrige (ronda {round})",

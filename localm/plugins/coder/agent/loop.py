@@ -1337,18 +1337,26 @@ class _LoopMixin:
 
     def run_all_tests_now(self, *, interactive: bool = False) -> str:
         """Run all tests of the project once, without a turn of the model, whatever the choice for the end of a task is."""
-        self._every_test, self._all_stopped = True, False
+        self._every_test = True
         try:
             return self.run_tests_now(interactive=interactive)
         finally:
             self._every_test, self._all_stopped = False, self._user_stopped
 
-    def _run_tests_left_out(self, interactive: bool) -> None:
-        """Run all tests of each language and part of the project that no run took in yet, one after another."""
+    def _run_tests_left_out(self, interactive: bool, st) -> None:
+        """Run all tests of each language and part of the project that no run took in yet, one after another. For one that
+        runs no test the reason is said."""
         from ..tools.shell import tool_run_tests
+        from .execution import no_test_ran, read_test_run
         tests = self._session_tests
-        todo = tests.runs_for(tests.not_run()[0])
-        if not todo or self._verify_refusal("tests: " + ", ".join(runner for runner, _ in todo), interactive, "tests") is not None:
+        todo, cannot = tests.runs_for(tests.not_run()[0])
+        for name, why in cannot:
+            self._say_no_test_ran(name, why, interactive)
+        if not todo:
+            return
+        names = ", ".join(runner for runner, _ in todo)
+        if (refusal := self._verify_refusal(f"tests: {names}", interactive, "tests")) is not None:
+            self._report_not_checked(st, refusal, f"the tests with {names} were not run: they run code the project controls and {refusal}")
             return
         for runner, path in todo:
             if self.run_nothing or self.stop_pending:
@@ -1359,12 +1367,20 @@ class _LoopMixin:
             if interactive:
                 print_info(f"({said})")
             began, start = tests.look(), time.monotonic()
-            result = tool_run_tests(self.cwd, runner=runner, path=path, _cancel=self._cancel_check)
+            result = tool_run_tests(self.cwd, runner=runner, path=path, _cancel=self._cancel_check, _may_start=lambda: not self.run_nothing)
+            if not (self.stop_pending or self.run_nothing or read_test_run("run_tests", "", result, self.cwd)):
+                self._say_no_test_ran(name, no_test_ran(result.output), interactive)
             self._note_test_run(ToolCall("run_tests", {"runner": runner, "path": path}, "", 0, 0), result, time.monotonic() - start, began)
         if self.stop_pending:
             self._stop_requested = False
             self._break_off("stopped by the user")
             self._user_stopped = True
+
+    def _say_no_test_ran(self, name: str, why: str, interactive: bool) -> None:
+        said = f"the tests did not run ({name}): {why}"
+        self._emit("info", text=said, code="tests_not_run", name=name, why=why)
+        if interactive:
+            _agent.print_warning(f"({said})")
 
     def _go_on_from_last_run(self, st, again: bool) -> None:
         """Keep *st*, what the running task has done so far; with *again* it starts with
@@ -1383,7 +1399,7 @@ class _LoopMixin:
             st.verify_checked_at = -1
             told = self._run_verify_gate("", interactive, st)
             if told is None and self._every_test and not self._user_stopped:
-                self._run_tests_left_out(interactive)
+                self._run_tests_left_out(interactive, st)
             if told is None and not self._user_stopped:
                 told = self._run_session_tests_gate("", interactive, st)
             return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
@@ -1594,6 +1610,7 @@ class _LoopMixin:
         self.__dict__["_run_finished"] = False   # per-run: set by finish_checkpoint
         self._stop_reason = ""
         self._reject_run = 0
+        self._all_stopped = False
         self._user_stopped = False         # per-run: an earlier run's stop does not
                                            # mute this run's failure lesson
         self._last_run_ok = True           # per-run: an earlier run's failure does not
@@ -4555,7 +4572,9 @@ class _LoopMixin:
 
     def _end_failed_check(self, response, interactive, st) -> tuple[bool, str]:
         """End the run with the answer *response*: the session's check still fails, or
-        gave no answer."""
+        gave no answer. With all tests asked for, those of the other languages run first."""
+        if self._every_test and not self._user_stopped:
+            self._run_tests_left_out(interactive, st)
         st.verify_settled = True
         if getattr(st, "check_silent", False):
             self._last_verify_state = "inconclusive"

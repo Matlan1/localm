@@ -786,6 +786,7 @@
   "coder.info.tests_running": "Tests dieser Aufgabe laufen: {files}",
   "coder.info.tests_again": "Tests laufen noch einmal",
   "coder.info.tests_with": "Tests laufen: {name}",
+  "coder.info.tests_not_run": "Die Tests sind nicht gelaufen ({name}): {why}",
   "coder.info.tests_cut": "Die Tests dieser Aufgabe gaben lange kein Zeichen und wurden beendet. Das ist kein Fehlschlag; der Coder erfährt es",
   "coder.info.tests_others": "Tests anderer Dateien schlagen fehl. Vielleicht war das schon vorher so; der Coder erfährt es",
   "coder.info.tests_failed": "Tests dieser Aufgabe schlagen fehl ({count}). Der Coder behebt es (Runde {round})",

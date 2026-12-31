@@ -799,6 +799,7 @@
   "coder.info.tests_running": "Tests de cette tâche en cours : {files}",
   "coder.info.tests_again": "Des tests s'exécutent à nouveau",
   "coder.info.tests_with": "Tests en cours : {name}",
+  "coder.info.tests_not_run": "Les tests n'ont pas été exécutés ({name}) : {why}",
   "coder.info.tests_cut": "Les tests de cette tâche n'ont plus donné signe de vie pendant longtemps et ont été arrêtés. Ce n'est pas un échec ; le Coder en est informé",
   "coder.info.tests_others": "Des tests d'autres fichiers échouent. Peut-être échouaient-ils déjà ; le Coder en est informé",
   "coder.info.tests_failed": "Des tests de cette tâche échouent ({count}). Le Coder corrige (tour {round})",

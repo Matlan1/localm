@@ -239,6 +239,52 @@ def test_all_tests_are_those_of_every_language(tmp_path, ok):
     assert (f"[all tests pass ({MANY + 1} test files)]" in answer or "[tests pass]" in answer) is ok
 
 
+def test_all_tests_run_after_a_red_one_too(tmp_path):
+    root = _with_javascript(_project(tmp_path))
+    agent = _agent(root)
+    _run(agent, _change())
+    (root / "mod7.py").write_text("def value():\n    return 0\n", encoding="utf-8")
+    answer = agent.run_all_tests_now()
+    assert _ran(root)["js"] == 1 and "test_value in tests/test_mod7.py" in answer
+
+
+def test_a_language_whose_tests_cannot_start_is_named(tmp_path):
+    root = _with_javascript(_project(tmp_path))
+    (root / "web/package.json").write_text('{"name": "web"}', encoding="utf-8")
+    agent, told = _agent(root), []
+    _run(agent, _change())
+    agent.on_event = told.append
+    answer = agent.run_all_tests_now()
+    said = [(event["name"], event["why"]) for event in told if event.get("code") == "tests_not_run"]
+    assert said == [("npm (web/)", "package.json has no test script yet.")]
+    assert "all tests pass" not in answer
+
+
+def test_a_missing_tool_is_named_and_the_other_parts_run(tmp_path):
+    root = _with_javascript(_project(tmp_path))
+    for folder in ("a", "b"):
+        (root / folder / "tests").mkdir(parents=True)
+        (root / folder / "Makefile").write_text("test:\n\ttrue\n", encoding="utf-8")
+        (root / folder / "tests/test_calc.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    agent, told = _agent(root), []
+    _run(agent, _change())
+    agent.on_event = told.append
+    with patch("localm.plugins.coder.testrunners._which", return_value=None):
+        agent.run_all_tests_now()
+    said = {event["name"]: event["why"] for event in told if event.get("code") == "tests_not_run"}
+    assert set(said) == {"a/", "b/"} and all("make" in why for why in said.values())
+    assert _ran(root)["js"] == 1
+
+
+def test_run_nothing_said_at_the_last_moment_starts_no_test(tmp_path):
+    root = _with_javascript(_project(tmp_path))
+    agent = _agent(root)
+    _run(agent, _change())
+    agent.on_event = lambda event: event.get("code") == "tests_with" and setattr(agent, "run_nothing", True)
+    agent.run_all_tests_now()
+    assert _ran(root) == ONE + ALL_OF_THEM
+
+
 def test_no_number_stands_there_when_the_settings_leave_a_test_out(tmp_path):
     root = _project(tmp_path)
     (root / "pytest.ini").write_text("[pytest]\npythonpath = .\ntestpaths = tests\n", encoding="utf-8")
@@ -287,6 +333,17 @@ def test_the_button_stays_after_a_stop(tmp_path):
     assert agent._run_end.end == "stopped" and agent.may_run_all_tests()
     answer = agent.run_all_tests_now()
     assert f"[all tests pass ({MANY} test files)]" in answer
+
+
+def test_a_stopped_click_offers_nothing_after_a_later_task(tmp_path):
+    root = _project(tmp_path)
+    agent = _agent(root)
+    _run(agent, _change())
+    with patch.object(agent, "_run_verify_gate", side_effect=lambda *_a: agent.request_stop() or None):
+        agent.run_all_tests_now()
+    with patch.object(agent, "_call_llm", side_effect=lambda *_a, **_k: agent.request_stop() or ""):
+        agent.run_task("what is this")
+    assert agent._run_end.end == "stopped" and not agent.may_run_all_tests()
 
 
 def test_a_whole_run_the_model_typed_counts_as_all(tmp_path):

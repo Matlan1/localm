@@ -1216,23 +1216,27 @@ class SessionTests:
                 (unsure if any(path.suffix.lower() in run.languages() and run.base.resolve() in path.parents for run in whole) else left).append(file)
         return left, unsure
 
-    def runs_for(self, files: Iterable[str]) -> list[tuple[str, str]]:
+    def runs_for(self, files: Iterable[str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
         """The *runner* and *path* of run_tests for all tests of each language and part of the project that the test *files* are of,
-        without those no tool can run."""
+        and the folder or language of each part no tool can run, with the reason."""
         from .testrunners import NotRunnable, tool_for
         from .tools import shell
         found: dict[tuple[str, str], None] = {}
+        cannot = []
         for kind, mine in _group(self.cwd, list(files))[0].items():
-            with contextlib.suppress(NotRunnable):
-                if kind == "python":
-                    found["unittest" if shell._is_python_unittest(shell._python_test_command(self.cwd)) else "pytest", "."] = None
-                elif kind == "js":
-                    found.update({(shell._package_manager(self.cwd / own), own or "."): None for own in _by_package(self.cwd, mine)})
-                for root, there in _by_tool(self.cwd, mine) if kind not in _BY_FILE else ():
+            if kind == "python":
+                found["unittest" if shell._is_python_unittest(shell._python_test_command(self.cwd)) else "pytest", "."] = None
+            elif kind == "js":
+                found.update({(shell._package_manager(self.cwd / own), own or "."): None for own in _by_package(self.cwd, mine)})
+            for root, there in _by_tool(self.cwd, mine) if kind not in _BY_FILE else ():
+                path = root.relative_to(self.cwd.resolve()).as_posix()
+                try:
                     tool, _plan = tool_for(root, (self.cwd.resolve() / there[0]).relative_to(root).as_posix())
-                    called = next(entry.called for entry in languages.TEST_TOOLS if entry.name == tool)
-                    found[called, root.relative_to(self.cwd.resolve()).as_posix()] = None
-        return list(found)
+                except NotRunnable as e:
+                    cannot.append((f"{path}/" if path != "." else kind, str(e)))
+                    continue
+                found[next(entry.called for entry in languages.TEST_TOOLS if entry.name == tool), path] = None
+        return list(found), cannot
 
     def newest_unnamed(self) -> bool:
         """Whether the newest run passed and does not say which tests did."""
