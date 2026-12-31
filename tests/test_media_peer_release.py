@@ -223,6 +223,42 @@ def test_free_vram_is_polled_after_a_stop(monkeypatch):
     assert [p["before_bytes"] for p in polls] == [4 * GB]
 
 
+# --- an engine on a graphics card that is not chosen -----------------------------
+
+def _cards_chosen(monkeypatch, *, engine_on, main):
+    monkeypatch.setattr("localm.config.load_config",
+                        lambda *a, **k: {"main_gpu_index": main, "gpu_split_indices": None})
+    monkeypatch.setattr(sd_shared.runner, "card", engine_on)
+    monkeypatch.setattr(sd_shared.runner, "is_alive", lambda: True)
+
+
+@pytest.mark.parametrize("engine_on, main, stopped", [
+    (0, 1, []), (1, 1, ["sdcpp"]), (None, 1, ["sdcpp"]), (0, None, ["sdcpp"]),
+], ids=["on another card", "on the chosen card", "card not known", "nothing chosen"])
+def test_an_engine_on_a_card_that_is_not_chosen_is_left_running(monkeypatch, engine_on, main, stopped):
+    rt = _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=main)
+    assert _release(_Job(), "music", _settings(10), _reading(3)) == stopped
+    assert rt.calls == stopped
+
+
+@pytest.mark.parametrize("engine_on, waited", [(0, 0), (1, 1)], ids=["on another card", "on the chosen card"])
+def test_a_chat_load_waits_for_memory_only_from_an_engine_on_a_chosen_card(monkeypatch, engine_on, waited):
+    from localm.inference import http_server as hs
+    _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=1)
+    monkeypatch.setattr(vram, "_vram_free_reading", lambda: (4 * GB, True, FREE_SCOPE_DEVICE))
+    monkeypatch.setattr(vram, "stop_idle_native_media", lambda: {"native image/video worker": vram.MEDIA_STOPPED})
+    waits = []
+    monkeypatch.setattr(vram, "wait_for_vram_release", lambda read, **kw: waits.append(kw) or (True, 8 * GB))
+
+    async def switch():
+        await hs._switch_free_own_media(asyncio.get_running_loop(), "chat")
+
+    asyncio.run(switch())
+    assert len(waits) == waited
+
+
 # --- loaded_native_media_runtimes (what this instance tells its peers) ------------
 
 def test_loaded_runtimes_are_named_for_the_peer_status(monkeypatch):

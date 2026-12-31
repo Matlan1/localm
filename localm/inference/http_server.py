@@ -2235,7 +2235,8 @@ async def _switch_free_own_media(loop, name: str) -> None:
     """Before chat model *name* is sized and loaded: stop every native media
     runtime this process holds loaded that no job is using
     (``_stop_idle_media_for``), then wait for the VRAM release when a fresh,
-    device-wide free reading was taken before the stop. A runtime that is
+    device-wide free reading was taken before the stop and one of them may lie on
+    a chosen graphics card. A runtime that is
     running a job is left running (``_switch_wait_for_busy_media`` handles it
     when the load does not fit). Never raises for a runtime that cannot be
     stopped; that is logged at WARNING."""
@@ -2246,9 +2247,10 @@ async def _switch_free_own_media(loop, name: str) -> None:
     loaded = await loop.run_in_executor(None, _vram.loaded_native_media_runtimes)
     if not loaded:
         return
+    on_chosen = await loop.run_in_executor(None, _vram.native_media_on_a_chosen_card)
     before, fresh, scope = await loop.run_in_executor(None, _vram._vram_free_reading)
     stopped, _busy = await _stop_idle_media_for(loop, name)
-    if not (stopped and fresh and scope == FREE_SCOPE_DEVICE and before is not None):
+    if not (on_chosen and stopped and fresh and scope == FREE_SCOPE_DEVICE and before is not None):
         return
     released, after = await loop.run_in_executor(
         None, lambda: _vram.wait_for_vram_release(_vram._live_free_vram_bytes,

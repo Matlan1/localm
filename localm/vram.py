@@ -866,13 +866,14 @@ def _own_native_runtime(media_label: str, settings: dict) -> Optional[str]:
 
 
 class _RuntimeOps:
-    """The four calls the media hand-over makes on one native runtime."""
+    """The calls the media hand-over makes on one native runtime."""
 
-    def __init__(self, loaded, free, busy, stop_if_idle):
+    def __init__(self, loaded, free, busy, stop_if_idle, card=lambda: None):
         self.loaded = loaded
         self.free = free
         self.busy = busy
         self.stop_if_idle = stop_if_idle
+        self.card = card
 
 
 def _runtime_ops(key: str) -> _RuntimeOps:
@@ -881,11 +882,13 @@ def _runtime_ops(key: str) -> _RuntimeOps:
     if key == "sdcpp":
         from localm.media.sdcpp import shared
         return _RuntimeOps(lambda: shared.worker_pid() is not None, shared.free,
-                           shared.is_busy, shared.free_if_idle)
+                           shared.is_busy, shared.free_if_idle,
+                           lambda: shared.runner.card if shared.runner.is_alive() else None)
     if key == "acestep_v1":
         from localm.media.acestep_v1 import shared as v1_shared
         return _RuntimeOps(lambda: v1_shared.worker_pid() is not None, v1_shared.free,
-                           v1_shared.is_busy, v1_shared.free_if_idle)
+                           v1_shared.is_busy, v1_shared.free_if_idle,
+                           lambda: v1_shared.runner.card if v1_shared.runner.is_alive() else None)
     if key != "koboldcpp":
         raise KeyError(key)
     from localm.media.koboldcpp import server
@@ -894,7 +897,36 @@ def _runtime_ops(key: str) -> _RuntimeOps:
         server.stop(cancel_check)
         return server.running_pid() is None
     return _RuntimeOps(lambda: server.running_pid() is not None, _kobold_free,
-                       server.is_busy, server.stop_if_idle)
+                       server.is_busy, server.stop_if_idle,
+                       lambda: (server.held() or (None,))[0])
+
+
+def _may_lie_on_a_chosen_card(key: str) -> bool:
+    """Whether the native runtime *key* may lie on a graphics card a job or load started now uses:
+    False only when its card is known and is not among the chosen ones (gpu_split_indices, else
+    main_gpu_index). Never raises."""
+    from localm.config import load_config
+    try:
+        card = _runtime_ops(key).card()
+        cfg = load_config()
+        chosen = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("media: could not tell which card the %s is on (%s)", _NATIVE_RUNTIME_NAME[key], e)
+        return True
+    return card is None or chosen == [None] or card in chosen
+
+
+def native_media_on_a_chosen_card() -> bool:
+    """Whether a native media runtime this process holds loaded may lie on a chosen graphics card
+    (:func:`_may_lie_on_a_chosen_card`), so that stopping it can free memory there. Never raises."""
+    for key in _NATIVE_RUNTIME_NAME:
+        try:
+            if _native_runtime_loaded(key) and _may_lie_on_a_chosen_card(key):
+                return True
+        except Exception:
+            return True
+    return False
 
 
 def _native_runtime_loaded(key: str) -> bool:
@@ -1021,7 +1053,9 @@ def release_other_native_media(
     one. When *job* is cancelled during that wait (or before it) the remaining
     runtimes are left alone and the call returns at once; the caller must check
     ``job.cancel_requested``. After a stop, waits for free VRAM to rise so the next load does not race
-    the driver's release. *read_reading* / *read_free* are injectable for tests."""
+    the driver's release. A runtime known to lie on a graphics card that is not chosen is left
+    running: its memory is on none of the job's cards. *read_reading* / *read_free* are injectable
+    for tests."""
     if settings.get("backend") != "native":
         return ReleaseResult()
     need = settings.get("vram_estimate_bytes")
@@ -1033,7 +1067,7 @@ def release_other_native_media(
         if key == own:
             continue
         try:
-            if _native_runtime_loaded(key):
+            if _native_runtime_loaded(key) and _may_lie_on_a_chosen_card(key):
                 others.append(key)
         except Exception as e:
             from localm.debuglog import logger
