@@ -47,7 +47,8 @@ class AppContext:
 
 def init_app_state(app: FastAPI) -> None:
     """Publish the per-app state that middleware, routes and plugins read: the
-    chat pipeline, the shell token and the CSRF secret."""
+    chat pipeline, the shell token and the CSRF secret. Also tells
+    :mod:`localm.models_folder` for the whole process whose a file in the data folder is."""
     # Chat-pipeline hooks: plugins register inlet/stream/outlet transforms that
     # run on every /v1/chat/completions turn. Created here so it exists before
     # plugins load (attach_plugins, the last assembly phase) and stays reachable as
