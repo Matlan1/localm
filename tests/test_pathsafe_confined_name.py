@@ -428,3 +428,21 @@ class TestIsMappedNetworkDrive:
         monkeypatch.setattr(pathsafe, "os", types.SimpleNamespace(name=name))
         assert pathsafe.is_mapped_network_drive("Z:\\f") is False
         assert calls == []
+
+
+def test_a_name_in_other_capitals_is_refused_where_the_system_takes_it(tmp_path, monkeypatch):
+    """The system is made to find a file under any capitals, as a file system that ignores them does."""
+    (tmp_path / "picture.png").write_bytes(b"x")
+    found = os.path.lexists
+
+    def ignoring_capitals(path):
+        folder, name = os.path.split(path)
+        return found(path) or os.path.isdir(folder) and name.lower() in (n.lower() for n in os.listdir(folder))
+
+    monkeypatch.setattr(pathsafe.os.path, "lexists", ignoring_capitals)
+    for other in ("PICTURE.png", "Picture.PNG"):
+        with pytest.raises(HTTPException) as ei:
+            confined_name(tmp_path, other)
+        assert ei.value.status_code == 400
+    assert confined_name(tmp_path, "picture.png").name == "picture.png"
+    assert confined_name(tmp_path, "new.png").name == "new.png"
