@@ -1710,9 +1710,11 @@ def _repeated_unit(tail: str, answer: Optional[int] = None) -> int:
 
 
 # The number that opens a line of a list, also behind a quote, bullet, heading or bold mark.
-_LINE_NUMBER = re.compile(
-    r"(?m)^([ \t]{0,40}(?:>[ \t]{0,9})?(?:[-*+][ \t]{1,9})?(?:#{1,6}[ \t]{1,9})?(?:\*\*|__)?)"
-    r"\d{1,9}([.)][ \t])")
+_BOLD = r"(?:\*\*|__)?"
+_BEFORE_NUMBER = r"[ \t]{0,40}(?:>[ \t]{0,9})?(?:[-*+][ \t]{1,9})?(?:#{1,6}[ \t]{1,9})?" + _BOLD
+_LINE_NUMBER = re.compile(rf"(?m)^({_BEFORE_NUMBER})\d{{1,9}}({_BOLD}[.)]{_BOLD}[ \t])")
+# A last line that was cut before its opening was whole.
+_LINE_NUMBER_BEGUN = re.compile(rf"{_BEFORE_NUMBER}\d{{1,9}}{_BOLD}[.)]?{_BOLD}")
 # A line longer than this has its opening behind it: longer than any _LINE_NUMBER.
 _LINE_OPENING = 200
 
@@ -1793,8 +1795,10 @@ def first_round(text: str) -> str:
     end = _first_round_end(text)
     if end is not None:
         return text[:end]
-    numbers = [(m.end(1), m.start(2) - m.end(1)) for m in _LINE_NUMBER.finditer(text)]
-    end = _first_round_end(_LINE_NUMBER.sub(r"\1\2", text)) if numbers else None
+    last = text.rfind("\n") + 1
+    whole = text[:last] if _LINE_NUMBER_BEGUN.fullmatch(text, last) else text
+    numbers = [(m.end(1), m.start(2) - m.end(1)) for m in _LINE_NUMBER.finditer(whole)]
+    end = _first_round_end(_LINE_NUMBER.sub(r"\1\2", whole)) if numbers else None
     if end is None:
         return text
     for at, size in numbers:

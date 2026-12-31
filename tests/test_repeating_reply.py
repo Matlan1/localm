@@ -109,7 +109,8 @@ def numbered(line: str, times: int, first: int = 1) -> str:
     return "".join(line.format(n=n) for n in range(first, first + times))
 
 
-OPENINGS = ["{n}. ", "{n}) ", "- {n}. ", "  * {n}) ", "## {n}. ", "**{n}. ", "> {n}. "]
+OPENINGS = ["{n}. ", "{n}) ", "- {n}. ", "  * {n}) ", "## {n}. ", "**{n}. ", "> {n}. ",
+            "**{n}.** ", "- **{n})** ", "__{n}__. "]
 
 
 @pytest.mark.parametrize("opening", OPENINGS)
@@ -151,6 +152,13 @@ def test_the_first_round_of_a_numbered_loop_keeps_its_number(line):
     assert text.startswith(kept)
     whole = len(START + line.format(n=99_999_990))
     assert whole - 5 <= len(kept) <= whole
+
+
+@pytest.mark.parametrize("cut", ["", "1", "10", "10.", "10. ", "10. The", "- 10", "**10.**"])
+def test_a_numbered_loop_that_was_cut_anywhere_has_its_first_round(cut):
+    text = START + numbered("{n}. The same line once more, and nothing new in it.\n", 60) + cut
+    whole = len(START + "1. The same line once more, and nothing new in it.\n")
+    assert whole - 5 <= len(first_round(text)) <= whole
 
 
 @pytest.mark.parametrize("size", [1, 7, 199, 450, 100_000])
