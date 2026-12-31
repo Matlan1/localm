@@ -496,7 +496,6 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             raise HTTPException(400, str(e)) from e
         from localm.media import native_offer
         from localm.media.comfy_client import describe_missing_models
-        from localm.media.managed_comfy import resolve_comfy_target
         from localm.model_manager.comfy_resolve import (
             cached_comfy_download, curated_comfy_download, search_refusal,
         )
@@ -573,8 +572,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     "missing": [],
                     "warning": f"Could not check {kind} models before generating.",
                 }
-            target = resolve_comfy_target(plugin=kind)
-            missing = describe_missing_models(workflow, target.api_url)
+            # The address this plugin's generation uses.
+            from localm.config import load_config
+            api_url = plugin_api(kind, "backend").settings(load_config())["api_url"]
+            missing = describe_missing_models(workflow, api_url)
 
             results = []
             for slot in missing:
