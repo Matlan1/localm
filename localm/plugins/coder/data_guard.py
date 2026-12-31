@@ -523,11 +523,14 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
             if os.path.isdir(folder):
                 step(os.path.join(folder, ""), rest)
         elif part == "**" and recursive:
+            if not rest:
+                found.append(folder)
             real = real or os.path.realpath(folder)
             if (key := (real, len(left), group(folder))) in entered:
                 return
             entered.add(key)
-            step(folder, rest)
+            if rest:
+                step(folder, rest)
             for entry in entries(folder):
                 if not like_pathlib and entry.name.startswith("."):
                     continue
@@ -541,8 +544,6 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
                         if pruned is not None:
                             pruned.append(entry.path)
                     elif entry.is_symlink() or entry.is_junction():
-                        if not rest:
-                            found.append(entry.path)
                         links.append((entry.path, left))
                     else:
                         step(entry.path, left, os.path.join(real, entry.name))

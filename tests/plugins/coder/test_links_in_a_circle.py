@@ -154,6 +154,15 @@ def test_a_link_in_the_scope_shows_a_folder_outside_it(tmp_path, scope):
         assert "Replaced 1 match(es) in 1 file(s)" in done.output
 
 
+def test_a_folder_below_a_link_is_named_when_the_folder_itself_is_asked_for(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / "a" / "real" / "lib").mkdir(parents=True)
+    _link(proj / "src", proj / "a" / "real")
+    allowed = _Scoped(proj, "src/*")._scope_filter()
+
+    assert "src/lib" in _found(proj, "**", _allowed=allowed)
+
+
 @pytest.mark.parametrize("scope", ["src/**", "**/a/*.py", "**.py", "a?/**/b", "*/a/**", "a/***/b"])
 def test_two_folders_with_one_place_in_a_scope_hold_the_same_of_it(scope):
     names = ["", *("/".join(parts) for n in (1, 2, 3) for parts in itertools.product(("a", "b", "ab", "src"), repeat=n))]
