@@ -1350,6 +1350,8 @@ class MemoryStore:
             if now is None or now.text != rec.text or all(r.id != rec.id for r in self._without_parts(model)):
                 return 1
             if self._parts_model != model:
+                if self._parts and not self._vectors:
+                    self._past = {}
                 self._parts, self._parts_model = {}, model
             self._parts[rec.id] = made
             self._save_vectors()

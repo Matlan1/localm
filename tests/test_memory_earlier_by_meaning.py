@@ -179,6 +179,17 @@ def test_a_long_fact_alone_is_found_by_what_it_said_before(open_store):
     assert next(iter(diag["matches"].values())).past == ("User is a nurse",)
 
 
+def test_a_long_fact_alone_gets_the_vectors_of_another_model(open_store):
+    first, second = Model(), Model(size=3)
+    first.model_path, second.model_path = "one.gguf", "two.gguf"
+    open_store().add(_fact("User keeps a garden and writes about it. " * 16, "User is a nurse"), any_length=True)
+    _fill(open_store(), first)
+    assert first.asked.count("User is a nurse") == 1
+    _fill(open_store(), second)
+    assert {len(v) for v in _file(open_store())["past"].values()} == {len(TOPICS) + 4}
+    assert len(open_store().recall("Who took care of patients?", embed_fn=second.embed)) == 1
+
+
 def test_a_text_that_has_a_vector_is_not_embedded_again(open_store):
     model = Model()
     for record in (_fact("User lives in Munich", "User is a nurse"), _fact("User works as a pilot", "User is a nurse"), _fact("User is a nurse")):
