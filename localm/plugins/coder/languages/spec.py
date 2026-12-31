@@ -101,7 +101,8 @@ class Linter:
     above, are its settings.
 
     ``start`` is what starts it, with *args* behind: ``python`` (a module of the project's Python), ``ruff``, ``node``
-    (from node_modules), ``gradle``, ``maven``, else a program on PATH. The ``{words}`` in *args* are filled in. ``over``
+    (from node_modules), ``vendor`` (by php, from what Composer installed), ``gem`` (by ruby, from the Gemfile when it names it),
+    ``gradle``, ``maven``, else a program on PATH. The ``{words}`` in *args* are filled in. ``over``
     is what it is given: the ``files``, ``each`` in a run of its own, their ``folders``, or nothing (``project``). With
     ``formats`` it prints the file from its input as it should be. *args* and ``env`` keep it from changing a file and
     from downloading. It is not started when its settings make it do so all the same: when they match one of ``unless``,

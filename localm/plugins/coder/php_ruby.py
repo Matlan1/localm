@@ -6,14 +6,27 @@ Each program is started as the script it is, by php or ruby, with the packages t
 
 from __future__ import annotations
 
+import atexit
 import json
 import re
+import shutil
+import sys
+import tempfile
+from fnmatch import fnmatch
+from functools import lru_cache
+from itertools import takewhile
+from os.path import relpath
 from pathlib import Path
+from posixpath import normpath
+from textwrap import dedent
 from typing import Callable, Optional
+
+from localm.storekit import replace_file
 
 from . import languages
 from .data_guard import local_path, walk_near
 from .languages.getting import comes_from
+from .marks import without
 from .testrunners import NotRunnable, TestPlan, _read, _which
 from .toolchains import LanguageContext
 
@@ -145,6 +158,148 @@ def ruby_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str, p
             raise NotRunnable(f"{path or 'test'} is no test file and no folder with tests of minitest or test-unit.")
         argv = [ruby, *(["-rbundler/setup"] if bundled else []), _FILES, path or "test"]
     return TestPlan(kind, (("test", (*argv, *picks)),), note=note, timeout=None)
+
+
+_GEMS = {"rubocop": "rubocop", "standardrb": "standard"}
+
+
+def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Optional[list[str]]:
+    """What starts the linter *program* of PHP or Ruby in *cwd*: from the packages of the project, a gem the Gemfile does not name
+    from those installed for ruby. None when it is not there, as far as that shows without a start. On Windows RuboCop asks for
+    the line ends of Windows by itself: that rule is left out unless the settings of the project name it. Raises
+    :class:`NotRunnable` for options with which it does more than look (:func:`_writes`)."""
+    gem = _GEMS.get(program)
+    try:
+        exe = _exe(cwd, ctx, "ruby" if gem else "php", "")
+        found = None if gem else _program(cwd, _composer_json(cwd), program)
+    except NotRunnable:
+        return None
+    if not gem:
+        return [exe, found] if found else None
+    if _writes(_read(cwd / ".rubocop")):
+        raise NotRunnable("its settings have it write files or start a server")
+    named = any(re.search(rf"(?<![\w-]){gem}(?![\w-])", _read(cwd / name)) for name in (*_GEMFILES, "Gemfile.lock", "gems.locked"))
+    own = any("Layout/EndOfLine" in _read(cwd / name) for name in (".rubocop.yml", ".standard.yml"))
+    return [*([exe, _START, gem, program] if named else [exe, "-S", program]), *(["--except", "Layout/EndOfLine"] if sys.platform == "win32" and not own else [])]
+
+
+# Options with which RuboCop writes files or starts a server: letters, which can stand together behind one dash, and
+# words, which it also takes shortened.
+_WRITING_LETTERS = re.compile(r"-[^-cfrsCoaAx]*+[aAxo]")
+_WRITING_WORDS = ("--autocorrect-all", "--auto-correct-all", "--safe-auto-correct", "--fix-layout", "--disable-uncorrectable", "--out", "--auto-gen-config",
+                  "--regenerate-todo", "--server", "--start-server", "--restart-server")
+
+
+def _writes(options: str) -> bool:
+    """Whether RuboCop writes files or starts a server with the *options* of a file .rubocop."""
+    words = [word.strip("\"'").partition("=")[0] for word in options.split()]
+    return any(_WRITING_LETTERS.match(word) or len(word) > 3 and word.startswith("--") and word != "--safe" and any(one.startswith(word) for one in _WRITING_WORDS) for word in words)
+
+
+_ABSOLUTE = re.compile(r"/|[A-Za-z]:")
+
+
+def _listed(text: str, key: str) -> list[str]:
+    """The values of *key*, at the top or under ``parameters``, in the NEON *text*, without comments and quotes."""
+    lines = [line for line in (re.sub(r"(?:^|(?<=\s))#.*", "", line).expandtabs(4).rstrip() for line in text.splitlines()) if line]
+    if key == "paths":
+        start = next((at for at, line in enumerate(lines) if re.match(r"[\"']?parameters\b", line)), len(lines))
+        lines = dedent("\n".join(takewhile(lambda line: line[0] == " ", lines[start + 1:]))).splitlines()
+    at = next((at for at, line in enumerate(lines) if re.match(rf"[\"']?{key}[\"']?!?\s*:", line)), len(lines))
+    first, below = "".join(lines[at:at + 1]).partition(":")[2].strip(), lines[at + 1:]
+    if first.startswith("["):
+        values = " ".join([first, *below]).partition("]")[0][1:].split(",")
+    else:
+        values = [first] if first else [line.strip()[1:] for line in takewhile(lambda line: line.lstrip()[:1] == "-", below)]
+    return [value.strip(" '\"") for value in values if value.strip()]
+
+
+def _phpstan_places(cwd: Path, file: Path, seen: set[Path]) -> list[str]:
+    """What the settings *file* of PHPStan and those it includes name as its ``paths``, relative to *cwd*. With "." among them
+    when a file cannot be read, lies on another drive or is not written line by line."""
+    if file in seen:
+        return []
+    seen.add(file)
+    text = _read(file).removeprefix("\ufeff")
+    try:
+        near = relpath(file.parent, cwd).replace("\\", "/")
+    except ValueError:              # on another drive
+        return ["."]
+    if not text or re.search(r"^[\"']?parameters[\"']?!?[ \t]*:[ \t]*[^\s#]", text, re.MULTILINE):
+        return ["."]
+    found = [place if "%" in place or _ABSOLUTE.match(place) else f"{near}/{place}" for place in _listed(text, "paths")]
+    for other in _listed(text, "includes"):
+        found += _phpstan_places(cwd, file.parent / other, seen) if local_path(other, str(file.parent)) is not None else ["."]
+    return found
+
+
+@lru_cache
+def _cache_folder(cwd: Path) -> Path:
+    """A folder outside of the project *cwd* that is gone when this process ends."""
+    folder = Path(tempfile.mkdtemp(prefix="localm-phpstan-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
+
+def _settings_file(cwd: Path, program: str) -> Path:
+    files = [cwd / name for name in next(one for one in languages.LINTERS if one.name == program).files]
+    return next((file for file in files if file.is_file()), files[0])
+
+
+def phpstan_settings(cwd: Path) -> str:
+    """The option that gives PHPStan the settings of the project *cwd* with a folder for its cache outside of the project."""
+    folder, own = _cache_folder(cwd), _settings_file(cwd, "phpstan")
+    folder.mkdir(exist_ok=True)
+    replace_file(folder / "phpstan.neon", (f"includes:\n    - {json.dumps(own.resolve().as_posix())}\n"
+                                           f"parameters:\n    tmpDir: {json.dumps(folder.as_posix())}\n").encode())
+    return f"--configuration={folder / 'phpstan.neon'}"
+
+
+# What Pint leaves out by itself, unless it is given the file by its name.
+_LARAVEL_FOLDERS = ("bootstrap/cache", "build", "node_modules", "storage")
+_LARAVEL_FILES = ("_ide_helper*.php", ".phpstorm.meta.php")
+
+
+def _pint_leaves_out(text: str, file: str) -> bool:
+    """Whether Pint with the settings *text* leaves the *file* out when it goes through the project."""
+    def fits(entry: str, value: str, plain: bool) -> bool:
+        """Whether *entry* fits *value*: as a pattern between two equal marks, else as *plain* says."""
+        if not (pattern := re.fullmatch(r"([^\w\s\\*?])(.+)\1([imsxuADUn]*)", entry)):
+            return plain
+        try:
+            return bool(re.search(pattern[2], value, re.IGNORECASE if "i" in pattern[3] else 0))
+        except re.error:
+            return False
+
+    try:
+        settings = json.loads(text.removeprefix("\ufeff"))
+    except (ValueError, RecursionError):
+        settings = None
+    lists = {key: [str(one) for one in value] for key, value in settings.items() if isinstance(value, list)} if isinstance(settings, dict) else {}
+    folder, name = f"/{Path(file).parent.as_posix()}/", Path(file).name
+    return (any(f"/{one.rstrip('/')}/" in folder for one in (*_LARAVEL_FOLDERS, *lists.get("exclude", ())))
+            or any(fits(one, file, one in file) for one in lists.get("notPath", ()))
+            or any(fits(one, name, fnmatch(name, one)) for one in (*_LARAVEL_FILES, *lists.get("notName", ()))))
+
+
+def left_out(cwd: Path, program: str, file: str) -> str:
+    """Why the linter *program* of PHP is not asked about the *file* in *cwd*: its settings name what it looks at and not this file,
+    or it excludes it. "" when it is asked, also when the settings name a place that is not clear."""
+    def among(place: str) -> bool:
+        place = normpath(re.sub(r"^%currentWorkingDirectory%/?", "./", place.strip().replace("\\", "/")))
+        return place == "." or "%" in place or place.startswith("..") or bool(_ABSOLUTE.match(place)) or fnmatch(file, place) or fnmatch(file, f"{place}/*")
+
+    text = _read(_settings_file(cwd, program))
+    if program == "pint":
+        if file.endswith(".blade.php") and not re.search(r'"Pint\\?/laravel_blade"\s*+:\s*+(?!false\b)', text):
+            return "it is a template"
+        out = _pint_leaves_out(text, file)
+    else:
+        text = without(text, "<!--", "-->") if program in ("psalm", "phpcs") else ""
+        found = (_phpstan_places(cwd, _settings_file(cwd, program), set()) if program == "phpstan" else re.findall(r"<file>([^<]+)", text) if program == "phpcs"
+                 else re.findall(r"\bname=[\"']([^\"']+)", text.partition("<projectFiles")[2].partition("</projectFiles>")[0].partition("<ignoreFiles")[0]))
+        out = bool(found) and not any(map(among, found))
+    return "the settings of the project leave it out" if out else ""
 
 
 PLANS: dict[str, Callable] = {"pest": php_plan, "phpunit": php_plan, "composer": php_plan, "rspec": ruby_plan, "minitest": ruby_plan}
