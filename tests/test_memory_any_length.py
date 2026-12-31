@@ -544,13 +544,13 @@ def test_packed_vectors_keep_their_nearness():
 
 # ---- learning ------------------------------------------------------------------- #
 
-def _learn(store, facts, decision="UPDATE", embed_fn=None):
+def _learn(store, facts, decision="changed", embed_fn=None):
     asked = []
 
     def complete(prompt):
         asked.append(prompt)
-        if "CANDIDATE:" in prompt:
-            return json.dumps({"decision": decision, "confidence": 0.99})
+        if "NEW:" in prompt:
+            return json.dumps({"number": 1, "answer": decision})
         return json.dumps({"facts": [{"fact": f, "confidence": 0.9} for f in facts]})
     said = " ".join(f.replace("The user's ", "My ").replace("The user ", "I ") for f in facts)
     out = run_consolidation(store, "User: " + said, complete, embed_fn=embed_fn)
@@ -562,7 +562,7 @@ def learns(monkeypatch):
     monkeypatch.setattr("localm.memory.consolidate.writes_allowed", lambda surface: True)
 
 
-@pytest.mark.parametrize("decision", ["UPDATE", "DELETE", "ADD"])
+@pytest.mark.parametrize("decision", ["changed", "same", "new"])
 def test_what_is_learned_never_replaces_or_deletes_a_long_fact(open_store, learns, decision):
     store, model = open_store(), Model()
     store.add(MemoryRecord(text=LEASE, source="import"))
@@ -576,29 +576,29 @@ def test_what_is_learned_never_replaces_or_deletes_a_long_fact(open_store, learn
 def test_what_stands_in_a_long_fact_is_not_learned_again(open_store, learns):
     store = open_store()
     store.add(MemoryRecord(text=LEASE + " The user keeps a rabbit with written consent.", source="user"))
-    out, asked = _learn(store, ["The user keeps a rabbit with written consent"], "NO_OP")
+    out, asked = _learn(store, ["The user keeps a rabbit with written consent"], "same")
     assert (out["added"], out["noop"], len(open_store())) == (0, 1, 1)
     assert "keeps a rabbit with written consent" in asked[1]
     # Not word for word one of its sentences: it is learned, whatever the model says.
-    out, asked = _learn(store, ["The user's deposit is three monthly rents."], "NO_OP")
+    out, asked = _learn(store, ["The user's deposit is three monthly rents."], "same")
     assert out["added"] == 1 and "three monthly rents and is paid back" in asked[1]
-    out, asked = _learn(store, ["The user's deposit was a bicycle."], "NO_OP")
+    out, asked = _learn(store, ["The user's deposit was a bicycle."], "same")
     assert out["added"] == 1 and len(asked) == 1
 
 
 def test_the_model_decides_whether_the_same_words_say_the_same(open_store, learns):
     store = open_store()
     store.add(MemoryRecord(text=LEASE + " She should eat meat twice a week.", source="user"))
-    out, asked = _learn(store, ["The user does not eat meat."], "ADD")
+    out, asked = _learn(store, ["The user does not eat meat."], "new")
     assert out["added"] == 1 and "eat meat twice" in asked[1]
 
 
-@pytest.mark.parametrize("reply", ["I think these two are different.", "", "<think>The first one says", '{"decision": "MAYBE"}'])
+@pytest.mark.parametrize("reply", ["I think these two are different.", "", "<think>The first one says", '{"number": 1, "answer": "maybe"}'])
 def test_an_answer_that_cannot_be_read_does_not_cost_the_new_fact(open_store, learns, reply):
     store = open_store()
     store.add(MemoryRecord(text=LEASE, source="user"))
     fact = "The user's deposit is three monthly rents."
-    out = run_consolidation(store, "User: My deposit is three monthly rents.", lambda prompt: reply if "CANDIDATE:" in prompt
+    out = run_consolidation(store, "User: My deposit is three monthly rents.", lambda prompt: reply if "NEW:" in prompt
                             else json.dumps({"facts": [{"fact": fact, "confidence": 0.9}]}))
     assert out["added"] == 1 and fact in _texts(open_store())
 
@@ -610,7 +610,7 @@ def test_a_long_fact_does_not_hide_the_short_one_that_is_replaced(open_store, le
     store.add(MemoryRecord(text="User lives in Berlin.", source="synth"), embed_fn=model.embed)
     store.add(MemoryRecord(text=LEASE + " She moved and lives in Munich since May.", source="user"))
     _fill(store, model)
-    out, _ = _learn(store, ["The user moved to Munich last month."], "UPDATE", model.embed)
+    out, _ = _learn(store, ["The user moved to Munich last month."], "changed", model.embed)
     assert out["updated"] == 1 and len(open_store()) == 2
     assert "The user moved to Munich last month." in _texts(open_store())
 
@@ -620,9 +620,9 @@ def test_a_fact_that_became_long_meanwhile_is_left_alone(open_store, learns):
     fact = store.add(MemoryRecord(text="The user lives in Berlin.", source="synth"))
 
     def complete(prompt):
-        if "CANDIDATE:" in prompt:
+        if "NEW:" in prompt:
             open_store().update(fact.id, text=LEASE)
-            return json.dumps({"decision": "UPDATE", "confidence": 0.99})
+            return json.dumps({"number": 1, "answer": "changed"})
         return json.dumps({"facts": [{"fact": "The user now lives in Munich.", "confidence": 0.9}]})
     run_consolidation(store, "User: I now live in Munich.", complete)
     assert _texts(open_store())[0] == LEASE.strip()
@@ -631,15 +631,15 @@ def test_a_fact_that_became_long_meanwhile_is_left_alone(open_store, learns):
 def test_a_fact_that_differs_in_a_name_is_not_taken_for_the_same(open_store, learns):
     store = open_store()
     store.add(MemoryRecord(text="The user lives in Berlin.", source="synth"))
-    out, asked = _learn(store, ["The user lives in Bern."], "UPDATE")
+    out, asked = _learn(store, ["The user lives in Bern."], "changed")
     assert (out["updated"], len(asked), _texts(open_store())) == (1, 2, ["The user lives in Bern."])
-    out, asked = _learn(store, ["The user lives in Bern"], "UPDATE")
+    out, asked = _learn(store, ["The user lives in Bern"], "changed")
     assert (out["noop"], len(asked)) == (1, 1)
 
 
 def test_two_learned_facts_that_differ_in_a_name_are_both_kept(open_store, learns):
     store = open_store()
-    out, _ = _learn(store, ["The user worked in Berlin.", "The user worked in Bern."], "ADD")
+    out, _ = _learn(store, ["The user worked in Berlin.", "The user worked in Bern."], "new")
     assert out["added"] == 2
 
 

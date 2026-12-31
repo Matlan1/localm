@@ -42,12 +42,12 @@ def allow_writes(monkeypatch):
     monkeypatch.setenv("LOCALM_MODE", "log")
 
 
-def _update_completer(conf=0.9):
+def _completer(answer):
     def complete(prompt: str) -> str:
         if "durable" in prompt:                        # extraction
             return json.dumps({"facts": [
                 {"fact": "User moved to Munich", "confidence": 0.9}]})
-        return json.dumps({"decision": "UPDATE", "confidence": conf})
+        return json.dumps({"number": 1, "answer": answer})
     return complete
 
 
@@ -60,7 +60,7 @@ def test_high_conf_contradiction_proposes_correction(tmp_path, allow_writes):
     berlin = s.add(MemoryRecord(text="User lives in Berlin", source="user",
                                 importance=0.8), embed_fn=_fake_embed)
 
-    res = run_consolidation(s, "User: I moved to Munich", _update_completer(0.9),
+    res = run_consolidation(s, "User: I moved to Munich", _completer("changed"),
                             embed_fn=_fake_embed)
 
     # Surfaced, not silent: exactly one proposal, and the run reports it.
@@ -78,13 +78,13 @@ def test_high_conf_contradiction_proposes_correction(tmp_path, allow_writes):
     assert corrs[0].target_text == "User lives in Berlin"
 
 
-def test_an_unsure_contradiction_is_a_fact_of_its_own(tmp_path, allow_writes):
-    # Of a weak contradiction against a trusted fact no suggestion is made; both stand.
+def test_what_the_model_calls_new_is_a_fact_of_its_own(tmp_path, allow_writes):
+    # No suggestion is made then; both stand.
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="user"),
           embed_fn=_fake_embed)
 
-    res = run_consolidation(s, "User: I moved to Munich, maybe", _update_completer(0.4),
+    res = run_consolidation(s, "User: I moved to Munich, maybe", _completer("new"),
                             embed_fn=_fake_embed)
     assert (res["proposed"], res["added"]) == (0, 1)
     assert s.corrections() == []
@@ -100,7 +100,7 @@ def test_what_is_no_longer_true_is_proposed_with_the_new_sentence(tmp_path, allo
         if "durable" in prompt:
             return json.dumps({"facts": [
                 {"fact": "User no longer lives in Berlin", "confidence": 0.9}]})
-        return json.dumps({"decision": "DELETE", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "changed"})
 
     res = run_consolidation(s, "User: I don't live in Berlin anymore", complete,
                             embed_fn=_fake_embed)
@@ -116,7 +116,7 @@ def test_import_source_is_protected_like_user(tmp_path, allow_writes):
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="import"),
           embed_fn=_fake_embed)
-    res = run_consolidation(s, "User: I moved to Munich", _update_completer(0.9),
+    res = run_consolidation(s, "User: I moved to Munich", _completer("changed"),
                             embed_fn=_fake_embed)
     assert res["proposed"] == 1
     assert [r.text for r in s.all()] == ["User lives in Berlin"]
@@ -128,7 +128,7 @@ def test_synth_vs_synth_still_updates_no_proposal(tmp_path, allow_writes):
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="synth"),
           embed_fn=_fake_embed)
-    res = run_consolidation(s, "User: I moved to Munich", _update_completer(0.9),
+    res = run_consolidation(s, "User: I moved to Munich", _completer("changed"),
                             embed_fn=_fake_embed)
     assert res["proposed"] == 0
     assert res["updated"] == 1
@@ -140,9 +140,9 @@ def test_proposal_dedups_across_runs(tmp_path, allow_writes):
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="user"),
           embed_fn=_fake_embed)
-    run_consolidation(s, "User: I moved to Munich", _update_completer(0.9),
+    run_consolidation(s, "User: I moved to Munich", _completer("changed"),
                       embed_fn=_fake_embed)
-    run_consolidation(s, "User: I moved to Munich", _update_completer(0.9),
+    run_consolidation(s, "User: I moved to Munich", _completer("changed"),
                       embed_fn=_fake_embed)
     # The same contradiction distilled twice is one pending suggestion, not two.
     assert len(s.corrections()) == 1
@@ -265,7 +265,7 @@ def test_rejected_correction_is_not_reproposed(tmp_path, allow_writes):
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="user"),
           embed_fn=_fake_embed)
-    res1 = run_consolidation(s, "User: I moved to Munich", _update_completer(0.9),
+    res1 = run_consolidation(s, "User: I moved to Munich", _completer("changed"),
                              embed_fn=_fake_embed)
     assert res1["proposed"] == 1
     cid = s.corrections()[0].id
@@ -273,7 +273,7 @@ def test_rejected_correction_is_not_reproposed(tmp_path, allow_writes):
     assert s.corrections() == []
 
     # Re-run consolidation over the identical content: it must NOT resurrect it.
-    res2 = run_consolidation(s, "User: I moved to Munich", _update_completer(0.9),
+    res2 = run_consolidation(s, "User: I moved to Munich", _completer("changed"),
                              embed_fn=_fake_embed)
     assert res2["proposed"] == 0, "a dismissed correction was re-proposed"
     assert s.corrections() == []
@@ -307,7 +307,7 @@ def test_proposal_for_size_cap_evicted_target_is_not_falsely_counted(tmp_path,
         if "durable" in prompt:
             return json.dumps({"facts": [
                 {"fact": "User moved to Munich", "confidence": 0.9}]})
-        return json.dumps({"decision": "UPDATE", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "changed"})
 
     res = run_consolidation(s, "User: I moved to Munich", complete,
                             embed_fn=_fake_embed, now=now)

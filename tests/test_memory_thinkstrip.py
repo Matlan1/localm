@@ -75,8 +75,8 @@ def test_extract_all_think_reply_is_an_error_and_leaks_nothing():
 def test_parse_json_object_balanced_span_fallback():
     # Prose with stray braces around the object: first-{-to-last-} fails, the
     # balanced-span fallback must still find the real JSON (last span wins).
-    raw = 'Note {this} is chatter. {"decision": "NO_OP", "confidence": 0.9} ok {'
-    assert _parse_json_object(raw)["decision"] == "NO_OP"
+    raw = 'Note {this} is chatter. {"number": 1, "answer": "same"} ok {'
+    assert _parse_json_object(raw)["decision"] == "same"
 
 
 def test_parse_json_object_strips_think_itself():
@@ -108,7 +108,7 @@ def test_consolidation_never_stores_think_text(tmp_path, monkeypatch):
     def complete(prompt: str) -> str:
         return THINK_JSON if '"facts"' in prompt or "durable" in prompt \
             else "<think>hm</think>" + json.dumps(
-                {"decision": "ADD", "confidence": 0.9})
+                {"number": 1, "answer": "new"})
 
     res = run_consolidation(store, SESSION, complete)
     assert res["added"] == 1

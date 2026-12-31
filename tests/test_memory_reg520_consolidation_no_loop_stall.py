@@ -5,7 +5,7 @@ per-candidate LLM calls, or every chat recall freezes the event loop.
 recall(reinforce=True) is the chat inlet and runs ON the asyncio event-loop
 thread, taking the namespace RLock; MemoryStore.__init__ takes it too. If
 run_consolidation held that SAME lock across its whole read-decide-write,
-including one blocking `_decide()` LLM call per candidate (seconds to minutes on
+including one blocking `_compare()` LLM call per candidate (seconds to minutes on
 a local model), the next chat turn would block for the entire consolidation.
 
 So consolidation runs the slow decide loop OFF the lock, against a snapshot, then
@@ -26,13 +26,13 @@ from localm.memory import MemoryRecord, MemoryStore, run_consolidation
 @pytest.fixture(autouse=True)
 def _writes_on(monkeypatch):
     # run_consolidation is gated on writes_allowed(): without log/full mode it
-    # returns "skipped" (privacy) and never calls the model, so _decide() would
+    # returns "skipped" (privacy) and never calls the model, so _compare() would
     # never fire.
     monkeypatch.setenv("LOCALM_MODE", "log")
 
 
 def _run_slow_consolidation(store):
-    """Start a consolidation whose per-candidate _decide() LLM call blocks until
+    """Start a consolidation whose per-candidate _compare() LLM call blocks until
     released, holding wherever the lock is held. Returns (thread, decide_started,
     release, errors)."""
     decide_started = threading.Event()
@@ -40,10 +40,10 @@ def _run_slow_consolidation(store):
     errors: list = []
 
     def slow_complete(prompt: str) -> str:
-        if "EXISTING:" in prompt:                  # _decide(), NOT extract()
+        if "NEW:" in prompt:                  # _compare(), NOT extract()
             decide_started.set()
             release.wait(30)                       # hold long enough to expose a stall
-            return json.dumps({"decision": "ADD", "confidence": 0.9})
+            return json.dumps({"number": 1, "answer": "new"})
         return json.dumps({"facts": [
             {"fact": "User prefers dark mode in the terminal", "confidence": 0.9}]})
 
@@ -62,14 +62,14 @@ def _run_slow_consolidation(store):
 def test_recall_not_blocked_while_consolidation_decides(tmp_path):
     store = MemoryStore("owner", "chat", root=tmp_path)
     # Seed a record whose text difflib-near-matches the extracted candidate, so
-    # _nearest() routes it to the SLOW _decide() LLM step rather than a
-    # deterministic ADD/NO_OP shortcut.
+    # _nearest() routes it to the SLOW _compare() LLM step rather than a
+    # shortcut without the model.
     store.add(MemoryRecord(text="User prefers dark mode in the editor", source="synth"))
 
     t, decide_started, release, errors = _run_slow_consolidation(store)
-    assert decide_started.wait(5), "consolidation's _decide() never started"
+    assert decide_started.wait(5), "consolidation's _compare() never started"
 
-    # Consolidation is now mid-_decide(). A chat recall - a fresh store plus
+    # Consolidation is now mid-_compare(). A chat recall - a fresh store plus
     # recall(reinforce=True), what the inlet does on the loop thread - must not
     # block for the decide duration.
     done = threading.Event()
@@ -94,13 +94,13 @@ def test_recall_not_blocked_while_consolidation_decides(tmp_path):
 
     assert not errors, errors
     assert completed, ("recall blocked on the namespace lock held across "
-                       "consolidation's slow LLM _decide() (event loop would freeze)")
+                       "consolidation's slow LLM _compare() (event loop would freeze)")
     assert out.get("res"), "recall returned nothing"
     assert any("editor" in r.text for r in out["res"])
 
 
 def test_consolidation_still_consolidates_after_decide_offloaded(tmp_path):
-    """With _decide() off the lock, consolidation still applies its result: the
+    """With _compare() off the lock, consolidation still applies its result: the
     ADD decision lands."""
     store = MemoryStore("owner", "chat", root=tmp_path)
     store.add(MemoryRecord(text="User prefers dark mode in the editor", source="synth"))
@@ -124,7 +124,7 @@ def test_concurrent_add_during_offloaded_decide_survives(tmp_path):
     store.add(MemoryRecord(text="User prefers dark mode in the editor", source="synth"))
 
     t, decide_started, release, errors = _run_slow_consolidation(store)
-    assert decide_started.wait(5), "consolidation's _decide() never started"
+    assert decide_started.wait(5), "consolidation's _compare() never started"
 
     concurrent: dict = {}
 

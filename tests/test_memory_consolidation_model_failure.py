@@ -2,7 +2,7 @@
 """A model call that RAISES during memory consolidation must be reported as a
 failure on every surface, never as a clean "no new facts" run.
 
-Covers the three model-calling helpers (extract, summarize_session, _decide),
+Covers the three model-calling helpers (extract, summarize_session, _compare),
 run_consolidation, the episodic pass and its watermark, synthesize_memory, the
 scheduled-job runner and the manual consolidate route. A reply that merely does
 not parse stays a successful empty run.
@@ -18,7 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from localm.memory import ConsolidationModelError, MemoryRecord, MemoryStore
-from localm.memory.consolidate import (_decide, extract, run_consolidation,
+from localm.memory.consolidate import (_compare, extract, run_consolidation,
                                        summarize_session)
 from localm.plugins.builtin.jobs import runner
 from localm.plugins.builtin.jobs.store import Job
@@ -76,9 +76,9 @@ def test_summarize_session_raises_when_the_model_call_raises():
         summarize_session(_boom, "User: let us plan the database migration")
 
 
-def test_decide_raises_when_the_model_call_raises():
+def test_compare_raises_when_the_model_call_raises():
     with pytest.raises(ConsolidationModelError):
-        _decide(_boom, "User prefers VS Code", "User prefers Vim")
+        _compare(_boom, ["User prefers Vim"], "User prefers VS Code")
 
 
 # --------------------------------------------------------------------------- #

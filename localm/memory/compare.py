@@ -13,7 +13,7 @@ from typing import Optional
 
 from localm.textlang import SMALL_WORDS, without_accents
 
-from .clauses import _PERSONS
+from .clauses import _PERSONS, STEM_CHARS, names_a_person
 from .wordings import language, words_of
 
 #: Words that may be missing or added without a change, by language.
@@ -37,6 +37,11 @@ _VERB_ENDS = frozenset(
 _BEFORE_A_NOUN = frozenset(
     "der die das den dem des ein eine einen einem einer eines kein keine keinen keinem keiner "
     "mein meine meinen meinem meiner sein seine seinen seinem seiner ihr ihre ihren ihrem ihrer zum zur im am beim vom".split())
+#: Numbers as words, by their first letters.
+_COUNTED = {word[:STEM_CHARS]: str(n) for n, words in enumerate(
+    ("two zwei deux dos", "three drei trois tres", "four vier quatre cuatro", "five f\u00fcnf cinq cinco", "six sechs seis",
+     "seven sieben sept siete", "eight acht huit ocho", "nine neun neuf nueve", "ten zehn dix diez",
+     "eleven elf onze once", "twelve zw\u00f6lf douze doce"), 2) for word in without_accents(words).split()}
 _NEGATED = re.compile(r"n['\u2019]t\b", re.IGNORECASE)
 _SENTENCE_ENDS = re.compile(r"(?<=[.!?;])\s+|\n")
 #: The person at the beginning of a fact ("The user", "User's") and of their own words ("I'm", "my").
@@ -136,12 +141,24 @@ def misses_nothing_telling(stored: str, new: str) -> bool:
     held, asked = _side_by_side(stored, new)
     if {w for w in asked if w in _TURNING} != {w for w in held if w in _TURNING}:
         return False
-    german, person, rest = language(new) == "de", _told(new)[0], iter(held)
-    for n, word in enumerate(asked):
-        if n == 0:
-            name = person is None and not any(word in small for small in SMALL_WORDS.values())
-        else:
-            name = word[0].isupper() and not (german and asked[n - 1].lower() in _BEFORE_A_NOUN)
-        if (name or not word.isalpha()) and word not in rest:
-            return False
-    return True
+    rest = iter(held)
+    return all(word in rest for word in _names(new, asked))
+
+
+def _names(text: str, words: list[str]) -> list[str]:
+    """The numbers and names among *words*, those of *text*."""
+    german, person = language(text) == "de", _told(text)[0]
+    return [word for n, word in enumerate(words) if not word.isalpha() or (
+        word[0].isupper() and not (german and words[n - 1].lower() in _BEFORE_A_NOUN) if n
+        else person is None and not any(word in small for small in SMALL_WORDS.values()))]
+
+
+def another_thing(stored: str, new: str) -> bool:
+    """True when *new* has a number or a name that *stored* has nowhere, by its first letters,
+    or when it has none and only one of them is about a person of the user's."""
+    def begins(words: list[str], every: bool) -> set:
+        pieces = [(piece, every or word.isalpha()) for word in words for piece in re.findall(r"\d+|[^\W\d_]+", word)]
+        return {_COUNTED.get(plain, plain) for piece, counts in pieces if counts or not piece.islower()
+                for plain in [piece if piece.isdigit() else without_accents(piece.lower())[:STEM_CHARS]]}
+    names = begins(_names(new, _told(new)[1]), False)
+    return not names <= begins(_words(stored), True) or not names and names_a_person(new) != names_a_person(stored)

@@ -5,7 +5,7 @@ that the user has not yet reviewed.
 
 A synth candidate distilled from chat may NEVER silently overwrite or delete a
 user-typed fact. When such a candidate contradicts a trusted record with HIGH
-confidence, consolidation records one of these instead of a NO_OP, and the
+confidence, consolidation records one of these instead of changing the fact, and the
 memory modal surfaces it for the user to ACCEPT (apply the update/delete, with
 the old text archived and recoverable) or REJECT (keep the fact, reset its
 staleness). Nothing is dropped silently and the user decides.

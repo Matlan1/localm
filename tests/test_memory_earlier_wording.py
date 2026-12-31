@@ -42,13 +42,13 @@ def _add(home, text, *past, source="synth", **more) -> MemoryRecord:
     return _open(home).add(fact)
 
 
-def _learn(home, new, decision="UPDATE", sure=0.9, during=None, **more):
+def _learn(home, new, answer="changed", during=None, **more):
     def complete(prompt):
-        if "CANDIDATE:" not in prompt:
+        if "NEW:" not in prompt:
             return json.dumps({"facts": [{"fact": new, "confidence": 0.9}]})
         if during:
             during()
-        return json.dumps({"decision": decision, "confidence": sure})
+        return json.dumps({"number": 1, "answer": answer})
     return run_consolidation(_open(home), "The conversation.", complete, **more)
 
 
@@ -62,11 +62,10 @@ def _route(call):
 
 # ---- learning ---------------------------------------------------------------- #
 
-@pytest.mark.parametrize("decision", ["UPDATE", "DELETE"])
-def test_the_new_sentence_stands_on_top_and_the_old_one_below_it(home, decision):
+def test_the_new_sentence_stands_on_top_and_the_old_one_below_it(home):
     fact = _add(home, "User lives in Berlin", created=1000.0)
     before = time.time()
-    assert _learn(home, "User lives in Munich", decision)["updated"] == 1
+    assert _learn(home, "User lives in Munich")["updated"] == 1
     now = _open(home).get(fact.id)
     assert (now.text, earlier(now)) == ("User lives in Munich", [Wording("User lives in Berlin", 1000.0)])
     assert now.created >= before and now.last_used >= before
@@ -82,11 +81,11 @@ def test_the_new_sentence_stands_on_top_and_the_old_one_below_it(home, decision)
     ("\u092e\u0947\u0930\u0940 \u092c\u0947\u091f\u0940 \u092e\u0940\u0930\u093e \u0939\u0948", "\u092e\u0947\u0930\u0940 \u092c\u0947\u091f\u0940 \u092e\u094b\u0930\u093e \u0939\u0948")])
 def test_when_the_model_says_changed_the_new_sentence_is_what_the_fact_says(home, old, new):
     _add(home, old)
-    _learn(home, new, "UPDATE")
+    _learn(home, new, "changed")
     assert _held(home) in ({new: [old]}, {old: [], new: []})
 
 
-@pytest.mark.parametrize("decision, more", [("NO_OP", {}), ("UPDATE", {"again": True})])
+@pytest.mark.parametrize("decision, more", [("same", {}), ("changed", {"again": True})])
 def test_a_poorer_sentence_does_not_take_the_place_of_a_richer_one(home, decision, more):
     _add(home, MILA)
     _learn(home, "User has a daughter named Mila who is 7 years old.", decision, **more)
@@ -96,19 +95,19 @@ def test_a_poorer_sentence_does_not_take_the_place_of_a_richer_one(home, decisio
 @pytest.mark.parametrize("stored", ["User scarcely eats meat", "User eats meat, allegedly"])
 def test_a_word_no_list_knows_costs_a_wording_too_many_and_never_the_sentence(home, stored):
     _add(home, stored)
-    _learn(home, "User eats meat", "NO_OP")
+    _learn(home, "User eats meat", "same")
     assert _held(home) == {stored: ["User eats meat"]}
 
 
 def test_nothing_new_counts_only_when_no_word_is_lost(home):
     _add(home, "User lives in Linz")
-    _learn(home, "User lives in Linz in Austria", "NO_OP")
+    _learn(home, "User lives in Linz in Austria", "same")
     assert _held(home) == {"User lives in Linz in Austria": ["User lives in Linz"]}
 
 
-def test_an_unsure_answer_makes_a_fact_of_its_own(home):
+def test_what_the_model_calls_new_is_a_fact_of_its_own(home):
     _add(home, "User eats meat")
-    assert _learn(home, "User no longer eats meat", "DELETE", 0.5)["added"] == 1
+    assert _learn(home, "User no longer eats meat", "new")["added"] == 1
     assert _held(home) == {"User eats meat": [], "User no longer eats meat": []}
 
 
@@ -118,7 +117,7 @@ def test_a_fact_is_not_compared_with_the_summary_of_a_conversation(home):
     assert set(_held(home)) == {"User moved to a flat in Linz with Tarek", "User moved to a flat in Linz with Anna"}
 
 
-@pytest.mark.parametrize("said, decision", [("User lives in Munich", "UPDATE"), ("User lives in Berlin", "NO_OP")])
+@pytest.mark.parametrize("said, decision", [("User lives in Munich", "changed"), ("User lives in Berlin", "same")])
 def test_a_fact_nobody_used_for_long_stays_when_it_is_said_again(home, said, decision):
     old = time.time() - 130 * DAY
     _add(home, "User lives in Berlin", created=old, last_used=old)
@@ -174,25 +173,22 @@ def test_read_again_another_sentence_goes_below_and_leaves_the_top(home):
 
 @pytest.mark.parametrize("typed, new", [("I scarcely eat meat at home", "User eats meat at home"), ("I eat meat at home", "User scarcely eats meat at home"),
                                         ("I like to work in a shop", "User likes to work in a bakery")])
-def test_nothing_new_about_a_typed_fact_keeps_the_sentence_and_the_typed_text(home, monkeypatch, typed, new):
-    monkeypatch.setattr("localm.memory.consolidate.MATCH_THRESHOLD", 0.5)
+def test_the_same_as_a_typed_fact_in_other_words_stands_below_it(home, typed, new):
     _add(home, typed, source="user")
-    assert _learn(home, new, "NO_OP")["proposed"] == 0
-    assert _held(home) == {typed: [], new: []}
+    assert _learn(home, new, "same")["proposed"] == 0
+    assert _held(home) == {typed: [new]}
 
 
 @pytest.mark.parametrize("typed, new", [("Mario is my best friend", "Maria is the user's best friend"), ("I have 2 cats at home", "User has 3 cats at home"),
                                         ("I wear shoes in size S", "User wears shoes in size L")])
-def test_another_name_or_number_than_in_a_typed_fact_is_a_suggestion(home, monkeypatch, typed, new):
-    monkeypatch.setattr("localm.memory.consolidate.MATCH_THRESHOLD", 0.5)
+def test_another_name_or_number_than_in_a_typed_fact_is_a_suggestion(home, typed, new):
     _add(home, typed, source="user")
-    assert _learn(home, new, "NO_OP")["proposed"] == 1 and _held(home) == {typed: []}
+    assert _learn(home, new, "same")["proposed"] == 1 and _held(home) == {typed: []}
 
 
-def test_a_part_of_a_typed_fact_stands_below_it(home, monkeypatch):
-    monkeypatch.setattr("localm.memory.consolidate.MATCH_THRESHOLD", 0.5)
+def test_a_part_of_a_typed_fact_stands_below_it(home):
     _add(home, "I live in Linz with my cat", source="user")
-    _learn(home, "User lives in Linz", "NO_OP")
+    _learn(home, "User lives in Linz", "same")
     assert _held(home) == {"I live in Linz with my cat": ["User lives in Linz"]}
 
 
@@ -242,7 +238,7 @@ def test_both_are_true_makes_two_facts_that_stay_two(home):
     held = _held(home)
     assert held == {"User lives in Munich": ["User lives in Graz"], "User lives in Berlin": [], "User lives in Ghent": []}
     assert len({r.meta[SPLIT] for r in _open(home).all()}) == 1
-    _learn(home, "User does not like tea", "ADD")
+    _learn(home, "User does not like tea", "new")
     assert len(_held(home)) == 4                                   # none was dropped for its age
 
 

@@ -4,7 +4,7 @@ Tests for the localm agent-memory layer (localm/memory).
 
 Covers the DONE oracle for the library: persistence, recency+importance+relevance
 retrieval (incl. the optional embedder-agnostic vector blend), the ADD/UPDATE/
-DELETE/NO_OP consolidation loop, decay/forgetting, privacy gating (writes skipped +
+consolidation loop, decay/forgetting, privacy gating (writes skipped +
 the model never called), (principal, agent, scope_key) isolation, poisoning
 resistance, and empty/edge/adversarial inputs.
 
@@ -356,7 +356,7 @@ def test_user_facts_exempt_from_recency_decay(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-#  3. Consolidation ADD/UPDATE/DELETE/NO_OP                                    #
+#  3. Consolidation same/changed/new                                    #
 # --------------------------------------------------------------------------- #
 
 def _extract_stub(facts):
@@ -369,14 +369,14 @@ def _extract_stub(facts):
     return complete
 
 
-def _decider(facts, decision, conf=0.9):
+def _decider(facts, decision):
     payload = json.dumps({"facts": facts})
-    dec = json.dumps({"decision": decision, "confidence": conf})
+    dec = json.dumps({"number": 1, "answer": decision})
 
     def complete(prompt):
         if "Extract ONLY durable" in prompt:
             return payload
-        if "Decide the single best action" in prompt:
+        if "Compare one NEW sentence" in prompt:
             return dec
         return "{}"
     return complete
@@ -394,7 +394,7 @@ def test_consolidation_add(tmp_path):
 def test_consolidation_noop_near_duplicate(tmp_path):
     s = _store(tmp_path)
     s.add(_rec("User is named Sam", source="synth", importance=0.8))
-    # identical extracted fact -> deterministic NO_OP (no LLM decision needed)
+    # identical extracted fact -> nothing to add (the model is not asked)
     c = _extract_stub([{"fact": "User is named Sam", "confidence": 0.9}])
     res = run_consolidation(s, "again, I am Sam", c, now=NOW)
     assert res["added"] == 0 and res["noop"] == 1 and len(s) == 1
@@ -405,7 +405,7 @@ def test_consolidation_update_contradiction(tmp_path):
     old = s.add(_rec("User prefers Vim as their editor", source="synth",
                      importance=0.7))
     c = _decider([{"fact": "User now prefers VS Code as their editor",
-                   "confidence": 0.9}], "UPDATE", conf=0.9)
+                   "confidence": 0.9}], "changed")
     res = run_consolidation(s, "I switched to VS Code", c, now=NOW)
     assert res["updated"] == 1 and len(s) == 1
     assert "VS Code" in s.get(old.id).text and "Vim" not in s.get(old.id).text
@@ -415,7 +415,7 @@ def test_what_is_no_longer_true_is_known_as_that(tmp_path):
     s = _store(tmp_path)
     s.add(_rec("User lives in Berlin", source="synth", importance=0.6))
     c = _decider([{"fact": "User no longer lives in Berlin", "confidence": 0.95}],
-                 "DELETE", conf=0.95)
+                 "changed")
     res = run_consolidation(s, "I moved away from Berlin", c, now=NOW)
     assert (res["updated"], res["deleted"]) == (1, 0)
     assert [r.text for r in s.all()] == ["User no longer lives in Berlin"]
@@ -428,18 +428,17 @@ def test_synth_never_overwrites_user_fact(tmp_path):
                            source="user", importance=1.0))
     # model tries to UPDATE the user fact from a synth candidate -> downgraded
     c = _decider([{"fact": "User prefers spaces over tabs", "confidence": 0.95}],
-                 "UPDATE", conf=0.95)
+                 "changed")
     res = run_consolidation(s, "hmm maybe spaces", c, now=NOW)
     assert res["updated"] == 0
     assert s.get(user_fact.id).text == "User strongly prefers tabs over spaces"
     assert s.get(user_fact.id).importance == 1.0
 
 
-def test_unsure_update_downgrades_to_add(tmp_path):
+def test_what_the_model_calls_new_stands_beside_the_fact_like_it(tmp_path):
     s = _store(tmp_path)
     s.add(_rec("User works on a web app", source="synth", importance=0.6))
-    c = _decider([{"fact": "User works on a mobile app", "confidence": 0.9}],
-                 "UPDATE", conf=0.4)          # low confidence UPDATE -> ADD (keep both)
+    c = _decider([{"fact": "User works on a mobile app", "confidence": 0.9}], "new")
     res = run_consolidation(s, "actually mobile", c, now=NOW)
     assert res["added"] == 1 and res["updated"] == 0 and len(s) == 2
 

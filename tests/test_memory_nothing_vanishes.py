@@ -31,7 +31,7 @@ PATTERNS = {
     "es": ["El usuario vive en {town}", "El usuario ya no vive en {town}", "El usuario tiene {n} perros"],
 }
 NOTS = {"not", "no", "longer", "nicht", "plus", "n"}
-VERDICTS = ["UPDATE", "UPDATE", "DELETE", "NO_OP", "NO_OP", "ADD", "MAYBE"]
+ANSWERS = ["changed", "changed", "changed", "same", "same", "new", "maybe"]
 
 
 def _sentence(dice: random.Random, topic: str) -> str:
@@ -77,9 +77,9 @@ class _Run:
     def _verdict(self) -> str:
         if self.dice.random() < 0.4:
             self._person()
-        verdict, sure = self.dice.choice(VERDICTS), self.dice.choice([None, 0.4, 0.7, 0.95])
-        self.log.append(f"    the model says {verdict} {sure}")
-        return self.dice.choice([json.dumps({"decision": verdict, **({} if sure is None else {"confidence": sure})})] * 9 + ["Hm."])
+        answer, number = self.dice.choice(ANSWERS), self.dice.choice([None, 0, 1, 1, 1, 2, 3, 9])
+        self.log.append(f"    the model says {answer} {number}")
+        return self.dice.choice([json.dumps({"answer": answer, **({} if number is None else {"number": number})})] * 9 + ["Hm."])
 
     def _person(self) -> None:
         store, act = self.store(), self.dice.choice(["delete", "edit", "both", "accept", "reject", "type"])
@@ -116,7 +116,7 @@ class _Run:
         self.log.append(f"  read{' once more' if again else ''}: {sentences}")
         self.taken = []
         facts = json.dumps({"facts": [{"fact": s, "confidence": 0.9} for s in sentences]})
-        run_consolidation(self.store(), "The conversation.", lambda p: self._verdict() if "CANDIDATE:" in p else facts,
+        run_consolidation(self.store(), "The conversation.", lambda p: self._verdict() if "NEW:" in p else facts,
                           now=self.now, again=again, said=said)
         self.learned += [s for s in sentences if s not in self.learned and not _stands(s, self.taken)]
 

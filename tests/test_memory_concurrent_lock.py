@@ -198,20 +198,20 @@ def test_atomic_write_unique_tmp_path_survives_concurrent_saves(tmp_path):
 
 def test_concurrent_consolidation_and_add_no_data_loss(tmp_path, monkeypatch):
     """run_consolidation() snapshots store.all() under a brief lock, runs the
-    SLOW per-candidate _decide() LLM step for each near-but-not-exactly matching
+    SLOW per-candidate _compare() LLM step for each near-but-not-exactly matching
     candidate with NO lock held, then reloads under the lock and merges the
     decided deltas onto that fresh state before replace(). An add() that commits
     inside the lock-free decide window lands between the snapshot and the
     replace() and must survive the merge, not be discarded by a stale-snapshot
     overwrite.
 
-    The delay sits inside _decide() (the "EXISTING:" marker unique to
-    _DECIDE_PROMPT), after store.all() has been read: an add() committed before
+    The delay sits inside _compare() (the "NEW:" marker unique to
+    _COMPARE_PROMPT), after store.all() has been read: an add() committed before
     the snapshot is read is covered by the reload alone, so the window under
     test is the one after the snapshot. The seeded record's text is a difflib
     near-duplicate of the extracted candidate (ratio over MATCH_THRESHOLD, not
-    the same words), so _nearest() routes it to _decide() instead of a
-    deterministic ADD/NO_OP shortcut that would skip the LLM call.
+    the same words), so _nearest() routes it to _compare() instead of a
+    shortcut without the model that would skip the LLM call.
 
     The add thread is joined and its record checked on disk BEFORE the decide
     gate is released, so the add is committed inside the window on every run.
@@ -228,10 +228,10 @@ def test_concurrent_consolidation_and_add_no_data_loss(tmp_path, monkeypatch):
     decide_gate_timeout = 2 * add_join_timeout
 
     def slow_complete(prompt: str) -> str:
-        if "EXISTING:" in prompt:                 # _decide(), not extract()
+        if "NEW:" in prompt:                 # _compare(), not extract()
             decide_started.set()
             release.wait(timeout=decide_gate_timeout)
-            return json.dumps({"decision": "ADD", "confidence": 0.9})
+            return json.dumps({"number": 1, "answer": "new"})
         return json.dumps({"facts": [
             {"fact": "User prefers dark mode in the terminal", "confidence": 0.9}]})
 
@@ -246,7 +246,7 @@ def test_concurrent_consolidation_and_add_no_data_loss(tmp_path, monkeypatch):
 
     t1 = threading.Thread(target=consolidate_worker)
     t1.start()
-    assert decide_started.wait(timeout=5), "consolidation's _decide() never started"
+    assert decide_started.wait(timeout=5), "consolidation's _compare() never started"
 
     concurrent = {}
 

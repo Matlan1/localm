@@ -103,8 +103,9 @@ set to **My memory**, and those logged before LocaLM 0.3.8.
 - A text you want corrected, translated or summarised is not learned from, even if you wrote it yourself.
 - A fact you delete is not learned again from the same words. When you say it again, it is new.
 - When you say something else later, a fact it learned by itself gets the new sentence, and the old one stays under **Earlier**. If the
-  model is not sure, both stand side by side. A fact it once learned in another language can stay beside the new one; delete the old
+  model does not see that both are about the same thing, they stand side by side. A fact it once learned in another language can stay beside the new one; delete the old
   one then.
+- When you say something again in other words, it stays one fact: the other wording stands under **Earlier**, also below a fact you typed.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction, or
   you say that a fact no longer holds, the fact stands first in `/memory`, with the old and the new text. Choose **Change**, **Leave as
   it is** or **Edit it myself**. A suggestion you turned down is not shown again in the same words.

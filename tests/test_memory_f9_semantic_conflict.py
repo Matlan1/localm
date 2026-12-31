@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A PARAPHRASED contradiction must reach the ADD/UPDATE/DELETE decision instead
-of blind-accumulating.
-
-Matching candidates against existing records by difflib text ratio alone puts
-'User lives in Berlin' vs 'User moved to Munich' at ratio ~0.45, which blind-ADDs
-a second, conflicting record. With an embedder present, the semantic matcher
-routes cosine-near candidates to the LLM decide step.
-"""
+"""A contradiction in other words reaches the model instead of standing beside the fact it is
+about: 'User moved to Munich' and 'User lives in Berlin', with and without an embedder."""
 
 from __future__ import annotations
 
@@ -62,7 +56,7 @@ def test_semantic_match_routes_contradiction_to_decide(tmp_path, allow_writes):
                 {"fact": "User moved to Munich", "confidence": 0.9}]})
         # decide step: record that it was ASKED, and say UPDATE.
         decided.append(prompt)
-        return json.dumps({"decision": "UPDATE", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "changed"})
 
     res = run_consolidation(s, "User: I moved to Munich", complete,
                             embed_fn=_fake_embed)
@@ -88,7 +82,7 @@ def test_unrelated_fact_still_blind_adds(tmp_path, allow_writes):
             return json.dumps({"facts": [
                 {"fact": "User drinks tea not coffee", "confidence": 0.9}]})
         decided.append(prompt)
-        return json.dumps({"decision": "NO_OP", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "same"})
 
     res = run_consolidation(s, "User: I drink tea", complete, embed_fn=_fake_embed)
     assert decided == [], "an unrelated fact was needlessly sent to the LLM"
@@ -96,9 +90,7 @@ def test_unrelated_fact_still_blind_adds(tmp_path, allow_writes):
     assert len(s.all()) == 2
 
 
-def test_no_embedder_keeps_lexical_only_behavior(tmp_path, allow_writes):
-    # Without an embedder the paraphrase is not caught, and nothing crashes: it
-    # blind-ADDs.
+def test_without_an_embedder_a_move_meets_the_home_it_changes(tmp_path, allow_writes):
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="synth"))
 
@@ -106,10 +98,10 @@ def test_no_embedder_keeps_lexical_only_behavior(tmp_path, allow_writes):
         if "durable" in prompt:
             return json.dumps({"facts": [
                 {"fact": "User moved to Munich", "confidence": 0.9}]})
-        return json.dumps({"decision": "NO_OP", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "changed"})
 
     res = run_consolidation(s, "User: I moved", complete, embed_fn=None)
-    assert res["added"] == 1                      # blind ADD, no decide
+    assert res["updated"] == 1 and [r.text for r in s.all()] == ["User moved to Munich"]
 
 
 def test_synth_cannot_semantically_override_user_fact(tmp_path, allow_writes):
@@ -125,7 +117,7 @@ def test_synth_cannot_semantically_override_user_fact(tmp_path, allow_writes):
         if "durable" in prompt:
             return json.dumps({"facts": [
                 {"fact": "User moved to Munich", "confidence": 0.9}]})
-        return json.dumps({"decision": "UPDATE", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "changed"})
 
     res = run_consolidation(s, "User: I moved to Munich", complete, embed_fn=_fake_embed)
     texts = [r.text for r in s.all()]

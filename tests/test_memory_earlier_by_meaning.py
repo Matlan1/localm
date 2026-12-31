@@ -47,8 +47,8 @@ def _file(store) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
-def _learn(store, new, model, decision="UPDATE"):
-    return run_consolidation(store, "The conversation.", lambda p: json.dumps({"decision": decision, "confidence": 0.9} if "CANDIDATE:" in p
+def _learn(store, new, model, decision="changed"):
+    return run_consolidation(store, "The conversation.", lambda p: json.dumps({"number": 1, "answer": decision} if "NEW:" in p
                                                                               else {"facts": [{"fact": new, "confidence": 0.9}]}), embed_fn=model.embed)
 
 

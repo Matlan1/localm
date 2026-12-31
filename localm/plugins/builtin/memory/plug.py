@@ -1228,7 +1228,7 @@ def _model_failed_detail(res: dict) -> str:
 #  Consolidation (distil durable facts from finished sessions)        #
 # ------------------------------------------------------------------ #
 # Read recent session logs and fold durable user facts into the store via the
-# ADD/UPDATE/DELETE/NO_OP consolidation loop. Runs out of band (the jobs "memory"
+# consolidation loop. Runs out of band (the jobs "memory"
 # task, POST /api/memory/consolidate, or the debounced auto pass), never in the chat
 # hot path. Only log/full sessions exist to read, and the write path is gated on
 # _persist_enabled().
@@ -1667,7 +1667,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
 
     *complete* is an injected ``(prompt: str) -> str`` model call (the jobs runner
     binds it to the engine; tests pass a fake). Delegates to the memory
-    consolidation loop (ADD/UPDATE/DELETE/NO_OP + decay).
+    consolidation loop (same, changed or new, and decay).
 
     Privacy: gated on _persist_enabled(); in privacy mode returns
     ``{"status": "skipped", "reason": "privacy", "added": 0}`` and NEVER calls the

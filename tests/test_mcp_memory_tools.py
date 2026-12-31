@@ -345,15 +345,6 @@ class TestTrustBoundary:
         assert pending[0].proposed_text == self.CONTRADICTION
         assert pending[0].action == "update"
 
-    def test_the_proposal_clears_the_supersede_confidence_bar(self, mem_home):
-        """confidence is the lexical ratio, so it is >= MATCH_THRESHOLD by
-        construction. SUPERSEDE_MIN_CONF is the bar consolidation applies to
-        the same sidecar; a proposal below it would be inert."""
-        from localm.memory.consolidate import SUPERSEDE_MIN_CONF
-        self._seed(mem_home)
-        _call(_server(), "memory_append", {"text": self.CONTRADICTION})
-        assert _store(mem_home).corrections()[0].confidence >= SUPERSEDE_MIN_CONF
-
     def test_the_caller_is_told_it_was_not_saved(self, mem_home):
         """Rule 5: a refusal that reports success is the failure. The client
         must not believe the fact was stored."""

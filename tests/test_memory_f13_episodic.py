@@ -53,8 +53,8 @@ def _episode_stub():
     def complete(prompt):
         if "Extract ONLY durable" in prompt:
             return json.dumps({"facts": []})
-        if "Decide the single best action" in prompt:
-            return json.dumps({"decision": "NO_OP", "confidence": 0.9})
+        if "Compare one NEW sentence" in prompt:
+            return json.dumps({"number": 1, "answer": "same"})
         lo = prompt.lower()
         for k, v in _SUMMARIES.items():
             if k in lo:

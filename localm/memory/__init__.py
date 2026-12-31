@@ -5,7 +5,7 @@ Semantic (facts/preferences) + episodic (past interactions) memory that lets an
 agent recall across sessions with no cloud dependency. A small, auditable store
 (JSONL + BM25 + optional on-device embeddings, mirroring ``localm/rag``) with:
   - recency + importance + relevance retrieval (Generative-Agents blend),
-  - an ADD/UPDATE/DELETE/NO_OP consolidation loop + decay/forgetting on the write
+  - a consolidation loop (same, changed or new) + decay/forgetting on the write
     path,
   - hard ``(principal, agent, scope_key)`` namespacing (never leak across users or
     projects),

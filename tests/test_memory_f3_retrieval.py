@@ -47,7 +47,7 @@ def test_update_reembeds_new_text(tmp_path, allow_writes):
         if "durable" in prompt:                        # extract
             return json.dumps({"facts": [
                 {"fact": new_text, "confidence": 0.9}]})
-        return json.dumps({"decision": "UPDATE", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "changed"})
 
     res = run_consolidation(store, "User: I switched to VS Code",
                             complete, embed_fn=_fake_embed)
@@ -86,7 +86,7 @@ def test_update_without_embedder_keeps_store_consistent(tmp_path, allow_writes):
             return json.dumps({"facts": [
                 {"fact": "User now prefers VS Code for editing code",
                  "confidence": 0.9}]})
-        return json.dumps({"decision": "UPDATE", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "changed"})
 
     res = run_consolidation(store, "User: I switched to VS Code", complete, embed_fn=None)
     assert res["updated"] == 1

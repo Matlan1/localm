@@ -69,7 +69,7 @@ def test_consolidation_surfaces_user_eviction(tmp_path, monkeypatch):
         if "durable" in prompt:
             return json.dumps({"facts": [
                 {"fact": "User has a brand new distinct synthesized fact", "confidence": 0.9}]})
-        return json.dumps({"decision": "ADD", "confidence": 0.9})
+        return json.dumps({"number": 1, "answer": "new"})
 
     res = run_consolidation(s, "User: I have a brand new distinct synthesized fact", complete, now=NOW)
     assert res.get("evicted_user", 0) >= 1

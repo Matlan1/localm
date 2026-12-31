@@ -92,14 +92,14 @@ def no_embedder(memhome, monkeypatch):
     return r
 
 
-def _stub(facts=(), decision="NO_OP", summary=""):
+def _stub(facts=(), decision="same", summary=""):
     payload = json.dumps({"facts": [{"fact": t, "confidence": 0.9} for t in facts]})
-    dec = json.dumps({"decision": decision, "confidence": 0.9})
+    dec = json.dumps({"number": 1, "answer": decision})
 
     def complete(prompt):
         if "Extract ONLY durable" in prompt:
             return payload
-        if "Decide the single best action" in prompt:
+        if "Compare one NEW sentence" in prompt:
             return dec
         return summary or "{}"
     return complete

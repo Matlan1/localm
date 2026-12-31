@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Memory consolidation: distil durable user facts from recent session logs into
-the structured chat memory store (localm/memory) via the ADD/UPDATE/DELETE/NO_OP
+the structured chat memory store (localm/memory) via the same/changed/new
 loop, runnable as the jobs "memory" task. The model call is injected so the logic
 is testable without a model; privacy mode must SKIP and say so (never a silent
 success, never a model call)."""
@@ -43,16 +43,16 @@ def memhome(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _facts_stub(*facts, decision="NO_OP", conf=0.9):
+def _facts_stub(*facts, decision="same"):
     """A model stub: returns the given facts for the extract prompt and *decision*
     for a consolidation decision prompt."""
     payload = json.dumps({"facts": [{"fact": t, "confidence": c} for t, c in facts]})
-    dec = json.dumps({"decision": decision, "confidence": conf})
+    dec = json.dumps({"number": 1, "answer": decision})
 
     def complete(prompt):
         if "Extract ONLY durable" in prompt:
             return payload
-        if "Decide the single best action" in prompt:
+        if "Compare one NEW sentence" in prompt:
             return dec
         return "{}"
     return complete
@@ -83,7 +83,7 @@ def test_synthesize_caps_additions(memhome):
              ("User speaks French fluently", 0.9), ("User has two cats", 0.9),
              ("User runs marathons", 0.9), ("User collects vinyl records", 0.9)]
     said = "\n".join("User: I confirm: " + t for t, _ in facts)
-    out = plug.synthesize_memory(_facts_stub(*facts, decision="ADD"), max_facts=5,
+    out = plug.synthesize_memory(_facts_stub(*facts, decision="new"), max_facts=5,
                                  conversation=said)
     assert out["added"] == 5                           # capped at max_facts
 
@@ -179,8 +179,8 @@ def test_run_job_memory_surfaces_pending_corrections(memhome):
             p = messages[0]["content"]
             if "Extract ONLY durable" in p:
                 yield '{"facts": [{"fact": "User lives in Munich", "confidence": 0.9}]}'
-            elif "Decide the single best action" in p:
-                yield '{"decision": "UPDATE", "confidence": 0.9}'
+            elif "Compare one NEW sentence" in p:
+                yield '{"number": 1, "answer": "changed"}'
             else:
                 yield "{}"
 
