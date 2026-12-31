@@ -36,7 +36,7 @@ def _safe_echo(message: object = "", **kwargs) -> None:
     click.echo(strip_controls(str(message)), **kwargs)
 
 import localm.plugins.coder.cli as _cli
-from localm.audit import effective_mode
+from localm.audit import automatic_write_allowed, mode_writes
 from localm.netpolicy import NetworkPolicyError
 from localm.remotegate import OffMachineModelRefused
 from localm.stdio import force_utf8_stdio
@@ -130,7 +130,7 @@ class _CoderCommand(click.Command):
         except click.ClickException:
             if not ctx.resilient_parsing:           # not while completing a command line
                 folder = _value_of(given, "--cwd")
-                _leave_no_history(_mode_asked_for(_value_of(given, "--mode"), Path(folder) if folder else Path.cwd()), "")
+                _leave_no_history(_may_write(_value_of(given, "--mode"), Path(folder) if folder else Path.cwd()), "")
             raise
 
     def invoke(self, ctx):
@@ -155,20 +155,20 @@ def _value_of(args: list, option: str) -> Optional[str]:
     return found
 
 
-def _mode_asked_for(mode: Optional[str], work_dir: Path) -> SessionMode:
-    """The session mode of a command that ends before its settings are read: the
-    *mode* given on the command line when it names one, else the mode set for
-    *work_dir*."""
+def _may_write(mode: Optional[str], work_dir: Path) -> bool:
+    """Whether a command that ends before its settings are read may leave
+    traces: by the *mode* given on the command line when it names one, else by
+    the mode set for *work_dir*."""
     named = (mode or "").strip().lower()
     if named in (one.value for one in SessionMode):
-        return SessionMode(named)
-    return effective_mode("coder", work_dir)
+        return mode_writes(named)
+    return automatic_write_allowed("coder", cwd=work_dir)
 
 
-def _leave_no_history(session_mode: SessionMode, task: str) -> None:
-    """In privacy mode, take the lines that start the coder out of the shell
-    history."""
-    if session_mode == SessionMode.PRIVACY:
+def _leave_no_history(may_write: bool, task: str) -> None:
+    """Take the lines that start the coder out of the shell history of a command
+    that may leave no traces."""
+    if not may_write:
         clear_shell_history_traces(task=task)
 
 
@@ -434,7 +434,7 @@ def main(
     # is settled.
     settled: list = []
     click.get_current_context().call_on_close(
-        lambda: _leave_no_history(settled[0] if settled else _mode_asked_for(mode, work_dir), task or ""))
+        lambda: _leave_no_history(mode_writes(settled[0]) if settled else _may_write(mode, work_dir), task or ""))
 
     # Episodic-memory management: list or clear the lessons stored for this
     # project, then exit. Needs no model or server.
