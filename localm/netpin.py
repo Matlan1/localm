@@ -187,6 +187,7 @@ class _RouteMixin(_AddressFallbackMixin):
     An https connection lets its route judge the server after the TLS handshake, before
     anything of a request is sent."""
 
+    port: Any
     _localm_route: Any = None
     _localm_otherwise: Optional[Callable[[], Any]] = None
 
@@ -201,15 +202,16 @@ class _RouteMixin(_AddressFallbackMixin):
         timeout = self.timeout if isinstance(self.timeout, (int, float)) else None
         return self._localm_route.open(self.port, timeout)
 
+
+class _PinnedHTTPConnection(_RouteMixin, HTTPConnection):
     def getresponse(self):
         return _read_head(self.sock, super().getresponse)
 
 
-class _PinnedHTTPConnection(_RouteMixin, HTTPConnection):
-    pass
-
-
 class _PinnedHTTPSConnection(_RouteMixin, HTTPSConnection):
+    def getresponse(self):
+        return _read_head(self.sock, super().getresponse)
+
     def connect(self):
         try:
             super().connect()

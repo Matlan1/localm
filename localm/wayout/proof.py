@@ -56,11 +56,12 @@ def tls_context() -> ssl.SSLContext:
 
     from localm.wayout.certificates import add_trusted_here
     with _lock:
-        if _context[0] is None or time.monotonic() - _context[1] > _CONTEXT_KEPT_S:
+        context = _context[0]
+        if context is None or time.monotonic() - _context[1] > _CONTEXT_KEPT_S:
             context = add_trusted_here(ssl.create_default_context())
             context.load_verify_locations(certifi.where())
             _context[:] = [context, time.monotonic()]
-        return _context[0]
+        return context
 
 
 def forget() -> None:

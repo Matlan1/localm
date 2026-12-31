@@ -99,6 +99,8 @@ def fixed_proxy(text: str, scheme: str) -> Optional[Way]:
 
 @functools.lru_cache(maxsize=1)
 def _winhttp() -> Any:
+    if sys.platform != "win32":
+        raise OSError("this computer does not run Windows")
     import ctypes as c
     from ctypes import wintypes as w
 
@@ -136,6 +138,8 @@ def _winhttp() -> Any:
 
 
 def _windows_settings() -> Optional[tuple]:
+    if sys.platform != "win32":
+        raise OSError("this computer does not run Windows")
     import ctypes as c
     lib = _winhttp()
     found = lib.Settings()
@@ -242,11 +246,8 @@ _CF_INT = 9
 @functools.lru_cache(maxsize=1)
 def _cfnetwork() -> Any:
     import ctypes as c
-
-    class Mac:
-        pass
-
-    mac = Mac()
+    import types
+    mac = types.SimpleNamespace()
     p = c.c_void_p
     root = "/System/Library/Frameworks/"
     core = c.CDLL(root + "CoreFoundation.framework/CoreFoundation")
@@ -503,6 +504,8 @@ def own_domains() -> tuple:
 
 
 def _windows_domains() -> list:
+    if sys.platform != "win32":
+        raise OSError("this computer does not run Windows")
     import winreg
     root = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
     found = []

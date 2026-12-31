@@ -42,11 +42,8 @@ def add_trusted_here(context: ssl.SSLContext) -> ssl.SSLContext:
 
 def _security() -> Any:
     import ctypes as c
-
-    class Mac:
-        pass
-
-    mac, p = Mac(), c.c_void_p
+    import types
+    mac, p = types.SimpleNamespace(), c.c_void_p
     root = "/System/Library/Frameworks/"
     core = c.CDLL(root + "CoreFoundation.framework/CoreFoundation")
     security = c.CDLL(root + "Security.framework/Security")

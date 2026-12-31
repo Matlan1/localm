@@ -9,10 +9,10 @@ import urllib.error
 
 import pytest
 
-from _proxy_lab import Authority, Net
 from localm import netpolicy
 from localm.wayout import hub, proof, routes, system, tunnel
 from localm.wayout.routes import DIRECT, Way, WayUnknown
+from tests._proxy_lab import Authority, Net
 
 PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
 
