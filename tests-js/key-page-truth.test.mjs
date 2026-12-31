@@ -23,22 +23,24 @@ const PLUGINS = ["chat", "image", "music", "video", "web", "memory", "voice", "r
 
 async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, answers = true, models = {}, view = "" } = {}) {
   const owner = rights === "owner", has = (r) => owner || r.split("|").some((one) => rights.includes(one));
-  const core = { chat: has("chat"), models: has("models:read"), plugins: has("plugins:read"), settings: has("config:read") };
+  const core = () => ({ chat: has("chat"), models: has("models:read"), plugins: has("plugins:read"), settings: has("config:read") });
+  const server = { gone: false };
   const refused = [], asked = [];
   const J = (data, status = 200) => ({ ok: status < 400, status, statusText: "", json: async () => data,
     text: async () => "", headers: { get: () => null } });
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url), method = opts.method || "GET";
+    if (server.gone) throw new TypeError("Failed to fetch");
     asked.push(`${method} ${u}`);
     if (u.startsWith("/i18n/")) return J(u.includes("/de.") ? DE : {});
     const need = method === "PATCH" && u === "/v1/config" ? "config:write" : NEEDS.find(([re]) => re.test(u))?.[1];
     if (need && !has(need)) { refused.push(u); return J({ detail: `Key lacks required scope: ${need}` }, 403); }
-    if (u === "/api/session") return J({ authed: true, required: true, csrf: "c", core });
+    if (u === "/api/session") return J({ authed: true, required: true, csrf: "c", core: core() });
     if (u === "/api/capabilities") {
       if (answers === "never") return new Promise(() => {});
       const late = answers === "late" && asked.filter((a) => a.endsWith("/capabilities")).length < 4;
       return late || !answers ? J({}, 503) : J({ plugins: PLUGINS.filter(has).map((name) => ({ name, active: true, commands: [], builtin: true })),
-        core,
+        core: core(),
         may: { owner, settings: has("config:write"), models: has("models:write"), web: has("web"), keys: has("keys:admin"), plugins: owner },
         update_available: true });
     }
@@ -59,7 +61,7 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
   const menu = () => { type("/"); const all = [...window.document.querySelectorAll("#view-chat .slash-menu .cmd")]
     .map((c) => c.textContent.split(" ")[0]); type(""); return all; };
   const choose = async (list, id) => { $(list).value = id; $(list).onchange(); await wait(200); };
-  return { window, refused, asked, wait, $, menu, choose, lang: () => window.document.documentElement.lang };
+  return { window, server, refused, asked, wait, $, menu, choose, lang: () => window.document.documentElement.lang };
 }
 
 for (const rights of [["image"], ["models:read"], ["config:read"], ["rag"], [], ["chat"], ["chat", "models:read"], ["chat", "config:read"], ["chat", "plugins:read", "image"]]) {
@@ -77,6 +79,18 @@ for (const rights of [["image"], ["models:read"], ["config:read"], ["rag"], [], 
     assert.deepEqual(refused, []);
     assert.equal($("key-language").hidden, false);
     assert.equal(asked.some((a) => a.startsWith("PATCH")), false);
+  });
+}
+
+for (const rights of [["image"], ["chat"]]) {
+  test(`the page of a key with ${rights} notices that the server is gone`, async () => {
+    const { window, server, $ } = await open(rights);
+    const shown = () => $("reconnect-overlay").style.display !== "none";
+    await window.refreshModels();
+    assert.equal(shown(), false);
+    server.gone = true;
+    await window.refreshModels();
+    assert.equal(shown(), true);
   });
 }
 
