@@ -2672,8 +2672,8 @@ async def coder_languages(request: Request, cwd: str = ""):
     """What the coder detects for the project at *cwd* and what is installed,
     for the setup form's language field.
 
-    ``detected``: ``[{"name", "version", "label", "source"}]``, primary first,
-    for the folder itself. ``parts``: ``[{"folder", "detected": [...]}]``,
+    ``detected``: ``[{"name", "version", "label", "source", "files"}]``, primary first,
+    for the folder itself (``files``: ``ProjectLanguage.files``). ``parts``: ``[{"folder", "detected": [...]}]``,
     the project's folders with build files of their own, each with what was
     detected there (the same entries).
     ``installed``: the Pythons on this machine ``[{"language", "version",
@@ -2709,7 +2709,7 @@ async def coder_languages(request: Request, cwd: str = ""):
 
         def _entries(langs):
             return [{"name": lang.name, "version": lang.version, "label": lang.label(),
-                     "source": lang.source} for lang in langs]
+                     "source": lang.source, "files": lang.files} for lang in langs]
 
         detected = _entries(detect_languages(root))
         parts = [{"folder": folder, "detected": _entries(detect_languages(root / folder))}

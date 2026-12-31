@@ -7,7 +7,7 @@
 "use strict";
 
 import { $, authHeaders, toast } from "./helpers.js";
-import { t } from "./i18n.js";
+import { t, tn } from "./i18n.js";
 import { pickFile } from "./picker.js";
 import { pageText } from "./remedies.js";
 
@@ -71,7 +71,7 @@ export async function refreshLanguages() {
     input.placeholder = t("coder.setup.languageDetected", {
       value: first.version ? `${first.name}@${first.version}` : first.name });
     info.textContent = t("coder.setup.languageDetectedList", {
-      list: languageState.detected.map((l) => `${l.label} (${l.source})`).join("; ") });
+      list: detectedText(languageState.detected) });
   } else {
     info.textContent = t("coder.setup.languageNoneDetected");
   }
@@ -102,9 +102,15 @@ function renderProjectValues(project = languageState.project) {
   }
 }
 
+/** Where the language *l* was read: a build file, or the source files of a folder without one. */
+function sourceText(l) {
+  if (typeof l.files !== "number") return l.source;
+  return l.files ? tn("coder.setup.languageFiles", l.files) : t("coder.setup.languageManyFiles");
+}
+
 function detectedText(entries) {
   return entries.length
-    ? entries.map((l) => `${l.label} (${l.source})`).join("; ")
+    ? entries.map((l) => `${l.label} (${sourceText(l)})`).join("; ")
     : t("coder.setup.languageNothing");
 }
 

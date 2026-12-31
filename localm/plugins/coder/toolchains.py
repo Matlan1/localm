@@ -743,8 +743,9 @@ class LanguageContext:
     def scope(self, path) -> Scope:
         """The :class:`Scope` of the file or folder *path*: the nearest folder
         at or above it, inside the project, that holds a build file or that a
-        user choice names, and the languages there. A folder with neither above
-        it has no languages (no guess). Never raises."""
+        user choice names, and the languages there. The session folder without a
+        build file has those of its source files; a folder below it with neither above
+        it has none. Never raises."""
         folder = self._folder_of(path)
         if folder is None:
             return Scope("", ())
