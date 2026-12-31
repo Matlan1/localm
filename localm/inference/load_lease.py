@@ -350,7 +350,8 @@ def _try_take(root: Path, keys: list[str], purpose: str) -> tuple[bool, str]:
             held = [d for d in root.iterdir()
                     if d.name.endswith(LEASE_SUFFIX) and d.is_dir()]
         except OSError as e:
-            return False, f"cannot read {root}: {e}"
+            logger.debug("load lease: cannot read %s: %s", root, e)
+            return False, f"the GPU lease folder cannot be read ({e.strerror or type(e).__name__})"
         for d in held:
             other = d.name[:-len(LEASE_SUFFIX)]
             if not any(_conflicts(other, k) for k in keys):

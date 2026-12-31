@@ -661,3 +661,29 @@ def test_count_tokens_does_not_fail_for_an_engine_without_an_exact_count(home):
     r = served.post("/v1/messages/count_tokens")
     assert r.status_code == 200, r.text
     assert r.json() == {"input_tokens": 11, "localm_exact": False}
+
+
+# ------------------------------------------------------ errors with a status of their own
+
+
+@pytest.mark.parametrize("path", ["/v1/messages", "/v1/messages/count_tokens"])
+@pytest.mark.parametrize("kind, status, wait, said", [
+    ("busy", 503, "10", "Busy: a model is loading"),
+    ("settings", 503, "5", "settings are busy"),
+    ("other", 500, None, "Internal server error"),
+])
+def test_an_error_with_a_status_of_its_own_keeps_it(home, monkeypatch, path, kind, status, wait, said):
+    from localm.config import ConfigLockTimeout
+    from localm.inference import http_server as hs
+    from localm.inference.load_lease import LoadBusyError, busy_message
+    served = Served()
+    error = {"busy": LoadBusyError(busy_message(300)), "settings": ConfigLockTimeout("held"),
+             "other": RuntimeError("broken")}[kind]
+
+    async def get_engine(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(hs, "get_engine", get_engine)
+    r = served.post(path)
+    assert (r.status_code, r.headers.get("retry-after")) == (status, wait), r.text
+    assert r.json()["type"] == "error" and said in r.json()["error"]["message"]
