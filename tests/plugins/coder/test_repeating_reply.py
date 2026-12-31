@@ -157,8 +157,11 @@ def test_right_text_with_equal_lines_that_is_cut_short_is_no_repetition(tmp_path
 def test_of_a_long_way_to_the_repetition_only_start_and_end_are_kept(tmp_path, before):
     way = " ".join(f"line {n} of it" for n in range(20_000))
     backend = _localm(before + "I count. " + way + ROUND * 200, "It adds two numbers.")
-    agent, said, _events = _run(tmp_path, backend, "what would n.txt hold?")
-    assert said.startswith("It adds two numbers.")
+    agent, said, events = _run(tmp_path, backend)
+    asked = [str(r["messages"][-1]["content"])[:200] for r in _requests(backend)]
+    assert len(asked) == 2 and said.startswith("It adds two numbers."), asked
+    # The gauge of the next turn goes by what was kept, not by the reply that was ended.
+    assert [e["ctx_ratio"] for e in events if e.get("type") == "turn"][-1] < 0.5
     kept = [t for t in _texts(agent, "assistant") if "I count." in t]
     assert len(kept) == 1 and len(kept[0]) < 8100
     assert "line 1 of it" in kept[0] and kept[0].count("Wait, let me try") == 1
