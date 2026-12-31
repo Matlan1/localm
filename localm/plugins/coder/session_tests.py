@@ -137,12 +137,14 @@ class TestRun:
     all_tests: bool = False
 
     def leaves_out_below(self, path: Path) -> bool:
-        """Whether *path* is a test file that this run of bats does not start from a folder above it: a run typed without
-        ``-r`` takes none of a subfolder, and one of LocaLM's none of a dependency folder or a repository inside the project."""
-        if self.runner != "bats" or path.suffix.lower() != ".bats":
+        """Whether *path* is a test file of bats or Pester that this run does not start from a folder above it: a run of bats
+        typed without ``-r`` takes none of a subfolder, and one of LocaLM's none of a dependency folder or a repository inside
+        the project."""
+        kind = {"bats": r"\.bats$", "pester": r"(?i)\.tests\.ps1$"}.get(self.runner)
+        if not kind or not re.search(kind, path.name):
             return False
         if self.tool not in ("run_tests", ""):
-            return not any(_BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
+            return self.runner == "bats" and not any(_BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
         from .script_tests import vendored
         root = self.base.resolve()
         if root not in path.parents:

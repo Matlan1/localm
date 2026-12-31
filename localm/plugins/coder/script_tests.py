@@ -34,6 +34,8 @@ _PESTER = ("& { [CmdletBinding()] param([string[]]$Path, [Alias('TestName')][str
            "Invoke-Pester -Configuration $c }")
 # The options of Invoke-Pester the line takes, in lower case; those of tags take several values with commas.
 _PESTER_OPTIONS = ("-fullnamefilter", "-testname", "-tag", "-tagfilter", "-excludetag", "-excludetagfilter", "-output")
+_SAME_OPTION = {"-testname": "-fullnamefilter", "-tagfilter": "-tag", "-excludetagfilter": "-excludetag"}
+_VERBOSITY = (["none"], ["normal"], ["detailed"], ["diagnostic"])
 # The characters PowerShell reads as a single quote.
 _QUOTES = re.compile("(['\u2018\u2019\u201a\u201b])")
 _FOLDERS_LOOKED_AT = 2000
@@ -138,6 +140,11 @@ def pester_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str,
     if other := [option or " ".join(given) for option, given in values.items() if option.lower() not in _PESTER_OPTIONS]:
         raise NotRunnable(f"LocaLM's run of Pester does not take {', '.join(other)}. It takes -Tag, -ExcludeTag, -FullNameFilter "
                           "and -Output.")
+    meant = [_SAME_OPTION.get(option.lower(), option.lower()) for option in values]
+    if len(set(meant)) < len(meant) or not all(values.values()) or any(
+            option.lower() == "-output" and [word.lower() for word in given] not in _VERBOSITY for option, given in values.items()):
+        raise NotRunnable("LocaLM's run of Pester takes each of its options once and with a value, -Output with one of "
+                          f"{', '.join(word for [word] in _VERBOSITY)}.")
     for option, given in values.items():
         if "tag" in option.lower():
             given = [one for word in given for one in word.split(",") if one]

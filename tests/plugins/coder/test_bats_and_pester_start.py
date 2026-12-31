@@ -240,3 +240,21 @@ def test_a_run_of_all_bats_tests_counts_no_file_that_it_leaves_out(project):
 
 def test_a_message_of_a_test_is_not_taken_for_a_missing_tool():
     assert read_failed("bats test", "1..1\nnot ok 1 a\n# bash: bats: command not found\n") == ("", "")
+
+
+def test_a_run_of_all_pester_tests_counts_no_file_that_it_leaves_out(project):
+    base = project.resolve()
+    ours = session_tests.TestRun("run_tests", {}, "pester", "passed", "", base)
+    for rel, counted in (("tests/Calc.Tests.ps1", True), ("build/x.Tests.ps1", False), ("test/lib/L.Tests.ps1", False),
+                         ("build/helper.ps1", True)):
+        assert ours.reaches(base / rel) is counted, rel
+    typed = session_tests.TestRun("run_shell", {"command": "Invoke-Pester"}, "pester", "passed", "", base)
+    assert typed.reaches(base / "build" / "x.Tests.ps1")
+
+
+@pytest.mark.parametrize("picks", [("-Output",), ("-Tag",), ("-Tag", "a", "-TagFilter", "b"), ("-Tag", "a", "-tag", "b"),
+                                   ("-Output", "Detailed", "x"), ("-Output", "loud")])
+def test_a_pester_option_without_its_one_value_starts_nothing(project, monkeypatch, picks):
+    _on_path(monkeypatch, pwsh="/usr/bin/pwsh")
+    with pytest.raises(NotRunnable, match="once and with a value"):
+        script_tests.pester_plan("pester", project, None, "", picks)
