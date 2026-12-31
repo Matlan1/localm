@@ -308,7 +308,8 @@ A project from somebody else can contain things that run programs or steer the a
     whatever you answered. After a no they do not look there, and a search or a listing says which links it left out.
   - `read_env` without a path is the one exception: after a yes it reads a linked `.env`.
   - One question names them and the share: in a terminal session before the project is read, on the page on a card when the first
-    task starts. On the page only the owner is asked.
+    task starts. On the page only the owner is asked. It covers links in the project folder and in the folders directly in it. A
+    deeper link is not named, and LocaLM follows it only when you said yes to the share it leads to.
   - Your answer holds for this session, and as long as it is open also for others on the same folder, or, if you say so, until the
     links change. `--trust-hooks` says yes. Files left out are named once per session.
   - A job and `--ci` ask nothing: they use a yes you kept. A job that the server runs also uses a "this session" answer while
