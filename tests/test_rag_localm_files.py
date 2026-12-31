@@ -892,3 +892,41 @@ def test_a_key_that_has_nothing_there_costs_no_look_at_each_document(home, monke
     docs = Collection("shared")._meta["docs"]
     assert leftout._own_localm(docs, plain) == set() and not asked
     assert {Path(s).name for s in leftout._own_localm(docs, setter)} == {"u.txt"} and asked
+
+
+@pytest.mark.parametrize("server", [True, False], ids=["server", "terminal"])
+@pytest.mark.parametrize("what", ["picture", "chat"])
+def test_a_key_makes_no_place_of_a_folder_it_can_write_to(home, what, server):
+    """With a copy of a file of its own and an empty registry.json."""
+    media, other = _key(["rag", "image"]), _key(["rag"])
+    _galleries(home, a=media)
+    rel = {"picture": "gui_images/a.png.json", "chat": f"chats/_principals/{media}/chats/c9.json"}[what]
+    share = home.parent / "share"
+    for path in (home / rel, share / rel):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Something of the key's own.", encoding="utf-8")
+    (share / "skills").mkdir()
+    (share / "skills" / "team.md").write_text("Something about palladium.", encoding="utf-8")
+    (share / "registry.json").write_text("{}", encoding="utf-8")
+    _add("team", share / "skills")
+    _add("mine", (share / rel).parent, media)
+    _started_again()
+    if not server:
+        set_data_file_owners(None)
+    places.learn_places()
+    assert _kept(home) == {str(home): ""} and _listed("team", other) == {"team.md"}
+
+
+@pytest.mark.parametrize("how", ["rename", "copy"])
+def test_a_chat_that_a_key_added_with_an_older_version_shows_the_place(home, monkeypatch, how):
+    key, other = _key(["rag"]), _key(["rag"])
+    (home / "registry.json").write_text("{}", encoding="utf-8")
+    _add("theirs", home / "chats")
+    path = Collection("theirs").dir / "meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    for entry in meta["docs"].values():
+        entry["by"] = key
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    _as_before(home)
+    _move(home, monkeypatch, how)
+    assert not Collection.is_there_for("theirs", other) and not Collection.is_there_for("theirs", key)

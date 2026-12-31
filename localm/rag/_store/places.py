@@ -10,10 +10,10 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from localm.debuglog import logger as _log
-from localm.models_folder import (add_places, below, data_parts, former_parts, linked_folders, places,
+from localm.models_folder import (add_places, below, data_file_owners, data_parts, former_parts, linked_folders, places,
                                   was_data_folder)
 from localm.rag import store as _st
 
@@ -56,12 +56,22 @@ def note_ways(sources: Iterable[str]) -> None:
     add_places(home_dir(), _ways(sources, home_dir()))
 
 
+def _is_keys_own(entry: dict, parts: tuple, owners: Any) -> bool:
+    """Whether the key that added the document *entry* wrote the file at *parts* of the data
+    folder itself: in a folder of its own there, or a picture, song or video it made. Without
+    *owners* (``data_file_owners``) each file of a gallery that a key added counts."""
+    by = entry.get("by")
+    return bool(by) and (by in parts or (
+        owners.maker(parts) == by if owners is not None else parts[0].startswith("gui_")))
+
+
 def _moved_from(docs: dict, home: Path, found: set) -> None:
     """Add to *found* the paths at which the data folder *home* was when some of the documents
     *docs* (of meta.json) were read. The path of such a document ends in the place of a file in
     *home* that has the content that was read, in a folder only localm writes into; and what
-    stands before that is gone or was a data folder."""
-    known = places(home)
+    stands before that is gone, or was a data folder and the file is not the own one of the key
+    that added the document."""
+    known, owners = places(home), data_file_owners()
     for source, entry in docs.items():
         if (not isinstance(entry, dict) or source.startswith("upload:") or not entry.get("hash")
                 or former_parts(source, home, known)):
@@ -79,7 +89,8 @@ def _moved_from(docs: dict, home: Path, found: set) -> None:
                     same = hashlib.file_digest(f, "sha256").hexdigest() == entry["hash"]
             except (OSError, ValueError):
                 continue
-            if same and (not os.path.exists(source[:cut.end()]) or was_data_folder(source[:cut.end()])):
+            if same and (not os.path.exists(source[:cut.end()]) or was_data_folder(source[:cut.end()])
+                         and not _is_keys_own(entry, tuple(place.split("/")), owners)):
                 found.add(before)
                 break
 
