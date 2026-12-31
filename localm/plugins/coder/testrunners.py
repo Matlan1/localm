@@ -761,7 +761,7 @@ def starts(language: languages.Language) -> bool:
 
 def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
     """The test tool the project in *cwd* has for the language of the file *test*, with its plan when it is a build
-    tool (:func:`build_plan`). Raises :class:`NotRunnable` when it has none, or none that can run."""
+    tool (:func:`build_plan`). Raises :class:`NotRunnable` when it has none, or none that can run or that LocaLM starts."""
     lang, here, why = languages.of_file(test), present_kinds(cwd), None
     tools, files = (lang.test_tools, lang.project_files) if lang else ((), ())
     for name in [own] if (own := tool_of_file(test)) else tools:
@@ -772,6 +772,9 @@ def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
                 return name, build_plan(name, cwd)
             except NotRunnable as e:
                 why = why or e
+    if lang and tools and not starts(lang):
+        shown = next(program for tool in languages.STARTED if tool.name == tools[0] for program in tool.programs.values())
+        raise NotRunnable(f"LocaLM does not start {shown} itself")
     raise why or NotRunnable(f"the project has no test tool for {test} that is known")
 
 

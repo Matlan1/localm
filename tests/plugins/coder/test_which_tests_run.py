@@ -286,6 +286,19 @@ def test_a_language_whose_tests_cannot_start_is_named(tmp_path):
     assert "all tests pass" not in answer
 
 
+def test_a_tool_that_is_not_started_is_named(tmp_path):
+    root = _project(tmp_path)
+    (root / "tests/tool.bats").write_text('@test "greets" {\n  [ 1 = 1 ]\n}\n', encoding="utf-8")
+    (root / "tool.Tests.ps1").write_text("Describe 'a' { It 'b' { 1 | Should -Be 1 } }\n", encoding="utf-8")
+    agent, told = _agent(root), []
+    _run(agent, _change())
+    agent.on_event = told.append
+    answer = agent.run_all_tests_now()
+    assert {event["why"] for event in told if event.get("code") == "tests_not_run"} == {
+        "LocaLM does not start bats itself", "LocaLM does not start Invoke-Pester itself"}
+    assert "; 2 other test files did not run]" in answer
+
+
 def test_a_missing_tool_is_named_and_the_other_parts_run(tmp_path):
     root = _with_javascript(_project(tmp_path))
     for folder in ("a", "b"):
@@ -357,6 +370,7 @@ def test_the_button_stays_after_a_stop(tmp_path):
     with patch.object(agent, "_run_verify_gate", side_effect=lambda *_a: agent.request_stop() or None):
         agent.run_all_tests_now()
     assert agent._run_end.end == "stopped" and agent.may_run_all_tests()
+    assert "[stopped before all tests had run]" in agent._run_end.notes() and agent._run_end.tests()["halted"]
     answer = agent.run_all_tests_now()
     assert f"[all tests pass ({MANY} test files)]" in answer
 

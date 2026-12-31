@@ -260,18 +260,32 @@ test("an answer that was streamed is not shown again with its notes", () => {
               eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true };
   const answer = "The test is red.\n\n[1, 2, 3]";
   page.handleCoderEvent(s, { type: "token", text: answer });
-  page.handleCoderEvent(s, { type: "info", text: "[tests fail: test_a[x] in test_calc.py]" });
+  page.handleCoderEvent(s, { type: "info", code: "run_end", text: "[tests fail: test_a[x] in test_calc.py]" });
   page.handleCoderEvent(s, { type: "final", ok: false, end: "tests fail", turns: 1, total_tokens: 1,
     tests: { red: [red(["test_a[x]"])] },
     text: `${answer}\n\n[tests fail: test_a[x] in test_calc.py]\n\n[session record: no files changed]` });
-  const shown = [...s.feedEl.querySelectorAll(".feed-info")].map((n) => n.textContent);
-  assert.deepEqual(shown, ["[tests fail: test_a[x] in test_calc.py]", "[session record: no files changed]"]);
+  const shown = [...s.feedEl.querySelectorAll(".feed-info")];
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].querySelector("details:not([open]) > summary").textContent, "Record of this task");
+  assert.equal(shown[0].querySelector("code").textContent, "[tests fail: test_a[x] in test_calc.py]\n[session record: no files changed]");
 });
 
 const session = () => ({ info: { id: "s3", cwd: "Z:/p" }, feedEl: page.document.createElement("div"), pendingCards: [],
                          eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true });
 const RED = { type: "final", ok: false, end: "tests fail", text: "", turns: 1, total_tokens: 1, tests: { red: [red(["test_a"])] } };
 const buttons = (s) => [...s.feedEl.querySelectorAll(".feed-final button")];
+
+test("what the last line does not say stays in sight", () => {
+  const s = session();
+  page.handleCoderEvent(s, { ...RED, text: "[not finished: x needed a yes]\n\n[tests fail: test_a]\n\n[not checked: go vet did not check x.go]\n\n[session record: no files changed]" });
+  const shown = [...s.feedEl.querySelectorAll(".feed-info")];
+  assert.equal(shown[0].textContent, "[not finished: x needed a yes] \u00b7 [not checked: go vet did not check x.go]");
+  assert.equal(shown[1].querySelector("code").textContent, "[tests fail: test_a]\n[session record: no files changed]");
+});
+
+test("a stop before all tests had run is in the last line", () => {
+  assert.equal(line("stopped", { red: [red(["test_a"])], halted: true }), "close | Task ended, tests fail: test_a, stopped before all tests had run | changed: calc.py \u00b7 3 turns, 900 tokens");
+});
 
 test("the icon is decoration, the words are read", () => {
   const s = session();

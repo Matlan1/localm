@@ -766,6 +766,8 @@
   "coder.final.turnsTokens.other": "{turns} Runden, {tokens} Tokens",
   "coder.final.testsFail": "Tests schlagen fehl: {tests}",
   "coder.final.cut": "der letzte Testlauf wurde nicht beendet",
+  "coder.final.halted": "abgebrochen, bevor alle Tests gelaufen waren",
+  "coder.final.record": "Protokoll dieser Aufgabe",
   "coder.final.answerBroke": "die Antwort ist abgebrochen",
   "coder.final.noAnswer": "es gibt keine abschließende Antwort",
   "coder.final.repeating": "das Modell hat sich nur wiederholt",
