@@ -453,15 +453,16 @@ def test_each_folder_is_looked_at_once(home, monkeypatch):
 
 def test_an_answer_is_not_kept_for_the_next_one(home):
     folder = home.parent / "docs"
-    folder.mkdir()
-    (folder / "auth.json").write_text("x", encoding="utf-8")
-    meta = {"docs": {str(folder / "auth.json"): {"chunks": 1}}}
-    assert LocalmFolders().hold(folder / "auth.json") is False and not is_own_secret(folder / "auth.json")
+    chat = folder / "chats" / "c1.json"
+    chat.parent.mkdir(parents=True)
+    chat.write_text("x", encoding="utf-8")
+    meta = {"docs": {str(chat): {"chunks": 1}}}
+    assert LocalmFolders().hold(chat) is False and not is_localm_file(chat)
     assert Collection._hidden_in(meta, "a key") == set()
     shutil.rmtree(folder)
     _link_folder(folder, home)
-    assert Collection._hidden_in(meta, "a key") == set(meta["docs"])
-    assert LocalmFolders().hold(folder / "auth.json") is True
+    assert Collection._hidden_in(meta, "a key") == {str(chat)}
+    assert LocalmFolders().hold(chat) is True
 
 
 def test_without_a_document_it_is_shown_a_collection_is_not_there(home):
