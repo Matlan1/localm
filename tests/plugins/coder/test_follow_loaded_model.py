@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests._thread_sleep import own_thread_only
+
 
 class _Server:
     """A backend whose server has *model* in use; each reply may load another one."""
@@ -88,7 +90,7 @@ def test_a_step_waits_while_the_model_is_being_changed(tmp_path, monkeypatch):
     def sleep(_seconds):
         waited.append(len(backend.asked))
         backend.in_use = "b"
-    monkeypatch.setattr(session.time, "sleep", sleep)
+    monkeypatch.setattr(session.time, "sleep", own_thread_only(sleep))
     agent = _agent(tmp_path, backend)
     said: list = []
     agent.on_event = lambda event: said.append(event)
@@ -104,7 +106,8 @@ def test_a_stop_ends_the_wait_for_the_model(tmp_path, monkeypatch):
     backend = _Server({"a": 32000}, [])
     backend.model_changing = lambda: "b"
     agent = _agent(tmp_path, backend)
-    monkeypatch.setattr(session.time, "sleep", lambda _seconds: agent.request_stop())
+    monkeypatch.setattr(session.time, "sleep",
+                        own_thread_only(lambda _seconds: agent.request_stop()))
     agent.run_task("Hello.")
     assert backend.asked == []
 
@@ -117,7 +120,8 @@ def test_a_stop_during_the_wait_leaves_the_history_as_it_is(tmp_path, monkeypatc
         agent.run_task(text)
     asked, kept = len(backend.asked), len(agent._messages)
     backend.model_changing = lambda: "b"
-    monkeypatch.setattr(session.time, "sleep", lambda _seconds: agent.request_stop())
+    monkeypatch.setattr(session.time, "sleep",
+                        own_thread_only(lambda _seconds: agent.request_stop()))
     assert agent.compact() is False
     assert (len(backend.asked), len(agent._messages)) == (asked, kept)
 

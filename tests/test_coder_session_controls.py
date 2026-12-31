@@ -29,6 +29,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests._thread_sleep import own_thread_only
+
 
 pytestmark = pytest.mark.usefixtures("close_coder_sessions")
 
@@ -1554,7 +1556,7 @@ def test_while_the_owner_switches_such_a_session_waits_for_the_new_model(tmp_pat
             active["name"] = "chosen"
             hs._switches_in_flight.clear()
         from localm.plugins.coder.agent import session as agent_session
-        monkeypatch.setattr(agent_session.time, "sleep", ended)
+        monkeypatch.setattr(agent_session.time, "sleep", own_thread_only(ended))
         assert session.agent.follow_loaded_model() is True
         assert _asks_for(session)[0] == "chosen"
         assert backend.model_changing() is None
