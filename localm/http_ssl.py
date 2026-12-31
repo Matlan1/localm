@@ -409,8 +409,10 @@ def verified_urlopen(req, *, timeout: Optional[float] = None,
         try:
             return _open(req, timeout, ctx, handlers)
         except urllib.error.URLError as last:
-            behind = getattr(last.reason, "localm_behind", None)
+            behind_reason: Any = last.reason
+            behind = getattr(behind_reason, "localm_behind", None)
             if behind is None:
                 raise
             from localm.wayout.proof import refused
-            raise urllib.error.URLError(refused(*behind, last.reason)) from last
+            way, host = behind
+            raise urllib.error.URLError(refused(way, host, behind_reason)) from last

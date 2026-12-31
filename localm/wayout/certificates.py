@@ -8,7 +8,6 @@ read at all.
 
 from __future__ import annotations
 
-import os
 import ssl
 import sys
 from typing import Any
@@ -31,9 +30,12 @@ def add_trusted_here(context: ssl.SSLContext) -> ssl.SSLContext:
             for der in _mac_trusted():
                 context.load_verify_locations(cadata=der)
         elif sys.platform != "win32":
-            listed = next((path for path in _LINUX_LISTS if os.path.isfile(path)), None)
-            if listed:
-                context.load_verify_locations(cafile=listed)
+            for path in _LINUX_LISTS:
+                try:
+                    context.load_verify_locations(cafile=path)
+                    break
+                except FileNotFoundError:
+                    continue
     except (OSError, ValueError, AttributeError) as exc:
         logger.warning("The certificates this computer trusts could not be read (%s: %s).",
                        type(exc).__name__, exc)
