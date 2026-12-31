@@ -1443,6 +1443,31 @@ class TestAKeyWithFoldersInACollectionWithOtherFiles:
             r = client.post("/api/rag/collections/kb/query", json={"query": "rocm gfx1030", "k": 5}, headers=hdr)
             assert r.status_code == 200 and len(r.json()["hits"]) == 1, r.text
 
+    def test_nothing_names_the_folder_other_files_lie_in(self, tmp_path, monkeypatch):
+        from localm import auth
+        from localm.plugins.coder.tools.rag import tool_rag_list_collections, tool_rag_search
+        granted, app, hdr = self._open(tmp_path, monkeypatch)
+        me = auth._hash_key(hdr["Authorization"].removeprefix("Bearer "))
+        with TestClient(app) as client:
+            outside, _doc = self._mixed(client, app, tmp_path)
+            Collection("kb").add_paths([outside, granted])
+            (outside / "doc.md").write_text("changed", encoding="utf-8")
+            base = "/api/rag/collections"
+            repair = client.post(f"{base}/kb/repair", json={}, headers=hdr)
+            job = _await_job(app, repair.json()["job_id"])
+            told = {
+                "list": client.get(base, headers=hdr).text,
+                "detail": client.get(f"{base}/kb", headers=hdr).text,
+                "search": client.post(f"{base}/kb/query", json={"query": "rocm pears", "k": 5}, headers=hdr).text,
+                "gone": client.get(f"{base}/kb/gone", headers=hdr).text,
+                "repair": client.get(f"/api/jobs/{job.id}/events", headers=hdr).text,
+                "coder list": tool_rag_list_collections(Path("."), _key=me).output,
+                "coder search": tool_rag_search(Path("."), "kb", "rocm pears", _key=me).output,
+            }
+        assert "doc.md" in told["detail"] and "doc.md" in told["search"] and "doc.md" in told["coder search"]
+        assert "skipping " in told["repair"]
+        assert {where: text for where, text in told.items() if tmp_path.name in text} == {}
+
     def test_it_adds_only_from_its_folders(self, tmp_path, monkeypatch):
         granted, app, hdr = self._open(tmp_path, monkeypatch)
         with TestClient(app) as client:

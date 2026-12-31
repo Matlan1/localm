@@ -428,6 +428,7 @@ def test_a_job_of_a_key_with_folders_reads_only_files_in_them(home, docs, tmp_pa
     now = {d["path"]: d for d in Collection("kb").docs()}
     assert {Path(p).name for p in now} - {Path(p).name for p in before} == {"more.txt"}
     assert now[str(gone.resolve())] == before[str(gone.resolve())]
+    assert tmp_path.name not in result["output"]
 
 
 def _jobs_app(home, monkeypatch):
