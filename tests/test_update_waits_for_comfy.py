@@ -2,6 +2,9 @@
 """An update of localm waits for another ComfyUI update or removal instead of giving up."""
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
 
 from localm import config as cfg
@@ -97,3 +100,51 @@ def test_the_update_window_shows_the_waiting_line():
     shown._loading, shown._last, shown._send = "", "", sent.append
     shown.say(LINE)
     assert sent == [{"say": LINE}]
+
+
+def _step(tmp_path, code: str, silence_s: float) -> tuple:
+    """``(exit status, last line, lines given to say)`` of a step that runs *code*."""
+    from localm.update_mechanism import steps_update
+    said: list = []
+    status, last = steps_update.run_child([sys.executable, "-c", code], cwd=tmp_path,
+                                          env=os.environ, say=said.append, silence_s=silence_s)
+    return status, last, said
+
+
+def test_a_step_that_hangs_is_still_ended_as_silent(tmp_path):
+    from localm.update_mechanism import steps_update
+    assert steps_update.SILENCE_S == 1800.0
+    status, last, said = _step(
+        tmp_path, "import time; print('Updating', flush=True); time.sleep(600)", 3.0)
+    assert status is None and "printed nothing for 3 s" in last
+    assert said == ["Updating"]
+
+
+def test_empty_lines_keep_a_step_alive_and_reach_nobody(tmp_path):
+    """What is not given to *say* reaches no window, terminal or log."""
+    beats = ("import time\n"
+             "for _ in range(60):\n"
+             "    print('', flush=True)\n"
+             "    time.sleep(0.1)\n"
+             "print('done', flush=True)")
+    assert _step(tmp_path, beats, 3.0) == (0, "done", ["done"])
+
+
+def test_a_preparing_that_does_not_wait_prints_no_empty_line(other, tmp_path, monkeypatch):
+    from localm import updater_components as uc
+    from localm.cli import update_prepare
+    from localm.media import managed_comfy_update as upd
+    from localm.update_mechanism import job, steps
+    other.release()
+    monkeypatch.setattr(upd, "prepare", lambda *a, **k: upd.Prepared("t", "p"))
+    monkeypatch.setattr(upd, "package_indexes", lambda: [])
+    monkeypatch.setattr(uc, "plan_comfy", lambda tree: {"update": True})
+    monkeypatch.setattr(mc, "why_managed_comfy_is_unsettled", lambda s: None)
+    monkeypatch.setattr(steps, "sweep", lambda f: None)
+    monkeypatch.setattr(job, "own_part", lambda *a: None)
+    monkeypatch.setattr(update_prepare, "_located", lambda r, f: "c")
+    said: list = []
+
+    update_prepare._prepare_comfyui(tmp_path, "u", {"label": "ComfyUI"}, said.append)
+
+    assert "" not in said and LINE not in said
