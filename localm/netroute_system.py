@@ -1,0 +1,417 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The proxy settings of the system, and what its proxy script answers for an address.
+
+Windows: WinHTTP. macOS: CFNetwork. Linux: libproxy (GNOME, KDE). All three through
+ctypes; the system fetches and evaluates the script. A script gets the scheme and the
+host, never the path of an address.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import functools
+import queue
+import re
+import sys
+import threading
+from typing import Any, Hashable, Optional
+
+from localm.netroute import DIRECT, Way, WayUnknown, parse_proxy
+
+#: The longest wait for a proxy script.
+LIMIT_S = 10.0
+
+
+def script_silent(address: str) -> WayUnknown:
+    return WayUnknown(f"The proxy script {address} that is set on this computer does not answer "
+                      "or cannot be read.")
+
+
+def _url_for(scheme: str, host: str, port: int) -> str:
+    name = f"[{host}]" if ":" in host else host
+    usual = {"http": 80, "https": 443}.get(scheme)
+    return f"{scheme}://{name}{'' if port == usual else f':{port}'}/"
+
+
+def _within_limit(call, script: str):
+    """What *call* returns, run in a thread of its own; WayUnknown after ``LIMIT_S``."""
+    answer: queue.Queue = queue.Queue()
+
+    def run():
+        try:
+            answer.put((call(), None))
+        except Exception as exc:                               # noqa: BLE001
+            answer.put((None, exc))
+
+    threading.Thread(target=run, name="proxy-script", daemon=True).start()
+    try:
+        found, failed = answer.get(timeout=LIMIT_S)
+    except queue.Empty:
+        raise script_silent(script) from None
+    if failed is not None:
+        raise failed
+    return found
+
+
+# --------------------------------------------------------------------------- #
+#  Windows                                                                    #
+# --------------------------------------------------------------------------- #
+
+def bypassed(host: str, port: int, scheme: str, entries: str) -> bool:
+    """True when *entries*, the exceptions of the Windows settings, name *host*:
+    ``<local>`` (a name without a dot), a pattern with ``*``, each also with a scheme in
+    front or a port behind."""
+    host = host.lower()
+    for entry in re.split(r"[;\s]+", entries.lower()):
+        if not entry:
+            continue
+        if entry == "<local>":
+            if "." not in host and ":" not in host:
+                return True
+            continue
+        wanted, _, rest = entry.rpartition("://")
+        if wanted and wanted != scheme:
+            continue
+        with_port = re.fullmatch(r"(\[[0-9a-f:.]+\]|[^:]+):(\d{1,5})", rest)
+        if with_port:
+            if int(with_port.group(2)) != port:
+                continue
+            rest = with_port.group(1)
+        if fnmatch.fnmatchcase(host, rest.strip("[]")):
+            return True
+    return False
+
+
+def fixed_proxy(text: str, scheme: str) -> Optional[Way]:
+    """The proxy the Windows settings name for *scheme*: ``host:port`` for all of them, or
+    ``http=host:port;https=host:port;socks=host:port``."""
+    named = dict(part.split("=", 1) for part in re.split(r"[;\s]+", text.strip()) if "=" in part)
+    if not named:
+        return parse_proxy(re.split(r"[;\s]+", text.strip())[0], "system")
+    if named.get(scheme):
+        return parse_proxy(named[scheme], "system")
+    if named.get("socks"):
+        value = named["socks"]
+        return parse_proxy(value if "://" in value else f"socks4://{value}", "system")
+    return None
+
+
+@functools.lru_cache(maxsize=1)
+def _winhttp() -> Any:
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Settings(c.Structure):
+        _fields_ = [("detect", w.BOOL), ("script", c.c_void_p), ("proxy", c.c_void_p),
+                    ("bypass", c.c_void_p)]
+
+    class Options(c.Structure):
+        _fields_ = [("flags", w.DWORD), ("detect", w.DWORD), ("script", w.LPCWSTR),
+                    ("reserved", c.c_void_p), ("reserved2", w.DWORD), ("logon", w.BOOL)]
+
+    class Entry(c.Structure):
+        _fields_ = [("proxy", w.BOOL), ("bypass", w.BOOL), ("scheme", c.c_int),
+                    ("name", w.LPWSTR), ("port", w.WORD)]
+
+    class Result(c.Structure):
+        _fields_ = [("count", w.DWORD), ("entries", c.POINTER(Entry))]
+
+    lib = c.WinDLL("winhttp", use_last_error=True)
+    lib.Settings, lib.Options, lib.Result = Settings, Options, Result
+    lib.Callback = c.WINFUNCTYPE(None, c.c_void_p, c.c_void_p, w.DWORD, c.c_void_p, w.DWORD)
+    lib.WinHttpGetIEProxyConfigForCurrentUser.argtypes = [c.POINTER(Settings)]
+    lib.WinHttpOpen.restype = c.c_void_p
+    lib.WinHttpOpen.argtypes = [w.LPCWSTR, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD]
+    lib.WinHttpSetTimeouts.argtypes = [c.c_void_p] + [c.c_int] * 4
+    lib.WinHttpSetStatusCallback.restype = c.c_void_p
+    lib.WinHttpSetStatusCallback.argtypes = [c.c_void_p, lib.Callback, w.DWORD, c.c_void_p]
+    lib.WinHttpCreateProxyResolver.argtypes = [c.c_void_p, c.POINTER(c.c_void_p)]
+    lib.WinHttpGetProxyForUrlEx.argtypes = [c.c_void_p, w.LPCWSTR, c.POINTER(Options), c.c_void_p]
+    lib.WinHttpGetProxyResult.argtypes = [c.c_void_p, c.POINTER(Result)]
+    lib.WinHttpFreeProxyResult.argtypes = [c.POINTER(Result)]
+    lib.WinHttpFreeProxyResult.restype = None
+    lib.WinHttpCloseHandle.argtypes = [c.c_void_p]
+    return lib
+
+
+def _windows_settings() -> Optional[tuple]:
+    import ctypes as c
+    lib = _winhttp()
+    found = lib.Settings()
+    if not lib.WinHttpGetIEProxyConfigForCurrentUser(c.byref(found)):
+        return None
+    free = c.WinDLL("kernel32").GlobalFree
+    free.argtypes, free.restype = [c.c_void_p], c.c_void_p
+
+    def text(pointer):
+        if not pointer:
+            return ""
+        try:
+            return c.wstring_at(pointer)
+        finally:
+            free(pointer)
+
+    script, proxy, bypass = (text(p) for p in (found.script, found.proxy, found.bypass))
+    return ("windows", script, proxy, bypass) if script or proxy else None
+
+
+_ERROR, _DONE = 0x00200000, 0x01000000
+_ASYNC, _NO_PROXY, _SCRIPT = 0x10000000, 1, 2
+_SOCKS, _PENDING = 3, 997
+
+
+def _windows_script(script: str, url: str) -> list:
+    import ctypes as c
+    lib = _winhttp()
+    done, failed = threading.Event(), []
+
+    def called(_handle, _context, status, info, _length):
+        if status == _ERROR:
+            failed.append(c.cast(info, c.POINTER(c.c_size_t * 2)).contents[1] & 0xFFFFFFFF)
+        done.set()
+
+    session = lib.WinHttpOpen("LocaLM", _NO_PROXY, None, None, _ASYNC)
+    if not session:
+        raise script_silent(script)
+    resolver, keep = c.c_void_p(), lib.Callback(called)
+    try:
+        lib.WinHttpSetTimeouts(session, *[int(LIMIT_S * 1000)] * 4)
+        lib.WinHttpSetStatusCallback(session, keep, _ERROR | _DONE, None)
+        if lib.WinHttpCreateProxyResolver(session, c.byref(resolver)):
+            raise script_silent(script)
+        options = lib.Options(_SCRIPT, 0, script, None, 0, False)
+        code = lib.WinHttpGetProxyForUrlEx(resolver, url, c.byref(options), None)
+        if code not in (0, _PENDING) or not done.wait(LIMIT_S) or failed:
+            raise script_silent(script)
+        result = lib.Result()
+        if lib.WinHttpGetProxyResult(resolver, c.byref(result)):
+            raise script_silent(script)
+        try:
+            found = []
+            for entry in result.entries[:result.count]:
+                if entry.proxy and entry.name:
+                    found.append(Way("socks4" if entry.scheme == _SOCKS else "http", entry.name,
+                                     entry.port or (1080 if entry.scheme == _SOCKS else 80),
+                                     source="script"))
+                elif not entry.proxy:
+                    found.append(DIRECT)
+            return found
+        finally:
+            lib.WinHttpFreeProxyResult(c.byref(result))
+    finally:
+        if resolver:
+            lib.WinHttpSetStatusCallback(resolver, lib.Callback(), 0, None)
+            lib.WinHttpCloseHandle(resolver)
+        lib.WinHttpCloseHandle(session)
+
+
+def _windows_ways(settings: tuple, scheme: str, host: str, port: int) -> list:
+    _, script, proxy, bypass = settings
+    if script:
+        try:
+            return _usable(_windows_script(script, _url_for(scheme, host, port)), script)
+        except WayUnknown:
+            if not proxy:
+                raise
+    if bypassed(host, port, scheme, bypass):
+        return [DIRECT]
+    way = fixed_proxy(proxy, scheme)
+    return [way] if way else [DIRECT]
+
+
+def _usable(found: list, script: str) -> list:
+    """*found*, the answer of *script*; WayUnknown when nothing in it can be used."""
+    if not found:
+        raise WayUnknown(f"The proxy script {script} names a way for this address that this "
+                         "computer does not hand on to LocaLM.")
+    return found
+
+
+# --------------------------------------------------------------------------- #
+#  macOS                                                                      #
+# --------------------------------------------------------------------------- #
+
+_UTF8 = 0x08000100
+_CF_INT = 9
+
+
+@functools.lru_cache(maxsize=1)
+def _cfnetwork() -> Any:
+    import ctypes as c
+
+    class Mac:
+        pass
+
+    mac = Mac()
+    p = c.c_void_p
+    root = "/System/Library/Frameworks/"
+    core = c.CDLL(root + "CoreFoundation.framework/CoreFoundation")
+    net = c.CDLL(root + "CFNetwork.framework/CFNetwork")
+
+    class Context(c.Structure):
+        _fields_ = [("version", c.c_long), ("info", p), ("retain", p), ("release", p), ("describe", p)]
+
+    mac.Context, mac.Callback = Context, c.CFUNCTYPE(None, p, p, p)
+    for lib, name, result, *arguments in (
+            (core, "CFStringCreateWithCString", p, p, c.c_char_p, c.c_uint32),
+            (core, "CFStringGetCString", c.c_bool, p, c.c_char_p, c.c_long, c.c_uint32),
+            (core, "CFURLCreateWithString", p, p, p, p), (core, "CFURLGetString", p, p),
+            (core, "CFNumberGetValue", c.c_bool, p, c.c_int, p), (core, "CFRelease", None, p),
+            (core, "CFArrayGetCount", c.c_long, p), (core, "CFArrayGetValueAtIndex", p, p, c.c_long),
+            (core, "CFDictionaryGetValue", p, p, p), (core, "CFRunLoopGetCurrent", p),
+            (core, "CFRunLoopAddSource", None, p, p, p), (core, "CFRunLoopStop", None, p),
+            (core, "CFRunLoopRunInMode", c.c_int32, p, c.c_double, c.c_bool),
+            (net, "CFNetworkCopySystemProxySettings", p),
+            (net, "CFNetworkCopyProxiesForURL", p, p, p),
+            (net, "CFNetworkExecuteProxyAutoConfigurationURL", p, p, p, mac.Callback,
+             c.POINTER(Context))):
+        function = getattr(lib, name)
+        function.restype, function.argtypes = result, arguments
+        setattr(mac, name, function)
+    mac.key = lambda name: p.in_dll(net, name).value
+    return mac
+
+
+def _mac_text(mac: Any, string) -> str:
+    import ctypes as c
+    if not string:
+        return ""
+    buffer = c.create_string_buffer(4096)
+    return buffer.value.decode("utf-8", "replace") if mac.CFStringGetCString(
+        string, buffer, 4096, _UTF8) else ""
+
+
+_MAC_KINDS = {"kCFProxyTypeHTTP": "http", "kCFProxyTypeHTTPS": "http", "kCFProxyTypeSOCKS": "socks5"}
+
+
+def _mac_entries(mac: Any, array) -> list:
+    """``(type, host, port, script)`` of each entry of the CFArray *array*."""
+    import ctypes as c
+    entries = []
+    for index in range(mac.CFArrayGetCount(array)):
+        entry = mac.CFArrayGetValueAtIndex(array, index)
+        kind = _mac_text(mac, mac.CFDictionaryGetValue(entry, mac.key("kCFProxyTypeKey")))
+        number = mac.CFDictionaryGetValue(entry, mac.key("kCFProxyPortNumberKey"))
+        port = c.c_int(0)
+        if number:
+            mac.CFNumberGetValue(number, _CF_INT, c.byref(port))
+        script = (mac.CFDictionaryGetValue(entry, mac.key("kCFProxyAutoConfigurationURLKey"))
+                  if kind == "kCFProxyTypeAutoConfigurationURL" else None)
+        entries.append((kind, _mac_text(mac, mac.CFDictionaryGetValue(
+            entry, mac.key("kCFProxyHostNameKey"))), port.value, script))
+    return entries
+
+
+def _mac_ways(url: str) -> list:
+    import ctypes as c
+    mac = _cfnetwork()
+    owned = []
+
+    def own(reference):
+        if reference:
+            owned.append(reference)
+        return reference
+
+    def as_ways(entries, source):
+        found = []
+        for kind, host, port, _script in entries:
+            if kind in _MAC_KINDS and host:
+                found.append(Way(_MAC_KINDS[kind], host, port or 80, source=source))
+            elif kind == "kCFProxyTypeNone":
+                found.append(DIRECT)
+        return found
+
+    try:
+        text = own(mac.CFStringCreateWithCString(None, url.encode(), _UTF8))
+        address = own(mac.CFURLCreateWithString(None, text, None))
+        settings = own(mac.CFNetworkCopySystemProxySettings())
+        listed = own(mac.CFNetworkCopyProxiesForURL(address, settings)) if address and settings else None
+        if not listed:
+            return [DIRECT]
+        entries = _mac_entries(mac, listed)
+        script = next((entry[3] for entry in entries if entry[3]), None)
+        if script is None:
+            return as_ways(entries, "system") or [DIRECT]
+        name = _mac_text(mac, mac.CFURLGetString(script))
+        answers: list = []
+
+        def called(_info, array, _error):
+            answers.append(as_ways(_mac_entries(mac, array), "script") if array else None)
+            mac.CFRunLoopStop(mac.CFRunLoopGetCurrent())
+
+        keep, context = mac.Callback(called), mac.Context()
+        source = own(mac.CFNetworkExecuteProxyAutoConfigurationURL(script, address, keep, c.byref(context)))
+        mode = own(mac.CFStringCreateWithCString(None, b"localm.proxy-script", _UTF8))
+        if not source:
+            raise script_silent(name)
+        mac.CFRunLoopAddSource(mac.CFRunLoopGetCurrent(), source, mode)
+        mac.CFRunLoopRunInMode(mode, LIMIT_S, False)
+        if not answers or answers[0] is None:
+            raise script_silent(name)
+        return _usable(answers[0], name)
+    finally:
+        for reference in reversed(owned):
+            mac.CFRelease(reference)
+
+
+# --------------------------------------------------------------------------- #
+#  Linux                                                                      #
+# --------------------------------------------------------------------------- #
+
+@functools.lru_cache(maxsize=1)
+def _libproxy() -> Any:
+    """``(library, factory)`` of libproxy, None where it is not installed."""
+    import ctypes as c
+    try:
+        lib = c.CDLL("libproxy.so.1")
+    except OSError:
+        return None
+    lib.px_proxy_factory_new.restype = c.c_void_p
+    lib.px_proxy_factory_get_proxies.restype = c.POINTER(c.c_char_p)
+    lib.px_proxy_factory_get_proxies.argtypes = [c.c_void_p, c.c_char_p]
+    factory = lib.px_proxy_factory_new()
+    return (lib, factory) if factory else None
+
+
+_libproxy_lock = threading.Lock()
+
+
+def _linux_ways(url: str) -> list:
+    with _libproxy_lock:
+        loaded = _libproxy()
+        if loaded is None:
+            return [DIRECT]
+        lib, factory = loaded
+        answer = lib.px_proxy_factory_get_proxies(factory, url.encode())
+        texts, index = [], 0
+        while answer and answer[index]:
+            texts.append(answer[index].decode("utf-8", "replace"))
+            index += 1
+        if answer and hasattr(lib, "px_proxy_factory_free_proxies"):
+            lib.px_proxy_factory_free_proxies.argtypes = [type(answer)]
+            lib.px_proxy_factory_free_proxies.restype = None
+            lib.px_proxy_factory_free_proxies(answer)
+    found = [DIRECT if text.startswith("direct://") else parse_proxy(text, "system") for text in texts]
+    return [way for way in found if way] or [DIRECT]
+
+
+# --------------------------------------------------------------------------- #
+
+def settings() -> Optional[Hashable]:
+    """What the system has set, as a value that changes with it; None when nothing is set
+    that names a proxy. On macOS and Linux only the answer for an address tells."""
+    if sys.platform == "win32":
+        return _windows_settings()
+    if sys.platform == "darwin":
+        return ("macos",)
+    return ("linux",) if _libproxy() is not None else None
+
+
+def ways(found: Any, scheme: str, host: str, port: int) -> list:
+    """The ways the *found* settings (:func:`settings`) give for an address. Raises
+    WayUnknown when they name a script that cannot be used."""
+    if found[0] == "windows":
+        return _windows_ways(found, scheme, host, port)
+    url = _url_for(scheme, host, port)
+    ask = _mac_ways if found[0] == "macos" else _linux_ways
+    return _within_limit(lambda: ask(url), "")
