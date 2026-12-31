@@ -1413,7 +1413,7 @@ def _recent_sessions_text(max_chars: int = 8000, whose: str = "") -> str:
         if stop:
             break
         try:
-            raw = f.read_text(encoding="utf-8")
+            raw = f.read_text(encoding="utf-8", errors="replace")
         except OSError as e:
             from localm.debuglog import logger
             logger.debug("memory consolidation: skipping unreadable session %s: %s",
@@ -1800,7 +1800,7 @@ def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False,
     stripped so a summary never ingests scratchpad. Empty when the file has no usable turns. *by_itself* leaves out what
     was said while the memory did not learn by itself, and the replies to it."""
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         from localm.debuglog import logger
         logger.debug("memory consolidation: unreadable session %s skipped "

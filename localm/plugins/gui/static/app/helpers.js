@@ -9,7 +9,7 @@
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
 import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
-import { isProgress, pageText } from "./remedies.js";
+import { isProgress, pageText, setReads } from "./remedies.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -229,6 +229,7 @@ export async function refreshCsrf() {
     if (!r.ok) return "";
     const j = await r.json();
     window.__LOCALM_CSRF__ = (j && j.csrf) || "";
+    if (j && j.core) setReads(j.core);
     if (j && typeof j.required === "boolean") window.__LOCALM_AUTH_REQUIRED__ = j.required;
     return window.__LOCALM_CSRF__;
   } catch {

@@ -146,6 +146,28 @@ test("a job the coder set up waits for the user and names its folder", async () 
   assert.doesNotMatch(own.textContent, /waits for you|Set up by the coder/);
 });
 
+test("every job shows its own text, and a coder job what it may do", async () => {
+  const long = "Look at <b>all</b> the tests\n\nand say what fails";
+  const { win } = makeEnv({ jobs: [
+    { ...JOB, id: "a", task_kind: "coder", prompt: long, may: { programs: true, asks: ["run_tests"] } },
+    { ...JOB, id: "b", task_kind: "coder", prompt: "p", by_coder: true, cwd: "D:\\shop", may: { programs: false, asks: [] } },
+    { ...JOB, id: "c", task_kind: "chat", prompt: "The news" },
+    { ...JOB, id: "d", task_kind: "rag", collection: "papers", prompt: "" }] });
+  win.jobRightsText = (may) => `may ${JSON.stringify(may)}`;
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  const cells = [...win.document.querySelectorAll("#view-jobs tbody td.grow-cell")];
+  const task = cells[0].querySelector(".sched-task");
+  assert.equal(task.textContent, "Look at <b>all</b> the tests and say what fails");
+  assert.equal(task.title, long);
+  assert.match(cells[0].textContent, /may \{"programs":true,"asks":\["run_tests"\]\}/);
+  assert.match(cells[1].textContent, /Set up by the coder in D:\\shoppmay \{"programs":false/);
+  assert.equal(cells[2].textContent, "chatThe news");
+  assert.equal(cells[3].querySelector(".sched-task"), null);
+});
+
 test("a job that may use the web says so", async () => {
   const { win } = makeEnv({ jobs: [{ ...JOB, id: "a", allow_web: true }, { ...JOB, id: "b", allow_web: false }] });
   const mod = await importJobs();

@@ -142,19 +142,21 @@ class ToolResult:
     def to_xml(self, tool_name: str):
         """The ``<tool_result>`` frame for this result.
 
-        When ``output`` carries untrusted character ranges, the frame is built
-        with ``compose()`` so those ranges survive into the returned text,
-        shifted past the opening tag. Output with no ranges returns the plain
-        string this has always returned.
+        The output is content for the model, in which ``<think>`` or
+        ``<|im_end|>`` is a word like any other (``textguard.as_text``). When it
+        has such ranges, its own or those, the frame is built with ``compose()``
+        so they survive into the returned text, shifted past the opening tag.
+        Output without any returns a plain string.
         """
         status = "ok" if self.ok else "error"
         trunc  = ' truncated="true"' if self.truncated else ""
         head = f'<tool_result name="{tool_name}" status="{status}"{trunc}>\n'
         tail = "\n</tool_result>"
-        from localm.textguard import compose, untrusted_spans_of
-        if untrusted_spans_of(self.output):
-            return compose(head, self.output, tail)
-        return f"{head}{self.output}{tail}"
+        from localm.textguard import as_text, compose, untrusted_spans_of
+        output = as_text(self.output)
+        if untrusted_spans_of(output):
+            return compose(head, output, tail)
+        return f"{head}{output}{tail}"
 
 
 _WRITTEN_BYTE = re.compile(r"\\x([89a-f][0-9a-f])")

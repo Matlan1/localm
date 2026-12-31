@@ -325,7 +325,7 @@ def test_create_backend_reads_the_setting(tmp_path):
     from localm.inference import engine
     f = tmp_path / "m.gguf"
     f.write_bytes(b"GGUF" + b"\0" * 64)
-    with patch.object(engine, "load_config", return_value=dict(DEFAULT_CONFIG, cpu_threads=5)):
+    with patch("localm.config.load_config", return_value=dict(DEFAULT_CONFIG, cpu_threads=5)):
         assert engine.create_backend(str(f)).cpu_threads == 5
 
 

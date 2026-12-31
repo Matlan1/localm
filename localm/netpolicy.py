@@ -1155,11 +1155,17 @@ def safe_fetch_bytes(
     raised when fewer than ``STALL_MIN_BYTES`` of the body arrive in
     ``STALL_WINDOW_S``; the body is read as with *total_timeout*.
 
+    With *stall* or *total_timeout*, each hop's response headers have
+    ``STALL_WINDOW_S``, or the time left when that is less, from the request
+    sent: ``netpin.HeadStalled``, or ``ReadBudgetExceeded`` when the time left
+    ran out.
+
     Raises NetworkPolicyError (policy refusal) or requests exceptions.
     """
     import time
 
-    from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled
+    from localm.netpin import (_CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled,
+                               head_limit, head_too_slow)
 
     deadline = (time.monotonic() + total_timeout
                 if total_timeout is not None else None)
@@ -1173,6 +1179,7 @@ def safe_fetch_bytes(
         hop_headers = (extra_headers if original_origin is not None
                        and _origin(current) == original_origin else None)
         hop_timeout = timeout
+        head_seconds = STALL_WINDOW_S if stall else None
         fixed_headers = {"User-Agent": _USER_AGENT, "Host": _host_header(parsed)}
         if deadline is not None:
             left = deadline - time.monotonic()
@@ -1180,19 +1187,33 @@ def safe_fetch_bytes(
                 raise ReadBudgetExceeded(total_timeout, url)
             hop_timeout = (min(timeout, left / _CONNECT_BUDGET_FACTOR),
                            min(timeout, left))
+            head_seconds = left if head_seconds is None else min(head_seconds, left)
         if per_read:
             fixed_headers["Accept-Encoding"] = PER_READ_ACCEPT_ENCODING
         # Pin the socket to the just-validated IP for this hop; each redirect
         # target is independently re-checked and re-pinned.
         with _session_for(current) as session:
+            # requests reads a redirect's whole body to prepare the next request,
+            # which this loop makes itself.
+            session.get_redirect_target = lambda resp: None
             check_cancelled(cancelled)
-            resp = session.get(
-                current,
-                timeout=hop_timeout,
-                stream=True,
-                allow_redirects=False,
-                headers={**(hop_headers or {}), **fixed_headers},
-            )
+            with head_limit(head_seconds) as head:
+                try:
+                    resp = session.get(
+                        current,
+                        timeout=hop_timeout,
+                        stream=True,
+                        allow_redirects=False,
+                        headers={**(hop_headers or {}), **fixed_headers},
+                    )
+                except Exception as e:
+                    if head is None or not head.passed:
+                        raise
+                    raise head_too_slow(head.seconds, STALL_WINDOW_S if stall else None, total_timeout, url) from e
+            if head is not None and head.passed:
+                # The shut connection can also read as headers that ended early.
+                resp.close()
+                raise head_too_slow(head.seconds, STALL_WINDOW_S if stall else None, total_timeout, url)
             try:
                 if resp.is_redirect or resp.is_permanent_redirect:
                     location = resp.headers.get("Location", "")

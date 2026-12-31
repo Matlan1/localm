@@ -421,3 +421,47 @@ def test_script_url_fields_allowed_in_open_mode(client):
     # token guard), so caller_scopes is None and the admin check does not block.
     r = client.post("/v1/tts/config", json={"library": "vendor/kokoro.min.js"})
     assert r.status_code == 200, r.text
+
+
+def test_the_config_routes_keep_owner_only_plugin_values_from_other_keys(env):
+    """GET /v1/config, its schema and the PATCH echo give a key that is not the
+    owner's no owner-only or secret plugin value and no block nothing describes."""
+    from localm import auth, scopes
+    from localm.config import update_config
+    from localm.inference.http_server import create_app
+    from localm.plugins.contract import PluginSettingField
+    from localm.settings_schema import Widget
+
+    auth.set_api_key("owner-secret-key-plugins-1")
+    other = auth.create_key("other", [scopes.CONFIG_READ, scopes.CONFIG_WRITE],
+                            allow_privileged=True)["key"]
+    update_config(lambda c: c.__setitem__("plugins", {
+        "tts": {"voice": "am_onyx", "library": "D:/mine/lib.js", "wasm_paths": "D:/mine/wasm/"},
+        "added": {"colour": "blue", "folder": "D:/mine/folder", "token": "s3cret", "left": "D:/mine/left"},
+        "unloaded": {"folder": "D:/mine/unloaded"},
+    }))
+    app = create_app(None)
+
+    class Manager:
+        def get_all_plugin_settings(self):
+            return [{"plugin": "added", "label": "Added", "fields": [
+                PluginSettingField("colour", Widget.TEXT, "Colour"),
+                PluginSettingField("folder", Widget.TEXT, "Folder", admin_only=True),
+                PluginSettingField("token", Widget.SECRET, "Token")]}]
+
+    app.state.plugin_manager = Manager()
+    client = TestClient(app)
+    hdr = {"Authorization": f"Bearer {other}"}
+
+    told = [client.get("/v1/config", headers=hdr),
+            client.get("/v1/config/schema", headers=hdr),
+            client.patch("/v1/config", json={"language": "en"}, headers=hdr)]
+    for response in told:
+        assert response.status_code == 200, response.text
+        assert "D:/mine" not in response.text and "s3cret" not in response.text, response.text
+    for response in (told[0], told[2]):
+        assert response.json()["plugins"] == {"tts": {"voice": "am_onyx"}, "added": {"colour": "blue"}}
+
+    owner = client.get("/v1/config", headers={"Authorization": "Bearer owner-secret-key-plugins-1"})
+    assert owner.json()["plugins"]["tts"]["library"] == "D:/mine/lib.js"
+    assert owner.json()["plugins"]["added"]["folder"] == "D:/mine/folder"

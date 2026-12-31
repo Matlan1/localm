@@ -456,6 +456,11 @@ def llama_model_n_layer(model: ctypes.c_void_p) -> int:
     return _bind("llama_model_n_layer", ctypes.c_int32, LlamaModel)(model)
 
 
+def llama_model_n_swa(model: ctypes.c_void_p) -> int:
+    """Tokens in the sliding attention window of the model, 0 without one."""
+    return _bind("llama_model_n_swa", ctypes.c_int32, LlamaModel)(model)
+
+
 def has_model_meta_api() -> bool:
     """True when this llama.dll exports the GGUF metadata reader, so a caller can
     ask what a model DECLARES about itself (e.g. its trained pooling type) before
@@ -1617,6 +1622,22 @@ def llama_memory_seq_rm(
         ctypes.c_int32,   # llama_pos p1
     )
     return bool(fn(mem, seq_id, p0, p1))
+
+
+def has_window_api() -> bool:
+    """True when this llama.cpp build exports ``llama_model_n_swa`` and
+    ``llama_memory_seq_pos_min``."""
+    lib = load_lib()
+    return all(hasattr(lib, fn)
+               for fn in ("llama_model_n_swa", "llama_memory_seq_pos_min"))
+
+
+def llama_memory_seq_pos_min(mem: ctypes.c_void_p, seq_id: int) -> int:
+    """The smallest position from which on the cache holds every position of
+    *seq_id*, -1 for an empty sequence. With a sliding window this is the
+    window's cache."""
+    return int(_bind("llama_memory_seq_pos_min", ctypes.c_int32,
+                     LlamaMemory, ctypes.c_int32)(mem, seq_id))
 
 
 # llama_state_seq_flags: only the parts of a sequence's state that cannot be

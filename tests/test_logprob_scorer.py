@@ -305,7 +305,7 @@ def test_the_engine_passes_logprobs_only_when_asked():
     engine._backend = backend
     cfg = {"max_tokens": 5, "temperature": 0.7, "top_p": 0.9, "top_k": 40,
            "repeat_penalty": 1.1}
-    with patch("localm.inference.engine.load_config", return_value=cfg):
+    with patch("localm.config.load_config", return_value=cfg):
         list(engine.chat_stream([{"role": "user", "content": "hi"}]))
         assert not {"logprobs", "on_logprobs"} & set(backend.chat_stream.call_args.kwargs)
         sink = []

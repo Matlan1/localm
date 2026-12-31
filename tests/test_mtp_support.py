@@ -1414,7 +1414,7 @@ def test_create_backend_mtp_override_beats_the_config_key(
 
     cfg = dict(DEFAULT_CONFIG)
     cfg["mtp_enabled"] = cfg_value
-    with patch.object(engine_mod, "load_config", return_value=cfg), \
+    with patch("localm.config.load_config", return_value=cfg), \
          patch("localm.inference.backends.gguf.GgufBackend", _FakeBackend):
         engine_mod.create_backend("model.gguf", mtp_enabled=override)
 
@@ -1998,7 +1998,7 @@ def test_the_draft_count_reaches_the_native_instance(tmp_path):
     from localm.inference.engine import create_backend
     model = tmp_path / "m.gguf"
     model.write_bytes(b"GGUF")
-    with patch("localm.inference.engine.load_config",
+    with patch("localm.config.load_config",
                return_value={**DEFAULT_CONFIG, "mtp_draft_tokens": 3}):
         backend = create_backend(str(model))
     assert backend.mtp_draft_tokens == 3

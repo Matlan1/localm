@@ -400,7 +400,8 @@ def register(app: FastAPI, ctx) -> None:
         and can refresh it after a server restart rotated the secret. A session that
         arrived under a cookie name of an older build, or of the other scheme, is
         moved to this install's own name.
-        *session_mode* is the mode a chat from this caller, sent with these same
+        *core* is what a signed-in caller may open (``scopes.core_reads``), absent for
+        any other. *session_mode* is the mode a chat from this caller, sent with these same
         headers, is recorded under (another localm instance reads it before
         forwarding a chat here)."""
         from localm.auth import (any_key_configured, locked_by_unreadable_config,
@@ -418,6 +419,8 @@ def register(app: FastAPI, ctx) -> None:
                 held, csrf = None, ""
             return {"authed": held is not None,
                     "scopes": sorted(held) if held else [],
+                    **({"core": scopes.core_reads(lambda s: scopes.grants(held, s))}
+                       if held is not None else {}),
                     "required": configured or require_auth_enabled(),
                     "config_unreadable": locked_by_unreadable_config(),
                     "csrf": csrf,

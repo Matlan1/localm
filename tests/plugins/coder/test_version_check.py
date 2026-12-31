@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -375,3 +376,99 @@ def test_a_macro_of_the_compile_command_that_names_a_share_stops_the_check(tmp_p
     note = versioncheck.version_note("cpp", tmp_path / "a.cpp", "#include H\n", ctx)
 
     assert not calls and "(\\\\localhost\\no-such-share)" in note, note
+
+
+@pytest.mark.parametrize("source", [
+    '#define H "near.h"\n#include H\n',
+    "#define H <far.h>\n#include H\n",
+    '#define H "near.h"\n#include/**/H\n',
+    '#include "names.h"\n#include NEAR\n',
+    "#define S(x) <x>\n#include S(\\\\host\\share\\x.h)\n",
+    "#define S(x) <x>\n#define P \\\\host\\share\\x.h\n#include S(P)\n",
+    "#define S(x) #x\n#include S(near.h)\n",
+])
+def test_an_include_that_a_macro_names_is_followed_to_another_computer(tmp_path, source):
+    (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    (tmp_path / "names.h").write_text('#define NEAR "near.h"\n', encoding="utf-8")
+    (tmp_path / "inc").mkdir()
+    (tmp_path / "inc" / "far.h").write_text('#include <\\\\host\\share\\x.h>\n', encoding="utf-8")
+
+    assert versioncheck._shares_reached([source], tmp_path, [tmp_path / "inc"], tmp_path, True)
+
+
+def test_strings_of_macros_beside_a_macro_include_do_not_stop_the_check(tmp_path):
+    (tmp_path / "near.h").write_text('#define SEP "\\\\"\n#define SLASHES "//"\n#define TEXT "a b?*"\n', encoding="utf-8")
+    source = ('#define H "near.h"\n#include H\n#define PATH "C:\\\\dir\\\\x"\n'
+              '#define ASK "\\\\\\\\host\\\\share is typed like this"\n#define CONFIG_H <cfg/absent.h>\n#include CONFIG_H\n')
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+
+
+def test_ordinary_strings_of_macros_are_not_taken_for_files(tmp_path, monkeypatch):
+    (tmp_path / "near.h").write_text('#define LOG "NUL"\n#define FMT "z: %d"\n#define WHERE "see http://x/y.h"\n', encoding="utf-8")
+    (tmp_path / "broken.txt").write_text('R"(', encoding="utf-8")
+    (tmp_path / "table.dat").write_bytes(b'#include "//host/share/x.h"\n' + b"0" * 2_100_000)
+    source = ('#define H "near.h"\n#include H\n#define NOTE "broken.txt"\n#define DATA "table.dat"\n'
+              '#define DIR C:\\\\Windows\\\\x\n#include CONFIG\n')
+    asked = []
+    followed = versioncheck.follow_links
+    monkeypatch.setattr(versioncheck, "follow_links", lambda path, *rest: asked.append(os.path.basename(path)) or followed(path, *rest))
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+    assert not {"NUL", "z: %d"} & set(asked)
+
+
+def test_a_header_that_a_macro_names_is_read_whatever_its_size(tmp_path):
+    (tmp_path / "big.h").write_bytes(b'#include "//host/share/x.h"\n' + b"//" + b"0" * 2_100_000)
+
+    assert versioncheck._shares_reached(['#define H "big.h"\n#include H\n'], tmp_path, [], tmp_path, True)
+
+
+def test_an_unclosed_literal_is_read_once():
+    line = '#define X "' + '\\"' * 40_000 + "\n"
+    began = time.perf_counter()
+
+    assert versioncheck._included(line, True) is not None
+
+    assert time.perf_counter() - began < 5
+
+
+@pytest.mark.parametrize("name, value", [("noext", '"noext"'), ("leak.dat", '"leak.dat"'), ("impl.c", '"impl.c"'),
+                                         ("leak.txt", "<leak.txt>")])
+def test_whatever_a_macro_include_names_is_followed(tmp_path, name, value):
+    (tmp_path / name).write_bytes(b'#include "//host/share/x.h"\n//' + b"0" * 2_100_000)
+    source = f"#define A B\n#define B {value}\n#include A\n"
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True)
+
+
+def test_a_header_a_macro_names_whose_content_cannot_be_told_stops_the_check(tmp_path):
+    (tmp_path / "leaky.h").write_text('_Pragma("GCC dependency \\"//host/share/x\\"")\n', encoding="utf-8")
+
+    assert versioncheck._shares_reached(['#define H "leaky.h"\n#include H\n'], tmp_path, [], tmp_path, True) is None
+
+
+@pytest.mark.parametrize("source", [
+    "#define S(x) <x>\n#include S(\\/host\\share\\x.h)\n",
+    "#define S(x) <x>\n#define P /\\host\\share\\x.h\n#include S(P)\n",
+    "#define STR(x) #x\n#define H STR(near.h)\n#include H\n",
+    "#define ID(x) x\n#include ID(\"near.h\")\n",
+    "#define ID(x) x\n#include ID(<near.h>)\n",
+    "#define FIRST(a,b) #a\n#include FIRST(near.h,1)\n",
+    "#define $H \"near.h\"\n#include $H\n",
+    "#define STR(x) #x\n#include STR(noext)\n",
+    "#define SECOND(a,b) <b>\n#include SECOND(1'0, \\\\host\\share\\x.h)\n",
+])
+def test_more_shapes_of_a_macro_include_are_followed(tmp_path, source):
+    for name in ("near.h", "noext"):
+        (tmp_path / name).write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True)
+
+
+@pytest.mark.parametrize("flags", [["-DH=near.h"], ["-D", "H=near.h"]])
+def test_a_macro_of_the_compile_command_is_followed(tmp_path, flags):
+    (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    source = "#define STR(x) #x\n#define XSTR(x) STR(x)\n#include XSTR(H)\n"
+
+    assert versioncheck._shares_reached([source, versioncheck._compile_macros(flags)], tmp_path, [], tmp_path, True)

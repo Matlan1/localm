@@ -235,10 +235,10 @@ def test_a_default_export_says_so():
 # --- lines and names --------------------------------------------------------
 
 @pytest.mark.parametrize("text, line", [
-    ("a = 1\n\x0cb = 2\ntotal(1)\n", 4), ("\ufeffa = 1\r\ntotal(1)\r\n", 2),
-    (b"s = '\xe4\xf6'\ntotal(1)  # \xff\n", 2), ("a = 1\u2028b = 2\ntotal(1)\n", 3)])
+    ("a = 1\n\x0cb = 2\ntotal(1)\n", 3), ("\ufeffa = 1\r\ntotal(1)\r\n", 2),
+    (b"s = '\xe4\xf6'\ntotal(1)  # \xff\n", 2), ("a = 1\u2028b = 2\ntotal(1)\n", 2)])
 def test_a_line_has_the_number_read_file_gives_it(text, line):
-    shown = (text.encode("utf-8") if isinstance(text, str) else text).decode("utf-8", "replace").splitlines()
+    shown = (text.encode("utf-8") if isinstance(text, str) else text).decode("utf-8", "replace").split("\n")
     assert _kinds(_find(text, ".py")) == [(line, "called")] and "total(1)" in shown[line - 1]
 
 

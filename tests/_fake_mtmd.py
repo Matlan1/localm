@@ -246,6 +246,9 @@ class FakeLlamaApi:
     def llama_model_rope_type(self, model):
         return 8 if self.mrope else 0
 
+    def has_window_api(self):
+        return False
+
     def llama_memory_seq_rm(self, mem, seq_id, p0, p1):
         self.seq_rm_calls.append(p0)
         if not self.seq_rm_ok:

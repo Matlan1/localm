@@ -1509,24 +1509,30 @@ _RE_BARE_KEY = re.compile(r"([{,]\s{0,200})([A-Za-z_]\w{0,64})(?=\s{0,40}:)")
 _RE_LINE_PREFIX = re.compile(
     r"^[ \t]*(?:(?:[^\s{}\"']{1,200}[:-])?\d{1,7}[ \t]*[:|\t-]?[ \t]?|[+\-][ \t]?"
     r"|[>#|*]{1,6}[ \t]?|//+[ \t]?)", re.MULTILINE)
+# The line number of a read or a search of LocaLM's own, and the sign a search puts before it.
+_RE_SHOWN_NUMBER = re.compile(r"^(?:\u2192 )? *\d{1,7}(?:\t|: )", re.MULTILINE)
 _MAX_STANDING_CALLS = 200
 # Characters looked at to find the objects around the names in one text.
 _MAX_STANDING_SCAN = 1_000_000
 
 
 def _readings_of(text: str) -> list[str]:
-    """*text* as it is and as it reads without line prefixes, string escapes,
-    HTML escapes and a model's own call markers (Kimi and harmony call
-    headers written as call objects, ``textnorm.call_headers_as_objects``)."""
-    readings = [text]
-    if "<|" in text:
-        from localm.textnorm import call_headers_as_objects
-        objects = call_headers_as_objects(text)
-        if objects != text:
-            readings.append(objects)
-    plain = _RE_LINE_PREFIX.sub("", text)
-    if plain != text:
-        readings.append(plain)
+    """*text* as it is and as it reads without the line numbers LocaLM shows,
+    each of the two also without line prefixes, string escapes, HTML escapes
+    and a model's own call markers (Kimi and harmony call headers written as
+    call objects, ``textnorm.call_headers_as_objects``)."""
+    readings = []
+    for one in dict.fromkeys((_RE_SHOWN_NUMBER.sub("", text), text)):
+        readings.append(one)
+        if "<|" in one:
+            from localm.textnorm import call_headers_as_objects
+            objects = call_headers_as_objects(one)
+            if objects != one:
+                readings.append(objects)
+        plain = _RE_LINE_PREFIX.sub("", one)
+        if plain != one:
+            readings.append(plain)
+    readings = list(dict.fromkeys(readings))
     if "&quot;" in text or "&#" in text:
         import html
         readings += [html.unescape(r) for r in list(readings)]

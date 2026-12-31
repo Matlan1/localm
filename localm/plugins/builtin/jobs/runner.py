@@ -1059,6 +1059,25 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
 #  coder (best-effort)                                                         #
 # --------------------------------------------------------------------------- #
 
+def shell_authorized(job: Job) -> tuple[bool, bool]:
+    """``(may, by_owner_key)``: whether *job*'s authorization for programs holds now
+    (:func:`_shell_still_authorized` says how), and whether that was just shown by
+    the owner key's value, which the job does not have on record yet. Changes nothing."""
+    if job.owner is None or getattr(job, "owner_is_owner_key", False):
+        return True, False
+    from localm import scopes as S
+    from localm.auth import _hash_key, _legacy_owner_identity, get_api_key, scopes_for_key_hash
+    owner_key = get_api_key()
+    # Both the CURRENT derived identity and the LEGACY unsalted digest count as a
+    # match. This is an IDENTITY comparison against an already-resolved owner key, not
+    # an authentication step: the owner key itself is verified by plaintext compare
+    # against auth.key.
+    if owner_key and job.owner in (_hash_key(owner_key),
+                                   _legacy_owner_identity(owner_key)):
+        return True, True
+    return S.grants(scopes_for_key_hash(job.owner) or set(), S.CODER_FULL), False
+
+
 def _shell_still_authorized(job: Job) -> bool:
     """Re-validate a shell-opt-in job's authorization at RUN time, so a revoked or
     expired key, or one without ``coder:full`` any more, cannot keep an unattended
@@ -1082,26 +1101,12 @@ def _shell_still_authorized(job: Job) -> bool:
     key both hash to nothing. The key-value comparison is kept only as the
     back-compat path for jobs persisted before the flag existed (they load with it
     False)."""
-    if job.owner is None:
-        return True
-    if getattr(job, "owner_is_owner_key", False):
-        return True
-    from localm import scopes as S
-    from localm.auth import _hash_key, _legacy_owner_identity, get_api_key, scopes_for_key_hash
-    owner_key = get_api_key()
-    # Both the CURRENT derived identity and the LEGACY unsalted digest count as a
-    # match. This is an IDENTITY comparison against an already-resolved owner key, not
-    # an authentication step: the owner key itself is verified by plaintext compare
-    # against auth.key. A match stamps owner_is_owner_key below, so each job pays this
-    # once.
-    if owner_key and job.owner in (_hash_key(owner_key),
-                                   _legacy_owner_identity(owner_key)):
+    may, by_owner_key = shell_authorized(job)
+    if by_owner_key:
         # The owner key still holds the value the job was stamped with, so this run
-        # proves the job is the owner's. Recorded now; after this the flag
-        # short-circuits above, making it a one-time write per job.
+        # proves the job is the owner's. A one-time write per job.
         _remember_owner_key_job(job)
-        return True
-    return S.grants(scopes_for_key_hash(job.owner) or set(), S.CODER_FULL)
+    return may
 
 
 def _created_by_owner(job: Job) -> bool:

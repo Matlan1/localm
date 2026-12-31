@@ -31,7 +31,7 @@ def unified_diff_lines(old: str, new: str, fromfile: str, tofile: str) -> list[s
     """
     out: list[str] = []
     for line in difflib.unified_diff(
-            old.splitlines(keepends=True), new.splitlines(keepends=True),
+            textfile.lines(old, keepends=True), textfile.lines(new, keepends=True),
             fromfile=fromfile, tofile=tofile):
         out.append(line if line.endswith("\n") else line + "\n" + _NO_NEWLINE_MARKER)
     return out

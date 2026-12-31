@@ -26,8 +26,12 @@ per-request adapter rather than process-wide state, so it is thread-safe.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import socket
+import threading
 import time
-from typing import Sequence, Union
+from typing import Callable, Iterator, Optional, Sequence, TypeVar, Union
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -52,6 +56,51 @@ class ReadBudgetExceeded(requests.exceptions.Timeout):
         self.url = url
 
 
+class HeadLimit:
+    """The time a response may take from the request sent to its headers read.
+    *passed* turns True when it ran out; the connection is then shut down. On
+    Windows a read under way then ends with the next byte or the socket
+    timeout."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self.passed = False
+
+
+_HEAD_LIMIT: contextvars.ContextVar[Optional[HeadLimit]] = contextvars.ContextVar("netpin_head_limit", default=None)
+
+
+@contextlib.contextmanager
+def head_limit(seconds: Optional[float]) -> Iterator[Optional[HeadLimit]]:
+    """Within the block, each response of a pinned session in this thread has
+    *seconds* to bring its headers. None sets no limit and yields None."""
+    limit = None if seconds is None else HeadLimit(seconds)
+    token = _HEAD_LIMIT.set(limit)
+    try:
+        yield limit
+    finally:
+        _HEAD_LIMIT.reset(token)
+
+
+class HeadStalled(requests.exceptions.Timeout):
+    """The response headers were still arriving after *seconds*."""
+
+    def __init__(self, seconds: float, url: str = ""):
+        super().__init__(f"the server did not finish its response headers within {seconds:g}s")
+        self.url = url
+
+
+def head_too_slow(seconds: float, window: Optional[float], total_timeout: Optional[float],
+                  url: str) -> requests.exceptions.Timeout:
+    """The error of a response head that took longer than *seconds*:
+    ``ReadBudgetExceeded`` when the time left of a call with *total_timeout* was
+    the bound, which is when *seconds* is less than the stall *window* or there
+    is none, else ``HeadStalled``."""
+    if total_timeout is not None and (window is None or seconds < window):
+        return ReadBudgetExceeded(total_timeout, url)
+    return HeadStalled(seconds, url)
+
+
 class ReadStalled(requests.exceptions.Timeout):
     """A response body arrived too slowly: fewer than *least* bytes in *seconds*."""
 
@@ -64,6 +113,33 @@ def _as_ip_tuple(pinned: Union[str, Sequence[str]]) -> tuple[str, ...]:
     if isinstance(pinned, str):
         return (pinned,)
     return tuple(pinned)
+
+
+_Response = TypeVar("_Response")
+
+
+def _read_head(sock: Optional[socket.socket], read: Callable[[], _Response]) -> _Response:
+    """``read()``, the reading of a response head from *sock*, under the limit
+    of ``head_limit`` when one is set."""
+    limit = _HEAD_LIMIT.get()
+    if limit is None or sock is None:
+        return read()
+
+    def end():
+        limit.passed = True
+        try:
+            # The plain socket call: a TLS socket keeps its state for the reader.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass                           # the connection is gone already
+
+    timer = threading.Timer(limit.seconds, end)
+    timer.daemon = True
+    timer.start()
+    try:
+        return read()
+    finally:
+        timer.cancel()
 
 
 class _AddressFallbackMixin:
@@ -105,11 +181,13 @@ class _AddressFallbackMixin:
 
 
 class _PinnedHTTPConnection(_AddressFallbackMixin, HTTPConnection):
-    pass
+    def getresponse(self):
+        return _read_head(self.sock, super().getresponse)
 
 
 class _PinnedHTTPSConnection(_AddressFallbackMixin, HTTPSConnection):
-    pass
+    def getresponse(self):
+        return _read_head(self.sock, super().getresponse)
 
 
 def _pool_ips(pool) -> tuple[str, ...]:

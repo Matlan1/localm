@@ -490,6 +490,14 @@ def test_an_empty_decline_on_an_imperative_request_keeps_climbing(tmp_path):
 # --------------------------------------------------------------------------- #
 
 _READ_REQUESTS = (
+    "Look at apply_diff and explain it.",
+    "Summarize update_record.",
+    "Explain what build.py does, then describe src/add/items.py and `add`.",
+    "Describe write_file and edit_file.",
+    "Look at apply() and explain it.",
+    "Look at Items.Add and explain it.",
+    "Show me what db.Delete all does",
+    "Explain the function __add__ and what changed_files should return",
     "Show me where users are deleted",
     "Why was the check removed?",
     "Show me how drag and drop works in ui.js",
@@ -532,6 +540,24 @@ _READ_REQUESTS = (
 )
 
 _CHANGE_REQUESTS = (
+    "Look at apply_diff and make it faster",
+    "update_record: add a check",
+    "In build.py, add a retry.",
+    "Use edit_file on a.py",
+    "fix/update the docs",
+    "Add/update/remove the entries in the settings table as the spec says.",
+    "Run the tests and add/update/delete fixtures as needed",
+    "Read utils.py.Fix off-by-one errors in the loop",
+    "Open a.py.Rename foo to bar",
+    "Look at it.Add tests",
+    "Read config.json.Fix ports in it",
+    "Open the readme.Add a section about setup",
+    "Add/list/delete commands to the CLI",
+    "In settings.py, add/get/set helpers for the theme",
+    "write_file a new module called stats",
+    "search_replace foo with bar in the project",
+    "Run edit_file on the config to set debug to true",
+    "`fix` the failing test",
     "implement add and sub in calc.py",
     "delete the old helper in utils.py",
     "please remove the print in calc.py",

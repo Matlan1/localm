@@ -1554,7 +1554,10 @@ class LlamaSlotOps:
         llm = self._llm
         if not llm._ctx_ptr:
             return True
-        return bool(api.llama_memory_seq_rm(api.llama_get_memory(llm._ctx_ptr), seq, p0, p1))
+        mem = api.llama_get_memory(llm._ctx_ptr)
+        if p0 > 0 and p1 < 0:
+            return llm._go_back(mem, seq, p0)
+        return bool(api.llama_memory_seq_rm(mem, seq, p0, p1))
 
     def checkpoints_wanted(self) -> bool:
         return self._llm._state_checkpoints_wanted()

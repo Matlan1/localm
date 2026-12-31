@@ -88,6 +88,7 @@ def test_the_other_questions_are_not_cut_either(capsys, ask, monkeypatch):
     _, question = ask(HOOK_RUN_TOOL, hook="pre_tool_use hook 1", command="x" * 300 + "END", note="n")
     assert "END" in question
     monkeypatch.setattr("localm.plugins.coder.schedules.when_text", lambda when: "Every hour")
+    monkeypatch.setattr("localm.plugins.coder.schedules.rights_text", lambda may: "Can run programs.")
     _print_schedule({"name": "Job\u202e", "when": {"kind": "interval", "seconds": 3600}, "folder": "C:/x", "scope": "",
                      "task": "do\u200b this", "stored": True, "programs": True, "needs_programs": False,
                      "paid": "", "why": "", "replaces": ""})

@@ -577,7 +577,7 @@ classes in them as far as there is room.
 ### Language and version
 
 LocaLM reads the language and version from the project's own files, such as `pyproject.toml`, `package.json`, `pom.xml`, `go.mod` or
-`Cargo.toml`, and tells the model. Parts of a project in their own folders can have their own language.
+`Cargo.toml`, and tells the model. In a folder without such a file it goes by the source files, and knows no version. Parts of a project in their own folders can have their own language.
 
 If it guesses wrong, set the language yourself, also for a single folder. You can also name the interpreter or compiler:
 

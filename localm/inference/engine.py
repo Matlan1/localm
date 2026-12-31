@@ -14,7 +14,8 @@ from typing import Any, Callable, Iterator, Optional
 from rich.markup import escape
 
 from localm import typedtext
-from localm.config import config_key_stored, load_config
+from localm import config as localm_config
+from localm.config import config_key_stored
 from localm.console import console
 from localm.debuglog import logger
 from localm import livefeed as _livefeed
@@ -354,7 +355,7 @@ def create_backend(
                   backend starts from (``GgufBackend.vram_margin``); None for
                   the default.
     """
-    cfg = load_config()
+    cfg = localm_config.load_config()
 
     from localm.inference import backend_registry
     plugin_backend = backend_registry.backend_for(model_path)
@@ -644,7 +645,7 @@ class Engine:
         device = args.get("device")
         layers = getattr(self._backend, "n_gpu_layers", None)
         if isinstance(layers, int) and args and not (as_it_is or getattr(self, "_backend_fresh", True)):
-            layers = _wanted_gpu_layers(args.get("n_gpu_layers"), device, load_config())
+            layers = _wanted_gpu_layers(args.get("n_gpu_layers"), device, localm_config.load_config())
         load_lease.require_card(on_cpu=not _uses_choice(device, layers), llama=isinstance(layers, int))
 
     def _load_guard(self, *, as_it_is: bool = False):
@@ -1555,7 +1556,7 @@ class Engine:
                     )
                     self._kept_load(self._reload_with_adapters)
 
-        cfg = load_config()
+        cfg = localm_config.load_config()
         temperature = temperature if temperature is not None else cfg["temperature"]
         top_p = top_p if top_p is not None else cfg["top_p"]
         top_k = top_k if top_k is not None else cfg["top_k"]

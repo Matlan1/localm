@@ -290,6 +290,20 @@ def test_get_session_reports_authed_state(client):
     assert after.json().get("authed") is True
 
 
+@pytest.mark.parametrize("held, may", [
+    (["image"], {}), (["chat"], {"chat"}), (["models:write"], None), (["config:read", "models:read"], {"settings", "models"}),
+    (["admin"], {"chat", "models", "plugins", "settings"})])
+def test_get_session_says_what_the_key_may_open_as_the_capabilities_do(client, held, may):
+    from localm import auth, scopes
+    assert "core" not in client.get("/api/session").json()
+    made = auth.create_key("k", held, allow_privileged=True)
+    core = client.get("/api/session", headers={"Authorization": f"Bearer {made['key']}"}).json()["core"]
+    if may is None:
+        may = {"models"} if scopes.grants(set(held), "models:read") else {}
+    assert {name for name, open_ in core.items() if open_} == set(may)
+    assert set(core) == {"chat", "models", "plugins", "settings"}
+
+
 def test_logout_clears_cookie(client):
     assert _login(client).status_code == 200
     token = _csrf(client)

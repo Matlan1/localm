@@ -82,10 +82,10 @@ def _render_notebook(nb: dict) -> str:
 
 
 def _line_count(text: str) -> int:
-    """Lines in *text* as read_file slices them (``str.splitlines``): a final
+    """Lines in *text* as read_file slices them (``textfile.lines``): a final
     newline ends the last line instead of starting another. An empty text is
     one empty line."""
-    return max(1, len(text.splitlines()))
+    return max(1, len(textfile.lines(text)))
 
 
 def _brackets_balanced(text: str) -> bool:
@@ -597,9 +597,9 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
             return ToolResult.error(
                 f"offset {start} is past the end of {rel} ({total_lines} lines)")
         count = int(limit) if limit else total_lines
-        # splitlines() returns [] for an empty file; the fallback supplies the single
-        # empty line _line_count reports.
-        all_lines = raw.splitlines(keepends=True) or [""]
+        # An empty file has no line; the fallback supplies the single empty line
+        # _line_count reports.
+        all_lines = textfile.lines(raw, keepends=True) or [""]
         sliced = all_lines[start - 1:start - 1 + count]
         end = start + len(sliced) - 1
         text = "".join(sliced)
@@ -2102,6 +2102,26 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
+def _patch_refusal(rel, reason: str, patched: str) -> str:
+    """The error for a patch_file call refused because of *reason* in its result *patched*."""
+    return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
+            f"{reason}. " + _refusal_advice(reason, patched, "patch"))
+
+
+def broken_result(name: str, cwd: Path, path: str, before: Optional[str], after: str) -> Optional[str]:
+    """The error a ``write_file`` or ``patch_file`` call (*name*) answers with when it may not write to *path* or when the
+    text *after* it would leave, *before* (None for a new file) until now, is refused, else None. Writes nothing."""
+    try:
+        p = _confine(cwd, path)
+    except PermissionError as e:
+        return str(e)
+    if name == "patch_file":
+        broken = _broken_by_edit(p, before or "", after)
+        return _patch_refusal(path, broken, after) if broken else None
+    broken = _refusal_reason(p, before, after, whole=True)
+    return _write_refusal(path, before is not None, broken, after) if broken else None
+
+
 def _plan_patch(cwd: Path, path: str, diff: str):
     """``(p, like, original, patched)`` for a ``patch_file`` call, or the
     error it answers with. Writes nothing."""
@@ -2133,8 +2153,7 @@ def _plan_patch(cwd: Path, path: str, diff: str):
         return f"Patch NOT applied - the patch changes nothing in {rel}"
     broken = _broken_by_edit(p, original, patched)
     if broken:
-        return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
-                f"{broken}. " + _refusal_advice(broken, patched, "patch"))
+        return _patch_refusal(rel, broken, patched)
     unfit = textfile.unwritable(like, patched)
     if unfit:
         return f"Patch NOT applied - {rel} is unchanged: it would hold {unfit}."
