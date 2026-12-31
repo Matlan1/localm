@@ -312,7 +312,7 @@ def register(app: FastAPI, ctx) -> None:
         readonly = {"effective_mode", "effective_chat_mode", "effective_coder_mode",
                     "effective_net_mode", "net_mode_from_env", "warnings",
                     "effective_ctx_max", "effective_ctx_model",
-                    "effective_ctx_model_key", "instance_id",
+                    "effective_ctx_model_key", "instance_id", "config_version",
                     "instance_port", "tool_format", "chat_template_reasoning",
                     "tool_call_markers", "sampler_start"}
         # `confirm` is this route's own protocol flag, not a config key: stripped
