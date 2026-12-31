@@ -958,3 +958,12 @@ def test_threads_that_keep_places_at_once_lose_none(home, monkeypatch):
     kept.set()
     first.join(10)
     assert set(models_folder.places(home)) == {str(home), way}
+
+
+def test_without_a_data_folder_nothing_is_written_or_logged(home, caplog):
+    import logging
+    nowhere = home.parent / "not made yet"
+    with caplog.at_level(logging.INFO, logger="localm"):
+        models_folder.add_places(nowhere, {str(nowhere): ""})
+    assert not nowhere.exists() and models_folder.places(nowhere) == {str(nowhere): ""}
+    assert not [r for r in caplog.records if "data folder" in r.getMessage()]

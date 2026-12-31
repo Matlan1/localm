@@ -237,9 +237,9 @@ def places(home) -> dict:
 
 
 def _write_places(home: str, known: dict) -> None:
-    """Add *known* to the places in the file. When that is refused, which is logged, it is not
-    tried again for a minute."""
-    if _within(_refused, home, _PAUSE_S):
+    """Add *known* to the places in the file, when the data folder is there. When that is
+    refused, which is logged, it is not tried again for a minute."""
+    if not os.path.isdir(home) or _within(_refused, home, _PAUSE_S):
         return
     try:
         _change(Path(home), lambda d: d.update(places={**d.get("places", {}), **known}))
