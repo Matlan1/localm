@@ -71,7 +71,7 @@ function makeFetch(calls, { local = true } = {}) {
 }
 
 async function renderCatalog(win) {
-  runScript(win, "_catalogStaggerMs = 0; renderCatalogPlugins();");
+  runScript(win, "_catalogStaggerMs = 0; caps.networkBind ??= false; renderCatalogPlugins();");
   for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 0));
     const s = win.document.querySelector(".catalog-status");
@@ -162,12 +162,17 @@ async function shared({ packages = true, container = false, environment = null, 
   const calls = [];
   const base = makeFetch(calls);
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts) => {
+    if (url === "/api/capabilities") {
+      return { ok: true, status: 200, text: async () => "",
+        json: async () => ({ may: { packages }, network_bind: true, container, plugins: [] }) };
+    }
     if (url !== "/api/plugins") return base(url, opts);
     const payload = pluginsPayload();
     Object.assign(payload.plugins[0], { environment, requires_extras: extras });
     return { ok: true, status: 200, json: async () => payload, text: async () => "" };
   } });
-  runScript(win, `setRights({ may: { packages: ${packages} } }); caps.networkBind = true; caps.container = ${container};`);
+  runScript(win, "window.__caps = refreshPluginCommands();");
+  await win.__caps;
   await renderCatalog(win);
   return { win, calls, button: () => win.document.querySelector('#catalog-table [data-depsfor="beta"]'),
     asked: () => (win.document.getElementById("modal").style.display === "none" ? "" : win.document.getElementById("modal").textContent),
@@ -194,6 +199,15 @@ test("while other devices can connect the page asks first, and names the package
   await drain();
   await p.press("Install");
   assert.equal(installs(p.calls), 1);
+});
+
+test("as long as the page does not know who can connect, it asks", async () => {
+  const p = await shared();
+  runScript(p.win, "caps.networkBind = null;");
+  p.button().click();
+  await drain();
+  assert.match(p.asked(), /Install packages for beta\?/);
+  assert.equal(installs(p.calls), 0);
 });
 
 test("a plugin that is turned on asks too before its packages are installed by themselves", async () => {

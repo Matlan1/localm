@@ -897,7 +897,7 @@ function confirmPackages(name, plan, intro) {
     openModal(t("models.packages.title", { name }), (body) => {
       body.appendChild(el("p", "", t(intro,
                                      { packages: (plan.packages || []).join(", ") })));
-      if (caps.networkBind) {
+      if (caps.networkBind !== false) {
         body.appendChild(el("p", "", [t("packages.where"), caps.container ? t("packages.container") : ""].filter(Boolean).join(" ")));
       }
       if ((plan.adds || []).length) {

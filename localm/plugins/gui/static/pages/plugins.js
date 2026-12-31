@@ -252,11 +252,11 @@ const _depsOf = (p) => ({ environment: p.environment, packages: p.missing_deps,
   shared: (p.requires_extras || []).length > 0 });
 
 /** Ask before the packages of *name* are installed: always while other devices can reach
- *  LocaLM, else only for a download of the plugin's own (`environment`). True when nothing
+ *  LocaLM or that is not known yet, else only for a download of the plugin's own (`environment`). True when nothing
  *  is to be asked. */
 function _mayInstallDeps(name, { environment, packages, shared }) {
   const size = environment ? t("plugins.download.text", { download: environment.download, disk: environment.disk }) : "";
-  if (!caps.networkBind) {
+  if (caps.networkBind === false) {
     return !environment || confirmDangerAsync(t("plugins.download.title", { name }), size,
       t("plugins.download.confirm"), "btn-primary");
   }

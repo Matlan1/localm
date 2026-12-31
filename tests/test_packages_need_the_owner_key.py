@@ -80,7 +80,7 @@ def test_the_owner_key_installs_from_another_device(server):
     auth.set_api_key(OWNER)
 
     assert _ask(server, _bearer(OWNER)) == THROUGH
-    assert server.started == ["voice", ["xgrammar"], server.started[2]] and len(server.started) == 3
+    assert server.started[:2] == ["voice", ["xgrammar"]] and len(server.started) == 3
 
 
 def test_a_key_for_the_plugins_alone_installs_only_at_this_computer(server):
