@@ -16,6 +16,17 @@ const JOB = {
 const NEXT = Date.UTC(2026, 11, 28, 8, 0) / 1000;
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
+test("what a job may do is one sentence, with the tools a project asks before", async () => {
+  const { window } = loadApp();
+  const say = (programs, asks) => window.jobRightsText({ programs, asks });
+  assert.equal(say(true, []), "Can run programs.");
+  assert.equal(say(false, ["run_shell"]), "Only reads and changes files in its folder.");
+  const but = "Can run programs, but not run_shell, run_tests: this project asks first, and in a job nobody answers.";
+  assert.equal(say(true, ["run_shell", "run_tests"]), but);
+  const { card } = await cardFor(() => ({ ...JOB, asks: ["run_shell", "run_tests"] }));
+  assert.ok(seen(card, ".sched-what").endsWith(but));
+});
+
 /** The card for a server that answers `answer(method, body)`: a job, or {status, detail}. */
 async function cardFor(answer) {
   const { window } = loadApp();
@@ -413,7 +424,7 @@ test("the texts are there in every language with their placeholders", () => {
   const english = Object.fromEntries([...readFileSync(new URL("app/i18n-en.js", base), "utf8")
     .matchAll(/^ {2}"((?:coder\.schedule\.|jobs\.(?:waiting|byCoder))[^"]*)": (".*"),\r?$/gm)]
     .map((m) => [m[1], JSON.parse(m[2])]));
-  assert.equal(Object.keys(english).length, 67);
+  assert.equal(Object.keys(english).length, 68);
   const marks = (s) => [...s.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort();
   for (const code of ["de", "es", "fr"]) {
     const texts = JSON.parse(readFileSync(new URL(`i18n/${code}.json`, base), "utf8"));
