@@ -76,9 +76,14 @@ def test_the_update_never_counts_a_protected_process_into_the_servers_tree(tmp_p
     assert tops[ROOT_LAUNCHER]["starts"] == {WORKER: 300, SERVER: 200, ROOT_LAUNCHER: 100}
 
 
-def test_a_protected_process_is_never_taken_for_a_probe_daemons_launcher(tmp_path, monkeypatch):
-    # The process running the tests is none of the made-up ones below.
+@pytest.fixture
+def own_pid_outside_the_tables(monkeypatch):
+    """The process running the tests is none of the made-up ones."""
     monkeypatch.setattr(os, "getpid", lambda: 2**31 - 1)
+
+
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
+def test_a_protected_process_is_never_taken_for_a_probe_daemons_launcher(tmp_path):
     root = tmp_path / "inst"
     inside = str(root / ".venv" / "Scripts" / "python.exe")
     outside = str(tmp_path / "shared" / "python.exe")
@@ -93,10 +98,9 @@ def test_a_protected_process_is_never_taken_for_a_probe_daemons_launcher(tmp_pat
         root, procs=procs, read_command=commands.get) == [10]
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_the_comfy_stop_walks_the_same_guarded_tree(tmp_path, monkeypatch):
     from localm import updater_components
-    # The process running the tests is none of the made-up ones below.
-    monkeypatch.setattr(os, "getpid", lambda: 2**31 - 1)
     root = tmp_path / "comfyui"
     (root / "venv").mkdir(parents=True)
     py = str(root / "venv" / "python.exe")

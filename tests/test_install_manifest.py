@@ -333,6 +333,13 @@ def test_a_folder_named_like_a_kept_copy_without_its_marker_is_not_removed(tmp_p
     assert all(os.path.lexists(link) for link in links)
 
 
+@pytest.fixture
+def own_pid_outside_the_tables(monkeypatch):
+    """The process running the tests is none of the made-up ones."""
+    monkeypatch.setattr(os, "getpid", lambda: 2**31 - 1)
+
+
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_a_process_running_from_a_folder_of_replaced_files_is_stopped_first(tmp_path, monkeypatch):
     p = _fake_install(tmp_path)
     copies = _keep_venv_copies(tmp_path, p["venv"])

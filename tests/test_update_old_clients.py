@@ -363,6 +363,13 @@ def test_a_watchdog_of_a_sibling_folder_is_not_this_install_s(tmp_path):
         watchdog.wait(timeout=30)
 
 
+@pytest.fixture
+def own_pid_outside_the_tables(monkeypatch):
+    """The process running the tests is none of the made-up ones."""
+    monkeypatch.setattr(os, "getpid", lambda: 2**31 - 1)
+
+
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_an_unreadable_command_line_means_a_watchdog_may_run(monkeypatch, tmp_path):
     root = tmp_path / "install"
     monkeypatch.setattr(oc, "_by_ps", lambda: False)
@@ -382,6 +389,7 @@ def test_an_unreadable_command_line_means_a_watchdog_may_run(monkeypatch, tmp_pa
     assert oc.watchdogs(root) is None
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_a_process_that_ended_before_its_command_line_was_read_is_left_out(monkeypatch,
                                                                           tmp_path):
     """A busy computer starts and ends processes all the time; one that ended between
@@ -399,6 +407,7 @@ def test_a_process_that_ended_before_its_command_line_was_read_is_left_out(monke
     assert oc.watchdogs(root) is None
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_a_program_that_is_no_interpreter_is_never_an_old_watchdog(monkeypatch, tmp_path):
     """Seen on an elevated Windows runner: the isolated LSA process names its program
     but refuses its command line (status 0x8000000d). An old watchdog runs in a Python
@@ -419,6 +428,7 @@ def test_a_program_that_is_no_interpreter_is_never_an_old_watchdog(monkeypatch, 
         assert [r[0] for r in untold] == [57]
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_the_command_lines_ps_shows_are_read_on_a_system_without_proc(monkeypatch, tmp_path):
     root = tmp_path / "my install"
     monkeypatch.setattr(oc, "_by_ps", lambda: True)

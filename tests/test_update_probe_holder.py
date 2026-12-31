@@ -193,6 +193,13 @@ def _procs(*rows):
     return [(pid, ppid, exe, 1000 + i) for i, (pid, ppid, exe) in enumerate(rows)]
 
 
+@pytest.fixture
+def own_pid_outside_the_tables(monkeypatch):
+    """The process running the tests is none of the made-up ones."""
+    monkeypatch.setattr(os, "getpid", lambda: 2**31 - 1)
+
+
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_identification_follows_a_venv_launcher_to_a_base_interpreter_outside(tmp_path):
     root = tmp_path / "inst"
     launcher = str(root / ".venv" / "Scripts" / "python.exe")
@@ -205,6 +212,7 @@ def test_identification_follows_a_venv_launcher_to_a_base_interpreter_outside(tm
         read_command=commands.get) == [11, 10]
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_identification_refuses_a_look_alike(tmp_path):
     root = tmp_path / "inst"
     inside = str(root / ".venv" / "Scripts" / "python.exe")
@@ -226,6 +234,7 @@ def test_identification_refuses_a_look_alike(tmp_path):
                                                  read_command=commands.get) is None
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_running_daemons_are_found_with_no_holder_named(tmp_path):
     root = tmp_path / "inst"
     launcher = str(root / ".venv" / "Scripts" / "python.exe")
@@ -242,6 +251,7 @@ def test_running_daemons_are_found_with_no_holder_named(tmp_path):
     assert found.index(11) < found.index(10) and found.index(21) < found.index(20)
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_stop_ends_a_daemon_windows_does_not_name_and_refuses_a_foreign_holder(tmp_path, monkeypatch):
     from localm import install_manifest
     root = tmp_path / "inst"
@@ -283,12 +293,14 @@ def _daemon_beside_a_model_worker(tmp_path, monkeypatch):
     return root, stopped
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_the_daemon_is_stopped_while_a_model_worker_also_holds_the_runtime(tmp_path, monkeypatch):
     root, stopped = _daemon_beside_a_model_worker(tmp_path, monkeypatch)
     assert updater_runtime.stop_running_own_probe_daemons(root) == 2
     assert stopped == [(11, 1002), (10, 1001)], "the base interpreter first, each with its start time"
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_the_holder_check_keeps_stopping_nothing_beside_a_model_worker(tmp_path, monkeypatch):
     root, stopped = _daemon_beside_a_model_worker(tmp_path, monkeypatch)
     assert updater_runtime.stop_own_probe_daemons(tmp_path, root) is None
@@ -304,6 +316,7 @@ def test_stopping_running_daemons_with_no_process_list_stops_nothing(tmp_path, m
     assert updater_runtime.stop_running_own_probe_daemons(tmp_path) == 0
 
 
+@pytest.mark.usefixtures("own_pid_outside_the_tables")
 def test_stop_own_holders_ends_an_unnamed_own_daemon_before_counting_it_a_stranger(tmp_path, monkeypatch):
     state = {"running": True}
     monkeypatch.setattr(updater_runtime, "holders",
