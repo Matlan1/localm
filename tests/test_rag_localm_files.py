@@ -424,7 +424,7 @@ def test_a_file_that_a_link_leads_to_is_hidden_wherever_the_link_lies(home):
     except OSError:
         pass
     collection = Collection("links")
-    collection.add_paths([str(docs)], policy=_policy(home.parent, owner=True))
+    collection.add_paths([str(docs), str(docs / "way in")], policy=_policy(home.parent, owner=True))
     assert {Path(d["path"]).name for d in collection.detail()["docs"]} == linked | {"note.txt"}
     key = _key(["rag"])
     assert _listed("links", key) == {"note.txt"} and _found("links", key) == {"palladium"}
