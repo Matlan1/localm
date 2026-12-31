@@ -14,6 +14,7 @@ import json
 import multiprocessing as mp
 import threading
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -145,6 +146,25 @@ def test_background_complete_can_leave_thinking_to_the_model_for_a_waited_on_cal
     assert background_complete(eng, "extract", max_tokens=4096, thinking=None) == "the answer"
     (call,) = eng.calls
     assert call["thinking"] is None and call["max_tokens"] == 4096
+
+
+@pytest.mark.parametrize("thinking", [False, None])
+def test_background_complete_does_not_use_the_temperature_of_the_chats(monkeypatch, thinking):
+    from localm.inference.engine import Engine
+    used: list = []
+
+    def stream(messages, **kw):
+        used.append(kw["temperature"])
+        yield "ok"
+    engine = object.__new__(Engine)
+    engine.model_path, engine.display_name = "/fake/model.gguf", "fake-model"
+    engine._backend = MagicMock(loaded=True)
+    engine._backend.chat_stream.side_effect = stream
+    monkeypatch.setattr("localm.config.load_config", lambda: {
+        "max_tokens": 512, "temperature": 1.5, "top_p": 0.9, "top_k": 40, "repeat_penalty": 1.1})
+    assert background_complete(engine, "extract", thinking=thinking) == "ok"
+    assert "".join(engine.chat_stream([{"role": "user", "content": "hi"}])) == "ok"
+    assert used == [0.0, 1.5]
 
 
 def test_background_complete_stops_between_tokens_once_a_request_is_waiting():
