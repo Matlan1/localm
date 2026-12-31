@@ -423,8 +423,10 @@ def move_out(request: Request, media_kind: str, path: Path, dest: str, show) -> 
     gallery keeps its owner there.
 
     The destination is checked BEFORE the mkdir: require_owner proves artifact
-    ownership, not authority over the host filesystem."""
+    ownership, not authority over the host filesystem. A settings file as
+    *path* is a 400."""
     from localm.media import paths
+    paths.refuse_settings_file(path)
     dest_dir = paths.confined_move_dest(request, dest)
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)

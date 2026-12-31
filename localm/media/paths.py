@@ -88,10 +88,20 @@ def media_file(kind: str, gallery: Path, name: str, noun: str) -> Path:
     return _pathsafe.confined_file(gallery, name, noun)
 
 
+def refuse_settings_file(path: Path) -> None:
+    """Raise a 400 when *path* is a settings file (``<media name>.json``), which
+    is renamed and moved only with its media file."""
+    from fastapi import HTTPException
+    if path.suffix.lower() == ".json":
+        raise HTTPException(400, "A settings file is renamed and moved only with its media file.")
+
+
 def rename_target(kind: str, path: Path, new_name: str) -> Path:
     """The path *path* becomes when renamed to *new_name* in its own folder. An
-    unsafe name is a 400, a name a held or gallery file already has a 409."""
+    unsafe name or a settings file as *path* is a 400, a name a held or gallery
+    file already has a 409."""
     from fastapi import HTTPException
+    refuse_settings_file(path)
     target = _pathsafe.confined_name(path.parent, new_name)
     if any((d / target.name).exists() for d in media_dirs(kind)):
         raise HTTPException(409, f"Already exists: {new_name}")
