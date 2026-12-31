@@ -2617,6 +2617,15 @@ _GREP_MAX_FILE_BYTES   = 4 * 1024 * 1024   # per-file size cap
 _GREP_SNIFF_BYTES = 4096
 
 
+def _holds_something(folder: Path) -> bool:
+    """Whether *folder* has an entry; True when it cannot be listed."""
+    try:
+        with os.scandir(folder) as entries:
+            return next(entries, None) is not None
+    except OSError:
+        return True
+
+
 def _grep_config() -> dict:
     """The config dict for grep's cap settings, or {} if config is unreadable.
 
@@ -2764,8 +2773,15 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     if not base.exists() and not (
             _overlay is not None and list(_overlay.new_files(base, file_glob))):
         return ToolResult.error(f"Path not found: {base}")
+    # A noise directory the caller names in glob= is searched rather than skipped.
+    requested = {seg for seg in file_glob.replace("\\", "/").split("/")
+                 if seg in _SKIP_DIRS}
+    prune_dirs = _SKIP_DIRS - requested
     far: set[str] = set()
-    candidates = (sorted(Path(m) for m in _data_guard.near_glob(base, file_glob, cwd, far, like_pathlib=True))
+    pruned: list[str] = []      # noise directories the walk did not enter
+    candidates = (sorted(Path(m) for m in _data_guard.near_glob(
+                      base, file_glob, cwd, far, like_pathlib=True,
+                      prune=frozenset(prune_dirs), pruned=pruned))
                   if base.is_dir() else [base])
 
     try:
@@ -2788,12 +2804,11 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     cwd_prefix = _os_path.normcase(str(cwd.resolve()))
     cwd_prefix_sep = cwd_prefix + os.sep
     base_depth = len(base.parts)
-    # A noise directory the caller names in glob= is searched rather than skipped.
-    requested = {seg for seg in file_glob.replace("\\", "/").split("/")
-                 if seg in _SKIP_DIRS}
-    prune_dirs = _SKIP_DIRS - requested
     files: list[Path] = []
     skipped_noise: set = set()
+    for folder in map(Path, pruned):
+        if not _in_data(_allowed, cwd, folder) and _holds_something(folder):
+            skipped_noise.add(folder.name)
     skipped_binary = skipped_large = skipped_localm = left_out = 0
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:
