@@ -25,6 +25,10 @@ def _on_path(monkeypatch, **programs) -> None:
     monkeypatch.setattr(script_tests, "_which", lambda name, cwd: programs.get(name))
 
 
+def _one_line(result) -> str:
+    return result.output.replace("\n", " | ")[:1500]
+
+
 PROJECT = {
     "calc.sh": "add() { echo $(($1 + $2)); }\n",
     "test/calc.bats": "@test 'adds' { :; }\n",
@@ -142,9 +146,9 @@ def test_run_tests_runs_pester_and_reads_what_failed(tmp_path):
                       "Calc.Tests.ps1": "BeforeAll { . $PSScriptRoot/Calc.ps1 }\nDescribe 'Calc' {\n  It 'adds' { Add-Number 1 2 | Should -Be 3 }\n"
                                         "  It 'is wrong' { Add-Number 1 2 | Should -Be 4 }\n}\n"})
     result = shell.tool_run_tests(tmp_path)
-    assert not result.ok and result.tests_ran and "is wrong" in result.output, result.output
+    assert not result.ok and "<status>failed" in result.output and "is wrong" in result.output, _one_line(result)
     one = shell.tool_run_tests(tmp_path, tests="Calc.adds")
-    assert one.ok and "<status>passed</status>" in one.output, one.output
+    assert one.ok and "<status>passed</status>" in one.output, _one_line(one)
 
 
 def test_run_tests_starts_the_bats_of_the_project(tmp_path):
@@ -154,7 +158,7 @@ def test_run_tests_starts_the_bats_of_the_project(tmp_path):
                       "node_modules/bats/bin/bats": "#!/usr/bin/env bash\nprintf '%b' '" + _TAP.replace("'", "'\\''").replace("\n", "\\n") + "'\n"
                                                     "exit 1\n"})
     result = shell.tool_run_tests(tmp_path)
-    assert not result.ok and result.tests_ran and "takes away" in result.output, result.output
+    assert not result.ok and "<status>failed (exit 1)</status>" in result.output and "takes away" in result.output, _one_line(result)
 
 
 def test_the_runner_of_a_script_is_named_for_the_doctor(tmp_path, monkeypatch):
