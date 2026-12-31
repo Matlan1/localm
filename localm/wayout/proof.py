@@ -20,7 +20,7 @@ import hashlib
 import ssl
 import threading
 import time
-from typing import Any
+from typing import Any, Optional
 
 from localm.debuglog import logger
 from localm.wayout.routes import Way
@@ -145,13 +145,19 @@ def _signs_with(way: Way, wanted: bytes) -> bool:
 _OTHER_NAME = 62
 
 
-def refused(way: Way, host: str, exc: BaseException) -> str:
-    """The sentence for the person when the TLS handshake with *host* through the proxy
-    *way* failed with *exc*, which may wrap the error of OpenSSL."""
+def certificate_fault(exc: BaseException) -> Optional[ssl.SSLCertVerificationError]:
+    """The error of OpenSSL about a certificate that *exc* is or wraps, or None."""
     cause: Any = exc
     while cause is not None and not isinstance(cause, ssl.SSLCertVerificationError):
         cause = cause.__cause__ or (cause.args[0] if cause.args and isinstance(
             cause.args[0], BaseException) else None)
+    return cause
+
+
+def refused(way: Way, host: str, exc: BaseException) -> str:
+    """The sentence for the person when the TLS handshake with *host* through the proxy
+    *way* failed with *exc*, which may wrap the error of OpenSSL."""
+    cause = certificate_fault(exc)
     if cause is None:
         return f"The connection to {host} through the proxy {way.label} broke off ({exc})."
     if cause.verify_code == _OTHER_NAME:

@@ -374,6 +374,9 @@ def test_an_authority_nobody_here_trusts_is_named(net, authorities, monkeypatch)
     _through(monkeypatch, net.proxy())
     said = _refused(net, "https://site.example/", _plain("site.example"))
     assert "signed by 'Other CA', which this computer does not trust" in said
+    net.looked_up["site.example"] = "93.184.216.34"
+    for _ in range(2):
+        assert _refused(net, "http://site.example/", _plain("site.example")) == said
 
 
 def test_http_goes_over_https_at_the_same_name_first(net, authorities, monkeypatch):

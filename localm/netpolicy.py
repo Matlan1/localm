@@ -917,6 +917,11 @@ class NotReached(UnresolvableHost):
         self.plain = plain or message
 
 
+class NotTrusted(NotReached):
+    """The certificate of the server behind the proxy is not valid for the host, or signed
+    by an authority this computer does not trust."""
+
+
 class ServerNotProven(NotReached):
     """Behind the proxy, LocaLM cannot tell whether the server is one of the person's own
     network."""
@@ -1010,7 +1015,7 @@ class _Route:
                 raise
             except tunnel.ProxyFault as exc:
                 failed = exc
-        raise NotReached(
+        raise _why_not_encrypted(self.host) or NotReached(
             f"{self.host} has no encrypted version. Behind the proxy LocaLM cannot check where "
             "the plain one leads, so it was not opened.", _behind_proxy(self.host)) from failed
 
@@ -1031,21 +1036,31 @@ class _Route:
         if self._way is None or self._way.direct:
             return
         from localm.wayout import proof
-        raise NotReached(proof.refused(self._way, self.host, exc), _behind_proxy(self.host)) from exc
+        kind = NotTrusted if proof.certificate_fault(exc) else NotReached
+        raise kind(proof.refused(self._way, self.host, exc), _behind_proxy(self.host)) from exc
 
     def broke_off(self, exc: BaseException) -> None:
         """Raise NotReached when a request through a proxy ended without an answer; return
         for the direct way."""
         if self._way is None or self._way.direct:
             return
-        raise NotReached(f"The connection to {self.host} through the proxy {self._way.label} broke "
-                         f"off before an answer came.", _behind_proxy(self.host)) from exc
+        raise (_why_not_encrypted(self.host) if self.scheme == "http" else None) or NotReached(
+            f"The connection to {self.host} through the proxy {self._way.label} broke "
+            f"off before an answer came.", _behind_proxy(self.host)) from exc
 
 
 #: How long LocaLM remembers whether a host answers over https behind a proxy.
 _ENCRYPTED_KEPT_S = 600.0
 _ENCRYPTED_TIMEOUT_S = 10.0
+#: host -> (it answers over https, until when that holds, the fault of its certificate or None)
 _encrypted: dict = {}
+
+
+def _why_not_encrypted(host: str) -> Optional[NotReached]:
+    """The fault for the person when *host* answered over https with a certificate that was
+    refused, or None."""
+    fault = _encrypted.get(host, (False, 0.0, None))[2]
+    return type(fault)(str(fault), fault.plain) if fault is not None else None
 
 
 def encrypted_first(url: str) -> str:
@@ -1068,6 +1083,7 @@ def encrypted_first(url: str) -> str:
     known = _encrypted.get(host)
     if known is None or known[1] < time.monotonic():
         import requests
+        fault = None
         name = f"[{host}]" if ":" in host else host
         try:
             with _session_for(f"https://{name}/") as session:
@@ -1077,11 +1093,12 @@ def encrypted_first(url: str) -> str:
         except (NetworkPolicyError, requests.RequestException, OSError) as exc:
             if isinstance(exc, NotReached) and exc.plain == str(exc):
                 raise
+            fault = exc if isinstance(exc, (NotTrusted, ServerNotProven)) else None
             logger.debug("network: %s does not answer over https behind the proxy: %s", host, exc)
             answers = False
         if len(_encrypted) > 512:
             _encrypted.clear()
-        known = _encrypted[host] = (answers, time.monotonic() + _ENCRYPTED_KEPT_S)
+        known = _encrypted[host] = (answers, time.monotonic() + _ENCRYPTED_KEPT_S, fault)
     return parsed._replace(scheme="https", netloc=parsed.netloc.removesuffix(":80")).geturl() if known[0] else url
 
 
