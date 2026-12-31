@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import indexer, languages, syntaxcheck
+from localm.plugins.coder import indexer, languages, session_tests, syntaxcheck
 from localm.plugins.coder.session_tests import SessionTests, is_code
 from localm.plugins.coder.tools import cutoff
 from localm.plugins.coder.tools.outline import tool_outline_file
@@ -135,8 +135,23 @@ def test_a_changed_script_is_changed_code(tmp_path):
     assert not is_code("bin/tool") and is_code("bin/tool", RUBY)
     _written(root, {"bin/tool": RUBY + "# more\n", "bin/run": SHELL + "# more\n", "Rakefile": "task :other_one\n", "notes": "more\n"})
     tests.look()
-    assert tests.moved(began) == ["Rakefile", "bin/run", "bin/tool", "notes"]
-    assert tests.moved(began, code=True) == ["Rakefile", "bin/run", "bin/tool"]
+    assert tests.moved(began) == ["Rakefile", "bin/run", "bin/tool"]
+
+
+def test_only_code_and_scripts_outdate_a_run(tmp_path):
+    names = ["bin/tool", "bin/run", "Rakefile", "notes"]
+    tests = SessionTests(_written(tmp_path, {"bin/tool": RUBY, "bin/run": SHELL, "Rakefile": "1\n", "notes": "1\n"}), lambda: names)
+    began = dict.fromkeys(tests.look())
+    assert tests.moved(began) == sorted(names)
+    assert tests.moved(began, code=True) == sorted(names[:3])
+
+
+def test_a_folder_of_many_files_without_an_ending_is_no_folder_of_scripts(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_tests, "_MOST_BARE", 3)
+    _written(tmp_path, {**{f"data/{n}": SHELL for n in range(5)}, "bin/run": SHELL, "bin/LICENSE": "x\n"})
+    found = session_tests.files_state(tmp_path)
+    assert "bin/run" in found and "bin/LICENSE" not in found
+    assert sum(name.startswith("data/") for name in found) == 3
 
 
 def test_a_script_that_is_gone_was_code(tmp_path):

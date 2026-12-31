@@ -372,7 +372,7 @@ def _ignored(folder: Path) -> tuple[Optional[bool], set[str]]:
 
 def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
     """``{path: (size, time of the last change)}`` of the code, test and
-    configuration files under *cwd* without what git ignores, a repository inside
+    configuration files and scripts without an ending under *cwd* without what git ignores, a repository inside
     asked for itself, or without tool,
     build and dot folders where git cannot tell. With *every* of all files outside of the tool folders and
     of what a build writes (:func:`_is_output`), and of those that git keeps there too; None then when git
@@ -397,11 +397,14 @@ def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
             if every and told is None:
                 return None
             ignored |= {folder + path for path in inside}
+        bare = 0
         for entry in entries:
             rel = folder + entry.name
             if rel in ignored:
                 continue
             if not entry.is_dir(follow_symlinks=False):
+                if not every and "." not in entry.name and not _COUNTED.search(rel) and (bare := bare + 1) <= _MOST_BARE and _is_script(entry, cwd / rel):
+                    _add_file(found, cwd, rel, re.compile(""))
                 _add_file(found, cwd, rel, re.compile("") if every else _COUNTED)
             elif entry.name not in skipped and not entry.is_junction() and (
                     by_git or every or not entry.name.startswith(".")) and not (every and _is_output(rel, entries)):
@@ -415,6 +418,26 @@ def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
             if rel and rel not in found and (cwd / rel).is_file():
                 _add_file(found, cwd, rel, re.compile(""))
     return found
+
+
+# Most files without an ending that are looked into in one folder; a folder with more holds data.
+_MOST_BARE = 200
+_scripts: dict[tuple, bool] = {}         # path, size and time -> whether it is a script
+
+
+def _is_script(entry: os.DirEntry, path: Path) -> bool:
+    """Whether the file *entry* at *path*, which has no ending, begins with ``#!``."""
+    try:
+        stat = entry.stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        if key not in _scripts:
+            if len(_scripts) > 20_000:
+                _scripts.clear()
+            with path.open("rb") as file:
+                _scripts[key] = file.read(2) == b"#!"
+        return _scripts[key]
+    except OSError:
+        return False
 
 
 # Folders that hold what a build writes where they lie beside a build file, and may hold sources elsewhere.

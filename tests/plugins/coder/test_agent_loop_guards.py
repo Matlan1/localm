@@ -66,7 +66,7 @@ class TestUnverifiedWriteTracking:
         (tmp_path / "tool").write_text("#!/usr/bin/env ruby\nputs 1\n")
         (tmp_path / "notes").write_text("puts 1\n")
         for name in ("tool", "notes"):
-            self._run_tool(agent, "write_file", path=name, content="")
+            self._run_tool(agent, "write_file", path=name, content="puts 2\n")
         assert agent._unverified_writes == {"tool"}
         agent._unverified_writes.clear()
         self._run_tool(agent, "search_replace", pattern="1", replacement="2", result=ToolResult(
