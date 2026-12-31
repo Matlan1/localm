@@ -866,6 +866,15 @@ def test_a_file_only_the_scan_selects_runs_its_reading_tests(rat, repo, monkeypa
     assert "2 of them run only their tests that read the source, 1 of these on Linux only" in text
 
 
+def test_a_file_with_named_judges_runs_those_alone(rat, repo, monkeypatch, scans):
+    """tests/test_scan.py reads the folder in test_reads; its entry names test_other. A changed file runs whole."""
+    monkeypatch.setattr(rat.judging_tests, "JUDGES", {"tests/test_scan.py": ("test_other",)})
+    _, _, _, plan, _ = _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    assert plan["scans"]["tests/test_scan.py"] == {"tests": ["test_other"], "linux_only": False}
+    changed = {"tests/test_scan.py": "changed; walks localm/*.py"}
+    assert rat.scans_of(changed, repo) == {}
+
+
 @pytest.mark.parametrize("platform,given", [
     ("linux", ["tests/test_a.py", "tests/test_scan.py::test_reads", "tests/test_text.py::TestT::test_reads"]),
     ("win32", ["tests/test_a.py", "tests/test_scan.py::test_reads"])])
@@ -1221,8 +1230,14 @@ def _norm(expr):
 
 
 _GATE_IF = _norm("""
-    github.event_name == 'pull_request' &&
-    !contains(github.event.pull_request.labels.*.name, 'full-ci')""")
+    !cancelled() && github.event_name == 'pull_request' &&
+    !contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+    needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.python_pr_gate_plan != '[]'""")
+#: The steps of the plan job that run only for a change of the files they read.
+_PLAN_STEPS = {
+    "Install uv (for the lockfile check)": "ruff workflows", "Install": "ruff workflows",
+    "Create the project venv": "ruff workflows", "Put the venv on PATH": "ruff workflows", "Lint (ruff)": "ruff",
+    "Verify uv.lock matches pyproject (no silent drift)": "lock", "Lint workflows (zizmor)": "workflows"}
 
 
 # Only a branch of this repository reaches the runner the repository variable names.
@@ -1235,12 +1250,13 @@ def _by_name(job, name):
     return hits[0]
 
 
-def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled_pull_request():
+def test_the_plan_job_runs_the_checks_once_and_the_selection_on_an_unlabelled_pull_request():
     ci = _load_workflow(_CI)
     job = ci["jobs"]["python-pr-gate-plan"]
     assert job["runs-on"] == _OWN_LINUX + " || 'ubuntu-latest' }}"
     assert _norm(job["if"]) == _GATE_IF, (
-        "every unlabelled PR, and never a labelled one, whose whole suite the matrix runs")
+        "an unlabelled PR that changes a file somebody reads, never a labelled one, whose whole suite the matrix runs")
+    assert job["needs"] == ["mutation-scope"]
     assert isinstance(job.get("timeout-minutes"), int)
     assert "strategy" not in job, "the checks and the selection run once"
 
@@ -1264,7 +1280,10 @@ def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled
     for step in job["steps"]:
         assert not step.get("continue-on-error"), f"{step.get('name')} must be able to fail the job"
         if step is not upload:
-            assert step.get("if") is None, f"{step.get('name')} must run unconditionally"
+            read = _PLAN_STEPS.get(step.get("name"))
+            assert step.get("if") == (read and " || ".join(
+                f"needs.mutation-scope.outputs.{name} == 'true'" for name in read.split())), step.get("name")
+    assert set(_PLAN_STEPS) <= {step.get("name") for step in job["steps"]}
     plan_step = job["steps"][positions[-1]]
     assert plan_step["id"] == "plan"
     assert job["outputs"] == {k: "${{ steps.plan.outputs.%s }}" % k for k in ("run", "count", "shards", "systems")}
@@ -1281,7 +1300,7 @@ def test_every_shard_runs_its_slice_of_the_one_plan():
     job = ci["jobs"]["python-pr-gate-shard"]
     assert job["needs"] == ["python-pr-gate-plan"]
     assert _norm(job["if"]) == _norm(
-        "${{ needs.python-pr-gate-plan.result == 'success' && "
+        "${{ !cancelled() && needs.python-pr-gate-plan.result == 'success' && "
         "needs.python-pr-gate-plan.outputs.run == 'true' }}")
     matrix = job["strategy"]["matrix"]
     assert matrix["shard"] == "${{ fromJSON(needs.python-pr-gate-plan.outputs.shards) }}"
@@ -1292,7 +1311,9 @@ def test_every_shard_runs_its_slice_of_the_one_plan():
     assert checkout["with"]["fetch-depth"] == 0 and checkout["with"]["persist-credentials"] is False
 
     tests = _by_name(job, "Affected tests (this shard)")
-    assert tests["env"] == {"PR_GATE_SHARD": "${{ matrix.shard }}"}
+    trace = {"PYTEST_ADDOPTS": "-o faulthandler_timeout=900"}
+    assert tests["env"] == {"PR_GATE_SHARD": "${{ matrix.shard }}", **trace}
+    assert _by_name(ci["jobs"]["test-shard"], "Tests (this shard)")["env"] == trace
     assert _norm(tests["run"]) == (
         'python scripts/run_affected_tests.py --plan "${{ runner.temp }}/pr-gate-plan/plan.json" '
         "--shard-env PR_GATE_SHARD --shard-out shard-out")

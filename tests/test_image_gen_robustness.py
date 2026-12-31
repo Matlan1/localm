@@ -112,7 +112,7 @@ class TestFailFastBeforeUnload:
             ok, msg = comfy.generate_image("a cat", tmp_path / "out.png")
         assert ok is False
         assert "not reachable" in msg
-        assert "FLUX_API_URL" in msg          # actionable hint present
+        assert "ComfyUI API URL" in msg       # actionable hint present
         unload_spy.assert_not_called()
 
 

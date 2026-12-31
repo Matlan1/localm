@@ -69,7 +69,7 @@ class ToolResult:
     # run_tests and a test command of run_shell whose program ended well:
     # testresults.NONE when no test ran, testresults.FAILED when tests failed
     # all the same, testresults.UNSURE when the output casts doubt on it; one
-    # that failed: testresults.NOT_BUILT when the code does not compile. ""
+    # that failed: testresults.NOT_BUILT when the code does not compile, STOPPED when an error ended it before a test ran. ""
     # otherwise.
     tests_state: str = ""
     # run_tests, run_shell and check_shell_job for a finished job: all it

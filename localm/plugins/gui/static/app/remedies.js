@@ -665,7 +665,7 @@ export const REMEDIES = {
     { "to": "said.comfyStarts", "says": [
       "localm then runs the launcher it finds there (your own launch-comfyui.bat, or the stock comfyui.bat / run.bat)"] },
     { "to": "said.comfyYourself", "says": [
-      "Or start ComfyUI yourself first (default http://127.0.0.1:8188), or set the FLUX_API_URL environment variable if it runs elsewhere"] },
+      "Or start ComfyUI yourself first (default http://127.0.0.1:8188); if it runs elsewhere, enter its address as \"ComfyUI API URL\" in Settings > Media"] },
     { "to": "said.notLoaded", "says": [
       "Failed to load '{name}'"] },
     { "to": "said.onlyTrusted", "says": [

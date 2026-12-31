@@ -44,13 +44,14 @@ import base64
 import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
 from typing import Literal, Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from localm.cancellation import Cancelled
 from localm.debuglog import logger
@@ -129,7 +130,13 @@ class RagQueryRequest(BaseModel):
 
 class RagAccessRequest(BaseModel):
     who: Literal["all", "owner", "keys"]
-    keys: list[str] = Field(default_factory=list)
+    keys: dict[str, Literal["read", "write"]] = Field(default_factory=dict)
+    before: Optional[dict] = None
+
+    @field_validator("keys", mode="before")
+    @classmethod
+    def _an_empty_list_is_none(cls, keys):
+        return keys or {}
 
 
 class RagRemoveDocRequest(BaseModel):
@@ -166,6 +173,9 @@ class RagUploadRequest(BaseModel):
     same_name: Literal["replace", "keep"] | None = None
     # The ``seen`` of that 409: "replace" is asked again when these documents changed since.
     seen: str | None = None
+    # The uploaded document (as the details name it) the one file is meant for, whatever its name.
+    # Owner only. A file another document was made from is refused (409, "other_document").
+    into: str | None = None
 
 
 class EmbeddingModelRequest(BaseModel):
@@ -656,15 +666,38 @@ def _caller(request: Request) -> dict:
             "limited": not _hs.caller_grants(request, scopes.RAG)}
 
 
-def _require_shown(name: str, request: Request, coll=None) -> None:
+async def _require_shown(name: str, request: Request, coll=None) -> None:
     """Raise 404 when the caller is not shown collection *name* (``Collection.is_there_for``).
     *coll*, the collection this request writes to, is told the key (``Collection.for_key``)."""
     from localm.rag import Collection
     sender = _caller(request)["sender"]
     if coll is not None:
         coll.for_key = sender
-    if not Collection.is_there_for(name, sender):
+    if not await asyncio.get_running_loop().run_in_executor(
+            get_plugin_executor(), Collection.is_there_for, name, sender):
         raise HTTPException(404, f"No such collection: {name}")
+
+
+def _may_write(name: str, request: Request) -> bool:
+    """Whether the caller may change collection *name*, as far as its own right goes; True for
+    a name no collection can have."""
+    from localm import scopes
+    import localm.inference.http_server as _hs
+    from localm.rag.store import _own_name, may_write
+    try:
+        own = _own_name(name)
+    except ValueError:
+        return True
+    return (_hs.caller_grants(request, scopes.RAG_ADD)
+            and may_write(own, _caller(request)["sender"]))
+
+
+async def _require_write(name: str, request: Request, coll=None) -> None:
+    """``_require_shown``, and 403 when the caller may only read collection *name*."""
+    from localm.rag import OnlyReads
+    await _require_shown(name, request, coll)
+    if not _may_write(name, request):
+        raise HTTPException(403, str(OnlyReads()))
 
 
 def _dim_mismatch(stats: dict, active_dim) -> bool | None:
@@ -907,13 +940,13 @@ def _job_progress(job, coll):
     that could drift from the line a viewer reads.
 
     Raises ``jobmanager.JobCancelled`` once the job was cancelled, or the key it was
-    started with may not use the collection *coll* any more, which ends the
+    started with may not write to the collection *coll* any more, which ends the
     run: an index being written is finished first, otherwise nothing of the run is
     saved."""
-    from localm.rag.store import may_use
+    from localm.rag.store import may_write
 
     def _cb(text: str, *, phase=None, done=None, total=None, unit=None) -> None:
-        if not may_use(coll.name, coll.for_key):
+        if not may_write(coll.name, coll.for_key):
             job.cancel()
         job.raise_if_cancelled()
         if text:
@@ -1007,15 +1040,17 @@ async def _write_off_loop(call, request: Optional[Request] = None):
     these calls go to the same pool /extract and the headless index path use. 409
     (not 500) because "someone else is writing this collection, try again shortly"
     is exactly a conflict, and the message names the holder. 404 when the collection
-    is not there for the caller any more. Only the owner's *request* is told where the lock
+    is not there for the caller any more, 403 when the caller may only read it. Only the owner's *request* is told where the lock
     file is; without one the caller counts as not the owner."""
-    from localm.rag import CollectionLockedError, NotThere
+    from localm.rag import CollectionLockedError, NotThere, OnlyReads
     from localm.rag.collection_lock import without_lock_file
     loop = asyncio.get_running_loop()
     try:
         return await loop.run_in_executor(get_plugin_executor(), call)
     except NotThere as e:
         raise HTTPException(404, str(e)) from e
+    except OnlyReads as e:
+        raise HTTPException(403, str(e)) from e
     except CollectionLockedError as e:
         import localm.inference.http_server as _hs
         said = str(e)
@@ -1056,39 +1091,49 @@ async def rag_collections(request: Request):
     consistent with disk.
 
     For a key that is not the owner's the numbers do not count the key files
-    (``Collection.detail`` with *sender*), and a collection it is not shown is left out."""
+    (``Collection.detail`` with *sender*), a collection it is not shown is left out, and each
+    one has ``may_write`` (``_may_write``)."""
     from localm import auth, scopes
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
-    from localm.rag.store import only_keys
+    from localm.rag.store import collection_dir, only_keys
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
     owner = sender is None
-    names = collection_names()
-    peeked: dict = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, sender=sender)
-                    for n in names}
-    cold = [n for n, s in peeked.items() if s is None]
-    if cold:
-        fresh = await loop.run_in_executor(
-            get_plugin_executor(),
-            lambda: {n: coll.stats() if owner else coll.detail(sender=sender) for n in cold
-                     for coll in [Collection.load_and_maybe_backfill(n)]})
-        peeked.update(fresh)
-    if not owner:
-        names = [n for n in names if peeked[n]]
-        names.sort(key=lambda n: peeked[n]["name"])
-        for n in names:
-            del peeked[n]["docs"]
+
+    def read() -> dict:
+        peeked: dict = {}
+        for n in collection_names():
+            told = Collection.peek_stats(n) if owner else Collection.peek_detail(n, sender=sender)
+            if told is None:
+                coll = Collection.load_and_maybe_backfill(n)
+                told = coll.stats() if owner else coll.detail(sender=sender)
+            peeked[n] = told
+        return peeked
+
+    peeked = await loop.run_in_executor(get_plugin_executor(), read)
     # loaded_dim() answers from whatever embedder is already resident and never
     # loads one. Executor-offloaded because it blocks on the same embedder lock a
     # concurrent model load can hold for its full duration. It is None when nothing
     # is loaded, which leaves every collection's dim_mismatch None.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     keys = auth.keys_for(scopes.RAG_SEARCH) if owner else {}
+
+    def still_there() -> list:
+        """What was not deleted, or closed to the key, while the rest was read."""
+        return [n for n in peeked if peeked[n] and (collection_dir(n) / "meta.json").is_file()
+                and Collection.is_there_for(n, sender)]
+    names = await loop.run_in_executor(get_plugin_executor(), still_there)
+    if not owner:
+        names.sort(key=lambda n: peeked[n]["name"])
+        for n in names:
+            del peeked[n]["docs"]
     for n in names:
         peeked[n]["dim_mismatch"] = _dim_mismatch(peeked[n], active_dim)
         if owner:
             peeked[n].update(_access(only_keys(n), keys))
+        else:
+            peeked[n]["may_write"] = _may_write(n, request)
     return {"collections": [peeked[n] for n in names]}
 
 
@@ -1096,20 +1141,27 @@ async def rag_collections(request: Request):
 async def rag_create(req: RagCreateRequest, request: Request):
     from localm.rag import Collection, NameTaken
     sender = _caller(request)["sender"]
-    try:
+
+    def look() -> tuple:
         coll = Collection(req.name.strip())
+        return coll, coll.exists() and coll.is_shown_to(sender)
+    try:
+        coll, there = await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), look)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    if coll.exists() and coll.is_shown_to(sender):
+    if there:
         raise HTTPException(409, f"Collection already exists: {coll.name}")
+
+    def create() -> dict:
+        coll.create(sender)
+        return coll.stats() if sender is None else {
+            k: v for k, v in coll.detail(sender=sender).items() if k != "docs"}
     # Off the loop like every other write: create() takes the collection write
     # lock (it can race a delete of the same name), so it can block.
     try:
-        await _write_off_loop(lambda: coll.create(sender), request)
+        return await _write_off_loop(create, request)
     except NameTaken as e:
         raise HTTPException(409, str(e)) from e
-    return coll.stats() if sender is None else {
-        k: v for k, v in coll.detail(sender=sender).items() if k != "docs"}
 
 
 @_search_router.get("/api/rag/collections/{name}")
@@ -1120,30 +1172,32 @@ async def rag_detail(name: str, request: Request):
     ``docs()`` is meta.json-only and cheap; it is ``stats()``'s eager
     ``Collection(name)`` construction that would pay a full-corpus read just for
     this page. The owner gets of ``sent_by`` the number, any other key what
-    it is shown (``Collection.detail`` with *sender*)."""
+    it is shown (``Collection.detail`` with *sender*) and ``may_write`` (``_may_write``)."""
     from localm import auth, scopes
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
-    if not Collection.is_there_for(name, sender):
-        raise HTTPException(404, f"No such collection: {name}")
-    peeked = Collection.peek_detail(name, sender=sender)
-    if peeked is None:
-        def load():
-            try:
-                coll = Collection.load_and_maybe_backfill(name)
-            except ValueError as e:
-                raise HTTPException(400, str(e)) from e
-            if not coll.exists():
-                raise HTTPException(404, f"No such collection: {name}")
-            return coll.detail(sender=sender)
-        peeked = await loop.run_in_executor(get_plugin_executor(), load)
-    _require_shown(name, request)
+    await _require_shown(name, request)
+
+    def read():
+        peeked = Collection.peek_detail(name, sender=sender)
+        if peeked is not None:
+            return peeked
+        try:
+            coll = Collection.load_and_maybe_backfill(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if not coll.exists():
+            raise HTTPException(404, f"No such collection: {name}")
+        return coll.detail(sender=sender)
+    peeked = await loop.run_in_executor(get_plugin_executor(), read)
+    await _require_shown(name, request)
     if not peeked:
         raise HTTPException(404, f"No such collection: {name}")
     if sender is not None:
         peeked["name"] = name
+        peeked["may_write"] = _may_write(name, request)
     else:
         from localm.rag.store import only_keys
         peeked.update(_access(only_keys(peeked["name"]), auth.keys_for(scopes.RAG_SEARCH)))
@@ -1158,23 +1212,36 @@ async def rag_detail(name: str, request: Request):
     return peeked
 
 
-def _access(only_keys: Optional[list], keys: dict) -> dict:
+def _access(only_keys: Optional[dict], keys: dict) -> dict:
     """Who may use a collection with the list *only_keys*, for the owner, as ``access``: ``who`` ("all",
     "owner" or "keys") and ``keys``, each of *keys* (``auth.keys_for``) with a right to
-    Knowledge or on the list as ``{"id", "name",
-    "may"}``. Empty when there are no keys."""
-    told = [{"id": k["id"], "name": k["name"], "may": only_keys is None or h in only_keys}
-            for h, k in keys.items() if k["holds"] or h in (only_keys or ())]
+    Knowledge or on the list, but for one that may do everything (ADMIN), as ``{"id", "name",
+    "right", "may"}``: its right to Knowledge (``scopes.knowledge_right``), and "read", "write"
+    or None, as the list and its right say (``scopes.knowledge_choice``). Empty when there are no keys."""
+    from localm import scopes
+
+    def tell(h: str, k: dict) -> dict:
+        held = set(k["scopes"])
+        may = "write" if only_keys is None else only_keys.get(h)
+        return {"id": k["id"], "name": k["name"], "right": scopes.knowledge_right(held),
+                "may": may and scopes.knowledge_choice(held, may)}
+
+    told = [tell(h, k) for h, k in keys.items()
+            if k["holds"] or h in (only_keys or ()) and scopes.ADMIN not in k["scopes"]]
     if not told:
         return {}
     who = "all" if only_keys is None else "keys" if any(k["may"] for k in told) else "owner"
     return {"access": {"who": who, "keys": told}}
 
 
+_access_lock = threading.Lock()
+
+
 @_router.put("/api/rag/collections/{name}/access")
 async def rag_access(name: str, req: RagAccessRequest, request: Request):
     """Set who may use the collection besides the owner: every key with Knowledge ("all"),
-    nobody ("owner") or the keys with the ids ``keys`` ("keys"). Owner only."""
+    nobody ("owner") or the keys with the ids ``keys`` ("keys"), each to "read" or to "write".
+    With ``before``, the ``access`` last seen, 409 when that has changed since. Owner only."""
     import localm.inference.http_server as _hs
     from localm import auth, scopes
     from localm.rag import set_access
@@ -1183,12 +1250,25 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
         raise HTTPException(403, "Only the owner sets who may use a collection.")
     name = _get_collection_unloaded(name).name
     keys = auth.keys_for(scopes.RAG_SEARCH)
-    held = only_keys(name) or ()
-    if unknown := set(req.keys) - {k["id"] for h, k in keys.items() if k["holds"] or h in held}:
+    held = only_keys(name)
+    if unknown := set(req.keys) - {k["id"] for h, k in keys.items() if k["holds"] or h in (held or ())}:
         raise HTTPException(400, f"No key with Knowledge has this id: {', '.join(sorted(unknown))}")
-    only = None if req.who == "all" else [h for h, k in keys.items() if req.who == "keys" and k["id"] in req.keys]
+    only = None if req.who == "all" else {
+        h: scopes.knowledge_choice(set(k["scopes"]), req.keys[k["id"]]) for h, k in keys.items()
+        if req.who == "keys" and k["id"] in req.keys}
+
+    def save() -> bool:
+        with _access_lock:
+            if req.before is not None and req.before != _access(only_keys(name), keys).get("access"):
+                return False
+            set_access(name, only)
+            return True
     try:
-        await _write_off_loop(lambda: set_access(name, only), request)
+        if not await _write_off_loop(save, request):
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=409, content={
+                "reason": "changed_elsewhere",
+                "detail": f"Nothing was changed: who may use '{name}' was changed elsewhere in the meantime."})
     except OSError as e:
         raise HTTPException(409, f"Nothing was changed for '{name}': the choice could not be saved ({e.strerror or e}).") from e
     return _access(only_keys(name), keys)
@@ -1196,7 +1276,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
 
 @_add_router.delete("/api/rag/collections/{name}")
 async def rag_delete(name: str, request: Request):
-    from localm.rag import NotYours, check_collection_name, delete_collection
+    from localm.rag import InUse, NotYours, check_collection_name, delete_collection
     from localm.rag.store import collection_dir
     try:
         checked_name = check_collection_name(name)
@@ -1206,16 +1286,23 @@ async def rag_delete(name: str, request: Request):
     # Collection() load. See test_rag_delete_does_not_load_collection.
     if not (collection_dir(checked_name) / "meta.json").is_file():
         raise HTTPException(404, f"No such collection: {name}")
-    _require_shown(name, request)
+    await _require_write(name, request)
     try:
         who = _caller(request)
-        if not await _write_off_loop(lambda: delete_collection(name, **who), request):
+        left: dict = {}
+        if not await _write_off_loop(lambda: delete_collection(
+                name, **who, on_left=lambda: left.update(
+                    note=f"Not all files could be deleted: {name}")), request):
             raise HTTPException(404, f"No such collection: {name}")
     except NotYours as e:
         raise HTTPException(403, str(e)) from e
+    except InUse as e:
+        raise HTTPException(409, str(e)) from e
+    except OSError as e:
+        raise HTTPException(409, f"Delete failed: {e.strerror or e}") from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"status": "deleted", "name": name}
+    return {"status": "deleted", "name": name, **left}
 
 
 def _same_name_question(conflicts: dict, req) -> Optional[dict]:
@@ -1266,7 +1353,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     from localm.rag import CollectionLockedError
     from localm.rag._store.shown import namer, plain_name, told_a_key
     coll = _get_collection_unloaded(name)
-    _require_shown(name, request, coll)
+    await _require_write(name, request, coll)
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
     who = _caller(request)
@@ -1435,7 +1522,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     The folders of a key (rag_roots) do not limit what it uploads."""
     from localm.rag import CollectionLockedError
     coll = _get_collection_unloaded(name)
-    _require_shown(name, request, coll)
+    await _require_write(name, request, coll)
     if not req.files:
         raise HTTPException(400, "No files given")
     if len(req.files) > 50:
@@ -1447,6 +1534,10 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     if req.key_files and not owner:
         raise HTTPException(403, "Only the owner can send key_files. The files of this "
                                  "upload go in whole without it.")
+    if req.into and not owner:
+        raise HTTPException(403, "Only the owner can send into.")
+    if req.into and (len(req.files) != 1 or not req.into.startswith("upload:")):
+        raise HTTPException(400, "Send one file with into, and in it the name of an uploaded document.")
     # base64 is ~4/3 of the decoded size, so the string length bounds the decoded
     # size without decoding first. validate=True keeps that ratio exact.
     _B64_PER_FILE = 40_000_000      # ~30 MB decoded
@@ -1464,8 +1555,14 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         except Exception as exc:
             raise HTTPException(400, f"content_b64 is not valid base64: {item.filename}") from exc
         uploads.append({"filename": item.filename, "data": data})
-    conflicts = await asyncio.get_running_loop().run_in_executor(
-        get_plugin_executor(), lambda: coll.upload_conflicts(uploads, **who))
+    elsewhere, conflicts = await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), lambda: (
+        bool(req.into) and coll.belongs_to_another(uploads[0]["data"], req.into),
+        coll.upload_conflicts(uploads, **who, into=req.into)))
+    if elsewhere:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content={"reason": "other_document", "detail": (
+            f"This is not the file \"{str(req.into).removeprefix('upload:')}\" was made from, but that of another "
+            "document of this collection. Nothing was added.")})
     question = _same_name_question(conflicts, req)
     if question is not None:
         from fastapi.responses import JSONResponse
@@ -1498,7 +1595,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job, coll)),
                 force=req.reindex, allow_vector_loss=req.confirm,
                 owner=owner, key_files=req.key_files, on_progress=_job_progress(job, coll),
-                may_replace=conflicts if req.same_name == "replace" else {}, **who)
+                may_replace=conflicts if req.same_name == "replace" else {}, into=req.into, **who)
         except (ValueError, CollectionLockedError) as e:
             # A dimension change, or another process still writing this collection:
             # reported on the stream rather than a crash.
@@ -1626,8 +1723,9 @@ async def rag_reembed(name: str, request: Request):
     A background job like add/upload: re-embedding a large collection is minutes of
     model work, so it streams progress rather than blocking the request.
     """
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     jobs = _require_jobs(request)
     sender = _caller(request)["sender"]
     owner = sender is None
@@ -1700,8 +1798,9 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     a job line naming the reason. The owner's repair keeps the hard floor only,
     as ``localm rag repair`` does.
     """
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     from localm.inference.http_server import effective_rag_roots
     from localm.rag.store import indexing_policy
     from localm.rag._store.leftout import only_owner_is_told
@@ -1709,7 +1808,8 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     owner = _hs.caller_is_operator(request)
     policy = None if owner else indexing_policy(
         key_roots=effective_rag_roots(request), sender=_caller(request)["sender"])
-    owner_only = coll.hidden_from(_caller(request)["sender"])
+    loop = asyncio.get_running_loop()
+    owner_only = await loop.run_in_executor(get_plugin_executor(), coll.hidden_from, _caller(request)["sender"])
 
     docs = coll.documents()
     shown = set(docs) - owner_only
@@ -1748,7 +1848,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         }
 
     jobs = _require_jobs(request)
-    name_of, said = coll.told_for(_caller(request)["sender"])
+    name_of, said = await loop.run_in_executor(get_plugin_executor(), coll.told_for, _caller(request)["sender"])
 
     def _run(job):
         from localm.rag import CollectionLockedError
@@ -2202,8 +2302,9 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
 
 @_add_router.post("/api/rag/collections/{name}/remove-doc")
 async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     from localm.rag import NotYours
     who = _caller(request)
     try:
@@ -2229,7 +2330,7 @@ async def rag_gone(name: str, request: Request):
     from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
     from localm.rag.store import emptied, is_gone
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
 
     async def look(folder: str) -> Optional[bool]:
         try:
@@ -2239,12 +2340,12 @@ async def rag_gone(name: str, request: Request):
 
     roots = coll.roots()
     states = dict(zip(roots, await asyncio.gather(*map(look, roots)), strict=True))
-    folders, unsure, flagged = await asyncio.get_running_loop().run_in_executor(
-        get_plugin_executor(), coll.gone_folders, states)
+    loop = asyncio.get_running_loop()
+    folders, unsure, flagged = await loop.run_in_executor(get_plugin_executor(), coll.gone_folders, states)
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
     if not owner:
-        hidden = coll.hidden_from(_hs.principal_id(request))
+        hidden = await loop.run_in_executor(get_plugin_executor(), coll.hidden_from, _hs.principal_id(request))
         folders = {f: [p for p in d if p not in hidden] for f, d in folders.items()}
         flagged = [p for p in flagged if p not in hidden]
     folders = {f: d for f, d in folders.items() if owner or d}
@@ -2273,7 +2374,8 @@ async def rag_gone(name: str, request: Request):
         entry["docs"] += folders.pop(p, [p])
     result = {"folders": [{"folder": f, "docs": d} for f, d in folders.items()], "empty": list(empty.values()),
               "docs": [d for d in flagged if states[d] and d not in near], "drives": list(drives), "unsure": unsure if owner else []}
-    return result if owner else _gone_by_name(result, coll, _hs.principal_id(request))
+    return result if owner else await loop.run_in_executor(
+        get_plugin_executor(), _gone_by_name, result, coll, _hs.principal_id(request))
 
 
 def _gone_by_name(result: dict, coll, sender: Optional[str]) -> dict:
@@ -2303,8 +2405,9 @@ def _gone_by_name(result: dict, coll, sender: Optional[str]) -> dict:
 async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request):
     """Remove exactly the named documents, and for the owner folders, each only when it is still gone."""
     import localm.inference.http_server as _hs
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     owner, who = _hs.caller_is_operator(request), _caller(request)
     return await _write_off_loop(
         lambda: coll.remove_gone(req.docs, req.folders if owner else [], **who), request)

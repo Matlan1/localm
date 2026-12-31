@@ -14,7 +14,8 @@ whatever their results, and passes only when:
     (``--mutation-modules``, a JSON list of module stems): a change that
     touches a mutation-tested module never merges without that module's
     result. With no shard selected a skipped mutation-test is neutral;
-  - without the `full-ci` label: python-pr-gate-plan succeeded, the results of its
+  - without the `full-ci` label: python-pr-gate-plan succeeded, or was skipped after
+    mutation-scope decided that nothing reads the changed files; the results of its
     shards in ``--shards`` are, on each system, what the ``--plan`` file asks for
     (run_affected_tests.collect), python-pr-gate-shard succeeded, or was skipped
     under a plan that has no test, and the change is not a final release (VERSION is unchanged, or
@@ -40,6 +41,7 @@ to its job.
     python scripts/merge_policy.py --full-ci false \
         --result python-pr-gate-plan=success --result python-pr-gate-shard=success \
         --plan plan.json --shards shard-out --result lint=success \
+        --result window-tests=skipped \
         --result gui-tests=skipped --result test=skipped --result proxy-tests=skipped \
         --result voice-stack=skipped --result optional-stacks=skipped \
         --result real-update=skipped \
@@ -78,8 +80,8 @@ import tests_since  # noqa: E402
 
 LABEL = "full-ci"
 #: The jobs that run only when mutation-scope decided so.
-SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks", "real-update")
-PLAN, SHARD = GATE = ("python-pr-gate-plan", "python-pr-gate-shard")
+SCOPED = ("lint", "window-tests", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks", "real-update")
+PLAN, SHARD = GATE = (ci_scope.PLAN, "python-pr-gate-shard")
 JOBS = (*GATE, *SCOPED, "test", "mutation-scope", "mutation-test")
 ALWAYS_REQUIRED = ("mutation-scope",)
 LABELLED_REQUIRED = ("test", "gui-tests")
@@ -298,8 +300,9 @@ def decide(full_ci: bool, results: dict[str, str],
     for job in JOBS:
         if state[job] not in ("success", "skipped"):
             reasons.append(f"{job}: {state[job]}")
+    nothing_reads = (scope or {}).get(PLAN) == {ci_scope.LINUX: ci_scope.NOT_NEEDED}
     for job in (*ALWAYS_REQUIRED, *(LABELLED_REQUIRED if full_ci else UNLABELLED_REQUIRED)):
-        if state[job] == "skipped":
+        if state[job] == "skipped" and not (job == PLAN and nothing_reads):
             reasons.append(f"{job}: skipped (must be success on "
                            f"{'a labelled' if full_ci else 'an unlabelled'} PR)")
     for job in SCOPED if state["mutation-scope"] == "success" else ():

@@ -443,6 +443,9 @@ def test_the_config_routes_keep_owner_only_plugin_values_from_other_keys(env):
     app = create_app(None)
 
     class Manager:
+        def secret_setting_keys(self):
+            return {"added": {"token"}}
+
         def get_all_plugin_settings(self):
             return [{"plugin": "added", "label": "Added", "fields": [
                 PluginSettingField("colour", Widget.TEXT, "Colour"),
@@ -465,3 +468,5 @@ def test_the_config_routes_keep_owner_only_plugin_values_from_other_keys(env):
     owner = client.get("/v1/config", headers={"Authorization": "Bearer owner-secret-key-plugins-1"})
     assert owner.json()["plugins"]["tts"]["library"] == "D:/mine/lib.js"
     assert owner.json()["plugins"]["added"]["folder"] == "D:/mine/folder"
+    assert "token" not in owner.json()["plugins"]["added"]
+    assert "unloaded" not in owner.json()["plugins"]

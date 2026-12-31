@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from localm.inference.backends.llamacpp._api import BLOCK_WINDOW_ARCHITECTURES
 from localm.inference.backends.llamacpp._slots import LlamaSlotOps
 from localm.inference.backends.llamacpp.llama import LlamaCpp
 from tests._bare_llama import make_bare_llama
@@ -22,10 +23,11 @@ _WINDOW = 10
 
 
 class WindowCache:
-    """One sequence holding the window's positions ``low`` to ``high - 1``."""
+    """One sequence holding the window's positions ``low`` to ``high - 1``. With *blocks*
+    the window is the block of ``window`` positions the current one lies in (Llama 4)."""
 
-    def __init__(self, low: int, high: int, window: int = _WINDOW) -> None:
-        self.low, self.high, self.window = low, high, window
+    def __init__(self, low: int, high: int, window: int = _WINDOW, blocks: bool = False) -> None:
+        self.low, self.high, self.window, self.blocks = low, high, window, blocks
         self.decoded = 0
 
     def api(self) -> MagicMock:
@@ -33,6 +35,9 @@ class WindowCache:
         api.llama_get_memory.return_value = _MEM
         api.has_window_api.return_value = True
         api.llama_model_n_swa.return_value = self.window
+        api.BLOCK_WINDOW_ARCHITECTURES = BLOCK_WINDOW_ARCHITECTURES
+        meta = {"general.architecture": "llama4" if self.blocks else "gemma3"}
+        api.llama_model_meta_val_str.side_effect = lambda model, key: meta.get(key)
         api.llama_memory_seq_pos_min.side_effect = (
             lambda mem, seq: self.low if self.high else -1)
         api.llama_memory_seq_rm.side_effect = self.seq_rm
@@ -52,7 +57,8 @@ class WindowCache:
         tokens, pos = batch
         assert pos == self.high, "a position was skipped or read twice"
         if self.window:
-            assert self.low <= max(0, pos - self.window + 1), "a position in the window is missing"
+            first = pos // self.window * self.window if self.blocks else max(0, pos - self.window + 1)
+            assert self.low <= first, "a position in the window is missing"
         self.high = pos + len(tokens)
         self.decoded += len(tokens)
         return 0
@@ -104,6 +110,22 @@ def test_the_cache_is_kept_while_the_window_is_whole(low, keep):
 def test_one_missing_position_in_the_window_is_enough():
     llm = _next_prompt(WindowCache(low=42, high=100), 50)
     assert llm.prompt_reused == 0
+
+
+@pytest.mark.parametrize("keep", [90, 91, 99])
+def test_a_window_of_blocks_needs_only_the_block_of_the_position(keep):
+    cache = WindowCache(low=90, high=100, blocks=True)
+    llm = _next_prompt(cache, keep)
+    assert llm.prompt_reused == keep
+    assert cache.decoded == 3
+
+
+@pytest.mark.parametrize("low, keep", [(90, 89), (90, 30), (91, 95)])
+def test_a_window_of_blocks_with_a_missing_position_is_read_again(low, keep):
+    cache = WindowCache(low=low, high=100, blocks=True)
+    llm = _next_prompt(cache, keep)
+    assert llm.prompt_reused == 0
+    assert cache.decoded == keep + 3
 
 
 def test_a_model_without_a_window_keeps_its_cache():

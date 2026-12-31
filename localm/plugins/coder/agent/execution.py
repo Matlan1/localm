@@ -47,7 +47,7 @@ from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
 from ..said_paths import telling, told, told_result
-from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
+from ..testresults import FAILED, NONE, NOT_BUILT, RAN, STOPPED, UNSURE, _by_any_tool
 from ..testcalls import (
     PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
     only_tests, runner_call, shows_failure, unknown_run, verdict)
@@ -60,7 +60,7 @@ from ..tools.diagnostics import DIAGNOSED_TOOLS
 from ..tools.rag import KNOWLEDGE_TOOLS
 from ..audit import SessionMode
 from .constants import (
-    _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
+    _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
     _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NESTED_PATH_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
     _PATCH_OVERLAY_READ_TOOLS,
@@ -263,6 +263,8 @@ def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
     if result.tests_state == NOT_BUILT and tool != "run_tests":
         part = "a part of " if (result.shown or "").startswith("A part") else ""
         return {"state": "failed", "detail": f"{part}the code does not compile"}
+    if result.tests_state == STOPPED:
+        return {"state": "failed", "detail": "an error stopped it before a test ran"}
     if result.tests_state == UNSURE:
         return {"state": "unknown", "detail": "the output does not show whether tests passed"}
     if tool == "run_tests":
@@ -3545,7 +3547,7 @@ class _ExecutionMixin:
             if call.name in _UNDOABLE_TOOLS:
                 for path_arg, snapshot_old in snapshots.items():
                     self._record_changed_file(path_arg, snapshot_old, call.name)
-                    if Path(path_arg).suffix.lower() in _CODE_EXTS:
+                    if self._session_tests.is_code(path_arg):
                         self._unverified_writes.add(path_arg)
             elif call.name == "run_tests" and result.tests_ran and not call.args.get("tests"):
                 self._writes_were_tested()
@@ -3577,7 +3579,7 @@ class _ExecutionMixin:
                     "call_id": undo_call_id,
                     "step": current_call_id(),
                 })
-                if Path(rel).suffix.lower() in _CODE_EXTS:
+                if self._session_tests.is_code(rel):
                     self._unverified_writes.add(rel)
 
     def _patch_mode_intercept(self, call: ToolCall) -> Optional[str]:

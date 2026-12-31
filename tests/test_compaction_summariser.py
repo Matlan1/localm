@@ -221,13 +221,13 @@ class TestHfPrompt:
         tok = self._Tok()
         msgs = [{"role": "user", "content": compose("x ", untrusted_span("web"))}]
         text = tok.apply_chat_template(msgs, enable_thinking=False)
-        _hf_worker._tokenize_prompt(tok, msgs, text, "cpu",
-                                    template_kwargs={"enable_thinking": False},
-                                    prompt=text + "SUFFIX")
+        given = _hf_worker._tokenize_prompt(tok, msgs, text, "cpu",
+                                            template_kwargs={"enable_thinking": False},
+                                            prompt=text + "SUFFIX")
         assert all(r.get("enable_thinking") is False for r in tok.renders)
         segments = [(t, kw.get("split_special_tokens")) for t, kw in tok.calls]
         assert ("web", True) in segments, segments
-        assert "".join(t for t, _ in segments) == text + "SUFFIX"
+        assert "".join(map(chr, given["input_ids"][0].tolist())) == text + "SUFFIX"
         assert segments[-1][1] is False
 
     def test_plain_prompt_tokenises_the_final_prompt(self):

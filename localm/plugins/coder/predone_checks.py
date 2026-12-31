@@ -22,6 +22,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
+from os.path import exists
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 from urllib.parse import unquote
@@ -30,7 +31,7 @@ from xml.etree import ElementTree
 from localm.config import coder_command_mark, user_command_env
 from localm.jsonreply import loads
 
-from . import languages, run_baseline
+from . import languages, php_ruby, run_baseline
 from .data_guard import near_path
 from .languages.getting import comes_from
 from .own_run import NOT_FETCHED, _fetches, _missing_sdks, sdks_to_download, telling_line
@@ -127,7 +128,7 @@ class LintRun:
 def _bare(path: Path) -> str:
     """The text of the settings file *path*, that of a build file without its comments."""
     text = _read(path)
-    if path.suffix == ".xml" or path.suffix.endswith("proj"):
+    if path.name.endswith((".xml", ".xml.dist", "proj")):
         return without(text, "<!--", "-->")
     return without_comments(text, IN_LINE) if ".gradle" in path.name else text
 
@@ -262,6 +263,8 @@ def _start_of(cwd: Path, linter: languages.Linter) -> Optional[list[str]]:
     program, start, context = linter.name.split(" ")[0], linter.start, active_context()
     if start in ("gradle", "maven"):
         return offline_build(cwd, start)
+    if start in ("vendor", "gem"):
+        return php_ruby.linter_start(cwd, context, program)
     if start == "python" or start == "ruff" and not find_ruff():
         return [find_any_python(cwd).python or "", "-m", program]
     if start == "node":
@@ -384,9 +387,11 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     """*argv* with its ``{words}`` filled in: the first of the *files*, the edition of its Rust crate, the id of the
     execution that sets up Maven's checkstyle, where Go takes modules from, the options with which golangci-lint prints
     its report and writes none, patterns of the *files* for Spotless, the option that keeps Black from the cache its
-    settings name, and the folder of ``compile_commands.json``."""
+    settings name, the settings for PHPStan, and the folder of ``compile_commands.json``."""
     file = files[0]
     def value(word: re.Match) -> str:
+        if word.group(1) == "settings":
+            return php_ruby.phpstan_settings(cwd)
         if word.group(1) == "refs":         # a tsconfig.json that only names other projects is checked with those
             return "-b" if re.search(r'"references"\s*:', _read(cwd / "tsconfig.json")) else ""
         if word.group(1) == "build":
@@ -425,7 +430,7 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
             raise NotRunnable("compile_commands.json has it write a file")
         return str(found[0].parent)
     return [part.replace("{file}", file) for arg in argv for part in re.sub(
-        r"\{(refs|build|edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
+        r"\{(settings|refs|build|edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
 
 
 def _pattern(name: str) -> str:
@@ -489,7 +494,7 @@ def _run(cwd: Path, linter: languages.Linter, argv: list[str], cancel, may_start
 
 def _why(text: str) -> str:
     """What the output *text* of a linter that named no problem says about itself, in one line."""
-    line = telling_line(text)
+    line = telling_line(re.sub(r"(?<! ) {2,}", " ", text))
     return f"it would have to download something first ({line})" if NOT_FETCHED.search(text) else line
 
 
@@ -575,12 +580,12 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
     def meant(named: str, at: int) -> Path:
         """The file that *named* at the place *at* of the output is."""
         named = re.sub(r"^/(?=[A-Za-z]:/)", "", named)                # Maven and Kotlin on Windows
-        path = Path(named if "%" not in named or Path(named).exists() else unquote(named))
+        path = Path(named if "%" not in named or exists(named) else unquote(named))
         mark = next((m.group(1) for m in reversed(marks) if m.start() <= at), None)
         if path.root or mark is None:
-            if not path.root and not (cwd / path).exists() and any(f.endswith(f"/{path.as_posix()}") for f in files):
+            if not path.root and not exists(cwd / path) and any(f.endswith(f"/{path.as_posix()}") for f in files):
                 raise NotRunnable(f"it names {named}, and it is not clear in which folder")
-            return next((base / path for base in (top, cwd) if (base / path).exists()), top / path)
+            return next((base / path for base in (top, cwd) if exists(base / path)), top / path)
         folder = next((folder for folder, name in modules.values() if name == mark), None)
         if folder is None:
             return cwd / mark.strip(":").replace(":", "/") / path
@@ -609,11 +614,11 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
             raise NotRunnable(f"its settings in {path.name} cannot be used: {problem}")
         if match.groupdict().get("mild") and not re.search(linter.strict, settings):
             continue
-        if file is None and linter.compiles and path.exists() and _breaks(cwd, linter, path, files, changed):
+        if file is None and linter.compiles and exists(path) and _breaks(cwd, linter, path, files, changed):
             file = path.resolve().relative_to(cwd.resolve()).as_posix()
         if file is None:
             elsewhere.append(f"{named}: {problem}")
-            gone = gone if path.exists() else named
+            gone = gone if exists(path) else named
         elif code != 0 or linter.warns:
             found[file, int(match.groupdict().get("line") or 0), problem, lines] = None
         else:
@@ -873,6 +878,10 @@ def run_lint(cwd: Path, files: list[str],
     for name in linters:
         linter, stopped = _BY_NAME[name], False
         mine = sorted({Path(f).as_posix() for f in (files if only is None else only[name]) if _concerns(cwd, linter, f)})
+        if linter.start == "vendor" and (out := {file: why for file in mine if (why := php_ruby.left_out(cwd, name, file))}):
+            mine = [file for file in mine if file not in out]
+            run.notes += [Said(f"{name} did not check {', '.join(those)}: {why}", code="lint_skipped", name=name, files=", ".join(those), why=why)
+                          for why, those in grouped([*out], out.__getitem__).items()]
         if not mine or compiled and linter.compiles == "build":
             continue
         if name in watch.barred:

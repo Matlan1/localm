@@ -1022,7 +1022,7 @@ def _with_toolchain(lang: ProjectLanguage, tool: Optional[Toolchain]) -> Project
     version is the language version, and when *tool* is None."""
     if tool is None or lang.name == "python":
         return lang
-    kind = "runtime" if lang.name in ("javascript", "typescript") else "compiler"
+    kind = next((one.program_is for one in languages.KNOWN if one.name == lang.name), "compiler")
     program = Path(tool.path).stem or tool.language
     return replace(lang, toolchain=f"{kind} {program} {tool.version}".strip())
 

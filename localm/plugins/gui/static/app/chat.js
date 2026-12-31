@@ -1487,14 +1487,18 @@ const _convPushChain = new WeakMap();
 // The conversations with a save on its way, by that save.
 const _savesInFlight = new Map();
 
+/** Whether *conv* is a new chat with no message in it that the server never held, which it
+ *  is not sent. */
+const nothingToStore = (conv) => !conv._meta && !conv.rev && !(conv.messages || []).length &&
+  !(conv.branches || []).length && conv.title === "New chat";
+
 /** Debounced upsert of one conversation to the server store. The save names the
  *  stored revision it replaces (`conv.rev`); when the store holds another one,
  *  resolveStaleSave decides. An index row's messages are loaded first. */
 export function pushConversation(conv) {
   if (!chat.persist || !convPersistable(conv) || _deleting.has(conv.id)) return;
   if (conv._meta) { saveIndexRowChange(conv); return; }
-  // Brand-new conversations with nothing in them yet aren't worth a file.
-  if (!conv.messages.length && !(conv.branches || []).length && conv.title === "New chat") return;
+  if (nothingToStore(conv)) return;
   if (!conv.updated_at) conv.updated_at = Date.now();
   clearTimeout(_convPushTimers.get(conv.id));
   _convPushTimers.set(conv.id, setTimeout(() => {
@@ -2234,7 +2238,7 @@ export async function initServerConversations() {
   if (!chat.persist) {
     // What the last page could not save is not saved until the store takes it.
     for (const c of chat.conversations) {
-      if (!c.unsaved || !_readRow.has(c)) continue;
+      if (!c.unsaved || !_readRow.has(c) || nothingToStore(c)) continue;
       _saveFailed.add(c.id);
       _localSavedIds.add(c.id);
     }

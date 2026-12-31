@@ -27,6 +27,7 @@ a key addition beside a changed default included, selects every importer.
 """
 
 import ast
+import fnmatch
 import importlib.util
 import os
 import re
@@ -1448,6 +1449,132 @@ def test_real_tree_a_change_to_the_search_selects_the_recorded_gates(changed):
     assert "tests/test_rag_rerank_replay.py" in mod.select([changed], graph)
 
 
+def test_a_test_of_the_tools_is_selected_by_the_tools_alone(repo):
+    """tests/test_merge_policy.py is one of TOOL_TESTS: localm's names in it are samples."""
+    mod, root = repo
+    (root / "tests/test_merge_policy.py").write_text(
+        "import tool\n\n\ndef test_policy():\n    assert 'localm.b' and 'index.html'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    own = "tests/test_merge_policy.py"
+    assert own in mod.TOOL_TESTS
+    for changed in (["localm/b.py"], ["localm/static/index.html"]):
+        assert own in _by_file(mod, changed) and own not in _select(mod, changed), changed
+    for changed in (["scripts/tool.py"], ["localm/b.py", "scripts/tool.py"], [own]):
+        assert own in _select(mod, changed), changed
+
+
+def test_a_changed_tool_of_the_coder_selects_the_tests_that_call_it_by_name(repo):
+    """The agent calls tool_find by "find", so its test imports nothing of the module; test_word only says find."""
+    mod, root = repo
+    tools = root / "localm/plugins/coder/tools/files.py"
+    tools.parent.mkdir(parents=True)
+    source = ("def _walk(folder):\n    return [folder]\n\n\ndef tool_find(folder):\n    return _walk(folder)\n\n\n"
+              "def tool_show(file):\n    return file\n")
+    tools.write_text(source, encoding="utf-8")
+    for name, text in (("find", 'agent.call("find", {})'), ("show", "agent.call('show', {})"), ("word", "find = 'a find'")):
+        (root / f"tests/test_{name}.py").write_text(f"def test_{name}(agent):\n    {text}\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "tools")
+    for changed, tests in ((source.replace("return [folder]", "return [folder, folder]"), {"tests/test_find.py"}),
+                           (source.replace("return file", "return [file]"), {"tests/test_show.py"})):
+        tools.write_text(changed, encoding="utf-8")
+        selected = _select(mod, ["localm/plugins/coder/tools/files.py"])
+        assert {t for t in selected if t.endswith(("_find.py", "_show.py", "_word.py"))} == tests
+        assert all(why[0].startswith("calls the coder's tool ") for t, why in selected.items() if t in tests)
+
+
+def test_a_scan_is_what_is_left_when_the_definitions_drop_the_import(repo, monkeypatch):
+    """test_b imports localm/b.py and looks through localm/: a new definition nothing uses leaves the scan."""
+    mod, root = repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {"tests/test_b.py": (("localm/*.py",), "reads all")})
+    changed = root / "localm/b.py"
+    changed.write_text(_FILES["localm/b.py"] + "\n\ndef added():\n    return 2\n", encoding="utf-8")
+    scanned = set()
+    selected = mod.select(["localm/b.py"], mod.Graph(), scanned=scanned)
+    assert scanned == {"tests/test_b.py"}
+    assert selected["tests/test_b.py"] == ["reads all under localm/*.py: localm/b.py changed"]
+    changed.write_text("def func():\n    return 3\n", encoding="utf-8")
+    scanned = set()
+    selected = mod.select(["localm/b.py"], mod.Graph(), scanned=scanned)
+    assert not scanned and "imports localm.b" in selected["tests/test_b.py"]
+
+
+@pytest.mark.parametrize("text,also,by_name", [
+    ("def test_look():\n    assert 'b.py'\n", (), True),
+    ("def test_look():\n    assert 'ab.py'\n", (), False),
+    ("def test_look():\n    assert True\n", ("localm/b.py",), True),
+    ("def test_look():\n    assert True\n", ("localm/a.py",), False)])
+def test_a_scan_that_also_reads_the_changed_file_runs_whole(repo, monkeypatch, text, also, by_name):
+    """tests/test_look.py names its judges. It is no mere scan for a file it spells or ALSO_READS gives it,
+    whether the definitions of the change are read (one is added) or not (all of the module changes)."""
+    mod, root = repo
+    look = "tests/test_look.py"
+    (root / look).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {look: (("localm/*.py",), "reads all")})
+    monkeypatch.setattr(mod.judging_tests, "ALSO_READS", {look: also})
+    whole = _FILES["localm/b.py"]
+    for changed in (whole + "\n\ndef added():\n    return 2\n", "import os\nos.getcwd()\n" + whole):
+        (root / "localm/b.py").write_text(changed, encoding="utf-8")
+        for judges, found in (({look: ("test_look",)}, by_name), ({}, False)):
+            monkeypatch.setattr(mod.judging_tests, "JUDGES", judges)
+            selected = mod.select(["localm/b.py"], mod.Graph(), scanned=(scanned := set()))
+            assert selected[look][0] == "reads all under localm/*.py: localm/b.py changed"
+            assert selected[look][1:] == (["reads by its name localm/b.py, which changed"] if found else [])
+            assert (look in scanned) is not found
+
+
+def test_a_scan_that_spells_a_common_name_stays_a_scan(repo, monkeypatch):
+    """README.md in a test is a sample more often than the file, unless ALSO_READS gives it."""
+    mod, root = repo
+    look = "tests/test_look.py"
+    (root / look).write_text("def test_look():\n    assert 'README.md'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {look: (("*",), "reads all")})
+    monkeypatch.setattr(mod.judging_tests, "JUDGES", {look: ("test_look",)})
+    for common, also, scan in (({"README.md": ()}, (), True), ({}, (), False), ({"README.md": ()}, ("README.md",), False)):
+        monkeypatch.setattr(mod, "_READ_BY", common)
+        monkeypatch.setattr(mod.judging_tests, "ALSO_READS", {look: also})
+        selected = mod.select(["README.md"], mod.Graph(), scanned=(scanned := set()))
+        assert look in selected and (look in scanned) is scan
+
+
+def test_a_common_name_selects_only_the_tests_that_read_the_file(repo, monkeypatch):
+    mod, root = repo
+    (root / "tests/test_sample.py").write_text("def test_s():\n    assert 'README.md'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    monkeypatch.setattr(mod, "_READ_BY", {"README.md": ("tests/test_a.py", "tests/test_gone.py")})
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {})
+    assert _select(mod, ["README.md"]) == {"tests/test_a.py": ["reads README.md, which changed"]}
+    assert "tests/test_sample.py" in _select(mod, ["docs/README.md"]), "another file of the name is looked for by it"
+
+
+def test_every_test_that_names_a_common_file_in_the_checkout_is_listed():
+    mod = _load()
+    graph = mod.Graph()
+    assert sorted({t for tests in mod._READ_BY.values() for t in tests} - set(graph.test_files)) == []
+    missing = {}
+    for rel, readers in mod._READ_BY.items():
+        in_checkout = re.compile(r"(?:REPO\w*|_?ROOT|parents\[\d\]|parent)\)?\s*/\s*[\"']" + re.escape(rel) + r"[\"']")
+        names = [t for t in graph.test_files if t not in readers and in_checkout.search(mod._read(t))
+                 and not any(fnmatch.fnmatchcase(rel, p) for p in mod._TREE_SCANNERS.get(t, ((), ""))[0])]
+        if names:
+            missing[rel] = names
+    assert missing == {}, "add them to _READ_BY in scripts/affected_tests.py"
+
+
+@pytest.mark.parametrize("changed,most", [
+    (["README.md"], 8), (["LICENSE"], 1), ([".github/dependabot.yml"], 2), (["docs/jobs.md"], 10), (["localm/textnorm.py"], 190),
+    (["tests/test_textnorm.py"], 20)])
+def test_real_tree_a_small_change_selects_few_test_files(changed, most):
+    mod = _load()
+    graph = mod.Graph()
+    selected = mod.select(changed, graph, scanned=(scanned := set()))
+    if mod.tool_change(changed, graph):
+        selected = mod._without_scans(selected, scanned, changed)
+    assert len(selected) <= most, sorted(selected)
+
+
 def test_real_tree_every_declared_scanner_is_a_test_file():
     mod = _load()
     graph = mod.Graph()
@@ -1919,7 +2046,8 @@ def test_real_tree_a_config_key_addition_is_a_targeted_selection(monkeypatch):
     assert "tests/test_settings_schema.py" in selected
     assert "tests/test_config_validation.py" in selected
     assert "tests/test_config_schema_endpoint.py" in selected
-    assert "tests/test_check_hygiene.py" in selected
+    assert "tests/test_outbound_call_sites_contract.py" in selected
+    assert "tests/test_check_hygiene.py" not in selected
     assert 0 < len(selected) <= 0.25 * len(graph.test_files)
     changed = source.replace('"plugins_enabled": [],', '"plugins_enabled": ["chat"],')
     monkeypatch.setattr(mod, "_read", lambda rel: changed if rel == "localm/config.py" else real_read(rel))

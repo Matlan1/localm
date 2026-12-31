@@ -72,7 +72,9 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
             if part:
                 out["parts"].append(part)
     if plans["comfyui"]["update"]:
-        out["parts"].append(_prepare_comfyui(root, update_id, plans["comfyui"], say))
+        part = _prepare_comfyui(root, update_id, plans["comfyui"], say)
+        if part:
+            out["parts"].append(part)
     note = _prepare_browser(root, update_id, say)
     if note:
         out["notes"].append(note)
@@ -279,18 +281,32 @@ def _command(name: str, item: str) -> str:
             else "localm setup-music --force")
 
 
-def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
+def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> Optional[dict]:
     from localm.media import managed_comfy as mc
     from localm.media import managed_comfy_update as mcu
     from localm.update_mechanism import job, steps
     folder = mc.managed_comfy_paths().root
-    why = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
-    if why:
-        raise PrepareFailed(f"the managed ComfyUI cannot be updated now: {why}")
-    acquired, busy = mc._acquire_update_lock("update")
+    waited: list = []
+
+    def while_waiting() -> None:
+        # An empty line is shown nowhere; it keeps this process from being ended
+        # as silent (steps_update.run_child).
+        say("" if waited else "Waiting for another ComfyUI update or removal to finish...")
+        waited.append(True)
+
+    # The update is stopped by ending this process (applier._end_preparing).
+    acquired, busy = mc._acquire_update_lock("update", while_waiting)
     if not acquired:
         raise PrepareFailed(str(busy))
     try:
+        why = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
+        if why:
+            raise PrepareFailed(f"the managed ComfyUI cannot be updated now: {why}")
+        if waited:
+            # The other job may have updated or removed ComfyUI.
+            from localm import updater_components as uc
+            if not uc.plan_comfy(Path(__file__).resolve().parents[2])["update"]:
+                return None
         steps.sweep(folder)
         job.own_part(root, update_id, folder)
         prepared = mcu.prepare(steps.Place(folder, update_id), folder, repo=mcu.COMFYUI_REPO,

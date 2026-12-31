@@ -5,9 +5,8 @@
 # refuses the change that would put it there in the first place.
 #
 # It calls one API (the dependency review endpoint) and needs no checkout, so
-# it installs nothing and builds nothing. A run of this shape completes in
-# roughly ten seconds, which is why it is safe to trigger on every pull request
-# while ci.yml's matrix deliberately stays behind its full-ci label.
+# it installs nothing and builds nothing. It runs on a pull request that changes a
+# file GitHub reads dependencies from.
 #
 # It cannot report success without having looked. Every path in the action that
 # fails to obtain dependency data calls setFailed: a 404 with no dependency
@@ -15,11 +14,16 @@
 # the property this repository requires of a scanner.
 name: Dependency Review
 
-# No paths filter. A manifest is not the only way a dependency enters the graph,
-# and on a public repository the run is free, so scoping the trigger would trade
-# coverage for nothing.
 on:
   pull_request:
+    paths:
+      - "**/pyproject.toml"
+      - "**/uv.lock"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - "**/requirements*.txt"
+      - ".github/requirements/**"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:

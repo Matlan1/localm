@@ -147,6 +147,14 @@ def test_a_port_that_stays_taken_names_who_holds_it(monkeypatch):
     assert not ok and said.facts == {"reason": "held", "api_url": URL, "holder": "python.exe", "pid": 4711}
 
 
+def test_a_port_taken_before_the_start_names_who_holds_it(tmp_path, monkeypatch):
+    _script(tmp_path, "exit 0")
+    monkeypatch.setattr(comfy_client, "comfy_port_holder", lambda url: {"port": 18188, "pid": 4711, "name": "python.exe"})
+    ok, said = comfy_client.ensure_comfy(URL, workdir=str(tmp_path))
+    assert not ok and said.facts == {"reason": "held", "api_url": URL, "holder": "python.exe", "pid": 4711}
+    assert said.startswith("Port 18188 at http://127.0.0.1:18188 is held by process 4711 (python.exe)")
+
+
 def test_an_unfinished_install_of_localms_own_is_named(monkeypatch):
     from localm.media import managed_comfy
     monkeypatch.setattr(managed_comfy, "why_managed_comfy_is_unsettled", lambda: "the files are being replaced")
