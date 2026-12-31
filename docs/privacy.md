@@ -89,6 +89,9 @@ If several settings name a mode, the first in this list counts:
 4. `mode`
 5. The default
 
+On the Coder page, the choice in the setup form counts for that session instead of `--mode`, and a project whose `mode` keeps less
+counts over both.
+
 The coding agent stays in `full` until you set one of the first four. If LocaLM cannot read its settings, it uses `privacy`.
 
 A change does not move anything:
@@ -142,7 +145,7 @@ when, and with which models.
 | `app-window/` | The [app window's](native-app.md) sign-in, page storage and web cache |
 | `updates/`; `.localm-update/` in the LocaLM folder | State of an update or repair. Error messages in it can name folders on your computer. |
 | `.localm-run/` and the runtime folder in the LocaLM folder | Which LocaLM processes run, and which graphics cards you have |
-| `.localm-setup-failure.log` in the LocaLM folder | The output of a setup step that failed, which can name folders on your computer. `report-issue` puts it in its report. A setup that succeeds deletes it. |
+| `.localm-setup-failure.log` in the LocaLM folder | The output of a setup step that failed, which can name folders on your computer. `report-issue` puts it in its report. A setup in which every step worked at the first try deletes it. |
 | `found-scan.json` | While a model found in a folder is being checked, its path and the process that checks it |
 | `models-folder.json` | Whether the models folder is shared, your answer for deleting its files, the models you took off the list, and notes on LocaLM's own model files |
 | `envs/` | A plugin's own Python packages, and tokenizer files built for ExLlama models |
@@ -202,6 +205,7 @@ Nothing it reads is kept.
 - The server also keeps its own log. For chat and the coding agent it uses the more private of `mode` and their own mode. With
   `chat_mode = privacy`, chats stay out of it even if `mode` is `full`.
 - Requests from other programs follow `mode`.
+- `--mode` and `LOCALM_MODE` stand for all three: `mode`, `chat_mode` and `coder_mode`.
 - What LocaLM remembers about you follows the chat mode. [Memory](memory.md#privacy) has the details.
 - The chat and coder modes count only for you, the owner. With a [limited key](security.md) the server logs everything by `mode`, the
   chat page included.
@@ -382,7 +386,8 @@ A report you send becomes a **public GitHub issue**. What is removed from it is 
 - **On the page:** you see the whole report and can change or empty each part. Nothing is sent before you press **Send this report**.
 - **`localm bug-report`:** saves the report, prints its path so that you can edit it, and asks. `--send` and `--send-anyway` send at once without asking.
 - **`report-issue`:** shows the report and asks. Only `y` sends it; with Enter it stays on your computer. `--yes` and `--send-anyway`
-  send without asking. Without a terminal and without one of them, nothing is sent. On Linux and macOS without Python it asks unless
+  send without asking. Without a terminal and without one of them, nothing is sent. On a new install without saved settings, `--yes`
+  still asks, and without a terminal it sends nothing. On Linux and macOS without Python it asks unless
   you give `--send-anyway`, and it needs `perl` to clean the report.
 
 If Network access is off, nothing is sent unless you choose to send this one report anyway: **Send anyway** on the page (owner only),
@@ -401,7 +406,7 @@ asks first, and the default is no.
 - The debug log, if there is one, up to 4 million characters.
 
 The issue text holds up to 60,000 characters. The rest, the freeze lists and the log go with it as public files. If the server cannot
-take or store files, the whole report goes into the issue when it fits. Otherwise nothing is sent.
+take or store files, the whole report goes into the issue when it fits and you attached no files. Otherwise nothing is sent.
 
 ### What is removed
 
