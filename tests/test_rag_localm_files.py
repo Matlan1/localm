@@ -98,7 +98,7 @@ def test_every_folder_localm_makes_is_closed_and_another_is_not(home, name):
 def test_another_key_finds_none_of_what_the_owner_added(home):
     key = _key(["rag"])
     collection, result = _add("shared", home)
-    assert result["localm_files_left"] is False
+    assert "localm_files_left" not in result
     assert _found("shared", None) == {*FILES.values(), "palladium"}
     assert _found("shared", key) == {"palladium"}
     assert _listed("shared", key) == {"note.txt"}
@@ -178,3 +178,4 @@ def test_a_removed_one_is_not_kept_as_a_file_with_credentials(home):
     assert collection.remove_doc(path)
     left = Collection("shared").left_out()
     assert left["keys"] == [] and left["removed"] == [path]
+    assert "key_file" not in Collection("shared")._meta["removed"][path]

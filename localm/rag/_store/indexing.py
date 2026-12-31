@@ -471,7 +471,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                     "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks),
                     "key_files_kept_for_owner": 0, "stay_out": sorted(keys.stay_out),
-                    "localm_files_left": keys.localm_left, **told}
+                    **({"localm_files_left": True} if keys.localm_left else {}), **told}
 
         added = updated = skipped = 0
         failed: list = []
@@ -644,7 +644,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "not_found": not_found, "chunks": len(self._chunks),
                 "key_files_kept_for_owner": kept_for_owner,
                 "stay_out": sorted(keys.stay_out),
-                "localm_files_left": keys.localm_left, **told}
+                **({"localm_files_left": True} if keys.localm_left else {}), **told}
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it

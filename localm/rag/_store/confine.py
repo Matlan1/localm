@@ -174,6 +174,7 @@ def indexing_policy(cfg: Optional[dict] = None,
     localm wrote for itself, unless *own_file* says that it is the caller's own; it gets the
     parts of the file's path below the data folder (``media.gallery.own_data_file``).
     """
+    own = {} if own_file is None else {"own_file": own_file}
     # Loaded once, before the key_roots branch, so a key-scoped caller also
     # reads the owner's allow_network_drives setting.
     if cfg is None:
@@ -196,7 +197,7 @@ def indexing_policy(cfg: Optional[dict] = None,
             except (OSError, ValueError):
                 continue
         return {"mode": "whitelist", "allowed": resolved, "denied": [],
-                "key_scoped": True, "own_file": own_file,
+                "key_scoped": True, **own,
                 "allow_network_drives": bool(cfg.get("allow_network_drives", True))}
     mode = cfg.get("rag_indexing_mode", "whitelist")
     if mode not in _INDEX_MODES:
@@ -223,7 +224,7 @@ def indexing_policy(cfg: Optional[dict] = None,
                 continue
         return out
 
-    return {"mode": mode, **({"owner": True} if owner else {}), "own_file": own_file,
+    return {"mode": mode, **({"owner": True} if owner else {}), **own,
             "allowed": _resolve("rag_allowed_roots"),
             "denied": _resolve("rag_denied_roots"),
             # confine_index_path applies this regardless of mode.
@@ -344,16 +345,16 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
             f"{rp.name} was not added: only the owner can add files that look "
             f"like keys, passwords or certificates.",
             path=rp, reason="secret_file")
+    if not by_owner(policy) and in_index_dir(rp):
+        raise ConfinementError(
+            f"Only the owner can index the folder of the collections: {p}",
+            path=rp, reason="index_dir")
     if (not by_owner(policy) and not rp.is_dir() and is_localm_file(rp)
             and not _is_senders_own(rp, policy)):
         raise ConfinementError(
             f"{rp.name} was not added: only the owner can add files that LocaLM "
             f"keeps for itself.",
             path=rp, reason="secret_file")
-    if not by_owner(policy) and in_index_dir(rp):
-        raise ConfinementError(
-            f"Only the owner can index the folder of the collections: {p}",
-            path=rp, reason="index_dir")
     # A non-secret binary/media file (UNINDEXABLE_SUFFIXES: .mp4, .db, .7z, model
     # weights, ...) does NOT raise here. _add_paths_locked reports it as an
     # individual per-file failure instead, still BEFORE reading the bytes.
