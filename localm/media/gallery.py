@@ -347,12 +347,13 @@ def is_own_data_file(sender: str, parts: tuple) -> bool:
     one in ``uploads`` when the key may upload and delete there. False for a key that is gone
     and for a gallery whose owners cannot be read."""
     from localm import auth, models_folder, scopes
+    from localm.config import home_dir
     from localm.media import paths
     grant = auth.grant_for_key_hash(sender)
     if grant is None:
         return False
     for root in grant.rag_roots:
-        given = models_folder.data_parts(os.path.realpath(os.path.expanduser(root)))
+        given = models_folder.data_parts(os.path.realpath(os.path.expanduser(root)), home_dir())
         if given and [os.path.normcase(p) for p in parts[:len(given)]] == [os.path.normcase(p) for p in given]:
             return True
     if len(parts) != 2:

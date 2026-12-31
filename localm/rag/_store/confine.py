@@ -47,9 +47,10 @@ def is_localm_file(path) -> bool:
     """Whether *path* is something localm wrote for itself: an entry of its data folder
     (``models_folder.data_parts``), or in the folder an update keeps its files in, in the
     install folder."""
+    from localm.config import home_dir
     from localm.runtime_location import install_root
     from localm.update_mechanism import mover
-    return bool(data_parts(path)) or bool(below(path, install_root() / mover.FOLDER))
+    return bool(data_parts(path, home_dir())) or bool(below(path, install_root() / mover.FOLDER))
 
 
 def is_senders_own(path, sender: Optional[str], top: Optional[os.stat_result] = None) -> bool:
@@ -57,8 +58,9 @@ def is_senders_own(path, sender: Optional[str], top: Optional[os.stat_result] = 
     (``principal_id``) now (``models_folder.is_own_data_file``). Never a copy an update keeps.
     *top*: see ``data_parts``."""
     from localm import models_folder
-    parts = data_parts(path, top) if sender else ()
-    return bool(parts) and not models_folder.in_data_copy("/".join(parts)) and (
+    from localm.config import home_dir
+    parts = data_parts(path, home_dir(), top) if sender else ()
+    return sender is not None and bool(parts) and not models_folder.in_data_copy("/".join(parts)) and (
         models_folder.is_own_data_file(sender, parts))
 
 

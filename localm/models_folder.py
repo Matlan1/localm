@@ -134,14 +134,12 @@ def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:
 _FILLED_BY_OTHERS = frozenset({"plugin-data", "toolchains"})
 
 
-def data_parts(path, top: Optional[os.stat_result] = None) -> tuple:
-    """The parts of *path* below localm's data folder, the first in lower case, when that is
+def data_parts(path, home, top: Optional[os.stat_result] = None) -> tuple:
+    """The parts of *path* below localm's data folder *home*, the first in lower case, when that is
     something localm or a plugin keeps there (``is_data_entry``, ``_FILLED_BY_OTHERS``, a file set
     aside as unreadable); empty for any other path. *path* is resolved, or below no link; an
-    entry that is a link to another folder counts there too. *top*: ``os.stat`` of the data
-    folder, when it is there already."""
-    from localm.config import home_dir
-    home = home_dir()
+    entry that is a link to another folder counts there too. *top*: ``os.stat(home)``,
+    when it is there already."""
     rel = below(path, home, top)
     if rel is None:
         for name, target in _linked_entries(str(home), top.st_mtime_ns if top else _changed_at(home)):
@@ -149,9 +147,9 @@ def data_parts(path, top: Optional[os.stat_result] = None) -> tuple:
             if inner is not None:
                 return (name, *Path(inner).parts) if inner else (name,)
         return ()
-    top, *rest = Path(rel).parts if rel else ("",)
-    low = top.lower()
-    kept = (is_data_entry(top) or is_data_entry(low) or low in _FILLED_BY_OTHERS
+    first, *rest = Path(rel).parts if rel else ("",)
+    low = first.lower()
+    kept = (is_data_entry(first) or is_data_entry(low) or low in _FILLED_BY_OTHERS
             or any(low.startswith(f"{name}.unreadable-") for name in DATA_FILES))
     return (low, *rest) if kept else ()
 
