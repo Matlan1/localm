@@ -586,6 +586,23 @@ def test_the_model_process_reads_each_of_several_cards_from_the_driver(computer,
     assert pci == {f"{name}0": "0000:43:00.0", f"{name}1": "0000:41:00.0"}
 
 
+@pytest.mark.parametrize("handed, asked", [(2, []), (1, ["runtime", "runtime"])])
+def test_the_model_process_asks_the_runtime_for_one_figure_only_with_one_card(computer, in_worker, monkeypatch, handed, asked):
+    computer([9000, 8000])
+    cards = discover.list_gpus()
+    calls = []
+    monkeypatch.setattr(_loader, "native_lib_loaded", lambda: True)
+    monkeypatch.setattr(_loader, "gpu_memory_isolated", lambda: calls.append("runtime"))
+    monkeypatch.setattr(discover, "load_device_memory_isolated", lambda *a: None)
+    monkeypatch.setattr(discover, "fresh_device_readings", lambda handed_over: [])
+    monkeypatch.setattr(discover, "load_card_reading", lambda *a: None)
+    monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes", staticmethod(lambda: (None, None)))
+    _worker("m.gguf", driver_cards=cards[:handed])
+
+    assert (GgufBackend._free_vram_bytes(), GgufBackend._total_vram_bytes()) == (None, None)
+    assert calls == asked
+
+
 def test_the_cards_reach_the_model_process_in_its_own_order(computer):
     computer([9000, 8000, 7000])
     gpus = discover.list_gpus()
