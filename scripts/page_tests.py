@@ -70,6 +70,8 @@ _BEHIND = {'"': re.compile(r'(?:[^"\\\n]|\\.)*'), "'": re.compile(r"(?:[^'\\\n]|
 _IN_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};])[ \t]*/((?:[^/\\\n*]|\\.)(?:[^/\\\n]|\\.)*)/([a-z]*)", re.M)
 
 
+#: A tag in a call that makes or looks for an element: the "button" of `el("button", ...)` is no name of the page.
+_TAG = re.compile(r"""\b(?:el|createElement|querySelector(?:All)?)\(\s*(["'])[a-z][a-z0-9]*\1""")
 _USED = re.compile(r"(?<![\w$.-])[A-Za-z_$][\w$]*(?:-[\w$]+)*")
 _KEY = re.compile(r"(?<![\w-])[\w-]+(?:\.[\w-]+)+")
 _KEY_START = re.compile(r"[\"'`]((?:[\w-]+\.)+)(?=[\"'`$\{])")
@@ -330,7 +332,7 @@ def code_names(old: str, new: str) -> set[str]:
             if not line or line.startswith(("//", "*", "/*", "<!--", "import ")):
                 continue
             owners.add(_owner(lines, n))
-            for said in texts_in(line):
+            for said in texts_in(_TAG.sub("(", line)):
                 names.update(_ADDRESS.findall(said))
                 names.update({said, *re.findall(r"[#.]([A-Za-z][\w-]+)", said)} if said[:1] in "#." else {said})
     return {name for name in names if len(name) > 3} | owners - {""}

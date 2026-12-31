@@ -124,6 +124,18 @@ def test_a_change_of_code_needs_the_tests_of_what_changed(needs, before, after, 
     assert needs({PAGES + "models.js": (MODELS, MODELS.replace(before, after))}) == expected | {"i18n"}
 
 
+@pytest.mark.parametrize("made", ['el("button", "wide")', "document.createElement('button')", 'box.querySelector("button")'])
+def test_the_tag_of_an_element_is_no_name_of_the_page(needs, pt, made):
+    """The page also has a function button; a test that spells the word means the tag as a rule."""
+    before = MODELS + "function button(label) {\n  return label;\n}\n"
+    tests = {**TESTS, "tests-js/tag.test.mjs": 'box.querySelector("button").click();'}
+    after = before.replace("  showModels(await r.json());", f"  showModels(await r.json(), {made});")
+    assert before != after
+    assert needs({PAGES + "models.js": (before, after)}, tests) == {"models", "i18n"}
+    called = before.replace("return label", "return label.trim()")
+    assert "tag" in needs({PAGES + "models.js": (before, called)}, tests)
+
+
 def test_a_changed_comment_needs_only_the_test_of_the_script(needs):
     assert needs({PAGES + "models.js": (MODELS, "// Models.\n" + MODELS)}) == {"models", "i18n"}
 

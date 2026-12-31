@@ -1463,6 +1463,26 @@ def test_a_test_of_the_tools_is_selected_by_the_tools_alone(repo):
         assert own in _select(mod, changed), changed
 
 
+def test_a_changed_tool_of_the_coder_selects_the_tests_that_call_it_by_name(repo):
+    """The agent calls tool_find by "find", so its test imports nothing of the module; test_word only says find."""
+    mod, root = repo
+    tools = root / "localm/plugins/coder/tools/files.py"
+    tools.parent.mkdir(parents=True)
+    source = ("def _walk(folder):\n    return [folder]\n\n\ndef tool_find(folder):\n    return _walk(folder)\n\n\n"
+              "def tool_show(file):\n    return file\n")
+    tools.write_text(source, encoding="utf-8")
+    for name, text in (("find", 'agent.call("find", {})'), ("show", "agent.call('show', {})"), ("word", "find = 'a find'")):
+        (root / f"tests/test_{name}.py").write_text(f"def test_{name}(agent):\n    {text}\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "tools")
+    for changed, tests in ((source.replace("return [folder]", "return [folder, folder]"), {"tests/test_find.py"}),
+                           (source.replace("return file", "return [file]"), {"tests/test_show.py"})):
+        tools.write_text(changed, encoding="utf-8")
+        selected = _select(mod, ["localm/plugins/coder/tools/files.py"])
+        assert {t for t in selected if t.endswith(("_find.py", "_show.py", "_word.py"))} == tests
+        assert all(why[0].startswith("calls the coder's tool ") for t, why in selected.items() if t in tests)
+
+
 def test_a_scan_is_what_is_left_when_the_definitions_drop_the_import(repo, monkeypatch):
     """test_b imports localm/b.py and looks through localm/: a new definition nothing uses leaves the scan."""
     mod, root = repo
