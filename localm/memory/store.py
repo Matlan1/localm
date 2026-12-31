@@ -1308,7 +1308,7 @@ class MemoryStore:
                 if not mem_id and text in past and _text_fp(text) not in self._past:
                     vec = self._embed_one(text, EmbeddedAhead(vectors))
                     if vec is not None:
-                        self._past[_text_fp(text)] = vec
+                        self._past[_text_fp(text)], self._vec_saved = vec, None
                         done += 1
                 rec = self.get(mem_id)
                 if rec is not None and rec.text == text and mem_id not in self._vectors:

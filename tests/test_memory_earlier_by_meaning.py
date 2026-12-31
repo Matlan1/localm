@@ -39,8 +39,7 @@ def _fact(text, *past, **more) -> MemoryRecord:
 
 
 def _fill(store, model) -> None:
-    while store.backfill_vectors(model.embed):
-        pass
+    assert 0 in (store.backfill_vectors(model.embed) for _ in range(9)), "the fill does not end"
 
 
 def _file(store) -> dict:
