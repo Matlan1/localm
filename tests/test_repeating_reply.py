@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A reply that only repeats itself ends by itself, and a right one never does."""
+
+from __future__ import annotations
+
+import base64
+import json
+
+import pytest
+
+from localm.textnorm import RepeatWatch, first_round
+
+START = "The person asks how long the trip takes. It leaves at 9:40 and arrives at 12:05.\n\n"
+ROUND = ("Wait, let me try this once more: convert both times into minutes past midnight, "
+         "so 12:05 is 725 and 9:40 is 580. The difference is 145 minutes, which is two hours and "
+         "25 minutes. But is that right? I should check the first number again, because it may be wrong.\n\n")
+WEEK = ("### Week of ________\n\n| Day | Meal | Notes |\n|---|---|---|\n"
+        + "".join(f"| {d} | | |\n" for d in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))
+        + "\n**Goal this week:** ______________\n\n")
+CARD = ('<div class="card">\n  <img src="photo.png" alt="A photo of the product">\n  <h3>Product name</h3>\n'
+        "  <p>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor.</p>\n"
+        '  <a href="#" class="button">Read more</a>\n</div>\n')
+
+
+def ended_at(text: str, size: int = 4, **how) -> int:
+    """The number of characters fed when the watch ends *text*, or -1."""
+    watch = RepeatWatch(**how)
+    for at in range(0, len(text), size):
+        if watch.feed(text[at:at + size]):
+            return at + size
+    return -1
+
+
+@pytest.mark.parametrize("size", [1, 4, 150, 700])
+def test_thinking_ends_with_the_fifth_time(size):
+    before = "<think>" + START
+    fifth = len(before) + 5 * len(ROUND)
+    at = ended_at(before + ROUND * 20, size)
+    # Up to five characters earlier: the text before may end as the round does.
+    assert fifth - 5 <= at < fifth + 200 + size
+
+
+@pytest.mark.parametrize("unit", ["Let me check the file again.\n", "=", "0 0 0 1 ", ROUND * 12])
+def test_the_repeated_text_may_be_short_or_long(unit):
+    need = max(1000, 5 * len(unit))
+    at = ended_at("<think>" + START + unit * (need // len(unit) + 300))
+    assert need <= at <= len("<think>" + START) + need + 204
+
+
+def test_four_times_are_no_loop():
+    assert len(ROUND) * 4 > 1000
+    assert ended_at("<think>" + START + ROUND * 4 + "So it takes two hours and 25 minutes.</think>145 minutes.") == -1
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("Here is your planner:\n\n" + WEEK * 8, id="a planner with eight equal weeks"),
+    pytest.param("<!DOCTYPE html>\n<html><body>\n" + CARD * 6 + "</body></html>", id="six equal cards"),
+    pytest.param("<think>The person wants six cards.</think>\n" + CARD * 6, id="cards after thinking"),
+    pytest.param("\n".join(["0," * 63 + "0"] * 80), id="80 rows of zeros"),
+    pytest.param("<tool_call>" + json.dumps({"name": "write_file", "args": {
+        "path": "zeros.b64", "content": base64.b64encode(bytes(4000)).decode()}}) + "</tool_call>",
+        id="a file of zeros in a call"),
+    pytest.param("<function=write_file><parameter=content>" + CARD * 6 + "</parameter></function>",
+                 id="cards in a call without its wrapper"),
+])
+def test_a_right_answer_is_written_whole(text):
+    assert ended_at(text) == -1
+
+
+@pytest.mark.parametrize("unit", [ROUND, "0" * 64 + "\n", "A"])
+def test_an_endless_answer_ends(unit):
+    at = ended_at("Here it is:\n" + unit * (60_000 // len(unit)))
+    assert 20_000 <= at <= 20_000 + len("Here it is:\n") + 204
+
+
+def test_a_loop_in_the_answer_is_told_from_one_in_the_thinking():
+    assert ended_at("<think>" + START + "</think>" + ROUND * 200) >= 20_000
+    assert 0 < ended_at(ROUND * 20, thinking=True) <= 5 * len(ROUND) + 204
+    assert ended_at(ROUND * 20, thinking=False) == -1
+
+
+def test_a_call_inside_open_thinking_is_the_answer():
+    text = "<think>I write the page.<tool_call>" + CARD * 6
+    assert ended_at(text) > 0
+    assert ended_at(text, exit_marker="<tool_call>") == -1
+
+
+def test_a_reply_that_came_whole_is_not_cut_in_its_middle():
+    whole = "<think>" + START + ROUND * 9 + "That is it.</think>Two hours and 25 minutes."
+    assert ended_at(whole, len(whole)) == -1
+
+
+def test_nothing_is_no_loop():
+    watch = RepeatWatch()
+    assert not any(watch.feed("") for _ in range(500))
+
+
+@pytest.mark.parametrize("times", [5, 6.4, 40])
+def test_first_round_keeps_what_stands_before_the_second(times):
+    loop = ROUND * int(times) + ROUND[:int(len(ROUND) * (times % 1))]
+    kept = first_round(START + loop)
+    assert (START + loop).startswith(kept)
+    # Up to five characters shorter: the text before may end as the round does.
+    assert len(START + ROUND) - 5 <= len(kept) <= len(START + ROUND)
+
+
+@pytest.mark.parametrize("text", ["", "short", START + ROUND * 4, "A table:\n" + "-" * 900, WEEK * 4])
+def test_first_round_leaves_other_texts_alone(text):
+    assert first_round(text) == text

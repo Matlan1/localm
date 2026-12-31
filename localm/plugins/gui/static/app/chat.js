@@ -11,7 +11,7 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
-import { showSavedThinking, thinkingChoice } from "./chat-thinking.js";
+import { hasThinking, showSavedThinking, thinkingChoice } from "./chat-thinking.js";
 import { announcedLoadingModel, modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal } from "./memory-window.js";
 import { commandAllowed, askReasonText, lostToFullCard, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
@@ -286,7 +286,7 @@ export function truncateAtWord(text, max) {
 export function archiveCopy(m) {
   if (isToolEvent(m)) return { ...m };
   const out = { role: m.role, content: msgText(m) };
-  for (const k of ["id", "tag", "model", "truncated", "stopped", "failed", "cut", "continues", "webUnfinished", "noWebEvidence", "thinkingNote", "bridge",
+  for (const k of ["id", "tag", "model", "truncated", "stopped", "failed", "cut", "continues", "repeated", "webUnfinished", "noWebEvidence", "thinkingNote", "bridge",
                    "turn", "refused", "memoryRead"]) {
     if (m[k] !== undefined) out[k] = m[k];
   }
@@ -4824,12 +4824,19 @@ export function renderChat() {
     if (m.role === "assistant" && i === conv.messages.length - 1 && !chatBusy() && chat.allowed) {
       actions.push([t("chat.action.regenerate"), () => regenerate(conv)]);
     }
+    let quiet = null;
+    if (thinkingGotStuck(m) && i === conv.messages.length - 1 && !chatBusy() && chat.allowed) {
+      quiet = el("button", "btn-primary", t("chat.reply.withoutThinking"));
+      quiet.onclick = () => regenerate(conv, "off");
+    }
     const noteSuffix = m.refused
       ? "\n\n*[" + (typeof m.refused === "string"
         ? t("chat.input.refusedNote", { detail: m.refused })
         : t("chat.input.refusedNoteBare")) + "]*"
       : m.failed
       ? (lostToFullCard(msgText(m)) ? "" : "\n\n*[" + t("chat.reply.failedNote") + "]*")
+      : Number.isInteger(m.repeated)
+      ? "\n\n*[" + t("chat.reply.repeated") + "]*"
       : m.truncated
       ? "\n\n*[" + t("chat.reply.maxTokensNote") + "]*"
       : m.stopped
@@ -4860,7 +4867,7 @@ export function renderChat() {
       routed: m.routed,
       cls: tag ? "web-note" : "",
       label: noteLabel(m) || undefined,
-      button: noAnswer ? setupCardButton() : null,
+      button: noAnswer ? setupCardButton() : quiet,
       // A settled turn from history: let renderMarkdown surface a "(no reply
       // text)" note if this message rendered to a blank body (empty ```fence).
       final: true,
@@ -4880,6 +4887,9 @@ export function renderChat() {
   updateUsageDisplay(lastMsg && lastMsg.role === "assistant" ? lastMsg.usage : null);
   if (typeof renderQueuedIndicator === "function") renderQueuedIndicator();
 }
+
+/** Whether reply *m* had thinking in it and was ended because it only repeated itself. */
+const thinkingGotStuck = (m) => Number.isInteger(m.repeated) && !!hasThinking("", msgText(m));
 
 /** Whether reply *m* failed with the server naming a graphics card that is not used. */
 const failedForCard = (m) => !!m.failed && namesUnusedCard(msgText(m));
@@ -5056,14 +5066,16 @@ function confirmReplaceComposer(m, apply) {
     t("chat.edit.replaceDraft.confirm"), apply);
 }
 
-export function regenerate(conv) {
+/** Make the last reply of *conv* once more; the old one stays beside it. *thinking*
+ *  ("on", "off" or "auto") holds for that answer alone. */
+export function regenerate(conv, thinking = null) {
   if (chatBusy()) { toast(t("chat.waitForReply"), true); return; }
   const last = conv.messages.length - 1;
   if (conv.messages[last]?.role !== "assistant") return;
   forkAt(conv, last);                // park the old reply as a sibling
   saveConversations(conv);
   renderChat();
-  runCompletion(conv);
+  runCompletion(conv, 0, null, thinking);
 }
 
 /** Count the sibling timelines a revert to *index* would permanently destroy:

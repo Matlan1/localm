@@ -82,6 +82,8 @@ A chat job may search the web and read pages without asking, also when **Network
 network access is off. It cannot either when the key that created the job lacks `web`, and its result then says so. The limit is
 **Web lookups per message**, 20 by default.
 
+If the answer only repeats itself, it is ended and the model is asked once more, without thinking. The result says so.
+
 Its search words go to the services you chose, or only to Wikipedia if you have not chosen any. Each result says who
 answered. See [search services](network.md#the-search-services).
 

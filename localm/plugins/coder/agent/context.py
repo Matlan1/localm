@@ -426,10 +426,6 @@ _CALL_PROGRESS_INTERVAL_S = 10.0
 # escapes) in the repo's own sources and tests is 83; a call whose tail is a
 # run this long is a loop, not code.
 _RUNAWAY_BLANK_CHARS = 600
-# A tail this long made of one short unit repeated over and over.
-_RUNAWAY_REPEAT_CHARS = 1200
-_RUNAWAY_MAX_PERIOD = 16
-_RUNAWAY_REPEAT_STEP = 100
 
 _log = logging.getLogger(__name__)
 
@@ -581,8 +577,9 @@ def _finish_reason(backend) -> str:
 
 class _RunawayGuard:
     """Spots a reply that has fallen into a loop inside an open tool call: a
-    long run of blank characters, or one short unit repeated, with the call
-    still unfinished. ``feed`` returns a reason once it sees one, else "".
+    long run of blank characters with the call still unfinished. (Any other text
+    over and over: ``textnorm.RepeatWatch``.) ``feed`` returns a reason once it sees
+    one, else "".
     With *llama3*, a Llama 3 call object that starts the reply is a call too;
     *schemas* reads typed native values by their JSON."""
 
@@ -595,7 +592,6 @@ class _RunawayGuard:
         self._escape = False
         self._next_blank_check = _RUNAWAY_BLANK_CHARS
         self._seen = ""
-        self._next_repeat_check = _RUNAWAY_REPEAT_CHARS
 
     def feed(self, chunk: str) -> str:
         self._seen += chunk
@@ -614,13 +610,6 @@ class _RunawayGuard:
             self._next_blank_check = self._blank + _RUNAWAY_BLANK_CHARS
             if self._in_open_call():
                 return f"{self._blank} blank characters in a row"
-        if len(self._seen) >= self._next_repeat_check:
-            self._next_repeat_check = len(self._seen) + _RUNAWAY_REPEAT_STEP
-            window = self._seen[-_RUNAWAY_REPEAT_CHARS:]
-            for period in range(1, _RUNAWAY_MAX_PERIOD + 1):
-                if window[period:] == window[:-period] and self._in_open_call():
-                    return (f"{len(window)} characters of one "
-                            f"{period}-character unit repeated")
         return ""
 
     def _in_open_call(self) -> bool:
@@ -633,7 +622,8 @@ class _RunawayGuard:
 
 
 class _StopWhileThinking(BaseException):
-    """Raised from the reasoning sink once a stop was asked. A backend's
+    """Raised from the reasoning sink once a stop was asked, or once the reasoning only
+    repeats itself. A backend's
     ``except Exception`` around the sink does not catch it."""
 
 
@@ -3189,7 +3179,8 @@ ws     ::= [ \t\n\r]*
         (see :meth:`_parse_options`). ``max_tokens`` is this run's raised reply
         limit (``_reply_limit``) when one is set, else, on a server that fits a
         reply limit to its window (:meth:`_reply_fits_window`) and with no
-        max_tokens of the caller, the whole known window."""
+        max_tokens of the caller, the whole known window. ``thinking`` is False for the
+        one reply after one that only repeated itself (``_quiet_once``)."""
         kw = self._call_gen_kwargs()
         pair = self._tool_call_grammar(
             forced=bool(getattr(self, "_force_tool_grammar", False)))
@@ -3212,6 +3203,8 @@ ws     ::= [ \t\n\r]*
             window = self._known_ctx_window()
             if window is not None:
                 kw["max_tokens"] = window
+        if getattr(self, "_quiet_once", False):
+            kw["thinking"] = False
         native = getattr(getattr(self, "backend", None), "native_tools", False) is True
         defs = getattr(self, "_native_tool_defs", None)
         if native and defs is not None and "tool_defs" not in kw:
@@ -3259,14 +3252,21 @@ ws     ::= [ \t\n\r]*
         # write itself.
         self._invented_stop = False
         self._reply_finish = ""
+        self._repeating = self._reply_thought = False
         stopped_early = False
         reasoning_parts: list[str] = []
+        # A localm ends a reply that only repeats itself by itself.
+        from localm.textnorm import RepeatWatch
+        watched = getattr(self.backend, "is_localm", False) is not True
+        thinking_watch, answer_watch = RepeatWatch(thinking=True), RepeatWatch(thinking=False)
         status_kw = {"on_status": on_status} if on_status is not None else {}
 
         def _capture_reasoning(piece: str) -> None:
             reasoning_parts.append(piece)
             on_reasoning(piece)
-            if self.stop_pending:
+            if watched and thinking_watch.feed(piece):
+                self._repeating = True
+            if self.stop_pending or self._repeating:
                 raise _StopWhileThinking
 
         # The same name-gate parse_tool_calls uses, so the fenced calls the live
@@ -3312,6 +3312,9 @@ ws     ::= [ \t\n\r]*
                     self._audit.notice(
                         "runaway_generation",
                         f"the reply was stopped inside a tool call: {runaway}")
+                    return
+                if watched and answer_watch.feed(chunk):
+                    self._repeating = stopped_early = True
                     return
                 if self.stop_pending:
                     stopped_early = True
@@ -3372,9 +3375,12 @@ ws     ::= [ \t\n\r]*
             close = getattr(raw_stream, "close", None)
             if callable(close):
                 close()
-            self._reply_finish = "" if stopped_early else _finish_reason(self.backend)
+            self._repeating = self._repeating or (
+                not stopped_early and getattr(self.backend, "last_repeating", False) is True)
+            self._reply_finish = "" if stopped_early or self._repeating else _finish_reason(self.backend)
             self._note_dropped_grammar()
             self._note_lone_reasoning(read)
+            self._note_repeating("".join(reasoning_parts))
             # Whatever the text streamed so far (on_token/on_reasoning are
             # caller-supplied and can raise), the turn is recorded before any
             # exception continues past this point - see
@@ -3383,6 +3389,24 @@ ws     ::= [ \t\n\r]*
             self._audit.llm(full, tokens=self._total_tokens,
                             reasoning="".join(reasoning_parts), **self._by())
         return full
+
+    def _ends_repeating(self, answer: str, reasoning: str) -> bool:
+        """Whether a reply that came whole only repeats itself at the end of its *answer*
+        or, without one, of its *reasoning*; a localm says so itself."""
+        if getattr(self.backend, "is_localm", False) is True:
+            return getattr(self.backend, "last_repeating", False) is True
+        from localm.textnorm import RepeatWatch
+        text = answer if isinstance(answer, str) and answer.strip() else ""
+        said = reasoning if isinstance(reasoning, str) else ""
+        return RepeatWatch(thinking=False).feed(text) or not text and RepeatWatch(thinking=True).feed(said)
+
+    def _note_repeating(self, reasoning: str) -> None:
+        """Keep whether the reply just read had thinking in it, and record one that was
+        ended because it only repeated itself."""
+        self._reply_thought = bool(reasoning or self._lone_reasoning)
+        if self._repeating:
+            _log.info("coder reply ended: it only repeated itself")
+            self._audit.notice("repeating_reply", "the reply was ended: it only repeated itself")
 
     def _call_llm(self, messages: list[dict], interactive: bool) -> str:
         from localm.inference.backends.base import (
@@ -3477,15 +3501,17 @@ ws     ::= [ \t\n\r]*
                     # No live display, but last_reasoning (when the backend
                     # supports it) still records a separate audit trail.
                     result = self.backend.chat(messages, **self._llm_kwargs())
-                    self._reply_finish = _finish_reason(self.backend)
+                    reasoning = getattr(self.backend, "last_reasoning", "") or ""
+                    self._repeating = self._ends_repeating(result, reasoning)
+                    self._reply_finish = "" if self._repeating else _finish_reason(self.backend)
                     self._note_dropped_grammar()
                     self._note_lone_reasoning(list(self._stream_hiding_tool_calls(
                         iter([result]),
                         tool_names=set(_agent.TOOL_REGISTRY) - self.hidden_tools,
                         schemas=self._call_schemas())))
+                    self._note_repeating(reasoning)
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
-                    reasoning = getattr(self.backend, "last_reasoning", "") or ""
                     self._audit.llm(result, tokens=self._total_tokens, reasoning=reasoning, **self._by())
                     return result
             except CoderAuthError as e:

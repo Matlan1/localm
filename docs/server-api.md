@@ -349,6 +349,9 @@ code model (`coder`, `codellama`, `codestral`, `devstral` and similar). The sett
   the same two fields.
 - `stop_sequence` beside `finish_reason` names the stop sequence that ended the reply, or is `null`.
 - `finish_reason` is `stop`, `length`, `tool_calls` or [`error`](#failed-replies).
+- A reply that only repeats itself is ended with `length`: in the reasoning once the same text stands there five times and fills
+  1,000 characters, in the answer once its last 20,000 characters are one text over and over. `localm_repeating` at the top level,
+  or in the last chunk of a stream, then says how many characters of `content` stand before the second round.
 
 The usage has more than OpenAI's:
 

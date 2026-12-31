@@ -517,11 +517,14 @@ def _tool_call_grammar(engine):
 
 
 def _complete(engine, messages: list, *, grammar_pair=None,
-              stop_requested=None) -> str:
+              stop_requested=None, thinking=None) -> str:
     """One reply of *engine*, with the samplers saved in Settings that it can run.
+    *thinking* False makes it without thinking, whatever Settings says.
     An answer cut short by the context window ends with ``CUT_SHORT_NOTE``."""
     from localm.inference.saved_samplers import reply_options
     kwargs, _ = reply_options(engine)
+    if thinking is not None:
+        kwargs["thinking"] = thinking
     if grammar_pair:
         grammar, triggers = grammar_pair
         engine.validate_grammar(grammar, lazy=True)
@@ -561,6 +564,46 @@ def _complete(engine, messages: list, *, grammar_pair=None,
     if stop_requested():
         raise RunStopped(_text_so_far(parts))
     return _text()
+
+
+class _Replies:
+    """The replies of *engine* for one job run. The first one that only repeats itself is
+    asked for once more without thinking, and thinking then stays off. *told*, when a list
+    is given, gets what came of it: ``"quiet"`` when the first had thinking in it, else
+    ``"again"``, and ``"ended"`` when a later reply only repeated itself too
+    (``ended`` is then True)."""
+
+    def __init__(self, engine, stop_requested, told=None) -> None:
+        self._engine = engine
+        self._stop_requested = stop_requested
+        self._told = [] if told is None else told
+        self._second = False
+        self.ended = False
+
+    def next(self, messages: list, grammar_pair=None) -> str:
+        """The next reply; the text up to the end of the first round for one that ended
+        the run."""
+        from localm.cli.thinking import has_thinking
+        from localm.textnorm import first_round
+        text = self._ask(messages, grammar_pair)
+        if self._repeated() and not self._second:
+            self._second = True
+            self._told.append("quiet" if has_thinking(text) else "again")
+            logger.info("jobs: a reply only repeated itself; asking once more without thinking")
+            text = self._ask(messages, grammar_pair)
+        if self._repeated():
+            self.ended = True
+            self._told.append("ended")
+            text = first_round(text)
+        return text
+
+    def _ask(self, messages: list, grammar_pair) -> str:
+        return _complete(self._engine, messages, grammar_pair=grammar_pair,
+                         stop_requested=self._stop_requested,
+                         thinking=False if self._second else None)
+
+    def _repeated(self) -> bool:
+        return getattr(self._engine, "last_repeating", False) is True
 
 
 def _ends_in_a_call(reply: str) -> bool:
@@ -651,7 +694,8 @@ def _note_searches(outcomes: list, notes) -> None:
 
 
 def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
-                      check=None, stop_requested=None, notes=None, allowed: bool = True) -> str:
+                      check=None, stop_requested=None, notes=None, allowed: bool = True,
+                      repeats=None) -> str:
     """Run a scheduled chat *prompt* against *engine*, giving it the web tool when
     network access is on and *allowed* is true. Returns the model's final answer.
 
@@ -666,12 +710,19 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     last case, and when the final turn does not fit, the oldest results are
     shortened until it does; raises ``ContextCapacityExceededError`` when it
     still does not. *notes*, when a list is given, receives who answered the
-    searches (``SearchNotice.to_dict``), each text once."""
+    searches (``SearchNotice.to_dict``), each text once. *repeats*, when a list is given,
+    receives what came of a reply that only repeated itself (``_Replies``); nothing is
+    looked up for one that ended the run."""
+    replies = _Replies(engine, stop_requested, repeats)
+
+    def _answer(reply: str) -> str:
+        """The run's answer from *reply*, "" when it was ended before any."""
+        return _text_so_far([reply]) if replies.ended else _final_answer(reply)
+
     if not web_enabled() or not allowed:
         messages = [{"role": "system", "content": OFFLINE_SYSTEM if not web_enabled() else NO_RIGHT_SYSTEM},
                     {"role": "user", "content": prompt}]
-        return _final_answer(_complete(engine, messages,
-                                       stop_requested=stop_requested))
+        return _answer(replies.next(messages))
 
     messages = [{"role": "system", "content": WEB_TOOL_SYSTEM},
                 {"role": "user", "content": prompt}]
@@ -689,16 +740,15 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
         nonlocal grammar_unsupported
         pair = None if grammar_unsupported else _tool_call_grammar(engine)
         if pair is None:
-            return _complete(engine, messages, stop_requested=stop_requested)
+            return replies.next(messages)
         try:
-            return _complete(engine, messages, grammar_pair=pair,
-                             stop_requested=stop_requested)
+            return replies.next(messages, pair)
         except GrammarUnsupportedError as e:
             logger.warning(
                 "chat web-tool grammar rejected by the backend (%s); continuing "
                 "this job without constrained tool-call sampling", e)
             grammar_unsupported = True
-            return _complete(engine, messages, stop_requested=stop_requested)
+            return replies.next(messages)
 
     from localm.web_retrieval import batch
 
@@ -723,6 +773,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
             if not rounds:
                 raise
             break
+        if replies.ended:
+            return _answer(reply)
         calls = parse_web_calls(reply)
         if not calls:
             if reply.endswith(CUT_SHORT_NOTE) and _ends_in_a_call(reply):
@@ -773,6 +825,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
                 raise ContextCapacityExceededError(
                     "The web results of this job do not fit the model's "
                     f"context even when shortened: {e}") from e
+    if replies.ended:
+        return _answer(final)
     if parse_web_call(final) is not None:
         # The model kept trying to call a tool instead of answering - don't return a
         # raw tool-call block as the job's "answer".

@@ -72,7 +72,7 @@ from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
     StatusText, StreamChoice, UsageInfo, WAITING_FOR_MODEL_STATUS, make_chunk_id,
-    is_warn_status, status_code_of, grammar_field,
+    is_warn_status, status_code_of, grammar_field, repeating_field,
 )
 
 # Models whose last load failed; capability routing leaves them out of its
@@ -8617,10 +8617,11 @@ def _admit_generation(gate, engine) -> None:
 
 
 def _call_outcome(engine) -> dict:
-    """The finished reply's finish reason, whether it was made without its
-    grammar, and its drafting figures, read on the thread that drove the reply
+    """The finished reply's finish reason, whether it only repeated itself or was made
+    without its grammar, and its drafting figures, read on the thread that drove the reply
     (a GGUF backend keeps them per thread)."""
     return {"finish_reason": _engine_finish_reason(engine),
+            "repeating": getattr(engine, "last_repeating", False) is True,
             "grammar_dropped": getattr(engine, "last_grammar_dropped", False) is True,
             "mtp": _mtp_usage(engine),
             "speculation": _speculation_usage(engine)}
@@ -9845,23 +9846,34 @@ async def _stream_sse_body(
     for data in _final_chunks(model_id, chunk_id, ts, finish_reason, usage, include_usage,
                               stop_sequence=(router.stop_sequence
                                              if finish_reason == "stop" else None),
-                              grammar_dropped=dropped):
+                              grammar_dropped=dropped,
+                              repeated=_repeated_answer(
+                                  finish_reason, router.ran_on or _outcome(call_outcome, "repeating", engine),
+                                  "".join(router.content))):
         yield data
+
+
+def _repeated_answer(finish_reason: str, repeating: bool, answer: str) -> Optional[str]:
+    """*answer* when the reply was ended because it only repeated itself, else None."""
+    return answer if repeating and finish_reason == "length" else None
 
 
 def _final_chunks(model_id: str, chunk_id: str, ts: int, finish_reason: str,
                   usage: UsageInfo, include_usage: bool,
                   stop_sequence: Optional[str] = None,
-                  grammar_dropped: bool = False) -> list:
+                  grammar_dropped: bool = False,
+                  repeated: Optional[str] = None) -> list:
     """The SSE lines that end a chat stream: the finish chunk (carrying the
-    *stop_sequence* that ended the reply, when one did, and with
-    *grammar_dropped* ``protocol.grammar_field``), then with *include_usage* a
+    *stop_sequence* that ended the reply, when one did, with
+    *grammar_dropped* ``protocol.grammar_field`` and for a *repeated* answer
+    ``protocol.repeating_field``), then with *include_usage* a
     chunk with empty ``choices`` carrying *usage* (otherwise the finish chunk
     carries it), then ``[DONE]``."""
     done = ChatChunk.done(model_id, chunk_id, ts, finish_reason=finish_reason,
                           usage=None if include_usage else usage).model_dump(mode="json")
     done["choices"][0]["stop_sequence"] = stop_sequence
     done.update(grammar_field(grammar_dropped))
+    done.update(repeating_field(repeated))
     lines = [f"data: {json.dumps(done, ensure_ascii=False, separators=(',', ':'))}\n\n"]
     if include_usage:
         tail = ChatChunk(id=chunk_id, created=ts, model=model_id, choices=[], usage=usage)
@@ -9899,7 +9911,8 @@ async def _stream_sse_completion_body(
     sent as the first text. With *include_usage* the usage moves from the finish
     chunk to a last chunk with empty ``choices``. An error text is rendered with
     *show_path* (``path_formatter`` for the caller). The finish chunk of a reply
-    the engine made without its grammar carries ``protocol.grammar_field``."""
+    the engine made without its grammar carries ``protocol.grammar_field``, that of one
+    that only repeated itself ``protocol.repeating_field``."""
     meter = meter or _GenerationMeter()
     chunk_id = make_chunk_id()
     ts = int(time.time())
@@ -10159,6 +10172,8 @@ async def _stream_sse_completion_body(
         },
         **grammar_field(gen_error is None
                         and bool(_outcome(call_outcome, "grammar_dropped", engine))),
+        **repeating_field(_repeated_answer(
+            finish_reason, _outcome(call_outcome, "repeating", engine), streamed)),
     }
     meter.record(prompt_tokens, completion_tokens,
                  done["usage"]["ttft_ms"], done["usage"]["tokens_per_sec"])
@@ -10957,6 +10972,11 @@ class _ReplyRouter:
         return self._stop is not None and self._stop.hit
 
     @property
+    def ran_on(self) -> bool:
+        """True when one short piece over and over ended the reply."""
+        return self._run_on
+
+    @property
     def stop_sequence(self) -> Optional[str]:
         """The stop sequence that ended the reply, or ``None``."""
         return self._stop.matched if self._stop is not None else None
@@ -11607,7 +11627,7 @@ async def _complete(
 
     stop = gen_kwargs.get("stop")
     tool_names = gen_kwargs.get("tool_names")
-    stopped = False
+    stopped = ran_on = False
     stop_sequence: Optional[str] = None
     reason = _outcome(timing.get("outcome", {}), "finish_reason", engine)
     cut = reason == "length"
@@ -11618,7 +11638,7 @@ async def _complete(
         routed.flush()
         reason = routed.finish_reason(reason)
         _log_calls_ended(routed)
-        stopped = routed.stopped
+        stopped, ran_on = routed.stopped, routed.ran_on
         stop_sequence = routed.stop_sequence
         if stopped:
             reasoning_text = "".join(routed.reasoning)
@@ -11704,7 +11724,9 @@ async def _complete(
     dropped = gen_error is None and (
         grammar_dropped
         or bool(_outcome(timing.get("outcome", {}), "grammar_dropped", engine)))
-    return JSONResponse({**response.model_dump(), **grammar_field(dropped)})
+    repeating = ran_on or _outcome(timing.get("outcome", {}), "repeating", engine)
+    return JSONResponse({**response.model_dump(), **grammar_field(dropped),
+                         **repeating_field(_repeated_answer(finish_reason, repeating, answer))})
 
 
 def completion_text_logprobs(generated: str, records: list, top_n: int, visible: str, *,

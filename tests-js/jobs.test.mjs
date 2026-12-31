@@ -196,6 +196,23 @@ test("a result of a job that was answered without the web says so", async () => 
   assert.doesNotMatch(withWeb.textContent, /without the web/);
 });
 
+test("a result whose first answer only repeated itself says what came of it", async () => {
+  const results = ["quiet", "again", "ended", "unknown"].map((repeated, n) => (
+    { result_id: `r${n}`, status: "ok", output: "145 minutes.", error: null, finished: 1700003600 + n, repeated }));
+  const { win } = makeEnv({ results });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  win.document.querySelector('#view-jobs button[data-action="results"]').click();
+  await settle();
+  const said = [...win.document.querySelectorAll("#view-jobs .job-result")].map((r) => r.textContent);
+  assert.match(said[0], /only repeated itself and was stopped; this one was made without thinking/);
+  assert.match(said[1], /only repeated itself and was stopped; this is the second/);
+  assert.match(said[2], /Stopped - the same text came again and again/);
+  assert.doesNotMatch(said[3], /repeated/);
+});
+
 test("a scheduler_warning from the server shows above the jobs list", async () => {
   const { win } = makeEnv({ schedulerWarning: "RuntimeError: jobs.json unreadable" });
   const mod = await importJobs();

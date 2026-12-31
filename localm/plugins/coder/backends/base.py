@@ -55,6 +55,13 @@ class BaseLLMBackend(ABC):
     # not told.
     last_grammar_dropped: bool = False
 
+    # True when a localm makes the replies: it ends a reply that only repeats itself and
+    # says so (``last_repeating``), and ``thinking=False`` reaches its model.
+    is_localm: bool = False
+
+    # True when that localm ended the most recent reply because it only repeated itself.
+    last_repeating: bool = False
+
     def count_prompt_tokens(self, messages: list[dict]) -> Optional[int]:
         """The number of tokens *messages* (the system prompt first) take as a
         prompt of this backend's model, counted by that model's own tokenizer,

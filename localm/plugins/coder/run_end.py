@@ -21,6 +21,9 @@ TESTS_FAIL = "tests fail"
 NO_CHANGE = "no file changed"
 NONE_FAILED = "the tests ran and none failed"
 
+# Why a run broke off whose reply only repeated itself, twice in a row.
+REPEATING = "the model only repeated itself"
+
 
 class Said(str):
     """A sentence with the *parts* it was made from, for a page that says it in its own words."""
@@ -220,6 +223,7 @@ class RunEnd:
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
         *weaker* and *taken* (files), *passed*, *touched* (places), *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
+        *repeating* is True when it broke off because the model only repeated itself,
         *answer* is what is wrong with the final answer, *left* where refused edits are missing, *by_check* the files that changed while a check ran."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
@@ -227,7 +231,7 @@ class RunEnd:
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "taken": list(facts.taken), "touched": list(facts.touched), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
-                "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job), "not_built": bool(facts.not_built),
+                "repeating": facts.broke_off == REPEATING, "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job), "not_built": bool(facts.not_built),
                 "not_checked": list(dict.fromkeys(re.split(" did not check | was not started", said)[0] for said in facts.not_checked)),
                 "unneeded": list(facts.unneeded), "by_check": list(dict.fromkeys(file for *_, files in facts.by_check for file in files)),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}

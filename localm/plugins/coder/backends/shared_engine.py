@@ -28,7 +28,7 @@ from localm.textnorm import ThinkSplitter, split_think
 
 from .base import BaseLLMBackend
 from .http import CoderServerError
-from .local_engine import _ENGINE_GEN_KWARGS, engine_status_relay
+from .local_engine import _ENGINE_GEN_KWARGS, engine_repeating, engine_status_relay
 
 # Everything Engine.chat_stream accepts, including the lazy-grammar pair the
 # coder sends with its tool-call grammar on every turn.
@@ -94,6 +94,7 @@ class SharedEngineBackend(BaseLLMBackend):
     supports_native_tools = False
     supports_model_override = False
     clamps_reply_limit = True
+    is_localm = True
 
     def __init__(self, engine, model_id: str, *,
                  lock: Optional[threading.Lock] = None,
@@ -190,7 +191,14 @@ class SharedEngineBackend(BaseLLMBackend):
         otherwise, and for a generation cut short by a cancel."""
         return getattr(self._local, "grammar_dropped", False)
 
+    @property
+    def last_repeating(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """True when this thread's most recent generation was ended because it only
+        repeated itself."""
+        return getattr(self._local, "repeating", False)
+
     def _record_finish(self) -> None:
+        self._local.repeating = engine_repeating(self._engine)
         reason = getattr(self._engine, "last_finish_reason", "")
         self._local.finish = reason if isinstance(reason, str) else ""
         self._local.grammar_dropped = getattr(
@@ -311,7 +319,7 @@ class SharedEngineBackend(BaseLLMBackend):
         self._local.usage = {}
         self._local.reasoning = ""
         self._local.finish = ""
-        self._local.grammar_dropped = False
+        self._local.grammar_dropped = self._local.repeating = False
         self._check_cancelled()
         gen = self._gen(kwargs)
         gen["on_status"] = engine_status_relay(self._status_watch(None))
@@ -343,7 +351,7 @@ class SharedEngineBackend(BaseLLMBackend):
         self._local.usage = {}
         self._local.reasoning = ""
         self._local.finish = ""
-        self._local.grammar_dropped = False
+        self._local.grammar_dropped = self._local.repeating = False
         self._check_cancelled()
         gen = self._gen(kwargs)
         gen["on_status"] = engine_status_relay(self._status_watch(on_status))

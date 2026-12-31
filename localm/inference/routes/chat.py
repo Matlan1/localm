@@ -59,7 +59,7 @@ from localm.inference.tool_request import engine_tool_request
 from localm.inference.protocol import (
     CHECKING_GRAMMAR_STATUS, LOADING_MODEL_STATUS, PROCESSING_PROMPT_STATUS,
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
-    RerankRequest, SamplerOptions, grammar_field, make_chunk_id,
+    RerankRequest, SamplerOptions, grammar_field, make_chunk_id, repeating_field,
 )
 from localm.inference.saved_samplers import (THINKING_HEADER, SamplerUnsupportedError, choose,
                                               saved_thinking, thinking_word)
@@ -1346,6 +1346,8 @@ def register(app: FastAPI, ctx) -> None:
                 },
                 **grammar_field(gen_error is None and bool(
                     timing.get("outcome", {}).get("grammar_dropped"))),
+                **repeating_field(_hs._repeated_answer(
+                    finish_reason, bool(timing.get("outcome", {}).get("repeating")), text)),
             }
         finally:
             if not streaming_handoff:

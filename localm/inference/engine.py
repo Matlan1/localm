@@ -21,11 +21,12 @@ from localm.debuglog import logger
 from localm import livefeed as _livefeed
 from localm.inference import load_notices
 from localm.inference.backends.base import (
-    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend, ModelLoadCancelled, without_notes)
+    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend, ModelLoadCancelled, PerThread,
+    without_notes)
 from localm.inference.mmap_setting import describe_mmap, resolve_use_mmap
 from localm.kv_cache import resolve_kv_cache_type
 from localm.inference.parallel_setting import resolve_parallel_slots
-from localm.textnorm import scrub_stream
+from localm.textnorm import RepeatWatch, scrub_stream
 
 
 # Process-global model-load lock: only one model is ever loading at a time,
@@ -537,6 +538,9 @@ class Engine:
     placed_by_choice = True
     # The choice this model was not moved for, though it is not the one it was loaded for.
     move_refused: Optional[tuple] = None
+    # True when the most recent generation of the calling thread was ended because it only
+    # repeated itself.
+    last_repeating = PerThread(False)
 
     def __init__(
         self,
@@ -1237,9 +1241,12 @@ class Engine:
     @property
     def last_finish_reason(self) -> str:
         """Why the most recent generation ended: "stop" (model finished) or
-        "length" (the max_tokens budget ran out). Backends that cannot tell
+        "length" (the max_tokens budget ran out, or the reply only repeated itself:
+        ``last_repeating``). Backends that cannot tell
         report "stop". A GGUF backend answers for the generation that last ran
         on the calling thread."""
+        if self.last_repeating:
+            return "length"
         return getattr(self._backend, "last_finish_reason", "stop")
 
     @property
@@ -1495,6 +1502,25 @@ class Engine:
         support refuses rather than skipping validation."""
         self._backend.validate_grammar(grammar, lazy=lazy)
 
+    def _until_repeating(self, pieces: Iterator[str], watch: RepeatWatch) -> Iterator[str]:
+        """*pieces* as they are, until *watch* finds that the reply only repeats itself:
+        the generation is then ended and ``last_repeating`` True."""
+        self.last_repeating = False
+        size = 0
+        try:
+            for piece in pieces:
+                yield piece
+                size += len(piece)
+                if watch.feed(piece):
+                    self.last_repeating = True
+                    logger.info("reply of %s ended after %d characters: it only repeated itself",
+                                self.display_name, size)
+                    return
+        finally:
+            close = getattr(pieces, "close", None)
+            if close is not None:
+                close()
+
     def chat_stream(
         self,
         messages: list[dict],
@@ -1534,6 +1560,9 @@ class Engine:
         not empty; none is ever added here. ``cache_prompt=False`` is
         passed on (see the backend's ``chat_stream``); ``None`` and ``True`` keep
         the prompt cache. The other parameters default to the config values.
+
+        A reply that only repeats itself (``textnorm.RepeatWatch``) is ended:
+        ``last_repeating`` is then True and ``last_finish_reason`` "length".
 
         Each call writes one DEBUG line with the sampling the backend gets:
         ``sampling: model=<name> temperature=<t> top_p=<p> top_k=<k>
@@ -1591,7 +1620,10 @@ class Engine:
         messages = without_notes(messages)
         if raw_prompt is not None:
             typedtext.hand(raw_prompt)
-        return typedtext.remembering_reply(scrub_stream(self._backend.chat_stream(
+        self.last_repeating = False
+        from localm.inference.gbnf import think_exit_marker
+        watch = RepeatWatch(think_exit_marker(grammar_lazy, grammar_triggers))
+        return typedtext.remembering_reply(self._until_repeating(scrub_stream(self._backend.chat_stream(
             messages,
             max_tokens=max_tokens if max_tokens is not None else cfg["max_tokens"],
             temperature=temperature,
@@ -1604,7 +1636,7 @@ class Engine:
             seed=seed,
             on_status=on_status,
             **extra,
-        )))
+        )), watch))
 
     def __enter__(self) -> Engine:
         self.load()

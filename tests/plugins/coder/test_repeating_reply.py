@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A coder reply that only repeats itself does not fill the conversation: it is kept up to
+the end of its first round, the model is asked once more, and a second one ends the task."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from localm.plugins.coder.agent import context as context_mod
+from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
+from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
+from tests.test_grammar_dropped_signal import EngineOver, _Worker, gguf
+from tests.test_repeating_reply import ROUND, START
+
+THINKS = "<think>" + START + ROUND * 40
+LOOPS = "I look at the test again.\n\n" + ROUND * 200
+WRITE = _xml("write_file", path="a.txt", content="1")
+
+
+def _localm(*replies) -> SharedEngineBackend:
+    return SharedEngineBackend(EngineOver(gguf(_Worker(replies), n_ctx=65536)), "test-model")
+
+
+def _requests(backend) -> list[dict]:
+    return backend.engine._backend._runner.requests
+
+
+def _run(tmp_path, backend, task="what does this do?", **kw):
+    events: list[dict] = []
+    agent = _agent(tmp_path, backend, on_event=lambda e: events.append(e), **kw)
+    return agent, agent.run_task(task), events
+
+
+def _codes(events) -> list[str]:
+    return [e["code"] for e in events if e.get("type") == "info" and str(e.get("code", "")).startswith("repeating")]
+
+
+def _ends(events) -> dict:
+    return next(e for e in events if e.get("code") == "repeating_end")
+
+
+def test_thinking_that_repeats_is_asked_again_without_thinking(tmp_path):
+    backend = _localm(THINKS, "It adds two numbers.")
+    agent, said, events = _run(tmp_path, backend)
+    assert said.startswith("It adds two numbers.")
+    assert [r.get("thinking") for r in _requests(backend)] == [None, False]
+    assert _codes(events) == ["repeating_quiet"]
+    # Nothing was said before the thinking repeated itself, so the same question goes out again.
+    assert _requests(backend)[1]["messages"] == _requests(backend)[0]["messages"]
+
+
+def test_thinking_is_off_for_that_one_reply_alone(tmp_path):
+    backend = _localm(THINKS, WRITE, "Done.")
+    _agent_, _said, _events = _run(tmp_path, backend, "create a.txt")
+    assert [r.get("thinking") for r in _requests(backend)][:3] == [None, False, None]
+    assert (tmp_path / "a.txt").read_text() == "1"
+
+
+def test_an_answer_that_repeats_is_kept_up_to_its_first_round(tmp_path):
+    backend = _localm(LOOPS, "It adds two numbers.")
+    agent, said, events = _run(tmp_path, backend)
+    assert said.startswith("It adds two numbers.")
+    assert _codes(events) == ["repeating_told"]
+    kept = [t for t in _texts(agent, "assistant") if t.startswith("I look at the test again.")]
+    assert len(kept) == 1 and kept[0].count("Wait, let me try") == 1
+    assert [t for t in _texts(agent, "user") if t.startswith("[repetition]")]
+    # No thinking was in it, so nothing is said or asked about thinking.
+    assert _requests(backend)[1].get("thinking") is None
+
+
+def test_the_second_one_in_a_row_ends_the_task_and_names_it(tmp_path):
+    backend = _localm(THINKS, LOOPS, "never asked")
+    agent, said, events = _run(tmp_path, backend)
+    assert len(_requests(backend)) == 2
+    assert _codes(events) == ["repeating_quiet", "repeating_end"]
+    assert said.startswith(_ends(events)["text"])
+    assert agent._run_end.end == "not finished" and agent._run_end.tests()["repeating"] is True
+    assert "context window" not in said
+    assert sum(len(t) for t in _texts(agent, "assistant")) < 3000
+
+
+def test_a_step_in_between_starts_the_count_anew(tmp_path):
+    backend = _localm(THINKS, WRITE, THINKS, "Done.")
+    agent, said, events = _run(tmp_path, backend, "create a.txt")
+    assert "repeating_end" not in _codes(events)
+    assert agent._run_end.tests()["repeating"] is False
+
+
+def test_whole_calls_before_the_repetition_run_once(tmp_path):
+    backend = _localm("I write it.\n" + WRITE + "\n" + ROUND * 200, "Done.")
+    agent, said, events = _run(tmp_path, backend, "create a.txt")
+    assert (tmp_path / "a.txt").read_text() == "1"
+    assert said.startswith("Done.")
+    results = [t for t in _texts(agent, "user") if "[repetition]" in t]
+    assert len(results) == 1 and "a.txt" in results[0]
+
+
+def test_the_note_about_the_reply_limit_is_not_given(tmp_path):
+    backend = _localm(LOOPS, "It adds two numbers.")
+    agent, _said, _events = _run(tmp_path, backend)
+    assert not [t for t in _texts(agent, "user") if t.startswith("[reply length]")]
+    assert agent._reply_limit is None
+
+
+def test_a_file_that_only_repeats_is_not_written_half(tmp_path):
+    body = json.dumps({"name": "write_file", "args": {"path": "big.txt", "content": "x"}})[:-3]
+    backend = _localm("<tool_call>\n" + body + "abcd " * 9000, "I leave it.")
+    agent, _said, _events = _run(tmp_path, backend, "what would big.txt hold?")
+    assert not (tmp_path / "big.txt").exists()
+    notes = [t for t in _texts(agent, "user") if "kept repeating itself" in t]
+    assert len(notes) == 1 and "was NOT run" in notes[0]
+    assert "reply limit is unchanged" in notes[0]
+
+
+def test_a_file_of_zeros_is_written_whole(tmp_path):
+    zeros = "A" * 5336
+    backend = _localm(_xml("write_file", path="zeros.b64", content=zeros), "Done.")
+    _run(tmp_path, backend, "create zeros.b64")
+    assert (tmp_path / "zeros.b64").read_text() == zeros
+
+
+# --- a model of another provider --------------------------------------------
+
+class _Provider(_Backend):
+    """Streams its replies in small pieces, the part in ``<think>`` as reasoning, and says
+    nothing about repetition."""
+
+    def chat_stream(self, messages, on_reasoning=None, on_status=None, **kw):
+        reply = super().chat(messages, **kw)
+        thought, closed, answer = reply.removeprefix("<think>").partition("</think>")
+        if not reply.startswith("<think>"):
+            thought, answer = "", reply
+        for at in range(0, len(thought), 7):
+            on_reasoning(thought[at:at + 7])
+        for at in range(0, len(answer), 7):
+            yield answer[at:at + 7]
+
+
+@pytest.mark.parametrize("first", [THINKS, LOOPS], ids=["thinking", "answer"])
+def test_the_coder_watches_a_provider_itself_and_promises_nothing(tmp_path, first):
+    backend = _Provider([first, "It adds two numbers."])
+    agent, said, events = _run(tmp_path, backend)
+    assert said.startswith("It adds two numbers.")
+    assert _codes(events) == ["repeating_told"]
+    assert "thinking" not in backend.calls[1][1]
+    assert [t for t in _texts(agent, "user") if t.startswith("[repetition]")]
+
+
+def test_a_reply_that_comes_whole_is_looked_at_too(tmp_path):
+    backend = _Backend([LOOPS, "It adds two numbers."])
+    agent = _agent(tmp_path, backend)
+    assert agent.run_task("what does this do?").startswith("It adds two numbers.")
+    kept = [t for t in _texts(agent, "assistant") if t.startswith("I look at the test again.")]
+    assert len(kept) == 1 and kept[0].count("Wait, let me try") == 1
+
+
+def test_the_look_for_blanks_in_a_call_stays():
+    guard = context_mod._RunawayGuard({"write_file"})
+    guard.feed('<tool_call>{"name": "write_file", "args": {"path": "a", "content": "')
+    assert "blank characters" in guard.feed("\\n" * 700)

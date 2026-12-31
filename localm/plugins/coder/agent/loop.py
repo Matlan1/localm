@@ -32,7 +32,7 @@ from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.pathsafe import with_disk_names
 from localm.textguard import written_out
-from localm.textnorm import strip_think
+from localm.textnorm import first_round, strip_think
 from ..audit import SessionMode
 from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
@@ -49,7 +49,7 @@ from localm import textfile
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order
-from ..run_end import NONE_FAILED, NOT_FINISHED, TESTS_FAIL, named_order
+from ..run_end import NONE_FAILED, NOT_FINISHED, REPEATING, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _PATCH_MODE_ELIGIBLE_TOOLS, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -960,6 +960,12 @@ class _LoopMixin:
     # True when the reply just read may end inside a call's value: the token
     # limit cut it, or the runaway guard stopped it.
     _reply_cut: bool = False
+    # True when the reply just read was ended because it only repeated itself.
+    _repeating: bool = False
+    # True when the reply just read had thinking in it.
+    _reply_thought: bool = False
+    # True while the next reply is to be made without thinking.
+    _quiet_once: bool = False
 
     if TYPE_CHECKING:
         # Set by Agent (core.py) through _PlanModeMixin.
@@ -1557,6 +1563,7 @@ class _LoopMixin:
         self._reply_limit_before = None
         self._reply_ceiling = ""
         self._reply_usage = {}
+        self._quiet_once = False           # thinking is off for the next reply alone
         self._disarm_forced_call()
         self._files_read = set()           # per-run
         start_turns = self._turns          # turns used by *this* task only
@@ -1593,7 +1600,7 @@ class _LoopMixin:
                              question_answered=False, example_replies=0,
                              example_open=None, quoted_replies=0,
                              quotations_in_a_row=0, refused_calls="",
-                             cut_off_count=0, cut_answer_count=0,
+                             cut_off_count=0, cut_answer_count=0, repeating=0,
                              unfounded_checked=False,
                              plan_submitted=False, plan_nudges=0,
                              declines_at_start=self._user_declines)
@@ -1678,10 +1685,14 @@ class _LoopMixin:
                 self._call_flood_reason = ""
                 self._invented_stop = False
                 self._reply_finish = ""
+                self._repeating = False
                 self._reply_usage = {}
                 try:
                     response = self._call_llm(messages, interactive=interactive)
+                    self._quiet_once = False
                     self._after_provider_call()
+                    if self._repeating:
+                        response = first_round(response)
                     self._shown_messages = [*messages,
                                             {"role": "assistant", "content": response}]
                 except (CoderServerError, ContextCapacityExceededError) as e:
@@ -1717,6 +1728,20 @@ class _LoopMixin:
                 response, parsed_calls, invented = self._read_reply_calls(
                     response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
+
+                repeating_note = ""
+                if not self._repeating or calls:
+                    st.repeating = 0
+                if self._repeating:
+                    if self._unfinished_call(response, tool_names):
+                        self._runaway_reason = "the same text again and again"
+                    elif calls:
+                        repeating_note = self._after_repeating(interactive)
+                    else:
+                        final_response = self._repeating_turn(response, interactive, st)
+                        if final_response:
+                            break
+                        continue
 
                 self._count_repeat(response, calls)
                 stops, repeat_nudge = self._repeat_breaker(response, calls)
@@ -1794,6 +1819,8 @@ class _LoopMixin:
                         f"{self._call_flood_reason}: only the calls up to there were "
                         "read, and a call repeated with the same arguments ran once. "
                         "Read the results above before you write the next call.")
+                if repeating_note:
+                    result_blocks.append(repeating_note)
                 # A call refused for its format or as an example is no evidence
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
@@ -2227,7 +2254,7 @@ class _LoopMixin:
         """``(response, calls, invented)`` of the reply just made.
 
         The calls are read with the reply's parse options and ``cut`` when the
-        token limit cut the reply or the runaway guard stopped it
+        token limit cut the reply, it only repeated itself or the runaway guard stopped it
         (``_reply_cut``, which may end inside a call's value). What follows a
         result the model invented is dropped, calls included: judged on the
         whole reply, so a call in it is as trusted or as lenient as it was
@@ -2236,7 +2263,8 @@ class _LoopMixin:
         invented result), the last native call is ``stopped``: what the model
         would have written next is unknown, so its last value may go on."""
         self._reply_cut = (getattr(self, "_reply_finish", "") == "length"
-                           or bool(getattr(self, "_runaway_reason", "")))
+                           or bool(getattr(self, "_runaway_reason", ""))
+                           or self._repeating)
         options = self._parse_options()
         parsed_calls = _agent.parse_tool_calls(response, tool_names=tool_names,
                                                cut=self._reply_cut, **options)
@@ -2411,6 +2439,47 @@ class _LoopMixin:
         if not fits:
             self._reply_limit = want
         return want, "", window is not None and bool(prompt)
+
+    def _after_repeating(self, interactive: bool) -> str:
+        """What the model is told after a reply that was ended because it only repeated
+        itself. The next reply is made without thinking when this one had thinking in it
+        and the model's server can be asked for that. Says it to the person too."""
+        self._quiet_once = (self._reply_thought
+                            and getattr(self.backend, "is_localm", False) is True)
+        said = "The reply only repeated itself and was stopped. " + (
+            "The model answers again without thinking." if self._quiet_once else "The model was told.")
+        self._emit("info", code="repeating_quiet" if self._quiet_once else "repeating_told", text=said)
+        if interactive:
+            _agent.print_warning(f"  {said}")
+        return ("[repetition] Your last reply repeated the same text again and again, so it was "
+                "stopped there. Do not write that text again: take the next step, or give "
+                "your final answer.")
+
+    def _repeating_turn(self, response: str, interactive: bool, st) -> str:
+        """Answer a reply without a call that only repeated itself, *response* being its text
+        up to the end of the first round: the model is asked once more
+        (``_after_repeating``). When the next reply does the same, or no turn is left, the
+        run ends: returns its final text then, else ""."""
+        st.repeating += 1
+        kept = response if response.strip() else ""
+        if st.repeating < 2 and self._task_turns_left():
+            note = self._after_repeating(interactive)
+            if kept:
+                self._add_assistant(kept)
+            if kept or not self._quiet_once:
+                self._add_user(note)
+            return ""
+        said = ("[stopped: the reply only repeated itself again, so the task ends here. "
+                "It is not finished.]")
+        self._emit("info", code="repeating_end", text=said)
+        if interactive:
+            _agent.print_warning(said)
+        elif self.on_event is None:
+            print_assistant_response(said, name=self.name)
+        if kept:
+            self._add_assistant(kept)
+        self._break_off(REPEATING)
+        return said
 
     def _cut_by_window(self) -> bool:
         """True when the backend reported that the last reply ended because the

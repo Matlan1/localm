@@ -1498,6 +1498,12 @@ class ThinkSplitter:
         other._line = self._line.copy()
         return other
 
+    @property
+    def in_thinking(self) -> bool:
+        """True when the text fed so far ends inside a think block, and not in a
+        stretch held from an exit marker."""
+        return self._in_think and not self._marked
+
     def in_code(self) -> bool:
         """True when the next character of the answer text fed so far, which is
         not a backtick, stands in code. Reasoning is no answer text, so it
@@ -1653,6 +1659,93 @@ def _note_marker_flood() -> None:
     logger.warning(
         "model emitted [TOOL_CALLS] more than %d times in one reply; "
         "the reply was cut", _MARKER_FLOOD_LIMIT)
+
+
+# A reply that only repeats itself: one text of at most _REPEAT_UNIT characters, over and
+# over at the end of what was written. In the thinking it ends the reply once it stands there
+# _REPEAT_TIMES times and fills _REPEAT_THINKING characters, in the answer once it fills
+# _REPEAT_ANSWER characters.
+_REPEAT_UNIT = 4000
+_REPEAT_TIMES = 5
+_REPEAT_THINKING = 1000
+_REPEAT_ANSWER = 20_000
+# New characters between two looks, and how much of the end is searched for to find the text.
+_REPEAT_LOOK = 200
+_REPEAT_PROBE = 48
+
+
+def _repeated_unit(tail: str, thinking: bool) -> int:
+    """The length of the text that the end of *tail* repeats often enough to end the
+    reply, by the rule for *thinking* or the one for an answer; 0 when there is none."""
+    size = len(tail)
+    probe = tail[-_REPEAT_PROBE:]
+    at = tail.rfind(probe, 0, size - 1) if size >= _REPEAT_THINKING else -1
+    while at >= 0:
+        unit = size - len(probe) - at
+        if unit > _REPEAT_UNIT:
+            return 0
+        least = max(_REPEAT_THINKING, _REPEAT_TIMES * unit)
+        if size >= least and tail[unit - least:] == tail[-least:-unit]:
+            need = least if thinking else _REPEAT_ANSWER
+            whole = size >= need and tail[unit - need:] == tail[-need:-unit]
+            return unit if whole else 0
+        at = tail.rfind(probe, 0, at + len(probe) - 1)
+    return 0
+
+
+class RepeatWatch:
+    """Finds the place where a reply only repeats itself, whatever the pieces it arrives
+    in. *thinking* says whether the text fed is thinking (True) or an answer (False); None
+    for a reply that holds both, which is then told apart as :class:`ThinkSplitter` does
+    with *exit_marker*."""
+
+    def __init__(self, exit_marker=None, *, thinking: Optional[bool] = None) -> None:
+        self._exit_marker = exit_marker
+        self._thinking = thinking
+        self._parts: list[str] = []
+        self._tail = ""
+        self._new: list[str] = []
+        self._new_size = 0
+        self._answer = False     # the repeated text at the end was seen to be no thinking
+
+    def feed(self, piece: str) -> bool:
+        """Note *piece*, the next text. True when the reply only repeats itself at its
+        end now; looked at once in ``_REPEAT_LOOK`` characters."""
+        if self._thinking is None:
+            self._parts.append(piece)
+        self._new.append(piece)
+        self._new_size += len(piece)
+        if self._new_size < _REPEAT_LOOK:
+            return False
+        self._tail = (self._tail + "".join(self._new))[-_REPEAT_ANSWER:]
+        self._new, self._new_size = [], 0
+        if self._thinking is not False and _repeated_unit(self._tail, True):
+            if self._thinking or not self._answer and self._ends_in_thinking():
+                return True
+            self._answer = True
+        else:
+            self._answer = False
+        return not self._thinking and bool(_repeated_unit(self._tail, False))
+
+    def _ends_in_thinking(self) -> bool:
+        self._parts = ["".join(self._parts)]
+        splitter = ThinkSplitter(self._exit_marker)
+        splitter.feed(self._parts[0])
+        return splitter.in_thinking
+
+
+def first_round(text: str) -> str:
+    """*text* up to the end of the first round when it only repeats itself at its end
+    (``_REPEAT_TIMES`` times and ``_REPEAT_THINKING`` characters or more), else *text*."""
+    unit = _repeated_unit(text[-_REPEAT_ANSWER:], True)
+    if not unit:
+        return text
+    start = len(text) - unit
+    while start >= unit and text[start - unit:start] == text[start:start + unit]:
+        start -= unit
+    while start and text[start - 1] == text[start - 1 + unit]:
+        start -= 1
+    return text[:start + unit]
 
 
 def _marker_end(buf: str, at: int) -> int:

@@ -32,12 +32,13 @@ async function boot({ thinking = "auto", mode = "full", peers = {}, web = false,
       const own = sent.chat_template_kwargs?.enable_thinking;
       const force = s.silent ? null : own === undefined
         ? (sent.sampler_options.saved_thinking === false ? "auto" : s.config.thinking) : own ? "on" : "off";
-      const { think = "", text = "ok", end = true } = s.replies.shift() || {};
+      const { think = "", text = "ok", end = true, repeating, finish } = s.replies.shift() || {};
       const line = (delta, finish_reason) => new TextEncoder().encode(
-        `data: ${JSON.stringify({ choices: [{ delta, ...(finish_reason ? { finish_reason } : {}) }] })}\n\n`);
+        `data: ${JSON.stringify({ choices: [{ delta, ...(finish_reason ? { finish_reason } : {}) }],
+          ...(finish_reason && repeating !== undefined ? { localm_repeating: repeating } : {}) })}\n\n`);
       const chunks = [...(s.early ? [new TextEncoder().encode(
         `data: ${JSON.stringify({ localm_headers: { "X-Localm-Thinking": force }, choices: [] })}\n\n`)] : []),
-        line({ reasoning_content: think, content: text }, !end ? null : s.finish === undefined ? "stop" : s.finish)];
+        line({ reasoning_content: think, content: text }, !end ? null : finish || (s.finish === undefined ? "stop" : s.finish))];
       if (end) chunks.push(new TextEncoder().encode("data: [DONE]\n\n"));
       return { ...J({}), headers: { get: (k) => (k === "X-Localm-Thinking" && !s.early ? force : null) },
         body: { getReader: () => ({
@@ -310,4 +311,82 @@ test("what was said last is kept in the browser, and not in privacy mode", async
     await c.ask();
     assert.equal(c.notes().length, 1);
   }
+});
+
+const LINE = "[stopped - the same text came again and again]";
+const BUTTON = "Answer without thinking";
+const stuck = { think: "hm hm hm", text: "", finish: "length", repeating: 0 };
+const shown = (c) => c.$("chat-messages").textContent;
+const button = (c) => [...c.$("chat-messages").querySelectorAll("button")].find((b) => b.textContent === BUTTON);
+
+test("thinking that only repeated itself: one line, and a button that answers once without it", async () => {
+  const c = await boot();
+  await c.fresh();
+  c.choose("on");
+  await c.ask(stuck);
+  assert.ok(shown(c).includes(LINE));
+  assert.ok(!shown(c).includes("Max tokens"), "not the advice to raise the limit");
+  c.s.replies.push({ text: "145 minutes." });
+  button(c).click();
+  await until(() => assert.ok(c.s.sent.length === 2 && !c.win.chat.busy));
+  assert.equal(c.s.sent[1].chat_template_kwargs.enable_thinking, false);
+  assert.ok(shown(c).includes("145 minutes.") && shown(c).includes("2/2"));
+  assert.equal(button(c), undefined);
+  assert.deepEqual(c.notes(), []);
+  assert.equal(c.$("p-thinking").value, "on", "the chat's own choice stays");
+  await c.ask();
+  assert.equal(c.s.sent[2].chat_template_kwargs.enable_thinking, true);
+});
+
+test("the choice of the button holds through the lookups of that answer", async () => {
+  const c = await boot({ web: true });
+  await c.fresh();
+  c.choose("on");
+  await c.ask(stuck);
+  c.s.replies.push({ text: '<tool_call>{"name": "fetch_url", "args": {"url": "https://example.com"}}</tool_call>' }, { text: "It says so." });
+  button(c).click();
+  await until(() => assert.ok(c.s.sent.length === 3 && !c.win.chat.busy));
+  assert.deepEqual(c.s.sent.map((b) => b.chat_template_kwargs?.enable_thinking), [true, false, false]);
+});
+
+test("an answer that repeated itself without thinking has the line and no button", async () => {
+  const c = await boot();
+  await c.fresh();
+  await c.ask({ text: "One. Two. Two. Two.", finish: "length", repeating: 9 });
+  assert.ok(shown(c).includes(LINE) && shown(c).includes("Two. Two. Two."), "it stays whole on the screen");
+  assert.equal(button(c), undefined);
+  await c.ask();
+  assert.equal(c.s.sent[1].messages.find((m) => m.role === "assistant").content, "One. Two.");
+});
+
+test("no lookup starts from a reply that only repeated itself", async () => {
+  const c = await boot({ web: true });
+  await c.fresh();
+  await c.ask({ text: '<tool_call>{"name": "fetch_url", "args": {"url": "https://example.com"}}</tool_call> and on', finish: "length", repeating: 0 });
+  await sleep(100);
+  assert.equal(c.s.sent.length, 1);
+});
+
+test("the reply limit keeps its own line", async () => {
+  const c = await boot();
+  await c.fresh();
+  await c.ask({ text: "One. Two.", finish: "length" });
+  assert.ok(shown(c).includes("Max tokens") && !shown(c).includes(LINE));
+});
+
+test("only the last reply has the button, and it needs the right to chat", async () => {
+  const c = await boot();
+  await c.fresh();
+  await c.ask(stuck);
+  c.win.chat.allowed = false;
+  runScript(c.win, "renderChat()");
+  assert.equal(button(c), undefined);
+  c.win.chat.allowed = true;
+  runScript(c.win, "renderChat()");
+  assert.ok(button(c));
+  await c.ask();
+  assert.equal(button(c), undefined);
+  assert.ok(shown(c).includes(LINE));
+  runScript(c.win, "window.__archived = archiveCopy({ role: 'assistant', content: 'x', repeated: 0 })");
+  assert.equal(c.win.__archived.repeated, 0);
 });

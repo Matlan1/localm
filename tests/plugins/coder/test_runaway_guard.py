@@ -65,8 +65,8 @@ def test_single_escaped_and_raw_blanks_count_the_same(tmp_path):
 
 def test_repeated_unit_inside_an_open_call_stops(tmp_path):
     agent = _make_agent(tmp_path)
-    _, consumed = _read(agent, [_OPEN] + ["ab,"] * 2000)
-    assert len(consumed) < 800
+    _, consumed = _read(agent, [_OPEN] + ["ab,"] * 9000)
+    assert 20_000 <= 3 * len(consumed) < 20_600
 
 
 def test_legitimate_long_call_with_blank_lines_is_read_to_the_end(tmp_path):

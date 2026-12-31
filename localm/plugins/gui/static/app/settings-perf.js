@@ -3234,10 +3234,11 @@ export function parseMemoryHeader(resp) {
  *  *conv* only (see showLiveRow). Called outside a turn (no
  *  chat.busy/chat.abort), it runs itself as a turn through runChatTurn; inside
  *  one it uses the turn's AbortController (chat.abort) for compaction and the
- *  request. */
-export async function runCompletion(conv, webDepth = 0, web = null) {
+ *  request. *thinking* ("on", "off" or "auto") holds for this answer, its lookups
+ *  included, in place of the chat's own choice. */
+export async function runCompletion(conv, webDepth = 0, web = null, thinking = null) {
   if (!chat.busy || !chat.abort) {
-    return runChatTurn(() => runCompletion(conv, webDepth, web), conv);
+    return runChatTurn(() => runCompletion(conv, webDepth, web, thinking), conv);
   }
   const signal = chat.abort.signal;
   if (signal.aborted) return { stopped: true };
@@ -3250,17 +3251,19 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // `services` the last webServices answer (unset until a search is asked for),
   // `searchDenied` whether the question about services was denied in this send,
   // `thought` whether any round of this send came with thinking,
-  // `repaired` whether the pending-action repair ran, and `final` that the next
+  // `repaired` whether the pending-action repair ran, `thinking` the choice made for
+  // this answer alone, and `final` that the next
   // completion is the tool-free last one of this send.
   if (!web) {
     if (webAccessOn()) await refreshWebPolicy();
     web = { seen: new Set(), putOff: new Set(), found: new Set(), lookups: 0, stale: 0,
             formatRepairs: 0, ask: null, repaired: false, final: false,
-            evidence: false, thought: false, max: webMaxLookups() };
+            evidence: false, thought: false, max: webMaxLookups(), thinking };
   }
   const contextRouting = await maybeCompactConversation(conv, signal);
   if (signal.aborted) return { stopped: true };
   const params = chatParams(conv);
+  if (web.thinking) params.thinking = web.thinking;
   const webEnabled = webAccessOn();
   const messages = [];
   // The chat's own System prompt OVERRIDES; a blank one inherits the
@@ -3317,7 +3320,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     if (m.role === "assistant" && typeof m.content === "string") {
       const next = conv.messages[i + 1];
       const answered = isToolEvent(next) && next.tool !== "note";
-      let text = assistantHistoryText(m.content, answered);
+      // A reply that only repeated itself is sent up to the end of its first round.
+      let text = assistantHistoryText(Number.isInteger(m.repeated)
+        ? [...stripThink(m.content)].slice(0, m.repeated).join("") : m.content, answered);
       // A failed reply that the next message continues is sent without its
       // trailing inference-error text.
       if (m.failed && next && next.continues) text = stripInferenceError(text);
@@ -3460,6 +3465,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let reasoning = "";   // H4: <think> reasoning now streams in delta.reasoning_content
   let usage = null;
   let finishReason = null;
+  let repeated = null;   // where a reply that was ended for repeating itself began to (code points of its answer)
   let aborted = false;
   let visionRejected = false;
   let audioRejected = false;
@@ -3568,6 +3574,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         if (modelCache.limited && !pinnedModel && chunk.model) servedBy = chunk.model;
         if (chunk.usage) usage = chunk.usage;
         if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
+        if (Number.isInteger(chunk.localm_repeating)) repeated = chunk.localm_repeating;
         const d = chunk.choices?.[0]?.delta || {};
         if (d.status) {
           updateStatusIndicator(liveBody, d.status, d.status_code, d.status_args);
@@ -3908,7 +3915,10 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (routedNote) reply.routed = routedNote;
   if (!samplerReport && finishReason) samplerReport = unreportedSamplers(params.samplers);
   if (samplerReport) reply.samplers = samplerReport;
-  if (finishReason === "length") {
+  if (finishReason === "length" && repeated !== null) {
+    // The server ended the reply because it only repeated itself.
+    reply.repeated = repeated;
+  } else if (finishReason === "length") {
     // The reply was cut by the max-tokens budget, not finished by the model.
     reply.truncated = true;
     toast(t("chat.reply.maxTokensToast"), true);
@@ -3947,13 +3957,15 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     reply.content = thought ? "<think>\n" + thought + "\n</think>\n" + finalText : finalText;
     reply.webUnfinished = true;
   }
-  if (reply.cut) noteThinking(reply, askedThinking, web.thought, false);
+  const partial = reply.cut || Number.isInteger(reply.repeated);
+  if (partial) noteThinking(reply, askedThinking, web.thought, false);
   conv.messages.push(reply);
   dropLive();
   saveConversations(conv);
   renderChat();
-  // A cut-off reply is partial: it is never spoken or parsed for tool calls.
-  if (reply.cut) return outcome;
+  // A cut-off reply, or one that only repeated itself, is partial: it is never spoken
+  // or parsed for tool calls.
+  if (partial) return outcome;
 
   // Web-access loop: with the toggle on, a web call in the reply is run and the
   // model continues, until it answers or the loop stops looking things up (a
