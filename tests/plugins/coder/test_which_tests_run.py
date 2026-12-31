@@ -386,6 +386,20 @@ def test_a_stopped_click_offers_nothing_after_a_later_task(tmp_path):
     assert agent._run_end.end == "stopped" and not agent.may_run_all_tests()
 
 
+def test_a_stop_at_the_question_about_the_next_language_is_a_stop(tmp_path):
+    root = _with_javascript(_project(tmp_path))
+    agent = _agent(root)
+    _run(agent, _change())
+    asked = agent._verify_refusal
+
+    def refusal(label, interactive, check="verify"):
+        return (agent.request_stop() or "you said no") if label.startswith("tests: npm") else asked(label, interactive, check)
+    with patch.object(agent, "_verify_refusal", side_effect=refusal):
+        agent.run_all_tests_now()
+    assert agent._run_end.end == "stopped" and "[stopped before all tests had run]" in agent._run_end.notes()
+    assert "js" not in _ran(root) and agent.may_run_all_tests()
+
+
 def test_a_whole_run_the_model_typed_counts_as_all(tmp_path):
     root = _project(tmp_path)
     answer, _ = _run(_agent(root), _change(), _call("run_shell", command=f'"{Path(sys.executable).as_posix()}" -m pytest -q tests/'))

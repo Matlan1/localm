@@ -1361,7 +1361,7 @@ class _LoopMixin:
         names = ", ".join(runner for runner, _ in todo)
         if (refusal := self._verify_refusal(f"tests: {names}", interactive, "tests")) is not None:
             self._report_not_checked(st, refusal, f"the tests with {names} were not run: they run code the project controls and {refusal}")
-            return
+            todo = []
         for runner, path in todo:
             if self.run_nothing or self.stop_pending:
                 break

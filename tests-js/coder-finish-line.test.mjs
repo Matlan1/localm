@@ -283,6 +283,18 @@ test("what the last line does not say stays in sight", () => {
   assert.equal(shown[1].querySelector("code").textContent, "[tests fail: test_a]\n[session record: no files changed]");
 });
 
+test("a bracket in a file's name or a line about changed tests behind them keeps no note in the answer", () => {
+  const record = "[session record: 2 file(s) changed: app/[id]/page.txt, a.py]";
+  const warning = "This session changed files a passing check cannot vouch for - review these by hand:\n  Test files:\n    - tests/test_a.py";
+  const out = page.splitFinalNotes(`Done [1].\n\n[tests fail: test_a]\n\n${record}\n\n${warning}`);
+  assert.equal(out.body, "Done [1].");
+  assert.deepEqual([...out.notes], ["[tests fail: test_a]", record, warning]);
+  const s = session();
+  page.handleCoderEvent(s, { ...RED, text: `Done.\n\n[tests fail: test_a]\n\n${record}\n\n${warning}` });
+  assert.equal(s.feedEl.querySelector(".feed-info details code").textContent, `[tests fail: test_a]\n${record}`);
+  assert.ok([...s.feedEl.querySelectorAll(".feed-info")].some((n) => n.textContent === warning));
+});
+
 test("a stop before all tests had run is in the last line", () => {
   assert.equal(line("stopped", { red: [red(["test_a"])], halted: true }), "close | Task ended, tests fail: test_a, stopped before all tests had run | changed: calc.py \u00b7 3 turns, 900 tokens");
 });

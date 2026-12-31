@@ -885,9 +885,9 @@ function paintLiveBlock(s) {
   if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
 }
 
-// The bracketed lines the harness appends to a run's final text.
+// The lines the harness appends to a run's final text: the bracketed ones and the one about changed tests and checks.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|stopped before all tests had run|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)(?:\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|(?:session record|unverified code|refused, not run|tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|stopped before all tests had run|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]|This session changed files a passing check cannot vouch for[^\n]*(?:\n +[^\n]*)*)$/;
 // What an info event says: the page's sentence for its code, or its own text where the page has none.
 const infoText = (ev, key = `coder.info.${ev.code}`) => ev.code === "child_unasked_step"
   ? t(key, { name: seen(ev.name), step: stepLine(ev, { ok: true }) }) : hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
