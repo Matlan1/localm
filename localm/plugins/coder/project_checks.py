@@ -98,10 +98,11 @@ def download_refusal(agent, sdks: list[str]) -> str:
 
 
 def check_name(command) -> str:
-    """The text of a *command* the person wrote, else a name after the program that a list or a command localm found starts."""
+    """The text of a *command* the person wrote, else a name after the program that a list, or a command localm found for PHP or Ruby, starts."""
     from .hooks import display_safe
+    from .testresults import test_program
     from .verify import FoundCommand
-    if isinstance(command, str) and not isinstance(command, FoundCommand):
+    if isinstance(command, str) and not (isinstance(command, FoundCommand) and any(tool.by_path and tool.called == test_program(command) for tool in languages.TEST_TOOLS)):
         return display_safe(command)
     words = [str(part) for part in (extra_words(command.rpartition(" && ")[2]) if isinstance(command, str) else command)]
     if "-m" in words[:-1]:

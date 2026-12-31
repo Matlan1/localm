@@ -148,6 +148,8 @@ def test_a_rakefile_with_a_test_task(text, found):
 
 _NAMED = {
     "phpunit": (_UNIT, 'Tests\\CalcTest::testRow with data set "a [b] (c)" (2)\nTests\\CalcTest::testAdds', ["--filter", '/^(?:Tests\\\\CalcTest::testRow with data set "a \\[b\\] \\(c\\)"|Tests\\\\CalcTest::testAdds)(?: with data set .*)?$/']),
+    "phpunit quotes": (_UNIT, """ATest::testX with data set "a" ('x"y', 1)""", ["--filter", '/^(?:ATest::testX with data set "a")(?: with data set .*)?$/']),
+    "test-unit sentence": (_PLAIN, "test: does a thing(OldTest)", ["test", "--verbose", "-n", "/^(?:test: does a thing)$/"]),
     "phpunit class": (_UNIT, "CalcTest", ["--filter", "/^(?:CalcTest::.*)(?: with data set .*)?$/"]),
     "pest": (_PEST, "Tests\\CalcTest > `group` \u2192 it adds (two)\nTests\\Unit\\ExampleTest > that true is true",
              ["--filter", "(?:it[ _]?adds[ _]?\\(two\\)|that[ _]?true[ _]?is[ _]?true)(?: with (?:dataset|data set) .*)?$"]),
@@ -208,6 +210,21 @@ def test_the_changed_file_decides_in_a_mixed_project(project):
     assert project.started == [["/bin/php", "vendor/bin/phpunit"]]
 
 
+_PY = {"pyproject.toml": "[tool.pytest.ini_options]\n", "a.py": "", "tests/test_a.py": ""}
+_CC = {"CMakeLists.txt": "", "build/CMakeCache.txt": "CMAKE_HOME_DIRECTORY:INTERNAL=ROOT\n", "a.c": "", "b.c": ""}
+
+
+@pytest.mark.parametrize("files, kind", [
+    ({**_PY, "spec/x_spec.rb": _SPEC}, "python"), ({**_PY, "composer.json": '{"scripts": {"test": "x"}}'}, "python"), ({**_PY, **_UNIT}, "phpunit"),
+    ({**_CC, "test/test_gen.rb": _MINI}, "ctest"), ({"Makefile": "test:\n", "a.c": "", "spec/a_spec.rb": _SPEC}, "make"),
+    ({**_GEM, "Makefile": "test:\n"}, "rspec"), ({**_PEST, "package.json": "{}", "a.tsx": "", "b.tsx": "", "c.tsx": "", "d.ts": "", "e.ts": "", "f.ts": "", "g.ts": ""}, "pest")])
+def test_a_stray_folder_of_ruby_takes_no_tests_away(project, monkeypatch, files, kind):
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    root = project.put({name: text.replace("ROOT", project.root.as_posix()) for name, text in files.items()})
+    found, value = shell._detect_test(root)
+    assert (value.runner if found == "plan" else found) == kind
+
+
 # --- what a run leaves behind -----------------------------------------------
 
 @pytest.mark.parametrize("held", [b"GEM\r\n  old\n", None])
@@ -234,6 +251,15 @@ def test_the_lock_file_is_put_back_after_a_run_that_breaks_off(project):
         (root / "Gemfile.lock").write_text("new")
         raise KeyboardInterrupt
     assert (root / "Gemfile.lock").read_text() == "old"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right on Windows")
+def test_a_lock_file_that_is_a_link_to_nothing_stays(project):
+    root = project.put(_GEM)
+    (root / "Gemfile.lock").symlink_to(root / "gone")
+    with own_run.put_back("rspec", root):
+        pass
+    assert (root / "Gemfile.lock").is_symlink()
 
 
 def test_a_lock_file_that_cannot_be_put_back_is_named(project, monkeypatch):
@@ -291,6 +317,7 @@ def test_each_file_runs_with_its_own_tool(project):
     (_GEM, "spec/calc_spec.rb", "1 example, 0 failures\n", 0, "passed"), (_GEM, "spec/calc_spec.rb", "0 examples, 0 failures\n", 0, "inconclusive"),
     (_UNIT, "tests/CalcTest.php", "OK (3 tests, 3 assertions)\n", 0, "passed"), (_UNIT, "tests/CalcTest.php", "No tests executed!\n", 0, "inconclusive"),
     (_PLAIN, "test/calc_test.rb", "Group#test_0001_x = 0.00 s = .\n\n1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n", 0, "passed"),
+    ({"composer.json": '{"scripts": {"test": "phpunit --testsuite Unit"}}', "tests/ATest.php": ""}, "tests/ATest.php", "OK (2 tests, 2 assertions)\n", 0, "inconclusive"),
     (_GEM, "spec/calc_spec.rb", "Could not find gem 'x' in locally installed gems. (Bundler::GemNotFound)\n", 1, "inconclusive"),
     (_GEM, "spec/calc_spec.rb", "Failures:\n\n  1) Calc adds\n     Failure/Error: x\n\n1 example, 1 failure\n\nrspec ./spec/calc_spec.rb:2 # Calc adds\n", 1, "failed")])
 def test_what_the_run_of_one_file_shows(project, files, test, output, code, state):
@@ -304,6 +331,21 @@ def test_a_change_of_these_files_outdates_a_run(project, name):
     before = files_state(root)
     project.put({name: "changed"})
     assert files_state(root) != before
+
+
+def test_a_project_inside_a_vendor_folder_keeps_its_files(tmp_path):
+    root = tmp_path / "vendor"
+    (root / "src").mkdir(parents=True)
+    for name in ("autoload.php", "src/A.php"):
+        (root / name).write_text("<?php\n")
+    assert own_run.places("PHP Fatal error:  Uncaught Error in src/A.php on line 3\n", root, root, []) == {"src/A.php"}
+
+
+def test_the_name_of_a_header_is_kept_as_it_is(tmp_path):
+    for name, text in {"src/DEVICE_CLASS.h": "", "tests/test_x.c": '#include "DEVICE_CLASS.h"\n', "src/DEVICE_CLASS.c": ""}.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text)
+    assert covering_tests(tmp_path, ["src/DEVICE_CLASS.c"]) == (["tests/test_x.c"], [])
 
 
 def test_a_run_of_rspec_does_not_cover_a_file_of_minitest(project):
