@@ -164,7 +164,7 @@ _TOOLS = (
     _Tool(re.compile(r"^ +(?:FAILED|\u2022) +((?>\S.*? > )(?:(?! {2}).)*+)(?: {2,}\S+)?$"), re.compile(r"^ +(?:\u2500{10,}|Tests: )"), re.compile(r"^ +(Tests: +\d+ (?!.*\btotal\b).*)$"),
           re.compile(r"Failed asserting|Error|Exception|\.php:\d+|\u279c"), has=re.compile(r"^ +Tests: +\d+ (?!.*\btotal\b)")),
     # Pester, also the Pester 3 of Windows; a file or block that failed as a whole has no time
-    _Tool(re.compile(r"^ *\[-\] (?:Discovery in )?(.+?)(?: \d+(?:\.\d+)?(?:ms|s)(?: \(.*\))?| failed(?: with:)?)$"), re.compile(r"^ *\[[+!-]\] |^ *(?:Describing|Context) |^Running tests from |^Tests completed"),
+    _Tool(re.compile(r"^ *\[-\] (?:Discovery in )?((?:(?! \d+(?:\.\d+)?m?s(?: \(|$)| failed(?: with:)?$).)+)(?: \d+(?:\.\d+)?m?s(?: \(.*\))?| failed(?: with:)?)$"), re.compile(r"^ *\[[+!-]\] |^ *(?:Describing|Context) |^Running tests from |^Tests completed"),
           re.compile(r"^(?:Tests )?Passed: \d+.*"), re.compile(r"Expected|But was|Exception|\.ps1:\d+|\.ps1: line \d+"),
           has=re.compile(r"^Tests completed in ")),
     # PHPUnit

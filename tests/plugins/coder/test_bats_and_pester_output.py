@@ -9,7 +9,7 @@ from localm.plugins.coder import doctor, languages, session_tests, testrunners
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.languages import testpicks
 from localm.plugins.coder.shown_tests import shown_tests
-from localm.plugins.coder.testresults import FAILED, NONE, RAN, SKIPPED, STOPPED, UNREAD, read_failed, read_run, test_program
+from localm.plugins.coder.testresults import FAILED, NONE, RAN, SKIPPED, STOPPED, UNREAD, UNSURE, read_failed, read_run, test_program
 
 BATS_GOOD = "1..2\nok 1 adds\nok 2 adds zero\n"
 BATS_FAIL = ("1..3\nok 1 other\nnot ok 2 is wrong\n# (in test file test/wrong.bats, line 3)\n#   `[ 1 -eq 2 ]' failed\n"
@@ -54,6 +54,8 @@ PESTER3_FAIL = ("Describing Calc\n [+] adds 318ms\n [-] is wrong 89ms\n   Expect
     ("echo a; echo Invoke-Pester", None),
     ("grep bats notes.txt", None),
     ("pwsh build.ps1", None),
+    ('pwsh -c "npm test"', None),
+    ('pwsh -c "Invoke-Pester; exit $LASTEXITCODE"', "pester"),
 ])
 def test_a_command_that_runs_bats_or_pester_is_known(command, program):
     assert test_program(command) == program
@@ -65,7 +67,7 @@ def test_a_command_that_runs_bats_or_pester_is_known(command, program):
     ("bats test", BATS_SKIPPED, (NONE, SKIPPED)),
     ("bats --allow-empty-suite test", "1..0\n", (NONE, "bats found no tests")),
     ("bats --count test", "3\n", (NONE, "with these options no test runs")),
-    ("bats --version", "Bats 1.11.0\n", (UNREAD, "")),
+    ("bats --version", "Bats 1.11.0\n", (UNSURE, "it shows no count of tests")),
     ("Invoke-Pester", PESTER_GOOD, (RAN, "")),
     ("Invoke-Pester", PESTER_FAIL, (FAILED, "the project's build lets failing tests pass")),
     ("Invoke-Pester", PESTER_HOOK, (FAILED, "the project's build lets failing tests pass")),
@@ -76,7 +78,7 @@ def test_a_command_that_runs_bats_or_pester_is_known(command, program):
     ("Invoke-Pester -FullNameFilter x", "Filters selected 0 tests to run.\n" + _totals(0, 0), (NONE, "Pester found no test that matches")),
     ("Invoke-Pester", "System.Management.Automation.RuntimeException: No test files were found and no scriptblocks were provided.\n",
      (NONE, "Pester found no test files")),
-    ("Invoke-Pester", "", (UNREAD, "")),
+    ("Invoke-Pester", "", (UNSURE, "it showed no output")),
     ("Import-Module Pester; Invoke-Pester", PESTER_FAIL, (FAILED, "the project's build lets failing tests pass")),
 ])
 def test_a_run_that_ends_with_exit_code_0(command, output, state):

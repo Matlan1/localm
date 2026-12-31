@@ -52,7 +52,7 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     words = list(map(str, command)) if isinstance(command, (list, tuple)) else _WORD.findall(str(command or "").split("&&")[-1])
     if words and _name(words[0]) in ("powershell", "pwsh"):
         said = _shell_text(_name(words[0]), words[1:]).split(";")
-        return next((tool for part in reversed(said) if (tool := called(part.strip()))), None)
+        return "pester" if any(called(part.strip()) == "pester" for part in said) else None
     typed = "" if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1]
     if ";" in typed and called(typed.rsplit(";", 1)[-1].strip()) == "pester":       # behind Import-Module Pester
         return "pester"
@@ -768,7 +768,7 @@ _PESTER_TOTAL = re.compile(r"^(?:Tests )?Passed: (\d+),? Failed: (\d+),? Skipped
 _PESTER_BROKEN = re.compile(r"^(?:Container failed|BeforeAll \\ AfterAll failed|BeforeAll/AfterAll failed): [1-9]", re.M)
 # What a shell and PowerShell say when bats or Pester is not there.
 _NO_BATS = re.compile(r"(?:^|: )bats: (?:command )?not found$|^'bats' is not recognized", re.M)
-_NO_PESTER = re.compile(r"module 'Pester'[^\n]*? was not loaded because no valid module file|The term 'Invoke-Pester' is not recognized")
+_NO_PESTER = re.compile(r"module 'Pester'[^\n]{0,200}? was not loaded because no valid module file|The term 'Invoke-Pester' is not recognized")
 
 
 def _bats(text: str) -> tuple[str, str]:
