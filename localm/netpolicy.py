@@ -951,6 +951,8 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
     headers = {**(kwargs.pop("headers", None) or {}),
                "Host": _host_header(urllib.parse.urlparse(url))}
     kwargs["allow_redirects"] = allow_redirects
+    if not allow_redirects:
+        _prepare_no_next(session)
     if max_bytes is not None:
         return _capped_request(session, method, url, headers, max_bytes, kwargs,
                                cancelled)
@@ -958,6 +960,12 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
     resp = session.request(method, url, headers=headers, **kwargs)
     resp._localm_pin_session = session   # tie the session lifetime to the response
     return resp
+
+
+def _prepare_no_next(session) -> None:
+    """Keep ``requests`` from preparing the next request of a redirect *session* gives
+    back, which fails on a ``Location`` it cannot read."""
+    session.get_redirect_target = lambda resp: None
 
 
 def _capped_request(session, method: str, url: str, headers: dict,
@@ -1197,6 +1205,7 @@ def safe_fetch_bytes(
         # Pin the socket to the just-validated IP for this hop; each redirect
         # target is independently re-checked and re-pinned.
         with _session_for(current) as session:
+            _prepare_no_next(session)
             check_cancelled(cancelled)
             with head_limit(head_seconds) as head:
                 try:
