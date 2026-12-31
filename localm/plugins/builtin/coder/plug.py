@@ -72,8 +72,10 @@ read ``<data dir>/sessions/*.jsonl`` directly and work without the GUI.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -2030,6 +2032,18 @@ async def coder_history_entries(name: str, request: Request):
     return {"path": str(path), "entries": entries}
 
 
+def _with_zone(row: dict) -> dict:
+    """*row* of ``list_checkpoints`` or ``checkpoint_info`` with its saved time, and
+    the one of its ``alternative``, in the form that names the time zone: a browser
+    reads a time without one as its own. A time that cannot be read stays as it is."""
+    row = dict(row)
+    with contextlib.suppress(TypeError, ValueError, OSError, OverflowError):
+        row["interrupted_at"] = datetime.fromisoformat(row["interrupted_at"]).astimezone().isoformat()
+    if row.get("alternative"):
+        row["alternative"] = _with_zone(row["alternative"])
+    return row
+
+
 @_safe_router.get("/api/coder/resumable")
 async def coder_resumable(request: Request, cwd: str = ""):
     """Is there a saved conversation to resume for *cwd*?
@@ -2064,7 +2078,7 @@ async def coder_resumable(request: Request, cwd: str = ""):
         return {"resumable": False}
     if info.get("unreadable"):
         return {"resumable": False, "unreadable": True}
-    return {"resumable": True, "cwd": str(p.resolve()), **info}
+    return {"resumable": True, "cwd": str(p.resolve()), **_with_zone(info)}
 
 
 # A permanent statement, not an empty-state message. The list below is
@@ -2088,7 +2102,7 @@ def _dormant_for(path_str: str) -> list:
     """
     from localm.plugins.coder.agent.checkpoint import list_checkpoints
     try:
-        return list_checkpoints(Path(path_str))
+        return [_with_zone(row) for row in list_checkpoints(Path(path_str))]
     except Exception:
         # One unreadable project must not blank the whole listing; the rest of
         # the response is still true and useful.
