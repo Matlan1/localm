@@ -1346,7 +1346,7 @@ class _LoopMixin:
     def _run_tests_left_out(self, interactive: bool, st) -> None:
         """Run all tests of each language and part of the project that no run took in yet, one after another. For one that
         runs no test the reason is said."""
-        from ..tools.shell import tool_run_tests
+        from ..tools.shell import _run_tests
         from .execution import no_test_ran, read_test_run
         tests = self._session_tests
         todo, cannot = tests.runs_for(tests.not_run()[0])
@@ -1367,7 +1367,7 @@ class _LoopMixin:
             if interactive:
                 print_info(f"({said})")
             began, start = tests.look(), time.monotonic()
-            result = tool_run_tests(self.cwd, runner=runner, path=path, _cancel=self._cancel_check, _may_start=lambda: not self.run_nothing)
+            result = _run_tests(self.cwd, runner, path, "", self._cancel_check, may_start=lambda: not self.run_nothing)
             if not (self.stop_pending or self.run_nothing or read_test_run("run_tests", "", result, self.cwd)):
                 self._say_no_test_ran(name, no_test_ran(result.output), interactive)
             self._note_test_run(ToolCall("run_tests", {"runner": runner, "path": path}, "", 0, 0), result, time.monotonic() - start, began)
