@@ -536,6 +536,10 @@ class _SessionFilter:
     def hides(self, value: str) -> bool:
         return self._hidden(Path(value))
 
+    def in_scope(self, value: str, folder: bool = False) -> bool:
+        """Whether the scope holds *value*, decided from its text alone."""
+        return self._scope is None or self._scope(value, folder)
+
     def __call__(self, value: str, folder: bool = False) -> bool:
         if self.hides(value):
             return False

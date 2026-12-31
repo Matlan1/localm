@@ -1335,7 +1335,7 @@ def _operand_ok(tok: str, current: str, root: str, root_real: str) -> bool:
             return False
         hits, far = [path], set()
         if any(ch in tok for ch in "*?"):
-            hits = near_glob(root, os.path.relpath(path, root), root, far)
+            hits = near_glob(root, os.path.relpath(path, root), root, far, recursive=False)
         return not far and all(_real_inside(p, root, root_real) for p in hits)
     except (OSError, ValueError, RecursionError):
         return False

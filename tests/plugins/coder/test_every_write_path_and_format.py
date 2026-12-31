@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -147,11 +148,12 @@ def test_the_undo_of_a_write_puts_the_earlier_bytes_back_or_reports_it_could_not
     target.write_bytes(b"new\n")
     entry = {"path": target, "old_content": b"old\r\ncontent\n"}
     mixin = persistence_module._PersistenceMixin
+    agent = SimpleNamespace(cwd=tmp_path)
     with patch.object(persistence_module, "replace_file", side_effect=OSError("denied")):
-        message, ok = mixin._undo_one(None, entry)
+        message, ok = mixin._undo_one(agent, entry)
     assert not ok and "FAILED to restore" in message
     assert target.read_bytes() == b"new\n"
-    message, ok = mixin._undo_one(None, entry)
+    message, ok = mixin._undo_one(agent, entry)
     assert ok and target.read_bytes() == b"old\r\ncontent\n"
     assert _tmp_names(tmp_path) == []
 

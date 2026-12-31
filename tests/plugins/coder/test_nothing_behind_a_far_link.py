@@ -18,6 +18,7 @@ from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.sessions import CoderSession
 from localm.plugins.coder.toolchains import session_context
+from localm.plugins.coder import run_baseline as _run_baseline
 from localm.plugins.coder.tools import files as tool_files
 from localm.plugins.coder.verify import detect_verify_command
 
@@ -439,9 +440,12 @@ def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page, 
     diff = agent.session_diff()
     stats = agent.changed_file_stats()
     held = agent._bytes_of_own_files()
+    ran = _run_baseline.run_diff(agent.cwd, {file: "before\n"}, {}, [file])
+    agent.schedules.not_needed(agent)
     said = agent.undo()
 
-    assert "another computer" in diff and "on the other computer" not in diff
+    assert not ran
+    assert "not compared" in diff and "on the other computer" not in diff
     assert [(one["path"], one["added"]) for one in stats] == [(file, None)] and not held
 
     named = data_guard.YES_ON_PAGE if on_page else data_guard.YES_IN_TERMINAL
@@ -460,3 +464,26 @@ def test_the_tracer_sees_a_read_through_a_link(traced):
         handle.read()
 
     assert trace.hits
+
+
+def test_a_link_behind_too_many_links_is_not_followed(traced):
+    proj, trace = traced
+    _link(proj / "again", proj, folder=True)
+    deep = "again/" * 40 + "src/a.py"
+    trace.hits.clear()
+
+    assert data_guard.far_share(proj / deep, proj) == ""
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), deep)
+    found = tool_files.tool_search_files(data_guard.near_path(proj), "again/" * 40 + "src/*").output
+
+    assert not refused.ok and "more links than are followed" in refused.output
+    assert "again/again" not in found
+    assert not trace.hits, trace.found()
+
+
+def test_a_session_is_not_told_of_a_link_outside_its_scope(traced):
+    proj, _trace = traced
+
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), "pkg", _allowed=lambda name, folder=False: False).output
+
+    assert "Left out" not in listed and "package.json" not in listed

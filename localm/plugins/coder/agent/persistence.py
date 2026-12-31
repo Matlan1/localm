@@ -265,7 +265,7 @@ class _PersistenceMixin:
                         if original is not None else "")
             abs_path = (self.cwd / key)
             if far_share(abs_path, self.cwd) is not None:
-                parts.append(f"{key}: not compared, it is now a link to another computer.\n")
+                parts.append(f"{key}: not compared, it is behind a link that is not followed.\n")
                 continue
             try:
                 new_text = (textfile.decode(abs_path.read_bytes())
@@ -1063,7 +1063,8 @@ class _PersistenceMixin:
                 offered = {share_of(target).lower() for _, target in far_links(str(self.cwd))}
                 yes_at = YES_ON_PAGE if self.__dict__.get("page") else YES_IN_TERMINAL
                 where = f"; {yes_at}" if share.lower() in offered else ""
-                return (f"not restored: {path} is now a link to another computer{where}", False)
+                what = "is now a link to another computer" if share else "goes through more links than are followed"
+                return (f"not restored: {path} {what}{where}", False)
             if old is None:
                 # File didn't exist before - delete it
                 if path.exists():

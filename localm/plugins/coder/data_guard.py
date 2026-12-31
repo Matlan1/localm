@@ -396,15 +396,18 @@ YES_IN_TERMINAL = "the yes is given with --trust-hooks"
 
 def far_share(path, root) -> Optional[str]:
     """The share that *path*, of the project at *root*, leads to through a link and may not be opened on;
-    None when it may be: no link on the way leads to another computer, the share is one the person said yes
-    to, or *path* does not lie in *root*. Only links are read."""
+    ``""`` when the links on the way go on past what can be followed, which is not opened either; None when
+    it may be: no link on the way leads to another computer, the share is one the person said yes to, or
+    *path* does not lie in *root*. Only links are read."""
     full = os.path.join(str(root), str(path))
     if not os.path.normcase(os.path.abspath(full)).startswith(os.path.join(os.path.normcase(os.path.abspath(root)), "")):
         return None
     try:
-        away = follow_links(full, str(root), allowed_shares(full))[1]
+        real, away = follow_links(full, str(root), allowed_shares(full))
     except (OSError, ValueError):
         return None
+    if real is None and away is None:
+        return ""
     share = share_of(away or "")
     if not share or share.startswith(("\\\\.\\", "\\\\?\\")):
         return None
@@ -437,11 +440,13 @@ def _listed_as_folder(entry: os.DirEntry) -> bool:
     return bool(entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
 
 
-def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False) -> list[str]:
+def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False,
+              recursive: bool = True) -> list[str]:
     """The paths *pattern* matches below the folder *base*, a relative pattern with ``*``, ``?``, ``[...]``
     and ``**``, looking into no link of the project at *root* that :func:`far_share` refuses; each such link
     is added to *refused*. As ``glob.glob(..., recursive=True)`` matches; with *like_pathlib* as
-    ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder."""
+    ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder. Without
+    *recursive*, ``**`` matches as ``*`` does. A path is listed once."""
     if os.path.isabs(pattern):
         if like_pathlib:
             raise NotImplementedError("Non-relative patterns are unsupported")
@@ -485,7 +490,7 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
         if part == "":
             if os.path.isdir(folder):
                 step(os.path.join(folder, ""), rest)
-        elif part == "**":
+        elif part == "**" and recursive:
             step(folder, rest)
             for entry in entries(folder):
                 if not like_pathlib and entry.name.startswith("."):
@@ -515,7 +520,7 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
         note(str(base))
     elif os.path.isdir(base):
         step(str(base), parts)
-    return found
+    return list(dict.fromkeys(found))
 
 
 def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:

@@ -2233,6 +2233,19 @@ def _data_note(allowed: _Allowed, base: Path) -> str:
     return note(base) if note is not None else ""
 
 
+def _far_note(allowed: _Allowed, cwd: Path, names: Iterable[str]) -> str:
+    """The line for the links to another computer that a look left out: of *names*, relative to
+    *cwd*, those the session may be told of. Nothing is asked about a link itself that would
+    follow it."""
+    in_scope = getattr(allowed, "in_scope", allowed)
+    return _data_guard.far_note(
+        name for name in set(names)
+        # "" (too many links) is left unsaid: the link itself is named by its shorter path.
+        if _data_guard.far_share(cwd / name, cwd)
+        and not _in_data(allowed, cwd, (cwd / name).parent)
+        and (in_scope is None or in_scope(name, False)))
+
+
 def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> ToolResult:
     try:
         p = _confine(cwd, path)
@@ -2244,8 +2257,10 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
         return ToolResult.error(f"Not a directory: {p}")
 
     children = list(p.iterdir())
-    far = [e.name for e in children if _data_guard.is_far_link(e, cwd)]
-    there = sorted((e for e in children if e.name not in far), key=lambda e: (e.is_file(), e.name.lower()))
+    gone = [e for e in children if _data_guard.is_far_link(e, cwd)]
+    base = cwd.resolve()
+    far = [e.relative_to(base).as_posix() if e.is_relative_to(base) else e.name for e in gone]
+    there = sorted((e for e in children if e not in gone), key=lambda e: (e.is_file(), e.name.lower()))
     there = [e for e in there if not _in_data(_allowed, cwd, e)]
     entries = [e for e in there if not _outside(_allowed, cwd, e, e.is_dir())]
     lines = []
@@ -2261,7 +2276,7 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
     output = f"{rel}/\n" + "\n".join(lines)
     if len(entries) > 200:
         output += f"\n  ... ({len(entries) - 200} more entries)"
-    output += _outside_note(len(there) - len(entries)) + _data_note(_allowed, p) + _data_guard.far_note(far)
+    output += _outside_note(len(there) - len(entries)) + _data_note(_allowed, p) + _far_note(_allowed, cwd, far)
     return ToolResult.success(output, summary=f"{rel}/ - {len(entries)} entries")
 
 
@@ -2322,7 +2337,7 @@ def tool_tree(
             listed = [e for e in dirpath.iterdir() if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
             # Before anything asks an entry what it is: that follows a link.
             gone = [e for e in listed if not _in_data(_allowed, cwd, e) and _data_guard.is_far_link(e, cwd)]
-            far.extend(e.relative_to(root).as_posix() for e in gone)
+            far.extend(_os_path.relpath(e, cwd_resolved).replace(os.sep, "/") for e in gone)
             entries = sorted((e for e in listed if e not in gone), key=lambda e: (e.is_file(), e.name.lower()))
         except PermissionError:
             return
@@ -2369,7 +2384,7 @@ def tool_tree(
             f"link outside the project root and were not followed: {shown})"
         )
     return ToolResult.success(
-        "\n".join(lines) + _outside_note(left_out) + _data_note(_allowed, root) + _data_guard.far_note(far),
+        "\n".join(lines) + _outside_note(left_out) + _data_note(_allowed, root) + _far_note(_allowed, cwd, far),
         summary=f"tree {rel}/ ({total} files)",
     )
 
@@ -2520,13 +2535,15 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
         return ToolResult.error(f"'{pattern}' resolves outside the working directory '{cwd_resolved}'. "
                                 "All file operations must stay within the project root.")
     far: set[str] = set()
+    # A separator at the end of the pattern names no folder of its own.
+    walked = pattern.rstrip("/\\") or pattern
     try:
-        matches = set(_data_guard.near_glob(base, pattern, cwd, far))
+        matches = set(_data_guard.near_glob(base, walked, cwd, far))
         # Bare filename patterns match only the top level, so subdirectories are
         # searched as well.
         if not Path(pattern).is_absolute() and "/" not in pattern \
                 and "\\" not in pattern and "**" not in pattern:
-            matches |= set(_data_guard.near_glob(base, "**/" + pattern, cwd, far))
+            matches |= set(_data_guard.near_glob(base, "**/" + walked, cwd, far))
         matches = sorted(matches)
     except Exception as e:
         return ToolResult.error(str(e))
@@ -2535,7 +2552,7 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
     there = [m for m in matches if not _in_data(_allowed, cwd, Path(m))
              and Path(m).resolve().is_relative_to(cwd_resolved)]
     matches = [m for m in there if not _outside(_allowed, cwd, Path(m), _os_path.isdir(m))]
-    note = _outside_note(len(there) - len(matches)) + _data_note(_allowed, base) + _data_guard.far_note(far)
+    note = _outside_note(len(there) - len(matches)) + _data_note(_allowed, base) + _far_note(_allowed, cwd, far)
 
     if not matches:
         return ToolResult.success("No files matched." + note, summary="0 matches", outcome=NOTHING)
@@ -2871,7 +2888,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
                        "(raise with max_file_bytes=)")
     if reasons:
         skipped_note = ("\n[not searched: " + "; ".join(reasons) + "]")
-    skipped_note += _outside_note(left_out) + _data_note(_allowed, base) + _data_guard.far_note(far)
+    skipped_note += _outside_note(left_out) + _data_note(_allowed, base) + _far_note(_allowed, cwd, far)
 
     if not results:
         msg = f"No matches for '{pattern}'"
@@ -3092,7 +3109,7 @@ def tool_search_replace(
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
-    unreadable_note = _outside_note(there - len(candidates)) + _data_note(_allowed, cwd) + _data_guard.far_note(far)
+    unreadable_note = _outside_note(there - len(candidates)) + _data_note(_allowed, cwd) + _far_note(_allowed, cwd, far)
     if unreadable:
         shown = ", ".join(unreadable[:20])
         if len(unreadable) > 20:

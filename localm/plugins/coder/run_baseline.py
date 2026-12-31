@@ -84,6 +84,8 @@ def run_diff(cwd: Path, snap: dict, changed: dict, paths: list[str]) -> dict[str
             continue
         path = Path(cwd) / key
         try:
+            if far_share(path, cwd) is not None:
+                continue
             new = textfile.decode(path.read_bytes()) if path.is_file() else ""
         except OSError:
             continue

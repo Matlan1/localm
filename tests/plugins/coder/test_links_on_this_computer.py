@@ -2,6 +2,7 @@
 """A link that stays on this computer, or on the drive the project itself lies on, is followed as before:
 the check for links to another computer takes none of them for one."""
 
+import glob
 import os
 import subprocess
 
@@ -106,3 +107,29 @@ def test_a_command_through_a_link_inside_the_project_is_still_judged_read_only(t
     command = "type folder\\\\inside.txt" if os.name == "nt" else "cat folder/inside.txt"
 
     assert shell_guard.is_read_only(command, data_guard.near_path(proj))
+
+
+@pytest.mark.parametrize("pattern", ["**", "**/*.py", "sub/**", "*", "*/*", "s*/**/*.py"])
+def test_a_shell_glob_matches_as_glob_does_without_recursion(tmp_path, pattern):
+    for name in ("a.py", "sub/b.py", "sub/deeper/c.py", "sub/deeper/more/d.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x\n", encoding="utf-8")
+
+    walked = data_guard.near_glob(tmp_path, pattern, tmp_path, set(), recursive=False)
+
+    assert sorted(map(os.path.normpath, walked)) == sorted(map(os.path.normpath, glob.glob(str(tmp_path / pattern))))
+
+
+def test_a_match_is_listed_once(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "m.py").write_text("x\n", encoding="utf-8")
+
+    assert len(data_guard.near_glob(tmp_path, "**/**/*.py", tmp_path, set(), like_pathlib=True)) == 1
+
+
+@pytest.mark.parametrize("pattern", ["**/", "sub/*/"])
+def test_a_separator_at_the_end_of_a_search_still_finds_files(tmp_path, pattern):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.py").write_text("x\n", encoding="utf-8")
+
+    assert "b.py" in files.tool_search_files(data_guard.near_path(tmp_path), pattern).output

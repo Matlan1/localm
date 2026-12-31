@@ -274,8 +274,10 @@ def _confine(cwd: Path, path: str) -> Path:
         return cwd.resolve()
     from ..data_guard import allowed_shares, far_share, follow_links
     full = os.path.join(str(cwd), path)
-    if not pathsafe.is_unc_or_device_path(path) and far_share(full, cwd) is not None:
-        raise PermissionError(f"'{path}' leads to another computer and is not followed.")
+    share = None if pathsafe.is_unc_or_device_path(path) else far_share(full, cwd)
+    if share is not None:
+        raise PermissionError(f"'{path}' leads to another computer and is not followed." if share
+                              else f"'{path}' goes through more links than are followed.")
     try:
         local = follow_links(full, str(cwd), allowed_shares(full))[1] is None
     except (OSError, ValueError):
