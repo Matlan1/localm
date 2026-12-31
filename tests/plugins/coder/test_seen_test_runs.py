@@ -210,6 +210,15 @@ def test_an_option_pytest_cannot_use_is_no_red_run(tmp_path, option):
     assert not_begun(call, text) == "the test command could not run as written"
 
 
+def test_an_option_in_the_settings_that_pytest_cannot_use_stays_red(tmp_path):
+    (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --maxfail=many\n", encoding="utf-8")
+    ran = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider"],
+                         cwd=tmp_path, capture_output=True, text=True, encoding="utf-8")
+    text = ran.stdout + ran.stderr
+    assert ran.returncode == 4 and not never_started(runner_call("pytest"), "4", text), text
+
+
 def test_a_settings_file_pytest_cannot_read_stays_red():
     assert not never_started(runner_call("pytest"), "4", "ERROR: a/pytest.ini:1: no section header defined")
     assert not never_started(runner_call("pytest"), "4", 'ERROR: Error importing plugin "x": No module named \'x\'')
@@ -227,7 +236,8 @@ def test_a_filter_of_several_words_reaches_the_tests_whole(tmp_path, monkeypatch
     assert started[-1][-len(words):] == words
 
 
-@pytest.mark.parametrize("extra", ['"../x"', '-x "../x"', "'../x y/test_a.py'", '-p="../x"'])
+@pytest.mark.parametrize("extra", ['"../x"', '-x "../x"', "'../x y/test_a.py'", '-p="../x"', '"-p ../x"',
+                                   '-k "a or -c" ../x', "-o cache_dir=../x", "--config=a ../x"])
 def test_a_quoted_path_outside_the_project_is_refused(tmp_path, monkeypatch, extra):
     monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: pytest.fail("started"))
     (tmp_path / "in").mkdir()

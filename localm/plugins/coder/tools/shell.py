@@ -96,6 +96,12 @@ def extra_words(extra_args: str) -> list[str]:
         return extra_args.split()
 
 
+def join_words(words: Sequence[str]) -> str:
+    """The text that :func:`extra_words` takes apart into *words*."""
+    import shlex
+    return " ".join(shlex.quote(word) if not word or re.search(r"[\s'\"]", word) else word for word in words)
+
+
 def _shell_argv(command: str) -> list[str] | str:
     """Route *command* to an argument list, or to the platform shell.
 
@@ -1702,7 +1708,8 @@ _TEST_SETTINGS = re.compile(
 
 def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
     """Raise ``ValueError`` when *path* or a word of *extra_args*, but none after a settings
-    option, names a file or folder outside the project *cwd* or leads there with ``..``."""
+    option, names a file or folder outside the project *cwd* or leads there with ``..``. Of an
+    argument with spaces or ``=`` each piece counts as a word too."""
     def check(folder: Path, word: str) -> None:
         place = re.sub(r"[/\\]?\.\.\.$", "", word.split("::")[0]) or "."
         named = os.path.abspath(folder / place)
@@ -1711,11 +1718,14 @@ def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
 
     check(cwd, path or ".")
     part, before = _part_of(cwd, path), ""
-    parts = [part for word in extra_words(extra_args) for part in word.split("=")]
-    for word in [piece for part in parts for piece in dict.fromkeys([part, *part.split()]) if piece]:
-        if not word.startswith("-") and not _TEST_SETTINGS.fullmatch(before):
-            check(part[0] if part else cwd, word)
-        before = word
+    for word in extra_words(extra_args):
+        option = re.split(r"[=\s]", word, maxsplit=1)[0] if word.startswith("-") else ""
+        value = word[len(option):].lstrip("= \t")
+        pieces = [piece for piece in re.split(r"[=\s]+", value) if piece]
+        for piece in pieces[1:] if _TEST_SETTINGS.fullmatch(option or before) else dict.fromkeys([value, *pieces]):
+            if piece:
+                check(part[0] if part else cwd, piece)
+        before = option if option == word else ""
 
 
 _JEST_FILTER = str(Path(__file__).with_name("jest_filter.cjs"))

@@ -796,18 +796,20 @@ def _printed_lines(text: str) -> list[str]:
             if line.strip() and line.strip() != "STDERR:"]
 
 
-# What pytest prints at exit 4 when one of its own options cannot be used as written.
+# What pytest prints at exit 4 when one of its own options cannot be used as written,
+# and the line it adds when the option stands in the project's settings.
 _PYTEST_OPTION = re.compile(
     r"^ERROR: (?:usage: |Wrong expression passed to |Keyword expressions do not |Unknown marker\(s\) in '-m' "
     r"|-o/--override-ini expects |--?[\w-]+ must be a (?:filename|directory), given: |.*\. Check your '-)", re.MULTILINE)
+_IN_SETTINGS = re.compile(r"^  config source: ", re.MULTILINE)
 
 
 def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
     """True when *text* holds the message with which *call*'s own runner, the
     program that starts it in ``call.part`` or the shell reports that no test was
     started."""
-    if call.runner == "pytest" and (code == "5" or code == "4" and (_PYTEST_OPTION.search(text) or re.search(
-            r"^ERROR: (?:file or directory )?not found: ", text, re.MULTILINE))):
+    if call.runner == "pytest" and (code == "5" or code == "4" and not _IN_SETTINGS.search(text) and (
+            _PYTEST_OPTION.search(text) or re.search(r"^ERROR: (?:file or directory )?not found: ", text, re.MULTILINE))):
         return "INTERNALERROR" not in text
     if call.runner in ("unittest", "pytest") and code == "5":
         return True
