@@ -258,7 +258,7 @@ class _Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     behaviour = "413"          # "413", "401", "500", "413-then-ok"
     seen = 0
-    limit = 20000              # for "413-then-ok": a body over this is refused
+    limit = 30000              # for "413-then-ok": a body over this is refused
 
     def log_message(self, format, *args):
         pass

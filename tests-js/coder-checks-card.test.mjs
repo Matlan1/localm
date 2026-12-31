@@ -112,3 +112,16 @@ test("the page says in its own words when the model is given the project notes",
   assert.equal(s.feedEl.childElementCount, 3);
   assert.equal(line("notes_declined"), "raw");
 });
+
+test("a line about the project's check is in the page's words, with its command folded behind it", () => {
+  const { window } = app();
+  const s = { ...session(), feedEl: window.document.createElement("div") };
+  window.handleCoderEvent(s, { type: "info", code: "check_passed", command: "python -m pytest -q", text: "verification passed: raw" });
+  window.handleCoderEvent(s, { type: "info", code: "tests_failed", round: 2, count: 3, text: "raw" });
+  const [passed, failed] = s.feedEl.querySelectorAll(".feed-info");
+  const fold = passed.querySelector("details");
+  assert.equal(fold.open, false);
+  assert.equal(fold.querySelector("summary").textContent, "The project's check passed");
+  assert.equal(fold.querySelector("code").textContent, "python -m pytest -q");
+  assert.equal(failed.textContent, "Tests of this task fail (3). The coder corrects it (round 2)");
+});

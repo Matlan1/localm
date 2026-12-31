@@ -191,6 +191,7 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
 # Lists of test tools or linters outside the tables, by file and name, and what
 # each is for.
 _OTHER_LISTS = {
+    "change_tests.py _FOR_EVERY_TEST": "files of test settings and helpers that every test may depend on",
     "testrunners.py picked": "the build tools whose test files are picked by the names of their classes",
     "php_ruby.py PLANS": "test tool to the function that plans its run",
     "langdetect.py package_manager": "names a packageManager field may give",

@@ -108,6 +108,7 @@ VISIBLE_FIELD_GROUP = {
     "coder_episodic_memory": "Coder",
     "coder_untrusted_provenance": "Coder", "coder_unattended_network": "Coder",
     "coder_background_servers": "Coder", "coder_schedules": "Coder",
+    "coder_tests_while_working": "Coder", "coder_tests_at_end": "Coder",
     "coder_background_jobs_per_run": "Coder",
     "coder_background_jobs_per_server": "Coder",
     "coder_review": "Coder",

@@ -22,6 +22,7 @@ from localm.plugins.coder.backends.http import (
     HTTPBackend,
     _raise_for_status,
 )
+from localm.plugins.coder import which_tests
 from localm.plugins.coder.cli import _main
 
 
@@ -52,6 +53,7 @@ def proj(home, tmp_path, monkeypatch):
     agent._patch_chunks = []
     agent.notes_news.return_value = None
     agent.has_patch.return_value = False
+    agent.tests_at_end.return_value = which_tests.Choice(which_tests.ALL, False)
     monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
     monkeypatch.setattr(_main, "build_agent", lambda *a, **k: agent)
     monkeypatch.setattr(_main, "run_single_task", MagicMock())
