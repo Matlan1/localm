@@ -976,6 +976,9 @@ class _LoopMixin:
 
         def _add_user_with_plan_note(self, content, *said: str) -> None: ...
 
+        # Set by Agent (core.py) through _SessionMixin.
+        def follow_loaded_model(self) -> bool: ...
+
         # Set by Agent (core.py) through _ContextMixin.
         def _begin_provider_batch(self, calls: list) -> list: ...
         def _answer_provider_batch(self, asked: list, combined: str, blocks: list) -> None: ...
@@ -1654,6 +1657,9 @@ class _LoopMixin:
                         self._add_user(compose("[background job]\n", note))
                         self._emit("info", text="background job note delivered")
 
+                self.follow_loaded_model()
+                if self.stop_pending:
+                    continue
                 self._turns += 1
                 prev_turn_tokens = self._last_turn_tokens
                 self._last_turn_tokens = 0   # reset counter for this turn

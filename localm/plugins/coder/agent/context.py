@@ -996,6 +996,7 @@ class _ContextMixin:
         def stream_unseen(self) -> bool: ...
         @property
         def stop_pending(self) -> bool: ...
+        def follow_loaded_model(self) -> bool: ...
         confirm_handler: Any
         server_side: bool
         _episode_store: Any
@@ -1345,6 +1346,8 @@ class _ContextMixin:
         Returns True if compaction happened, False if there was nothing to compact.
         After a compaction the system prompt is rebuilt with the current project map.
         """
+        if not self.follow_loaded_model():
+            return False
         changed = self._compact_history()
         if changed:
             self._forget_language_notes()

@@ -220,6 +220,8 @@ _switch_claimed = 0
 # Model names a switch_engine call is making resident right now (making room
 # included), with the number of calls for each. Read by /health.
 _loads_in_flight: dict[str, int] = {}
+# Those of them that become the active model once they are resident.
+_switches_in_flight: dict[str, int] = {}
 # Per model a switch_engine call is making resident: when the oldest such call
 # started (``time.monotonic()``) and the last status line it reported. Read by
 # the stall watch from its own thread.
@@ -938,6 +940,8 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     """
     lease = _SwitchLease(name)
     _loads_in_flight[name] = _loads_in_flight.get(name, 0) + 1
+    if activate and not routed:
+        _switches_in_flight[name] = _switches_in_flight.get(name, 0) + 1
     _load_started.setdefault(name, time.monotonic())
 
     caller_status = on_status
@@ -966,6 +970,10 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
         raise
     finally:
         _forget_routing_reading()
+        if activate and not routed:
+            switches = _switches_in_flight.pop(name, 1) - 1
+            if switches > 0:
+                _switches_in_flight[name] = switches
         left = _loads_in_flight.get(name, 1) - 1
         if left > 0:
             _loads_in_flight[name] = left
@@ -3537,6 +3545,19 @@ def _resolve_unnamed_model_name() -> str | None:
     return _active_model_name or _last_active_model_name or _default_model_name
 
 
+def switch_under_way() -> Optional[str]:
+    """The model that is being made the active one right now, or None."""
+    under_way = list(_switches_in_flight)
+    return under_way[-1] if under_way else None
+
+
+def model_to_follow() -> Optional[str]:
+    """The model a client that keeps to the server's choice asks for: the active one;
+    while there is none, the one being made active; else the one an unnamed request
+    gets. Reads names only."""
+    return _active_model_name or switch_under_way() or _resolve_unnamed_model_name()
+
+
 def model_loaded_last() -> Optional[str]:
     """The model in use, or the one that was until it was unloaded. None when there is none,
     when its load has not ended or failed, and for one that capability routing chose."""
@@ -3711,7 +3732,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                      allow_embedding: bool = False,
                      spare_busy: bool = False,
                      caller: Optional[Request] = None,
-                     only_loaded: bool = False) -> Engine:
+                     only_loaded: bool = False,
+                     keep_active: bool = False) -> Engine:
     """Resolve the engine for *model_name*, loading it if necessary. The 404 for
     an unknown name lists the registered ones only when *caller* is a request that
     may list models. An
@@ -3741,6 +3763,10 @@ async def get_engine(model_name: str | None, *, load: bool = True,
 
     With *only_loaded* (a request's ``load_model: false``) nothing is loaded or reloaded:
     a resident model is returned as it is, and any other name gets a 409.
+
+    With *keep_active* (a request with ``FOLLOW_MODEL_HEADER``) *model_name* must be
+    None: the model is ``model_to_follow()`` and the request never changes which
+    model is active while one is.
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
@@ -3808,6 +3834,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                             "Load a model first or name one explicitly.")
 
     await _refuse_non_chat_model(name, registry, allow_embedding=allow_embedding)
+
+    # Read again here: nothing below is awaited before the engine is taken.
+    if keep_active:
+        name = model_to_follow() or name
+        activate = activate and (not _active_model_name or _active_model_name == name)
 
     # `not unloading`: never hand back (and let the caller pin) an engine that an
     # eviction/unload path is mid-freeing - that is the pin-arrives-during-the-

@@ -925,6 +925,9 @@ class SessionRecorder:
 # and its own resolved session mode.
 CLIENT_ID_HEADER = "X-Client-Id"
 SESSION_MODE_HEADER = "X-Localm-Session-Mode"
+# A chat or token-count request that carries it is answered by the model the
+# server has in use and never changes which model that is.
+FOLLOW_MODEL_HEADER = "X-Localm-Follow-Model"
 # Set on a chat that one localm passes on to another for a page that
 # http_server.other_page names.
 OTHER_PAGE_HEADER = "X-Localm-Other-Page"

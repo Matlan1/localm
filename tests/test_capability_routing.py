@@ -1106,6 +1106,61 @@ class TestARequestThatLoadsNothing:
                            json={**body, "model": "plain"}).json()["input_tokens"] == 5
 
 
+class TestARequestThatFollowsTheModelInUse:
+    """A request with ``FOLLOW_MODEL_HEADER`` is answered by the model in use and never
+    changes which one that is, whatever model it names."""
+
+    ASK = {"model": "plain", "messages": [{"role": "user", "content": "hi"}], "stream": False}
+    PATHS = ["/v1/chat/completions", "/v1/messages/count_tokens"]
+
+    def _follow(self, client, path):
+        from localm.audit import FOLLOW_MODEL_HEADER
+        return client.post(path, json=self.ASK, headers={FOLLOW_MODEL_HEADER: "1"})
+
+    @pytest.mark.parametrize("path", PATHS)
+    def test_a_resident_model_it_names_stays_not_in_use(self, server, path):
+        client, engines = server
+        assert _ask(client, model="tooly").status_code == 200
+        engines["plain"].load()
+        engines["tooly"].answered = engines["plain"].answered = 0
+        assert hs._active_model_name == "tooly"
+        r = self._follow(client, path)
+        assert r.status_code == 200, r.text
+        assert hs._active_model_name == "tooly"
+        if path == self.PATHS[0]:
+            assert r.json()["model"] == "tooly" and _answering_model(engines) == ["tooly"]
+
+    def test_a_switch_right_before_the_engine_is_taken_holds(self, server, monkeypatch):
+        client, engines = server
+        assert _ask(client, model="tooly").status_code == 200
+        assert _ask(client, model="plain").status_code == 200
+        engines["tooly"].answered = engines["plain"].answered = 0
+        real = hs._refuse_non_chat_model
+
+        async def switched_meanwhile(name, *args, **kw):
+            await real(name, *args, **kw)
+            hs._active_model_name = "tooly"
+        monkeypatch.setattr(hs, "_refuse_non_chat_model", switched_meanwhile)
+        assert self._follow(client, self.PATHS[0]).status_code == 200
+        assert hs._active_model_name == "tooly" and _answering_model(engines) == ["tooly"]
+
+    def test_while_another_is_loading_the_one_it_names_is_not_loaded_again(self, server, monkeypatch):
+        client, engines = server
+        engines["plain"].unload()
+        monkeypatch.setattr(hs, "_active_model_name", None)
+        monkeypatch.setattr(hs, "_last_active_model_name", "plain")
+        monkeypatch.setitem(hs._switches_in_flight, "tooly", 1)
+        r = self._follow(client, self.PATHS[0])
+        assert r.status_code == 200, r.text
+        assert r.json()["model"] == "tooly" and not engines["plain"].loaded
+
+    def test_without_the_header_the_named_model_is_used(self, server):
+        client, engines = server
+        assert _ask(client, model="tooly").status_code == 200
+        assert _ask(client, model="plain").json()["model"] == "plain"
+        assert hs._active_model_name == "plain"
+
+
 class TestCoderRoutingNote:
     """An unpinned coder session is told which model answers its requests."""
 

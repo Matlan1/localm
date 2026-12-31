@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -191,9 +192,14 @@ class _SessionMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
     backend: Any
+    # Called with the name of a model follow_loaded_model() took over.
+    on_model_followed: Optional[Callable[[str], None]] = None
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
+        def _emit(self, event_type: str, **data) -> None: ...
+        @property
+        def stop_pending(self) -> bool: ...
         _session_tests: Any
         _failure_signature: dict
         def _data_hidden(self) -> Optional[Callable[[Path], bool]]: ...
@@ -480,6 +486,31 @@ class _SessionMixin:
         self._rebuild_system_prompt()
         self._audit.notice(
             "model_switch", f"switched model {old_model} -> {model} at turn {self.turns}")
+
+    def follow_loaded_model(self) -> bool:
+        """Take over the model the server has in use now (``set_model``), when the
+        backend follows it (``model_source``) and it is another one than this agent's.
+        ``on_model_followed`` is then called with its name. While another model is being
+        made that one (``model_changing``) this says so and waits, until a stop of the task.
+
+        Returns False when a stop ended that wait, else True."""
+        changing = getattr(self.backend, "model_changing", None)
+        coming = changing() if callable(changing) else None
+        if callable(changing) and isinstance(coming, str) and coming:
+            self._emit("status", text=f"Waiting for {coming} to load",
+                       code="waiting_for_model", args={"model": coming})
+            while changing() and not self.stop_pending:
+                time.sleep(0.1)
+            if self.stop_pending:
+                return False
+        source = getattr(self.backend, "model_source", None)
+        name = source() if callable(source) else None
+        if not isinstance(name, str) or not name or name == self._model_name:
+            return True
+        self.set_model(name)
+        if self.on_model_followed is not None:
+            self.on_model_followed(name)
+        return True
 
     @in_payers_environment
     def set_cwd(self, cwd: Path) -> None:

@@ -212,6 +212,10 @@ is a `409` that names the model, and nothing is loaded. It also works on `/v1/co
 `/v1/messages/count_tokens`, `/v1/responses` and Ollama's `/api/chat` and `/api/generate`. The routes for embeddings, reranking
 and speech do not take it: they load their model as always.
 
+A `/v1/chat/completions` or `/v1/messages/count_tokens` request with the header `X-Localm-Follow-Model: 1` is answered by
+the model in use, whatever it names, and does not change which model that is. The coder sends it for a session that
+follows the loaded model.
+
 The modes:
 
 | Mode | Moves a request |
@@ -1814,9 +1818,11 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
 
 With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
-a session that is open already keeps its model, and a key that may not switch models gets the loaded one, except for a model
-another LocaLM answers with: every key that may use the coder may name that one. When that LocaLM ends, such a session gets no
-answer until the model is there again; nothing is loaded for it.
+and a session that is open already keeps its model.
+
+A key that may not switch models gets the loaded one, also when another one is loaded later. It may name a model that another
+LocaLM answers with. When that LocaLM ends, such a session gets no answer until the model is there again; nothing is loaded for
+it.
 
 A `409` means the session is busy or closed, or loading the model needs your consent (`confirm_required`). To agree, send the
 request again with the field named under [Agree to a load](#agree-to-a-load).

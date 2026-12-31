@@ -550,6 +550,7 @@ class CoderSession:
         self.agent.turn_limit_reader = FOR_PAGE
         self.agent.checks_asker = self._ask_project_checks
         self.agent.links_asker = self._ask_links
+        self.agent.on_model_followed = self._model_changed
         self.agent.verify_off = self.verify_off
         self.agent.typed_verify = None if restricted else verify
         self._say_project_notes()
@@ -1410,11 +1411,21 @@ class CoderSession:
         if pinned is not None and hasattr(self.agent.backend, "model_pinned"):
             self.agent.backend.model_pinned = bool(pinned)
             self.model_pinned = bool(pinned)
+        self._model_changed(model)
+        return True
+
+    def _model_changed(self, model: str) -> None:
+        """Keep info() and the open pages with the model the agent now uses."""
         if self.backend_info and isinstance(self.backend_info, dict):
             self.backend_info["model"] = model
-        self.model = model          # keep info() truthful - see its docstring
-        self._push({"type": "info", "text": f"Model switched to {model}"})
-        return True
+        self.model = model
+        self._push({"type": "info", "code": "model_changed", "model": model,
+                    "text": f"Model switched to {model}"})
+
+    def _next_model(self) -> str:
+        source = getattr(self.agent.backend, "model_source", None)
+        name = source() if callable(source) else None
+        return name if isinstance(name, str) and name else self.model
 
     def follow_model_rename(self, old_name: str, new_name: str) -> None:
         """Keep using the same model after it was renamed: the next request names
@@ -1555,9 +1566,10 @@ class CoderSession:
     def info(self) -> dict:
         """Summary dict for the session list endpoint.
 
-        "model" is whatever set_model() last set, or the creation-time model
-        when it was never called: always the name this session's NEXT request
-        uses."""
+        "model" is the name this session's NEXT request uses: the model the
+        server has in use for a session that follows it (``model_source``), else
+        whatever set_model() last set, or the creation-time model when it was
+        never called."""
         from .hook_trust import TrustStoreUnreadable
         from .project_checks import answer as checks_answer, verify_declined
         try:
@@ -1574,7 +1586,7 @@ class CoderSession:
             # restricted or privacy-mode session, which never attempt one.
             "checkpoint_degraded": self.checkpoint_degraded,
             "cwd": str(self.cwd),
-            "model": self.model,
+            "model": self._next_model(),
             # True: every request is answered by "model". False: "model" is
             # preferred, and a request it cannot serve (structured tool calls,
             # a longer conversation) is answered by an installed model that
