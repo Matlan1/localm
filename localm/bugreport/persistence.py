@@ -415,6 +415,14 @@ def save_user_report(description: str = "", *, summary: str = "",
                 context["recent_log_tail"] = tail
             elif log_unavailable:
                 context["log_unavailable"] = log_unavailable
+            try:
+                from localm.updater import failed_update_output
+                if printed := failed_update_output():
+                    context["update_output"] = printed
+            except Exception:
+                from localm.debuglog import logger
+                logger.warning("bug report: what the last update printed could not be read",
+                               exc_info=True)
         # Always attach a hang trace captured by THIS run (independent of
         # include_log): it only exists if the server actually froze. Scoped to
         # our own pid like the log tail above, so an old freeze from a previous

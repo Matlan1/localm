@@ -1302,6 +1302,16 @@ def last_result(*, since: float = 0.0) -> Optional[dict]:
     return raw
 
 
+def failed_update_output() -> str:
+    """What uv printed when the last update failed (``output`` of :func:`last_result`),
+    under the line that says how that update ended; "" when it succeeded, when uv was not
+    what failed and when no update is recorded."""
+    last = last_result()
+    if not last or last.get("state") == "new" or not isinstance(last.get("output"), str):
+        return ""
+    return f"{last.get('note')}\n{last['output']}"
+
+
 def log_applied_update(home) -> bool:
     """Append the ``update_applied`` line of the management log (``mgmt_events``) under
     the data folder *home* for the last update (:func:`last_result`) when it installed

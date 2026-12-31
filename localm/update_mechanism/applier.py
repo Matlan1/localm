@@ -198,6 +198,9 @@ RESTART_MODEL = "LOCALM_RESTART_MODEL"
 class Applier:
     """One update being carried out; see the module."""
 
+    #: What uv printed for the failure that ended the update, "" without one.
+    uv_output = ""
+
     def _other_told(self, told: str) -> bool:
         """Whether another version than the one being replaced wrote *told*: an older
         version does not know the variable and passes on what it was started with."""
@@ -366,6 +369,7 @@ class Applier:
                 raise mover.Refused(why)
             done = job.finish(lock, ask=ask)
         except (*steps.STEP_ERRORS, steps.Failed) as e:
+            self.uv_output = _uv_output(e)
             return self._back(lock, uv, getattr(e, "reason", None) or str(e))
         except BaseException as e:
             self._back(lock, uv, f"{type(e).__name__}: {e}")
@@ -463,6 +467,7 @@ class Applier:
             raise Abandoned(f"preparing it did not end within {UNSEEN_S / 3600:.0f} hours")
         if failed:
             e = failed[0]
+            self.uv_output = _uv_output(e)
             known = (*steps.STEP_ERRORS, ValueError, LookupError)
             raise Abandoned(str(e) if isinstance(e, known) else f"{type(e).__name__}: {e}")
 
@@ -1004,7 +1009,8 @@ class Applier:
             self.say(line)
             if self.window is not None:
                 self.window.note(line)
-        places = [(self.home / "updates" / RESULT, result)]
+        printed = {"output": self.uv_output} if self.uv_output else {}
+        places = [(self.home / "updates" / RESULT, {**result, **printed})]
         if h["mode"] == COMMAND:
             places.append((mover.update_folder(self.root) / job.result_name(self.id),
                            {**result, job.RESULT_FOR: self.primary}))
@@ -1043,6 +1049,17 @@ def try_again(text: str, answers, say: Callable[[str], None] = restoring.say) ->
     *answers*. True to try again; the end of *answers* counts as cancel."""
     say(text)
     return restoring._try_again(answers, then="", tell=say)
+
+
+def _uv_output(error: Optional[BaseException]) -> str:
+    """What uv printed for *error* (:func:`.packages.refused`) or for the error it was
+    raised from, "" without one."""
+    while error is not None:
+        notes = getattr(error, "__notes__", None)
+        if notes:
+            return "\n".join(notes)
+        error = error.__cause__
+    return ""
 
 
 def _at_terminal() -> bool:

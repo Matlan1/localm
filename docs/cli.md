@@ -1395,7 +1395,7 @@ localm bug-report -m "Opened the Models page" -w "It stayed empty" --attach scre
 | `-e`, `--expected TEXT` | What you expected | asks |
 | `-w`, `--happened TEXT` | What happened | asks |
 | `--attach FILE` | Adds a picture or text file. Repeatable, up to 5. | |
-| `--no-log` | Leaves out the end of the debug log | added if there is one |
+| `--no-log` | Leaves out the end of the debug log, and what a failed update's package installer printed | added if there is one |
 | `-s`, `--send` | Sends it at once | asks |
 | `--send-anyway` | Sends it at once, even if network access is off | |
 

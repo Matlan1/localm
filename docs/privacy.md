@@ -404,6 +404,8 @@ asks first, and the default is no.
   address and start command, and your search server. Your API key is never included.
 - Recent activity, error details, and freeze lists.
 - The debug log, if there is one, up to 4 million characters.
+- If the last update failed while installing packages, what the package installer (uv) printed. It is left out where the debug
+  log is.
 
 The issue text holds up to 60,000 characters. The rest, the freeze lists and the log go with it as public files. If the server cannot
 take or store files, the whole report goes into the issue when it fits and you attached no files. Otherwise nothing is sent.
