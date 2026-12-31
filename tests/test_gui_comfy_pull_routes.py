@@ -5,6 +5,7 @@ POST /api/models/pull-comfy-source (curated-only pull trigger, never a
 client-supplied repo/path). Fixture mirrors test_key_scope_gui.py's scoped_app."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -662,7 +663,8 @@ class TestComfyPlaceRoute:
         assert self._ask(scoped_app, {"spec": "civitai:12", "plugin": "video"}) == {"ask": False}
         assert self._ask(scoped_app, {**self.BODY, "plugin": "video"})["ask"] is True
 
-    def test_a_key_that_is_not_the_owners_gets_no_paths_and_no_choice(self, scoped_app, tmp_path):
+    def test_a_key_that_is_not_the_owners_gets_no_paths_and_no_choice(
+            self, scoped_app, tmp_path, monkeypatch):
         from localm import auth
         _workdir(tmp_path, "localm")
         writer = _hdr(auth.create_key("writer", [S.MODELS_WRITE], fs_access="host")["key"])
@@ -673,8 +675,10 @@ class TestComfyPlaceRoute:
         assert str(tmp_path) not in json.dumps(out)
         # It could choose nothing for a file that is there already.
         there.parent.mkdir(parents=True)
-        with open(there, "wb") as f:
-            f.truncate(335_304_388)
+        there.write_bytes(b"x")
+        real = os.path.getsize
+        monkeypatch.setattr(os.path, "getsize",
+                            lambda f: 335_304_388 if Path(f).name == there.name else real(f))
         assert self._ask(scoped_app, self.BODY, headers=writer) == {"ask": False}
 
     def test_the_lookup_and_the_check_name_no_folder_to_such_a_key(
