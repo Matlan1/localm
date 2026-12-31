@@ -2285,13 +2285,12 @@ def info():
     if replaced is not None:
         console.print(f"  [dim]{'':<11}   {escape(replaced[1])}[/dim]")
     console.print()
-    from localm.settings_schema import MEDIA_PLUGINS, TTS_PLUGIN
+    from localm.settings_schema import shown_plugin_blocks
     if isinstance(cfg.get("plugins"), dict):
-        # No plugin is loaded here, so which of another plugin's settings are
-        # secret is not known.
-        cfg["plugins"] = {
-            name: block if name in MEDIA_PLUGINS or name == TTS_PLUGIN else "(settings not shown)"
-            for name, block in cfg["plugins"].items()}
+        # No plugin is loaded here, so only the fields localm lists itself are known.
+        shown = shown_plugin_blocks(cfg["plugins"], {}, withheld="(set)")
+        cfg["plugins"] = {name: shown.get(name, "(settings not shown)")
+                          for name in cfg["plugins"]}
     for k, v in sorted(cfg.items()):
         # `cfg` is DEFAULT_CONFIG overlaid with the raw contents of
         # config.json, so BOTH the key and the value can be arbitrary text from

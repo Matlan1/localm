@@ -580,3 +580,29 @@ def test_localm_info_shows_no_setting_of_a_plugin_it_has_not_loaded(env, monkeyp
     shown = "".join(result.output.split())
     assert "sk-secret-1" not in shown and "ghost-secret" not in shown
     assert "(settingsnotshown)" in shown and "comfy" in shown
+
+
+def test_a_secret_field_of_a_switched_off_picture_plugin_is_left_out(env, monkeypatch):
+    from click.testing import CliRunner
+
+    from localm import settings_schema as ss
+    from localm.cli import main
+    from localm.config import update_config
+
+    monkeypatch.setenv("COLUMNS", "400")
+    client, owner = _owner_with_plugin_blocks(env)
+    monkeypatch.setattr(ss, "MEDIA_PLUGIN_FIELDS", ss.MEDIA_PLUGIN_FIELDS + [
+        ss.MediaField("hosted_key", ("cloud", "key"), "", ss.Widget.SECRET, "Key",
+                      admin_only=True)])
+    update_config(lambda c: c["plugins"]["image"].__setitem__(
+        "cloud", {"key": "hosted-secret", "region": "north"}))
+
+    read = client.get("/v1/config", headers=owner)
+    info = CliRunner().invoke(main, ["info"])
+
+    assert read.json()["plugins"]["image"]["cloud"] == {"region": "north"}
+    assert "hosted-secret" not in read.text
+    assert info.exit_code == 0, info.output
+    shown = "".join(info.output.split())
+    assert "hosted-secret" not in shown and "north" in shown
+    assert _stored_blocks()["image"]["cloud"]["key"] == "hosted-secret"

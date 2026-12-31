@@ -58,23 +58,16 @@ def _keys_at(block: dict, paths: list) -> dict:
 
 def _hide_plugin_secrets(cfg: dict, manager) -> None:
     """Rewrite ``cfg["plugins"]``, in place, to what an answer may hold of it for
-    any caller: a loaded plugin's block without the values of its SECRET settings,
-    the picture, music, video and speech blocks as they are, and no block of
-    another plugin, whose settings are unknown while it is not loaded.
+    any caller (``settings_schema.shown_plugin_blocks``).
 
     *manager* is the app's plugin manager, or None. Mutates the per-request dict
     from load_config(), never disk.
     """
-    from localm.settings_schema import MEDIA_PLUGINS, TTS_PLUGIN
+    from localm.settings_schema import shown_plugin_blocks
     plugins = cfg.get("plugins")
-    if not isinstance(plugins, dict):
-        return
-    secrets = manager.secret_setting_keys() if manager else {}
-    cfg["plugins"] = {
-        name: {k: v for k, v in block.items() if k not in secrets.get(name, ())}
-        for name, block in plugins.items()
-        if isinstance(block, dict)
-        and (name in secrets or name in MEDIA_PLUGINS or name == TTS_PLUGIN)}
+    if isinstance(plugins, dict):
+        cfg["plugins"] = shown_plugin_blocks(
+            plugins, manager.secret_setting_keys() if manager else {})
 
 
 def _merge_blocks(stored: dict, sent: dict) -> None:
