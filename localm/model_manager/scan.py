@@ -168,23 +168,18 @@ def _resolve_scan_models_path(workdir: Optional[str]) -> Optional[Path]:
 
 def get_comfy_api_url() -> str:
     """The ComfyUI base URL a model scan asks for ``/object_info``: a
-    per-plugin ``comfy.api_url`` (image, music, video, first set wins) when the
-    managed instance is not active, else :func:`default_api_url`. A
-    link-local or metadata host is replaced by the loopback default
-    (:func:`sanitize_comfy_url`)."""
-    from localm.media.comfy_client import default_api_url, sanitize_comfy_url
-    from localm.media.managed_comfy import managed_comfy_active
+    per-plugin ``comfy.api_url`` (image, music, video, first set wins), else
+    ``comfy_api_url``, else :func:`default_api_url`. While localm's own ComfyUI
+    is active: :func:`default_api_url`. A link-local or metadata host is
+    replaced by the loopback default (:func:`sanitize_comfy_url`)."""
+    from localm.media.comfy_client import (configured_api_url, default_api_url,
+                                           sanitize_comfy_url)
     cfg = localm_config.load_config()
-    # Same "own means own" rule as get_comfy_workdir() above: a per-plugin/
-    # global api_url override is only consulted when NOT routed to the
-    # managed instance - default_api_url() alone already resolves the managed
-    # URL correctly when it is.
-    if not managed_comfy_active(cfg):
-        for p in ("image", "music", "video"):
-            api_url = cfg.get("plugins", {}).get(p, {}).get("comfy", {}).get("api_url")
-            if api_url:
-                return sanitize_comfy_url(str(api_url).rstrip("/"))
-    return default_api_url()
+    plugins = cfg.get("plugins", {})
+    own = [plugins.get(p, {}).get("comfy", {}).get("api_url")
+           for p in ("image", "music", "video")]
+    url = configured_api_url(cfg, next((u for u in own if u), None))
+    return sanitize_comfy_url(url.rstrip("/")) if url else default_api_url()
 
 def _existing_registered_paths(reg: dict) -> set:
     """Resolved on-disk paths of every validly-pathed registry entry, skipping a
