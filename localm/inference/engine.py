@@ -602,6 +602,10 @@ class Engine:
         # True while load() runs the backend load, under the load lock.
         self.loading = False
 
+    def anew(self) -> Engine:
+        """A new unloaded engine of the same model with the same name and arguments."""
+        return Engine(self.model_path, display_name=self.display_name, **self._backend_args)
+
     @property
     def loaded(self) -> bool:
         return self._backend.loaded
