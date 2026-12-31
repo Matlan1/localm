@@ -284,13 +284,15 @@ def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
     from localm.media import managed_comfy_update as mcu
     from localm.update_mechanism import job, steps
     folder = mc.managed_comfy_paths().root
-    why = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
-    if why:
-        raise PrepareFailed(f"the managed ComfyUI cannot be updated now: {why}")
-    acquired, busy = mc._acquire_update_lock("update")
+    # The update is stopped by ending this process (applier._end_preparing).
+    acquired, busy = mc._acquire_update_lock(
+        "update", lambda: say("Waiting for another ComfyUI update or removal to finish..."))
     if not acquired:
         raise PrepareFailed(str(busy))
     try:
+        why = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
+        if why:
+            raise PrepareFailed(f"the managed ComfyUI cannot be updated now: {why}")
         steps.sweep(folder)
         job.own_part(root, update_id, folder)
         prepared = mcu.prepare(steps.Place(folder, update_id), folder, repo=mcu.COMFYUI_REPO,

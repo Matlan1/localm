@@ -32,9 +32,10 @@ import re
 import shutil
 import stat
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 # filelock picks its lock class by sys.platform at its first import.
 import filelock  # noqa: F401
@@ -233,19 +234,35 @@ def _lock_holder_pid(lock: Path) -> Optional[int]:
     return _lock_holder(lock)[0]
 
 
-def _acquire_update_lock(op: str = "update") -> tuple:
+#: Seconds between two tries of a caller that waits for the managed-checkout lock.
+_LOCK_RETRY_S = 2.0
+
+
+def _acquire_update_lock(op: str = "update",
+                         on_wait: Optional[Callable[[], None]] = None) -> tuple:
     """Take the managed-checkout lock for *op* ("update" or "remove"). Returns
-    ``(True, "")`` or ``(False, <reason>)``. Fails fast rather than waiting; the
-    system drops the lock of a process that ends."""
+    ``(True, "")`` or ``(False, <reason>)``. While another holds it: fails at
+    once without *on_wait*; with it, calls it once and waits until the lock is
+    free, with no time limit, so such a caller has to be one that can be ended.
+    A lock that cannot be taken at all fails either way. The system drops the
+    lock of a process that ends."""
     global _held_lock
     lock = _update_lock_path()
-    try:
-        held = storekit.take_process_lock(lock, _lock_holder_pid)
-    except OSError as e:
-        return False, f"Could not take the ComfyUI {op} lock at {lock}: {e}"
-    if held is None:
-        return False, ("Another ComfyUI update or removal is already running. "
-                       "Wait for it to finish, then try again.")
+    told = False
+    while True:
+        try:
+            held = storekit.take_process_lock(lock, _lock_holder_pid)
+        except OSError as e:
+            return False, f"Could not take the ComfyUI {op} lock at {lock}: {e}"
+        if held is not None:
+            break
+        if on_wait is None:
+            return False, ("Another ComfyUI update or removal is already running. "
+                           "Wait for it to finish, then try again.")
+        if not told:
+            on_wait()
+            told = True
+        time.sleep(_LOCK_RETRY_S)
     _held_lock = held
     return True, ""
 

@@ -48,7 +48,8 @@ PREPARE = "--preparing"
 _AS_IS = re.compile(r"(Replacing (?!the uv )|Checking that |Starting localm |Updating the |"
                     r"Restoring |Stopping the update|Fetching the PyTorch |Fetching the browser |"
                     r"Waiting until localm \S+ answers|The update to |localm \S+ is installed|"
-                    r"localm could not be started|The .+ was not updated|Waiting for another install|Files in a linked)")
+                    r"localm could not be started|The .+ was not updated|Waiting for another install|Files in a linked|"
+                    r"Waiting for another ComfyUI)")
 _CLOSING = re.compile(r"(?:Waiting until|Ending what) localm (?P<version>\S+) "
                       r"(?:has stopped|left running|restarted into)")
 _ENDING = re.compile(r"Ending (.+?)\.\.\.$")
