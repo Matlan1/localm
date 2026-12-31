@@ -36,6 +36,7 @@ def _safe_echo(message: object = "", **kwargs) -> None:
     click.echo(strip_controls(str(message)), **kwargs)
 
 import localm.plugins.coder.cli as _cli
+from localm.audit import effective_mode
 from localm.netpolicy import NetworkPolicyError
 from localm.remotegate import OffMachineModelRefused
 from localm.stdio import force_utf8_stdio
@@ -123,7 +124,14 @@ class _CoderCommand(click.Command):
         if args and args[0] == "jobs":
             ctx.meta[_JOBS_ARGS] = list(args[1:])
             return []
-        return super().parse_args(ctx, args)
+        given = list(args)          # click consumes args while it reads them
+        try:
+            return super().parse_args(ctx, args)
+        except click.ClickException:
+            if not ctx.resilient_parsing:           # not while completing a command line
+                folder = _value_of(given, "--cwd")
+                _leave_no_history(_mode_asked_for(_value_of(given, "--mode"), Path(folder) if folder else Path.cwd()), "")
+            raise
 
     def invoke(self, ctx):
         rest = ctx.meta.get(_JOBS_ARGS)
@@ -133,6 +141,35 @@ class _CoderCommand(click.Command):
         with jobs.make_context(f"{ctx.info_name} jobs", rest,
                                parent=ctx.parent) as sub:
             return jobs.invoke(sub)
+
+
+def _value_of(args: list, option: str) -> Optional[str]:
+    """The value of the last *option* in *args*, given as ``option value`` or
+    ``option=value``; None without one."""
+    found = None
+    for at, arg in enumerate(args):
+        if arg == option and at + 1 < len(args):
+            found = args[at + 1]
+        elif arg.startswith(option + "="):
+            found = arg[len(option) + 1:]
+    return found
+
+
+def _mode_asked_for(mode: Optional[str], work_dir: Path) -> SessionMode:
+    """The session mode of a command that ends before its settings are read: the
+    *mode* given on the command line when it names one, else the mode set for
+    *work_dir*."""
+    named = (mode or "").strip().lower()
+    if named in (one.value for one in SessionMode):
+        return SessionMode(named)
+    return effective_mode("coder", work_dir)
+
+
+def _leave_no_history(session_mode: SessionMode, task: str) -> None:
+    """In privacy mode, take the lines that start the coder out of the shell
+    history."""
+    if session_mode == SessionMode.PRIVACY:
+        clear_shell_history_traces(task=task)
 
 
 def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
@@ -393,6 +430,12 @@ def main(
 
     work_dir = project_path(Path(cwd).resolve() if cwd else Path.cwd())
 
+    # Every exit from here on cleans the history, by the session's mode once it
+    # is settled.
+    settled: list = []
+    click.get_current_context().call_on_close(
+        lambda: _leave_no_history(settled[0] if settled else _mode_asked_for(mode, work_dir), task or ""))
+
     # Episodic-memory management: list or clear the lessons stored for this
     # project, then exit. Needs no model or server.
     if _handle_episode_flags(work_dir, show_episodes, forget_episodes,
@@ -467,10 +510,7 @@ def main(
             work_dir, model, max_turns, max_tokens, temperature, seed, yes,
             interactive_confirm, mode, ci, provider))
     _warn_if_url_leaves_machine(session_mode, provider, url)
-    # Every exit from here on cleans the history.
-    if session_mode == SessionMode.PRIVACY:
-        click.get_current_context().call_on_close(
-            lambda: clear_shell_history_traces(task=task or ""))
+    settled.append(session_mode)
     language_context = _resolve_languages(
         work_dir, languages, toolchains, ci,
         interactive=(not task and not ci and terminal_answers()))
