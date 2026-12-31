@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm import textfile
+from .data_guard import far_share
 from .diffutil import unified_diff_lines
 
 MAX_BYTES = 2_000_000
@@ -24,12 +25,14 @@ MAX_BYTES = 2_000_000
 def snapshot(cwd: Path, changed: dict) -> dict[str, Optional[str]]:
     """The text now on disk of every file in *changed* (the session's
     changed-files map, keyed by path relative to *cwd*): ``""`` for a file that
-    is gone, None for one too large or unreadable."""
+    is gone, None for one too large, unreadable or leading to another computer."""
     out: dict[str, Optional[str]] = {}
     for key in list(changed):
         path = Path(cwd) / key
         try:
-            if not path.is_file():
+            if far_share(path, cwd) is not None:
+                out[key] = None
+            elif not path.is_file():
                 out[key] = ""
             elif path.stat().st_size > MAX_BYTES:
                 out[key] = None

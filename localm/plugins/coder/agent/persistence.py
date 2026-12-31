@@ -163,7 +163,7 @@ class _PersistenceMixin:
                 continue
             out.append({
                 "path": key, "writes": entry["writes"], "created": False,
-                "exists": (self.cwd / key).is_file(),
+                "exists": far_share(self.cwd / key, self.cwd) is not None or (self.cwd / key).is_file(),
                 "last_tool": entry["last_tool"], "captured": True,
             })
         return out
@@ -190,7 +190,8 @@ class _PersistenceMixin:
                 "path": key,
                 "writes": e["writes"],
                 "created": e["original"] is None,
-                "exists": abs_path.is_file(),
+                # A link to another computer is there and is not looked behind.
+                "exists": far_share(abs_path, self.cwd) is not None or abs_path.is_file(),
                 "last_tool": e["last_tool"],
             })
         return out
@@ -206,14 +207,14 @@ class _PersistenceMixin:
         unified diff adds and removes; a created file counts every line as
         added, a deleted one every original line as removed), or None for both
         when either side is over ``_STATS_MAX_BYTES``, the current file cannot
-        be read, or the entry comes after the first *limit* entries (None: no
+        be read or leads to another computer, or the entry comes after the first *limit* entries (None: no
         limit). Never raises."""
         snapshot = dict(self._changed_files)   # cross-thread read safety
         out = []
         for n, entry in enumerate(self._changed_files_of(snapshot)):
             raw = snapshot[entry["path"]]
             added = removed = None
-            if limit is not None and n >= limit:
+            if (limit is not None and n >= limit) or far_share(self.cwd / entry["path"], self.cwd) is not None:
                 out.append({**entry, "added": None, "removed": None})
                 continue
             try:
@@ -263,6 +264,9 @@ class _PersistenceMixin:
             old_text = (textfile.decode(original)
                         if original is not None else "")
             abs_path = (self.cwd / key)
+            if far_share(abs_path, self.cwd) is not None:
+                parts.append(f"{key}: not compared, it is now a link to another computer.\n")
+                continue
             try:
                 new_text = (textfile.decode(abs_path.read_bytes())
                             if abs_path.is_file() else "")

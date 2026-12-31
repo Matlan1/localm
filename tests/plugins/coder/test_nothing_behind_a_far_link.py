@@ -434,7 +434,13 @@ def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page):
     if on_page:
         agent.__dict__["page"] = object()
 
+    diff = agent.session_diff()
+    stats = agent.changed_file_stats()
+    held = agent._bytes_of_own_files()
     said = agent.undo()
+
+    assert "another computer" in diff and "on the other computer" not in diff
+    assert [(one["path"], one["added"]) for one in stats] == [("sub/local.py", None)] and not held
 
     named = data_guard.YES_ON_PAGE if on_page else data_guard.YES_IN_TERMINAL
     assert "another computer" in said and named in said
