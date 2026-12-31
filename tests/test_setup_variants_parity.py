@@ -511,7 +511,7 @@ def test_no_variant_hardcodes_the_plugin_set():
 @pytest.mark.parametrize("nvidia_linux", [False, True])
 def test_the_plugin_list_is_the_catalog_filtered_by_offered(tmp_path, monkeypatch, nvidia_linux):
     from localm.plugins import catalog
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: nvidia_linux)
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: nvidia_linux)
     expected = [n for n in catalog.names()
                 if catalog.offered(n) and n not in catalog.preinstalled()]
     assert [n for n, _ in spec.setup_plugins()] == expected

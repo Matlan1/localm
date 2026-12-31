@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -134,7 +135,8 @@ def test_the_shipped_list_pins_every_package_by_hash():
     sources = (" @ https://github.com/turboderp-org/", " @ https://download.pytorch.org/whl/")
     assert all("==" in e or any(source in e for source in sources) for e in entries)
     named = {e.split("==")[0].split(" @ ")[0].strip() for e in entries}
-    assert {"torch", "exllamav3", "triton", "ziglang", "transformers"} <= named and not {"exllamav2", "pillow"} & named
+    kernels = {"triton-windows"} if sys.platform == "win32" else {"triton", "ziglang"}
+    assert {"torch", "exllamav3", "transformers"} | kernels <= named and not {"exllamav2", "pillow"} & named
     assert spec.finish == "envsetup.py" and (PLUGIN / spec.finish).is_file()
 
 
@@ -145,18 +147,23 @@ def test_the_offered_size_is_the_manifests():
     assert own_env.gigabytes(spec.disk_bytes) in description
 
 
+#: What the shipped manifest says of this system's download, and of what it occupies.
+DOWNLOAD, DISK = ("2.2 GB", "3.4 GB") if sys.platform == "win32" else ("3.1 GB", "5.6 GB")
+
+
 def test_missing_packages_are_named_only_where_they_can_be_built(monkeypatch):
     manager = PluginManager(None)
     monkeypatch.setattr(own_env, "supported", lambda env: True)
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
-    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (3.1 GB)"]
-    assert manager.plugin_environment("exllama") == {"download": "3.1 GB", "disk": "5.6 GB"}
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: True)
+    assert manager.plugin_missing_deps("exllama") == [f"PyTorch, ExLlama ({DOWNLOAD})"]
+    assert manager.plugin_environment("exllama") == {"download": DOWNLOAD, "disk": DISK}
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: False)
     assert manager.plugin_missing_deps("exllama") == []
 
 
 @pytest.mark.parametrize("libc,adapted", [("2.34", True), ("2.39", False)])
 def test_an_older_linux_gets_the_adapted_libraries(tmp_path, monkeypatch, libc, adapted):
+    monkeypatch.setattr(sys, "platform", "linux")
     for name in ("exllamav3_ext.so",):
         (tmp_path / name).write_bytes(b"lib")
     calls: list = []
@@ -211,7 +218,7 @@ def test_a_left_over_download_is_dropped_before_the_room_is_judged(requirements,
 def _exllama(monkeypatch):
     manager = PluginManager(None)
     monkeypatch.setattr(own_env, "supported", lambda env: True)
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: True)
     return manager
 
 
@@ -219,9 +226,10 @@ def test_a_changed_list_is_offered_again(monkeypatch):
     manager = _exllama(monkeypatch)
     folder = own_env.env_root("exllama") / "abi1-old"
     folder.mkdir(parents=True)
-    stamp = {"abi": _shipped_spec().abi, "python": own_env._python_tag(), "requirements": "0" * 64}
+    stamp = {"abi": _shipped_spec().abi, "python": own_env._python_tag(), "requirements": "0" * 64,
+             "system": _shipped_spec().system}
     (folder / own_env.STAMP).write_text(json.dumps(stamp), encoding="utf-8")
-    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (3.1 GB)"]
+    assert manager.plugin_missing_deps("exllama") == [f"PyTorch, ExLlama ({DOWNLOAD})"]
     stamp["requirements"] = own_env._digest(PLUGIN / _shipped_spec().requirements)
     (folder / own_env.STAMP).write_text(json.dumps(stamp), encoding="utf-8")
     assert manager.plugin_missing_deps("exllama") == []
@@ -257,16 +265,16 @@ def test_a_linux_too_old_for_the_engines_is_not_offered_the_download(monkeypatch
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
     monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_caps": [(8, 9)]})())
     entry = catalog.get("exllama")
-    catalog._card.cache_clear()
+    catalog._machine.cache_clear()
     try:
         monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
         assert catalog.runnable_here(entry)
-        catalog._card.cache_clear()
+        catalog._machine.cache_clear()
         monkeypatch.setattr(hwdetect, "system_too_old", lambda: "This one has glibc 2.31.")
         assert not catalog.runnable_here(entry)
         assert catalog.not_runnable_reason(entry) == "This one has glibc 2.31."
     finally:
-        catalog._card.cache_clear()
+        catalog._machine.cache_clear()
 
 
 def test_an_arm_computer_is_told_why(monkeypatch):
@@ -280,11 +288,11 @@ def test_an_arm_computer_is_told_why(monkeypatch):
 def test_the_mcp_tool_names_the_size_instead_of_downloading(monkeypatch):
     from localm.plugins.mcpserver.tools import plugin_admin
     monkeypatch.setattr(own_env, "supported", lambda env: True)
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
+    monkeypatch.setattr(catalog, "_nvidia_pc", lambda: True)
     monkeypatch.setattr(own_env, "install", lambda *a, **k: pytest.fail("downloaded"))
     reply = plugin_admin.build()["install_plugin"]["handler"]({"plugin": "exllama"})
     text = " ".join(part["text"] for part in reply["content"])
-    assert "3.1 GB" in text and "with_deps=true" in text
+    assert DOWNLOAD in text and "with_deps=true" in text
 
 
 @pytest.mark.parametrize("driver,said", [("550.54", True), ("580.65.06", False), ("595.112.13", False), ("", False)])
@@ -296,12 +304,12 @@ def test_an_older_driver_is_not_offered_the_download(monkeypatch, driver, said):
     monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_caps": [(8, 9)]})())
     monkeypatch.setattr(hwdetect, "nvidia_driver_version", lambda: driver)
     entry = catalog.get("exllama")
-    catalog._card.cache_clear()
+    catalog._machine.cache_clear()
     try:
         assert catalog.runnable_here(entry) is not said
         assert (f"needs NVIDIA driver 580 or newer. This PC has {driver}." in catalog.not_runnable_reason(entry)) is said
     finally:
-        catalog._card.cache_clear()
+        catalog._machine.cache_clear()
 
 
 def test_triton_links_the_driver_library_under_either_name(tmp_path, monkeypatch):
@@ -322,9 +330,9 @@ def test_an_older_card_is_not_offered_the_download(monkeypatch, caps, said):
     monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_caps": caps})())
     monkeypatch.setattr(hwdetect, "nvidia_driver_version", lambda: "595.112.13")
     entry = catalog.get("exllama")
-    catalog._card.cache_clear()
+    catalog._machine.cache_clear()
     try:
         assert catalog.runnable_here(entry) is not said
         assert ("GTX 16 or RTX 20" in catalog.not_runnable_reason(entry)) is said
     finally:
-        catalog._card.cache_clear()
+        catalog._machine.cache_clear()

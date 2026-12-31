@@ -69,15 +69,15 @@ def _gpu_refusal(fmt: str = "exl3") -> Optional[str]:
 
 def _platform_refusal(fmt: str = "exl3") -> Optional[str]:
     """The sentence refusing a load on an operating system the plugin does not
-    run on (anything but Linux), or None."""
-    if sys.platform.startswith("linux"):
+    run on (anything but Windows and Linux), or None."""
+    if sys.platform == "win32" or sys.platform.startswith("linux"):
         from localm.hwdetect import machine_arch
         if machine_arch() == "x64":
             return None
         return (f"This model is quantized with {_LABELS[fmt]}; localm's ExLlama "
                 f"plugin runs it on x86-64 computers only. {_ALTERNATIVE}")
     return (f"This model is quantized with {_LABELS[fmt]}; localm's ExLlama "
-            f"plugin runs it on Linux with an NVIDIA GPU only. {_ALTERNATIVE}")
+            f"plugin runs it on Windows and Linux with an NVIDIA GPU only. {_ALTERNATIVE}")
 
 
 def packages_folder() -> Optional[Path]:
@@ -97,7 +97,7 @@ def packages_folder() -> Optional[Path]:
 
 
 def _runtime_refusal(fmt: str = "exl3") -> Optional[str]:
-    """The sentence refusing a load when this Linux, the NVIDIA driver or the card is too old, or the
+    """The sentence refusing a load when this system, the NVIDIA driver or the card is too old, or the
     plugin's own packages are not installed, or None."""
     from localm.hwdetect import system_too_old
     from localm.plugins import catalog
@@ -113,7 +113,7 @@ def _runtime_refusal(fmt: str = "exl3") -> Optional[str]:
 
 def load_refusal(model_path: str, fmt: str) -> Optional[str]:
     """The sentence a load of the *fmt* model folder *model_path* is refused with on this
-    machine (no NVIDIA GPU, not Linux, too old, runtime not installed, an EXL2 folder with
+    machine (no NVIDIA GPU, neither Windows nor Linux, too old, runtime not installed, an EXL2 folder with
     neither ``tokenizer.json`` nor ``tokenizer.model``), or None. Starts no process."""
     for refusal in (_gpu_refusal, _platform_refusal, _runtime_refusal):
         sentence = refusal(fmt)
@@ -230,7 +230,7 @@ class ExllamaBackend(BaseBackend):
     def load(self) -> None:
         """Start the worker and load the model. Raises ModelRefusedError, before
         any child is started, on a machine without an NVIDIA GPU, on an
-        operating system other than Linux, or when the runtime is not
+        operating system other than Windows and Linux, or when the runtime is not
         installed; RuntimeError when the worker fails or crashes."""
         sentence = load_refusal(self.model_path, self._fmt)
         if sentence is not None:

@@ -490,6 +490,18 @@ test("the refusals of an EXL2 or EXL3 model are told in the language of the page
     `${LANGS.de["said.exlBadFile"]} Layer lm_head: q_scale holds torch.int16.`);
 });
 
+test("what keeps the ExLlama packages from a computer is told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  const home = "D:\\Müller\\Modelle und Daten";
+  assert.equal(p.pageText("needs Windows or Linux with an NVIDIA GPU, which this machine does not have"),
+    LANGS.de["said.needsNvidiaPc"]);
+  assert.equal(p.pageText("needs an x86-64 computer, which this one is not"), LANGS.de["said.needsX64"]);
+  assert.equal(p.pageText(`The path of LocaLM's data folder is too long for the files of this download on this Windows: ${home}`),
+    LANGS.de["said.pathTooLong"].replace("{path}", home));
+  assert.equal(p.pageText("The path of LocaLM's data folder, of its Python or of the temporary folder has letters the ExLlama "
+    + `compiler cannot read: ${home}`), LANGS.de["said.pathLetters"].replace("{path}", home));
+});
+
 test("a damaged engine for pictures is told in the language of the page", async () => {
   const { __p: p } = await page("de");
   const files = "ggml-vulkan.dll, stable-diffusion.dll";

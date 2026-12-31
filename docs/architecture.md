@@ -117,7 +117,7 @@ end at the same markers as with GGUF models; the rule is in `backends/base.py`.
 
 A plugin can run model formats the two built-in backends refuse. It registers an `InferenceBackendDescriptor`, and
 `inference/backend_registry.py` keeps the list. First-party plugins are asked before third-party ones. The `exllama` plugin (EXL2 and EXL3
-models on Linux with an NVIDIA card) works this way. See [Plugins](plugins.md) for the interface.
+models on Windows and Linux with an NVIDIA card) works this way. See [Plugins](plugins.md) for the interface.
 
 ### Embeddings, reranking and speech
 

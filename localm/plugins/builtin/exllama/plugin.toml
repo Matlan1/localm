@@ -1,7 +1,7 @@
 [plugin]
 name = "exllama"
 version = "0.1.0"
-description = "Run EXL2 and EXL3 quantized models with ExLlama on an NVIDIA GPU (Linux)."
+description = "Run EXL2 and EXL3 quantized models with ExLlama on an NVIDIA GPU (Windows, Linux)."
 scope = "exllama"
 register = "plug"
 capabilities = ["inference-backend"]
@@ -16,3 +16,11 @@ download_name = "PyTorch, ExLlama"
 abi = 1
 download_bytes = 3092157924
 disk_bytes = 5627586159
+
+# What is different on Windows.
+[environment.win32]
+requirements = "requirements-windows-x64.txt"
+download_bytes = 2182680649
+disk_bytes = 3369694279
+# Of the files a program opens; licence texts lie deeper.
+longest_path = 119
