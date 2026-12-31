@@ -50,7 +50,7 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     a line joined with ``&&`` the last part counts. What php, ruby and ``bundle exec`` start counts as the program."""
     from .testcalls import INTERPRETERS, _name, started
     last = command if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1].split()
-    return called(started(command, INTERPRETERS) if last and _name(str(last[0])) in INTERPRETERS else command)
+    return called(started(command or "", INTERPRETERS) if last and _name(str(last[0])) in INTERPRETERS else command)
 
 
 def called(command: Union[list, tuple, str, None]) -> Optional[str]:
@@ -134,6 +134,8 @@ def _asks_composer(name: str, words: list[str]) -> bool:
 _OWN = {"minitest": _asks_ruby, "pest": _asks_pest, "composer": _asks_composer, "maven": _asks_maven, "gradle": _asks_gradle, "js": _asks_js, "make": _asks_make,
         "deno": lambda name, words: words[:1] == ["test"] or words[:2] == ["task", "test"]}
 _BY_NAME = {tool.called: tool for tool in languages.TEST_TOOLS}
+# The tools that start others, so that their output can be that of any.
+ANY_TOOL = ("js", "make", "composer")
 
 
 def narrows(program: Optional[str], extra_args: str) -> bool:
@@ -417,7 +419,7 @@ def _by_any_tool(text: str) -> tuple[str, str]:
     from .testcalls import PASSED, RED, verdict
     others = _TAP_LINE.sub("", text)
     found = [reader(others) for name, reader in _READERS.items()
-             if name not in ("js", "make", "composer") and (name != "dotnet" or "dotnet test" in text)]
+             if name not in ANY_TOOL and (name != "dotnet" or "dotnet test" in text)]
     said = verdict(_LOOSE_LINE.sub("", _LOG_LINE.sub("", text)))
     ran = any(state == RAN for state, _ in found)
     if any(state == FAILED for state, _ in found) or _FAILED_LINE.search(text) or _FAILED_COUNT.search(text) or said == RED or (

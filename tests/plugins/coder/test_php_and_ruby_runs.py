@@ -18,7 +18,7 @@ from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.shown_tests import shown_tests
 from localm.plugins.coder.testcalls import runner_call
-from localm.plugins.coder.testresults import NONE, RAN, STOPPED, UNSURE, read_failed, read_run, test_program as program_of
+from localm.plugins.coder.testresults import _ANSI, NONE, RAN, STOPPED, UNSURE, read_failed, read_run, test_program as program_of
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult
 
@@ -45,7 +45,7 @@ def test_every_recorded_run_is_read_right(name):
 def test_without_its_total_no_run_counts_as_passed(name):
     run, total = RUNS[name], (r'(?m)^(?:\d+ (?:examples?|runs|tests), .*|OK \(\d+ tests?.*|Tests: \d+, .*|.*Tests:.*assertions\).*)$|"summary":\{[^}]*\}'
                               r'|\d+ examples, \d+ failures')
-    text, taken = re.subn(total, "", run["output"])
+    text, taken = re.subn(total, "", _ANSI.sub("", run["output"]))
     assert taken
     assert read_run(run["argv"], text)[0] in (UNSURE, NONE)
 
@@ -116,7 +116,7 @@ def test_only_code_of_the_project_that_does_not_load_is_a_failure(tmp_path, name
 
 def _typed(monkeypatch, tmp_path, name):
     run = RUNS[name]
-    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(returncode=run["exit"], stdout=run["output"], stderr=""))
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(ok=not run["exit"], returncode=run["exit"], stdout=run["output"], stderr=""))
     command = shlex.join(run["argv"])
     done = shell.tool_run_shell(tmp_path, command)
     return done, read_test_run("run_shell", command, done, tmp_path)
@@ -138,6 +138,6 @@ def test_what_a_typed_command_leads_to(monkeypatch, tmp_path, name, state, shown
 @pytest.mark.parametrize("name, started", [("bundle_setup_lacking_rspec", False), ("minitest5_missing_library", False), ("minitest5_fail", True)])
 def test_the_check_of_the_project_did_not_run_without_its_packages(monkeypatch, tmp_path, name, started):
     run = RUNS[name]
-    monkeypatch.setattr(verify, "run_subprocess", lambda *a, **k: SubprocessResult(returncode=run["exit"], stdout=run["output"], stderr=""))
+    monkeypatch.setattr(verify, "run_subprocess", lambda *a, **k: SubprocessResult(ok=not run["exit"], returncode=run["exit"], stdout=run["output"], stderr=""))
     monkeypatch.setattr(verify, "_missing_program", lambda *a: None)
     assert verify.run_verify(run["argv"], tmp_path).launch_failed == (not started)

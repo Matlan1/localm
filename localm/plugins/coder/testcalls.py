@@ -629,13 +629,13 @@ _SOME_RAN = re.compile(
 
 def all_skipped(text: str) -> bool:
     """Whether the result lines in *text* tell of skipped tests and of none that ran."""
-    from .testresults import RAN, _READERS
+    from .testresults import ANY_TOOL, RAN, _READERS
     lines = [ln for ln in _ANSI.sub("", text or "").splitlines() if len(ln) <= _LINE_MAX]
     if not any(re.search(r"\b[1-9]\d* skipped\b|\bskipped [1-9]|\(skipped=[1-9]", ln) for ln in lines):
         return False
     printed = "\n".join(lines) + "\n"
     return not (any(map(_SOME_RAN.search, lines)) or _UNITTEST_SOME_RAN.search(printed) or any(
-        reader(printed)[0] == RAN for name, reader in _READERS.items() if name not in ("js", "make")))
+        reader(printed)[0] == RAN for name, reader in _READERS.items() if name not in ANY_TOOL))
 
 
 def is_test_command(command: str) -> bool:

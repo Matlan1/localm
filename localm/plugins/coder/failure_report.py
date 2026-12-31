@@ -153,7 +153,7 @@ _TOOLS = (
           re.compile(r"^\d+ examples?, .*"), re.compile(r"Failure/Error|expected|got:|Error|# \./"),
           re.compile(r"^Failures:$")),
     # minitest, also through rake, and Rails, which writes no numbers
-    _Tool(re.compile(r"^(\S.*?#test_.*?)(?: \[(?=[^\s\[\]]*[/\\]|[^/\\\[\]]*\.rb:).*:\d+\])?:$"), re.compile(r"^(?:Finished in |\d+ runs, |(?: +\d+\) )?(?:Failure|Error|Skipped):$|bin/rails test )"),
+    _Tool(re.compile(r"^((?>\S.*?#test_)(?:(?! \[[^\s\[\]/\\.]*[/\\.]|:$).)*+)(?: \[.*:\d+\])?:$"), re.compile(r"^(?:Finished in |\d+ runs, |(?: +\d+\) )?(?:Failure|Error|Skipped):$|bin/rails test )"),
           re.compile(r"^\d+ runs, \d+ assertions, .*"), re.compile(r"Error|Expected|Actual|\.rb:\d+"),
           re.compile(r"^(?: +\d+\) )?(?:Failure|Error):$"), re.compile(r"^ +\d+\) Skipped:$"), has=re.compile(r"^\d+ runs, \d+ assertions, ")),
     # test-unit
