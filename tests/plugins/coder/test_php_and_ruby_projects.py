@@ -344,7 +344,7 @@ def test_what_the_run_of_one_file_shows(project, files, test, output, code, stat
     assert run_session_tests(project.put(files), [test]).state == state
 
 
-@pytest.mark.parametrize("name", ["Gemfile.lock", "composer.lock", "composer.json", ".rspec", "phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml", ".env.testing", "Gemfile", "Rakefile"])
+@pytest.mark.parametrize("name", ["Gemfile.lock", "gems.locked", "composer.lock", "composer.json", ".rspec", "phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml", ".env.testing", "Gemfile", "Rakefile"])
 def test_a_change_of_these_files_outdates_a_run(project, name):
     root = project.put(_GEM)
     before = files_state(root)

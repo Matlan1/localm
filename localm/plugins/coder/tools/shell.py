@@ -1261,73 +1261,55 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     build tool is recognised but its tests cannot run as the project is, and
     no other runner fits), or ``none`` with a message (nothing recognised).
 
-    Kinds are tried in ``testrunners.preferred_order``: the user's language
-    choice first, then cargo, go, js, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest,
-    python, cmake, meson, make. Where the project is first of another language, the kinds of PHP and Ruby count
-    only with a composer.json, a Gemfile or a gemspec, and after the tests of the languages before them. A kind that cannot run falls through to the next. A
-    ``package.json`` without a ``test`` script and Python seen only weakly
-    (see :func:`_python_evidence`) are used only when nothing else fits; a
-    Python language choice counts any Python evidence as strong."""
+    First come the kinds that surely are the project's, in ``testrunners.preferred_order``: the user's
+    language choice, then cargo, go, js, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest,
+    python, cmake, meson, make. One that cannot run falls through to the next, and when none can the first reason is
+    told. Without any of them the first of the unsure ones counts (:func:`_test_kinds`)."""
     from ..data_guard import near_path
-    from ..langdetect import languages_by_files
-    from ..testrunners import (BY_PATH, NotRunnable, build_plan, chosen_kinds, preferred_order,
-                               present_kinds)
+    from ..testrunners import NotRunnable
     cwd = near_path(cwd)
-    build = present_kinds(cwd)
-    python = _python_evidence(cwd)
-    if python == "weak" and "python" in chosen_kinds(cwd):
-        python = "strong"
+    sure, unsure = _test_kinds(cwd)
     blocked: Optional[str] = None
-    late: list[str] = []
-    found = [languages.tools_of(lang.name) for lang in languages_by_files(cwd)]
-    own = {*(found[0] if found else ()), *chosen_kinds(cwd)}
-    for kind in preferred_order(cwd):
-        if kind in BY_PATH and kind in build and kind not in own:
-            late += [kind] if _has_project_file(cwd, kind) else []
-            continue
+    for kind in sure or unsure[:1]:
         try:
-            if kind == "cargo" and (cwd / "Cargo.toml").exists():
-                return kind, [_runner_path("cargo", cwd), "test", "--color=never"]
-            if kind == "go" and (cwd / "go.mod").exists():
-                return kind, [_runner_path("go", cwd), "test", "./..."]
-            if kind == "js" and (cwd / "package.json").exists():
-                if _has_js_test_script(cwd):
-                    return kind, _js_test_command(cwd, _package_manager(cwd))
-                late.append(kind)
-            if kind == "deno" and kind in build:
-                return kind, _deno_command(cwd)
+            return _start_of_kind(cwd, kind)
         except NotRunnable as e:
             blocked = blocked or str(e)
-            continue
-        if kind in build and kind != "deno":
-            try:
-                return "plan", build_plan(kind, cwd)
-            except NotRunnable as e:
-                blocked = blocked or str(e)
-        if kind == "python":
-            if python == "strong":
-                return kind, _python_test_command(cwd)
-            if python == "weak":
-                late.append(kind)
-    if blocked is not None:
-        return "blocked", blocked
-    # In the order of the project's languages, a package.json without a test script last.
-    for kind in sorted(late, key=lambda kind: (kind == "js", next((at for at, tools in enumerate(found) if kind in tools), len(found)))):
-        if kind in BY_PATH:
-            try:
-                return "plan", build_plan(kind, cwd)
-            except NotRunnable as e:
-                blocked = blocked or str(e)
-                continue
-        if blocked is not None:
-            break
-        if kind == "js":
-            try:
-                return kind, _js_test_command(cwd, _package_manager(cwd))
-            except NotRunnable as e:
-                return "blocked", str(e)
-        return kind, _python_test_command(cwd)
     return ("none", _no_runner_message(cwd)) if blocked is None else ("blocked", blocked)
+
+
+def _test_kinds(cwd: Path) -> tuple[list[str], list[str]]:
+    """The kinds of test runs the project in *cwd* shows: those that surely are its own, and the unsure ones in the order of
+    its languages. Unsure are a ``package.json`` without a ``test`` script, which comes last, Python seen only weakly
+    (:func:`_python_evidence`) that the user did not choose, and, where the project is first of another language that the
+    user did not overrule, the tests of PHP and Ruby, which then count only with a composer.json, a Gemfile or a gemspec."""
+    from ..langdetect import languages_by_files
+    from ..testrunners import BY_PATH, chosen_kinds, preferred_order, present_kinds
+    build, python = present_kinds(cwd), _python_evidence(cwd)
+    found = [languages.tools_of(lang.name) for lang in languages_by_files(cwd)]
+    own = {*(found[0] if found else ()), *(chosen := chosen_kinds(cwd))}
+    shown = {"cargo": (cwd / "Cargo.toml").exists(), "go": (cwd / "go.mod").exists(), "js": (cwd / "package.json").exists(), "python": python != "none"}
+    firm = {"js": _has_js_test_script(cwd), "python": python == "strong" or "python" in chosen, **{kind: kind in own for kind in BY_PATH}}
+    there = [kind for kind in preferred_order(cwd) if shown.get(kind, kind in build)]
+    unsure = [kind for kind in there if not firm.get(kind, True) and (kind not in BY_PATH or _has_project_file(cwd, kind))]
+    unsure.sort(key=lambda kind: (kind == "js", next((at for at, tools in enumerate(found) if kind in tools), len(found))))
+    return [kind for kind in there if firm.get(kind, True)], unsure
+
+
+def _start_of_kind(cwd: Path, kind: str) -> tuple[str, Any]:
+    """What :func:`_detect_test` answers for the *kind*. Raises ``testrunners.NotRunnable`` when it cannot run."""
+    from ..testrunners import build_plan
+    if kind == "cargo":
+        return kind, [_runner_path("cargo", cwd), "test", "--color=never"]
+    if kind == "go":
+        return kind, [_runner_path("go", cwd), "test", "./..."]
+    if kind == "js":
+        return kind, _js_test_command(cwd, _package_manager(cwd))
+    if kind == "deno":
+        return kind, _deno_command(cwd)
+    if kind == "python":
+        return kind, _python_test_command(cwd)
+    return "plan", build_plan(kind, cwd)
 
 
 def _has_project_file(cwd: Path, kind: str) -> bool:
