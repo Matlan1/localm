@@ -89,8 +89,9 @@ _RE_NAME_PART = re.compile(r"[^\s\"()]+")
 _RE_IN_NAME = re.compile(r"_|\\|\w\.\w")
 # What stands before a tool's name or a single quoted verb that is an order ("" for the start of a clause).
 _ORDER_LEADS = frozenset({"", "use", "using", "call", "with", "run", "please", "now", "then", "just"})
-# A sentence that begins right behind the full stop of the one before, which ends in a file or in a word such as "it".
-_RE_NO_BLANK = re.compile(r"(\w\.[a-z]{1,3}|\b(?:it|them|this|that|there|too|first))\.(?=[A-Z][a-z]+\s)")
+# A sentence that begins right behind the full stop of the one before: that one ends in a file or in a word such as "it",
+# or the new one goes on with "the" or "a".
+_RE_NO_BLANK = re.compile(r"(\w\.[a-z]{1,4}|\b(?:it|them|too|first))\.(?=[A-Z][a-z]+\s)|(?<=\w)\.(?=[A-Z][a-z]+\s+(?:the|an?)\b)")
 _RE_POLITE_VERB = re.compile(
     r"\b(?:(?:can|could|would|will)\s+you(?:\s+mind)?"
     r"|please|pls|kindly|let'?s|go\s+ahead\s+and|go\s+and|try\s+to|be\s+sure\s+to"
