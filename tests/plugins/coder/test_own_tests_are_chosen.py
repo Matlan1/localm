@@ -76,7 +76,8 @@ def test_a_file_in_another_working_copy_gets_the_tests_of_that_copy(tmp_path):
 
 
 def test_a_single_test_file_that_git_ignores_still_counts(tmp_path):
-    root = _put(tmp_path, {"cart.py": _MOD, "tests/test_cart.py": "from cart import total\n", ".gitignore": "tests/test_cart.py\n"})
+    root = _put(tmp_path, {"cart.py": _MOD, "tests/test_cart.py": "from cart import total\n", "tests/test_other.py": "",
+                           ".gitignore": "tests/test_cart.py\n"})
     _git(root, "init", "-q")
     assert _needed_after(root, "cart.py", _MOD.replace("0", "1")) == ["tests/test_cart.py"]
 
