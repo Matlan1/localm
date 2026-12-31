@@ -247,3 +247,27 @@ def test_tts_plugin_writes_no_traces(env):
         c.get("/api/tts/status")
         after = {p for p in (env / "plugins" / "tts").rglob("*")}
         assert before == after                 # config/status requests wrote nothing
+
+
+def test_tts_config_gives_another_key_only_described_settings(env):
+    """A key added by hand to the speech block stays with the owner."""
+    from localm import auth
+    from localm.config import load_config, save_config
+    from localm.plugins.engine import attach_engine
+    app = FastAPI()
+    attach_engine(app)
+    with TestClient(app) as c:
+        assert c.post("/api/plugins/tts/install").status_code == 200
+        full = load_config()
+        full.setdefault("plugins", {})["tts"] = {"voice": "am_onyx", "hand_path": "D:/hand/x.bin"}
+        save_config(full)
+        auth.set_api_key("owner-secret-tts-791")
+        speaker = auth.create_key("speaker", ["tts"])["key"]
+
+        owner = c.get("/api/tts/config", headers={"Authorization": "Bearer owner-secret-tts-791"})
+        other = c.get("/api/tts/config", headers={"Authorization": f"Bearer {speaker}"})
+
+    assert owner.status_code == 200 and other.status_code == 200, other.text
+    assert owner.json()["hand_path"] == "D:/hand/x.bin"
+    assert other.json()["voice"] == "am_onyx"
+    assert "hand_path" not in other.json()
