@@ -5698,7 +5698,7 @@
   "said.runtimeBroken": "No se ha podido cargar el motor: {any}.",
   "said.speechModel": "No se ha podido cargar el modelo de voz {name}: {any}. Se descarga al usarlo por primera vez, así que comprueba la red.",
   "said.comfyStarts": "LocaLM inicia entonces ComfyUI desde ahí.",
-  "said.comfyYourself": "O inicia antes ComfyUI por tu cuenta.",
+  "said.comfyYourself": "O inicia antes ComfyUI por tu cuenta. Si funciona en otro sitio, escribe su dirección en «ComfyUI: dirección», en Ajustes > Multimedia.",
   "said.notLoaded": "{name} no se ha cargado.",
   "said.onlyTrusted": "Hazlo solo con un modelo de una fuente en la que confíes.",
   "said.needsFile": "Este flujo de trabajo necesita un archivo para: {any}. Elígelo en el campo con ese nombre.",

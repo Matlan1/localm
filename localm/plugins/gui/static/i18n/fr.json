@@ -5698,7 +5698,7 @@
   "said.runtimeBroken": "Le moteur n'a pas pu être chargé : {any}.",
   "said.speechModel": "Le modèle vocal {name} n'a pas pu être chargé : {any}. Il est téléchargé à la première utilisation, vérifiez donc le réseau.",
   "said.comfyStarts": "LocaLM démarre alors ComfyUI depuis cet emplacement.",
-  "said.comfyYourself": "Ou démarrez d'abord ComfyUI vous-même.",
+  "said.comfyYourself": "Ou démarrez d'abord ComfyUI vous-même. S'il tourne ailleurs, saisissez son adresse dans « ComfyUI : adresse », sous Paramètres > Médias.",
   "said.notLoaded": "{name} n'a pas été chargé.",
   "said.onlyTrusted": "Ne le faites que pour un modèle provenant d'une source de confiance.",
   "said.needsFile": "Ce workflow a besoin d'un fichier pour : {any}. Choisissez-le dans le champ du même nom.",
