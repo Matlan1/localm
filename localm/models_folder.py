@@ -155,11 +155,21 @@ def data_parts(path, home, top: Optional[os.stat_result] = None) -> tuple:
                 return (name, *Path(inner).parts) if inner else (name,)
         return ()
     first, *rest = Path(rel).parts if rel else ("",)
-    low = first.lower()
+    return (first.lower(), *rest) if is_kept_entry(first) else ()
+
+
+def is_kept_entry(name: str) -> bool:
+    """Whether *name* is a top-level entry of a data folder that localm or a plugin keeps there
+    (``data_parts``)."""
+    low = name.lower()
     stem, aside, _when = low.partition(".unreadable-")
-    kept = (is_data_entry(first) or is_data_entry(low) or low in _FILLED_BY_OTHERS
+    return (is_data_entry(name) or is_data_entry(low) or low in _FILLED_BY_OTHERS
             or bool(aside) and is_data_entry(stem))
-    return (low, *rest) if kept else ()
+
+
+def was_data_folder(folder: str) -> bool:
+    """Whether *folder* holds what only a data folder localm has used holds."""
+    return any(os.path.exists(os.path.join(folder, name)) for name in _USED)
 
 
 def data_folders(home) -> list:

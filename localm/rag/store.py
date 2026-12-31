@@ -73,7 +73,7 @@ from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
 from ._store.shown import namer, shared_names
-from ._store.leftout import (_BY, _MADE_BY, _OPENED, KeyRun, NameTaken,
+from ._store.leftout import (_BY, _MADE_BY, _OPENED, _PLACES, KeyRun, NameTaken,
                              NotThere, NotYours, OnlyReads, _below,
                              _CollectionLeftOut, maybe_archive, opened_block)
 from ._store.provenance import (  # noqa: F401
@@ -231,7 +231,7 @@ def _if_free(name: str, base: Path, step: Callable[[], Any]) -> Any:
     except CollectionLockedError:
         return None
     except OSError as e:
-        _log.info("RAG collection %r: its folder could not be moved now: %s", name, e)
+        _log.info("RAG collection %r: it could not be changed now: %s", name, e)
         return None
     finally:
         local.release()
@@ -560,7 +560,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             self._settle()
             self.dir.mkdir(parents=True, exist_ok=True)
             self._meta = {"name": self.name, "created": time.time(), "docs": {},
-                          **({_MADE_BY: sender} if sender else {})}
+                          _PLACES: True, **({_MADE_BY: sender} if sender else {})}
             self._save()
         return self
 

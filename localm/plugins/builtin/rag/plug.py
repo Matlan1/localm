@@ -1202,7 +1202,7 @@ async def rag_detail(name: str, request: Request):
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
     for doc in peeked["docs"] if sender is None else ():
-        for mark in ("by", "limited", "file_of"):
+        for mark in ("by", "limited", "file_of", "localms"):
             doc.pop(mark, None)
         if "sent_by" in doc:
             doc["sent_by"] = len(doc["sent_by"])
@@ -2439,6 +2439,27 @@ def register(host) -> None:
     host.mount_router(_router)
     host.mount_router(_add_router, scopes.RAG_ADD)
     host.mount_router(_search_router, scopes.RAG_SEARCH)
+    stop = threading.Event()
+    host.track(stop.set)
+    host.on_startup(lambda: threading.Thread(
+        target=_store_places, args=(stop,), name="rag-places", daemon=True).start())
+
+
+def _store_places(stop: threading.Event) -> None:
+    """Store of every collection which documents are localm's own (``Collection.store_places``),
+    one after another; one that is in use is tried again later. Ends when *stop* is set."""
+    try:
+        from localm.rag import Collection, collection_names
+        left = None
+        for wait in (5, 5, 30, 120, 600):
+            if left == [] or stop.wait(wait):
+                return
+            left = [n for n in (collection_names() if left is None else left)
+                    if stop.is_set() or not Collection.store_places(n)]
+        if left:
+            logger.info("rag: which documents are localm's own is not stored yet for %d collections", len(left))
+    except Exception:
+        logger.exception("rag: could not store which documents are localm's own")
 
 
 def unregister() -> None:

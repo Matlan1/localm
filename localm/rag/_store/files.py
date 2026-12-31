@@ -17,7 +17,7 @@ from localm.rag import store as _st
 from .cache import (_COLLECTION_CACHE, _Snapshot, _cache_key, _copy_json,
                     _files_changing, _freeze_snapshot)
 from .commit import StagedSave, finish_save, read_current
-from .leftout import tidy_left_out
+from .leftout import note_places, tidy_left_out
 from .sidecar import _REJECTED_VECTORS
 from .types import ProgressFn
 from .vecfile import (counted_vectors_json_pieces, load_vectors_json,
@@ -133,6 +133,7 @@ class _CollectionFiles:
         # docs map.
         if meta_corrupt and self._chunks:
             self._rebuild_docs_from_chunks()
+        note_places(self._meta)
 
         self._build_norm_matrix()
         self._norm_source = self._vectors

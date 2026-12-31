@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 
 from localm.rag import store as _st
 from localm.debuglog import logger as _log
-from localm.models_folder import secret_entries_in
+from localm.models_folder import data_parts, in_data_copy, secret_entries_in
 
 from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
@@ -56,9 +56,14 @@ _SENT_BY = "sent_by"
 _BY = "by"
 # In the docs entry of a file of a gallery: the key that had made it when it was read.
 _FILE_OF = "file_of"
+# In the docs entry of a file localm wrote for itself: its place in the data folder when it was
+# read, with "/"; "" for one of the folder an update keeps its files in.
+_LOCALMS = "localms"
 _LIMITED = "limited"
 _SENT_AS = "sent_as"
 _MADE_BY = "made_by"
+# In meta.json: ``note_places`` has gone through the documents.
+_PLACES = "places_noted"
 _OPENED = "opened"
 
 # When each folder was last looked at. Not one of the files a snapshot is made of.
@@ -96,11 +101,73 @@ def only_owner_is_told(path: str, owner_only: set, shown: Iterable[str] = ()) ->
             or path not in shown and is_localm_file(path))
 
 
+def localms_place(source: str, folders: LocalmFolders) -> Optional[str]:
+    """What ``_LOCALMS`` is for the file *source* as the disk says now; None for a file that is
+    not localm's own. *folders*: one for all files of the same run."""
+    from localm.config import home_dir
+    if not folders.hold(source) or not is_localm_file(source):
+        return None
+    return "/".join(data_parts(source, home_dir()))
+
+
+def _moved_places(docs: dict, sources: list) -> dict:
+    """``{source: place}`` of those of *sources* that were read while localm's data folder was
+    elsewhere. The path of such a one ends in the place of a file that is in the data folder now;
+    what stands before that is gone or was a data folder too; and the file there, or that of
+    another of *sources* with the same beginning, has the content that was read. Raises
+    ``OSError`` when a file there cannot be read."""
+    from localm.config import home_dir
+    from localm.models_folder import is_kept_entry, was_data_folder
+    home, elsewhere, found, sure = home_dir(), {}, {}, set()
+    for source in sources:
+        for cut in re.finditer(r"[\\/]", source):
+            before, place = source[:cut.end()], source[cut.end():].replace("\\", "/")
+            if not is_kept_entry(place.partition("/")[0]) or not os.path.isfile(home / place):
+                continue
+            if before not in elsewhere:
+                elsewhere[before] = not os.path.exists(before) or was_data_folder(before)
+            if not elsewhere[before]:
+                continue
+            found[source] = before, place
+            if before not in sure and docs[source].get("size") == os.path.getsize(home / place):
+                with open(home / place, "rb") as f:
+                    if hashlib.file_digest(f, "sha256").hexdigest() == docs[source].get("hash"):
+                        sure.add(before)
+            break
+    return {source: place for source, (before, place) in found.items() if before in sure}
+
+
+def note_places(meta: dict) -> bool:
+    """Give the documents of *meta* that localm wrote for itself the note ``_LOCALMS``, those
+    too that were read while its data folder was elsewhere (``_moved_places``). Goes through them
+    once; returns whether it did so now, which it does not while the data folder or a file in it
+    cannot be read."""
+    from localm.config import home_dir
+    docs = meta.get("docs")
+    if meta.get(_PLACES) or not isinstance(docs, dict) or docs and not home_dir().is_dir():
+        return False
+    folders = LocalmFolders() if docs else None
+    files = [s for s, e in docs.items() if isinstance(e, dict) and _LOCALMS not in e and not s.startswith("upload:")]
+    places = {s: localms_place(s, folders) for s in files}
+    try:
+        moved = _moved_places(docs, [s for s, place in places.items() if place is None])
+    except OSError as e:
+        _log.info("RAG collection %r: could not look which documents are localm's own now: %s", meta.get("name"), e)
+        moved = None
+    for source, place in {**places, **(moved or {})}.items():
+        if place is not None:
+            docs[source][_LOCALMS] = place
+    if moved is not None:
+        meta[_PLACES] = True
+    return moved is not None
+
+
 def _own_localm(docs: Any, sender: Optional[str]) -> set:
     """The documents of *docs* (the docs block of meta.json) that localm wrote for itself and the
     key *sender* is shown: a file in what the key may use now (``DataFileOwners.reaches``), and a
     file of a gallery whose text was read while it was that key's (``_FILE_OF``; without that
-    note one the key added and has now). Empty for a key that is gone."""
+    note one the key added and has now). One whose place is not in the data folder any more
+    counts as lying where it was (``_LOCALMS``). Empty for a key that is gone."""
     from localm.config import home_dir
     from localm.models_folder import data_file_owners
     owners = data_file_owners() if sender and isinstance(docs, dict) else None
@@ -118,8 +185,12 @@ def _own_localm(docs: Any, sender: Optional[str]) -> set:
     except OSError:
         return set()
 
+    def noted(entry: dict) -> tuple:
+        place = entry.get(_LOCALMS)
+        return tuple(place.split("/")) if place and isinstance(place, str) and not in_data_copy(place) else ()
+
     def own(source: str) -> bool:
-        parts = owned_parts(source, top)
+        parts = owned_parts(source, top) or noted(docs[source])
         return bool(parts) and (owners.reaches(sender, parts) or made(docs[source]) == sender and (
             _FILE_OF in docs[source] or owners.maker(parts) == sender))
 
@@ -169,7 +240,7 @@ def only_for_owner(source: str, entry: dict, archive: Optional[dict],
             or is_secret_index_name(name) and not name.lower().endswith(".asc")
             or may_be_localms and is_own_secret(source)):
         return "key"
-    if may_be_localms and is_localm_file(source):
+    if _LOCALMS in entry or may_be_localms and is_localm_file(source):
         return "localm"
     return "inside" if archive and (archive["in"] or archive["no_text"]) else None
 
@@ -726,13 +797,14 @@ class _CollectionLeftOut:
                 continue
             seen.add(source)
             entry = docs.get(source) or {}
+            in_data = not source.startswith("upload:") and folders.hold(source)
             if not entry.get(_BY_KEY) and not (sender and sender in senders(entry)) and (
                     entry.get(_KEY_FILE)
                     or is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
                     or (maybe_archive(source) and run.held(source))
-                    or (not source.startswith("upload:") and folders.hold(source) and (is_own_secret(source)
-                                                                 or source not in own and is_localm_file(source)))):
+                    or in_data and is_own_secret(source)
+                    or source not in own and (_LOCALMS in entry or in_data and is_localm_file(source))):
                 closed.add(source)
         return closed
 
