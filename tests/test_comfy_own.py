@@ -299,7 +299,9 @@ def test_the_plugin_config_command_moves_the_link(home, tmp_path):
 @pytest.fixture
 def client(home):
     from localm.inference.http_server import create_app
-    with TestClient(create_app(None)) as c:
+    app = create_app(None)
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {app.state.shell_token}"
         yield c
 
 

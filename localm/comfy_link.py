@@ -93,7 +93,8 @@ def _take_away(folder: Path) -> None:
 
 def read_state(home) -> dict:
     """``{"links": [ComfyUI folder, ...], "downloads": [path below comfyui-models, ...]}``."""
-    return {"links": [], "downloads": [], **read_json_state(Path(home) / COMFY_OWN_FILE, {})[0]}
+    value = read_json_state(Path(home) / COMFY_OWN_FILE, {})[0]
+    return {"links": [], "downloads": [], **(value if isinstance(value, dict) else {})}
 
 
 def write_state(home, state: dict) -> None:
