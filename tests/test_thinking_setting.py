@@ -327,9 +327,11 @@ def _cut_off(text):
     return answer.strip() == "" and "17 times" in reasoning
 
 
-@pytest.mark.parametrize("picture", [False, True])
+@pytest.mark.parametrize("picture, held", [
+    (False, {}), (True, {}), (True, {"grammar": 'root ::= "x"', "grammar_lazy": False}),
+    (True, {"grammar": 'root ::= "x"', "grammar_lazy": True})])
 @pytest.mark.parametrize("thinking, end", [(True, OPEN), (False, CLOSED), (None, "")])
-def test_gguf_text_and_picture(monkeypatch, picture, thinking, end):
+def test_gguf_text_and_picture(monkeypatch, picture, held, thinking, end):
     llm, encoded = _llama_with_template(monkeypatch, CHATML, ASKED)
     if not picture:
         llm.create_chat_completion(HI, stream=True, thinking=thinking)
@@ -354,8 +356,9 @@ def test_gguf_text_and_picture(monkeypatch, picture, thinking, end):
     box: list = []
     with pytest.raises(Seen):
         list(llm._generate_image(HI, max_new_tokens=9, temperature=0.0, top_k=1, top_p=1.0,
-                                 repeat_penalty=1.0, thinking=thinking, opener_box=box))
-    assert encoded == [CHATML + end] and box == [reply_opener_of(CHATML + end)]
+                                 repeat_penalty=1.0, thinking=thinking, opener_box=box, **held))
+    assert encoded == [CHATML + end]
+    assert box == ["" if held and not held["grammar_lazy"] else reply_opener_of(CHATML + end)]
 
 
 def test_a_gguf_reply_cut_off_in_the_block_is_thinking(monkeypatch):
@@ -364,6 +367,20 @@ def test_a_gguf_reply_cut_off_in_the_block_is_thinking(monkeypatch):
     text = "".join(c["choices"][0]["delta"].get("content", "")
                    for c in llm.create_chat_completion(HI, stream=True, thinking=True))
     assert _cut_off(text)
+
+
+@pytest.mark.parametrize("held, answer", [
+    ({}, ""), ({"grammar": 'root ::= "x"'}, "x"),
+    ({"grammar": 'root ::= "x"', "grammar_lazy": True, "grammar_triggers": ["(y)"]}, "")])
+def test_a_gguf_reply_a_grammar_holds_is_no_thinking(monkeypatch, held, answer):
+    """The prompt opens the block by itself; only a grammar from the first token keeps the
+    reply out of it."""
+    llm, encoded = _llama_with_template(monkeypatch, CHATML + OPEN, UNLESS)
+    llm._tokenizer.token_to_piece_bytes = lambda token: b"x"
+    llm._generate = lambda tokens, **kw: iter([7])
+    text = llm.create_chat_completion(HI, **held)["choices"][0]["message"]["content"]
+    assert encoded == [CHATML + OPEN]
+    assert split_think(text) == ((answer, "") if answer else ("", "x"))
 
 
 def _hf(monkeypatch, template, pieces, thinking, **more):

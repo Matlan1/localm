@@ -130,6 +130,16 @@ def test_reply_opener_of(prompt, opener):
     assert reply_opener_of(prompt) == opener
 
 
+@pytest.mark.parametrize("grammar, opener", [
+    (None, "<think>"), ("", "<think>"),
+    ('root ::= "yes" | "no"', ""),
+    ('root ::= ("<think>" [^<]* "</think>")? "yes"', ""),
+    ('root ::= [^<]* "</think>" "yes"', "<think>")])
+def test_a_reply_a_grammar_holds_starts_in_the_reasoning_only_when_the_grammar_closes_it(
+        grammar, opener):
+    assert reply_opener_of("<|im_start|>assistant\n<think>\n", grammar) == opener
+
+
 def test_a_reply_from_an_open_think_prompt_splits_into_reasoning_and_answer():
     prompt = format_qwen4([("user", "2+2?")])
     generated = iter(["Simple ", "sum.</th", "ink>The answer ", "is 4."])

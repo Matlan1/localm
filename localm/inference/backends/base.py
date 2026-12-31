@@ -912,10 +912,14 @@ def thinking_prompt(prompt: str, template: Optional[str], thinking: Optional[boo
     return prompt
 
 
-def reply_opener_of(prompt: str) -> str:
+def reply_opener_of(prompt: str, grammar: Optional[str] = None) -> str:
     """``"<think>"`` when the rendered chat *prompt* ends inside an open
     ``<think>`` block (only white space after its last ``<think>``), so the
-    reply starts in the reasoning; else ``""``."""
+    reply starts in the reasoning; else ``""``. A *grammar* that holds the reply
+    from its first token (never a lazy one) leaves no reasoning: ``""``, unless it
+    closes a ``<think>`` block it does not open itself."""
+    if grammar and ("</think>" not in grammar or _THINK_OPEN in grammar):
+        return ""
     _head, sep, tail = prompt.rpartition(_THINK_OPEN)
     return _THINK_OPEN if sep and not tail.strip() else ""
 
