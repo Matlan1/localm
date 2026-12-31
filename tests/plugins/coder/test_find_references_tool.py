@@ -96,6 +96,8 @@ def test_every_kind_of_place_stands_in_its_group(tmp_path):
 # Ending -> a declaration of a function, one of a value and one of a class (None: the
 # language has none that counts as one).
 _DECLARED = {
+    ".sh": ("total() { :; }", "total=1", None),
+    ".ps1": ("function total { 1 }", "$total = 1", "class UserCard {}"),
     ".c": ("int total(void) { return 1; }", "int total = 1;", "struct UserCard { int a; };"),
     ".cpp": ("int total() { return 1; }", "int total = 1;", "class UserCard { int a; };"),
     ".cs": ("class A { int total() => 1; }", "class A { int total; }", "class UserCard { }"),
