@@ -1,0 +1,226 @@
+{
+ "tests": [
+  "tests/plugins/coder/test_bats_and_pester_start.py",
+  "tests/plugins/coder/test_bats_and_pester_output.py",
+  "tests/plugins/coder/test_test_tool_table.py",
+  "tests/plugins/coder/test_language_table.py",
+  "tests/plugins/coder/test_tests_in_every_language.py",
+  "tests/plugins/coder/test_coder_starts_in_any_project.py",
+  "tests/plugins/coder/test_shell_and_powershell_known.py",
+  "tests/plugins/coder/test_project_checks.py",
+  "tests/plugins/coder/test_what_a_test_run_proves.py",
+  "tests/plugins/coder/test_run_end.py",
+  "tests/plugins/coder/test_compile_check.py",
+  "tests/plugins/coder/test_no_false_green.py",
+  "tests/plugins/coder/test_seen_test_runs.py",
+  "tests/plugins/coder/test_coder_doctor.py",
+  "tests/plugins/coder/test_php_and_ruby_projects.py",
+  "tests/plugins/coder/test_versions_and_package_managers.py",
+  "tests/plugins/coder/test_run_only_the_failed_tests.py",
+  "tests/plugins/coder/test_own_tests_are_chosen.py",
+  "tests/plugins/coder/test_tests_below_and_late.py",
+  "tests/plugins/coder/test_files_without_an_ending.py",
+  "tests/plugins/coder/test_run_nothing.py",
+  "tests/plugins/coder/test_failure_by_name.py",
+  "tests/plugins/coder/test_coder_languages.py",
+  "tests/test_coder_patterns_stay_fast.py",
+  "tests/test_coder_reads_output_once.py"
+ ],
+ "proofs": [
+  {
+   "name": "scripts beside another language",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/tools/shell.py",
+     "old": "kind not in BY_PATH or kind in (\"bats\", \"pester\") or",
+     "new": "kind not in BY_PATH or"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "vendored test files",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/script_tests.py",
+     "old": "return any((folder / \".git\").exists()",
+     "new": "return False and any((folder / \".git\").exists()"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "bats folders",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/script_tests.py",
+     "old": "files = sorted({PurePosixPath(rel).parent.as_posix() for rel in files})",
+     "new": "pass"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "pester quoting",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/script_tests.py",
+     "old": "_QUOTES.sub(r\"\\1\\1\", word)",
+     "new": "word"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "own bats line",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/testresults.py",
+     "old": "return \"bats\"\n",
+     "new": "pass\n"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "script covering patterns",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/session_tests.py",
+     "old": "if kind in (\"shell\", \"powershell\"):       #",
+     "new": "if kind in ():       #"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "old pester",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/testresults.py",
+     "old": "return NONE, old.group()",
+     "new": "pass"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "name for the question",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/project_checks.py",
+     "old": "return _SCRIPT_TOOLS[tool]",
+     "new": "pass"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "written bats file beside another language",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/tools/shell.py",
+     "old": "if language in _SCRIPT_FAMILIES and not",
+     "new": "if False and not"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "no pester is no failed check",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/verify.py",
+     "old": "if result.returncode and tool in (\"bats\", \"pester\"):",
+     "new": "if False:"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "run_tests counts the bats folders",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/session_tests.py",
+     "old": "if self.tool not in (\"run_tests\", \"\"):",
+     "new": "if self.tool != \"\":"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "unknown pester option",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/script_tests.py",
+     "old": "if option.lower() not in _PESTER_OPTIONS]:",
+     "new": "if False]:"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "left out bats files",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/session_tests.py",
+     "old": "return any(part in _SKIPPED_DIRS for part in folders) or",
+     "new": "return False and"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "pester option with a colon",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/script_tests.py",
+     "old": "(?::(.*))?",
+     "new": "()"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  },
+  {
+   "name": "packages alone are no bats project",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/script_tests.py",
+     "old": "folders[:] = [d for d in folders if d not in _SKIPPED_DIRS",
+     "new": "folders[:] = [d for d in folders if d"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_bats_and_pester_start.py"
+   ]
+  }
+ ]
+}
