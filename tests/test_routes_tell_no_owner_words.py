@@ -34,7 +34,7 @@ import localm
 import localm.cli.models  # noqa: F401
 import localm.model_manager  # noqa: F401
 import localm.plugins.coder.audit  # noqa: F401
-from localm import applaunch, audit, auth, config, runtime_location, scopes
+from localm import applaunch, audit, auth, config, runtime_location, scopes, updater_runtime
 from localm import model_source_credentials as credentials
 from localm.inference import embedder
 from localm.inference import http_server as hs
@@ -359,7 +359,11 @@ def install(tmp_path, monkeypatch):
 
     # The launcher build and the runtime setup write into the install. The one is stood in
     # for, the other is pointed at the data folder.
-    monkeypatch.setattr(runtime_location, "runtime_lib_dir", lambda: home / "runtime" / "lib")
+    runtime_lib = home / "runtime" / "lib"
+    runtime_lib.mkdir(parents=True)
+    (runtime_lib / runtime_location.BACKEND_MARKER).write_text("cpu b1", encoding="utf-8")
+    monkeypatch.setattr(runtime_location, "runtime_lib_dir", lambda: runtime_lib)
+    monkeypatch.setattr(updater_runtime, "runtime_lib", lambda root: runtime_lib)
     # The routes take these two when the app is built.
     monkeypatch.setattr(hs, "_request_shutdown", lambda *a, **k: None)
     monkeypatch.setattr(hs, "_request_restart", lambda *a, **k: None)

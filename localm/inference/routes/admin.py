@@ -902,14 +902,16 @@ def register(app: FastAPI, ctx) -> None:
         components, problems, consistent, last_steps}``. Read-only. With *files* it also
         looks for packages with lost files, once until a repair: that takes seconds.
         Without it the answer has what an earlier look found.
-        ``problems`` and each ``last_steps`` note are path-scrubbed for a caller
-        other than the local operator."""
+        For a caller other than the local operator ``problems`` and each ``last_steps``
+        note are path-scrubbed, and the ``target`` of ``runtime`` is None."""
         from localm import updater_parts
         parts = await asyncio.to_thread(updater_parts.installed_parts, files="kept" if files else "known")
         fmt = _hs.path_formatter(request)
         parts["problems"] = [fmt(p) for p in parts["problems"]]
         for step in parts["last_steps"]:
             step["note"] = fmt(step["note"])
+        if not _hs.caller_is_operator(request):
+            parts["runtime"] = {**(parts.get("runtime") or {}), "target": None}
         return parts
 
     @app.post("/api/update/repair", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])

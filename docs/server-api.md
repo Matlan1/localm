@@ -1408,7 +1408,8 @@ earlier version, with the answers of `apply`. It returns `rolled_back` and `back
 and the backup is kept.
 
 `GET /api/update/parts` returns `app`, `install_record`, `install_record_matches`, `install_record_problem`, `deps_problems`,
-`runtime`, `components`, `problems`, `consistent` and `last_steps` (the results of the last day). `repair` returns `repaired` with
+`runtime`, `components`, `problems`, `consistent` and `last_steps` (the results of the last day). The `target` of `runtime` is
+the llama.cpp build this install is set to, and `null` for a key that is not the owner's. `repair` returns `repaired` with
 `notes` and `restarting`, or with `error`.
 
 ### Integrity
