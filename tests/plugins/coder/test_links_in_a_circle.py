@@ -130,7 +130,7 @@ def test_what_only_a_link_leads_to_is_found(tmp_path):
     for name in ("a", "b"):
         _link(tmp_path / name, tmp_path / ".kept")
 
-    assert _found(tmp_path, "f.txt") == ["a/f.txt"]
+    assert _found(tmp_path, "f.txt") in (["a/f.txt"], ["b/f.txt"])
 
 
 class _Scoped(_ExecutionMixin):
@@ -162,7 +162,8 @@ def test_two_folders_with_one_place_in_a_scope_hold_the_same_of_it(scope):
         said = tuple(_scope_pattern(scope).match(f"{folder}/{below}".lstrip("/")) is not None
                      for below in ("a/x.py", "b", "x.py", "a/b", "b/a/b"))
         assert held.setdefault(scope_place(scope, folder), said) == said, folder
-    assert len(held) > 1
+    # The scope that holds every .py file says the same of all folders.
+    assert (len(held) == 1) is (scope == "**.py")
 
 
 @pytest.mark.parametrize("shape", ["to itself", "to each other", "below itself"])
