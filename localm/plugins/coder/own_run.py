@@ -107,7 +107,8 @@ def put_back(name: Optional[str], root: Path) -> Iterator[list[str]]:
     tool, stuck, held = tool_named(name), [], {}
     for path in (root / file for file in tool.puts_back) if tool else ():
         with contextlib.suppress(OSError):       # one that cannot be read is left as it is
-            held[path] = (path.read_bytes(), path.stat()) if path.is_file() else None
+            if path.is_file() or not os.path.lexists(path):
+                held[path] = (path.read_bytes(), path.stat()) if path.is_file() else None
     try:
         yield stuck
     finally:
@@ -305,7 +306,7 @@ def places(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Iter
         full = next((full for full in (near_path(os.path.abspath(base / name)) for base in bases) if full.is_file()), None)
         rel = "" if full is None or not full.is_relative_to(top) else full.relative_to(top).as_posix()
         rel = rel if full or Path(name).is_absolute() else next((file for file in known if Path(file).name == Path(name).name), "")
-        if rel and not _SKIPPED_DIRS & set(Path(rel).parts[:-1]) and not any(map(languages.holds_packages, (top / rel).parents)) and (rel in changed or not _is_build_file(rel)):
+        if rel and not _SKIPPED_DIRS & set(Path(rel).parts[:-1]) and not any(languages.holds_packages(top / above) for above in Path(rel).parents[:-1]) and (rel in changed or not _is_build_file(rel)):
             found.add(rel)
     return found
 
@@ -375,7 +376,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
     CTest and Meson only a skipped test named for the file counts, of the others nothing does."""
     from .shown_tests import shown_tests
     from .testresults import RAN, SKIPPED, read_tests
-    if (entry := tool_named(tool)) and (entry.hides_passed or entry.by_path and len(files) == 1 and read_tests(tool, text)[0] == RAN):
+    if (entry := tool_named(tool)) and (entry.hides_passed or entry.by_path and entry.by_name and len(files) == 1 and read_tests(tool, text)[0] == RAN):
         return {}
     shown = shown_tests(text)
     passed, skipped = set(shown.passed), set(shown.skipped)
@@ -387,6 +388,8 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
             r"|not (?:built|run|available|supported))\b", line[:_LINE_MAX])]
         return {file: "nothing shows that it ran" for file in files if not any(_mentions(root, file, name) for name in passed)
                 and not any(map(_file_word(file).search, lines))}
+    if tool == "composer" and not passed:
+        return dict.fromkeys(files, "nothing shows that it ran")
     if entry and ".c" in entry.covers:
         return {file: SKIPPED for file in files if any(Path(file).stem in name for name in skipped)
                 and not any(Path(file).stem in name for name in passed)}
