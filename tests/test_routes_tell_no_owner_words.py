@@ -34,7 +34,7 @@ import localm
 import localm.cli.models  # noqa: F401
 import localm.model_manager  # noqa: F401
 import localm.plugins.coder.audit  # noqa: F401
-from localm import applaunch, audit, auth, config, runtime_location, scopes
+from localm import applaunch, audit, auth, config, runtime_location, scopes, updater_runtime
 from localm import model_source_credentials as credentials
 from localm.inference import embedder
 from localm.inference import http_server as hs
@@ -90,6 +90,10 @@ TTS = ("tts library", "tts wasm_paths")
 TTS_ROW = Row("The page loads the voice library and its WASM files from these paths, so a key "
               "with the tts scope is told them.", told=TTS)
 
+BUILD_ROW = Row("docs/server-api.md: '| `GET /api/runtime/check` | `config:read` | The installed "
+                "llama.cpp build, and whether another is available |', which names the build this "
+                "install is set to.", told=("setting llama_runtime_pin",), scope=scopes.CONFIG_READ)
+
 # What a key may be told on any route, if it holds the scope.
 ANYWHERE = (
     # docs/security.md:125 "| `models:read` | See the installed models |"
@@ -103,6 +107,8 @@ EXCEPTIONS: dict[tuple[str, str], Row] = {
         told=("other key name", "other key folder"), scope=scopes.KEYS_ADMIN),
     ("GET", "/api/tts/config"): TTS_ROW,
     ("PATCH", "/v1/config"): _needs(language="en"),
+    ("GET", "/api/runtime/check"): BUILD_ROW,
+    ("GET", "/api/update/parts"): BUILD_ROW,
     ("GET", "/api/coder/sessions/{session_id}/log"): Row(
         "localm/plugins/builtin/coder/plug.py:975-977: paths are whole for a session with "
         "shell rights.", told=("data folder",), scope=scopes.CODER_FULL),
@@ -357,7 +363,11 @@ def install(tmp_path, monkeypatch):
 
     # The launcher build and the runtime setup write into the install. The one is stood in
     # for, the other is pointed at the data folder.
-    monkeypatch.setattr(runtime_location, "runtime_lib_dir", lambda: home / "runtime" / "lib")
+    runtime_lib = home / "runtime" / "lib"
+    runtime_lib.mkdir(parents=True)
+    (runtime_lib / runtime_location.BACKEND_MARKER).write_text("cpu b1", encoding="utf-8")
+    monkeypatch.setattr(runtime_location, "runtime_lib_dir", lambda: runtime_lib)
+    monkeypatch.setattr(updater_runtime, "runtime_lib", lambda root: runtime_lib)
     # The routes take these two when the app is built.
     monkeypatch.setattr(hs, "_request_shutdown", lambda *a, **k: None)
     monkeypatch.setattr(hs, "_request_restart", lambda *a, **k: None)

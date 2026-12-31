@@ -201,13 +201,14 @@ _BUILT = re.compile(r"\.(?:o|obj|a|lib|so|dylib|dll|exe|pdb)$")
 
 def _without_picks(program: str, extra: str) -> str:
     """*extra*, options of a run of *program*, without the options and words that pick tests."""
+    from .tools.shell import extra_words, join_words
     kept, value, before = [], False, ""
-    for word in extra.split():
+    for word in extra_words(extra):
         picks = bool(_PICKS_BY_NAME.fullmatch(word.split("=")[0])) and (program, word) != ("meson", "-t") or narrows(
-            program, word if word.startswith("-") else f"{before} {word}")
+            program, join_words([word] if word.startswith("-") or not before else [before, word]))
         kept += [] if value or picks else [word]
         value, before = picks and word.startswith("-") and "=" not in word, word
-    return " ".join(kept)
+    return join_words(kept)
 
 
 def _said(name: str) -> str:

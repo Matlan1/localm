@@ -1790,6 +1790,9 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 `resume_checkpoint_id`, `custom_instructions`, `interactive_confirm` and `native_tools`. For another model server use `backend`
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
 
+With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
+a session that is open already keeps its model, and a key that may not switch models gets the loaded one.
+
 A `409` means the session is busy or closed, or loading the model needs your consent (`confirm_required`). To agree, send the
 request again with the field named under [Agree to a load](#agree-to-a-load).
 
@@ -1807,7 +1810,7 @@ routes take their values as a JSON body.
 | `GET /history`, `GET /history/{name}` | Saved logs |
 | `GET /episodes?cwd=PATH`, `GET /episodes/archive?cwd=PATH` | The lessons of a project, and the archived ones |
 | `POST /episodes/{id}/forget`, `.../restore` | Archives a lesson, or brings it back: `cwd` |
-| `POST /episodes/consolidate` | Lets the model merge related lessons: `cwd`. The old ones are archived. Needs the web page, like sessions. |
+| `POST /episodes/consolidate` | Lets the model merge related lessons: `cwd`, optional `model` (else the loaded one). The old ones are archived. Needs the web page, like sessions. |
 | `DELETE /episodes` | Deletes all lessons of a project, the archived and the unfinished ones too: `cwd` |
 
 What a `DELETE` route removed cannot be restored.

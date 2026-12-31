@@ -1356,6 +1356,49 @@ def test_a_session_started_with_a_chosen_model_is_pinned(tmp_path, monkeypatch):
         assert body["model"] == "chosen"
 
 
+def test_a_session_started_with_a_preferred_model_is_not_pinned(tmp_path, monkeypatch):
+    from localm.config import save_registry
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    save_registry({"preferred": {}, "other": {}})
+    with TestClient(app) as client:
+        r = client.post("/api/coder/sessions", headers=owner,
+                        json={"cwd": str(proj), "model": "preferred", "pin": False})
+        assert r.status_code == 200, r.text
+        info = r.json()
+        sess = app.state.coder_sessions.get(info["id"])
+        assert info["model"] == "preferred" and info["model_pinned"] is False
+        body = sess.agent.backend._body([{"role": "user", "content": "x"}], stream=False)
+        assert body["model"] == "preferred" and body["pin_model"] is False
+
+
+def test_a_preferred_model_leaves_a_session_that_is_open_as_it_is(tmp_path, monkeypatch):
+    from localm.config import save_registry
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    save_registry({"chosen": {}, "other": {}})
+    with TestClient(app) as client:
+        start = {"cwd": str(proj), "resume": True}
+        r = client.post("/api/coder/sessions", headers=owner, json={**start, "model": "chosen"})
+        assert r.status_code == 200, r.text
+        r = client.post("/api/coder/sessions", headers=owner,
+                        json={**start, "model": "other", "pin": False})
+        assert r.status_code == 200, r.text
+        assert len(app.state.coder_sessions.list(principal=None, is_owner=True)) == 1
+        assert r.json()["model"] == "chosen" and r.json()["model_pinned"] is True
+
+
+def test_a_key_that_may_not_switch_models_gets_the_active_one_for_a_preference(tmp_path, monkeypatch):
+    from localm.config import save_registry
+    app, proj, _headers = _owner(tmp_path, monkeypatch)
+    save_registry({"m": {}, "preferred": {}})
+    key = _scoped(app)
+    with TestClient(app) as client:
+        asked = {"cwd": str(proj), "model": "preferred"}
+        r = client.post("/api/coder/sessions", headers=key, json={**asked, "pin": False})
+        assert r.status_code == 200, r.text
+        assert r.json()["model"] == "m" and r.json()["model_pinned"] is False
+        assert client.post("/api/coder/sessions", headers=key, json=asked).status_code == 403
+
+
 def test_following_the_loaded_model_keeps_the_session_unpinned(tmp_path, monkeypatch):
     from localm.config import save_registry
     app, proj, owner = _owner(tmp_path, monkeypatch)

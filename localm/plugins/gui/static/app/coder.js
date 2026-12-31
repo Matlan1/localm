@@ -13,7 +13,7 @@ import { currentLanguage, hasKey, t, tn } from "./i18n.js";
 import { keepFolderAnswer, scheduleQuestion, showFolderAnswer } from "./schedule-answers.js";
 import { TOOLS, argRow, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords, warnStep } from "./coder-steps.js";
 import { emptyState, iconEl } from "./icons.js";
-import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
+import { confirmLoadLoop, confirmLoadText, isPeerSelected, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
 import { mayDo, pageText } from "./remedies.js";
 import { appendSearchOffer, openServicesWindow, searchTrouble, searchWordsLines } from "./search-services.js";
@@ -2170,6 +2170,12 @@ export async function startCoderSession(opts = {}) {
       body.model = model;
       startBtn.textContent = t("coder.setup.loadingModel", { model });
     }
+    // The server knows its own active model, not that another LocaLM answers with
+    // the one this tab chose.
+    if (!model && isPeerSelected() && $("setup-backend").value === "local") {
+      body.model = modelCache.active;
+      body.pin = false;
+    }
     const temp = $("setup-temperature").value.trim();
     if (temp !== "") body.temperature = Number(temp);
     // Blank = no seed at all (a fresh random one per run), which is NOT the same
@@ -3038,11 +3044,11 @@ export async function downloadCoderPatch() {
 /** POST/DELETE helper for the episode write routes. Every one of them is
  *  owner-only and state-changing, so they are unsafe methods carrying the cwd in
  *  the body rather than a URL a user could be walked into following. */
-async function episodeOp(method, path, cwd) {
+async function episodeOp(method, path, cwd, more = {}) {
   const r = await fetch(path, {
     method,
     headers: authHeaders(),
-    body: JSON.stringify({ cwd }),
+    body: JSON.stringify({ cwd, ...more }),
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || r.statusText);
@@ -3135,17 +3141,23 @@ export async function openEpisodesModal(view = "live") {
       const cons = el("button", "btn-secondary", t("coder.episodes.consolidateBtn"));
       cons.title = t("coder.episodes.consolidateTitle");
       cons.onclick = async () => {
+        if (refuseWithoutModel({ waits: false })) return;
         cons.disabled = true;
         try {
-          const rep = await episodeOp("POST", "/api/coder/episodes/consolidate", cwd);
+          const rep = await episodeOp("POST", "/api/coder/episodes/consolidate", cwd,
+            isPeerSelected() ? { model: modelCache.active } : {});
           if (!rep.groups) toast(t("coder.episodes.nothingToConsolidate"));
           else {
             toast(t("coder.episodes.consolidated",
               { groups: rep.groups, replaced: rep.replaced, merged: rep.merged, archived: rep.archived }));
             // A group the model returned nothing usable for is COUNTED, not
             // hidden - it was left untouched rather than dropped.
-            if (rep.skipped) {
-              toast(t("coder.episodes.skipped", { skipped: rep.skipped }), true);
+            const unanswered = rep.unanswered || 0;
+            if (unanswered) {
+              toast(t("coder.episodes.unanswered", { skipped: unanswered, reason: pageText(rep.reason) }), true);
+            }
+            if (rep.skipped > unanswered) {
+              toast(t("coder.episodes.skipped", { skipped: rep.skipped - unanswered }), true);
             }
           }
           if (rep.warning) toast(rep.warning, true);

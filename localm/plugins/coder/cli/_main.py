@@ -970,9 +970,13 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
     click.echo("Consolidated %d group(s): %d lesson(s) merged into %d, %d archived "
                "(restore any with --restore-episode)."
                % (rep["groups"], rep["replaced"], rep["merged"], rep["archived"]))
-    if rep.get("skipped"):
+    unanswered = rep.get("unanswered", 0)
+    if unanswered:
+        _safe_echo("%d group(s) left untouched (the model did not answer: %s)."
+                   % (unanswered, rep["reason"]))
+    if rep.get("skipped", 0) > unanswered:
         click.echo("%d group(s) left untouched (no usable merge)."
-                   % rep["skipped"])
+                   % (rep["skipped"] - unanswered))
 
 
 def _detect_verify(work_dir: Path, language_context=None):

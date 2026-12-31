@@ -419,6 +419,25 @@ def test_consolidate_backend_uses_the_persisted_owner_key(tmp_path, monkeypatch)
     assert captured.get("api_key") == "file-key-persisted"
 
 
+@pytest.mark.parametrize("named, asked", [({"model": "elsewhere"}, "elsewhere"), ({}, "in-use"),
+                                          ({"model": ""}, "in-use")])
+def test_consolidate_asks_the_named_model_else_the_one_in_use(tmp_path, monkeypatch, named, asked):
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    import localm.plugins.coder.backends.http as _http
+    from localm.plugins.coder import episodes as _eps
+    seen = []
+    monkeypatch.setattr(_http.HTTPBackend, "chat",
+                        lambda self, messages, **kw: seen.append(self._model) or "")
+    monkeypatch.setattr(_eps, "consolidate",
+                        lambda store, complete: complete("merge these") or {"groups": 0})
+    with TestClient(app) as client:
+        app.state.active_model = lambda: "in-use"
+        r = client.post("/api/coder/episodes/consolidate", headers=owner,
+                        json={"cwd": str(proj), **named})
+        assert r.status_code == 200, r.text
+    assert seen == [asked]
+
+
 def test_consolidate_needs_the_gui_server(tmp_path, monkeypatch):
     """It takes a model turn, so without the shared services there is nothing to
     ask - said plainly rather than answered with an empty report."""
