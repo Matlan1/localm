@@ -407,7 +407,7 @@ def test_strings_of_macros_beside_a_macro_include_do_not_stop_the_check(tmp_path
 def test_ordinary_strings_of_macros_are_not_taken_for_files(tmp_path, monkeypatch):
     (tmp_path / "near.h").write_text('#define LOG "NUL"\n#define FMT "z: %d"\n#define WHERE "see http://x/y.h"\n', encoding="utf-8")
     (tmp_path / "broken.txt").write_text('R"(', encoding="utf-8")
-    (tmp_path / "table.dat").write_bytes(b'#include "//host/share/x.h"\n' + b"0" * versioncheck._MACRO_FILE_BYTES)
+    (tmp_path / "table.dat").write_bytes(b'#include "//host/share/x.h"\n' + b"0" * 2_100_000)
     source = ('#define H "near.h"\n#include H\n#define NOTE "broken.txt"\n#define DATA "table.dat"\n'
               '#define DIR C:\\\\Windows\\\\x\n#include CONFIG\n')
     asked = []
@@ -419,7 +419,7 @@ def test_ordinary_strings_of_macros_are_not_taken_for_files(tmp_path, monkeypatc
 
 
 def test_a_header_that_a_macro_names_is_read_whatever_its_size(tmp_path):
-    (tmp_path / "big.h").write_bytes(b'#include "//host/share/x.h"\n' + b"//" + b"0" * versioncheck._MACRO_FILE_BYTES)
+    (tmp_path / "big.h").write_bytes(b'#include "//host/share/x.h"\n' + b"//" + b"0" * 2_100_000)
 
     assert versioncheck._shares_reached(['#define H "big.h"\n#include H\n'], tmp_path, [], tmp_path, True)
 
@@ -431,3 +431,18 @@ def test_an_unclosed_literal_is_read_once():
     assert versioncheck._included(line, True) is not None
 
     assert time.perf_counter() - began < 5
+
+
+@pytest.mark.parametrize("name, value", [("noext", '"noext"'), ("leak.dat", '"leak.dat"'), ("impl.c", '"impl.c"'),
+                                         ("leak.txt", "<leak.txt>")])
+def test_whatever_a_macro_include_names_is_followed(tmp_path, name, value):
+    (tmp_path / name).write_bytes(b'#include "//host/share/x.h"\n//' + b"0" * 2_100_000)
+    source = f"#define A B\n#define B {value}\n#include A\n"
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True)
+
+
+def test_a_header_a_macro_names_whose_content_cannot_be_told_stops_the_check(tmp_path):
+    (tmp_path / "leaky.h").write_text('_Pragma("GCC dependency \\"//host/share/x\\"")\n', encoding="utf-8")
+
+    assert versioncheck._shares_reached(['#define H "leaky.h"\n#include H\n'], tmp_path, [], tmp_path, True) is None

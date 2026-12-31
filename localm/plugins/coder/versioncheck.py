@@ -36,8 +36,6 @@ from localm import cmdline
 from localm.config import user_command_env
 from localm.debuglog import logger
 
-from localm.pathsafe import is_windows_device_name
-
 from .data_guard import _is_link, allowed_shares, follow_links, local_path, share_of
 from .toolchains import LanguageContext
 
@@ -385,11 +383,10 @@ _NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
 _BARE_SHARE = re.compile(r'(?<![\\/:\w])\\\\[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
 # A string or character literal; one that is not closed reaches to the end of the line.
 _LITERAL = re.compile(r""""(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?""")
-# What a macro's string must look like to be taken for a file: an extension or a folder.
-_FILE_LIKE = re.compile(r"\.[A-Za-z][\w+]{0,7}$|[\\/]")
-_HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".inl", ".ipp", ".tcc", ".tpp")
-# A file that only a macro's string names is read up to this size, a header of any size.
-_MACRO_FILE_BYTES = 2_000_000
+# What an argument or a bare value must look like to be taken for a file: an extension or a folder.
+_FILE_LIKE = re.compile(r"[^\s\"'<>|?*]*?(?:\.[A-Za-z][\w+]{0,7}|[\\/][^\s\"'<>|?*]+)")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+_DEFINE = re.compile(r"(\w+)(?:\([^)]*\))?\s*(.*)")
 _INCLUDE_WORDS = ("include", "include_next", "import", "embed")
 
 
@@ -425,24 +422,13 @@ def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
     return [*done, line]
 
 
-def _may_name_a_file(name: str) -> bool:
-    """Whether the string *name* of a macro can be the name of a file that an
-    include takes from it: no share, no device, no character a Windows file
-    name cannot hold, and with an extension or a folder."""
-    if not name or len(name) > 260 or re.match(r"[ \t]*[\\/]{2}", name):
-        return False
-    if re.search(r'[<>"|?*%\x00-\x1f]', name) or ":" in name and not re.match(r"[A-Za-z]:[\\/][^:]*$", name):
-        return False
-    return not is_windows_device_name(os.path.basename(name)) and bool(_FILE_LIKE.search(name))
-
-
-def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], set[str], bool]]:
-    """``(files, shares, macro_files, by_macro)``: the files *text* has a compiler open or
-    look for, the network shares its directives name, as ``\\\\server\\share``, the file
-    names a macro could give an include (those quoted or in angle brackets in a
-    ``#define``, and the arguments of a macro that an include calls), and whether an
-    include in *text* is named by a macro. None when the files cannot be told from the
-    text."""
+def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[str, tuple[set[str], set[str]]],
+                                                    Optional[tuple[set[str], set[str]]]]]:
+    """``(files, shares, defines, by_macro)``: the files *text* has a compiler open or look for, the
+    network shares its directives name, as ``\\\\server\\share``, for each macro it defines the file
+    names and the identifiers in its value, and, when an include in *text* is named by a macro, the
+    identifiers on such lines and the file-like arguments there (else None). None when the files
+    cannot be told from the text."""
     lines = _code_lines(text, cpp)
     if lines is None:
         return None
@@ -450,8 +436,8 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], set[s
         return None
     names: list[str] = []
     shares: set[str] = set()
-    macro_files: set[str] = set()
-    by_macro = False
+    defines: dict[str, tuple[set[str], set[str]]] = {}
+    by_macro: Optional[tuple[set[str], set[str]]] = None
     for line in lines:
         directive = _DIRECTIVE.match(line)
         if directive is None:
@@ -461,11 +447,18 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], set[s
         if word == "define" or word in _INCLUDE_WORDS:
             here |= {share_of(named) for named in _BARE_SHARE.findall(_LITERAL.sub(" ", rest))}
         shares |= here
-        if word == "define":
-            macro_files.update(quoted or angled for quoted, angled in _FILE_NAME.findall(rest))
+        if word == "define" and (defined := _DEFINE.match(rest)):
+            name, value = defined.group(1), defined.group(2).strip()
+            files, idents = defines.setdefault(name, (set(), set()))
+            files.update(quoted or angled for quoted, angled in _FILE_NAME.findall(value))
+            if _FILE_LIKE.fullmatch(value):
+                files.add(value)
+            idents.update(_IDENTIFIER.findall(_LITERAL.sub(" ", value)))
         if word in _INCLUDE_WORDS and rest and not _FILE_NAME.match(rest):
-            by_macro = True
-            macro_files.update(one.strip() for one in re.findall(r"\(([^()\"<>]+)\)", rest))
+            by_macro = by_macro or (set(), set())
+            by_macro[0].update(_IDENTIFIER.findall(rest))
+            by_macro[1].update(one.strip() for one in re.findall(r"\(([^()\"<>]+)\)", rest)
+                               if _FILE_LIKE.fullmatch(one.strip()))
         asked = [rest] if word in _INCLUDE_WORDS else _HAS_FILE.findall(rest)
         if word == "pragma" and "dependency" in rest:
             asked = [rest.split("dependency", 1)[1].strip()]
@@ -477,7 +470,7 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], set[s
             if re.match(r"[ \t]*[\\/]{2}", named) and not here:
                 return None
             names.append(named)
-    return names, shares, {one for one in macro_files if _may_name_a_file(one)}, by_macro
+    return names, shares, defines, by_macro
 
 
 def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: Path, cpp: bool,
@@ -486,28 +479,41 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
     *includes* would open a path on, as ``\\\\server\\share``: those named in a text or in a file
     it includes from these folders, and those such a file leads to as a link. A share in
     *allowed* (lower case) is followed and not returned. None when what is opened cannot be told."""
-    # (text, its folder, whether the compiler reads it: not only a string of a macro names it)
-    pending = [(text, folder, True) for text in texts]
+    pending = [(text, folder) for text in texts]
     seen: set[str] = set()
     found: set[str] = set()
-    macro_files: set[str] = set()
-    by_macro: set[Path] = set()         # folders of the files with an include a macro names
+    defines: dict[str, tuple[set[str], set[str]]] = {}
+    named: set[str] = set()             # identifiers on the include lines a macro names
+    arguments: set[str] = set()
+    by_macro: set[Path] = set()         # folders of the files with such a line
     while pending:
-        source, here, sure = pending.pop()
+        source, here = pending.pop()
         said = _included(source, cpp)
         if said is None:
-            if sure:
-                return None
-            continue
+            return None
         names, shares, more, macro = said
         found |= shares
-        macro_files |= more
+        for name, (files, idents) in more.items():
+            known = defines.setdefault(name, (set(), set()))
+            known[0].update(files)
+            known[1].update(idents)
         if macro:
             by_macro.add(here)
-        targets = [(os.path.join(base, name), sure) for name in names for base in (here, *includes)]
+            named |= macro[0]
+            arguments |= macro[1]
+        targets = [(os.path.join(base, name), True) for name in names for base in (here, *includes)]
         if not pending and by_macro:
-            # What a macro may name is looked for from every file that includes by one.
-            targets += [(os.path.join(base, name), False) for name in macro_files for base in (*by_macro, *includes)]
+            # What a macro include names, through the macros it goes by, is looked for from every
+            # file that includes by one.
+            followed: set[str] = set()
+            queue = list(named)
+            while queue:
+                if (name := queue.pop()) not in followed:
+                    followed.add(name)
+                    queue += defines.get(name, ((), ()))[1]
+            files = arguments.union(*(defines[name][0] for name in followed if name in defines))
+            targets += [(os.path.join(base, name), False) for name in files
+                        if name and not re.match(r"[ \t]*[\\/]{2}", name) for base in (*by_macro, *includes)]
         for target, included in targets:
             if target in seen:
                 continue
@@ -521,10 +527,9 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
                     return None
                 continue
             try:
-                if os.path.isfile(real) and (included or real.lower().endswith(_HEADER_SUFFIXES)
-                                             or os.path.getsize(real) <= _MACRO_FILE_BYTES):
+                if os.path.isfile(real):
                     pending.append((Path(real).read_text(encoding="utf-8-sig", errors="replace"),
-                                    Path(real).parent, included))
+                                    Path(real).parent))
             except (OSError, ValueError) as e:
                 # The compiler cannot read it either.
                 logger.debug("version check: %s is not readable (%s)", real, e)
