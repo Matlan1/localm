@@ -86,7 +86,8 @@ dependencies = [
     # Built-in TLS (NET-1): localm mints a local CA + leaf cert so a network
     # bind serves HTTPS out of the box. Core, not an extra - encryption on an
     # exposed bind must never be opt-in. See localm/tls.py and docs/tls.md.
-    "cryptography>=50.0.1",
+    "cryptography>=50.0.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "cryptography>=48.0.1,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     # QR codes: the companion pairing flow renders a key QR server-side and the
     # GUI/CLI print LAN-URL QRs. Core so phone pairing works out of the box.
     "qrcode>=8.2",
@@ -214,7 +215,7 @@ gpu = [
     # inside the range the capped transformers requires (5.27: >=0.23.1,<0.24); faster-whisper
     # takes no 1.x either.
     "tokenizers==0.23.3",
-    "accelerate>=1.15.0",
+    "accelerate>=1.15.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # hf.py's _cpu_budget() imports psutil directly to build the "cpu" entry of
     # max_memory (REG-528: without that entry the overflow maps to "disk", which
     # needs an offload_folder and errors without one). accelerate happens to depend
@@ -222,7 +223,7 @@ gpu = [
     # declare what we actually import so an accelerate change cannot break it.
     "psutil>=7.2.2",
     "num2words>=0.5.14",
-    "compressed-tensors>=0.15.0",
+    "compressed-tensors>=0.15.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # Packages the tokenizers and bundled modeling code of the most downloaded
     # transformers repos import (scripts/hf_remote_code_census.py). A marker leaves a
     # package out on each platform PyPI has no wheel of it for, the platforms
@@ -233,7 +234,7 @@ gpu = [
     "sentencepiece>=0.2.2",
     "protobuf>=7.36.2",
     "einops>=0.8.2",
-    "peft>=0.21.2",
+    "peft>=0.21.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # Their binary parts (torchvision, torchaudio) must match the installed torch, which is
     # only pinned here on Windows (the AMD build); on other platforms the user's torch is
     # chosen by setup, so these are left out of [hf]. See test_torch_coupled_packages_stay_out_of_hf.
@@ -258,7 +259,7 @@ gpu = [
     "x-transformers>=2.31.11; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "nltk>=3.10.4",
     "g2p-en>=2.1.0",
-    "lightning>=2.6.6",
+    "lightning>=2.6.6; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "ftfy>=6.3.1",
     "icecream>=2.2.0",
     "av>=19.0.2",
@@ -279,10 +280,10 @@ gpu = [
 hf = [
     "transformers[kernels]>=5.27.1,<5.28.0",
     "tokenizers==0.23.3",
-    "accelerate>=1.15.0",
+    "accelerate>=1.15.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "psutil>=7.2.2",
     "num2words>=0.5.14",
-    "compressed-tensors>=0.15.0",
+    "compressed-tensors>=0.15.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # Packages the tokenizers and bundled modeling code of the most downloaded
     # transformers repos import (scripts/hf_remote_code_census.py). A marker leaves a
     # package out on each platform PyPI has no wheel of it for, the platforms
@@ -293,7 +294,7 @@ hf = [
     "sentencepiece>=0.2.2",
     "protobuf>=7.36.2",
     "einops>=0.8.2",
-    "peft>=0.21.2",
+    "peft>=0.21.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "librosa>=0.11.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
     "addict>=2.4.0",
     "easydict>=1.13",
@@ -313,7 +314,7 @@ hf = [
     "x-transformers>=2.31.11; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "nltk>=3.10.4",
     "g2p-en>=2.1.0",
-    "lightning>=2.6.6",
+    "lightning>=2.6.6; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "ftfy>=6.3.1",
     "icecream>=2.2.0",
     "av>=19.0.2",
@@ -335,6 +336,7 @@ rag = [
 # Install with:  pip install "localm[voice]"
 voice = [
     "faster-whisper>=1.2.1",
+    "onnxruntime>=1.23.2,<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "av>=12",
 ]
 # Live hardware monitor in the GUI status bar (CPU % + RAM). VRAM and NVIDIA
@@ -356,7 +358,7 @@ monitor = [
 # which the native FP8 path imports; grammar masking does not use it.
 # Install with:  uv pip install -e ".[gpu,grammar]"  (from a source checkout)
 grammar = [
-    "xgrammar>=0.2.2",
+    "xgrammar>=0.2.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     # xgrammar 0.2.6+ cannot load its native bindings with apache-tvm-ffi older
     # than 0.1.13. See test_grammar_extra_pairs_xgrammar_with_a_loadable_tvm_ffi.
     "apache-tvm-ffi>=0.1.13",

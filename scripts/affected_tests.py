@@ -558,6 +558,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_update_steps_run.py": "starts the app of the checkout and asks it for its version",
     "tests/test_update_old_clients.py": "starts the app of the checkout and asks it for its version",
     "tests/test_uv_tool.py": "reads the uv pin file",
+    "tests/test_uv_lock_platform_forks.py": "reads uv.lock and named pages of the docs",
     "tests/test_shell_entrypoints_executable.py": "reads the index mode of a fixed list of files",
     "tests/test_llama_pin_constant_and_currency.py": "names check_llama_abi.py as a workflow step without running it",
 }

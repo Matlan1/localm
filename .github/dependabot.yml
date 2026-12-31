@@ -28,10 +28,12 @@ updates:
         patterns:
           - "*"
         exclude-patterns:
+          - "cryptography"
           - "diffusers"
           - "huggingface-hub"
           - "mkdocs"
           - "mkdocs-material"
+          - "onnxruntime"
           - "playwright"
           - "py3langid"
           - "pyflakes"

@@ -49,6 +49,9 @@ jobs:
           # Only a dependency that ships to users blocks the merge. A dev-only
           # advisory is reported in the job summary without failing the build.
           fail-on-scopes: runtime
+          # The three advisories of cryptography 48.0.1, the version Intel Macs get.
+          # tests/test_uv_lock_platform_forks.py refuses it for every other system.
+          allow-ghsas: GHSA-g6cj-pr64-35w5, GHSA-jwv3-5hgf-82ww, GHSA-m2h6-j472-rp4c
           # Off deliberately. With no allow-list or deny-list configured, the
           # only thing the license check can do here is fail a build when a
           # dependency reports a license string that is not valid SPDX, which
