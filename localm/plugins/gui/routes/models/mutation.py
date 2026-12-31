@@ -175,8 +175,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
     @app.post("/api/models/convert", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_convert(req: ModelConvertRequest, request: Request):
         """Convert a model whose weight types llama.cpp cannot read, as a job:
-        ``mode`` ``copy`` writes and registers a converted copy beside the model
-        file, ``in_place`` replaces the file. The job's last progress event has
+        ``mode`` ``copy`` writes a converted copy into localm's models folder and
+        registers it, ``in_place`` replaces the file. The job's last progress event has
         phase ``done`` and the ``name`` of the model that can be loaded. 409
         when the model needs no conversion or a conversion is running."""
         from localm.model_manager import _entry_path, gguf_repack

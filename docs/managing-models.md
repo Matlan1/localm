@@ -274,7 +274,8 @@ it by itself.
 A GGUF model that reads pictures needs a second file, the projector. Its name usually contains `mmproj`.
 
 `localm pull` downloads it along with the model if it is in the same repository. It does not do this if you ask for a certain
-`@REVISION`. If the file is somewhere else, name it:
+`@REVISION`. When LocaLM later fetches the missing file for a model that lies outside its models folder, it saves it in the
+models folder, not beside the model. If the file is somewhere else, name it:
 
 ```bash
 localm pull OWNER/REPO:MODEL.gguf --mmproj OWNER/OTHER-REPO:MMPROJ.gguf
@@ -341,7 +342,7 @@ localm convert MODEL --copy
 localm convert MODEL --in-place
 ```
 
-`--copy` writes a second file and adds it to the list. `--in-place` replaces your file after the new one is written and checked. Both
+`--copy` writes a second file into LocaLM's models folder and adds it to the list. `--in-place` replaces your file after the new one is written and checked. Both
 need free disk space for a second copy of the model. On the page, press **Convert** on the model's row.
 [More about these formats](models.md#weight-formats-llamacpp-cannot-read).
 

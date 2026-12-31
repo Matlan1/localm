@@ -468,6 +468,10 @@ def test_scan_command_exits_1_on_a_finding_and_sanitizes_on_request(tmp_path, mo
     from localm import cli as _cli
     from tests.conftest import make_console_wide_and_plain
     make_console_wide_and_plain(monkeypatch)
+    import localm.model_manager as mm
+    models = tmp_path / "data" / "models"
+    models.mkdir(parents=True)
+    monkeypatch.setattr(mm, "MODELS_DIR", models)
     p = write_gguf(tmp_path / "s.gguf", basic_tensors(), template=REPLY_PREFIX_ATTACK,
                    trailing=b"MZ" + b"\x03" * 500)
     _register("s", p)
@@ -475,10 +479,11 @@ def test_scan_command_exits_1_on_a_finding_and_sanitizes_on_request(tmp_path, mo
     res = runner.invoke(_cli.main, ["scan", "s"])
     assert res.exit_code == 1
     res = runner.invoke(_cli.main, ["scan", "s", "--sanitize"])
-    assert res.exit_code == 1 and not (tmp_path / "s.sanitized.gguf").exists()
+    assert res.exit_code == 1 and not list(models.iterdir())
     res = runner.invoke(_cli.main, ["scan", "s", "--sanitize", "--drop-chat-template"])
-    assert (tmp_path / "s.sanitized.gguf").is_file(), res.output
-    assert scan_gguf(tmp_path / "s.sanitized.gguf").verdict == "clean"
+    assert (models / "s.sanitized.gguf").is_file(), res.output
+    assert not (tmp_path / "s.sanitized.gguf").exists()
+    assert scan_gguf(models / "s.sanitized.gguf").verdict == "clean"
     assert p.read_bytes().endswith(b"\x03" * 500)
 
 
@@ -906,7 +911,7 @@ def test_the_sanitizer_refuses_a_file_with_an_unusable_alignment(tmp_path):
     dst = tmp_path / "al-clean.gguf"
     with pytest.raises(ValueError, match="general.alignment") as caught:
         write_gguf_sanitized(src, dst, chat_template=None, replace_template=False)
-    assert not dst.exists() and not (tmp_path / "al-clean.gguf.partial").exists(), caught.value
+    assert not dst.exists() and not list(tmp_path.glob("*.partial")), caught.value
 
 
 def test_a_tensor_that_cannot_be_sized_is_named_as_such(tmp_path):

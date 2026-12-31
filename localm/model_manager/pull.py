@@ -2267,7 +2267,8 @@ def _repoint_unrecorded_projector(model_path: Path, plain: Path, fetched: Path) 
 
 
 def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
-                             speech: bool = False, wait: bool = True) -> Optional[Path]:
+                             speech: bool = False, wait: bool = True,
+                             model_path: "Path | None" = None) -> Optional[Path]:
     """Auto-attach companion: look for a vision projector shipped in the SAME
     HF repo as *filename* and fetch it too.
 
@@ -2277,7 +2278,10 @@ def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
     when the listing WAS read, *filename* looks like a vision-language release
     by name, and no usable projector is among the files.
 
-    *wait* is passed to :func:`_fetch_projector`.
+    *wait* is passed to :func:`_fetch_projector`. *model_path* is the model's file when it
+    does not lie in *base_dir*: a projector beside it that today's reuse rule takes
+    (:func:`_mmproj_download_dest`) is used where it is, else the projector is downloaded
+    into *base_dir*.
     """
     # repo_id/filename/candidate/e all come from a REMOTE repo and none is
     # charset-restricted, so all are escaped. `candidate` sits directly inside
@@ -2299,9 +2303,15 @@ def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
             )
         return None
 
+    model = model_path if model_path is not None else base_dir / filename
     try:
-        dest = _fetch_projector(repo_id, candidate, base_dir, base_dir / filename,
-                                f"Pulling projector (mmproj): {escape(candidate)}", wait)
+        dest = None
+        if model_path is not None:
+            found, there = _mmproj_download_dest(model_path.parent, candidate, repo_id, model_path)
+            dest = found if there else None
+        if dest is None:
+            dest = _fetch_projector(repo_id, candidate, base_dir, model,
+                                    f"Pulling projector (mmproj): {escape(candidate)}", wait)
     except Exception as e:
         console.print(
             f"[yellow]Found a vision projector ({escape(candidate)}) in "
@@ -2326,7 +2336,7 @@ def _maybe_fetch_repo_mmproj(repo_id: str, filename: str, base_dir: Path, *,
             "projector (GGUF metadata check failed) - not attaching it.[/yellow]"
         )
         return None
-    _repoint_unrecorded_projector(base_dir / filename, base_dir / candidate, dest)
+    _repoint_unrecorded_projector(model, base_dir / candidate, dest)
     return dest
 
 
@@ -2360,6 +2370,10 @@ def backfill_mmproj_for_entry(entry: dict, path: Path) -> Optional[Path]:
     an existing registry entry gets the same auto-attach and hard-verify
     treatment. The model itself is not re-downloaded.
 
+    The projector goes where localm may write for the model (``registry.writable_folder``):
+    the model's folder, or a folder for the repository in localm's models folder, unless
+    the one beside the model is that projector already.
+
     Returns the fetched and verified projector Path for the caller to record,
     or None when *entry* is not a candidate, is blocked by policy, or nothing
     was found. NEVER RAISES, matching ``_maybe_fetch_repo_mmproj``'s contract,
@@ -2383,9 +2397,14 @@ def backfill_mmproj_for_entry(entry: dict, path: Path) -> Optional[Path]:
     if not repo_id:
         return None
     from localm.model_manager.gguf import gguf_architecture, gguf_is_tts_architecture
-    return _maybe_fetch_repo_mmproj(
-        repo_id, path.name, path.parent,
-        speech=gguf_is_tts_architecture(gguf_architecture(path)), wait=False)
+    from localm.model_manager.registry import writable_folder
+    speech = gguf_is_tts_architecture(gguf_architecture(path))
+    folder = writable_folder(path)
+    if folder == path.parent:
+        return _maybe_fetch_repo_mmproj(repo_id, path.name, folder, speech=speech, wait=False)
+    _mm.ensure_dirs()
+    return _maybe_fetch_repo_mmproj(repo_id, path.name, repo_folder_dir(folder, repo_id, ""),
+                                    speech=speech, wait=False, model_path=path)
 
 
 def _fetch_explicit_mmproj(mmproj_spec: str, base_dir: Path,

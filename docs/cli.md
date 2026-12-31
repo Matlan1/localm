@@ -498,7 +498,7 @@ localm scan MODEL --sanitize
 | `-v`, `--verbose` | Lists every check |
 | `--json` | Prints the result as JSON |
 | `--keep-anyway` | Accepts the findings of this model until its file changes |
-| `--sanitize` | Writes a cleaned copy beside a single-file GGUF, as `NAME.sanitized.gguf` |
+| `--sanitize` | Writes a cleaned copy of a single-file GGUF as `NAME.sanitized.gguf` into LocaLM's models folder and adds it to the list |
 | `--chat-template-file FILE` | With `--sanitize`: puts this chat template into the copy |
 | `--drop-chat-template` | With `--sanitize`: leaves the chat template out of the copy |
 
@@ -516,7 +516,7 @@ localm convert MODEL --copy
 
 | Option | What it does | Default |
 |---|---|---|
-| `--copy` | Writes a second file and adds it to the list | asks |
+| `--copy` | Writes a second file into LocaLM's models folder and adds it to the list | asks |
 | `--in-place` | Replaces the file | asks |
 
 ### localm install-packages

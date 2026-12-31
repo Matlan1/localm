@@ -2286,7 +2286,7 @@ export const I18N_EN = {
   "models.convert.inPlace": "Replace the file",
   "models.convert.copy": "Make a converted copy",
   "models.convert.title": "Convert {model}?",
-  "models.convert.hint": "llama.cpp cannot read this model's weight format. Convert it to load it: either write a converted copy beside the file, or replace the file. The weights keep their exact values.",
+  "models.convert.hint": "llama.cpp cannot read this model's weight format. Convert it to load it: either write a converted copy into LocaLM's models folder, or replace the file. The weights keep their exact values.",
   "models.convert.progress": "Converting {pct}%",
   "models.convert.failed": "The model was not converted.",
   "models.integrity.keepMessage": "The model stays registered and usable as it is, and these findings are no longer flagged until the file changes. Do not run any command the model suggests.",

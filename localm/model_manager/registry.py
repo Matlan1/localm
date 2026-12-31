@@ -3487,16 +3487,19 @@ def sync_models_dir(prune: Optional[bool] = None, *,
 
 def _backfill_projector(name: str, entry: dict, path: Path) -> bool:
     """Fetch the projector *entry* (registered as *name*, its file *path*) lacks
-    and record it. True only when one was attached. Runs without the registry
-    lock; the registry is updated only once the file is there."""
-    from localm.model_manager.pull import backfill_mmproj_for_entry
+    and record it, also on the copies made of that file that have none. True only when
+    one was attached. Runs without the registry lock; the registry is updated only once
+    the file is there."""
+    from localm.model_manager.pull import backfill_mmproj_for_entry, repo_folder_dir
     found = backfill_mmproj_for_entry(entry, path)
     if found is None:
         return False
     # Re-verified where the HF-repo-derived path is written into the registry:
     # resolve-then-compare, as in is_owned_model_path.
     resolved = found.resolve()
-    if resolved.parent != path.resolve().parent:
+    repo_id = str(entry.get("source", ""))[len("hf:"):]
+    if resolved.parent not in (path.resolve().parent,
+                               repo_folder_dir(_mm.MODELS_DIR, repo_id, "").resolve()):
         return False
     attached = False
 
@@ -3507,6 +3510,12 @@ def _backfill_projector(name: str, entry: dict, path: Path) -> bool:
                 and not current.get("mmproj")):
             current["mmproj"] = str(resolved)
             attached = True
+            made_from = str(logical_model_path(path))
+            for copy in reg.values():
+                if (isinstance(copy, dict) and copy.get("copy_of") == made_from
+                        and not copy.get("mmproj")
+                        and copy.get("model_type") in _PROJECTOR_TYPES):
+                    copy["mmproj"] = str(resolved)
     _mm.update_registry(_attach)
     return attached
 
@@ -5082,6 +5091,12 @@ def is_shared_model_path(path) -> bool:
 def may_delete(path) -> bool:
     """Whether localm may delete, rewrite or replace the model at *path* unasked."""
     return is_owned_model_path(path) and not is_shared_model_path(path)
+
+
+def writable_folder(path) -> Path:
+    """The folder localm writes a file of its own for the model at *path* into: the model's
+    folder when the model is localm's (:func:`may_delete`), else localm's models folder."""
+    return Path(path).parent if may_delete(path) else _mm.MODELS_DIR
 
 
 def _may_go(path, delete_file: Optional[bool]) -> bool:
