@@ -103,7 +103,7 @@ Its coding sessions, open answers and running jobs end. After a revoke or an exp
 scheduled jobs are skipped. A key that lost a right can start new work with the rights it still has. **Block chat** alone ends only
 a chat job of that key that is running.
 
-These run to their end: an update of llama.cpp or ComfyUI, the setup for a new graphics card, the removal of a model or of the managed ComfyUI, and the
+These run to their end: an update of llama.cpp or ComfyUI, the setup for a new graphics card, the removal of a model, and the
 download of the embedding or speech model.
 
 ### Browser login
