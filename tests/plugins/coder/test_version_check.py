@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -401,3 +402,32 @@ def test_strings_of_macros_beside_a_macro_include_do_not_stop_the_check(tmp_path
               '#define ASK "\\\\\\\\host\\\\share is typed like this"\n#define CONFIG_H <cfg/absent.h>\n#include CONFIG_H\n')
 
     assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+
+
+def test_ordinary_strings_of_macros_are_not_taken_for_files(tmp_path, monkeypatch):
+    (tmp_path / "near.h").write_text('#define LOG "NUL"\n#define FMT "z: %d"\n#define WHERE "see http://x/y.h"\n', encoding="utf-8")
+    (tmp_path / "broken.txt").write_text('R"(', encoding="utf-8")
+    (tmp_path / "table.dat").write_bytes(b'#include "//host/share/x.h"\n' + b"0" * versioncheck._MACRO_FILE_BYTES)
+    source = ('#define H "near.h"\n#include H\n#define NOTE "broken.txt"\n#define DATA "table.dat"\n'
+              '#define DIR C:\\\\Windows\\\\x\n#include CONFIG\n')
+    asked = []
+    followed = versioncheck.follow_links
+    monkeypatch.setattr(versioncheck, "follow_links", lambda path, *rest: asked.append(os.path.basename(path)) or followed(path, *rest))
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+    assert not {"NUL", "z: %d"} & set(asked)
+
+
+def test_a_header_that_a_macro_names_is_read_whatever_its_size(tmp_path):
+    (tmp_path / "big.h").write_bytes(b'#include "//host/share/x.h"\n' + b"//" + b"0" * versioncheck._MACRO_FILE_BYTES)
+
+    assert versioncheck._shares_reached(['#define H "big.h"\n#include H\n'], tmp_path, [], tmp_path, True)
+
+
+def test_an_unclosed_literal_is_read_once():
+    line = '#define X "' + '\\"' * 40_000 + "\n"
+    began = time.perf_counter()
+
+    assert versioncheck._included(line, True) is not None
+
+    assert time.perf_counter() - began < 5
