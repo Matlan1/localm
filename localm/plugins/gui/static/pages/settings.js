@@ -2345,8 +2345,9 @@ export function settingsSectionEdits(secId, within) {
 /** Save the controls of section *secId* (only those inside *within*, when
  *  given) whose value differs from the value they show as saved. Returns true
  *  when the server holds the shown values afterwards (saved now, or nothing
- *  changed), false when nothing was saved. */
-export async function saveSettingsSection(secId, within) {
+ *  changed), false when nothing was saved. A question to the user runs inside
+ *  *asking* (see whileBusy). */
+export async function saveSettingsSection(secId, within, asking = (question) => question()) {
   const edits = settingsSectionEdits(secId, within);
   if (!edits) return;
   const { updates, saved } = edits;
@@ -2367,7 +2368,7 @@ export async function saveSettingsSection(secId, within) {
   if (!sent) return false;
   let { r, data } = sent;
   if (r.ok && data.needs_confirm) {
-    const proceed = await confirmEmbeddingModelSwitch(data.model, data);
+    const proceed = await asking(() => confirmEmbeddingModelSwitch(data.model, data));
     if (!proceed) { toast(t("settings.toast.cancelled")); return false; }
     sent = await patch({ ...updates, confirm: true });
     if (!sent) return false;
@@ -2884,7 +2885,7 @@ export async function refreshSettingsPage() {
     const save = el("button", "btn-primary settings-section-save",
       t("settings.save.section", { name: heading || sec.label }));
     save.dataset.sec = sec.id;
-    save.onclick = () => savingState(save, () => saveSettingsSection(sec.id));
+    save.onclick = () => savingState(save, (asking) => saveSettingsSection(sec.id, undefined, asking));
     actions.appendChild(save);
     if (sec.label === "Engine") {
       const saveReload = el("button", "btn-secondary settings-section-save-reload",

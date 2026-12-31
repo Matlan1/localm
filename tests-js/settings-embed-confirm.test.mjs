@@ -149,3 +149,42 @@ test("cancelling the modal sends no confirmed PATCH and reports Cancelled", asyn
   assert.equal(patchCalls(calls).length, 1, "only the dry-run PATCH was ever sent");
   assert.match(win.document.getElementById("toast").textContent, /Cancelled/);
 });
+
+test("the Save button says that it saves only while it saves, not while the page asks", async () => {
+  for (const answer of ["Cancel", "Switch anyway"]) {
+    const { fetchImpl, calls } = makeFetch([
+      { needs_confirm: true, model: "new-model", collections: [{ name: "docs", built_with: "old-model", n_chunks: 42 }],
+        note: "may invalidate" },
+      { embedding_model: "new-model" },
+    ]);
+    let save = null;
+    const during = [];
+    const looks = () => [save.textContent, save.disabled];
+    const { window: win } = loadAppWithPages({ fetchImpl: (url, opts = {}) => {
+      if (String(url) === "/v1/config" && opts.method === "PATCH") during.push(looks());
+      return fetchImpl(url, opts);
+    } });
+    runScript(win, "refreshSettingsPage();");
+    await new Promise((r) => setTimeout(r, 0));
+    const input = win.document.querySelector('input[data-key="embedding_model"]');
+    input.value = "new-model";
+    input.dispatchEvent(new win.Event("input"));
+    save = input.closest(".settings-section").querySelector(".settings-section-save");
+    const before = looks();
+    assert.equal(before[1], false);
+    save.click();
+    for (let i = 0; i < 20 && win.document.getElementById("modal").style.display === "none"; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(during, [["Saving...", true]], "while the first request runs");
+    assert.match(win.document.getElementById("modal").textContent, /may invalidate/);
+    assert.deepEqual(looks(), before, "while the page asks");
+    [...win.document.querySelectorAll("#modal button")].find((b) => b.textContent.includes(answer)).click();
+    await new Promise((r) => setTimeout(r, 20));
+    if (answer === "Cancel") {
+      assert.deepEqual(looks(), before, "after Cancel");
+      assert.equal(patchCalls(calls).length, 1);
+    } else {
+      assert.deepEqual(during[1], ["Saving...", true], "from the yes on");
+      assert.equal(confirmedBody(calls).embedding_model, "new-model");
+    }
+  }
+});
