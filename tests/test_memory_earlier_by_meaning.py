@@ -62,7 +62,7 @@ def test_a_fact_is_found_by_what_it_said_before_and_the_model_gets_that_wording(
     found = open_store().recall(asked, embed_fn=model.embed, diagnostics=diag)
     assert [r.text for r in found] == ["User works as a pilot"]
     assert diag["matches"][found[0].id].how == "meaning" and diag["matches"][found[0].id].past == ("User is a nurse",)
-    others = [_fact(f"User has fact number {n} " + "b" * 170) for n in range(6)]
+    others = [_fact(f"User has fact number {n} " + "b" * 190) for n in range(6)]
     fit = fit_facts([*others[:3], found[0], *others[3:]], [asked], diag["matches"], room=1200)
     assert "- User works as a pilot (earlier: User is a nurse)" in fit.block
 

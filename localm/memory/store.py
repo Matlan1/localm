@@ -1277,7 +1277,8 @@ class MemoryStore:
             self._load()
         pending = [(r.id, r.text) for r in sorted((r for r in self._short() if r.id not in self._vectors),
                                                   key=lambda r: r.created, reverse=True)]
-        pending += [("", w.text) for r in self._records for w in wordings.earlier(r) if _text_fp(w.text) not in self._past]
+        pending += dict.fromkeys(("", w.text) for r in self._records for w in wordings.earlier(r)
+                                 if _text_fp(w.text) not in self._past)
         vectors: dict = {}
         ready: list = []
         for mem_id, text in pending:
@@ -1866,8 +1867,10 @@ class MemoryStore:
             diagnostics["n_recalled"] = len(results)
             from .passages import Match
             how = {r.id: eligible[i] for _s, i, r in scored}
-            diagnostics["matches"] = {r.id: Match(*(places[r.id] if r.id in places else (how[r.id], ())),
-                                                  tuple(meant_past.get(r.id, ()))) for _s, r in hits}
+            diagnostics["matches"] = {}
+            for _s, r in hits:
+                told, spans = places.get(r.id) or (how[r.id], ())
+                diagnostics["matches"][r.id] = Match(told, spans, tuple(meant_past.get(r.id, ())))
             diagnostics["common"] = self._frequent()
             # How many facts only made it in through the trust fallback, i.e.
             # because the semantic signal was unavailable. The caller already
