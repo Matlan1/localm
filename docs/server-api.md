@@ -1558,7 +1558,7 @@ create, upload, add, remove and delete, of its own only. These routes exist whil
 | `POST /collections` | Makes an empty one: `{"name"}` |
 | `GET /collections/{name}` | One collection with its documents in `docs` |
 | `DELETE /collections/{name}` | Deletes it and its index |
-| `PUT /collections/{name}/access` | Sets who may use it: `who` is `all`, `owner` or `keys`. With `keys`, the field `keys` has the id of each [key](#keys-for-programs-and-people) with `read` or `write`, such as `{"ID": "read"}`. Owner only. With `before`, the `access` you last saw, it answers 409 and changes nothing when that has changed since. |
+| `PUT /collections/{name}/access` | Sets who may use it: `who` is `all`, `owner` or `keys`. With `keys`, the field `keys` has the id of each [key](#keys-for-programs-and-people) with `read` or `write`, such as `{"ID": "read"}`. Owner only. With `before`, the `access` you last saw, it answers 409 with `reason: "changed_elsewhere"` and changes nothing when that has changed since. |
 | `POST /collections/{name}/add` | Adds files and folders of this computer. Runs as a job. |
 | `POST /collections/{name}/upload` | Adds files you send. Runs as a job. If a document with another text has the name of one of them, it answers 409 with `reason: "same_name"`, `names` and `seen`, and adds nothing. Send it again with `same_name`: `replace` deletes the earlier text, `keep` saves the new file as `name (2).txt`. With `seen` it asks again if such a document changed meanwhile. |
 | `POST /collections/{name}/query` | Searches it |

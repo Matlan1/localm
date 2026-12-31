@@ -731,7 +731,7 @@ def test_a_choice_made_from_an_old_view_changes_nothing(kb):
     kb.access("keys", full="read")
     ids = kb.ids
     r = kb.ask("owner", "PUT", "/kb/access", who="keys", keys={ids["full"]: "write", ids["finds"]: "read"}, before=seen)
-    assert r.status_code == 409 and "changed elsewhere" in r.json()["detail"]
+    assert r.status_code == 409 and r.json()["reason"] == "changed_elsewhere"
     assert only_keys("kb") == {kb.hash_of("full"): "read"}
     now = kb.ask("owner", "GET", "/kb").json()["access"]
     both: list = []

@@ -149,7 +149,7 @@ async function info(access, refuse) {
       const { who, keys, before } = JSON.parse(opts.body);
       sent.push([opts.method, who, keys]);
       assert.deepEqual(before, now, "the server is told what the page showed");
-      if (refuse) return { ...ok({ detail: refuse }), ok: false, status: 409 };
+      if (refuse) return { ...ok(refuse), ok: false, status: 409 };
       const told = now.keys.map((k) => ({ ...k, may: who === "all" ? "write" : who === "keys" && keys[k.id] || null }));
       now = { who: who === "keys" && !Object.keys(keys).length ? "owner" : who, keys: told };
       return ok({ access: now });
@@ -231,11 +231,14 @@ test("beside each selected key stands what it may do, and what its own right mak
 });
 
 test("a change that did not go through is told, and the page shows what still holds", async () => {
-  const p = await info({ who: "all", keys: KEYS }, "Nothing was changed for 'kb'");
-  await p.click("Only me");
-  assert.deepEqual(p.fields(), answers(0));
-  assert.equal(p.badge(), undefined);
-  assert.match(p.win.document.body.textContent, /Not changed: Nothing was changed for 'kb'/);
+  for (const [refusal, told] of [[{ detail: "Nothing was changed for 'kb'" }, /Not changed: Nothing was changed for 'kb'/],
+    [{ reason: "changed_elsewhere", detail: "in English" }, /Not changed: The access was changed elsewhere in the meantime\./]]) {
+    const p = await info({ who: "all", keys: KEYS }, refusal);
+    await p.click("Only me");
+    assert.deepEqual(p.fields(), answers(0));
+    assert.equal(p.badge(), undefined);
+    assert.match(p.win.document.body.textContent, told);
+  }
 });
 
 test("without a key there is no question", async () => {

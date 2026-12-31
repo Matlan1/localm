@@ -1759,6 +1759,7 @@ export const I18N_EN = {
   "knowledge.access.badge.keys.one": "only {count} key",
   "knowledge.access.badge.keys.other": "only {count} keys",
   "knowledge.access.failed": "Not changed: {message}",
+  "knowledge.access.elsewhere": "The access was changed elsewhere in the meantime.",
   "knowledge.info.documents": "Documents",
   "knowledge.info.keyFile": "file with credentials, only you can search it",
   "knowledge.info.keyFileSent": "file with credentials, only you and the API key it was uploaded with can search it",

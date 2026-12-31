@@ -1309,7 +1309,10 @@ function paintAccess(box, name, access, pick = access.who) {
       const r = await fetch(`/api/rag/collections/${encodeURIComponent(name)}/access`,
         { method: "PUT", headers: authHeaders(), body: JSON.stringify({ who, keys, before: access }) });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.detail || r.statusText || r.status);
+      if (!r.ok) {
+        throw new Error(data.reason === "changed_elsewhere" ? t("knowledge.access.elsewhere")
+          : data.detail || r.statusText || r.status);
+      }
       now = data.access;
       refreshKnowledgePage();
     } catch (e) {

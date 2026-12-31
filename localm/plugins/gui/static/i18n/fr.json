@@ -1664,6 +1664,7 @@
   "knowledge.access.badge.keys.one": "{count} clé seulement",
   "knowledge.access.badge.keys.other": "{count} clés seulement",
   "knowledge.access.failed": "Rien n'a changé : {message}",
+  "knowledge.access.elsewhere": "L'accès a été modifié ailleurs entre-temps.",
   "knowledge.info.documents": "Documents",
   "knowledge.info.keyFile": "fichier avec des identifiants, vous seul pouvez y chercher",
   "knowledge.info.keyFileSent": "fichier avec des identifiants, seuls vous et la clé LocaLM qui a servi à l'importer pouvez y chercher",

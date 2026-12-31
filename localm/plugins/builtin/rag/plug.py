@@ -1238,13 +1238,18 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
         h: scopes.knowledge_choice(set(k["scopes"]), req.keys[k["id"]]) for h, k in keys.items()
         if req.who == "keys" and k["id"] in req.keys}
 
-    def save() -> None:
+    def save() -> bool:
         with _access_lock:
             if req.before is not None and req.before != _access(only_keys(name), keys).get("access"):
-                raise HTTPException(409, f"Who may use '{name}' was changed elsewhere meanwhile.")
+                return False
             set_access(name, only)
+            return True
     try:
-        await _write_off_loop(save, request)
+        if not await _write_off_loop(save, request):
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=409, content={
+                "reason": "changed_elsewhere",
+                "detail": f"Nothing was changed: who may use '{name}' was changed elsewhere in the meantime."})
     except OSError as e:
         raise HTTPException(409, f"Nothing was changed for '{name}': the choice could not be saved ({e.strerror or e}).") from e
     return _access(only_keys(name), keys)

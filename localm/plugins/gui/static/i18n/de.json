@@ -1646,6 +1646,7 @@
   "knowledge.access.badge.keys.one": "nur {count} Schlüssel",
   "knowledge.access.badge.keys.other": "nur {count} Schlüssel",
   "knowledge.access.failed": "Nicht geändert: {message}",
+  "knowledge.access.elsewhere": "Der Zugriff wurde inzwischen an anderer Stelle geändert.",
   "knowledge.info.documents": "Dokumente",
   "knowledge.info.keyFile": "Datei mit Zugangsdaten, nur Sie können sie durchsuchen",
   "knowledge.info.keyFileSent": "Datei mit Zugangsdaten, nur Sie und der LocaLM-Schlüssel, mit dem sie hochgeladen wurde, können sie durchsuchen",

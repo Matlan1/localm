@@ -1664,6 +1664,7 @@
   "knowledge.access.badge.keys.one": "solo {count} clave",
   "knowledge.access.badge.keys.other": "solo {count} claves",
   "knowledge.access.failed": "Sin cambios: {message}",
+  "knowledge.access.elsewhere": "El acceso se ha cambiado entretanto en otro lugar.",
   "knowledge.info.documents": "Documentos",
   "knowledge.info.keyFile": "archivo con credenciales, solo tú puedes buscar en él",
   "knowledge.info.keyFileSent": "archivo con credenciales, solo pueden buscar en él tú y la clave de LocaLM con la que se subió",
