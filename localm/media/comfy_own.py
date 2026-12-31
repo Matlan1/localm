@@ -164,11 +164,12 @@ def _below(path: str, folder: str) -> bool:
 def write_paths_file(cfg: dict) -> Path:
     """Write ``localm_model_paths.yaml``, whole or not at all, and return its path: every
     model type of ``comfyui-models``, and the folders of the models registered with
-    localm that do not lie in the ``models`` folder of a ComfyUI *cfg* names. Raises
-    OSError."""
+    localm; with one ComfyUI in *cfg*, those in its own ``models`` folder are left out.
+    Raises OSError."""
     from localm.config import home_dir
     from localm.media import managed_comfy
-    theirs = [os.path.join(folder, "models") for folder in own_folders(cfg)]
+    folders = own_folders(cfg)
+    theirs = [os.path.join(folders[0], "models")] if len(folders) == 1 else []
     registered = {kind: [f for f in folders if not any(_below(f, top) for top in theirs)]
                   for kind, folders in managed_comfy.registered_model_folders().items()}
     config = {"localm_models": managed_comfy.models_dir_entry(home_dir() / COMFY_MODELS),

@@ -101,6 +101,20 @@ def test_the_paths_file_names_localms_folders_and_not_their_own(home, tmp_path):
     assert data["localm_registered"]["loras"].splitlines() == [str(mine)]
 
 
+def test_with_two_comfyuis_each_is_told_about_the_others_models(home, tmp_path):
+    import yaml
+    first, second = _comfy(tmp_path / "one"), _comfy(tmp_path / "two")
+    kept = first / "models" / "loras"
+    kept.mkdir(parents=True)
+    (kept / "x.safetensors").write_bytes(b"x")
+    cfg.save_registry({"a": {"path": str(kept / "x.safetensors"), "model_type": "lora", "source": "local"}})
+    settings = _save(comfy_workdir=str(first), plugins={"music": {"comfy": {"workdir": str(second)}}})
+
+    data = yaml.safe_load(comfy_own.write_paths_file(settings).read_text(encoding="utf-8"))
+
+    assert data["localm_registered"]["loras"].splitlines() == [str(kept)]
+
+
 def test_a_write_that_breaks_off_leaves_the_whole_earlier_file(home, tmp_path, monkeypatch):
     settings = _save(comfy_workdir=str(_comfy(tmp_path / "c")))
     file = home / "localm_model_paths.yaml"
