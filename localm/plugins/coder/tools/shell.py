@@ -1263,21 +1263,26 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
 
     Kinds are tried in ``testrunners.preferred_order``: the user's language
     choice first, then cargo, go, js, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest,
-    python, cmake, meson, make. A kind that cannot run falls through to the next. A
+    python, cmake, meson, make. The kinds of PHP and Ruby come after all others where the project is first of
+    another language. A kind that cannot run falls through to the next. A
     ``package.json`` without a ``test`` script and Python seen only weakly
     (see :func:`_python_evidence`) are used only when nothing else fits; a
     Python language choice counts any Python evidence as strong."""
     from ..data_guard import near_path
-    from ..testrunners import (NotRunnable, build_plan, chosen_kinds, preferred_order,
+    from ..langdetect import detect_languages
+    from ..testrunners import (BY_PATH, NotRunnable, build_plan, chosen_kinds, preferred_order,
                                present_kinds)
     cwd = near_path(cwd)
+    first = next((languages.tools_of(lang.name) for lang in detect_languages(cwd)), ())
     build = present_kinds(cwd)
     python = _python_evidence(cwd)
     if python == "weak" and "python" in chosen_kinds(cwd):
         python = "strong"
     blocked: Optional[str] = None
     late: list[str] = []
-    for kind in preferred_order(cwd):
+    order = preferred_order(cwd)
+    behind = [kind for kind in order if kind in BY_PATH and kind not in (*first, *chosen_kinds(cwd))]
+    for kind in [kind for kind in order if kind not in behind] + behind:
         try:
             if kind == "cargo" and (cwd / "Cargo.toml").exists():
                 return kind, [_runner_path("cargo", cwd), "test", "--color=never"]

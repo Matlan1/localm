@@ -1290,8 +1290,8 @@ def _other_patterns(rel: str, kind: str) -> tuple[re.Pattern, re.Pattern]:
     if kind == "rust" and path.stem in ("lib", "main"):
         return re.compile(rf"^{re.escape(rel.rpartition('src/')[0])}tests/"), re.compile(r"(?!)")
     name = rf"(?:^|/)(?:{stem}[_-]?(?:tests?|it|specs?|facts|testcase|unittest)\d*|(?:unit)?tests?[_-]?{stem})\.\w+$"
-    return re.compile(name, re.IGNORECASE), re.compile(_USES.get(kind, r"(?<!\w)STEM(?!\w)").replace("STEM", stem).replace(
-        "CLASS", "".join(word[:1].upper() + word[1:] for word in path.stem.split("_"))))
+    return re.compile(name, re.IGNORECASE), re.compile(_USES.get(kind, r"(?<!\w)STEM(?!\w)").replace(
+        "CLASS", "".join(word[:1].upper() + word[1:] for word in path.stem.split("_"))).replace("STEM", stem))
 
 
 def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]:

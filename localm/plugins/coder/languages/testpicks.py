@@ -148,13 +148,13 @@ def _literal(name: str) -> str:
 
 def minitest(names: list[str]) -> list[str]:
     """``Class#test``; test-unit prints ``test(Class)`` and takes the test alone."""
-    tests = dict.fromkeys(_literal(re.sub(r"^(\S+)\([\w:]+\)$", r"\1", name)) for name in names)
+    tests = dict.fromkeys(_literal(re.sub(r"^(?!.*#test_)(.*\S)\([A-Z][\w:]*\)$", r"\1", name)) for name in names)
     return ["--verbose", "-n", f"/^(?:{'|'.join(tests)})$/"]
 
 
 def phpunit(names: list[str]) -> list[str]:
     """``Class::test``, without the values behind the name of a data set; all tests of a class that failed as a whole."""
-    tests = [f"{test}{row}{re.match(r'#[0-9]+|.*[\"]|', values)[0]}" for name in names for test, row, values in [name.partition(" with data set ")]]
+    tests = [f"{test}{row}{re.match(r'#[0-9]+|\".*?\"(?= [(]|$)|', values)[0]}" for name in names for test, row, values in [name.partition(" with data set ")]]
     words = dict.fromkeys(_literal(test) + ("" if "::" in test else "::.*") for test in tests)
     return ["--filter", f"/^(?:{'|'.join(words)})(?: with data set .*)?$/"]
 
