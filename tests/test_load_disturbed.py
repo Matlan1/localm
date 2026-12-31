@@ -206,7 +206,7 @@ class _Chat:
     pytest.param(lambda m: engines._ENGINES.add(_Chat(True)), [], id="a chat model of any engine"),
     pytest.param(lambda m: m.setattr(speech, "_ENGINE", object()), [], id="a speech model"),
     pytest.param(lambda m: m.setattr(vram, "_direct_jobs", 1), [], id="a picture job"),
-    pytest.param(lambda m: m.setattr(vram, "loaded_native_media_runtimes", lambda: ["image generator"]), [], id="a picture engine"),
+    pytest.param(lambda m: m.setattr(vram, "loaded_native_media_runtimes", lambda **k: ["image generator"]), [], id="a picture engine"),
     pytest.param(lambda m: sys.modules["localm.media.comfy_client"]._spawned_procs.update(url=1), [], id="its ComfyUI")])
 def test_nobody_is_blamed_beside_what_of_localm_can_have_grown(load, monkeypatch, beside, said):
     """All of it lay there before the load began and is still there."""

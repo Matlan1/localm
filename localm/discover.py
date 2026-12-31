@@ -6673,6 +6673,78 @@ def in_torch_numbers(cfg: dict, gpus: list) -> dict:
                 main_gpu_index=number(cfg.get("main_gpu_index")))
 
 
+def card_is_among(card: object, numbers) -> bool:
+    """``card_use.is_among``: whether *card*, a ``card_use.identity``, is one of those with *numbers*."""
+    from localm import card_use
+    return card_use.is_among(card, numbers)
+
+
+def _chosen_numbers(cfg: dict) -> list:
+    """The card numbers *cfg* chooses: gpu_split_indices, else main_gpu_index."""
+    split = cfg.get("gpu_split_indices")
+    if isinstance(split, (list, tuple)) and split:
+        return list(split)
+    main = cfg.get("main_gpu_index")
+    return [] if main is None else [main]
+
+
+def _numbers_there(cfg: dict) -> Optional[frozenset]:
+    """The card numbers *cfg* chooses, None when work on the chosen cards cannot be told to stay on
+    them: nothing is chosen, the runtime or the Linux drivers number the cards their own way, or the
+    last reading does not list every chosen card (or there is none)."""
+    numbers = _chosen_numbers(cfg)
+    if not numbers or _native_gpu_index_space_is_opaque():
+        return None
+    listed = last_known_gpus()
+    if _driver_numbered(listed) or not set(numbers) <= {g.get("index") for g in listed}:
+        return None
+    return frozenset(numbers)
+
+
+def job_card_numbers() -> Optional[frozenset]:
+    """The numbers of the cards a media job started now uses, None when that is not certain
+    (:func:`_numbers_there`), so any card may be used."""
+    from localm.config import load_config
+    return _numbers_there(load_config())
+
+
+def job_may_take_another_card(runtime_key: Optional[str], settings: dict) -> bool:
+    """Whether a media job on the native runtime *runtime_key* with *settings* may compute on a card
+    that is not chosen: its engine may be a Vulkan one and the chosen card cannot be shown to it alone
+    (``vulkan_cards.environment``). Blocks."""
+    if runtime_key == "sdcpp":
+        from localm.media.sdcpp import runtime
+        found = runtime.resolve((settings.get("native") or {}).get("runtime") or "auto")
+        if found is None or found.backend != "vulkan":
+            return False
+    elif runtime_key != "koboldcpp":
+        return False
+    from localm.media.vulkan_cards import environment
+    card = media_card("vulkan")
+    return card.index is None or environment(card) is None
+
+
+def load_card_numbers(device: Optional[str] = None, *, gguf: bool = True) -> Optional[frozenset]:
+    """The numbers of the cards a chat load with the ``--device`` *device* goes on: none for a load on
+    the CPU, the one "cuda:N" names (not for a GGUF, which does not take it), else the chosen cards.
+    None when that is not certain (:func:`_numbers_there`, or a GGUF load that :func:`llama_settings`
+    plans without one of them), so any card may be used. May ask the cards (blocks)."""
+    text = str(device or "").strip().lower()
+    if text == "cpu":
+        return frozenset()
+    if not gguf and text.startswith("cuda:"):
+        # The N of "cuda:N" is PyTorch's number, the settings' only where the runtime has no own numbering.
+        if not text[5:].isdigit() or _native_gpu_index_space_is_opaque():
+            return None
+        return frozenset({int(text[5:])})
+    from localm.config import load_config
+    cfg = load_config()
+    if gguf and _chosen_numbers(cfg):
+        if set(_chosen_numbers(llama_settings(cfg, ask=True))) != set(_chosen_numbers(cfg)):
+            return None
+    return _numbers_there(cfg)
+
+
 def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaCard:
     """The card the person chose for a media engine of *maker* (``"cuda"``, ``"rocm"``, ``"torch"`` for
     either, ``"vulkan"``): of several ticked ones the one with the most free memory, one *engine*

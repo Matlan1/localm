@@ -67,6 +67,8 @@ class SdRunner:
         self.load_info: Optional[dict] = None
         self.loaded_ctx: Optional[dict] = None
         self.card: Optional[int] = None
+        # card_use.identity of the card the worker is restricted to, None while it is not.
+        self.lies_on: object = None
         self._on: Optional[tuple] = None
         self._next: Optional[Any] = None
         self._attention_rate: Optional[dict] = None
@@ -123,11 +125,15 @@ class SdRunner:
 
     def _start_on(self, runtime_dir, chosen) -> None:
         """A fresh worker for *chosen* (:meth:`_chosen`), in place of the one that runs."""
+        lies_on = self.lies_on if chosen.kept and self._on is not None else None
         if chosen.kept and self._on is not None:
             chosen = self._on[1]
+        elif chosen.env and chosen.index is not None:
+            from localm import card_use
+            lies_on = card_use.identity(chosen.index)
         self.shutdown()
         self._spawn()
-        self._on, self.card = (Path(runtime_dir), chosen), chosen.index
+        self._on, self.card, self.lies_on = (Path(runtime_dir), chosen), chosen.index, lies_on
 
     def held(self) -> Optional[tuple]:
         """``(card, bytes)`` of the model the worker holds on the chosen card, ``bytes`` the size of its
@@ -428,7 +434,7 @@ class SdRunner:
         self.loaded_key = None
         self.load_info = None
         self.loaded_ctx = None
-        self.card = None
+        self.card = self.lies_on = None
         self._on = None
         self._attention_rate = None
 

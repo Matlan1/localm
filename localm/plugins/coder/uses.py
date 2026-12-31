@@ -28,6 +28,8 @@ _DOLLAR = frozenset(languages.endings("syntax", "js"))
 # A name stands in one of these nodes ...
 _LEAF = re.compile(r"identifier$|^name$|^constant$|^metavariable$|^operator|^op_identifier|^destructor_name"
                    r"|^simple_symbol$|^setter$|^active_pattern$")
+# The nodes of bash and PowerShell that hold a name, when no named node is inside.
+_BARE = re.compile(r"^(?:word|variable_name|variable|simple_name|function_name|command_name|path_command_name_token)$")
 # ... never inside one of these, when looked for from the outside.
 _ASIDE = re.compile(r"type_argument|template_argument|^arguments$|parameter|call_suffix|comment|^types$|attribute"
                     r"|modifier|_qualifier$|^array_rank|^size|_type$|^annotated_lambda|^value_arguments"
@@ -63,7 +65,7 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|wraps|(?:async)?contextmanager|abstractmethod|overload|final|deprecated|obsolete|inline|must_use"
                         r"|derive|allow|warn|deny|doc|cfg|repr|suppress\w*|null\w*|notnull|nonnull|jvm\w+|serializable|serial"
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
-_CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$|_type_defn$")
+_CLASS_LIKE = re.compile(r"^(?!class_(?:method|property)_)(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$|_type_defn$")
 # A header that is C++ and no C.
 _CPP = re.compile(rb"^[ \t]*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^[ \t]*(?:class|namespace)[ \t]+\w+", re.M)
 # A declaration that only its own body can use.
@@ -116,6 +118,16 @@ def needle(name: str, ending: str) -> tuple[str, bool]:
     """A text every file with *ending* that uses *name* holds, and whether its case does not count."""
     whole, short = _written(name, ending)
     return short or whole, bool(_ANY_CASE.search(ending))
+
+
+# A hyphen between a letter and a name, before it or behind it, as in ``apt-get`` and ``Get-Item``.
+_HYPHEN_BEFORE = re.compile(rb"[A-Za-z0-9_]-")
+_HYPHEN_BEHIND = re.compile(rb"-[A-Za-z_]")
+# The kind of a place in a script that is only a part of a longer name, which is no use.
+_PART = "part"
+# What may stand in a node of a script's name before the name, and behind it.
+_BEFORE_NAME = re.compile(rb"(?:.*[$:\\/{])?", re.S)
+_BEHIND_NAME = re.compile(rb"\}?(?:\.(?:sh|bash|ps1|psm1))?")
 
 
 def _pattern(name: str, ending: str) -> re.Pattern[bytes]:
@@ -245,7 +257,8 @@ def last_name(node: Any) -> Any:
     while node is not None:
         kind = node.type
         if (not node.is_named or kind in ("operator_cast", "destructor_name", "operator_name")
-                or (_LEAF.search(kind) and not any(c.type.endswith("identifier") for c in node.named_children))):
+                or (_LEAF.search(kind) and not any(c.type.endswith("identifier") for c in node.named_children))
+                or _BARE.search(kind) and not node.named_children):
             return node
         if kind in _NO_NAME:
             return None
@@ -348,6 +361,8 @@ def _place(root: Any, start: int, end: int, rows: set[int]) -> tuple[str, str]:
     node = root.descendant_for_byte_range(start, end)
     if node is None:
         return UNREAD, ""
+    if node.type == "variable" and node.parent is not None and node.parent.type.startswith("expandable"):
+        return OTHER, _word(node)                                    # PowerShell reads a variable inside its text
     kinds = " ".join(n.type for n in (node, node.parent) if n is not None)
     long = root.has_error and node.end_point.row - node.start_point.row > _RUNAWAY_LINES
     for kind, rx in ((COMMENT, _COMMENT), (TEXT, _STRING)):
@@ -378,6 +393,10 @@ def _places(ending: str, data: bytes, hits: list[tuple[int, int]], late: Callabl
         if bisect_left(starts, node.start_byte) < bisect_right(starts, node.end_byte):
             name = last_name(node)
             at = bisect_left(starts, name.start_byte) if name is not None else 0
+            if name is not None and key in ("bash", "powershell"):      # the whole name, not a word of a path or a longer name
+                while at < len(hits) and hits[at][1] <= name.end_byte and not (
+                        _BEFORE_NAME.fullmatch(data, name.start_byte, hits[at][0]) and _BEHIND_NAME.fullmatch(data, hits[at][1], name.end_byte)):
+                    at += 1
             if name is not None and at < len(hits) and hits[at][1] <= name.end_byte:
                 if word != VALUE and declaration and key in ("c", "cpp") and _is_macro(declaration, name, data):
                     kinds[starts[at]] = OTHER, "macro"
@@ -412,6 +431,9 @@ def _places(ending: str, data: bytes, hits: list[tuple[int, int]], late: Callabl
         kind, word = kinds.get(start) or _place(root, start, end, rows)
         names = [_owner(d[3]) for d in inside[-3:] if d[2] != start]
         node = root.descendant_for_byte_range(start, end) if kind == OTHER else None
+        if node is not None and key in ("bash", "powershell") and node.type not in ("variable", "variable_name") and (
+                _HYPHEN_BEFORE.fullmatch(data, max(0, start - 2), start) or _HYPHEN_BEHIND.fullmatch(data, end, min(len(data), end + 2))):
+            kind = _PART
         found.append((kind, word, ".".join(n for n in names[-2:] if n), _binds(node) if node is not None else ""))
     return found
 
@@ -492,7 +514,7 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         if before and before.group(2) and key not in _ARROWS:
             before = None
         kind, word, where, binds = places[i] if places else (TEXT, "", "", "")
-        if only_text and kind not in (TEXT, COMMENT):
+        if kind == _PART or only_text and kind not in (TEXT, COMMENT):
             continue
         if kind == DECLARED and "selves" in QUERIES[key].traits:
             before = None

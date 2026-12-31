@@ -3,9 +3,9 @@
 model's own code, or a grammar, needs that localm can add, then installing exactly that list
 after the user agreed to it.
 
-Both routes need ``plugins:admin`` and refuse on a network bind
-(``deps_task.host_pip_allowed``): only the local operator may install code into
-localm's environment. An install installs only a plan this server showed, by id.
+The routes need ``plugins:admin`` and, on a network bind, the owner key
+(``deps_task.may_install_packages``). An install installs only a plan this server
+showed, by id.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from localm import scopes
@@ -26,9 +26,6 @@ from localm.plugins import deps_task
 from localm.streaming_response import StreamingResponse
 from localm.plugins.gui.routes.models._context import (ModelRouteContext,
                                                        _require_registered)
-
-_NETWORK_BIND = ("Packages are installed on the machine running localm only, and this "
-                 "server is on a network bind. Run  localm install-packages <model>  there.")
 
 
 class PackagesPlanRequest(BaseModel):
@@ -82,9 +79,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     @app.post("/api/models/packages/plan",
               dependencies=[Depends(require_scope(scopes.PLUGINS_ADMIN))])
-    async def plan_model_packages(req: PackagesPlanRequest):
-        if not deps_task.host_pip_allowed(app):
-            raise HTTPException(403, _NETWORK_BIND)
+    async def plan_model_packages(req: PackagesPlanRequest, request: Request):
+        if not deps_task.may_install_packages(request):
+            raise HTTPException(403, deps_task.OWNER_KEY_NEEDED)
         from localm.model_manager import model_packages
         from localm.model_manager.missing_packages import refusal_for
         from localm.model_manager.registry import _entry_path
@@ -119,9 +116,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     @app.post("/api/models/packages/install",
               dependencies=[Depends(require_scope(scopes.PLUGINS_ADMIN))])
-    async def install_model_packages(req: PackagesInstallRequest):
-        if not deps_task.host_pip_allowed(app):
-            raise HTTPException(403, _NETWORK_BIND)
+    async def install_model_packages(req: PackagesInstallRequest, request: Request):
+        if not deps_task.may_install_packages(request):
+            raise HTTPException(403, deps_task.OWNER_KEY_NEEDED)
         from localm.model_manager import model_packages
         running = current_task()
         if running is not None and running.status == "running":
@@ -134,9 +131,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     @app.get("/api/models/packages/install/events",
              dependencies=[Depends(require_scope(scopes.PLUGINS_ADMIN))])
-    async def model_packages_events():
-        if not deps_task.host_pip_allowed(app):
-            raise HTTPException(403, _NETWORK_BIND)
+    async def model_packages_events(request: Request):
+        if not deps_task.may_install_packages(request):
+            raise HTTPException(403, deps_task.OWNER_KEY_NEEDED)
         task = current_task()
         if task is None:
             raise HTTPException(404, "No package install has run.")

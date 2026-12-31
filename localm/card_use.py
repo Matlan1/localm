@@ -44,18 +44,34 @@ def entered() -> bool:
     return _entered
 
 
+def identity(number: int, cfg: dict | None = None) -> object:
+    """The card with *number* as the settings *cfg* (the saved ones when None) know it now: the
+    number, or ``(number, id)`` where ``gpu_choice`` keeps an id of it."""
+    from localm.config import load_config
+    kept = (cfg if cfg is not None else load_config()).get("gpu_choice")
+    ids = kept.get("ids") if isinstance(kept, dict) else None
+    ids = ids if isinstance(ids, dict) else {}
+    return (number, ids[str(number)]) if ids.get(str(number)) else number
+
+
+def is_among(card: object, numbers) -> bool:
+    """Whether *card*, an :func:`identity`, is one of the cards with *numbers* as the settings know
+    them now. A card of which both have an id is told by it, so one whose number changed stays the
+    same card."""
+    from localm.config import load_config
+    cfg = load_config()
+    return any(_same_card(card, identity(n, cfg)) for n in numbers if n is not None)
+
+
 def choice() -> tuple:
     """The cards the person chose, as the settings have them now, to compare a running engine with:
     ``("split", cards, shares)``, without ticked cards ``("main", card)``, () for none. A card is its
     number, or ``(number, id)`` where ``gpu_choice`` keeps an id of it."""
     from localm.config import load_config
     cfg = load_config()
-    kept = cfg.get("gpu_choice")
-    ids = kept.get("ids") if isinstance(kept, dict) else None
-    ids = ids if isinstance(ids, dict) else {}
 
     def card(number: int) -> object:
-        return (number, ids[str(number)]) if ids.get(str(number)) else number
+        return identity(number, cfg)
     split, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
     if isinstance(split, list) and split:
         return ("split", tuple(card(n) for n in split), tuple(cfg.get("gpu_split_ratios") or ()))

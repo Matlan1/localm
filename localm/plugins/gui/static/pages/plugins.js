@@ -7,7 +7,7 @@ import { $, authHeaders, confirmDanger, confirmDangerAsync, el, readSSE, toast, 
 import { onLanguageReload, pluginLabel, t, tn, tOr } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
-import { refreshPluginCommands } from "../app/settings-perf.js";
+import { caps, refreshPluginCommands } from "../app/settings-perf.js";
 import { mayDo, pageText } from "../app/remedies.js";
 
 /* ================================================================ */
@@ -117,14 +117,13 @@ export function _catalogRow(p) {
     req.onclick = () => installRequirements(p.name, missing, req);
     actions.appendChild(req);
   }
-  // One-click install of missing pip extras (host-side; a remote client is told
-  // to install on the host).
-  if (p.installed && missingDeps.length) {
+  // One-click install of missing pip extras, for whoever the server lets install them.
+  if (p.installed && missingDeps.length && mayDo("packages")) {
     const dep = el("button", "btn-primary", t("plugins.installDependencies"));
     dep.style.marginLeft = "6px";
     dep.dataset.depsfor = p.name;
     dep.onclick = () => whileBusy(dep, t("plugins.working.install"),
-      () => installPluginDeps(p.name, { environment: p.environment }));
+      () => installPluginDeps(p.name, _depsOf(p)));
     actions.appendChild(dep);
   }
   tr.appendChild(actions);
@@ -248,16 +247,36 @@ export async function installRequirements(name, missing, btn = null) {
   refreshPluginCommands();
 }
 
-// Install a plugin's missing pip extras on the HOST, streaming progress. The
-// server refuses (403) a non-local caller, which is reported as a note to
-// install on the host; `opts.silent` suppresses that note. `opts.environment`
-// ({download, disk}) names packages of the plugin's own: their size is asked
-// about first.
+/** What installPluginDeps is told of the plugin *p*. */
+const _depsOf = (p) => ({ environment: p.environment, packages: p.missing_deps,
+  shared: (p.requires_extras || []).length > 0 });
+
+/** Ask before the packages of *name* are installed: always while other devices can reach
+ *  LocaLM or that is not known yet, else only for a download of the plugin's own (`environment`). True when nothing
+ *  is to be asked. */
+function _mayInstallDeps(name, { environment, packages, shared }) {
+  const size = environment ? t("plugins.download.text", { download: environment.download, disk: environment.disk }) : "";
+  if (caps.networkBind === false) {
+    return !environment || confirmDangerAsync(t("plugins.download.title", { name }), size,
+      t("plugins.download.confirm"), "btn-primary");
+  }
+  const text = [t("plugins.deps.ask", { name, packages: (packages || []).join(", ") }), t("packages.where"), size,
+    caps.container && shared ? t("packages.container") : ""];
+  return confirmDangerAsync(t("plugins.deps.askTitle", { name }), text.filter(Boolean).join(" "),
+    t("models.packages.confirmLabel"), "btn-primary");
+}
+
+// Install a plugin's missing pip extras on the HOST, streaming progress, after
+// _mayInstallDeps. The server refuses (403) whoever may not install packages;
+// `opts.silent` suppresses the note about it. `opts.environment` ({download, disk})
+// names packages of the plugin's own, `opts.packages` what is missing, and
+// `opts.shared` says whether some of it goes into LocaLM's own environment.
 export async function installPluginDeps(name, opts = {}) {
-  if (opts.environment && !await confirmDangerAsync(
-      t("plugins.download.title", { name }),
-      t("plugins.download.text", { download: opts.environment.download, disk: opts.environment.disk }),
-      t("plugins.download.confirm"), "btn-primary")) return;
+  if (!mayDo("packages")) {
+    if (!opts.silent) toast(t("remedy.packagesElsewhere"), true);
+    return;
+  }
+  if (!await _mayInstallDeps(name, opts)) return;
   const box = $("catalog-table");
   let r;
   try {
@@ -268,13 +287,13 @@ export async function installPluginDeps(name, opts = {}) {
     return;
   }
   if (r.status === 403) {
-    // The server's reason: a network bind (install on the host) or a key that
-    // lacks the plugins:admin scope.
+    // The server's reason: not the owner key while other devices can reach
+    // LocaLM, or a key that lacks the plugins:admin scope.
     const refused = await r.json().catch(() => ({}));
     if (!opts.silent) {
       toast(refused.detail
-        ? t("plugins.deps.refusedToast", { detail: refused.detail })
-        : t("plugins.deps.onHostToast", { name }), true);
+        ? t("plugins.deps.refusedToast", { detail: pageText(refused.detail) })
+        : t("plugins.deps.failedPlain"), true);
     }
     return;
   }
@@ -331,7 +350,7 @@ export async function _maybeAutoInstallDeps(name) {
     if (data.auto_install_plugin_deps === false) return;
     const p = (data.plugins || []).find((x) => x.name === name);
     if (p && Array.isArray(p.missing_deps) && p.missing_deps.length) {
-      await installPluginDeps(name, { silent: true, environment: p.environment });
+      await installPluginDeps(name, { silent: true, ..._depsOf(p) });
     }
   } catch { /* best-effort */ }
 }

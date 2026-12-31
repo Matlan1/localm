@@ -162,6 +162,8 @@ def register(app: FastAPI, ctx) -> None:
         fs_access = effective_fs_access(request)
         bind_host = getattr(app.state, "bind_host", "127.0.0.1")
         from localm.inference.app_assembly.security import canvas_navigation_allowed
+        from localm.plugins.deps_task import may_install_packages
+        from localm.updater import in_container_image
         return {"scopes": sorted(held) if held else [], "open": held is None,
                 "core": core, "plugins": plugins, "suggest_plugins": suggest,
                 "bugreport_upload": bug_upload,
@@ -187,7 +189,11 @@ def register(app: FastAPI, ctx) -> None:
                         "models": granted(scopes.MODELS_WRITE),
                         "web": granted(scopes.WEB),
                         "keys": granted(scopes.KEYS_ADMIN),
-                        "plugins": granted(scopes.PLUGINS_ADMIN)},
+                        "plugins": granted(scopes.PLUGINS_ADMIN),
+                        "packages": granted(scopes.PLUGINS_ADMIN) and may_install_packages(request)},
+                # Whether LocaLM runs from its container image, whose environment a new
+                # container does not take over.
+                "container": in_container_image(),
                 "network_bind": not _web._is_loopback_host(bind_host),
                 # Whether to offer the sandboxed artifact preview canvas to this
                 # caller (gui_preview_enabled, then gui_preview_owner_only).

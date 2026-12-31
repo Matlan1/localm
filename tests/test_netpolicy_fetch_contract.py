@@ -722,12 +722,21 @@ class TestIsBlockedIp:
         "ff0e::1",
         "::127.0.0.1",
         "64:ff9b::7f00:1",
+        "64:ff9b::10.0.0.1",
+        "64:ff9b::192.168.1.1",
+        "64:ff9b::169.254.169.254",
+        "64:ff9b::100.100.100.200",
+        "64:ff9b::0.0.0.0",
+        "64:ff9b::224.0.0.1",
+        "64:ff9b:1::8.8.8.8",
+        "64:ff9b:0:1::8.8.8.8",
     ])
     def test_a_non_public_address_each_predicate_alone_catches_is_blocked(self, address):
         assert netpolicy._is_blocked_ip(ipaddress.ip_address(address)) is True
 
     @pytest.mark.parametrize("address", [
-        "93.184.216.34", "2606:4700::1111", "8.8.8.8", "::ffff:8.8.8.8"])
+        "93.184.216.34", "2606:4700::1111", "8.8.8.8", "::ffff:8.8.8.8",
+        "64:ff9b::8.8.8.8", "64:ff9b::8c52:7903"])
     def test_a_public_address_is_not_blocked(self, address):
         assert netpolicy._is_blocked_ip(ipaddress.ip_address(address)) is False
 
@@ -1012,6 +1021,30 @@ class TestUnsetValuesFallBackToTheDefaults:
             lambda host, port, *a, **k: [(2, 1, 6, "", ("10.0.0.5", 0))])
         with pytest.raises(NetworkPolicyError):
             netpolicy.check_url("https://example.com/")
+
+
+class TestANetworkWithoutIpv4:
+    """There every IPv4 server is known by an address under ``64:ff9b::/96``."""
+
+    @staticmethod
+    def _answers(monkeypatch, *addresses):
+        monkeypatch.setattr("socket.getaddrinfo", lambda host, port, *a, **k: [
+            (10, 1, 6, "", (address, 0, 0, 0)) for address in addresses])
+
+    def test_a_public_server_is_reached(self, monkeypatch):
+        self._answers(monkeypatch, "64:ff9b::8c52:7903")
+        netpolicy.check_url("https://example.com/")
+        assert netpolicy._resolve_pinned_all("example.com") == ["64:ff9b::8c52:7903"]
+        assert netpolicy.host_addresses("example.com", False) == ["64:ff9b::8c52:7903"]
+
+    @pytest.mark.parametrize("address", ["64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe"])
+    def test_a_name_that_leads_inside_is_refused(self, monkeypatch, address):
+        self._answers(monkeypatch, address)
+        for ask in (lambda: netpolicy.check_url("https://example.com/"),
+                    lambda: netpolicy._resolve_pinned_all("example.com"),
+                    lambda: netpolicy.host_addresses("example.com", False)):
+            with pytest.raises(NetworkPolicyError):
+                ask()
 
 
 class TestEmbeddedIpv4:

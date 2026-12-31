@@ -4,11 +4,10 @@
 Carries top-level fastapi imports, keeping engine.py fastapi-free at import time
 (it imports fastapi lazily).
 
-Security: a remote client must NEVER trigger a server-side pip. Both endpoints
-fail closed with 403 whenever the server is on a NETWORK bind - decided from the
-bind host, not the request peer, because portmux relays every connection through
-an internal loopback socket (see deps_task.host_pip_allowed). This is on top of
-the PLUGINS_ADMIN scope already required.
+Security: on a NETWORK bind both endpoints answer 403 to every request without
+the owner key (deps_task.may_install_packages). The bind host decides, not the
+request peer, because portmux relays every connection through an internal loopback
+socket. This is on top of the PLUGINS_ADMIN scope already required.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 
 from localm import scopes
 from localm.inference.http_server import require_scope
@@ -27,14 +26,9 @@ from localm.streaming_response import StreamingResponse
 def register_dep_routes(app, manager) -> None:
     @app.post("/api/plugins/{name}/install-deps",
               dependencies=[Depends(require_scope(scopes.PLUGINS_ADMIN))])
-    async def install_plugin_deps_ep(name: str):
-        if not deps_task.host_pip_allowed(app):
-            raise HTTPException(
-                403, "While other devices can reach LocaLM, it installs no plugin or model packages. "
-                     "On the computer LocaLM runs on, set Bind address to 127.0.0.1 in "
-                     "Settings > Server & network, restart, install them, then set it back. If "
-                     "the file that starts LocaLM sets the address, change it there; in "
-                     "Docker the page cannot install packages.")
+    async def install_plugin_deps_ep(name: str, request: Request):
+        if not deps_task.may_install_packages(request):
+            raise HTTPException(403, deps_task.OWNER_KEY_NEEDED)
         if manager._spec_for(name) is None:
             raise HTTPException(404, f"No such plugin: {name}")
         if not manager.is_installed(name):
@@ -48,9 +42,9 @@ def register_dep_routes(app, manager) -> None:
 
     @app.get("/api/plugins/{name}/install-deps/events",
              dependencies=[Depends(require_scope(scopes.PLUGINS_ADMIN))])
-    async def install_plugin_deps_events(name: str):
-        if not deps_task.host_pip_allowed(app):
-            raise HTTPException(403, "Dependency install runs on the host only.")
+    async def install_plugin_deps_events(name: str, request: Request):
+        if not deps_task.may_install_packages(request):
+            raise HTTPException(403, deps_task.OWNER_KEY_NEEDED)
         task = manager.get_dep_task(name)
         if task is None:
             raise HTTPException(404, f"No dependency install for {name}")

@@ -14,6 +14,30 @@ from localm.plugins.coder.languages.queries import QUERIES
 # Ending -> its lines, each with what the places of ``total`` (``Total`` in .tsx) in it are,
 # from left to right: a kind, or the word for another use.
 WRITTEN = {
+    ".sh": [
+        ('', 'rate=2'),
+        ('declared', 'function total {'),
+        ('', '  echo $((rate * $1))'),
+        ('', '}'),
+        ('', 'basket() {'),
+        ('called', '  total 3'),
+        ('', '}'),
+        ('comment', '# total of the basket'),
+        ('text', 'echo "total"'),
+        ('declared', 'total=$(basket)'),
+        ('read', 'echo $total'),
+    ],
+    ".ps1": [
+        ('', '$rate = 2'),
+        ('declared', 'function total($count) {'),
+        ('', '  $rate * $count'),
+        ('', '}'),
+        ('called', 'Total 3'),
+        ('comment', '# total of the cart'),
+        ('text', '$x = "total"'),
+        ('called', '& total 1'),
+        ('called', '$cart.total()'),
+    ],
     ".c": [
         ('declared', 'int total(struct cart *c);'),
         ('macro', '#define TWICE(c) (2 * total(c))'),
@@ -257,14 +281,44 @@ def test_only_the_whole_name_counts(text, ending, name, lines):
 
 
 @pytest.mark.parametrize("text, ending, name, lines", [
-    ("SELECT TOTAL(1);\nselect subtotal(1);\n", ".sql", "total", [1]), ("get-total\nGet-Totals\n", ".ps1", "Get-Total", [1]),
-    ("GET-TOTAL\n", ".psm1", "Get-Total", [1]),
+    ("SELECT TOTAL(1);\nselect subtotal(1);\n", ".sql", "total", [1]),
     ("say \u201ctotal\u201d\n\u2192total()\n\u8c03\u7528total\u51fd\u6570\ntotal\uc744\n\u00dctotal\ntotalit\u00e4t\ntotal\u0301\n", ".txt", "total", [1, 2, 3, 4]),
     ("B\u1ea3ng\nHi\u1ec3ng\n\u10d0ng\n\u0e01ng\n\u30abng\nng\n", ".txt", "ng", [4, 5, 6]),
     ("\u8c03\u7528\u5408\u8ba1\n\u5408\u8ba1\n", ".md", "\u5408\u8ba1", [1, 2])])
 def test_only_the_whole_name_counts_in_a_file_read_as_text(text, ending, name, lines):
     found, code = uses.find(text.encode("utf-8"), ending, name, lambda: False, 5)
     assert not code and [use.line for use in found] == lines
+
+
+@pytest.mark.parametrize("text, ending, name, places", [
+    ("Get-Item -Path .\nRemove-Item x\n", ".ps1", "Item", []),
+    ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "get", []),
+    ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "total", []),
+    ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "venv", [(3, "other")]),
+    ("echo $((total-1))\n", ".sh", "total", [(1, "other")]),
+    ("Get-Item x\n", ".ps1", "Get", []),
+    ("bin/venv/python run\n", ".sh", "venv", [(1, "other")]),
+    ("x-dir arg\necho foo-dir\nx-dir() { :; }\n", ".sh", "dir", []),
+    ("mv \"$dir-old\" x\na=$dir-new\n", ".sh", "dir", [(1, "other"), (2, "other")]),
+    ("echo $((end-start))\n", ".sh", "end", [(1, "other")]),
+    ("\"$name-backup\"\n", ".ps1", "name", [(1, "other")]),
+    ("$h[$key] = 1\n$obj.Name = 2\n", ".ps1", "key", [(1, "other")]),
+    ("$h[$key] = 1\n$obj.Name = 2\n", ".ps1", "Name", [(2, "other")]),
+    ("[int]$typed = 1\n", ".ps1", "typed", [(1, "declared")]),
+    (".\\Build\\Build.ps1\n", ".ps1", "Build", [(1, "other"), (1, "called")]),
+    ("function global:Get-Total { 1 }\nMyModule\\Get-Total\n", ".ps1", "Get-Total", [(1, "declared"), (2, "called")]),
+    (".\\bin\\total.ps1\n", ".ps1", "total", [(1, "called")]),
+    ("$rate = 1\n$Script:rate = 2\nWrite-Output \"$rate items\"\n", ".ps1", "rate", [(1, "declared"), (2, "declared"), (3, "other")]),
+])
+def test_only_a_whole_name_of_a_script_counts(text, ending, name, places):
+    found, code = uses.find(text.encode("utf-8"), ending, name, lambda: False, 5)
+    assert code and _kinds(found) == places
+
+
+@pytest.mark.parametrize("text, ending", [("get-total\nGet-Totals\n", ".ps1"), ("GET-TOTAL\n", ".psm1")])
+def test_a_powershell_name_counts_in_capital_and_small_letters(text, ending):
+    found, code = uses.find(text.encode("utf-8"), ending, "Get-Total", lambda: False, 5)
+    assert code and [(use.line, use.kind) for use in found] == [(1, "called")]
 
 
 def test_places_that_do_not_count_never_hide_that_there_are_too_many(monkeypatch):

@@ -1010,13 +1010,12 @@ CORE_FIELDS: list = [
                  "If you type a command in chat whose plugin is not on, LocaLM says which plugin "
                  "is missing instead of calling the command unknown.",
                  group="Plugins", tier=Tier.CONFIG_WRITE),
-    # Only the LOCAL operator can trigger this - a remote client never causes a
-    # server-side install (the install path is gated on the local principal).
+    # On a network bind the install routes need the owner key (deps_task.may_install_packages).
     SettingField("auto_install_plugin_deps", Widget.TOGGLE,
                  "Auto-install plugin dependencies",
-                 "Installs the Python packages a plugin needs when you install or turn it on. Not "
-                 "from this page while other devices can reach LocaLM, and not while adding a "
-                 "plugin from your own folder.",
+                 "Installs the Python packages a plugin needs when you install or turn it on. While "
+                 "other devices can reach LocaLM, this page asks first and needs the owner key. Not "
+                 "for a plugin from your own folder.",
                  group="Plugins", tier=Tier.CONFIG_WRITE),
     SettingField("plugins_enabled", Widget.HIDDEN, "Enabled plugins",
                  "Names of enabled engine plugins. Managed by the Plugins page "

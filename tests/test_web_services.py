@@ -270,6 +270,15 @@ def test_only_exa_is_dialled_without_ipv6(net):
     assert flags == {(EXA_URL, True), (PARALLEL_URL, False)}
 
 
+def test_ipv4_only_keeps_the_address_of_an_ipv4_server_on_an_ipv6_network(monkeypatch):
+    dialled = []
+    monkeypatch.setattr(netpolicy, "_resolve_pinned_all",
+                        lambda host, **_k: ["2606:4700::1111", "64:ff9b::808:808"])
+    monkeypatch.setattr("localm.netpin.pinned_session", dialled.append)
+    netpolicy._session_for(EXA_URL, ipv4_only=True)
+    assert dialled == [["64:ff9b::808:808"]]
+
+
 @pytest.mark.parametrize("ipv4_only, expected", [
     (True, ["93.184.216.34"]),
     (False, ["2606:4700::6810:1", "93.184.216.34"])])

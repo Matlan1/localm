@@ -106,6 +106,8 @@ class V1Runner:
         self._cancel = None
         self._survivors: list = []
         self.card: Optional[int] = None
+        # card_use.identity of the card the worker is restricted to, None while it is not.
+        self.lies_on: object = None
         self.number: Optional[int] = None
         self.source = None
 
@@ -178,9 +180,12 @@ class V1Runner:
             return None
         self.shutdown(grace=0)
         self._spawn()
-        self.card = card
+        self.card, self.lies_on = card, None
         if chosen is None:
             return None
+        if chosen.env and card is not None:
+            from localm import card_use
+            self.lies_on = card_use.identity(card)
         self.number = None if chosen.env else chosen.number
         return chosen.env
 
@@ -331,7 +336,7 @@ class V1Runner:
         self._req_q = None
         self._resp_q = None
         self._cancel = None
-        self.card = self.number = self.source = None
+        self.card = self.number = self.source = self.lies_on = None
 
     def shutdown(self, grace: float = 5.0) -> bool:
         """Stop the worker (asking first, then killing) and kill again any earlier worker that

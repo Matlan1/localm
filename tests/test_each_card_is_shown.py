@@ -152,7 +152,7 @@ def test_what_holds_the_card_is_told_for_every_card_of_a_model(monkeypatch):
     from localm import gpu_registry, vram
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
     peer = {"model": "m", "port": 9001, "gpu_index": 0, "gpu_indices": [0, 1]}
-    monkeypatch.setattr(vram, "loaded_native_media_runtimes", lambda: [])
+    monkeypatch.setattr(vram, "loaded_native_media_runtimes", lambda **k: [])
     monkeypatch.setattr(gpu_registry, "list_gpu_peers", lambda **k: [peer])
     monkeypatch.setattr(gpu_registry, "own_status", lambda: None)
     for card, named in ((1, True), (2, False)):

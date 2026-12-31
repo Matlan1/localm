@@ -97,6 +97,23 @@ class ServerKey:
     device: Optional[int] = None
     card: Optional[int] = None
     env: Optional[dict] = field(default=None, compare=False)
+    # card_use.identity of the card the server is restricted to, None while it is not.
+    lies_on: object = field(default=None, compare=False)
+
+
+def _restricted_to(card: Optional[int], device: Optional[int], env: Optional[dict]) -> object:
+    """``card_use.identity`` of *card* when the server is started on it alone (by *env* or by
+    *device*), else None."""
+    if card is None or not (env or device is not None):
+        return None
+    from localm import card_use
+    return card_use.identity(card)
+
+
+def lies_on() -> object:
+    """:class:`ServerKey` ``lies_on`` of the running server, None without one."""
+    srv = _server
+    return srv.key.lies_on if srv is not None and srv.alive() else None
 
 
 def _free_port() -> int:
@@ -479,7 +496,8 @@ def run(runtime: Runtime, backend: str, models: ModelSet, work_dir: Path, *,
     _acquire(say, cancelled)
     try:
         _cancel_idle_timer()
-        key = ServerKey(str(runtime.launcher), backend, models, lowvram, device, card, env)
+        key = ServerKey(str(runtime.launcher), backend, models, lowvram, device, card, env,
+                        _restricted_to(card, device, env))
         if _server is not None and (_server.key != key or not _server.alive()):
             _server.stop()
             _server = None

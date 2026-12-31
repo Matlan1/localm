@@ -10,10 +10,11 @@ SHELL = Language(
     name="shell", shown="Shell", endings=_ENDINGS, aliases=("sh", "bash"), beside=5,
     started_by={"sh": ".sh", "dash": ".sh", "ksh": ".sh", "bash": ".bash", "bats": ".bats"},
     not_in=left_out(_ENDINGS, "syntax", "cut_off", "reminded"),
+    grammar="bash", grammars={".bats": ""},
     outline=(("function", rf"^(\s*)function\s+({_NAME})"),
              ("function", rf"^(\s*)({_NAME})\s*\(\)\s*\{{?"),
              ("test", r"""^(\s*)@test\s+["']([^"']+)["']""")),
-    without={"grammar": "not known yet", "lexer": "the cut-off check has a scanner of its own for shell",
+    without={"lexer": "the cut-off check has a scanner of its own for shell",
              "project_files": "scripts have none", "version_program": "a script names its shell in its first line",
              "test_tools": "not known yet"},
 )

@@ -103,6 +103,7 @@
   "vb": [null, null]
  },
  "shown_in_notes": {
+  "bash": "Shell",
   "c": "C",
   "cpp": "C++",
   "csharp": "C#",
@@ -113,6 +114,7 @@
   "javascript": "JavaScript",
   "kotlin": "Kotlin",
   "php": "PHP",
+  "powershell": "PowerShell",
   "python": "Python",
   "ruby": "Ruby",
   "rust": "Rust",
