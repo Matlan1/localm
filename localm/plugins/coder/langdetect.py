@@ -588,12 +588,12 @@ def _php(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
 
 def _ruby(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
     gems = sorted(name for name in names if name.endswith(".gemspec"))
-    if not gems and not names & {"Gemfile", "Rakefile", ".ruby-version"}:
+    if not gems and not names & {"Gemfile", "gems.rb", "Rakefile", ".ruby-version"}:
         return None
     version, source = _tool_version(root, "ruby")
     if version:
         return ProjectLanguage("ruby", version, source)
-    for name, pattern in (("Gemfile", r"^[ \t]*ruby[ \t(]+['\"]([^'\"\n]+)"), *((gem, r"required_ruby_version *+= *+(?:Gem::Requirement\.new\()?\[? *+['\"]([^'\"\n]+)") for gem in gems)):
+    for name, pattern in (*((gems_of, r"^[ \t]*ruby[ \t(]+['\"]([^'\"\n]+)") for gems_of in ("Gemfile", "gems.rb")), *((gem, r"required_ruby_version *+= *+(?:Gem::Requirement\.new\()?\[? *+['\"]([^'\"\n]+)") for gem in gems)):
         if found := re.search(pattern, _read(root / name), re.M):
             version, at_least, below = _bounds(found.group(1))
             if version:
