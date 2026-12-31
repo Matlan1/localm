@@ -2379,7 +2379,8 @@ export async function saveSettingsSection(secId, within, asking = (question) => 
     // name that resolves to nothing yet) shows the warning in an error toast.
     const warnings = (Array.isArray(data.warnings) ? data.warnings : []).filter(Boolean);
     const savedText = t(savedToastKey(updates));
-    toast(warnings.length ? `${savedText}. ${warnings.join(" ")}` : savedText, warnings.length > 0);
+    const more = [...(data.comfy_link_added ? [t("said.comfyLinkAdded")] : []), ...warnings.map(pageText)];
+    toast(more.length ? `${savedText}. ${more.join(" ")}` : savedText, warnings.length > 0);
     // A save may have moved "Show remote images in replies" (off / ask / on).
     // The route re-decides immediately, but an already-fetched image is held in
     // a page-lifetime blob cache and the reader's per-origin answers are held
@@ -4080,6 +4081,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
                                 { method: "POST", headers: authHeaders() });
           const d = await r.json().catch(() => ({}));
           toast(r.ok ? t("settings.comfy.removed") : (d.detail || t("settings.comfy.removeFailed")), !r.ok);
+          if (r.ok) sayComfyLink(d);
         } catch {
           toast(t("settings.comfy.removeFailed"), true);
         }
@@ -4638,6 +4640,13 @@ if (_settingsFilterBox) {
   });
 }
 
+/** Say what a save, answered with *saved*, did to the link in the person's ComfyUI: that it
+ *  was added, and what could not be done. */
+function sayComfyLink(saved) {
+  if (saved.comfy_link_added) toast(t("said.comfyLinkAdded"));
+  for (const warning of saved.warnings || []) toast(warning, true);
+}
+
 /** Save one media plugin's block: POST only the fields the user changed (so an
  *  untouched inherited field is not pinned), then re-render JUST this subsection
  *  (R12) so unsaved edits in the other subsections are preserved. */
@@ -4655,6 +4664,7 @@ export async function saveMediaPlugin(name) {
   const data = await r.json().catch(() => ({}));
   if (r.ok) {
     toast(t("settings.toast.saved"));
+    sayComfyLink(data);
     // R12: re-render ONLY this subsection from the server's normalised fields. A
     // full refreshSettingsPage() here wiped unsaved edits in the other two.
     if (data && Array.isArray(data.fields) && _mediaSubs[name]) {

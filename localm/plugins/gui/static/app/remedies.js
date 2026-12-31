@@ -1439,6 +1439,22 @@ export const REMEDIES = {
       "some weights of {count} models were not searched for hidden data: localm has no check for their format ({any})"] }
   ],
   "answers": [
+    { "to": "said.comfyLinkAdded", "says": [
+      "The link was added. ComfyUI offers the files from its next start."] },
+    { "to": "said.comfyLinkNotSaved", "says": [
+      "The setting was not saved: {why}"] },
+    { "to": "why.comfyNoNodes", "says": [
+      "There is no custom_nodes folder in {folder}, so no link was added there."] },
+    { "to": "why.comfyOtherLink", "says": [
+      "{folder} already has a link to another LocaLM, whose data folder is {path}. It stays as it is."] },
+    { "to": "why.comfyLinkWrite", "says": [
+      "The link could not be written to {folder}: {any}"] },
+    { "to": "why.comfyLinkCheck", "says": [
+      "The link could not be checked: {any}"] },
+    { "to": "why.comfyLinkRemove", "says": [
+      "The link could not be removed from {folder}: {any}"] },
+    { "to": "why.comfyLinkHidden", "says": [
+      "The link in the ComfyUI folder could not be changed."] },
     { "to": "remedy.packagesElsewhere", "says": [
       "While other devices can reach LocaLM, it installs plugin and model packages only for somebody signed in with the owner key."] },
     { "to": "said.notAnswering", "says": [
@@ -1553,6 +1569,14 @@ export const REMEDIES = {
       "{path}: {why}"] }
   ],
   "answerParts": [
+    { "to": "why.comfyNoNodes", "says": [
+      "There is no custom_nodes folder in {folder}, so no link was added there."] },
+    { "to": "why.comfyOtherLink", "says": [
+      "{folder} already has a link to another LocaLM, whose data folder is {path}. It stays as it is."] },
+    { "to": "why.comfyLinkWrite", "says": [
+      "The link could not be written to {folder}: {any}"] },
+    { "to": "why.comfyLinkCheck", "says": [
+      "The link could not be checked: {any}"] },
     { "to": "why.convUnreadable", "says": [
       "{file} is not a readable GGUF file ({any})"] },
     { "to": "why.convAlignment", "says": [

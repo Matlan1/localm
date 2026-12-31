@@ -348,13 +348,30 @@ class TestCreateLauncherAllowlistsBeforeResolving:
             assert script.is_file()
             body = script.read_text(encoding="utf-8")
             assert body.startswith("@echo off")
-            assert "python main.py" in body
+            assert "python main.py %*" in body
         else:
             script = wd / "launch-comfyui.sh"
             assert script.is_file()
             body = script.read_text(encoding="utf-8")
             assert body.startswith("#!/bin/bash")
-            assert "python3 main.py" in body
+            assert 'python3 main.py "$@"' in body
+            assert os.access(script, os.X_OK)
+
+    @pytest.mark.parametrize("changed", [False, True])
+    def test_only_an_unchanged_script_of_an_earlier_localm_is_replaced(
+            self, fs_app, tmp_path, changed):
+        from localm.media import comfy_own
+        wd = tmp_path / "comfy"
+        wd.mkdir()
+        self._configure(wd)
+        script = wd / comfy_own.LAUNCHER_NAME
+        text = comfy_own._OLD_LAUNCHER + ("rem mine\n" if changed else "")
+        script.write_bytes(text.encode("utf-8"))
+        with TestClient(fs_app) as c:
+            r = c.post("/api/comfyui/create-launcher", params={"workdir": str(wd)},
+                       headers=_hdr(_cfgwrite_key()))
+        assert r.status_code == (409 if changed else 200), r.text
+        assert (script.read_bytes() == text.encode("utf-8")) is changed
 
     def test_equivalent_spelling_of_the_configured_workdir_is_accepted(
             self, fs_app, tmp_path):

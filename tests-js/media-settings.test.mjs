@@ -293,6 +293,38 @@ test("EXPERIMENTAL comfy_gpu_placement toggle renders in Media and saves via /v1
     "the toggle value reaches the config PATCH");
 });
 
+for (const [answer, said, isError] of [
+  [{ comfy_link_added: true }, /from its next start/, false],
+  [{ warnings: ["The link could not be removed from D:\\comfy: in use"] }, /removed from D:\\comfy: in use/, true],
+]) {
+  test(`saving "Downloaded models for your ComfyUI" says ${Object.keys(answer)[0]}`, async () => {
+    const field = { key: "comfy_downloads", widget: "select", label: "Downloaded models for your ComfyUI",
+      help: "", group: "Media", owner: "image", default: "comfyui", options: ["localm", "link", "comfyui"] };
+    const patches = [];
+    const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+      const reply = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => "" });
+      if (url === "/v1/config/schema") return reply({ fields: [...SCHEMA.fields, field] });
+      if (url === "/v1/media/config") return reply(MEDIA);
+      if (url === "/v1/config" && opts.method === "PATCH") {
+        patches.push(JSON.parse(opts.body));
+        return reply(answer);
+      }
+      return reply({ models: [], active: "", conversations: [], plugins: [] });
+    } });
+    await render(win);
+    const select = win.document.querySelector('#settings-sec-media select[data-key="comfy_downloads"]');
+    assert.deepEqual([...select.options].map((o) => o.textContent), ["Keep them in LocaLM's folder",
+      "Keep them in LocaLM's folder and add a link in this ComfyUI", "Save them into this ComfyUI's models folder"]);
+    select.value = "link";
+    select.closest(".media-comfy-box").querySelector("button.btn-primary").click();
+    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(patches, [{ comfy_downloads: "link" }]);
+    const toast = win.document.getElementById("toast");
+    assert.match(toast.textContent, said);
+    assert.equal(toast.className.includes("error"), isError);
+  });
+}
+
 test("R14: in each media subsection the dropdown renders before the checkboxes", async () => {
   // The server field order: folders and text, then selects, then toggles.
   const ORDERED = { plugins: [{ plugin: "image", label: "Image", fields: [

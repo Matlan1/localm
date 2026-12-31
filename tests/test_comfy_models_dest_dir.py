@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """comfy_models_dest_dir(): destination routing for a downloaded ComfyUI model
-file. Must land wherever resolve_comfy_target() says the ACTIVE ComfyUI instance
-actually is - managed, external-with-workdir, or nowhere known-safe when external
-mode has no comfy_workdir configured."""
+file: LocaLM's comfyui-models folder for its own ComfyUI, the folder that
+comfy_downloads names for one of the person's own, and nowhere
+known-safe when no ComfyUI folder is configured."""
 
 from pathlib import Path
 
@@ -39,10 +39,24 @@ def _install_managed(home_dir: Path) -> mc.ManagedComfyPaths:
 
 
 class TestComfyModelsDestDir:
-    def test_external_with_workdir(self, home):
-        cfg_dict = {"managed_comfy_enabled": False, "comfy_workdir": r"D:\my\comfy"}
+    @pytest.mark.parametrize("choice", ["localm", "link"])
+    def test_external_with_workdir_keeps_it_in_localms_folder(self, home, choice):
+        cfg_dict = {"comfy_workdir": r"D:\my\comfy", "comfy_downloads": choice}
+        assert mc.comfy_models_dest_dir("unet", cfg_dict) == home / "comfyui-models" / "unet"
+
+    @pytest.mark.parametrize("choice", [None, "comfyui", "something else"])
+    def test_external_with_workdir_saves_there_otherwise(self, home, choice):
+        assert cfg.DEFAULT_CONFIG["comfy_downloads"] == "comfyui"
+        cfg_dict = {"comfy_workdir": r"D:\my\comfy", "comfy_downloads": choice}
         dest = mc.comfy_models_dest_dir("unet", cfg_dict)
         assert dest == Path(r"D:\my\comfy") / "models" / "unet"
+
+    def test_a_portable_comfyui_has_its_models_beside_main_py(self, home, tmp_path):
+        portable = tmp_path / "portable"
+        (portable / "ComfyUI").mkdir(parents=True)
+        (portable / "ComfyUI" / "main.py").write_text("", encoding="utf-8")
+        cfg_dict = {"comfy_workdir": str(portable), "comfy_downloads": "comfyui"}
+        assert mc.comfy_models_dest_dir("vae", cfg_dict) == portable / "ComfyUI" / "models" / "vae"
 
     def test_external_without_workdir_is_unroutable(self, home):
         cfg_dict = {"managed_comfy_enabled": False, "comfy_workdir": None}
@@ -66,7 +80,7 @@ class TestComfyModelsDestDir:
         # is also configured; resolve_comfy_target() encodes that precedence.
         _install_managed(home)
         cfg_dict = {"managed_comfy_enabled": True, "comfy_target": "own",
-                    "comfy_workdir": r"D:\some\other\comfy"}
+                    "comfy_downloads": "comfyui", "comfy_workdir": r"D:\some\other\comfy"}
         dest = mc.comfy_models_dest_dir("vae", cfg_dict)
         assert dest == home / "comfyui-models" / "vae"
 
@@ -78,7 +92,7 @@ class TestComfyModelsDestDirPerPlugin:
     comfy_workdir."""
 
     def test_plugin_only_workdir_resolves_with_the_plugin_arg(self, home):
-        cfg_dict = {"managed_comfy_enabled": False,
+        cfg_dict = {"comfy_downloads": "comfyui",
                     "plugins": {"image": {"comfy": {"workdir": r"D:\my\comfy"}}}}
         dest = mc.comfy_models_dest_dir("unet", cfg_dict, plugin="image")
         assert dest == Path(r"D:\my\comfy") / "models" / "unet"

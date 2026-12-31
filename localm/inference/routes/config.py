@@ -497,6 +497,11 @@ def register(app: FastAPI, ctx) -> None:
         # It is internally atomic (one in-memory mutation, one atomic file
         # replace under its own lock), so abandoning this await cannot leave a
         # half-written file.
+        from localm.media import comfy_own
+        refused, link = await run_in_threadpool(comfy_own.try_choice, stored_now, after)
+        if refused:
+            raise HTTPException(400, refused)
+
         def _apply(cfg: dict) -> None:
             sent = validated.get("plugins")
             cfg.update({k: v for k, v in validated.items() if k != "plugins"})
@@ -511,10 +516,14 @@ def register(app: FastAPI, ctx) -> None:
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Saving the config timed out: {e}") from e
         except ConfigUnreadable as e:
+            await run_in_threadpool(comfy_own.after_save, after, stored_now)
             raise HTTPException(409, str(e)) from e
         except NameLeftInBackup as e:
             save_warnings.append(str(e))
             result = await run_in_threadpool(_stored_cfg)
+        link = link or await run_in_threadpool(comfy_own.after_save, stored_now, result)
+        link_answer = link.answer(is_owner)
+        save_warnings.extend(link_answer.pop("warnings", []))
         in_use = _hs.model_loaded_last()
         if "start_model" in validated and in_use:
             from localm.model_manager.start_model import note_loaded
@@ -540,7 +549,7 @@ def register(app: FastAPI, ctx) -> None:
         # update_config() returns the FULL merged config, not just the changed
         # keys, so an admin_only field's value is stripped from a non-owner's
         # response echo - the same boundary get_config applies above.
-        result = dict(result)
+        result = {**result, **link_answer}
         if save_warnings:
             result["warnings"] = save_warnings
         manager = getattr(request.app.state, "plugin_manager", None)
@@ -629,6 +638,7 @@ def register(app: FastAPI, ctx) -> None:
         # update_config() can block for up to _CROSS_LOCK_TIMEOUT waiting on the
         # cross-process lock, and its own write is atomic, so an abandoned caller
         # cannot leave it half-finished.
+        before = await run_in_threadpool(load_config)
         try:
             await run_in_threadpool_bounded(update_config, _mutate,
                                             timeout=_CONFIG_RMW_TIMEOUT_S)
@@ -642,8 +652,11 @@ def register(app: FastAPI, ctx) -> None:
         # key must not have an admin_only field's resolved value echoed back here
         # either.
         is_owner = _hs.caller_is_operator(request)
+        from localm.media import comfy_own
+        link = await run_in_threadpool(comfy_own.after_save, before, cfg)
         return {"plugin": name, "fields": media_schema_json(name, block, cfg,
-                                                              is_owner=is_owner)}
+                                                              is_owner=is_owner),
+                **link.answer(is_owner)}
 
     # ---------------------------------------------------------------- #
     #  The tts plugin's config block (the browser-rendered Kokoro voice) #

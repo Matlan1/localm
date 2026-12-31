@@ -310,6 +310,33 @@ class TestPullCivitaiFile:
         assert not (models_dir / "add-detail-xl.safetensors").exists()
         assert Path(store["add-detail-xl"]["path"]) == landed
 
+    def test_when_chosen_the_file_stays_in_localms_folder_and_is_remembered(
+            self, fake_registry, tmp_path, monkeypatch):
+        from localm.media import comfy_own
+        from localm.media.managed_comfy import managed_comfy_paths
+        store, _models_dir = fake_registry
+        workdir = tmp_path / "ComfyUI"
+        _wire_real_destination(monkeypatch, _resolved(),
+                               {"comfy_workdir": str(workdir), "comfy_downloads": "localm"})
+
+        assert _pull_civitai_file("135867", None) is True
+
+        landed = managed_comfy_paths().models_dir / "loras" / "add-detail-xl.safetensors"
+        assert landed.read_bytes() == b"fake-lora-bytes" and not workdir.exists()
+        assert Path(store["add-detail-xl"]["path"]) == landed
+        assert comfy_own.own_downloads() == ["loras/add-detail-xl.safetensors"]
+
+    def test_the_image_plugins_own_comfyui_receives_the_file(
+            self, fake_registry, tmp_path, monkeypatch):
+        shared, image = tmp_path / "shared", tmp_path / "image"
+        _wire_real_destination(monkeypatch, _resolved(), {
+            "comfy_workdir": str(shared), "plugins": {"image": {"comfy": {"workdir": str(image)}}}})
+
+        assert _pull_civitai_file("135867", None) is True
+
+        assert (image / "models" / "loras" / "add-detail-xl.safetensors").is_file()
+        assert not shared.exists()
+
     def test_resolve_download_error_is_reported_not_raised(
             self, fake_registry, monkeypatch):
         from localm.model_manager.sources import ModelSourceError

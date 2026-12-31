@@ -35,8 +35,12 @@ _LOCK = threading.Lock()
 
 MODELS = "models"
 OWN = "localm"
-# The models folder of localm's own ComfyUI, in the data folder.
+# The models folder localm downloads ComfyUI models into, in the data folder.
 COMFY_MODELS = "comfyui-models"
+# What a ComfyUI of the person's own is told about it, and what localm keeps about that
+# (localm.media.comfy_own).
+COMFY_PATHS_FILE = "localm_model_paths.yaml"
+COMFY_OWN_FILE = "comfy-own.json"
 
 DATA_MARKER = ".localm-data"
 
@@ -50,6 +54,7 @@ DATA_FILES = frozenset({
     "model_meta.json", "runtime_breakdowns.json", "coder-projects.json", "coder-hook-trust.json",
     "coder-job-choices.json", "coder-schedule-choices.json", "prompts.json",
     "launcher.json", "chat-memory.md", "model_refs.migrated", "models-folder.json",
+    COMFY_PATHS_FILE, COMFY_OWN_FILE,
 })
 DATA_DIRS = frozenset({
     "models", "cache", "logs", "run", "sessions", "bug-reports", "tls", "updates",

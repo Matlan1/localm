@@ -798,9 +798,9 @@ def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
 
     \b
     CivitAI model VERSION id (checkpoints/LoRAs/VAEs for image generation;
-    find one with `localm search --source civitai`). Lands in the active
-    ComfyUI's models/<type> folder, or in <data dir>/models when no ComfyUI
-    is set up:
+    find one with `localm search --source civitai`). Lands in the folder for the
+    ComfyUI that images use (for one of your own, see the setting
+    comfy_downloads), or in <data dir>/models when no ComfyUI is set up:
       localm pull civitai:135867
       localm pull civitai:135867:99264
 
@@ -2668,8 +2668,13 @@ def config_cmd(key, value):
     # update_config() is the atomic read-modify-write helper; a bare
     # load_config()/save_config() pair has an unlocked window where a
     # concurrent config write can be silently lost.
-    from localm.config import NameLeftInBackup
+    from localm.config import NameLeftInBackup, load_config
     from localm.gpu_choice import given
+    from localm.media import comfy_own
+    before = load_config()
+    refusal, link = comfy_own.try_choice(before, {**before, **validated})
+    if refusal:
+        raise click.ClickException(refusal)
 
     def change(cfg: dict) -> None:
         cfg.update(validated)
@@ -2678,6 +2683,7 @@ def config_cmd(key, value):
     try:
         update_config(change)
     except ConfigUnreadable as e:
+        comfy_own.after_save({**before, **validated}, before)
         raise click.ClickException(str(e)) from e
     except NameLeftInBackup as e:
         console.print(f"[yellow]{escape(str(e))}[/yellow]")
@@ -2686,6 +2692,8 @@ def config_cmd(key, value):
     # setting like mdns_name) has no such guarantee.
     shown = _without_credentials(key, validated[key])
     console.print(f"[green]✓[/green] {escape(str(key))} = {escape(str(shown))}")
+    for line in (link or comfy_own.after_save(before, load_config())).lines():
+        console.print(f"[yellow]{escape(line)}[/yellow]")
     if key in SAVED_DEFAULTS:
         note = saved_note(key)
         if note:

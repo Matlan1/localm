@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The ComfyUI of the person's own (``comfy_workdir`` or a media plugin's
+``workdir``) and the models localm downloads for it.
+
+The setting ``comfy_downloads`` says where those go:
+
+* ``comfyui`` (default): ``<that ComfyUI>/models/<type>``.
+* ``localm``: ``<data>/comfyui-models/<type>``. A ComfyUI localm starts is told
+  about that folder with ``--extra-model-paths-config <data>/localm_model_paths.yaml``.
+* ``link``: the same folder, and a link in that ComfyUI (:mod:`localm.comfy_link`)
+  loads the same file at every start.
+
+localm's managed ComfyUI (``managed_comfy``) is not touched by any of it."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shlex
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from localm.comfy_link import link_owner, read_state, remove_link, same_path, write_link, write_state
+from localm.models_folder import COMFY_MODELS, COMFY_OWN_FILE, COMFY_PATHS_FILE
+from localm.storekit import atomic_write, replace_file, store_lock
+
+logger = logging.getLogger("localm")
+
+SETTING = "comfy_downloads"
+KEEP, LINK, SAVE_THERE = "localm", "link", "comfyui"
+
+# Taken before the store lock, which refuses a second thread of the same process.
+_lock = threading.Lock()
+
+
+def choice(cfg: dict) -> str:
+    """The value of ``comfy_downloads`` in *cfg*, ``comfyui`` for anything unknown."""
+    value = cfg.get(SETTING)
+    return value if value in (KEEP, LINK) else SAVE_THERE
+
+
+# --------------------------------------------------------------------------- #
+#  Which ComfyUI, and what was downloaded for it                               #
+# --------------------------------------------------------------------------- #
+
+def comfy_folder(workdir) -> Path:
+    """The folder with ``main.py`` of the ComfyUI at *workdir*: *workdir* itself, or
+    its ``ComfyUI`` subfolder (the portable package). *workdir* when neither has one.
+    A network path is not looked into."""
+    from localm.pathsafe import is_unc_or_device_path
+    base = Path(workdir)
+    if not is_unc_or_device_path(str(workdir)) and not (base / "main.py").is_file() \
+            and (base / "ComfyUI" / "main.py").is_file():
+        return base / "ComfyUI"
+    return base
+
+
+def own_folders(cfg: dict) -> list[str]:
+    """The folder (``comfy_folder``) of every ComfyUI of the person's own that *cfg*
+    names, each once. One on a network path is left out."""
+    from localm.media.managed_comfy import managed_comfy_paths, plugin_comfy_blocks
+    from localm.pathsafe import is_unc_or_device_path
+    out: list[str] = []
+    for workdir in (cfg.get("comfy_workdir"),
+                    *(block.get("workdir") for block in plugin_comfy_blocks(cfg).values())):
+        if workdir and not is_unc_or_device_path(str(workdir)):
+            folder = str(comfy_folder(workdir))
+            if not _among(folder, [str(managed_comfy_paths().root), *out]):
+                out.append(folder)
+    return out
+
+
+def _among(path: str, paths: list[str]) -> bool:
+    return any(same_path(path, p) for p in paths)
+
+
+def note_download(path) -> None:
+    """Remember the file *path*, just downloaded for the ComfyUI in use, when that is one
+    of the person's own and the file lies in ``comfyui-models``. A note that cannot be
+    written is logged. Never raises."""
+    from localm.config import home_dir
+    from localm.media.managed_comfy import managed_comfy_active
+    home = home_dir()
+    if managed_comfy_active() or home / COMFY_MODELS not in Path(path).parents:
+        return
+    name = Path(path).relative_to(home / COMFY_MODELS).as_posix()
+    try:
+        with _lock, store_lock(home / COMFY_OWN_FILE):
+            state = read_state(home)
+            if name not in state["downloads"]:
+                state["downloads"].append(name)
+                write_state(home, state)
+    except (OSError, TimeoutError) as e:
+        logger.warning("could not note the download of %s for your own ComfyUI: %s", name, e)
+
+
+def own_downloads() -> list[str]:
+    """The files in ``comfyui-models`` that were downloaded for a ComfyUI of the person's
+    own and are still there, relative to that folder."""
+    from localm.config import home_dir
+    base = home_dir() / COMFY_MODELS
+    return [name for name in read_state(home_dir())["downloads"] if (base / name).is_file()]
+
+
+# --------------------------------------------------------------------------- #
+#  The paths file                                                              #
+# --------------------------------------------------------------------------- #
+
+def _below(path: str, folder: str) -> bool:
+    here, top = (os.path.normcase(os.path.abspath(p)) + os.sep for p in (path, folder))
+    return here.startswith(top)
+
+
+def write_paths_file(cfg: dict) -> Path:
+    """Write ``localm_model_paths.yaml``, whole or not at all, and return its path: every
+    model type of ``comfyui-models``, and the folders of the models registered with
+    localm that do not lie in the ``models`` folder of a ComfyUI *cfg* names. Raises
+    OSError."""
+    from localm.config import home_dir
+    from localm.media import managed_comfy
+    theirs = [os.path.join(folder, "models") for folder in own_folders(cfg)]
+    registered = {kind: [f for f in folders if not any(_below(f, top) for top in theirs)]
+                  for kind, folders in managed_comfy.registered_model_folders().items()}
+    config = {"localm_models": managed_comfy.models_dir_entry(home_dir() / COMFY_MODELS),
+              managed_comfy.REGISTERED_SECTION: {k: v for k, v in registered.items() if v}}
+    target = home_dir() / COMFY_PATHS_FILE
+    atomic_write(target, "\n".join([
+        "# Written by LocaLM. The model folders it tells your own ComfyUI about.",
+        "# It is written anew; changes made here are lost.", "",
+        *managed_comfy.section_yaml({k: v for k, v in config.items() if v})]) + "\n")
+    return target
+
+
+# --------------------------------------------------------------------------- #
+#  Making the link match the settings                                          #
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class LinkResult:
+    """What ``sync_link`` did: whether a ComfyUI folder got a new link, whether one holds a
+    link now, and a sentence for each thing that could not be done."""
+    added: bool = False
+    linked: bool = False
+    problems: list[str] = field(default_factory=list)
+
+    def lines(self) -> list[str]:
+        """What to tell the person about it."""
+        return self.problems + (
+            ["The link was added. ComfyUI offers the files from its next start."] if self.added else [])
+
+    def answer(self, is_owner: bool) -> dict:
+        """It as entries of the answer to a page: ``comfy_link_added`` when a link was
+        added, ``warnings`` for what could not be done. Those name folders, which only the
+        owner is told."""
+        said = self.problems if is_owner or not self.problems else [
+            "The link in the ComfyUI folder could not be changed."]
+        return {**({"comfy_link_added": True} if self.added else {}),
+                **({"warnings": said} if said else {})}
+
+
+def _place(comfy: str, home: Path, out: LinkResult) -> None:
+    """Put the link into *comfy*, or say in *out* why not."""
+    try:
+        if not os.path.isdir(os.path.join(comfy, "custom_nodes")):
+            out.problems.append(f"There is no custom_nodes folder in {comfy}, so no link was added there.")
+            return
+        owner = link_owner(comfy)
+        ours = owner is not None and same_path(owner, home)
+        if owner is not None and not ours and os.path.isdir(owner):
+            out.problems.append(f"{comfy} already has a link to another LocaLM, whose data folder is "
+                                f"{owner}. It stays as it is.")
+            return
+        write_link(comfy, home)
+        out.linked = True
+        out.added = out.added or not ours
+    except OSError as e:
+        out.problems.append(f"The link could not be written to {comfy}: {e}")
+
+
+def sync_link(cfg: Optional[dict] = None) -> LinkResult:
+    """Make the links in the person's ComfyUI folders match the settings *cfg* (the
+    saved ones when None): one in each ComfyUI folder in use with ``comfy_downloads``
+    ``link``, none anywhere else. While localm's own ComfyUI is in use there is
+    none. Running it again changes nothing. What could not be done is in
+    ``problems``; a folder that is away is tried again next time. Never raises
+    OSError."""
+    from localm.config import home_dir, load_config
+    from localm.media.managed_comfy import managed_comfy_active
+    cfg = load_config() if cfg is None else cfg
+    home = home_dir()
+    out = LinkResult()
+    wanted = own_folders(cfg) if choice(cfg) == LINK and not managed_comfy_active(cfg) else []
+    if not wanted and not read_state(home)["links"]:
+        return out
+    try:
+        with _lock, store_lock(home / COMFY_OWN_FILE):
+            state = read_state(home)
+            old = [comfy for comfy in state["links"] if not _among(comfy, wanted)]
+            # Noted before a link is written, so that one is always found again.
+            state["links"] = old + wanted
+            write_state(home, state)
+            if wanted:
+                write_paths_file(cfg)
+            for comfy in wanted:
+                _place(comfy, home, out)
+            for comfy in old:
+                try:
+                    remove_link(comfy, home)
+                    if os.path.isdir(comfy):
+                        state["links"].remove(comfy)
+                except OSError as e:
+                    out.problems.append(f"The link could not be removed from {comfy}: {e}")
+            write_state(home, state)
+    except (OSError, TimeoutError) as e:
+        out.problems.append(f"The link could not be checked: {e}")
+    for problem in out.problems:
+        logger.debug("%s", problem)
+    return out
+
+
+def try_choice(before: dict, after: dict) -> tuple[str, Optional[LinkResult]]:
+    """Called before the settings *after* replace *before*. When they newly choose
+    ``link``, the link is put in place: ``(refusal, result)``, with a refusal that names
+    the reason when no ComfyUI folder could take it; everything is then as *before*
+    says. ``("", None)`` for any other change, which ``after_save`` follows."""
+    if choice(after) != LINK or choice(before) == LINK:
+        return "", None
+    result = sync_link(after)
+    if result.linked or not result.problems:
+        return "", result
+    sync_link(before)
+    return "The setting was not saved: " + " ".join(result.problems), result
+
+
+def after_save(before: dict, after: dict) -> LinkResult:
+    """Called once the settings *after* are saved: ``sync_link`` when one that counts
+    for the link differs from *before*."""
+    keys = (SETTING, "comfy_workdir", "comfy_target", "plugins")
+    return sync_link(after) if any(before.get(k) != after.get(k) for k in keys) else LinkResult()
+
+
+# --------------------------------------------------------------------------- #
+#  The start command, and the start script LocaLM offers to write              #
+# --------------------------------------------------------------------------- #
+
+_PYTHON = re.compile(r"(?:python|pythonw|py)[\d.]*(?:\.exe)?", re.I)
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash"})
+_COMMENT = re.compile(r"\s*(#|::|@?rem\b)", re.I)
+_READ_BYTES = 256 * 1024
+
+if os.name == "nt":
+    LAUNCHER_NAME = "launch-comfyui.bat"
+    _LAUNCHER = ("@echo off\ncd /d \"%~dp0\"\nif exist venv\\Scripts\\activate (call venv\\Scripts\\activate)\n"
+                 "python main.py %*\npause\n")
+else:
+    LAUNCHER_NAME = "launch-comfyui.sh"
+    _LAUNCHER = ("#!/bin/bash\ncd \"$(dirname \"$0\")\"\n[ -f venv/bin/activate ] && source venv/bin/activate\n"
+                 "python3 main.py \"$@\"\n")
+# The text of 0.3.8 and before, which hands no argument on.
+_OLD_LAUNCHER = _LAUNCHER.replace(" %*", "").replace(' "$@"', "")
+
+
+def _script_text(script: Path) -> str:
+    """The text of a start script, "" when it cannot be read."""
+    try:
+        with open(script, "rb") as f:
+            return f.read(_READ_BYTES).decode("utf-8", "replace")
+    except OSError as e:
+        logger.debug("the ComfyUI start script %s could not be read: %s", script, e)
+        return ""
+
+
+def is_old_launcher(script: Path) -> bool:
+    """Whether *script* is the start script exactly as an earlier LocaLM wrote it, line
+    ends aside."""
+    return script.name == LAUNCHER_NAME and re.sub(r"\r*\n", "\n", _script_text(script)) == _OLD_LAUNCHER
+
+
+def write_launcher(script: Path) -> None:
+    """Write LocaLM's start script to *script*, in place of the one there, whose mode it
+    keeps. Raises OSError."""
+    replace_file(script, _LAUNCHER.replace("\n", os.linesep).encode("utf-8"))
+
+
+def _script_passes_on(script: Path) -> bool:
+    """Whether the start script hands the arguments it got to ``main.py``: one command in it
+    names both, ``%*`` in a batch file and ``"$@"`` in quotes in a shell script. A line
+    that goes on in the next one counts as one."""
+    batch = script.name.lower().endswith((".bat", ".cmd"))
+    everything, ends = (r"%\*", r"[&|]") if batch else (r'"\$(?:@|\{@\})"', r"[&|;]|\s#")
+    text = "\n".join(line for line in _script_text(script).splitlines() if not _COMMENT.match(line))
+    text = text.replace("^\n" if batch else "\\\n", " ")
+    return any(re.search(everything, command) and re.search(r"\bmain\.py\b", command)
+               for line in text.splitlines() for command in re.split(ends, line))
+
+
+def _start_script(command: str, workdir) -> Path | bool:
+    """What the start *command* runs: True for ``main.py`` with Python, else the script (a
+    path of its own or in *workdir*) or program it starts, False when it joins commands."""
+    if os.name == "nt":
+        from localm import cmdline
+        line = cmdline.windows_line(command)
+        if re.search(r"[&|]", re.sub(r'"[^"]*"', "", line)):
+            return False
+        words = cmdline.split_windows_rules(line) or [""]
+    else:
+        words = shlex.split(command)
+    name = os.path.basename(words[0]).lower()
+    if _PYTHON.fullmatch(name):
+        at = 1
+        while at < len(words) and words[at].startswith("-"):
+            at += 2 if words[at] in ("-X", "-W") else 1
+        return at < len(words) and os.path.basename(words[at]) == "main.py"
+    return Path(workdir or ".") / (words[1] if name in _SHELLS and len(words) > 1 else words[0])
+
+
+def passes_arguments(command: str, workdir=None) -> bool:
+    """Whether an argument added to the end of the start *command* reaches ComfyUI's
+    ``main.py``: the command runs ``main.py`` with Python, or a script that hands its
+    arguments to it (``_script_passes_on``)."""
+    runs = _start_script(command, workdir)
+    return runs if isinstance(runs, bool) else _script_passes_on(runs)
+
+
+def renew_launcher(command: str, workdir) -> None:
+    """Bring the start script of *command* up to date when an earlier LocaLM wrote it and
+    nobody changed it (``is_old_launcher``). Raises OSError."""
+    script = _start_script(command, workdir)
+    if isinstance(script, Path) and is_old_launcher(script):
+        write_launcher(script)
+
+
+def with_paths_file(command: str, workdir, cfg: dict) -> str:
+    """*command*, the start command of the person's own ComfyUI, with
+    ``--extra-model-paths-config "<paths file>"`` at its end, and the file written; unchanged
+    with ``comfy_downloads`` ``comfyui`` and for a command that hands no argument on.
+    Raises OSError when the file cannot be written."""
+    if choice(cfg) == SAVE_THERE or not passes_arguments(command, workdir):
+        return command
+    path = str(write_paths_file(cfg))
+    return f"{command} --extra-model-paths-config " + (f'"{path}"' if os.name == "nt" else shlex.quote(path))

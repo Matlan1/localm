@@ -262,16 +262,13 @@ def register(app: FastAPI, ctx) -> None:
             if not p.is_dir():
                 raise HTTPException(400, "workdir is not a valid directory")
 
-            if os.name == "nt":
-                script = p / "launch-comfyui.bat"
-                if script.exists():
-                    raise HTTPException(409, "Launcher script already exists")
-                script.write_text("@echo off\r\ncd /d \"%~dp0\"\r\nif exist venv\\Scripts\\activate (call venv\\Scripts\\activate)\r\npython main.py\r\npause\r\n", encoding="utf-8")
-            else:
-                script = p / "launch-comfyui.sh"
-                if script.exists():
-                    raise HTTPException(409, "Launcher script already exists")
-                script.write_text("#!/bin/bash\ncd \"$(dirname \"$0\")\"\n[ -f venv/bin/activate ] && source venv/bin/activate\npython3 main.py\n", encoding="utf-8")
+            from localm.media import comfy_own
+            script = p / comfy_own.LAUNCHER_NAME
+            # A script of an earlier LocaLM that nobody changed is replaced.
+            if script.exists() and not comfy_own.is_old_launcher(script):
+                raise HTTPException(409, "Launcher script already exists")
+            comfy_own.write_launcher(script)
+            if os.name != "nt":
                 script.chmod(0o755)
         except PermissionError as exc:
             raise HTTPException(403, "Permission denied while checking or writing the launcher script") from exc

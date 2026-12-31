@@ -132,8 +132,11 @@ def _models_dir_under(root: Path) -> Path:
     """The models directory for a scan source *root*: a ComfyUI checkout
     (``root/models``), a StabilityMatrix data directory (``root/Models``) or
     install folder (``root/Data/Models``), or *root* itself when it already
-    holds model folders. When none exists, ``root/models`` is returned so the
-    caller reports it as not found."""
+    holds model folders. A portable ComfyUI has them below its ``ComfyUI`` folder.
+    When none exists, ``root/models`` is returned so the caller reports it as not
+    found."""
+    from localm.media.comfy_own import comfy_folder
+    root = comfy_folder(root)
     direct = _child_dir(root, "models")
     if direct is not None:
         return direct

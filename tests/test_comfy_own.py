@@ -1,0 +1,586 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The ComfyUI of the person's own and the models LocaLM downloads for it: the file
+that names the folders, the link in its custom_nodes, the start command and LocaLM's
+start script, and that every place that saves these settings keeps the link
+where they say (localm.media.comfy_own)."""
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
+
+import localm.config as cfg
+from localm import comfy_link
+from localm.media import comfy_client, comfy_own
+from localm.media import managed_comfy as mc
+
+URL = "http://127.0.0.1:8188"
+
+
+@pytest.fixture(autouse=True)
+def _nothing_runs(monkeypatch):
+    """No ComfyUI answers and none is remembered, whatever runs on this machine."""
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
+    monkeypatch.setattr(comfy_client, "comfy_port_holder", lambda *a, **k: None)
+    monkeypatch.delenv("FLUX_API_URL", raising=False)
+    held = (comfy_client._spawned_procs, comfy_client._confirmed_alive)
+    for store in held:
+        store.clear()
+    yield
+    for store in held:
+        store.clear()
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    h = tmp_path / "data"
+    h.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(h))
+    monkeypatch.setattr(cfg, "HOME_DIR", h)
+    monkeypatch.setattr(cfg, "MODELS_DIR", h / "models")
+    monkeypatch.setattr(cfg, "CONFIG_FILE", h / "config.json")
+    monkeypatch.setattr(cfg, "REGISTRY_FILE", h / "registry.json")
+    return h
+
+
+def _comfy(folder: Path, nodes: bool = True) -> Path:
+    """A stand-in ComfyUI checkout in *folder*."""
+    folder.mkdir(parents=True)
+    (folder / "main.py").write_text("", encoding="utf-8")
+    if nodes:
+        (folder / "custom_nodes").mkdir()
+    return folder
+
+
+def _link(comfy: Path) -> Path:
+    return comfy / "custom_nodes" / "localm_model_paths"
+
+
+def _save(**values) -> dict:
+    cfg.update_config(lambda c: c.update(values))
+    return cfg.load_config()
+
+
+def _managed() -> None:
+    """Make LocaLM's own ComfyUI count as installed."""
+    from localm.media.managed_comfy_provision import MARKER_FILENAME
+    paths = mc.managed_comfy_paths()
+    paths.venv_python.parent.mkdir(parents=True)
+    for file in (paths.main_py, paths.venv_python, paths.root / MARKER_FILENAME):
+        file.write_text("{}", encoding="utf-8")
+    assert mc.is_managed_comfy_installed()
+
+
+# ------------------------------ the paths file ------------------------------ #
+
+def test_the_paths_file_names_localms_folders_and_not_their_own(home, tmp_path):
+    import yaml
+    comfy = _comfy(tmp_path / "it's ComfyUI")
+    mine, theirs = tmp_path / "my loras", comfy / "models" / "loras"
+    for folder in (mine, theirs):
+        folder.mkdir(parents=True)
+        (folder / "x.safetensors").write_bytes(b"x")
+    cfg.save_registry({
+        "a": {"path": str(mine / "x.safetensors"), "model_type": "lora", "source": "local"},
+        "b": {"path": str(theirs / "x.safetensors"), "model_type": "lora", "source": "local"}})
+
+    file = comfy_own.write_paths_file(_save(comfy_workdir=str(comfy)))
+
+    assert file == home / "localm_model_paths.yaml"
+    data = yaml.safe_load(file.read_text(encoding="utf-8"))
+    assert data["localm_models"]["base_path"] == str(home / "comfyui-models")
+    assert set(mc._MODEL_FOLDER_TYPES) <= set(data["localm_models"])
+    assert data["localm_registered"]["loras"].splitlines() == [str(mine)]
+
+
+def test_a_write_that_breaks_off_leaves_the_whole_earlier_file(home, tmp_path, monkeypatch):
+    settings = _save(comfy_workdir=str(_comfy(tmp_path / "c")))
+    file = home / "localm_model_paths.yaml"
+    before = b"earlier: whole\n"
+    file.write_bytes(before)
+
+    def _breaks_off(self, target):
+        raise OSError("no space")
+    with monkeypatch.context() as m:
+        m.setattr(Path, "replace", _breaks_off)
+        with pytest.raises(OSError, match="no space"):
+            comfy_own.write_paths_file(settings)
+    assert file.read_bytes() == before
+    assert not list(home.glob("*.tmp"))
+
+
+# --------------------------------- the link --------------------------------- #
+
+def test_choosing_changing_back_and_changing_the_folder_moves_the_link(home, tmp_path):
+    first, second = _comfy(tmp_path / "one"), _comfy(tmp_path / "two" / "ComfyUI")
+    _save(comfy_workdir=str(first), comfy_downloads="link")
+    assert comfy_own.sync_link().added
+    assert {p.name for p in _link(first).iterdir()} == {"__init__.py", "prestartup_script.py"}
+    assert (home / "localm_model_paths.yaml").is_file()
+
+    again = comfy_own.sync_link()
+    assert (again.added, again.linked, again.problems) == (False, True, [])
+
+    # The portable package: the folder set is the one above ComfyUI's own.
+    _save(comfy_workdir=str(second.parent))
+    assert comfy_own.sync_link().added
+    assert not _link(first).exists() and _link(second).is_dir()
+
+    _save(comfy_downloads="comfyui")
+    assert comfy_own.sync_link().problems == []
+    assert not _link(second).exists() and (second / "custom_nodes").is_dir()
+
+    _save(comfy_downloads="link")
+    comfy_own.sync_link()
+    assert _link(second).is_dir()
+    _save(comfy_workdir=None)
+    comfy_own.sync_link()
+    assert not _link(second).exists()
+
+
+def test_a_plugins_own_comfyui_gets_a_link_too(home, tmp_path):
+    shared, music = _comfy(tmp_path / "shared"), _comfy(tmp_path / "music")
+    _save(comfy_workdir=str(shared), comfy_downloads="link",
+          plugins={"music": {"comfy": {"workdir": str(music)}}})
+    comfy_own.sync_link()
+    assert _link(shared).is_dir() and _link(music).is_dir()
+
+
+def _run_start_file(comfy: Path, monkeypatch) -> list:
+    """What the link's start file hands to ComfyUI's own loader."""
+    loaded: list = []
+    extra = types.ModuleType("utils.extra_config")
+    extra.load_extra_path_config = loaded.append
+    monkeypatch.setitem(sys.modules, "utils", types.ModuleType("utils"))
+    monkeypatch.setitem(sys.modules, "utils.extra_config", extra)
+    runpy.run_path(str(_link(comfy) / "prestartup_script.py"))
+    assert runpy.run_path(str(_link(comfy) / "__init__.py"))["NODE_CLASS_MAPPINGS"] == {}
+    return loaded
+
+
+def test_the_link_loads_the_paths_file_and_nothing_once_localm_is_gone(home, tmp_path, monkeypatch):
+    comfy = _comfy(tmp_path / "c")
+    _save(comfy_workdir=str(comfy), comfy_downloads="link")
+    comfy_own.sync_link()
+    assert _run_start_file(comfy, monkeypatch) == [str(home / "localm_model_paths.yaml")]
+    (home / "localm_model_paths.yaml").unlink()
+    assert _run_start_file(comfy, monkeypatch) == []
+
+
+def test_removing_the_link_keeps_what_others_put_there(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    _save(comfy_workdir=str(comfy), comfy_downloads="link")
+    comfy_own.sync_link()
+    cache = _link(comfy) / "__pycache__"
+    cache.mkdir()
+    (cache / "__init__.cpython-312.pyc").write_bytes(b"")
+    (_link(comfy) / "note.txt").write_text("mine", encoding="utf-8")
+    assert comfy_own.remove_link(comfy, home) is True
+    assert [p.name for p in _link(comfy).iterdir()] == ["note.txt"]
+
+
+def test_a_link_of_another_data_folder_stays_while_that_folder_is_there(home, tmp_path):
+    comfy, other = _comfy(tmp_path / "c"), tmp_path / "other data"
+    other.mkdir()
+    comfy_own.write_link(comfy, other)
+    text = (_link(comfy) / "prestartup_script.py").read_text(encoding="utf-8")
+    before = _save(comfy_workdir=str(comfy))
+
+    refusal, _result = comfy_own.try_choice(before, {**before, "comfy_downloads": "link"})
+    assert "another LocaLM" in refusal and str(other) in refusal
+    comfy_own.sync_link({**before, "comfy_downloads": "localm"})
+    assert (_link(comfy) / "prestartup_script.py").read_text(encoding="utf-8") == text
+
+    other.rmdir()
+    refusal, result = comfy_own.try_choice(before, {**before, "comfy_downloads": "link"})
+    assert refusal == "" and result.added
+    assert comfy_own.link_owner(comfy) == str(home)
+
+
+def test_a_write_that_breaks_off_leaves_no_half_link(home, tmp_path, monkeypatch):
+    comfy = _comfy(tmp_path / "c")
+    before = _save(comfy_workdir=str(comfy))
+    real = comfy_link.atomic_write
+
+    def _second_fails(path, data, **kw):
+        if Path(path).name == "prestartup_script.py":
+            raise PermissionError("access denied")
+        real(path, data, **kw)
+    monkeypatch.setattr(comfy_link, "atomic_write", _second_fails)
+    refusal, _result = comfy_own.try_choice(before, {**before, "comfy_downloads": "link"})
+    assert refusal.startswith("The setting was not saved: ") and "access denied" in refusal
+    assert not _link(comfy).exists()
+
+
+def test_a_link_that_cannot_be_removed_is_said_and_tried_again(home, tmp_path, monkeypatch):
+    comfy = _comfy(tmp_path / "c")
+    _save(comfy_workdir=str(comfy), comfy_downloads="link")
+    comfy_own.sync_link()
+    settings = _save(comfy_downloads="localm", comfy_workdir=None)
+
+    def _in_use(*a):
+        raise PermissionError("in use")
+    with monkeypatch.context() as m:
+        m.setattr(comfy_own, "remove_link", _in_use)
+        [problem] = comfy_own.sync_link(settings).problems
+        assert "could not be removed" in problem and "in use" in problem
+    assert comfy_own.sync_link(settings).problems == []
+    assert not _link(comfy).exists()
+
+
+def test_while_localms_own_comfyui_is_in_use_none_of_it_applies(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    _managed()
+    settings = _save(comfy_workdir=str(comfy), comfy_downloads="link")
+    comfy_own.sync_link()
+    assert not _link(comfy).exists()
+    assert mc.comfy_models_dest_dir("vae", {**settings, "comfy_downloads": "comfyui"}) == (
+        home / "comfyui-models" / "vae")
+    assert "localm_model_paths" not in mc.managed_comfy_launch_cmd()
+
+
+def test_localms_own_comfyui_reads_a_portable_ones_models(home, tmp_path):
+    comfy = _comfy(tmp_path / "portable" / "ComfyUI")
+    (comfy / "extra_model_paths.yaml").write_text("more:\n  loras: L\n", encoding="utf-8")
+    settings = _save(comfy_workdir=str(comfy.parent))
+    text = mc.render_extra_model_paths(settings)
+    assert f"base_path: '{comfy / 'models'}'" in text
+    assert "user_extra_more:" in text
+
+
+def test_a_scan_finds_the_models_of_a_portable_comfyui(home, tmp_path):
+    from localm.model_manager.scan import _resolve_scan_models_path
+    comfy = _comfy(tmp_path / "portable" / "ComfyUI")
+    (comfy / "models").mkdir()
+    _save(comfy_workdir=str(comfy.parent))
+    assert _resolve_scan_models_path(None) == comfy / "models"
+
+
+# --------------------------- every way it is saved --------------------------- #
+
+def _cli(*args):
+    from localm.cli import main
+    return CliRunner().invoke(main, list(args))
+
+
+def test_the_config_command_adds_the_link_and_says_from_when(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    _save(comfy_workdir=str(comfy))
+    result = _cli("config", "comfy_downloads", "link")
+    assert result.exit_code == 0 and "from its next start" in " ".join(result.output.split())
+    assert _link(comfy).is_dir()
+
+
+def test_without_custom_nodes_the_link_is_refused_and_not_saved(home, tmp_path):
+    comfy = _comfy(tmp_path / "c", nodes=False)
+    _save(comfy_workdir=str(comfy))
+    result = _cli("config", "comfy_downloads", "link")
+    assert result.exit_code != 0
+    assert "There is no custom_nodes folder in" in " ".join(result.output.split())
+    assert cfg.load_config()["comfy_downloads"] == "comfyui"
+    assert not (comfy / "custom_nodes").exists()
+
+
+def test_the_plugin_config_command_moves_the_link(home, tmp_path):
+    first, second = _comfy(tmp_path / "one"), _comfy(tmp_path / "two")
+    _save(comfy_downloads="link", plugins={"image": {"comfy": {"workdir": str(first)}}})
+    comfy_own.sync_link()
+    assert _cli("plugin", "config", "image", "workdir", str(second)).exit_code == 0
+    assert not _link(first).exists() and _link(second).is_dir()
+
+
+@pytest.fixture
+def client(home):
+    from localm.inference.http_server import create_app
+    with TestClient(create_app(None)) as c:
+        yield c
+
+
+def test_the_settings_page_adds_moves_and_removes_the_link(client, tmp_path):
+    first, second = _comfy(tmp_path / "one"), _comfy(tmp_path / "two")
+    _save(comfy_workdir=str(first))
+    r = client.patch("/v1/config", json={"comfy_downloads": "link"})
+    assert r.status_code == 200 and r.json()["comfy_link_added"] is True
+    assert _link(first).is_dir()
+
+    r = client.post("/v1/media/config/image", json={"workdir": str(second)})
+    assert r.status_code == 200 and r.json()["comfy_link_added"] is True
+    assert _link(second).is_dir()
+
+    r = client.patch("/v1/config", json={"comfy_downloads": "localm"})
+    assert r.status_code == 200 and "comfy_link_added" not in r.json()
+    assert not _link(first).exists() and not _link(second).exists()
+
+
+def test_a_choice_that_cannot_be_carried_out_is_not_saved_on_the_page(client, tmp_path):
+    _save(comfy_workdir=str(_comfy(tmp_path / "c", nodes=False)))
+    r = client.patch("/v1/config", json={"comfy_downloads": "link", "max_tokens": 321})
+    assert r.status_code == 400 and "custom_nodes" in r.json()["detail"]
+    stored = cfg.load_config()
+    assert stored["comfy_downloads"] == "comfyui" and stored["max_tokens"] != 321
+
+
+def test_a_new_comfyui_folder_that_takes_no_link_is_saved_and_said(client, tmp_path):
+    first, bare = _comfy(tmp_path / "one"), _comfy(tmp_path / "bare", nodes=False)
+    _save(comfy_workdir=str(first))
+    client.patch("/v1/config", json={"comfy_downloads": "link"})
+    r = client.patch("/v1/config", json={"comfy_workdir": str(bare)})
+    assert r.status_code == 200 and "custom_nodes" in " ".join(r.json()["warnings"])
+    assert not _link(first).exists()
+
+
+_STATIC = Path(comfy_own.__file__).parents[1] / "plugins" / "gui" / "static"
+
+
+def test_the_help_says_what_the_last_choice_is():
+    from localm.settings_schema import CORE_FIELDS
+    text = next(f.help for f in CORE_FIELDS if f.key == "comfy_downloads")
+    assert text.endswith("The last one is what earlier versions did.")
+    assert f'"settings.field.comfyDownloads.help": "{text}"' in (
+        _STATIC / "app" / "i18n-en.js").read_text(encoding="utf-8")
+
+
+def test_only_the_owner_may_change_it():
+    from localm.settings_schema import admin_only_keys
+    assert "comfy_downloads" in admin_only_keys()
+
+
+def test_uninstalling_takes_the_link_out_of_their_comfyui(tmp_path, monkeypatch):
+    from localm import install_manifest as im
+    monkeypatch.setattr(im, "running_from", lambda *a, **k: [])
+    clone, comfy = tmp_path / "clone", _comfy(tmp_path / "c")
+    clone.mkdir()
+    data = im.prepare_data(clone, data_dir=str(tmp_path / "kept data"))
+    comfy_own.write_link(comfy, data)
+    (data / "comfy-own.json").write_text(json.dumps({"links": [str(comfy)]}), encoding="utf-8")
+
+    planned = im.uninstall(clone, dry_run=True)
+    assert str(_link(comfy)) in planned["removed"] and _link(comfy).is_dir()
+    report = im.uninstall(clone)
+    assert str(_link(comfy)) in report["removed"]
+    assert not _link(comfy).exists() and (comfy / "custom_nodes").is_dir()
+    assert data.is_dir()
+
+
+def test_the_uninstaller_reads_the_links_with_the_standard_library_only():
+    code = ("import sys, localm.comfy_link as c; c.read_state('nowhere'); "
+            "print([m for m in ('requests', 'fastapi', 'localm.config', 'localm.media') if m in sys.modules])")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.stdout.strip() == "[]", out.stderr
+
+
+# ------------------------------ the start command ------------------------------ #
+
+def _script(folder: Path, body: str) -> Path:
+    name = "start.bat" if os.name == "nt" else "start.sh"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(body, encoding="utf-8")
+    return folder / name
+
+
+ALL = "%*" if os.name == "nt" else '"$@"'
+COMMENT = "rem " if os.name == "nt" else "# "
+
+
+@pytest.mark.parametrize("body, passes", [
+    (f"python main.py {ALL}\n", True),
+    ("python main.py\n", False),
+    (f"{COMMENT}python main.py {ALL}\npython main.py\n", False),
+], ids=["passes them on", "drops them", "only in a comment"])
+def test_a_script_passes_arguments_on_only_when_it_says_so(tmp_path, body, passes):
+    script = _script(tmp_path / "a b", body)
+    assert comfy_own.passes_arguments(f'"{script}" --port 8188') is passes
+    assert comfy_own.passes_arguments(script.name, str(script.parent)) is passes
+
+
+_BATCH_BODIES = [("echo %*\npython main.py\n", False), ("python main.py ^\n  --port 1 ^\n  %*\n", True),
+                 ("python main.py & echo %*\n", False)]
+_SHELL_BODIES = [('echo "$@"\npython main.py\n', False), ('python main.py \\\n  --port 1 \\\n  "$@"\n', True),
+                 ("python main.py $@\n", False), ('python main.py "${@}"\n', True),
+                 ('python main.py  # "$@"\n', False)]
+
+
+@pytest.mark.parametrize("name, body, passes",
+                         [("s.bat", *case) for case in _BATCH_BODIES] + [("s.sh", *case) for case in _SHELL_BODIES])
+def test_only_the_command_that_starts_main_py_counts_and_only_quoted(tmp_path, name, body, passes):
+    (tmp_path / name).write_text(body, encoding="utf-8")
+    assert comfy_own._script_passes_on(tmp_path / name) is passes
+
+
+def _earlier_launcher(comfy: Path) -> Path:
+    """The start script LocaLM 0.3.8 wrote into *comfy*, byte for byte."""
+    script = comfy / comfy_own.LAUNCHER_NAME
+    if os.name == "nt":
+        script.write_bytes(b'@echo off\r\r\ncd /d "%~dp0"\r\r\nif exist venv\\Scripts\\activate '
+                           b'(call venv\\Scripts\\activate)\r\r\npython main.py\r\r\npause\r\r\n')
+    else:
+        script.write_bytes(b'#!/bin/bash\ncd "$(dirname "$0")"\n[ -f venv/bin/activate ] && '
+                           b'source venv/bin/activate\npython3 main.py\n')
+        script.chmod(0o750)
+    return script
+
+
+def test_a_start_script_of_an_earlier_localm_is_renewed_before_the_start(home, tmp_path):
+    comfy = _comfy(tmp_path / "my comfy")
+    script = _earlier_launcher(comfy)
+    mode = script.stat().st_mode
+    settings = _save(comfy_workdir=str(comfy), comfy_downloads="localm")
+
+    command = comfy_client._prepare_own_comfy(f'"{script}"', str(comfy), settings, lambda line: None)
+
+    assert "--extra-model-paths-config" in command
+    assert comfy_own._script_passes_on(script) and script.stat().st_mode == mode
+    assert b"\r\r" not in script.read_bytes()
+
+
+def test_a_start_script_the_person_changed_stays(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    script = _earlier_launcher(comfy)
+    script.write_bytes(script.read_bytes().replace(b"main.py", b"main.py --lowvram"))
+    before = script.read_bytes()
+    settings = _save(comfy_workdir=str(comfy), comfy_downloads="localm")
+    command = f'"{script}"'
+    assert comfy_client._prepare_own_comfy(command, str(comfy), settings, lambda line: None) == command
+    assert script.read_bytes() == before
+
+
+def test_a_start_script_that_cannot_be_renewed_is_said_and_gets_no_argument(home, tmp_path, monkeypatch):
+    comfy = _comfy(tmp_path / "c")
+    script = _earlier_launcher(comfy)
+
+    def _denied(*a):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(comfy_own, "replace_file", _denied)
+    said: list = []
+    command = f'"{script}"'
+    settings = _save(comfy_workdir=str(comfy), comfy_downloads="localm")
+    assert comfy_client._prepare_own_comfy(command, str(comfy), settings, said.append) == command
+    assert any("brought up to date" in line and "read-only" in line for line in said)
+
+
+@pytest.mark.parametrize("command, passes", [
+    ("python main.py", True),
+    ('"python3.12" -s -X utf8 ComfyUI/main.py --port 8188', True),
+    ("docker start comfyui", False),
+    ("docker run image python main.py", False),
+    ("python -m comfy main.py", False),
+    ("python -c pass main.py", False),
+    ("python launch.py", False),
+])
+def test_only_a_known_command_takes_an_argument(command, passes):
+    assert comfy_own.passes_arguments(command) is passes
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe reads these signs")
+def test_an_argument_is_not_added_behind_a_second_command():
+    assert comfy_own.passes_arguments("python main.py & echo done") is False
+
+
+def _start(tmp_path: Path, **settings) -> list:
+    """Start a stand-in ComfyUI whose main.py writes down its arguments, and return them."""
+    comfy = _comfy(tmp_path / "my comfy")
+    (comfy / "main.py").write_text(
+        "import json, sys\njson.dump(sys.argv[1:], open('argv.json', 'w'))\nsys.exit(3)\n",
+        encoding="utf-8")
+    _save(comfy_workdir=str(comfy), comfy_launch_cmd=f'"{sys.executable}" main.py --port 8188',
+          **settings)
+    comfy_client.ensure_comfy(URL, wait_seconds=60)
+    return json.loads((comfy / "argv.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("downloads", ["localm", "link"])
+def test_a_started_comfyui_is_told_where_the_models_are(tmp_path, home, downloads):
+    argv = _start(tmp_path, comfy_downloads=downloads)
+    assert argv == ["--port", "8188", "--extra-model-paths-config",
+                    str(home / "localm_model_paths.yaml")]
+    assert (home / "localm_model_paths.yaml").is_file()
+    assert _link(tmp_path / "my comfy").exists() is (downloads == "link")
+
+
+@pytest.mark.parametrize("chosen", [{}, {"comfy_downloads": "comfyui"}])
+def test_with_their_own_folder_chosen_the_start_is_as_before(tmp_path, home, chosen):
+    assert _start(tmp_path, **chosen) == ["--port", "8188"]
+    assert not (home / "localm_model_paths.yaml").exists()
+
+
+def test_a_paths_file_that_cannot_be_written_is_said_and_comfyui_still_starts(
+        tmp_path, home, monkeypatch):
+    def _denied(settings):
+        raise PermissionError("denied")
+    monkeypatch.setattr(comfy_own, "write_paths_file", _denied)
+    said: list = []
+    real = comfy_client._prepare_own_comfy
+    monkeypatch.setattr(comfy_client, "_prepare_own_comfy",
+                        lambda command, workdir, settings, say: real(command, workdir, settings, said.append))
+    assert _start(tmp_path, comfy_downloads="localm") == ["--port", "8188"]
+    assert any("could not be written" in line and "denied" in line for line in said)
+
+
+# ------------------------------ what was downloaded ------------------------------ #
+
+def _kept(home: Path) -> Path:
+    file = home / "comfyui-models" / "loras" / "mine.safetensors"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"x")
+    comfy_own.note_download(file)
+    return file
+
+
+def test_removing_the_models_folder_names_the_downloads_for_their_comfyui(home, tmp_path):
+    kept = _kept(home)
+    comfy_own.note_download(tmp_path / "elsewhere.safetensors")
+    comfy_own.note_download(kept.with_name("gone.safetensors"))
+    assert comfy_own.own_downloads() == ["loras/mine.safetensors"]
+
+    said = " ".join(_cli("comfy", "remove", "--models", "--yes").output.split())
+    assert "1 model file(s) downloaded for your own ComfyUI" in said
+    assert "loras/mine.safetensors" in said and not kept.exists()
+
+
+def test_a_removal_that_keeps_the_models_names_none(home):
+    kept = _kept(home)
+    _managed()
+    result = _cli("comfy", "remove", "--yes")
+    assert result.exit_code == 0 and "your own ComfyUI:" not in result.output and kept.exists()
+
+
+def test_a_download_for_localms_own_comfyui_is_not_named(home):
+    _managed()
+    _kept(home)
+    assert comfy_own.own_downloads() == []
+
+
+def test_a_workflow_download_is_remembered(home, monkeypatch):
+    import huggingface_hub
+
+    from localm import model_manager as mm
+    ours = home / "comfyui-models" / "vae"
+    monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+    monkeypatch.setattr("localm.model_manager.pull._hf_endpoint_refusal", lambda: None)
+    monkeypatch.setattr("localm.model_manager.pull._published_digest", lambda *a: None)
+    monkeypatch.setattr("localm.model_manager.pull._policy_head",
+                        lambda *a, **k: types.SimpleNamespace(headers={"content-length": "1"}))
+    monkeypatch.setattr(mm, "_check_disk_space", lambda *a, **k: True)
+    monkeypatch.setattr(mm, "MODELS_DIR", home / "models")
+
+    def _download(repo_id, filename, local_dir, **kw):
+        file = Path(local_dir) / filename
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
+        return str(file)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
+    assert mm.pull_model("owner/repo:ae.safetensors", model_type="vae", dest_dir=ours, register=False) is True
+    assert comfy_own.own_downloads() == ["vae/ae.safetensors"]
+
+
+def test_only_the_owner_is_told_the_folder(tmp_path):
+    result = comfy_own.LinkResult(problems=[f"The link could not be written to {tmp_path}: denied"])
+    assert str(tmp_path) in str(result.answer(True))
+    assert result.answer(False) == {"warnings": ["The link in the ComfyUI folder could not be changed."]}
