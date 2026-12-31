@@ -39,6 +39,7 @@ import fnmatch
 import ntpath
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
@@ -242,6 +243,9 @@ def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
 # For each project root, the shares, in lower case, that its readers follow links to.
 _ALLOWED: dict[str, frozenset] = {}
 
+# For each project root, the shares, in lower case, that a tool was given a yes for when it met a link to them.
+_MET: dict[str, frozenset] = {}
+
 # Each project folder that is itself reached through a link to another computer, with that share.
 _OWN: dict[str, str] = {}
 
@@ -272,6 +276,7 @@ def allow_shares(root: str, shares: Iterable[str]) -> None:
     to the *shares* (:func:`share_of`), and to no others."""
     low = frozenset(share.lower() for share in shares)
     for form in {os.path.normcase(os.path.abspath(root)), os.path.normcase(os.path.realpath(root))}:
+        _MET.pop(form, None)
         if low:
             _ALLOWED[form] = low
         else:
@@ -281,12 +286,12 @@ def allow_shares(root: str, shares: Iterable[str]) -> None:
 def allowed_shares(path: str) -> frozenset:
     """The shares, in lower case, that *path* may lead to: those allowed for a project it lies
     in, and for a path in a ``.localcoder`` folder above a project those of that project."""
-    if not _ALLOWED:
+    if not _ALLOWED and not _MET:
         return frozenset()
     full = os.path.join(os.path.normcase(os.path.abspath(path)), "")
     above = os.path.join(full.partition(os.sep + ".localcoder" + os.sep)[0], "")
     return frozenset(
-        share for root, shares in list(_ALLOWED.items())
+        share for root, shares in [*_ALLOWED.items(), *_MET.items()]
         if full.startswith(os.path.join(root, ""))
         or above != full and os.path.join(root, "").startswith(above)
         for share in shares)
@@ -428,6 +433,8 @@ def far_share(path, root, ask: bool = True) -> Optional[str]:
     if ask and asker is not None:
         name = os.path.relpath(os.path.abspath(full), os.path.abspath(root)).replace(os.sep, "/")
         if share.lower() in asker(name, [share], include=False):
+            form = os.path.normcase(os.path.abspath(root))
+            _MET[form] = _MET.get(form, frozenset()) | {share.lower()}
             return None
     return share
 
@@ -449,6 +456,14 @@ def far_note(names: Iterable[str]) -> str:
 
 # The most parts a pattern of near_glob may have.
 _MAX_GLOB_PARTS = 100
+
+
+def _listed_as_folder(entry: os.DirEntry) -> bool:
+    """Whether the link *entry* stands for a folder, told without following it; True where the system
+    does not say."""
+    if os.name != "nt":
+        return True
+    return bool(entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
 
 
 def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False) -> list[str]:
@@ -502,7 +517,12 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
         elif part == "**":
             step(folder, rest)
             for entry in entries(folder):
-                if (not like_pathlib and entry.name.startswith(".")) or linked_away(entry):
+                if not like_pathlib and entry.name.startswith("."):
+                    continue
+                if (entry.is_symlink() or entry.is_junction()) and is_far_link(entry.path, root):
+                    # A file is named by the part of the pattern that would have matched it.
+                    if not rest or _listed_as_folder(entry):
+                        note(entry.path)
                     continue
                 if is_folder(entry) and not (like_pathlib and entry.is_symlink()):
                     step(entry.path, left)
