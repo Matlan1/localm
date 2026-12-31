@@ -22,6 +22,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
+from os.path import exists
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 from urllib.parse import unquote
@@ -579,12 +580,12 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
     def meant(named: str, at: int) -> Path:
         """The file that *named* at the place *at* of the output is."""
         named = re.sub(r"^/(?=[A-Za-z]:/)", "", named)                # Maven and Kotlin on Windows
-        path = Path(named if "%" not in named or Path(named).exists() else unquote(named))
+        path = Path(named if "%" not in named or exists(named) else unquote(named))
         mark = next((m.group(1) for m in reversed(marks) if m.start() <= at), None)
         if path.root or mark is None:
-            if not path.root and not (cwd / path).exists() and any(f.endswith(f"/{path.as_posix()}") for f in files):
+            if not path.root and not exists(cwd / path) and any(f.endswith(f"/{path.as_posix()}") for f in files):
                 raise NotRunnable(f"it names {named}, and it is not clear in which folder")
-            return next((base / path for base in (top, cwd) if (base / path).exists()), top / path)
+            return next((base / path for base in (top, cwd) if exists(base / path)), top / path)
         folder = next((folder for folder, name in modules.values() if name == mark), None)
         if folder is None:
             return cwd / mark.strip(":").replace(":", "/") / path
@@ -613,11 +614,11 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
             raise NotRunnable(f"its settings in {path.name} cannot be used: {problem}")
         if match.groupdict().get("mild") and not re.search(linter.strict, settings):
             continue
-        if file is None and linter.compiles and path.exists() and _breaks(cwd, linter, path, files, changed):
+        if file is None and linter.compiles and exists(path) and _breaks(cwd, linter, path, files, changed):
             file = path.resolve().relative_to(cwd.resolve()).as_posix()
         if file is None:
             elsewhere.append(f"{named}: {problem}")
-            gone = gone if path.exists() else named
+            gone = gone if exists(path) else named
         elif code != 0 or linter.warns:
             found[file, int(match.groupdict().get("line") or 0), problem, lines] = None
         else:
