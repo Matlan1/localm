@@ -170,8 +170,7 @@ def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Opt
 
 
 # How the settings of a linter of PHP name the files and folders it looks at.
-_LOOKS_AT = {"phpstan": (r"^[ \t]*paths:[ \t]*\[([^\]]*)\]", r"^[ \t]*paths:[ \t]*\n((?:[ \t]*-[^\n]*\n?)+)"), "phpcs": (r"<file>\s*([^<\s][^<]*)",),
-             "psalm": (r"<projectFiles\b[^>]*>((?:(?!<ignoreFiles|</projectFiles>)[\s\S])*)",)}
+_LOOKS_AT = {"phpstan": (r"^[ \t]*paths:[ \t]*\[([^\]]*)\]", r"^[ \t]*paths:[ \t]*\n((?:[ \t]*-[^\n]*\n?)+)"), "phpcs": (r"<file>([^<]+)",), "psalm": (r"\bname=[\"']([^\"']+)",)}
 
 
 def left_out(cwd: Path, program: str, file: str) -> bool:
@@ -181,7 +180,7 @@ def left_out(cwd: Path, program: str, file: str) -> bool:
     text = next(filter(None, (_read(cwd / name) for name in linter.files)), "")
 
     def among(places: Iterable[str]) -> bool:
-        named = [re.sub(r"^(?:%\w+%/|\./)|/+$", "", place.strip(" \t\r'\"")).replace("\\", "/") for place in places]
+        named = [re.sub(r"^%\w+%/", "", place.strip(" \t\r\n'\"").replace("\\", "/")).removeprefix("./").rstrip("/") for place in places]
         return any(place in ("", ".") or fnmatch(file, place) or fnmatch(file, f"{place}/*") for place in named)
 
     if program == "pint":
@@ -191,11 +190,11 @@ def left_out(cwd: Path, program: str, file: str) -> bool:
             return False
         lists = {key: [str(one) for one in value] for key, value in settings.items() if isinstance(value, list)} if isinstance(settings, dict) else {}
         return among(lists.get("exclude", ())) or among(lists.get("notPath", ())) or any(fnmatch(Path(file).name, name) for name in lists.get("notName", ()))
+    if program == "psalm":
+        text = text.partition("<projectFiles")[2].partition("</projectFiles>")[0].partition("<ignoreFiles")[0]
     found = [held for pattern in _LOOKS_AT.get(program, ()) for held in re.findall(pattern, text, re.M)]
     if program == "phpstan":
         found = [re.sub(r"^\s*-", "", part) for held in found for part in re.split(r"[,\n]", held) if part.strip()]
-    elif program == "psalm":
-        found = [place for held in found for place in re.findall(r"\bname=[\"']([^\"']+)", held)]
     return bool(found) and not among(found)
 
 

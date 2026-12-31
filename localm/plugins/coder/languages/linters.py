@@ -154,7 +154,7 @@ LINTERS = (
     Linter("php-cs-fixer", _PHP, "vendor", ("fix", "--dry-run", "--path-mode=intersection", "--using-cache=no"),
            (".php-cs-fixer.php", ".php-cs-fixer.dist.php"), over="each", count=r"^Found \d+ of (?P<count>\d+) files? that can be fixed",
            idle=r"^PHP (?:Parse|Fatal) error: |\bcontain unknown fixers: ", stops=r"^Files that were not fixed due to errors",
-           finding=(r"^ +\d+\) (?P<file>(?![/\\]|[A-Za-z]:)\S.*\.\w+)(?: \(.*\))?$",)),
+           finding=(r"^ +\d+\) (?P<file>(?![/\\]|[A-Za-z]:)\S.*\.\w+)$",)),
     Linter("phpcs", _PHP, "vendor", ("-q", "--no-cache", "--report=emacs"), ("phpcs.xml", ".phpcs.xml", "phpcs.xml.dist", ".phpcs.xml.dist"),
            unless=((r"<arg\s[^<>]*\bname=[\"']report-", "its settings have it write a report into a file"),)),
     Linter("pint", _PHP, "vendor", ("--test",), ("pint.json",), env={"COLUMNS": "500"}, stops=r"^ *! \S.*\bParse error: ",
