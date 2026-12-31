@@ -957,6 +957,7 @@ def response_similarity(a: str, b: str) -> float:
 class _LoopMixin:
 
     _only_tests: bool = False      # see run_tests_now
+    _every_test: bool = False      # see run_all_tests_now
     # True when the reply just read may end inside a call's value: the token
     # limit cut it, or the runaway guard stopped it.
     _reply_cut: bool = False
@@ -1320,6 +1321,21 @@ class _LoopMixin:
             raise
         finally:
             self._only_tests = False
+
+    def may_run_all_tests(self) -> bool:
+        """Whether the last run finished with the tests of the changed files alone, so that :meth:`run_all_tests_now` can run
+        the others too."""
+        end = self._run_end
+        return bool(end is not None and self.parent is None and end.end == FINISHED and end.facts.of_change and end.facts.others
+                    and self._predone_checks_apply() and not self.run_nothing)
+
+    def run_all_tests_now(self, *, interactive: bool = False) -> str:
+        """Run all tests of the project once, without a turn of the model, whatever the choice for the end of a task is."""
+        self._every_test = True
+        try:
+            return self.run_tests_now(interactive=interactive)
+        finally:
+            self._every_test = False
 
     def _go_on_from_last_run(self, st, again: bool) -> None:
         """Keep *st*, what the running task has done so far; with *again* it starts with
@@ -4283,7 +4299,7 @@ class _LoopMixin:
     def tests_at_end(self):
         """The choice for the tests at the end of a task (``which_tests.Choice``)."""
         from .. import which_tests
-        return which_tests.choice(self.cwd, which_tests.AT_END)
+        return which_tests.Choice(which_tests.ALL, True) if self._every_test else which_tests.choice(self.cwd, which_tests.AT_END)
 
     def _of_the_change(self):
         """``change_tests.of_the_change`` for the files as they are now, looked at again after each write and command."""
@@ -4296,15 +4312,20 @@ class _LoopMixin:
             self._change_seen = done, of_the_change(tests)
         return self._change_seen[1]
 
+    def check_was_found(self) -> bool:
+        """Whether LocaLM found the session's check command itself: nobody typed it or set it in a config."""
+        from ..verify import FoundCommand
+        command = self.verify_cmd
+        return not project_checks.set_by_person(self, command) and (not isinstance(command, str) or isinstance(command, FoundCommand))
+
     def check_at_end(self):
         """The command LocaLM runs before a task ends, None when it runs none or the tests of the changed files in its place.
         One the person typed or set always runs. For one LocaLM found the choice of the person holds (``tests_at_end``); with
         "all" it is looked for in a single task too."""
         from .. import which_tests
-        from ..verify import FoundCommand, detect_verify_command
+        from ..verify import detect_verify_command
         command = self.verify_cmd
-        if command is not None and (project_checks.set_by_person(self, command)
-                                    or isinstance(command, str) and not isinstance(command, FoundCommand)):
+        if command is not None and not self.check_was_found():
             return command
         value = self.tests_at_end().value
         if value == which_tests.ALL and command is None and not (

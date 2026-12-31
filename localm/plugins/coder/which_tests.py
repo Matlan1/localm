@@ -41,7 +41,7 @@ def _store() -> Path:
     return home_dir() / _FILENAME
 
 
-def _setting(when: str) -> str:
+def setting(when: str) -> str:
     """The choice for all projects. One that cannot be read or is not known counts as ``changed`` and is logged."""
     from localm.config import load_config
     from localm.debuglog import logger
@@ -73,7 +73,7 @@ def own(cwd, when: str) -> Optional[str]:
 def choice(cwd, when: str) -> Choice:
     """What holds for the project in *cwd*, *when* being :data:`WORKING` or :data:`AT_END`."""
     value = own(cwd, when)
-    return Choice(_setting(when), False) if value is None else Choice(value, True)
+    return Choice(setting(when), False) if value is None else Choice(value, True)
 
 
 def choose(cwd, when: str, value: Optional[str]) -> None:

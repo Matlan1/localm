@@ -1024,14 +1024,15 @@ class CoderSession:
                 return False
             self.busy, self._fix_id = True, None
         self._fix_open = False
-        self._push({"type": "keep_fixing", "id": None, "started": True, "tests": kind == "tests"})
-        self._start(self.agent.run_tests_now if kind == "tests" else self.agent.keep_fixing)
+        self._push({"type": "keep_fixing", "id": None, "started": True, "tests": kind != "fix", "all": kind == "all"})
+        self._start({"tests": self.agent.run_tests_now, "all": self.agent.run_all_tests_now}.get(kind, self.agent.keep_fixing))
         return True
 
     def _offers(self) -> str:
         """What the end of the last run can be gone on with: "fix" its failing tests, run the
-        "tests" its request left out, or "" for nothing."""
-        return "fix" if self.agent.may_keep_fixing() else "tests" if self.agent.may_run_tests() else ""
+        "tests" its request left out, "all" tests after those of the changed files, or "" for nothing."""
+        return ("fix" if self.agent.may_keep_fixing() else "tests" if self.agent.may_run_tests()
+                else "all" if self.agent.may_run_all_tests() else "")
 
     def _drop_offer(self) -> None:
         """Take back the offer to keep fixing the tests of the last run."""
@@ -1046,7 +1047,7 @@ class CoderSession:
             if bool(kind) == bool(self._fix_id):
                 return
             self._fix_id = uuid.uuid4().hex if kind else None
-            self._push({"type": "keep_fixing", "id": self._fix_id, "tests": kind == "tests"})
+            self._push({"type": "keep_fixing", "id": self._fix_id, "tests": kind in ("tests", "all"), "all": kind == "all"})
 
     def _start(self, work) -> None:
         """Run *work*, which returns the agent's answer, on a thread of its own. The caller
@@ -1284,6 +1285,12 @@ class CoderSession:
         self._say_kept_asks()
         self.follow_verify()
         return True
+
+    def which_tests(self) -> dict:
+        """The choices of the tests that run for this project: for each of ``which_tests.CHOICES`` the *own* one, None without
+        one, and that of the *settings*."""
+        from . import which_tests as w
+        return {when: {"own": w.own(self.cwd, when), "settings": w.setting(when)} for when in w.CHOICES}
 
     def follow_verify(self) -> None:
         """Take up the check command the agent has now, or why there is none."""
@@ -1626,6 +1633,9 @@ class CoderSession:
             # (null when a check runs, verification was turned off, or the
             # project simply has none), and whether it was turned off.
             "verify_reason": self.verify_reason,
+            # Whether LocaLM found the command itself, so that "which_tests" says when it runs.
+            "verify_found": self.agent.verify_cmd is not None and self.agent.check_was_found(),
+            "which_tests": None if self.restricted or self.principal is not None else self.which_tests(),
             "verify_off": self.verify_off,
             # Whether the person said no to the project's checks, whether that covers
             # "verify" (not one they typed), and whether checks_ask_again works here.
