@@ -901,8 +901,8 @@ def _run_rag(job: Job) -> str:
     mode; this path adds no session trace of its own."""
     from localm import models_folder
     from localm.media import gallery
-    from localm.rag import Collection, CollectionLockedError, NotThere
-    from localm.rag.store import indexing_policy, may_use
+    from localm.rag import Collection, CollectionLockedError, NotThere, OnlyReads
+    from localm.rag.store import indexing_policy, may_use, may_write
 
     models_folder.set_data_file_owners(gallery.DataFileOwners)
     name = (job.collection or "").strip()
@@ -914,6 +914,8 @@ def _run_rag(job: Job) -> str:
     none = f"There is no collection '{name}'. Create it on the Knowledge page, or remove this job."
     if not coll.exists() or not coll.is_shown_to(sender):
         raise JobError(none)
+    if not may_write(coll.name, sender):
+        raise JobError(str(OnlyReads()))
     key_roots = _creator_rag_roots(job)
     if key_roots is None:
         raise JobRefused(
@@ -938,6 +940,8 @@ def _run_rag(job: Job) -> str:
             live.raise_if_ended()
         if not may_use(coll.name, sender):
             raise JobRefused(none)
+        if not may_write(coll.name, sender):
+            raise JobRefused(str(OnlyReads()))
         lines.append(t)
 
     owner = _created_by_owner(job)
@@ -947,6 +951,8 @@ def _run_rag(job: Job) -> str:
                              on_progress=_progress, sender=sender)
     except NotThere as e:
         raise JobError(none) from e
+    except OnlyReads as e:
+        raise JobError(str(e)) from e
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
         # collection. The scheduled tick waits a bounded time and then stands down,

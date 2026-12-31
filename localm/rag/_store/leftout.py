@@ -178,6 +178,13 @@ class NotThere(ValueError):
         super().__init__(f"No such collection: {name}")
 
 
+class OnlyReads(ValueError):
+    """A key that may only read a collection asked to change it."""
+
+    def __init__(self) -> None:
+        super().__init__("This key may only read this collection.")
+
+
 class NameTaken(ValueError):
     """A key asked for a collection with the name of one it may not use."""
 
