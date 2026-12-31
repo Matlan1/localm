@@ -35,7 +35,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder: before it is done it also heeds the linters of PHP and Ruby projects: PHPStan, Psalm, PHP CS Fixer, PHP_CodeSniffer, Pint, RuboCop and Standard Ruby.
 - Coder: after an edit in PHP or Ruby the installed `php` or `ruby` checks the syntax, and the agent is told the line and the error.
 - Coder: it works in PHP and Ruby projects: it knows the language version, runs Pest, PHPUnit, RSpec, minitest and test-unit tests (also under Laravel, Rails, rake and Composer), reads their results, and runs again only those that failed.
-- ExLlama: EXL2 and EXL3 models also run on Windows with an NVIDIA card (GTX 16 or RTX 20 series or newer).
+- ExLlama: EXL2 and EXL3 models can also be used on Windows with an NVIDIA card (GTX 16 or RTX 20 series or newer). It has not been tried on a PC with a real card yet.
 - Knowledge: for each key you select at a collection, you choose whether it may only read it or also change it; over the API and in the terminal, the choice is named with each key.
 - Knowledge: uploading a file whose name another text already has asks whether to keep both or replace it; over the API, `same_name` says which.
 - Plugins: signed in with the owner key, you can install the packages of a plugin or a model from another device; the page asks first.
