@@ -68,10 +68,11 @@ def _older_arm(monkeypatch):
     monkeypatch.setattr(spec.platform, "libc_ver", lambda *a: ("glibc", "2.35"))
 
 
-def test_the_extra_of_the_window_is_left_out_there(monkeypatch, capsys):
-    monkeypatch.chdir(ROOT)
+def test_the_extra_of_the_window_is_left_out_there(tmp_path, monkeypatch, capsys):
+    root = _lock(tmp_path, ("pyqt6", "pyqt6-7-cp310-abi3-manylinux_2_39_aarch64.whl"))
+    monkeypatch.chdir(root)
     _older_arm(monkeypatch)
-    assert spec.extras(True, ROOT) == spec.extras(False, ROOT) == spec.BASE_EXTRAS
+    assert spec.extras(True, root) == spec.extras(False, root) == spec.BASE_EXTRAS
     assert spec.main(["extras", "app-window"]) == 0
     assert capsys.readouterr().out.strip() == spec.BASE_EXTRAS
     assert spec.main(["app-window-note"]) == 0
@@ -125,7 +126,7 @@ def test_the_setup_window_switches_its_box_off_and_says_why(tmp_path, monkeypatc
     tk = pytest.importorskip("tkinter")
     from tkinter import filedialog, ttk
     gui = _gui_module(tmp_path, monkeypatch)
-    monkeypatch.setattr(gui.spec, "app_window_note", lambda root=".", **_: note)
+    monkeypatch.setattr(gui.spec, "app_window_refusal", lambda root=".", **_: note)
     monkeypatch.setattr(gui.sys, "platform", "linux")
     root = build_tk_root(tk.Tk)
     root.withdraw()
