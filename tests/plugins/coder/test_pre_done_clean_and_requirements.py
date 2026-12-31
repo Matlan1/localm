@@ -4,6 +4,7 @@ project's own linter, and the task's explicit requirements."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -237,6 +238,38 @@ def test_a_met_claim_needs_a_hunk_that_is_in_the_diff():
     found = model_findings(_chat(reply), reqs, diffs)
     assert [f.requirement for f in found] == ["the file is signed"]
     assert "quoted no line of the changed files" in found[0].evidence
+
+
+_ADDED = ("--- a/store.py\n+++ b/store.py\n@@ -80,6 +92,11 @@ def record_result(job_id, result):\n"
+          "         with self._locked():\n"
+          "+            jobs, extras = self._load()\n"
+          "+            if job_id not in jobs:\n"
+          "+                # Job was deleted while run was in progress - don't save result\n"
+          "+                return None\n"
+          "-        folder = _FOLDER\n"
+          "         d = self._result_dir(job_id)\n")
+
+
+def _claims(requirement, quote):
+    reply = json.dumps({"results": [{"id": 1, "status": "met", "hunk": quote}]})
+    return model_findings(_chat(reply), [requirement], {"store.py": _ADDED})
+
+
+@pytest.mark.parametrize("quote", [
+    "if job_id not in jobs:\n                # Job was deleted while run was in progress - don't save result\n                return None",
+    "+            if job_id not in jobs:\n+                # Job was deleted while run was in progress - don't save result\n+                return None",
+    "with self._locked():\n    jobs, extras = self._load()",
+    "return None\n        d = self._result_dir(job_id)",
+    "-        folder = _FOLDER\n+            if job_id not in jobs:",
+])
+def test_a_quote_of_several_lines_is_found_with_and_without_the_signs_of_the_diff(quote):
+    assert _claims("A result of a deleted `job_id` is not kept in `store`.", quote) == []
+
+
+@pytest.mark.parametrize("quote", ["folder = _FOLDER", "-        folder = _FOLDER"])
+def test_a_line_that_is_taken_away_proves_only_that_it_is_gone(quote):
+    assert "quoted no line of the changed files" in _claims("Every result goes to `_FOLDER`.", quote)[0].evidence
+    assert _claims("`_FOLDER` is no longer used.", quote) == []
 
 
 def test_an_unmet_requirement_is_reported_with_the_models_reason():

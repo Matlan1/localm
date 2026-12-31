@@ -29,6 +29,8 @@ MAX_REQUIREMENTS = 20
 _MAX_REQUIREMENT_CHARS = 600
 _MAX_GROUP_CHARS = 16_000
 _MIN_HUNK_CHARS = 6
+# A requirement that asks to take something away: the line that is gone shows it.
+_REMOVAL = re.compile(r"\b(?:remov(?:e|ed|es|al)|delete|drop(?:ped|s)?|no longer|get rid|taken? (?:out|away))\b", re.IGNORECASE)
 _MAX_FINDINGS_SHOWN = 8
 
 _HEADING = re.compile(r"^#{1,6}\s*(\S(?:.*\S)?|\s)\s*$")
@@ -359,6 +361,30 @@ def _squash(text: str) -> str:
     return " ".join((text or "").split())
 
 
+def _lines_of(diff: str, removed: bool) -> str:
+    """The lines a *diff* adds or leaves as they are, without its signs at their starts, squashed; with *removed* also those it takes away."""
+    lines = []
+    for line in diff.splitlines():
+        if line.startswith(("+", " ")) and not line.startswith("+++ "):
+            lines.append(line[1:])
+        elif not line.startswith("-") or line.startswith("--- "):
+            lines.append(line)
+        elif removed:
+            lines.append(line[1:])
+    return _squash("\n".join(lines))
+
+
+def _is_quoted(hunk: str, diffs: list[str], removed: bool) -> bool:
+    """Whether the lines *hunk* quotes, with or without the signs of a diff, stand together in one of *diffs* after the change; with
+    *removed* a line it takes away counts too."""
+    bare = [line.lstrip()[1:] if line.lstrip()[:1] == "+" else line for line in hunk.splitlines()]
+    quotes = {_squash(hunk), _squash("\n".join(bare)), _squash("\n".join(line for line in bare if line[:1] != "-"))}
+    if removed:
+        quotes.add(_squash("\n".join(line.lstrip()[1:] if line.lstrip()[:1] in ("+", "-") else line for line in hunk.splitlines())))
+    texts = [_lines_of(diff, also) for diff in diffs for also in {False, removed}]
+    return any(len(quote) >= _MIN_HUNK_CHARS and quote in text for quote in quotes for text in texts)
+
+
 def _parse_results(raw: str) -> list[dict]:
     text = (raw or "").strip()
     if text.startswith("```"):
@@ -420,7 +446,6 @@ def _group_findings(chat: Callable[..., str], asked: list[str], diffs: dict[str,
     results = _parse_results(raw)
     if not results:
         return None
-    haystack = _squash(shown)
     found = []
     for item in results:
         try:
@@ -436,7 +461,7 @@ def _group_findings(chat: Callable[..., str], asked: list[str], diffs: dict[str,
             tokens = _key_tokens(asked[index])
             about = any(t in hunk.lower() for t in tokens) or any(
                 t in p.lower() for p in paths for t in tokens)
-            if len(hunk) >= _MIN_HUNK_CHARS and hunk in haystack and about:
+            if about and _is_quoted(str(item.get("hunk", "")), [diffs[p] for p in sorted(paths)], bool(_REMOVAL.search(asked[index]))):
                 continue
             found.append(Finding(asked[index], "the review quoted no line of the changed "
                                  "files that does this (it quoted: "
@@ -454,9 +479,10 @@ def model_findings(chat: Callable[..., str], requirements: list[str], diffs: dic
     meet. *diffs* maps each changed path to its diff, whole. The requirements are
     asked in groups that concern the same files, each with the diffs of those
     files and nothing cut out; a group whose diffs exceed ``_MAX_GROUP_CHARS`` is
-    not asked. A "met" counts only when the hunk it quotes is in those diffs, has
-    a name of the requirement in it or in its file's path, and is not a stray few
-    characters; otherwise it is reported as unproven. None when groups were asked
+    not asked. A "met" counts only when the lines it
+    quotes stand in those diffs after the change (for a requirement to take something
+    away also the lines that are gone), hold a name of the requirement or their file's path
+    does, and are more than a stray few characters; otherwise it is reported as unproven. None when groups were asked
     and no answer held a result; an empty list when none was small enough to ask."""
     asked = [r for r in requirements if r not in skip]
     if not asked or not diffs:
