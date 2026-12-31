@@ -519,8 +519,6 @@ def test_a_proxy_on_the_network_opens_pages_and_own_downloads(net, authorities, 
 def test_hugging_face_goes_through_the_proxy_and_says_its_fault_at_once(net, authorities, monkeypatch):
     httpx2 = pytest.importorskip("httpx2")
     net.serve("site.example", 443, tls=authorities["Public CA"].server("site.example"))
-    context = proof.tls_context()
-    monkeypatch.setattr(httpx2, "create_ssl_context", lambda *a, **k: context)
     _through(monkeypatch, net.proxy())
     with hub._client() as client:
         assert client.get("https://site.example/").text == "hello"

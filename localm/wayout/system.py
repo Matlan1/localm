@@ -366,7 +366,8 @@ def _mac_ways(url: str, script_at: str = "") -> list:
             entries = _mac_entries(mac, listed)
             script = next((entry[3] for entry in entries if entry[3]), None)
             if script is None:
-                return as_ways(entries, "system") or [DIRECT]
+                found = as_ways(entries, "system")
+                return [way for way in found if not way.direct] or [DIRECT]
         name = _mac_text(mac, mac.CFURLGetString(script))
         answers: list = []
 

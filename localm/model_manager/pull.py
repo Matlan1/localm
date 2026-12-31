@@ -451,12 +451,11 @@ def _ensure_hf_resumable_download() -> None:
     Called from the pull entry points, never at import, so a process that
     never pulls keeps huggingface_hub's own download behaviour.
     """
+    from localm.wayout.hub import use_ways
     _note_user_hf_placement()
+    use_ways()
     try:
         import huggingface_hub.file_download as fd
-
-        from localm.wayout.hub import use_ways
-        use_ways()
         if getattr(fd, "_localm_resumable_patched", False):
             return
         fd._orig_download_to_tmp_and_move = fd._download_to_tmp_and_move

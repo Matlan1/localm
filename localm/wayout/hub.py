@@ -57,6 +57,8 @@ def _client() -> Any:
     from httpcore2._backends.sync import SyncStream
     from huggingface_hub.utils._http import hf_request_event_hook
 
+    from localm.wayout.proof import tls_context
+
     class Ways(httpcore2.NetworkBackend):
         def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
             try:
@@ -71,7 +73,7 @@ def _client() -> Any:
     class Transport(httpx2.HTTPTransport):
         def __init__(self):
             self._pool = httpcore2.ConnectionPool(
-                ssl_context=httpx2.create_ssl_context(), network_backend=Ways(),
+                ssl_context=tls_context(), network_backend=Ways(),
                 max_connections=100, max_keepalive_connections=20, keepalive_expiry=5.0)
 
     return httpx2.Client(transport=Transport(), event_hooks={"request": [hf_request_event_hook]},

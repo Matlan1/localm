@@ -380,12 +380,13 @@ def verified_urlopen(req, *, timeout: Optional[float] = None,
     :class:`RedirectDowngradeRefused`) unless *handlers* carries a redirect
     policy of its own. *handlers* are extra ``urllib.request`` handler classes
     installed ahead of the HTTPS handler. The request leaves by the ways of
-    ``localm.wayout``; an address of this machine is asked without a proxy. Returns whatever the underlying open
-    call returns (a context-manager-compatible response).
+    ``localm.wayout``; an address of this machine is asked without a proxy. Returns
+    whatever the underlying open call returns (a context-manager-compatible response).
     """
+    from localm.wayout.certificates import add_trusted_here
     handlers = _with_redirect_guard(handlers)
     try:
-        return _open(req, timeout, ssl.create_default_context(), handlers)
+        return _open(req, timeout, add_trusted_here(ssl.create_default_context()), handlers)
     except urllib.error.URLError as e:
         if not isinstance(e.reason, ssl.SSLCertVerificationError):
             raise
