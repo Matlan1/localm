@@ -244,3 +244,31 @@ def test_grep_and_search_replace_see_a_file_created_in_the_session(project):
     assert "+def multiply(a, b):" in diff
     assert "--- /dev/null" in diff
     assert _git_apply_check(project, diff).returncode == 0
+
+
+@pytest.mark.parametrize("name, args, said", [
+    ("write_file", {"path": "new.txt", "content": "<path>new.txt</path>\n<lines>1</lines>\n<content>\nx\n</content>"}, "read_file wrapper tag"),
+    ("patch_file", {"path": "calc.py", "diff": "@@ -9,1 +9,2 @@\n print(mul(2, 3))\n+</content>\n"}, "read_file wrapper tag"),
+    ("patch_file", {"path": "calc.py", "diff": "@@ -9,1 +9,1 @@\n-print(mul(2, 3))\n+print(mul(2, 3)\n"}, "was never closed")],
+    ids=["tags in a new file", "a tag in a patch", "a patch that breaks the file"])
+def test_a_change_a_session_would_refuse_does_not_get_into_the_patch(project, name, args, said):
+    agent = _agent(project)
+    result = _run(agent, name, **args)
+    assert not result.ok and said in result.output and agent.current_patch() == ""
+    session = _agent(project)
+    session.patch_mode = False
+    assert result.output.endswith(_run(session, name, **args).output)
+
+
+def test_a_file_changed_twice_is_judged_by_its_captured_text(project):
+    """A file that a captured change already broke is not judged again, as on the disk."""
+    agent = _agent(project)
+    assert _run(agent, "write_file", path="new.py", content="def f(:\n").ok
+    assert _run(agent, "patch_file", path="new.py", diff="@@ -1,1 +1,2 @@\n def f(:\n+x = 1\n").ok
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows drops a blank at the end of a name")
+def test_a_file_is_judged_by_the_name_it_gets(project):
+    agent = _agent(project)
+    result = _run(agent, "write_file", path="new.py ", content="x = (1,\n")
+    assert not result.ok and "was never closed" in result.output and agent.current_patch() == ""

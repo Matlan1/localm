@@ -3616,6 +3616,12 @@ class _ExecutionMixin:
             new_text = resolve_new_content(call.name, call.args, old_text)
         if new_text is None or new_text == old_text:
             return None
+        if call.name in ("write_file", "patch_file"):
+            from ..tools.files import broken_result
+            exists = overlay.current(path_arg) is not None or (self.cwd / str(path_arg)).is_file()
+            broken = broken_result(call.name, self.cwd, str(path_arg), old_text if exists else None, new_text)
+            if broken:
+                raise _CaptureRefused(broken)
         return self._capture_changes([(path_arg, new_text)])
 
     def _capture_edit_files(self, edits: object) -> Optional[str]:
