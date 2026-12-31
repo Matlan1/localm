@@ -9,7 +9,7 @@ the tree-sitter parser's, then localm's own Python's, worded so they never
 order a rewrite.
 
 Other languages get a note, never a refusal: ``gofmt -e`` for Go and
-``rustfmt`` for Rust when installed (parse only, nothing built or run), else
+``rustfmt`` for Rust, ``php -l`` for PHP and ``ruby -c`` for Ruby when installed (parse only, nothing built or run), else
 the tree-sitter parser for Java, C, C++, C#, TypeScript, JavaScript, Go, Rust,
 Kotlin, PHP, Ruby, Swift and Scala. tree-sitter knows only the newest grammar and mis-parses some macros, so
 its note says the code may be valid. A note names only
@@ -33,7 +33,7 @@ from localm.config import user_command_env
 from localm.debuglog import logger
 
 from . import grammars, languages
-from .toolchains import LanguageContext, PythonJudge, active_context
+from .toolchains import LanguageContext, PythonJudge, ToolchainError, _version_tuple, active_context, probe_version
 from .versioncheck import line_map, new_errors, not_there, version_note
 
 TOOL_TIMEOUT_S = 10.0
@@ -284,13 +284,67 @@ def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
                   f"{first[:200] or 'no message'}")
 
 
+# --------------------------------------------------------------------------- #
+#  php -l and ruby -c                                                           #
+# --------------------------------------------------------------------------- #
+
+_PHP_ERROR_RE = re.compile(r"^(?:PHP )?(?:Parse|Fatal) error: +(.*) in (?:Standard input code|-) on line (\d+)$", re.M)
+_RUBY_ERROR_RE = re.compile(r"^(?:-: |ruby: )?-:(\d+): (.+?)(?: \(SyntaxError\))?$", re.M)
+_RUBY_LINE_RE = re.compile(r"^>? *(\d+) \||^ *\| +\^[ ^~]*(\S.*)$", re.M)
+
+
+def _script_errors(language: str, exe: str, text: str) -> list[tuple[int, str]]:
+    """``(line, message)`` of each error that php or ruby, *exe*, reports in *text* without running it, [] when it is good; php
+    names only the first one. Raises as :func:`_run_formatter` does."""
+    env = {name: value for name, value in user_command_env().items() if name not in ("RUBYOPT", "RUBYLIB")}
+    done = subprocess.run([exe, "-n", "-l"] if language == "php" else [exe, "-c"], input=text.encode("utf-8"), capture_output=True,
+                          timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW, cwd=os.path.dirname(exe) or None, check=False, env=env)
+    if done.returncode == 0:
+        return []
+    said = f"{(done.stdout or b'').decode('utf-8', 'replace')}\n{(done.stderr or b'').decode('utf-8', 'replace')}".replace("\r\n", "\n")
+    if language == "php":
+        found = [(int(line), message) for message, line in _PHP_ERROR_RE.findall(said)[:1]]
+    else:
+        found, at = [], 0
+        for line, message in _RUBY_LINE_RE.findall(said):       # Ruby 3.4 and newer show the text and mark the places in it
+            at = int(line) if line else at
+            found += [(at, message)] if message else []
+        found = found or [(int(line), message) for line, message in _RUBY_ERROR_RE.findall(said)]
+    if not found:
+        raise OSError(f"exit {done.returncode} with no error location: {said.strip()[:200] or 'no message'}")
+    return found
+
+
+def _script_note(language: str, path: Path, text: str, ctx: LanguageContext, before: Optional[str]) -> Optional[str]:
+    """The note of php or ruby about *text*, "" when it reports nothing that *before* did not have. None when the program is not
+    there or older than the version of the project, or when php reported an error in *before*, behind which it does not look."""
+    exe = ctx.tool(language, language, path)
+    if not exe:
+        return None
+    try:
+        errors = _script_errors(language, exe, text)
+        lang = ctx.language(language, path) if errors else None
+        if lang is not None and lang.version and _version_tuple(probe_version(language, exe)) < _version_tuple(lang.version):
+            return None
+        if language == "php" and errors and before and _script_errors(language, exe, before):
+            return None
+        errors = new_errors(errors, text, before, lambda old: _script_errors(language, exe, old))
+    except (OSError, ToolchainError, subprocess.TimeoutExpired) as e:
+        logger.debug("syntax check: %s could not run (%s); using tree-sitter", language, e)
+        return None
+    return f"{language} reports an error in {path.name}: " + "; ".join(
+        f"line {line}: {message}" for line, message in errors[:_NOTE_ERRORS]) if errors else ""
+
+
 _RUST_EDITIONS = ("2015", "2018", "2021", "2024")
 
 
 def _toolchain_note(language: str, path: Path, text: str,
                     ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
-    """The note from Go's ``gofmt -e`` or Rust's ``rustfmt``, "" when it reports nothing that
+    """The note from Go's ``gofmt -e``, Rust's ``rustfmt``, php or ruby, "" when it reports nothing that
     *before* did not have, None when the tool is not available (the caller falls back to tree-sitter)."""
+    if language in ("php", "ruby"):
+        return _script_note(language, path, text, ctx, before)
     if language == "go":
         exe = ctx.tool("go", "gofmt", path)
         argv = [exe, "-e"] if exe else None

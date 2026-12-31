@@ -380,7 +380,8 @@ A test run that prints nothing and uses no processor time for 5 minutes is stopp
 
 ### Checks on every edit
 
-LocaLM checks the syntax after each edit and tells the agent about new errors. An edit that breaks a working Python or TOML file is
+LocaLM checks the syntax after each edit and tells the agent about new errors. For PHP and Ruby it asks the installed `php` or `ruby`,
+unless that is older than the version the project asks for. An edit that breaks a working Python or TOML file is
 usually refused.
 
 In a Python file it also names mistakes that break the file when it runs, for example an undefined name, too few values for `%` or
