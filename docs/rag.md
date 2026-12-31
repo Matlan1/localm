@@ -208,9 +208,14 @@ To change this, open **Settings > Plugins > Knowledge (RAG)**:
 
 LocaLM's own data folder is not excluded for you. If it lies in a folder you index, saved chats and the logs in it are indexed too.
 Only you can add and find what LocaLM keeps there for itself: chats, memory, logs, collections and the rest. A search with any
-other API key leaves them out. Such a key can add the pictures, music and videos it made itself, files in `uploads` if it may
-change settings, and files from a folder in there that you gave it with `--rag-root`. Other files of your own that lie in the data
-folder are like any others, unless they lie in a folder with the name of one of LocaLM's, such as `logs` or `models`.
+other API key leaves them out. Such a key can add and find:
+
+- the pictures, music and videos it made itself,
+- files in `uploads` if it may change settings,
+- files from a folder in there that you gave it with `--rag-root`.
+
+Other files of your own in the data folder are like any others, unless they lie in a folder with the name of one of LocaLM's, such
+as `logs` or `models`.
 
 ### Per-key folder scoping
 
