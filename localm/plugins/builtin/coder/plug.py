@@ -116,6 +116,8 @@ class CreateSessionRequest(BaseModel):
     max_turns: int | None = Field(None, ge=0)
     mode: str | None = None           # None = config coder_mode/mode, else privacy
     model: str | None = None          # switch active engine when given
+    # What *model* is to the session, as in SetModelRequest.
+    pin: bool = True
     # Proceed with a model switch that answered 409 confirm_required (a busy
     # model in the way, or a load that would fall back to CPU offload).
     force: bool = False
@@ -223,6 +225,11 @@ class EpisodeTargetRequest(BaseModel):
     is one someone can be walked into.
     """
     cwd: str
+
+
+class ConsolidateRequest(EpisodeTargetRequest):
+    """*model* merges the lessons; None or "" for the active one."""
+    model: str | None = None
 
 
 class CheckpointTargetRequest(BaseModel):
@@ -1100,7 +1107,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                         await _ensure_model_loaded(request, req.model, force=req.force,
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
-                    _set_session_model(existing, req.model, pinned=True)
+                    _set_session_model(existing, req.model, pinned=req.pin)
                 return {**_for_caller(request, existing.info(), "cwd"), "resumed": False,
                         "notes": ["Already open - joined the session already "
                                   "running for this folder instead of starting "
@@ -1169,7 +1176,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                  model_name=req.model or active_model(),
                                  restricted=restricted,
                                  session_mode=session_mode,
-                                 model_pinned=bool(req.model),
+                                 model_pinned=bool(req.model) and req.pin,
                                  instance_token=getattr(
                                      request.app.state, "instance_token", None)))
     # The request is wired to the backend for real; whether the backend sends it
@@ -1200,7 +1207,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         _cap_note = await loop.run_in_executor(
             get_plugin_executor(),
             lambda: _tool_capability_note(backend_info.get("model") or "",
-                                          pinned=bool(req.model)))
+                                          pinned=bool(req.model) and req.pin))
         if _cap_note:
             notes.append(_cap_note)
 
@@ -2581,7 +2588,7 @@ async def coder_episodes_clear(request: Request, req: EpisodeTargetRequest):
 
 
 @_owner_router.post("/api/coder/episodes/consolidate", dependencies=[_owner_only(403, "Owner only")])
-async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest):
+async def coder_episodes_consolidate(request: Request, req: ConsolidateRequest):
     """Ask the model to merge related lessons into one: ``--consolidate-episodes``.
 
     OPT-IN and manual only, never automatic - a local model rewriting stored
@@ -2613,7 +2620,7 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
         from localm.audit import effective_mode
         backend = HTTPBackend(
             self_url,
-            model=active_model(),
+            model=req.model or active_model(),
             api_key=resolve_bearer_token(instance_token) or "localm",
             localm_server=True,
         )

@@ -879,6 +879,7 @@ export const I18N_EN = {
   "coder.episodes.restored": "Lesson restored",
   "coder.episodes.skipped": "{skipped} group(s) left untouched (no usable merge)",
   "coder.episodes.storedTab": "stored",
+  "coder.episodes.unanswered": "{skipped} group(s) left untouched (the model did not answer: {reason})",
   "coder.episodes.ownerOnly": "Stored lessons are private to the server owner. Sign in with the owner API key on this device to view them.",
   "coder.episodes.storedTitle": "Stored lessons",
   "coder.episodes.turnsCount.one": "{count} turn",

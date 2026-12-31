@@ -725,6 +725,7 @@
   "coder.episodes.restored": "Leçon restaurée",
   "coder.episodes.skipped": "Groupes restés inchangés : {skipped} (le modèle n'a pas trouvé de bonne fusion)",
   "coder.episodes.storedTab": "enregistrées",
+  "coder.episodes.unanswered": "Groupes restés inchangés : {skipped} (le modèle n'a pas répondu : {reason})",
   "coder.episodes.storedTitle": "Leçons enregistrées",
   "coder.episodes.turnsCount.one": "{count} tour",
   "coder.episodes.turnsCount.other": "{count} tours",

@@ -1356,6 +1356,27 @@ def test_a_session_started_with_a_chosen_model_is_pinned(tmp_path, monkeypatch):
         assert body["model"] == "chosen"
 
 
+def test_a_session_started_with_a_preferred_model_is_not_pinned(tmp_path, monkeypatch):
+    from localm.config import save_registry
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    save_registry({"preferred": {}, "other": {}})
+    with TestClient(app) as client:
+        r = client.post("/api/coder/sessions", headers=owner,
+                        json={"cwd": str(proj), "model": "preferred", "pin": False})
+        assert r.status_code == 200, r.text
+        info = r.json()
+        sess = app.state.coder_sessions.get(info["id"])
+        assert info["model"] == "preferred" and info["model_pinned"] is False
+        body = sess.agent.backend._body([{"role": "user", "content": "x"}], stream=False)
+        assert body["model"] == "preferred" and body["pin_model"] is False
+        # Continuing a conversation that is open already keeps it a preference too.
+        sess.opened_via_resume = True
+        r = client.post("/api/coder/sessions", headers=owner, json={
+            "cwd": str(proj), "model": "other", "pin": False, "resume": True})
+        assert r.status_code == 200, r.text
+        assert r.json()["model"] == "other" and r.json()["model_pinned"] is False
+
+
 def test_following_the_loaded_model_keeps_the_session_unpinned(tmp_path, monkeypatch):
     from localm.config import save_registry
     app, proj, owner = _owner(tmp_path, monkeypatch)
