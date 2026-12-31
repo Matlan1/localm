@@ -1797,12 +1797,12 @@ class _LoopRead:
 
 
 def _on_event_loop_thread() -> bool:
-    """True when the calling thread is running an asyncio event loop."""
-    aio = sys.modules.get("asyncio")
-    if aio is None:
+    """True when the calling thread is running an asyncio event loop. False while asyncio is still being imported."""
+    running = getattr(sys.modules.get("asyncio"), "get_running_loop", None)
+    if running is None:
         return False
     try:
-        aio.get_running_loop()
+        running()
     except RuntimeError:
         return False
     return True

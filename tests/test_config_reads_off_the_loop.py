@@ -9,8 +9,10 @@ import ast
 import asyncio
 import json
 import logging
+import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -366,6 +368,16 @@ def test_a_change_made_by_another_process_is_read_fresh_on_the_loop():
         return before, config.load_config()["temperature"]
 
     assert asyncio.run(scenario()) == (0.25, 0.9)
+
+
+def test_a_thread_reads_the_config_while_asyncio_is_still_being_imported(monkeypatch):
+    _write_config({"port": 5151})
+    monkeypatch.setitem(sys.modules, "asyncio", types.ModuleType("asyncio"))
+    read = []
+    thread = threading.Thread(target=lambda: read.append(config.load_config()["port"]))
+    thread.start()
+    thread.join(_RELEASE_AFTER_S)
+    assert read == [5151]
 
 
 def test_each_caller_gets_its_own_copy():
