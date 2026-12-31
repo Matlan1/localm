@@ -52,6 +52,8 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
   for (const [k, v] of Object.entries(stored)) window.localStorage.setItem(k, v);
   if (view) window.showView(view);
   await wait(400);
+  // The first request asks whether this browser is signed in at all; a refusal answers that.
+  if (refused[0] === "/api/models") refused.shift();
   const $ = (id) => window.document.getElementById(id);
   const type = (text) => { $("chat-input").value = text; $("chat-input").dispatchEvent(new window.Event("input", { bubbles: true })); };
   const menu = () => { type("/"); const all = [...window.document.querySelectorAll("#view-chat .slash-menu .cmd")]

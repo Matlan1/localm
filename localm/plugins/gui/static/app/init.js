@@ -978,13 +978,14 @@ window.bootAuthProbe = bootAuthProbe;
 
 (async () => {
   showStartupOverlay();   // R25: immediate first-load feedback (cold start is slow)
-  // What this key may read, before anything is read.
-  await refreshCsrf();
   // Probe auth before loading any app data or revealing the shell.
   const authed = await bootAuthProbe();
   if (!authed) { hideStartupOverlay(); return; }   // gate / reconnect overlay takes over
-  // The probe may have renewed the sign-in: its CSRF token is there before the first write.
-  if (!window.__LOCALM_CSRF__ && window.__LOCALM_AUTH_REQUIRED__ !== false) await refreshCsrf();
+  // Stash the session's CSRF token (derived server-side, in lockstep with the
+  // session) before any state-changing request can fire, so the first write never
+  // has to rely on the 403 self-heal, and learn what this key may read. Awaited so
+  // both are ready before the app loads.
+  await refreshCsrf();
   // On a phone not yet installed, show the one-time install landing first; the
   // app still loads behind it and is revealed by "Continue". Desktop / installed
   // / returning visits fall straight through.
