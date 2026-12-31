@@ -323,6 +323,8 @@ _METADATA_V4_NETS = (ipaddress.ip_network("100.100.100.200/32"),)
 _METADATA_V6_NETS = (ipaddress.ip_network("fd00:ec2::/32"),)
 _NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 _IPV4_COMPATIBLE_NET = ipaddress.ip_network("::/96")
+#: The prefix under which a network without IPv4 gives the addresses of IPv4 servers (RFC 6052).
+_NAT64_WELL_KNOWN_NET = _NAT64_NETS[0]
 
 
 def _embedded_ipv4(ip) -> Optional[ipaddress.IPv4Address]:
@@ -592,12 +594,18 @@ def _is_blocked_ip(ip: ipaddress._BaseAddress) -> bool:
     adds new reserved ranges.
 
     The explicit special-use flags catch what it does not. The stdlib marks a
-    few deprecated IPv6 forms (IPv4-compatible ``::127.0.0.1``, NAT64-embedded
-    ``64:ff9b::7f00:1``) is_global=True even though they still route to
-    internal IPv4, and is_reserved catches those. _EXTRA_BLOCKED_NETS covers
+    few deprecated IPv6 forms (IPv4-compatible ``::127.0.0.1``) is_global=True
+    even though they still route to internal IPv4, and is_reserved catches
+    those. _EXTRA_BLOCKED_NETS covers
     the residual special-use ranges (6to4, IPv6 site-local). A genuine public address
     (is_global True with no special-use flag, outside the extra nets) is the
-    only thing that passes."""
+    only thing that passes.
+
+    An address under ``64:ff9b::/96`` leads to the IPv4 address in its last 32
+    bits, and that one is judged: ``64:ff9b::8.8.8.8`` is public,
+    ``64:ff9b::127.0.0.1`` is not."""
+    if ip.version == 6 and ip in _NAT64_WELL_KNOWN_NET:
+        return _is_blocked_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return bool(not ip.is_global
                 or ip.is_loopback or ip.is_private or ip.is_link_local
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified
