@@ -77,7 +77,10 @@ def test_the_provider_keys_too(client):
     ({}, {"rag_roots": ["/a"]}, True),
     ({"rag_roots": ["/a", "/b"]}, {"rag_roots": ["/a"]}, True),
     ({"rag_roots": ["/a"]}, {"rag_roots": ["/b", "/a"]}, False),
-    ({"rag_roots": ["/a"]}, {"rag_roots": []}, False),
+    ({"rag_roots": ["/a"]}, {"rag_roots": []}, True),
+    ({"rag_roots": ["/a/sub"]}, {"rag_roots": ["/a"]}, False),
+    ({"rag_roots": ["/a"]}, {"rag_roots": ["/a/sub"]}, True),
+    ({"rag_roots": ["/ab"]}, {"rag_roots": ["/a"]}, True),
     ({"owner_provider_keys": True}, {"owner_provider_keys": False}, True),
     ({}, {"owner_provider_keys": True}, False),
     ({}, {"fs_access": "none", "rag_roots": [], "owner_provider_keys": False}, False)])
@@ -87,6 +90,17 @@ def test_what_runs_ends_only_when_the_key_reaches_less(client, had, body, ends):
     before = auth.cuts_at_start(hashed)
     assert _change(client, OWNER_KEY, made["id"], body).status_code == 200
     assert auth.key_hash_live_checked(hashed, before) is not ends
+
+
+def test_folders_changed_meanwhile_are_not_put_back(client):
+    made = auth.create_key("phone", ["rag"], rag_roots=["/a", "/b"])
+    old = {"rag_roots": ["/a", "/b", "/c"], "rag_roots_before": ["/a", "/b"]}
+    assert _change(client, OWNER_KEY, made["id"], {"rag_roots": ["/a"]}).status_code == 200
+    assert _change(client, OWNER_KEY, made["id"], old).status_code == 409
+    assert _stored(made["id"])["rag_roots"] == ["/a"]
+    assert _change(client, OWNER_KEY, made["id"], {**old, "rag_roots_before": ["/a"]}).status_code == 200
+    assert _change(client, OWNER_KEY, made["id"], {**old, "rag_roots_before": "/a"}).status_code == 400
+    assert _change(client, OWNER_KEY, made["id"], {"rag_roots_before": ["/a"]}).status_code == 400
 
 
 def test_an_admin_key_reaches_everything_whatever_is_set(client):

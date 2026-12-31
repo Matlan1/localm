@@ -1514,8 +1514,8 @@ class LastAdminKey(KeyChangeConflict):
 def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list] = None,
                scopes_before: Optional[list] = None, expires: Any = UNCHANGED,
                memory: Optional[str] = None, fs_access: Optional[str] = None,
-               rag_roots: Optional[list] = None, owner_provider_keys: Optional[bool] = None,
-               allow_privileged: bool = False, plugin_scopes=(), last_admin_ok: bool = False,
+               rag_roots: Optional[list] = None, rag_roots_before: Optional[list] = None,
+               owner_provider_keys: Optional[bool] = None, allow_privileged: bool = False, plugin_scopes=(), last_admin_ok: bool = False,
                problems: Optional[list] = None, by: Optional[str] = None) -> Optional[dict]:
     """Change the name, the scopes, the expiry (epoch seconds, None for never), the
     *memory* ("own" or "owner", :func:`memory_of`), the reach to the files of this computer
@@ -1533,8 +1533,8 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
     expiry that is over, a *fs_access* or a folder that is none), on a PermissionError (a
     privileged scope the key does not have yet, without *allow_privileged*; the use of the
     owner's keys, when *by* may not use them itself), on :class:`LastAdminKey` (unless *last_admin_ok*),
-    on :class:`KeyChangeConflict` when the key does not hold just *scopes_before* (when
-    given), and on ConfigUnreadable. *problems*, *by*: ``_edit_key``."""
+    on :class:`KeyChangeConflict` when the key does not hold just *scopes_before* or has not
+    just the folders *rag_roots_before* (when given), and on ConfigUnreadable. *problems*, *by*: ``_edit_key``."""
     from localm import scopes as S
 
     def admins(records: list) -> int:
@@ -1546,6 +1546,10 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
         had, before = admins(records), dict(record)
         if scopes_before is not None and set(scopes_before) != set(record.get("scopes", [])):
             raise KeyChangeConflict("What this key may do was changed meanwhile. Nothing was "
+                                    "saved.")
+        if rag_roots_before is not None and (
+                norm_rag_roots(rag_roots_before) != norm_rag_roots(record.get("rag_roots"))):
+            raise KeyChangeConflict("The folders of this key were changed meanwhile. Nothing was "
                                     "saved.")
         if name is not None:
             if not name.strip():
@@ -1602,10 +1606,17 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
 
 def _reaches_less(before: dict, now: dict) -> bool:
     """Whether a key with the record *now* reaches less of this computer's files, of the
-    folders for Knowledge or of the owner's provider keys than with *before*."""
+    folders for Knowledge or of the owner's provider keys than with *before*. Other folders
+    are less unless each it had is one of the new ones or lies in one; so is the general
+    rule in place of folders of its own, and the other way round."""
     had, has = _grant_of(before), _grant_of(now)
+
+    def kept(folder: str) -> bool:
+        path = os.path.join(os.path.normcase(folder), "")
+        return any(path.startswith(os.path.join(os.path.normcase(new), "")) for new in has.rag_roots)
+
     return (had.fs_access != "none" and has.fs_access == "none"
-            or bool(has.rag_roots) and not (had.rag_roots and set(had.rag_roots) <= set(has.rag_roots))
+            or had.rag_roots != has.rag_roots and not (had.rag_roots and all(map(kept, had.rag_roots)))
             or before.get("owner_provider_keys") is True and now.get("owner_provider_keys") is not True)
 
 

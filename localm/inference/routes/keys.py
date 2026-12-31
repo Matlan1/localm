@@ -62,6 +62,11 @@ def _change_of(body: dict) -> dict:
         if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
             raise HTTPException(400, "'rag_roots' must be a list of folder paths")
         wanted["rag_roots"] = roots
+        if "rag_roots_before" in body:
+            before = body["rag_roots_before"]
+            if not isinstance(before, list) or not all(isinstance(r, str) for r in before):
+                raise HTTPException(400, "'rag_roots_before' must be a list of folder paths")
+            wanted["rag_roots_before"] = before
     if "owner_provider_keys" in body:
         if not isinstance(body["owner_provider_keys"], bool):
             raise HTTPException(400, "'owner_provider_keys' must be true or false")

@@ -1111,7 +1111,8 @@ export function syncKeyChatLine() {
   const holds = (scope) => ["admin", scope, ...(wider[scope] || [])].some((s) => ticked.includes(s));
   const now = keyReachNow(), had = changingKey && keyReachOf(changingKey);
   const less = changingKey && !admin && (had.files && !now.files
-    || now.folders.length > 0 && !(had.folders.length && had.folders.every((f) => now.folders.includes(f))));
+    || String(now.folders) !== String(had.folders)
+      && !(had.folders.length && had.folders.every((f) => now.folders.some((n) => liesIn(f, n)))));
   ends.hidden = !changingKey || (!less && !(had.ownerKeys && !now.ownerKeys)
     && (changingKey.scopes || []).every((scope) => scope === "chat" || holds(scope)));
   ends.textContent = ends.hidden ? "" : t("settings.keys.changeEnds");
@@ -1136,6 +1137,12 @@ function keyFolders() {
     $("key-folders-list").append(_keyFolders.list, _keyFolders.add);
   }
   return _keyFolders;
+}
+
+/** Whether *folder* is *other* or lies in it, as the paths are written. */
+function liesIn(folder, other) {
+  const path = (p) => p.replace(/\\/g, "/").replace(/\/*$/, "/");
+  return path(folder).startsWith(path(other));
 }
 
 /** What the key *k* reaches: {folders, files, ownerKeys}; without one, what a new key does. */
@@ -1165,7 +1172,10 @@ function addKeyReach(body, had) {
       toast(t("settings.keys.folders.none"), true);
       return false;
     }
-    if (String(now.folders) !== String(had.folders)) body.rag_roots = now.folders;
+    if (String(now.folders) !== String(had.folders)) {
+      body.rag_roots = now.folders;
+      if (changingKey) body.rag_roots_before = had.folders;
+    }
   }
   if (!$("key-files-block").hidden && now.files !== had.files) body.fs_access = now.files ? "host" : "none";
   if (!$("key-owner-keys").disabled && now.ownerKeys !== had.ownerKeys) body.owner_provider_keys = now.ownerKeys;
@@ -1471,8 +1481,12 @@ export async function refreshKeysPanel() {
   // Open mode as GET /api/session last reported it (refreshCsrf).
   applyOwnerGate(isOwner, window.__LOCALM_AUTH_REQUIRED__ === false);
   const fresh = changingKey && keys.find((k) => k.id === changingKey.id);
-  if (changingKey && (!fresh || String(fresh.scopes) !== String(changingKey.scopes))) {
-    showKeyChange(fresh || null, fresh && { ...keyFormNow(), scopes: fresh.scopes || [] });
+  const other = (now) => JSON.stringify(now(fresh)) !== JSON.stringify(now(changingKey));
+  if (changingKey && !fresh) showKeyChange(null);
+  else if (changingKey) {
+    const scopes = other((k) => k.scopes || []) && { scopes: fresh.scopes || [] };
+    const reach = other(keyReachOf) && { reach: keyReachOf(fresh), own: keyReachOf(fresh).folders.length > 0 };
+    if (scopes || reach) showKeyChange(fresh, { ...keyFormNow(), ...scopes, ...reach });
   }
   const ownerKeys = $("key-owner-keys");
   keyMemoryIsMine = isOwner && pluginReadable("memory");

@@ -161,7 +161,7 @@ A plain `coder` key has these limits:
 
 ### Which files a key can reach
 
-Only a key created with `--fs-access host` can do the following. The owner key and every key with `admin` always can.
+Only a key with `--fs-access host` can do the following. The owner key and every key with `admin` always can.
 
 - browse folders on this computer,
 - add a model from a path here, look for ComfyUI models, or download one into ComfyUI,

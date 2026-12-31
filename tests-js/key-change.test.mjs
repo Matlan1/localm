@@ -218,7 +218,7 @@ test("the form shows what the key reaches, and Save sends none of it untouched",
   assert.deepEqual([p.el("key-folders").value, p.fields().map((f) => f.value), p.el("key-files").checked, p.ends()],
     ["own", ["D:\\docs", "D:\\notes"], true, false]);
   const row = p.window.document.querySelectorAll("#keys-list .key-row")[2].textContent;
-  assert.match(row, /uses the files on this computer/);
+  assert.match(row, /uses the folders on this computer/);
   assert.match(row, /Knowledge from 2 folders/);
   assert.deepEqual(await p.save(), { name: "helper" });
 });
@@ -231,15 +231,30 @@ test("fewer folders, no files and no provider keys are sent, and the form says t
     act(p);
     // A folder less still leaves the key confined to a part of what it had.
     assert.equal(p.ends(), true);
-    assert.deepEqual(await p.save(), { name: "helper", ...(sent || { rag_roots: ["D:\\notes"] }) });
+    assert.deepEqual(await p.save(), { name: "helper",
+      ...(sent || { rag_roots: ["D:\\notes"], rag_roots_before: REACH.rag_roots }) });
   }
 });
 
-test("more folders or the general rule end nothing", async () => {
-  const p = await openReach();
+test("a folder above ends nothing, the general rule in place of its own folders does", async () => {
+  const p = await openReach({ ...REACH, rag_roots: ["D:\\docs\\sub"] });
+  const [field] = p.fields();
+  for (const [folder, ends] of [["D:/docs", false], ["D:\\doc", true], ["D:\\docs\\sub\\", false]]) {
+    field.value = folder;
+    field.dispatchEvent(new p.window.Event("input"));
+    assert.equal(p.ends(), ends, folder);
+  }
   p.pick("key-folders", "general");
-  assert.deepEqual([p.ends(), p.el("key-folders-list").hidden], [false, true]);
-  assert.deepEqual(await p.save(), { name: "helper", rag_roots: [] });
+  assert.deepEqual([p.ends(), p.el("key-folders-list").hidden], [true, true]);
+  assert.deepEqual(await p.save(), { name: "helper", rag_roots: [], rag_roots_before: ["D:\\docs\\sub"] });
+});
+
+test("a folder taken away meanwhile leaves the open form too", async () => {
+  const p = await openReach();
+  p.el("key-name").value = "typed";
+  p.keys[2] = { ...p.keys[2], rag_roots: ["D:\\docs"] };
+  await p.window.refreshKeysPanel();
+  assert.deepEqual([p.fields().map((f) => f.value), p.el("key-name").value], [["D:\\docs"], "typed"]);
 });
 
 test("only these folders with none is not saved", async () => {
