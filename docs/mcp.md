@@ -108,7 +108,7 @@ The two memory tools refuse in privacy mode, which is the default. Set **What is
 | `list_model_files` | The files of a repository, and whether each fits your graphics card, or the files of a CivitAI version | reads |
 | `pull_model` | Downloads a model and adds it under `name`. A chat model is loaded too, unless the call says `load: false`. | |
 | `setup_embeddings` | Downloads the embedding model for `embed`, memory and document search, and adds it to your list. | |
-| `remove_model` | Takes a model off the list and deletes its file if it is in LocaLM's own models folder. `delete_file` also deletes one in a shared folder. | deletes |
+| `remove_model` | Takes a model off the list and deletes its file if it is in LocaLM's own models folder or in that of its ComfyUI. `delete_file` also deletes one in a shared folder. | deletes |
 
 `pull_model` takes any Hugging Face repository (`owner/name`) and any CivitAI version (`civitai:VERSION`). CivitAI files in older formats,
 such as `.ckpt`, need `legacy_formats: true`, because they can run code when they are loaded. LocaLM checks such a file before it adds it,

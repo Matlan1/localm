@@ -4807,9 +4807,20 @@ def _register_with_dedup(
 
 
 
+def _own_model_folders() -> list[Path]:
+    """localm's own models folder and, when it is a folder and no link, that of its
+    ComfyUI, each resolved."""
+    folders = [_mm.MODELS_DIR.resolve()]
+    comfy = _data_folder() / models_folder.COMFY_MODELS
+    if comfy.is_dir() and not models_folder.is_link(comfy):
+        folders.append(comfy.resolve())
+    return folders
+
+
 def is_owned_model_path(path, models_root: Optional[Path] = None) -> bool:
     """THE definition of "this file is localm's to delete": it lives strictly
-    inside ``<data dir>/models``.
+    inside ``<data dir>/models``, or inside ``<data dir>/comfyui-models``, the models
+    folder of localm's ComfyUI, when that is a folder and no link.
 
     Every caller that decides whether a registered file is managed MUST route
     through this. Today that is the deletion in :func:`remove_model`, the
@@ -4837,12 +4848,14 @@ def is_owned_model_path(path, models_root: Optional[Path] = None) -> bool:
     rmtree of the whole library.
 
     *models_root* lets a caller hoist an already-resolved root out of a loop
-    (sync_models_dir walks the whole registry); it must be a RESOLVED path.
+    (sync_models_dir walks the whole registry); it must be a RESOLVED path, and
+    only what lies inside it counts then.
     An unresolvable path is not one we are willing to delete under, so it is
     reported as not owned rather than raising at the call site."""
-    root = models_root if models_root is not None else _mm.MODELS_DIR.resolve()
     try:
-        return root in Path(path).resolve().parents
+        roots = [models_root] if models_root is not None else _own_model_folders()
+        parents = Path(path).resolve().parents
+        return any(root in parents for root in roots)
     except (OSError, ValueError):
         # ValueError, not just OSError: a stored path containing an embedded NUL
         # makes resolve() raise ValueError, and this gate is reached from the
@@ -5075,7 +5088,7 @@ def is_shared_model_path(path) -> bool:
     if models_folder.is_shared(own):
         return not is_owned_model_path(path) and is_owned_model_path(path, own.parent.resolve())
     home = _data_folder()
-    return (is_owned_model_path(path) and models_folder.became_link(home)
+    return (is_owned_model_path(path, own.resolve()) and models_folder.became_link(home)
             and not models_folder.noted(home, _model_files(Path(path))))
 
 

@@ -417,7 +417,7 @@ localm rm MODEL1 MODEL2 -y
 | `-y`, `--yes` | Does not ask | asks |
 | `--delete-files` | Also deletes files in a models folder that you share with other programs | keeps them |
 
-- Files in LocaLM's own models folder are deleted with their last name. Files you added from elsewhere stay.
+- Files in LocaLM's own models folder, and in the `comfyui-models` folder of its ComfyUI, are deleted with their last name. Files you added from elsewhere stay.
 - If a running server has the model loaded and its file would be deleted, nothing is removed. [Unload](#localm-unload) it first.
 - `localm config confirm_remove false` turns the question off for good.
 

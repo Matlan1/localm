@@ -35,6 +35,8 @@ _LOCK = threading.Lock()
 
 MODELS = "models"
 OWN = "localm"
+# The models folder of localm's own ComfyUI, in the data folder.
+COMFY_MODELS = "comfyui-models"
 
 DATA_MARKER = ".localm-data"
 
