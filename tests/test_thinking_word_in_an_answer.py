@@ -72,3 +72,18 @@ def test_the_stream_gives_the_same_as_the_whole_text():
         parts = [splitter.feed(piece) for piece in _pieces(scrubbed, [c for c in cuts if c <= len(scrubbed)])]
         parts.append(splitter.flush())
         assert ("".join(c for c, _ in parts), "".join(r for _, r in parts)) == split_think(scrubbed), (text, cuts)
+
+
+@pytest.mark.parametrize("tokens, answer", [
+    (["<th", "inking>", " plan", "</th", "inking>", " The", " answer"], [b" The", b" answer"]),
+    (["Use", " <thinking>", " tags", "."], [b"Use", b" <thinking>", b" tags", b"."]),
+])
+def test_the_probabilities_are_those_of_the_answers_words(tokens, answer):
+    from localm.inference.logprobs import LogprobAligner
+    text = scrub_text("".join(tokens))
+    aligner = LogprobAligner()
+    aligner.add([(token.encode(), -0.5, ()) for token in tokens])
+    aligner.finish()
+    aligner.received(text)
+    start = text.rfind("</think>") + len("</think>") if "</think>" in text else 0
+    assert [entry["bytes"] for entry in aligner.take([(start, len(text))])] == answer

@@ -135,10 +135,10 @@ _THINK_BARE_OPEN_RE = re.compile(
 _THINK_BARE_CLOSE_RE = re.compile(
     r"<\s{0,4}/\s{0,4}(?:reasoning|thinking|thought|reflection)\s{0,4}>", re.IGNORECASE)
 
-# The same tags with the blanks and the visible character after them that can show
+# The same tags before the blanks and the visible character that can show
 # that the line names the tag (_Line.names_tag). A square bracket, a brace and "<" are
 # left out: they can open a marker or a call, or end one.
-_AFTER_A_NAME = (r"(?:[ \t]{0,8}[!-/:;=?@\\^_`|~\u00a1-\u167f\u1681-\u1fff\u200b-\u2027"
+_AFTER_A_NAME = (r"(?=[ \t]{0,8}[!-/:;=?@\\^_`|~\u00a1-\u167f\u1681-\u1fff\u200b-\u2027"
                  r"\u202a-\u202e\u2030-\u205e\u2060-\u2fff\u3001-\U0010ffff]"
                  r"|[ \t]{1,8}[0-9A-Za-z])")
 _NAMED_OPEN_RE = re.compile(_THINK_BARE_OPEN_RE.pattern + _AFTER_A_NAME, re.IGNORECASE)
@@ -212,7 +212,7 @@ _SCRUB_SUBS = (
     (_KIMI_MARK_RE, None),                             # Kimi section markers
     (_THINK_OPEN_RE, "<think>\n"),
     (_THINK_CLOSE_RE, "\n</think>\n"),
-    (_NAMED_OPEN_RE, None), (_NAMED_CLOSE_RE, None),   # the same, or its name in a line
+    (_NAMED_OPEN_RE, "<think>"), (_NAMED_CLOSE_RE, "</think>"),   # or kept, see _Line.names_tag
     (_THINK_BARE_OPEN_RE, "<think>"),                  # native <reasoning> etc.
     (_THINK_BARE_CLOSE_RE, "</think>"),
     (_MARKER_RE, ""),
@@ -271,14 +271,7 @@ def _inert_replacement(m: re.Match[str]) -> str:
     group = str(m.lastgroup)
     if group in (_G_KIMI_CALL, _G_KIMI_MARK, _G_QUOTE):
         return m.group()
-    if group in (_G_NAMED_OPEN, _G_NAMED_CLOSE):
-        return _canonical(m.group(), group)
     return _SCRUB_REPLACEMENTS.get(group, "")
-
-
-def _canonical(source: str, group: str) -> str:
-    """*source*, a native reasoning tag with the text behind it, with the tag as ``<think>``."""
-    return (_THINK_OPEN if group == _G_NAMED_OPEN else _THINK_CLOSE) + source[source.index(">") + 1:]
 
 
 class _ScrubState:
@@ -657,9 +650,9 @@ class _ScrubState:
         elif (group == _G_THINK_CLOSE and not self.think and "final" in source
               and not self._tail):
             replacement = ""
-        elif group in (_G_NAMED_OPEN, _G_NAMED_CLOSE):
-            replacement = (source if self._split.names_tag(source[source.index(">") + 1:])
-                           else _canonical(source, group))
+        elif (group in (_G_NAMED_OPEN, _G_NAMED_CLOSE)
+              and self._split.names_tag(m.string[m.end():m.end() + _NAME_GAP])):
+            replacement = source
         else:
             replacement = _SCRUB_REPLACEMENTS[group]
         if not self.call:
@@ -1022,8 +1015,8 @@ def _prefix_fits(items: list, s: str, k: int) -> bool:
     *items* matches, i.e. more text could still complete a match there.
 
     Supports the constructs _SCRUB_RE uses (literals, ``\\s`` / ``\\d``
-    classes, alternation, groups, bounded repeats); raises ValueError on any
-    other."""
+    classes, alternation, groups, bounded repeats, a lookahead at the end); raises
+    ValueError on any other."""
     c = _sre_constants
     if k == len(s):
         return True
@@ -1041,6 +1034,8 @@ def _prefix_fits(items: list, s: str, k: int) -> bool:
         return any(_prefix_fits(_tagged(alt, ignorecase) + rest, s, k) for alt in av[1])
     if op == c.ASSERT_NOT:
         return _prefix_fits(rest, s, k)
+    if op == c.ASSERT:
+        return _prefix_fits(_tagged(av[1], ignorecase) + rest, s, k)
     if op == c.SUBPATTERN:
         _group, add_flags, _del_flags, sub = av
         inner = ignorecase or bool(add_flags & re.IGNORECASE)
