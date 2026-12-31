@@ -214,7 +214,7 @@ def test_both_log_views_show_a_log_cut_inside_a_letter(tmp_path, monkeypatch):
         live = f"/api/coder/sessions/{created.json()['id']}/log"
         path = Path(client.get(live, headers=owner).json()["path"])
         with open(path, "ab") as fh:
-            fh.write(json.dumps(record).encode("utf-8") + b"\n" + '{"type": "user", "Kü'.encode("utf-8")[:-1])
+            fh.write(json.dumps(record).encode("utf-8") + b"\n" + '{"type": "user", "Kü'.encode()[:-1])
         shown = client.get(live, headers=owner)
         past = client.get(f"/api/coder/history/{path.name}", headers=owner)
 
