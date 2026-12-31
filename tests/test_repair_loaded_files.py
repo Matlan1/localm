@@ -102,7 +102,7 @@ def test_repair_replaces_a_package_a_running_process_has_loaded(repair, monkeypa
     assert note == "reinstalled localm and its dependencies"
     assert imported(root, VERSION) == "2"
     assert (site(root) / "alpha" / "data.txt").read_text(encoding="utf-8") == "two\n"
-    assert not list(root.glob(".venv-*")), "the copy of the venv is deleted whole"
+    assert not list(root.glob("..venv-*")), "the copy of the venv is deleted whole"
 
 
 def test_a_repair_after_one_that_left_a_loaded_file_behind_runs(repair):
@@ -110,7 +110,7 @@ def test_a_repair_after_one_that_left_a_loaded_file_behind_runs(repair):
     updater_parts._reinstall_deps(root, runner=run, say=lambda _line: None)
     note = updater_parts._reinstall_deps(root, runner=run, say=lambda _line: None)
     assert note == "reinstalled localm and its dependencies"
-    assert not list(root.glob(".venv-*"))
+    assert not list(root.glob("..venv-*"))
     run.release()
     assert uc._clear_moved_aside(root / ".venv")
 
@@ -555,7 +555,7 @@ def test_a_repair_run_while_its_command_program_runs_leaves_no_copy_of_the_venv(
     try:
         note = updater_parts._reinstall_deps(root, runner=run, say=lambda _line: None)
         assert note == "reinstalled localm and its dependencies"
-        assert not list(root.glob(".venv-*")), "the copy of the venv is deleted whole"
+        assert not list(root.glob("..venv-*")), "the copy of the venv is deleted whole"
         assert folder.is_dir(), "the running program's file waits in the aside folder"
         assert not uc.aside_open(venv)
     finally:
