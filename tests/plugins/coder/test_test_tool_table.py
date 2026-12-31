@@ -213,6 +213,7 @@ _OTHER_LISTS = {
     "testresults.py _GRADLE_BUILDS": "tasks of Gradle that build and run no tests",
     "testresults.py _NOT_BUILT": "how a build tool says that the code does not compile",
     "testresults.py english_env": "programs that may start dotnet",
+    "testresults.py _only_lists": "files of a project that can hold options of a test tool",
     "testresults.py _OWN": "test tool to the function that reads its command",
     "testresults.py _READERS": "test tool to the function that reads its output",
     "testrunners.py _PLANS": "test tool to the function that plans its run",

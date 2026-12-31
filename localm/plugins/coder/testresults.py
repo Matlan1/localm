@@ -633,7 +633,7 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
 
 # What PHP and Ruby say when a package or a program of one is not there.
 _LACKING = re.compile(r"Could not find gem '(?P<gem>[^']+)'|Could not find (?P<gems>\S+-\d\S*?),? .*in (?:locally installed gems|any of the sources)"
-                      r"|can't find (?:gem|executable) (?P<named>\S+)|^Could not open input file: (?:\S*[/\\])?(?P<file>[\w-]+)$", re.M)
+                      r"|can't find (?:gem|executable) (?P<named>\S+)|No such file or directory -- (?P<searched>[\w-]+) \(LoadError\)|^Could not open input file: (?:\S*[/\\])?(?P<file>[\w-]+)$", re.M)
 
 
 def _stopped(program: str, text: str, cwd: Optional[Path]) -> tuple[str, str]:
