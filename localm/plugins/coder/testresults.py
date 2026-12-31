@@ -823,9 +823,10 @@ def _pester(text: str) -> tuple[str, str]:
 
 def _script_failed(program: str, text: str) -> tuple[str, str]:
     """:func:`read_failed` for bats and Pester."""
-    if program == "pester" and (old := _OLD_PESTER.search(text)):
+    ran = (_BATS_TEST if program == "bats" else _PESTER_TOTAL).search(text)      # with results a test printed the rest
+    if not ran and program == "pester" and (old := _OLD_PESTER.search(text)):
         return NONE, old.group()
-    if (_NO_BATS if program == "bats" else _NO_PESTER).search(text):
+    if not ran and (_NO_BATS if program == "bats" else _NO_PESTER).search(text):
         return NONE, f"{'bats' if program == 'bats' else 'Pester'} was not found"
     state, why = _READERS[program](text)
     if state == NONE:

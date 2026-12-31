@@ -22,7 +22,7 @@ _OWN_BATS = ("node_modules/bats/bin/bats", "test/bats/bin/bats", "tests/bats/bin
 # The line that runs Pester: it sets exit code and filters, and says in its own words when no Pester 5 is there.
 # It holds no double quote, which Windows PowerShell would lose on the way.
 _PESTER = ("& { [CmdletBinding()] param([string[]]$Path, [Alias('TestName')][string[]]$FullNameFilter, "
-           "[Alias('TagFilter')][string[]]$Tag, [Alias('ExcludeTagFilter')][string[]]$ExcludeTag) "
+           "[Alias('TagFilter')][string[]]$Tag, [Alias('ExcludeTagFilter')][string[]]$ExcludeTag, [string]$Output) "
            "try { Import-Module Pester -MinimumVersion 5.0 -ErrorAction Stop } catch { $why = $_.Exception.Message; "
            "if (Get-Module -ListAvailable Pester | Where-Object { $_.Version -ge '5.0' }) { 'PowerShell could not load Pester: ' + $why } "
            "else { $old = Get-Module -ListAvailable Pester | Sort-Object Version -Descending | Select-Object -First 1; "
@@ -30,7 +30,10 @@ _PESTER = ("& { [CmdletBinding()] param([string[]]$Path, [Alias('TestName')][str
            "else { 'Pester was not found' } }; exit 1 }; "
            "$c = New-PesterConfiguration; $c.Run.Exit = $true; $c.Run.Path = $Path; "
            "if ($FullNameFilter) { $c.Filter.FullName = $FullNameFilter }; if ($Tag) { $c.Filter.Tag = $Tag }; "
-           "if ($ExcludeTag) { $c.Filter.ExcludeTag = $ExcludeTag }; Invoke-Pester -Configuration $c }")
+           "if ($ExcludeTag) { $c.Filter.ExcludeTag = $ExcludeTag }; if ($Output) { $c.Output.Verbosity = $Output }; "
+           "Invoke-Pester -Configuration $c }")
+# The options of Invoke-Pester the line takes, in lower case; those of tags take several values with commas.
+_PESTER_OPTIONS = ("-fullnamefilter", "-testname", "-tag", "-tagfilter", "-excludetag", "-excludetagfilter", "-output")
 # The characters PowerShell reads as a single quote.
 _QUOTES = re.compile("(['\u2018\u2019\u201a\u201b])")
 _FOLDERS_LOOKED_AT = 2000
@@ -132,7 +135,12 @@ def pester_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str,
             values.setdefault(option, []).extend([found[2]] if found[2] else [])
         else:
             values.setdefault(option, []).append(word)
+    if other := [option or " ".join(given) for option, given in values.items() if option.lower() not in _PESTER_OPTIONS]:
+        raise NotRunnable(f"LocaLM's run of Pester does not take {', '.join(other)}. It takes -Tag, -ExcludeTag, -FullNameFilter "
+                          "and -Output.")
     for option, given in values.items():
+        if "tag" in option.lower():
+            given = [one for word in given for one in word.split(",") if one]
         words += [option] if option else []
         words += [",".join(map(_quoted, given))] if given else []
     text = " ".join(words)

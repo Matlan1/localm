@@ -137,9 +137,19 @@ class TestRun:
     all_tests: bool = False
 
     def leaves_out_below(self, path: Path) -> bool:
-        """Whether *path* is a test file that this run, one of bats without ``-r``, does not start from a folder above it."""
-        return self.runner == "bats" and self.tool not in ("run_tests", "") and path.suffix.lower() == ".bats" and not any(
-            _BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
+        """Whether *path* is a test file that this run of bats does not start from a folder above it: a run typed without
+        ``-r`` takes none of a subfolder, and one of LocaLM's none of a dependency folder or a repository inside the project."""
+        if self.runner != "bats" or path.suffix.lower() != ".bats":
+            return False
+        if self.tool not in ("run_tests", ""):
+            return not any(_BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
+        from .script_tests import vendored
+        root = self.base.resolve()
+        if root not in path.parents:
+            return False
+        folders = path.relative_to(root).parts[:-1]
+        return any(part in _SKIPPED_DIRS for part in folders) or vendored(root, path.relative_to(root).as_posix()) or any(
+            languages.holds_packages(root.joinpath(*folders[:at + 1])) for at in range(len(folders)))
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""

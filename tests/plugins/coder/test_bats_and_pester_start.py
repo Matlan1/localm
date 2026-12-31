@@ -220,3 +220,23 @@ def test_tests_of_packages_alone_do_not_make_a_project_one_of_bats(tmp_path):
     assert not script_tests.present("bats", tmp_path)
     _write(tmp_path, {"test/calc.bats": ""})
     assert script_tests.present("bats", tmp_path)
+
+
+def test_a_pester_option_the_line_does_not_take_starts_nothing(project, monkeypatch):
+    _on_path(monkeypatch, pwsh="/usr/bin/pwsh")
+    with pytest.raises(NotRunnable, match="does not take -CI"):
+        script_tests.pester_plan("pester", project, None, "", ("-CI",))
+    [(_, argv)] = script_tests.pester_plan("pester", project, None, "", ("-Output", "Detailed", "-Tag", "fast,slow")).steps
+    assert argv[4].endswith("-Output 'Detailed' -Tag 'fast','slow'")
+
+
+def test_a_run_of_all_bats_tests_counts_no_file_that_it_leaves_out(project):
+    base = project.resolve()
+    run = session_tests.TestRun("run_tests", {}, "bats", "passed", "", base)
+    for rel, counted in (("test/calc.bats", True), ("build/x.bats", False), ("test/lib/lib.bats", False),
+                         ("test/bats/test/own.bats", False), ("node_modules/x/x.bats", False)):
+        assert run.reaches(base / rel) is counted, rel
+
+
+def test_a_message_of_a_test_is_not_taken_for_a_missing_tool():
+    assert read_failed("bats test", "1..1\nnot ok 1 a\n# bash: bats: command not found\n") == ("", "")
