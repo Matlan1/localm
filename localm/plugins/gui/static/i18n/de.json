@@ -1662,6 +1662,7 @@
   "knowledge.leftOut.chooseAgain.button": "Datei wählen",
   "knowledge.leftOut.chooseAgain.other": "Das ist nicht {name}. Es wurde nichts hinzugefügt.",
   "knowledge.leftOut.chooseAgain.title": "{name} noch einmal auswählen",
+  "knowledge.leftOut.otherDocument": "Das ist nicht die Datei, aus der „{name}“ stammt. Es wurde nichts hinzugefügt.",
   "knowledge.leftOut.inside": "{name} ({count} darin)",
   "knowledge.leftOut.line.one": "{count} Datei, die nach Schlüssel, Passwort oder Zertifikat aussieht, wurde ausgelassen: {names}",
   "knowledge.leftOut.line.other": "{count} Dateien, die nach Schlüsseln, Passwörtern oder Zertifikaten aussehen, wurden ausgelassen: {names}",

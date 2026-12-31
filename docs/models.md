@@ -142,6 +142,7 @@ localm doctor --scan-models
 - bytes in a `.safetensors` file that belong to no weight
 - program code in PyTorch files (`.pth`, `.pt`, `.ckpt`, `.bin`), without running it
 - commands, downloads, file access, hidden orders and invisible characters in chat templates
+- chat templates that reach into Python's own objects
 - Python code in a Hugging Face folder that would run when the model loads
 - weights that the model never uses, if the installed version of llama.cpp or Transformers can tell
 

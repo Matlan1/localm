@@ -659,16 +659,19 @@ class _CollectionLeftOut:
         return not all(hidden for _source, hidden in cls._each_hidden(meta, sender)) if docs else not opened
 
     def _upload_key(self, filename: str, digest: str, sender: Optional[str],
-                    limited: bool) -> str:
+                    limited: bool, into: Optional[str] = None) -> str:
         """Under which name the upload *filename* of the key *sender* goes in: the one its
         own upload of that name has, ``upload:<filename>`` before one with a number unless
         just this content is there under that, else ``upload:<filename>``, also when just
         this content is there under it. Not that one, but the same with a number, when it is that of an
         upload the key sent under another name, or *limited* and another's document has it.
         A name of a key file, and one of a document the key is not shown, gets a code that
-        follows from the key."""
+        follows from the key. With *into*, the document that is meant, it is that one while it
+        is there."""
         plain = f"upload:{filename}"
         docs = self._meta["docs"]
+        if into is not None and into in docs:
+            return into
         renamed = [key for key, entry in docs.items()
                    if entry.get(_BY) == sender and entry.get(_SENT_AS) == filename]
         same = next((key for key in renamed if docs[key].get("hash") == digest), None)
@@ -695,11 +698,21 @@ class _CollectionLeftOut:
         docs = self._meta["docs"]
         return next(k for n in itertools.count(2) for k in [_marked_name(filename, n)] if k not in docs)
 
+    def belongs_to_another(self, data: bytes, into: str) -> bool:
+        """Whether the content *data* is that of a document other than *into*, and not that of
+        *into*. Reads meta.json alone; False when it cannot be read."""
+        found = self._peek_meta(self.name, self._base)
+        docs = found[2].get("docs") if found is not None else None
+        digest = hashlib.sha256(data).hexdigest()
+        have = {key for key, entry in (docs if isinstance(docs, dict) else {}).items()
+                if isinstance(entry, dict) and entry.get("hash") == digest}
+        return bool(have) and into not in have
+
     def upload_conflicts(self, uploads: list, *, sender: Optional[str] = None,
-                         limited: bool = False) -> dict:
+                         limited: bool = False, into: Optional[str] = None) -> dict:
         """``{document: content hash}`` of the documents whose text the *uploads*
-        (``add_uploads``) of the key *sender* would replace with another. Reads meta.json
-        alone; empty when it cannot be read."""
+        (``add_uploads``, *into* too) of the key *sender* would replace with another. Reads
+        meta.json alone; empty when it cannot be read."""
         found = self._peek_meta(self.name, self._base)
         if found is None or not isinstance(found[2].get("docs"), dict):
             return {}
@@ -708,7 +721,7 @@ class _CollectionLeftOut:
         docs, out = view._meta["docs"], {}
         for up in uploads:
             digest = hashlib.sha256(up.get("data") or b"").hexdigest()
-            key = view._upload_key(upload_name(up), digest, sender, limited)
+            key = view._upload_key(upload_name(up), digest, sender, limited, into)
             if key in docs and docs[key].get("hash") != digest:
                 out[key] = docs[key].get("hash")
         return out
