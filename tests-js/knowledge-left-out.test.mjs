@@ -278,6 +278,23 @@ test("an uploaded archive goes up again with its key files", async () => {
   assert.equal(line.childNodes.length, 0);
 });
 
+for (const [what, chosen, asks] of [["goes up again", [{ name: "b.zip", size: 5 }], false],
+  ["is asked for when two files had its name", [{ name: "b.zip", size: 5 }, { name: "b.zip", size: 7 }], true]]) {
+  test(`an archive kept beside another ${what}`, async () => {
+    const { win, calls, line, body, button } = setup({ jobKeys: [{ path: "upload:b (2).zip", members: ["a.pem"], sent_as: "b.zip" }] });
+    runScript(win, `uploadAndIndexFiles("kb", ${JSON.stringify(chosen)}); pickDeviceFiles = async () => [{ name: "b.zip", size: 7 }];`);
+    await settle();
+    win.__job.keys = [];
+    button(line, "Add it").click();
+    await settle();
+    assert.equal(calls.length, asks ? 1 : 2);
+    if (asks) button(body, "Choose file").click();
+    await settle();
+    assert.deepEqual([calls[1][1].files.length, calls[1][1].into], [1, "upload:b (2).zip"]);
+    assert.equal(line.childNodes.length, 0);
+  });
+}
+
 test("what was not added stays in the line", async () => {
   const keys = [key(".env"), key("id_rsa"), { path: "upload:b.zip", members: ["a.pem"] }];
   const { win, line, body, button } = setup({ jobKeys: keys, detail: { ...DETAIL, left_out: { ...DETAIL.left_out, keys } } });

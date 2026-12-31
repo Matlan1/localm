@@ -173,7 +173,7 @@ class RagUploadRequest(BaseModel):
     same_name: Literal["replace", "keep"] | None = None
     # The ``seen`` of that 409: "replace" is asked again when these documents changed since.
     seen: str | None = None
-    # The document (as the details name it) the one file is meant for, whatever its name.
+    # The uploaded document (as the details name it) the one file is meant for, whatever its name.
     # Owner only. A file another document was made from is refused (409, "other_document").
     into: str | None = None
 
@@ -1529,8 +1529,8 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                                  "upload go in whole without it.")
     if req.into and not owner:
         raise HTTPException(403, "Only the owner can send into.")
-    if req.into and len(req.files) != 1:
-        raise HTTPException(400, "Send one file with into.")
+    if req.into and (len(req.files) != 1 or not req.into.startswith("upload:")):
+        raise HTTPException(400, "Send one file with into, and in it the name of an uploaded document.")
     # base64 is ~4/3 of the decoded size, so the string length bounds the decoded
     # size without decoding first. validate=True keeps that ratio exact.
     _B64_PER_FILE = 40_000_000      # ~30 MB decoded

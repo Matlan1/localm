@@ -823,6 +823,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
         *into*: the document that the one file in *uploads* is another reading of, whatever
         the name of that file is; without it, or when it is not there any more, its name decides.
+        ``belongs_to_another`` says beforehand whether the file is that of another document.
 
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and

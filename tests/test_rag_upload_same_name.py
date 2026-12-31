@@ -5,6 +5,7 @@ else both stay."""
 from __future__ import annotations
 
 import base64
+import json
 import threading
 
 import pytest
@@ -198,7 +199,7 @@ def two(kb):
             r = kb.client.post("/api/rag/collections/kb/upload", headers=kb.header(who), json={
                 "embed": False, "files": [{"filename": "x.zip", "content_b64": content}], **body})
             if r.status_code == 200:
-                kb.client.get(f"/api/jobs/{r.json()['job_id']}/events", headers=kb.header(who))
+                self.said = kb.client.get(f"/api/jobs/{r.json()['job_id']}/events", headers=kb.header(who)).text
             return r.status_code, r.json()
 
         def add(self, content, meant, **body):
@@ -222,6 +223,13 @@ def test_the_credentials_of_an_archive_go_to_the_document_they_were_asked_for(tw
     name, other = two.names[which], two.names["second" if which == "first" else "first"]
     assert two.add(two.files[which], name)[0] == 200
     assert two.left() == [other] and f"standin {which}" in two.text(name) and "standin" not in two.text(other)
+
+
+def test_an_upload_tells_which_file_the_left_out_ones_came_from(two):
+    two.send(two.pack("third"), same_name="keep")
+    said = [json.loads(line[5:]) for line in two.said.splitlines() if line.startswith("data:")]
+    assert [e["keys"] for e in said if e["type"] == "left_out"] == [
+        [{"path": "upload:x (3).zip", "members": ["server.pem"], "sent_as": "x.zip"}]]
 
 
 @pytest.mark.parametrize("which", ["first", "second"])
@@ -252,6 +260,7 @@ def test_a_document_that_is_gone_or_no_name_leaves_it_to_the_name_of_the_file(tw
 def test_only_the_owner_says_what_a_file_is_meant_for_and_for_one_file(two, kb):
     for who in ("full", "adds"):
         assert two.send(two.files["first"], who=who, into="upload:x.zip")[0] == 403
+    assert two.send(two.files["first"], into="C:\\docs\\x.zip")[0] == 400
     assert kb.send("owner", ("a.txt", "1"), ("b.txt", "2"), into="upload:x.zip")["code"] == 400
 
 

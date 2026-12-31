@@ -28,7 +28,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file, owned_parts
 from .leftout import (_BY, _FILE_OF, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
-                      _CollectionLeftOut, is_key_name, upload_name)
+                      _CollectionLeftOut, _archive_told, is_key_name, upload_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -963,7 +963,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "chunks": len(self._chunks), "saved_as": saved_as,
-                **({"left_out_keys": [{"path": k, "members": left}
+                **({"left_out_keys": [_archive_told(k, left, self._meta["docs"])
                                       for k, left in keys.archives.items() if left]}
                    if owner else {})}
 

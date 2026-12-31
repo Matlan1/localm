@@ -1106,12 +1106,13 @@ async function kbAddLeftOut(name, keys, box, files = [], keyFiles = true) {
   if (box !== $("kb-left-out") && (open ? box.isConnected : uploads.length)) kbInfoModal(name);
 }
 
-/** Upload the archive of *key* again with its key files: the one of *files*, else the
- *  one the person picks. Returns whether it went in. */
+/** Upload the archive of *key* again with its key files: the only one of *files* with its
+ *  name, else the one the person picks. Returns whether it went in. */
 async function kbAddFromUpload(name, key, files) {
   const wanted = key.sent_as || fileName(key.path);
-  let file = files.find((f) => f.name.trim() === wanted);
-  if (!file) {
+  const named = files.filter((f) => f.name.trim() === wanted);
+  let file = named[0];
+  if (named.length !== 1) {
     if (!(await confirmDangerAsync(t("knowledge.leftOut.chooseAgain.title", { name: wanted }),
       t("knowledge.leftOut.chooseAgain.body", { name: wanted }),
       t("knowledge.leftOut.chooseAgain.button"), "btn-primary"))) return false;
