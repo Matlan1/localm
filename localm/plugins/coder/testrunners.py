@@ -753,6 +753,12 @@ def tool_of_file(file: str) -> str:
     return next((tool.name for tool in languages.STARTED if tool.runs and lang and tool.name in lang.test_tools and re.search(tool.runs, file)), "")
 
 
+def starts(language: languages.Language) -> bool:
+    """Whether :func:`tool_for` or the project's own script can start a test tool of *language*."""
+    return language.test_family in ("python", "js") or any(name in _PLANS or name in BY_PATH or name in ("cargo", "go")
+                                                           for name in language.test_tools)
+
+
 def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
     """The test tool the project in *cwd* has for the language of the file *test*, with its plan when it is a build
     tool (:func:`build_plan`). Raises :class:`NotRunnable` when it has none, or none that can run."""

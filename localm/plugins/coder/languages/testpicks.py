@@ -136,6 +136,16 @@ def deno(names: list[str]) -> list[str]:
     return ["--filter", f"/{any_of(map(escaped, names))}/"]
 
 
+def bats(names: list[str]) -> list[str]:
+    """One ``-f`` pattern that matches each of the *names* as a whole."""
+    return ["-f", f"^({'|'.join(re.sub(r'([][().*+?|^$\\\\{}])', r'\\\\\1', name) for name in names)})$"]
+
+
+def pester(names: list[str]) -> list[str]:
+    """The full names, each as a value of ``-FullNameFilter``."""
+    return ["-FullNameFilter", *names]
+
+
 def rspec(names: list[str]) -> list[str]:
     """``-e`` runs each example whose whole description holds the name."""
     return [word for name in names for word in ("-e", name)]

@@ -14,9 +14,11 @@ SHELL = Language(
     outline=(("function", rf"^(\s*)function\s+({_NAME})"),
              ("function", rf"^(\s*)({_NAME})\s*\(\)\s*\{{?"),
              ("test", r"""^(\s*)@test\s+["']([^"']+)["']""")),
+    test_tools=("bats",), test_family="shell", test_files=r"\.bats$", tests_in="*.bats",
+    asserts=r"^\s*(?:\[{1,2}\s|test\s|(?:assert|refute)(?:_\w+)?\b)|\brun\s+(?:!|-\d)",
+    switches_off=r"^\s*skip\b",
     without={"lexer": "the cut-off check has a scanner of its own for shell",
-             "project_files": "scripts have none", "version_program": "a script names its shell in its first line",
-             "test_tools": "not known yet"},
+             "project_files": "scripts have none", "version_program": "a script names its shell in its first line"},
 )
 
 LANGUAGES = (SHELL,)

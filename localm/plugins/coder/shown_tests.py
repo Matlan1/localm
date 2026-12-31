@@ -41,6 +41,8 @@ _ONE_TEST = re.compile("|".join((
     r"^ *--- (?P<go_end>PASS|SKIP|FAIL): (?P<go>\S+)(?: \(.*\))?$",
     r"^  (?P<dotnet_end>Passed|Skipped|Failed) (?P<dotnet>\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]$",
     r"^(?!> )(?P<gradle>\S[^>]* > .*\S) (?P<gradle_end>PASSED|SKIPPED|FAILED)$",
+    r"^(?P<bats_end>not ok|ok) \d+ (?!- )(?P<bats>.+)$",
+    r"^ *\[(?P<pester_end>[+!-])\] (?P<pester>(?:(?!\.[Tt]ests\.ps1 ).)+?) \d+(?:\.\d+)?(?:ms|s)(?: \(.*\))?$",
     r"^(?P<minitest>(?>\S.*?#test_)(?:(?! = ).)*+) = [\d.]+ s = (?P<minitest_end>[.SFE])$",
     r"^\s*(?P<node_end>\u2714|\ufe63) (?P<node>.+?)(?: \([\d.]+ms\))?(?: # (?:SKIP|TODO).*)?$")))
 _NO_GO_TEST = re.compile(r"^(?:\?|ok) +\t(\S+)\t.*\[no test(?: files|s to run)\]$")
@@ -58,7 +60,11 @@ _TOTAL = re.compile(
     r"|^test result: |^ +Summary \[|^\d+% tests passed\b|^(?:Ok|Fail|Skipped|Timeout): +\d+ *$"
     r"|^(?:\[\w+\] )?Tests run: \d+, (?!.*Time elapsed)|^\S+!\s+[-:] +\S+: +\d+, "      # Maven, .NET
     r"|^\d+ tests? completed, |^Tests: +\d+|^ +Tests +\d+ |^ +\d+ (?:passing|failing|pending)\b"
-    r"|^\d+ examples?, |^\d+ (?:runs|tests), \d+ assertions, |^ +Tests: +\d+ (?!.*\btotal\b)|^(?:\u2139|#) (?:pass|fail|skipped|todo) \d+$")
+    r"|^\d+ examples?, |^\d+ (?:runs|tests), \d+ assertions, |^ +Tests: +\d+ (?!.*\btotal\b)|^(?:\u2139|#) (?:pass|fail|skipped|todo) \d+$"
+    r"|^(?:Tests )?Passed: \d+,? Failed: \d+")
+# The totals of Pester, and where Pester 3 puts no comma between their fields.
+_PESTER_TOTAL = re.compile(r"^(?:Tests )?Passed: \d+,? Failed: ")
+_PESTER_FIELD = re.compile(r"(?<!,) (?=(?:Failed|Skipped|Pending|Inconclusive):)")
 # Further lines about the same run.
 _SAME_PART = re.compile(r"^(?:OK|FAILED) \(.*=|^(?:Fail|Skipped|Timeout): |^ +\d+ (?:failing|pending)\b|^(?:\u2139|#) (?:fail|skipped|todo) ")
 _ALL = re.compile(r"^OK \((\d+) tests?, |\bRan (\d+) tests? in|Tests run: (\d+)|out of (\d+)|^(\d+) (?:examples?|tests? completed|runs|tests(?=, \d+ assertions)),|^Tests: (\d+), Assertions")
@@ -74,7 +80,7 @@ _NUMBERS = {
 def shown_tests(text: str) -> Shown:
     """Read the output *text* of a test run."""
     passed, skipped, failed = set(), set(), set()
-    sums, counted, listed, hidden, parts, pest = dict.fromkeys(_NUMBERS, 0), 0, 0, False, 0, ""
+    sums, counted, listed, hidden, parts, pest, scripted = dict.fromkeys(_NUMBERS, 0), 0, 0, False, 0, "", 0
     for line in _ANSI.sub("", text or "").splitlines():
         line = line.rstrip()
         if len(line) > _LINE_MAX:
@@ -82,8 +88,12 @@ def shown_tests(text: str) -> Shown:
         if found := _PYTEST_END.search(line) and _PYTEST_TEST.match(line) or _ONE_TEST.match(line):
             said = {key: value for key, value in found.groupdict().items() if value is not None}
             end = next(value for key, value in said.items() if key.endswith("_end"))
-            end = {".": "ok", "S": "skipped"}.get(end, end)
+            end = {".": "ok", "S": "skipped", "+": "ok", "-": "FAIL", "!": "skipped"}.get(end, end)
             name = _name(next(value for key, value in said.items() if not key.endswith("_end")))
+            if "bats" in said:                                  # bats has no line with its totals
+                scripted += 1
+                name, skip, _why = name.partition(" # skip")
+                end = "skipped" if skip else end
             listed += 1
             name = re.sub(r"(?<=\S) <- \S.*", "", name)          # pytest -vv: where an inherited test stands
             (passed if end.startswith(_ENDED_WELL) else skipped if end.startswith(_LEFT_OUT) else failed).add(name)
@@ -96,11 +106,14 @@ def shown_tests(text: str) -> Shown:
             (skipped if left else failed if found[1] == "\u2a2f" else passed).add(name)
         elif _TOTAL.match(line):
             line = line.replace("expected failures=", "expected=")
+            line = _PESTER_FIELD.sub(", ", line) if _PESTER_TOTAL.match(line) else line
             hidden = hidden or bool(_NOT_LISTED.search(line))
             parts += not _SAME_PART.match(line)
             for what, pattern in _NUMBERS.items():
                 sums[what] += sum(int(a or b) for a, b in pattern.findall(line))
             counted += sum(int(next(filter(None, found))) for found in _ALL.findall(line))
+    if scripted and not counted and not any(sums.values()):
+        counted, sums = listed, {"red": len(failed), "green": len(passed), "left": len(skipped)}
     green = max(sums["green"], counted - sums["red"] - sums["left"])
     total = counted or sums["red"] + green + sums["left"]
     if not total and "=== RUN " in (text or ""):          # go test -v has no total line

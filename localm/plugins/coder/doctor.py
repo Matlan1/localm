@@ -269,7 +269,7 @@ def check_languages(work_dir: Path, ctx=None) -> list[Check]:
     from . import languages
     from .languages.getting import comes_from
     from .predone_checks import _BY_NAME, _start_of, configured_linters
-    from .testrunners import NotRunnable
+    from .testrunners import NotRunnable, starts
     from .tools.shell import runner_for
     ctx = ctx if ctx is not None else _config_language_context(work_dir)
     out, known = [], {one.name: one for one in languages.KNOWN}
@@ -277,7 +277,7 @@ def check_languages(work_dir: Path, ctx=None) -> list[Check]:
     for folder, lang in [(folder, lang) for folder, langs in places for lang in langs if lang.name in known]:
         root, said, lacks = work_dir / folder, [lang.label()], []
         try:
-            if known[lang.name].test_tools:
+            if known[lang.name].test_tools and starts(known[lang.name]):
                 said.append(f"tests: {runner_for(root, known[lang.name])}")
         except NotRunnable as exc:
             lacks.append(str(exc))

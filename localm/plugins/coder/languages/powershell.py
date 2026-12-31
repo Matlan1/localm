@@ -12,8 +12,11 @@ POWERSHELL = Language(
     grammar="powershell",
     outline=(("function", r"^(\s*)(?i:function|filter)\s+(?:(?i:global|script|local|private):)?([A-Za-z_][\w-]*)"),
              ("class", r"^(\s*)(?i:class|enum)\s+([A-Za-z_]\w*)")),
+    test_tools=("pester",), test_family="powershell", test_files=r"(?i)\.tests\.ps1$", tests_in="*.Tests.ps1",
+    asserts=r"(?i)\|\s*Should\b|\bAssert-\w+",
+    switches_off=r"(?i)-Skip\b|-Pending\b|\bSet-ItResult\s+-(?:Skipped|Pending|Inconclusive)\b",
     without={"lexer": "not known yet", "project_files": "scripts have none",
-             "version_program": "not asked yet", "test_tools": "not known yet"},
+             "version_program": "not asked yet"},
 )
 
 LANGUAGES = (POWERSHELL,)

@@ -35,8 +35,9 @@ _UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S.*)$")
 _UNITTEST_RULE = re.compile(r"^(?:={70}|-{70})$")
 _UNITTEST_SUMMARY = re.compile(r"^FAILED \((.+)\)$")
 
-_TAP_FAIL = re.compile(r"^(\s*)not ok \d+ - (.+)$")
-_TAP_ANY = re.compile(r"^\s*(?:not )?ok \d+ - |^# |^1\.\.\d+")
+# A failed test of the Test Anything Protocol, with a dash behind the number (node) or without (bats).
+_TAP_FAIL = re.compile(r"^(\s*)not ok \d+ (?:- )?(.+)$")
+_TAP_ANY = re.compile(r"^\s*(?:not )?ok \d+ |^# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms|Subtest)\b|^1\.\.\d+")
 _SPEC_GROUP = re.compile(r"^✖ failing tests:")
 _SPEC_ITEM = re.compile(r"^test at ")
 _SPEC_NAME = re.compile(r"^\s*✖ (.+?)(?: \([\d.]+ms\))?$")
@@ -162,6 +163,10 @@ _TOOLS = (
     # Pest and the test command of Laravel
     _Tool(re.compile(r"^ +(?:FAILED|\u2022) +((?>\S.*? > )(?:(?! {2}).)*+)(?: {2,}\S+)?$"), re.compile(r"^ +(?:\u2500{10,}|Tests: )"), re.compile(r"^ +(Tests: +\d+ (?!.*\btotal\b).*)$"),
           re.compile(r"Failed asserting|Error|Exception|\.php:\d+|\u279c"), has=re.compile(r"^ +Tests: +\d+ (?!.*\btotal\b)")),
+    # Pester, also the Pester 3 of Windows; a file or block that failed as a whole has no time
+    _Tool(re.compile(r"^ *\[-\] (?:Discovery in )?(.+?)(?: \d+(?:\.\d+)?(?:ms|s)(?: \(.*\))?| failed(?: with:)?)$"), re.compile(r"^ *\[[+!-]\] |^ *(?:Describing|Context) |^Running tests from |^Tests completed"),
+          re.compile(r"^(?:Tests )?Passed: \d+.*"), re.compile(r"Expected|But was|Exception|\.ps1:\d+|\.ps1: line \d+"),
+          has=re.compile(r"^Tests completed in ")),
     # PHPUnit
     _Tool(re.compile(r"^\d+\) (\S+::\S.*|[\w\\]+)$"), re.compile(r"^(?:--|FAILURES!|ERRORS!)$"),
           re.compile(r"^Tests: \d+, .*"), re.compile(r"Failed asserting|Error|Exception|\.php:\d+"),

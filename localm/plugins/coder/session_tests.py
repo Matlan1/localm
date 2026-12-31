@@ -37,7 +37,7 @@ _FAILURE_LINE = re.compile(
     rf"\bFAILED\b|\bERROR\b|^\s*FAIL\s|Error\b|Traceback|\.{_SUFFIX}:(?:line )?\d+|^E ")
 # The test families whose runners name a file with its folder and run the files they are given.
 _BY_FILE = ("python", "js")
-_TESTED = frozenset(ending for tool in languages.TEST_TOOLS for ending in tool.covers)
+_TESTED = frozenset(ending for tool in languages.TEST_TOOLS if not tool.only_runs for ending in tool.covers)
 # An option that picks some of the tests; the word after it is its value.
 _PICKS = re.compile(r"-[kmt]|--(?:lf|last-failed|ff|failed-first|sw|stepwise|deselect|grep|filter"
                     r"|testNamePattern|test-name-pattern)(?:=.*)?")

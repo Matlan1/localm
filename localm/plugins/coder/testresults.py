@@ -48,8 +48,15 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     ``maven``, ``ctest``, ``js`` for npm and yarn ...) whose tests *command*, an
     argument list or a typed command line, runs; None for any other command. Of
     a line joined with ``&&`` the last part counts. What php, ruby and ``bundle exec`` start counts as the program."""
-    from .testcalls import INTERPRETERS, _name, started
-    last = command if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1].split()
+    from .testcalls import _WORD, INTERPRETERS, _name, _shell_text, started
+    words = list(map(str, command)) if isinstance(command, (list, tuple)) else _WORD.findall(str(command or "").split("&&")[-1])
+    if words and _name(words[0]) in ("powershell", "pwsh"):
+        said = _shell_text(_name(words[0]), words[1:]).split(";")
+        return next((tool for part in reversed(said) if (tool := called(part.strip()))), None)
+    typed = "" if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1]
+    if ";" in typed and called(typed.rsplit(";", 1)[-1].strip()) == "pester":       # behind Import-Module Pester
+        return "pester"
+    last = command if isinstance(command, (list, tuple)) else typed.split()
     return called(started(command or "", INTERPRETERS) if last and _name(str(last[0])) in INTERPRETERS else command)
 
 
@@ -546,9 +553,11 @@ def _only_lists(program: Optional[str], command: Union[list, tuple, str], cwd: O
     """Why a run of the PHP or Ruby tests *program* by *command* in *cwd* runs no test, "" when nothing says so: an option of
     the command, of RSpec's own files and variable, of the options a Rakefile gives RSpec, or of the script composer starts."""
     from .testrunners import _read
+    words = command.split() if isinstance(command, str) else list(map(str, command))
+    if program == "bats" and ("--count" in words or "-c" in words):
+        return "with these options no test runs"
     if not program or _BY_NAME[program].covers not in ((".php",), (".rb",)):
         return ""
-    words = command.split() if isinstance(command, str) else list(map(str, command))
     if _LISTS.search(" ".join(words)) or program in ("rspec", "minitest") and _LISTS.search(os.environ.get("SPEC_OPTS", "")):
         return "with these options no test runs"
     if cwd is None:
@@ -647,6 +656,8 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
         return NONE if (state := _gradle_reports(text, cwd, True)[0]) != RAN else state, "no test matches" if state != RAN else ""
     if program and _BY_NAME[program].covers in ((".php",), (".rb",)):
         return _stopped(program, text, project or cwd, command)
+    if program in ("bats", "pester"):
+        return _script_failed(program, text)
     if program not in _NOT_BUILT:
         return "", ""
     broken, tested, failed = _NOT_BUILT[program]
@@ -748,6 +759,68 @@ def _php(text: str) -> tuple[str, str]:
     return (NONE, none) if none else (UNREAD, "")
 
 
+# The result lines of bats, which has no dash behind the number, and its summary as a terminal shows it.
+_BATS_TEST = re.compile(r"^(not ok|ok) \d+ (?!- )(.*)$", re.M)
+_BATS_TOTAL = re.compile(r"^(\d+) tests?, (\d+) failures?(?:, (\d+) skipped)?", re.M)
+_TAP_LEFT_OUT = re.compile(r" # (?:skip|todo)\b", re.I)
+# The totals of Pester 5 and newer and of Pester 3, and what it counts beside its tests.
+_PESTER_TOTAL = re.compile(r"^(?:Tests )?Passed: (\d+),? Failed: (\d+),? Skipped: (\d+)", re.M)
+_PESTER_BROKEN = re.compile(r"^(?:Container failed|BeforeAll \\ AfterAll failed|BeforeAll/AfterAll failed): [1-9]", re.M)
+# What a shell and PowerShell say when bats or Pester is not there.
+_NO_BATS = re.compile(r"(?:^|: )bats: (?:command )?not found$|^'bats' is not recognized", re.M)
+_NO_PESTER = re.compile(r"module 'Pester'[^\n]*? was not loaded because no valid module file|The term 'Invoke-Pester' is not recognized")
+
+
+def _bats(text: str) -> tuple[str, str]:
+    """bats, as TAP or as a terminal shows its summary."""
+    tests = _BATS_TEST.findall(text)
+    if any(end == "not ok" and not _TAP_LEFT_OUT.search(name) for end, name in tests):
+        return FAILED, _ALLOWED
+    if any(end == "ok" and not _TAP_LEFT_OUT.search(name) for end, name in tests):
+        return RAN, ""
+    totals = [(int(ran), int(failed), int(left or 0)) for ran, failed, left in _BATS_TOTAL.findall(text)]
+    if any(failed for _, failed, _ in totals):
+        return FAILED, _ALLOWED
+    if any(ran > left for ran, _, left in totals):
+        return RAN, ""
+    if tests or any(left for *_, left in totals):
+        return NONE, SKIPPED
+    if totals or re.search(r"(?:^|\?\))1\.\.0\s*$", text, re.M):      # bats puts its error in front of the plan
+        return NONE, "bats found no tests"
+    return UNREAD, ""
+
+
+def _pester(text: str) -> tuple[str, str]:
+    """Pester, by the totals it prints; without them nothing says that a test ran."""
+    totals = [tuple(map(int, found)) for found in _PESTER_TOTAL.findall(text)]
+    if any(failed for _, failed, _ in totals) or _PESTER_BROKEN.search(text):
+        return FAILED, _ALLOWED
+    if any(passed for passed, _, _ in totals):
+        return RAN, ""
+    if any(skipped for _, _, skipped in totals):
+        return NONE, SKIPPED
+    if "No test files were found" in text:
+        return NONE, "Pester found no test files"
+    if totals:
+        return NONE, "Pester found no test that matches" if re.search(r"Filters selected 0 tests|^Filter '", text, re.M) else "Pester found no tests"
+    return UNREAD, ""
+
+
+def _script_failed(program: str, text: str) -> tuple[str, str]:
+    """:func:`read_failed` for bats and Pester."""
+    if (_NO_BATS if program == "bats" else _NO_PESTER).search(text):
+        return NONE, f"{'bats' if program == 'bats' else 'Pester'} was not found"
+    state, why = _READERS[program](text)
+    if state == NONE:
+        return NONE, why
+    if program == "bats":
+        stopped = re.search(r"^not ok \d+ bats-gather-tests$", text, re.M) and not any(end == "ok" for end, _ in _BATS_TEST.findall(text))
+    else:
+        stopped = _PESTER_BROKEN.search(text) and not any(passed or failed for passed, failed, _ in (
+            tuple(map(int, found)) for found in _PESTER_TOTAL.findall(text)))
+    return (STOPPED, "an error stopped it before a test ran") if stopped else ("", "")
+
+
 def _composer(text: str) -> tuple[str, str]:
     """What PHPUnit or Pest says, and any other tool where these ran nothing. Pint's line of files is no test."""
     said, other = _php(text), _by_any_tool(re.sub(r"(?m)^[ \t]*PASS[ \t][^\n]*\b\d+ files?\b[^\n]*$", "", text))
@@ -756,7 +829,7 @@ def _composer(text: str) -> tuple[str, str]:
 
 _READERS = {"go": _go, "cargo": _cargo, "maven": _maven, "gradle": _gradle,
             "dotnet": _dotnet, "meson": _meson, "ctest": _ctest, "js": _js, "deno": _deno, "make": _make,
-            "rspec": _ruby, "minitest": _ruby, "phpunit": _php, "pest": _php, "composer": _composer}
+            "rspec": _ruby, "minitest": _ruby, "phpunit": _php, "pest": _php, "composer": _composer, "bats": _bats, "pester": _pester}
 
 
 def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
