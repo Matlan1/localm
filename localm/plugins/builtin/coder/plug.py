@@ -1413,7 +1413,7 @@ async def session_log(session_id: str, request: Request):
         raise HTTPException(404, "This session's audit log is not on disk "
                                  "(it may have been deleted)")
     entries = []
-    for line in split_jsonl(Path(path).read_text(encoding="utf-8")):
+    for line in split_jsonl(Path(path).read_text(encoding="utf-8", errors="replace")):
         try:
             entries.append(json.loads(line))
         except (ValueError, RecursionError):
@@ -2034,7 +2034,7 @@ async def coder_history_entries(name: str, request: Request):
         raise HTTPException(400, "Invalid log name")
     path = _confined_file(_audit._SESSIONS_DIR, name, "session log")
     entries = []
-    for line in split_jsonl(path.read_text(encoding="utf-8")):
+    for line in split_jsonl(path.read_text(encoding="utf-8", errors="replace")):
         try:
             entries.append(json.loads(line))
         except (ValueError, RecursionError):

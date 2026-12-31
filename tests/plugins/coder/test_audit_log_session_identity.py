@@ -200,6 +200,28 @@ def test_a_log_line_holding_line_separators_is_written_escaped(tmp_path, monkeyp
     assert [r["data"]["content"] for r in said if r["type"] == "user"] == ["a" + SEPARATORS + "b"]
 
 
+def test_both_log_views_show_a_log_cut_inside_a_letter(tmp_path, monkeypatch):
+    proj = tmp_path / "p"
+    proj.mkdir()
+    app = _coder_app(tmp_path, monkeypatch)
+    owner = {"Authorization": "Bearer ownersecret"}
+    record = {"type": "user", "data": {"content": "before the cut"}}
+
+    with TestClient(app) as client:
+        created = client.post("/api/coder/sessions", headers=owner,
+                              json={"cwd": str(proj), "mode": "log"})
+        assert created.status_code == 200, created.text
+        live = f"/api/coder/sessions/{created.json()['id']}/log"
+        path = Path(client.get(live, headers=owner).json()["path"])
+        with open(path, "ab") as fh:
+            fh.write(json.dumps(record).encode("utf-8") + b"\n" + '{"type": "user", "Kü'.encode("utf-8")[:-1])
+        shown = client.get(live, headers=owner)
+        past = client.get(f"/api/coder/history/{path.name}", headers=owner)
+
+    assert shown.status_code == 200 and past.status_code == 200, (shown.text, past.text)
+    assert record in shown.json()["entries"] and record in past.json()["entries"]
+
+
 def test_both_log_views_show_a_record_holding_line_separators(tmp_path, monkeypatch):
     proj = tmp_path / "p"
     proj.mkdir()
