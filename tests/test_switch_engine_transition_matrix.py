@@ -2305,7 +2305,7 @@ class TestTooBigEvenAfterEviction:
         b = GatedEngine("model-b")
         env = _install(monkeypatch, {"model-a": a, "model-b": b}, total=_TOO_SMALL)
         monkeypatch.setattr("localm.vram.native_media_runtime_states",
-                            lambda: {"native image/video worker": "idle"})
+                            lambda **k: {"native image/video worker": "idle"})
         _seat("model-a", a, active=True)
 
         res = asyncio.run(hs.switch_engine("model-b", env.factory))
@@ -2557,7 +2557,7 @@ class TestSharedModelsCountedBeforeEviction:
                                    total=_TOO_SMALL, holds={})
         _seat("model-a", a, active=True)
         monkeypatch.setattr("localm.vram.native_media_runtime_states",
-                            lambda: {"native music runtime": "idle"})
+                            lambda **k: {"native music runtime": "idle"})
 
         with caplog.at_level("INFO", logger="localm"):
             res = asyncio.run(hs.switch_engine("model-b", env.factory))

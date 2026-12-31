@@ -184,7 +184,7 @@ class TestUnloadAll:
 
         monkeypatch.setattr(vram, "loaded_native_media_runtimes", _loaded_runtimes)
         monkeypatch.setattr(vram, "stop_idle_native_media",
-                            lambda: {"native image/video worker": vram.MEDIA_STOPPED})
+                            lambda **k: {"native image/video worker": vram.MEDIA_STOPPED})
         _put(_FakeEngine("cpu", cpu_only=True))
         result = asyncio.run(hs.unload_all_models(media=True))
         assert result["unloaded_other"] == ["native image/video worker"]
