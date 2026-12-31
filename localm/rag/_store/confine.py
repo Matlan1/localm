@@ -65,8 +65,8 @@ class LocalmFolders:
         while folder not in self._holds:
             looked.append(folder)
             holds = self._id(folder) in self._ids
-            above = os.path.dirname(folder)
-            if holds or above in ("", folder):
+            above = os.path.dirname(folder) or "."
+            if holds or above == folder:
                 break
             folder = above
         else:

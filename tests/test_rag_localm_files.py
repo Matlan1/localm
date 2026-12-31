@@ -400,13 +400,16 @@ def _mixed(home):
     return sorted(str(p) for p in found) + ["upload:a.txt", "relative.txt"]
 
 
-def test_what_is_asked_once_per_folder_says_what_each_file_says_alone(home):
+def test_what_is_asked_once_per_folder_says_what_each_file_says_alone(home, monkeypatch):
     paths, folders = _mixed(home), LocalmFolders()
     own = [p for p in paths if not p.startswith("upload:") and (is_own_secret(p) or is_localm_file(p))]
     assert len(own) >= 15 and len(paths) - len(own) >= 10
     assert [p for p in own if not folders.hold(p)] == []
     for ordinary in ("docs/a.txt", "docs/deep/er/b.txt", "install/readme.txt", "data of mine/c.txt", "docs/hard.json", "gone/x.txt"):
         assert folders.hold(home.parent / ordinary) is False, ordinary
+    monkeypatch.chdir(home)
+    for relative in (os.path.join("chats", "c1.json"), os.path.join("chats", "deep", "x.json"), "auth.json"):
+        assert LocalmFolders().hold(relative) is True and (is_own_secret(relative) or is_localm_file(relative)), relative
     meta = {"docs": {p: {"chunks": 1} for p in paths}}
     alone = {p for p in paths if only_for_owner(p, {}, None) in ("key", "localm")}
     assert Collection._hidden_in(meta, "a key") == alone and len(alone) >= 15

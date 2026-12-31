@@ -183,3 +183,35 @@ def test_the_list_and_the_details_are_put_together_off_the_event_loop(client, mo
     on_loop.clear()
     assert c.post("/api/rag/collections/kb/remove-doc", json={"path": "upload:none.txt"}, headers=headers).status_code == 404
     assert not any(on_loop) and bool(on_loop) is (who == "key")
+
+
+def test_what_a_key_is_not_shown_is_worked_out_off_the_event_loop(client, monkeypatch):
+    from localm import auth
+    from localm.rag._store import leftout
+    c, home = client
+    chats = home / "chats"
+    chats.mkdir()
+    (chats / "c.json").write_text("a chat about wind", encoding="utf-8")
+    for name, also in (("mixed", [{"filename": "a.txt", "data": b"wind energy"}]), ("hidden", [])):
+        coll = Collection(name, base=home / "rag").create()
+        coll.add_paths([str(chats)])
+        coll.add_uploads(also)
+    key = {"Authorization": f"Bearer {auth.create_key('k', ['rag'])['key']}"}
+    on_loop = []
+    real = leftout.only_for_owner
+
+    def spy(*args):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real(*args)
+
+    monkeypatch.setattr(leftout, "only_for_owner", spy)
+    for method, at, body, status in (("GET", "", None, 200), ("GET", "/mixed", None, 200), ("GET", "/mixed/gone", None, 200),
+                                     ("POST", "/mixed/repair", {"embed": False}, 400), ("GET", "/hidden", None, 404),
+                                     ("POST", "", {"name": "hidden"}, 200)):
+        on_loop.clear()
+        r = c.request(method, f"/api/rag/collections{at}", json=body, headers=key)
+        assert r.status_code == status and on_loop and not any(on_loop), (method, at, r.text)

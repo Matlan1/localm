@@ -1093,7 +1093,7 @@ async def rag_collections(request: Request):
     from localm import auth, scopes
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
-    from localm.rag.store import only_keys
+    from localm.rag.store import collection_dir, may_use, only_keys
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
     owner = sender is None
@@ -1109,18 +1109,18 @@ async def rag_collections(request: Request):
         return peeked
 
     peeked = await loop.run_in_executor(get_plugin_executor(), read)
-    names = list(peeked)
-    if not owner:
-        names = [n for n in names if peeked[n]]
-        names.sort(key=lambda n: peeked[n]["name"])
-        for n in names:
-            del peeked[n]["docs"]
     # loaded_dim() answers from whatever embedder is already resident and never
     # loads one. Executor-offloaded because it blocks on the same embedder lock a
     # concurrent model load can hold for its full duration. It is None when nothing
     # is loaded, which leaves every collection's dim_mismatch None.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     keys = auth.keys_for(scopes.RAG_SEARCH) if owner else {}
+    # Without what was deleted, or closed to the key, while the rest was read.
+    names = [n for n in peeked if peeked[n] and may_use(n, sender) and (collection_dir(n) / "meta.json").is_file()]
+    if not owner:
+        names.sort(key=lambda n: peeked[n]["name"])
+        for n in names:
+            del peeked[n]["docs"]
     for n in names:
         peeked[n]["dim_mismatch"] = _dim_mismatch(peeked[n], active_dim)
         if owner:
@@ -1134,20 +1134,27 @@ async def rag_collections(request: Request):
 async def rag_create(req: RagCreateRequest, request: Request):
     from localm.rag import Collection, NameTaken
     sender = _caller(request)["sender"]
-    try:
+
+    def look() -> tuple:
         coll = Collection(req.name.strip())
+        return coll, coll.exists() and coll.is_shown_to(sender)
+    try:
+        coll, there = await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), look)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    if coll.exists() and coll.is_shown_to(sender):
+    if there:
         raise HTTPException(409, f"Collection already exists: {coll.name}")
+
+    def create() -> dict:
+        coll.create(sender)
+        return coll.stats() if sender is None else {
+            k: v for k, v in coll.detail(sender=sender).items() if k != "docs"}
     # Off the loop like every other write: create() takes the collection write
     # lock (it can race a delete of the same name), so it can block.
     try:
-        await _write_off_loop(lambda: coll.create(sender), request)
+        return await _write_off_loop(create, request)
     except NameTaken as e:
         raise HTTPException(409, str(e)) from e
-    return coll.stats() if sender is None else {
-        k: v for k, v in coll.detail(sender=sender).items() if k != "docs"}
 
 
 @_search_router.get("/api/rag/collections/{name}")
@@ -1777,7 +1784,8 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     owner = _hs.caller_is_operator(request)
     policy = None if owner else indexing_policy(
         key_roots=effective_rag_roots(request), sender=_caller(request)["sender"])
-    owner_only = coll.hidden_from(_caller(request)["sender"])
+    loop = asyncio.get_running_loop()
+    owner_only = await loop.run_in_executor(get_plugin_executor(), coll.hidden_from, _caller(request)["sender"])
 
     docs = coll.documents()
     shown = set(docs) - owner_only
@@ -1816,7 +1824,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         }
 
     jobs = _require_jobs(request)
-    name_of, said = coll.told_for(_caller(request)["sender"])
+    name_of, said = await loop.run_in_executor(get_plugin_executor(), coll.told_for, _caller(request)["sender"])
 
     def _run(job):
         from localm.rag import CollectionLockedError
@@ -2308,12 +2316,12 @@ async def rag_gone(name: str, request: Request):
 
     roots = coll.roots()
     states = dict(zip(roots, await asyncio.gather(*map(look, roots)), strict=True))
-    folders, unsure, flagged = await asyncio.get_running_loop().run_in_executor(
-        get_plugin_executor(), coll.gone_folders, states)
+    loop = asyncio.get_running_loop()
+    folders, unsure, flagged = await loop.run_in_executor(get_plugin_executor(), coll.gone_folders, states)
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
     if not owner:
-        hidden = coll.hidden_from(_hs.principal_id(request))
+        hidden = await loop.run_in_executor(get_plugin_executor(), coll.hidden_from, _hs.principal_id(request))
         folders = {f: [p for p in d if p not in hidden] for f, d in folders.items()}
         flagged = [p for p in flagged if p not in hidden]
     folders = {f: d for f, d in folders.items() if owner or d}
@@ -2342,7 +2350,8 @@ async def rag_gone(name: str, request: Request):
         entry["docs"] += folders.pop(p, [p])
     result = {"folders": [{"folder": f, "docs": d} for f, d in folders.items()], "empty": list(empty.values()),
               "docs": [d for d in flagged if states[d] and d not in near], "drives": list(drives), "unsure": unsure if owner else []}
-    return result if owner else _gone_by_name(result, coll, _hs.principal_id(request))
+    return result if owner else await loop.run_in_executor(
+        get_plugin_executor(), _gone_by_name, result, coll, _hs.principal_id(request))
 
 
 def _gone_by_name(result: dict, coll, sender: Optional[str]) -> dict:
