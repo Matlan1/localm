@@ -269,8 +269,6 @@ SYSTEMS = ("Windows x64", "Windows ARM64", "Linux x64", "Linux ARM64", "Apple Si
 #: Packages without a fitting file that install from their source as plain Python, without a
 #: compiler, and the systems they do so on.
 FROM_SOURCE = {"proxy-tools": set(SYSTEMS), "zeroconf": {"Intel Mac"}}
-#: The glibc the app window needs where that is newer than what the rest needs.
-APP_WINDOW_GLIBC = {"Linux ARM64": (2, 39)}
 
 
 def without_a_file(lock: dict, environment: str, platforms: list[str], extras: tuple[str, ...]) -> dict:
@@ -295,13 +293,26 @@ def test_every_system_the_docs_name_is_looked_at():
     assert re.findall(r"^\| ([A-Z][^|]*?) \|", table, re.M) == ["Apple Silicon", "Intel"]
 
 
+def _app_window_glibc() -> tuple[int, ...]:
+    """The glibc the docs name for the app window on ARM64, newer than for the rest."""
+    return _named("docs/linux-setup.md",
+                  r"On ARM64 the \[app window\]\(native-app\.md\) needs glibc (\d+)\.(\d+) or newer")
+
+
+def test_the_docs_name_the_glibc_setup_asks_for_before_it_offers_the_app_window():
+    needs = {arch: (2, setup_spec._window_glibc(REPO_ROOT, arch)) for arch in ("aarch64", "x86_64")}
+    assert needs["aarch64"] == _app_window_glibc()
+    assert needs["x86_64"] <= _named("docs/linux-setup.md", r"need a Linux with glibc (\d+)\.(\d+) or newer")
+
+
 @pytest.mark.parametrize("app_window", [False, True])
 @pytest.mark.parametrize("system", SYSTEMS)
 def test_each_package_setup_installs_has_a_file_for_each_system_the_docs_name(lock, system, app_window):
     environment, platforms = systems()[system]
-    if app_window and system in APP_WINDOW_GLIBC:
-        platforms = _linux_tags("aarch64", APP_WINDOW_GLIBC[system])
-    missing = without_a_file(lock, environment, platforms, tuple(setup_spec.extras(app_window).split(",")))
+    if app_window and system == "Linux ARM64":
+        platforms = _linux_tags("aarch64", _app_window_glibc())
+    extras = (*setup_spec.BASE_EXTRAS.split(","), *([setup_spec.DESKTOP_EXTRA] if app_window else []))
+    missing = without_a_file(lock, environment, platforms, extras)
     wrong = {name: "from source only" if source else "neither a file nor its source"
              for name, source in missing.items() if system not in FROM_SOURCE.get(name, ()) or not source}
     assert wrong == {}, f"setup cannot install these on {system}: {wrong}"
