@@ -402,7 +402,13 @@ def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
             if rel in ignored:
                 continue
             if not entry.is_dir(follow_symlinks=False):
-                _add_file(found, cwd, rel, re.compile("") if every or "." not in entry.name else _COUNTED)
+                if not every and "." not in entry.name and not _COUNTED.search(rel):
+                    with contextlib.suppress(OSError):
+                        if entry.is_file(follow_symlinks=False):
+                            stat = entry.stat(follow_symlinks=False)
+                            found[rel] = (stat.st_size, stat.st_mtime_ns)
+                    continue
+                _add_file(found, cwd, rel, re.compile("") if every else _COUNTED)
             elif entry.name not in skipped and not entry.is_junction() and (
                     by_git or every or not entry.name.startswith(".")) and not (every and _is_output(rel, entries)):
                 folders.append(rel + "/")
@@ -480,6 +486,7 @@ class SessionTests:
         self.job_starts: list[tuple[float, dict]] = []
         self.baseline: dict[str, str] = {}
         self.red: Optional[dict] = None    # the files as they were when the first run that failed began
+        self.heads: dict[tuple, str] = {}        # how a file without an ending begins, by its path and its size and time then
         self.kept: dict[tuple, bytes] = {}       # what a file held, by its path and its size and time then
         self.before: dict[tuple, bytes] = {}     # the same of every test file when the task began
         self.failures: dict[str, int] = {}       # how many tests of a file failed in its last run
@@ -528,7 +535,7 @@ class SessionTests:
         if sum(self.now.get(rel) != was for rel, was in self.before) > _MOST_COMPARED:
             return []
         texts = {rel: (_read(held), self._text(rel)) for (rel, was), held in self.before.items() if self.now.get(rel) != was}
-        texts |= {rel: (_read(self.kept.get((rel, (self.start or {}).get(rel)), b"")), self._text(rel)) for rel in self.changed() if texts and rel not in texts and self.is_code(rel)}
+        texts |= {rel: (_read(self.kept.get((rel, (self.start or {}).get(rel)), b"")), self._text(rel)) for rel in self.changed() if texts and rel not in texts and is_code(rel)}
         came, found = {}, []
         for what in ("asserts", "switches_off"):
             came[what] = {rel: Counter(lines_only_in(text, was, rel, what)) for rel, (was, text) in texts.items()}
@@ -604,23 +611,27 @@ class SessionTests:
 
     def _tells(self, rel: str) -> bool:
         """Whether a change of the file *rel* is one of the project: any but that of data without an ending that a command wrote."""
-        return ("." in Path(rel).name or bool(_COUNTED.search(rel)) or not (self.cwd / rel).is_file() or self._script(rel).startswith("#!")
+        return ("." in Path(rel).name or bool(_COUNTED.search(rel)) or rel not in self.now or self._script(rel).startswith("#!")
                 or rel in {Path(name).as_posix() for name in self.written()})
 
     def _script(self, rel: str) -> str:
-        """The first characters of the file *rel* when it has no ending, of one that is gone what it held, else ""."""
+        """The first characters of the file *rel* when it has no ending, of one that is gone what a write tool or a failed
+        run found in it, else ""."""
         rel = Path(rel).as_posix()
         if Path(rel).suffix:
             return ""
-        try:
-            with (self.cwd / rel).open("rb") as file:
-                return _read(file.read(1000))
-        except OSError:
-            return _read(self.kept.get((rel, (self.start or {}).get(rel)), b"")[:1000])
+        key = (rel, self.now.get(rel))
+        if key not in self.heads or key[1] is None:
+            self.heads[key] = _read(self.kept.get((rel, (self.start or {}).get(rel)), b"")[:1000])
+            with contextlib.suppress(OSError):
+                if (self.cwd / rel).is_file():
+                    with (self.cwd / rel).open("rb") as file:
+                        self.heads[key] = _read(file.read(1000))
+        return self.heads[key]
 
     def _counts(self, rel: str) -> bool:
-        """Whether a change of the file *rel* outdates a test run."""
-        return bool(_COUNTED.search(rel) or _COUNTED.search("x" + languages.ending_of(rel, self._script(rel))))
+        """Whether a change of the file *rel* outdates a test run; one without an ending that is gone does, whatever it held."""
+        return bool(_COUNTED.search(rel) or "." not in Path(rel).name and rel not in self.now or _COUNTED.search("x" + languages.ending_of(rel, self._script(rel))))
 
     def changed(self) -> list[str]:
         """The files that changed since ``begin``, whoever changed them."""

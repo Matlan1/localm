@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -216,3 +217,67 @@ def test_the_end_of_a_run_counts_a_changed_script_as_changed_code(tmp_path, monk
     agent.set_run_nothing(True)
     said = agent.barred("Run `bin/tool`.", [name], [])
     assert ('the task starts a program, but "run nothing" is on' in said) == (not code)
+
+    monkeypatch.setattr(agent, "_refused_rights", lambda: [("run_tests", "{}")])
+    monkeypatch.setattr("localm.plugins.coder.agent.execution.denied_test", lambda *_a: True)
+    assert any("the tests" in one for one in agent.barred("Correct the greeting.", [name], [])) == (not code)
+
+
+def test_a_script_that_a_command_deletes_outdates_a_green_run(tmp_path):
+    tests = _session(_written(tmp_path, {"bin/tool": RUBY, "test_a.py": "def test_a(): pass\n"}))
+    tests.record("run_shell", {"command": "pytest"}, {"state": "passed", "detail": ""}, "1 passed in 0.1s")
+    assert tests.passes()
+    (tmp_path / "bin/tool").unlink()
+    tests.look()
+    assert tests.moved(tests.last_began, code=True) == ["bin/tool"] and not tests.passes()
+
+
+@pytest.mark.parametrize("name, code", [("bin/tool", True), ("notes", False)])
+def test_the_record_of_the_runs_knows_a_changed_script(tmp_path, name, code):
+    root = _written(tmp_path, {"bin/tool": RUBY, "notes": "x\n", "test_a.py": "def test_a():\n    assert 1 == 2\n", "a.o": ""})
+    tests = SessionTests(root, lambda: [name])
+    tests.begin()
+    _written(root, {name: (RUBY if code else "x\n") + "# more\n"})
+    tests.look()
+    assert tests._changed_since_built() == code
+
+    tests.record("run_shell", {"command": "pytest"}, {"state": "failed", "detail": "exit 1"}, "FAILED test_a.py::test_a - assert 1 == 2\n1 failed in 0.1s")
+    assert bool(tests.failed_before) != code
+    _written(root, {"test_a.py": "def test_a():\n    assert 1 == 1\n"})
+    tests.look()
+    assert bool(tests._lost("test_a.py")) != code
+
+
+@pytest.mark.parametrize("name, whole", [("bin/tool", False), ("notes", True)])
+def test_a_run_of_one_file_leaves_a_changed_script_open(tmp_path, name, whole):
+    root = _written(tmp_path, {"bin/tool": RUBY, "notes": "x\n", "test_a.py": "def test_a(): pass\n"})
+    tests = SessionTests(root, lambda: [name])
+    tests.begin()
+    _written(root, {name: (RUBY if name != "notes" else "x\n") + "# more\n"})
+    tests.look()
+    tests.record("run_shell", {"command": "pytest test_a.py"}, {"state": "passed", "detail": ""}, "1 passed in 0.1s")
+    assert tests.passes() == whole and tests.unproven == ([] if whole else [name])
+
+
+def test_what_is_no_regular_file_is_not_opened(tmp_path, monkeypatch):
+    tests = _session(_written(tmp_path, {"bin/tool": RUBY}))
+    monkeypatch.setattr(type(tests.cwd / "bin/tool"), "is_file", lambda *_a, **_k: False)
+    monkeypatch.setattr(type(tests.cwd / "bin/tool"), "open", lambda *_a, **_k: pytest.fail("it was opened"))
+    assert not tests.is_code("bin/tool")
+
+
+def test_a_map_that_is_full_still_counts_a_file_by_its_name(tmp_path):
+    built = indexer.ProjectMap.build(_written(tmp_path, {"a.py": "x = 1\n"}))
+    built.unindexed_paths = {"Rakefile", "notes"}
+    assert built._dir_rollup()[1][""] == {"python": 1, "ruby": 1, "unknown": 1}
+
+
+def test_what_the_search_says_of_a_script_is_what_it_says_of_the_file_with_an_ending(tmp_path):
+    texts = {"user": "class UserCard; end\n", "uses": "has_many :user_cards\n", "sends": "def total; end\nx.send(name)\n"}
+    _written(tmp_path / "with", {f"{name}.rb": text for name, text in texts.items()})
+    _written(tmp_path / "without", {name: "#!/usr/bin/env ruby\n" + text for name, text in texts.items()})
+    for symbol in ("UserCard", "total"):
+        said = [tool_find_references(tmp_path / folder, symbol).output for folder in ("with", "without")]
+        plain = [re.sub(r"\.rb\b", "", one).replace(":2", ":1") for one in said]
+        assert [line for line in plain[0].splitlines() if "it is also" in line or "it may be called" in line] == [
+            line for line in plain[1].splitlines() if "it is also" in line or "it may be called" in line] != [], symbol

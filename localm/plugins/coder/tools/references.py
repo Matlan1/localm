@@ -282,7 +282,7 @@ class _Search:
         ways = {way for ending, word in words or {(ending, None) for ending in self.endings}
                 for way in uses.other_spellings(self.name, ending, word)}
         for shown, rx, ending in sorted(ways):
-            held = _holding((file for file in files if ending in ("", self._ending(file.relative_to(root).as_posix()))), rx, overlay, late)
+            held = _holding((file for name, file in zip(names, files, strict=True) if ending in ("", self._ending(name))), rx, overlay, late)
             self.spelled += [f"{shown} in {name}" for name in _names(root, held[:1])]
         said = {word for _ending, word in words} | {use.word for _file, use in self._of(uses.OTHER)} & {"default export"}
         if self._of(uses.CALLED, uses.OTHER, uses.TEXT, uses.UNREAD):
