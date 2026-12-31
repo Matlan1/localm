@@ -116,7 +116,8 @@ class CreateSessionRequest(BaseModel):
     max_turns: int | None = Field(None, ge=0)
     mode: str | None = None           # None = config coder_mode/mode, else privacy
     model: str | None = None          # switch active engine when given
-    # What *model* is to the session, as in SetModelRequest.
+    # What *model* is to the session, as in SetModelRequest. False: a session that is
+    # joined keeps its model, and a key that may not switch models gets the active one.
     pin: bool = True
     # Proceed with a model switch that answered 409 confirm_required (a busy
     # model in the way, or a load that would fall back to CPU offload).
@@ -1096,7 +1097,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
             await run_in_threadpool(_refuse_owner_spending, request, existing)
             wanted = req.resume_checkpoint_id
             if wanted is None or wanted == existing.checkpoint_id:
-                if req.model and req.model != existing.model:
+                if req.model and req.pin and req.model != existing.model:
                     if existing.busy:
                         raise HTTPException(409, "Session is busy; cannot switch models mid-task")
                     is_local = not (existing.backend_info and existing.backend_info.get("backend") != "local")
@@ -1107,7 +1108,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                         await _ensure_model_loaded(request, req.model, force=req.force,
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
-                    _set_session_model(existing, req.model, pinned=req.pin)
+                    _set_session_model(existing, req.model, pinned=True)
                 return {**_for_caller(request, existing.info(), "cwd"), "resumed": False,
                         "notes": ["Already open - joined the session already "
                                   "running for this folder instead of starting "
@@ -1122,6 +1123,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
 
     # A per-session model switch changes the one shared engine for EVERYONE, so a
     # scoped key must not trigger it (DoS / interfering with the owner's session).
+    if restricted and not req.pin and req.model != active_model():
+        req = req.model_copy(update={"model": None})
     if req.model and req.model != active_model():
         if restricted:
             raise HTTPException(
