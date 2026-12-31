@@ -725,6 +725,7 @@
   "coder.episodes.restored": "Experiencia recuperada",
   "coder.episodes.skipped": "Grupos sin cambios: {skipped} (el modelo no encontró una buena forma de combinar sus experiencias)",
   "coder.episodes.storedTab": "Guardadas",
+  "coder.episodes.unanswered": "Grupos sin cambios: {skipped} (el modelo no respondió: {reason})",
   "coder.episodes.storedTitle": "Experiencias guardadas",
   "coder.episodes.turnsCount.one": "{count} turno",
   "coder.episodes.turnsCount.other": "{count} turnos",

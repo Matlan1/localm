@@ -712,6 +712,7 @@
   "coder.episodes.restored": "Die Erfahrung wurde zurückgeholt",
   "coder.episodes.skipped": "Unveränderte Gruppen: {skipped} (das Modell fand keine sinnvolle Zusammenlegung)",
   "coder.episodes.storedTab": "Gespeichert",
+  "coder.episodes.unanswered": "Unveränderte Gruppen: {skipped} (das Modell hat nicht geantwortet: {reason})",
   "coder.episodes.storedTitle": "Gespeicherte Erfahrungen",
   "coder.episodes.turnsCount.one": "{count} Runde",
   "coder.episodes.turnsCount.other": "{count} Runden",
