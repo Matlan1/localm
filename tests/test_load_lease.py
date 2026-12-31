@@ -360,6 +360,23 @@ def test_a_thread_holding_the_load_lock_gets_a_lease_its_process_holds(tmp_path)
     assert not list(root.glob("*.lease"))
 
 
+def test_the_busy_answer_names_no_folder_when_the_lease_folder_cannot_be_read(tmp_path, monkeypatch):
+    root = tmp_path / "gpu-lease"
+    listed = Path.iterdir
+
+    def iterdir(self):
+        if self == root:
+            raise PermissionError(13, "Permission denied", str(self))
+        return listed(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    with pytest.raises(load_lease.LoadBusyError) as busy:
+        load_lease.acquire(["all"], timeout=0, root=root)
+
+    assert "Permission denied" in str(busy.value)
+    assert tmp_path.name not in str(busy.value) and "gpu-lease" not in str(busy.value)
+
+
 def test_http_renders_busy_as_503_with_retry_after():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
