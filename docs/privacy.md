@@ -143,7 +143,7 @@ when, and with which models.
 | `gallery_index/` | Which key made each kept image, song or video |
 | `comfy-launched-*.json`, `comfy-launch-*.log` | For a ComfyUI that LocaLM started: its address, process and command line, and, outside privacy mode, everything it prints |
 | `app-window/` | The [app window's](native-app.md) sign-in, page storage and web cache |
-| `updates/`; `.localm-update/` in the LocaLM folder | State of an update or repair. Error messages in it can name folders on your computer. |
+| `updates/`; `.localm-update/` in the LocaLM folder | State of an update or repair. Error messages in it can name folders on your computer. After an update that failed while installing packages, it holds what the package installer printed. |
 | `.localm-run/` and the runtime folder in the LocaLM folder | Which LocaLM processes run, and which graphics cards you have |
 | `.localm-setup-failure.log` in the LocaLM folder | The output of a setup step that failed, which can name folders on your computer. `report-issue` puts it in its report. A setup in which every step worked at the first try deletes it. |
 | `found-scan.json` | While a model found in a folder is being checked, its path and the process that checks it |

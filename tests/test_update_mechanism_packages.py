@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from localm.update_mechanism import applier, job, mover, packages
+from localm.update_mechanism import job, mover, packages, steps
 from tests import _update_mechanism as um
 from tests._held_file import held
 
@@ -1065,7 +1065,24 @@ def test_a_uv_that_fails_is_refused_with_its_whole_output(template, world, tmp_p
     assert got.value.__notes__ == [output]
     after_the_moves = mover.StepFailed(got.value)
     after_the_moves.__cause__ = got.value
-    assert applier._uv_output(after_the_moves) == output
+    assert packages.printed(after_the_moves) == output
+
+
+def test_a_long_uv_output_is_cut_between_lines():
+    """A line cut in two could lose what marks a secret or a user name in it."""
+    output = "cut " * packages.OUTPUT_CHARS + "\nsecond line\nlast line"
+
+    assert packages.printed(packages.refused("uv failed", output)) == "second line\nlast line"
+
+
+def test_a_way_back_that_uv_fails_keeps_what_it_printed():
+    def fail(_names):
+        raise packages.refused("alpha 1.0 could not be installed again", "one\ntwo\nthree\nfour")
+
+    back = steps.put_back(
+        lambda: job.Result("failed", packages=[{"name": "alpha", "version": "1.0"}]), fail)
+
+    assert back.printed == ["one\ntwo\nthree\nfour"]
 
 
 def test_a_uv_that_is_killed_leaves_nothing_in_the_venv(template, world, tmp_path):

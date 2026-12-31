@@ -175,6 +175,28 @@ def test_a_preparing_that_cannot_be_made_starts_the_old_version_again(tmp_path, 
     assert [s["VERSION"] for s in _started(update)] == ["1"]
 
 
+def test_what_uv_printed_in_the_preparing_program_comes_back_with_the_refusal(tmp_path,
+                                                                           monkeypatch):
+    from localm.cli import update_prepare
+    from localm.update_mechanism import mover, packages
+    work = mover.work_folder(tmp_path, ID)
+    work.mkdir(parents=True)
+
+    def fail(*_a):
+        raise packages.refused("uv cannot prepare the new Python packages",
+                               "torch first line\na\nb\nc\nlast line")
+
+    monkeypatch.setattr(update_prepare, "_prepare", fail)
+
+    assert update_prepare.prepare(tmp_path, ID, "uv", say=lambda _t: None) == 1
+    written = json.loads((work / steps_update.PREPARED).read_text(encoding="utf-8"))
+    error = steps_update.child_refusal(written, "")
+
+    assert str(error).startswith("uv cannot prepare the new Python packages: ")
+    assert "torch first line" not in str(error)
+    assert packages.printed(error).startswith("torch first line")
+
+
 def _section(report: str) -> str:
     title = "## Output of uv from the last update that failed"
     return report.partition(title)[2].partition("\n## ")[0]

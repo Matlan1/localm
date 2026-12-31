@@ -50,7 +50,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import (disk, job, mover, restoring, shared, steps, steps_data, steps_probe, steps_update,
+from . import (disk, job, mover, packages, restoring, shared, steps, steps_data, steps_probe, steps_update,
                window)
 
 #: In the update's folder: what ``check`` found.
@@ -369,7 +369,7 @@ class Applier:
                 raise mover.Refused(why)
             done = job.finish(lock, ask=ask)
         except (*steps.STEP_ERRORS, steps.Failed) as e:
-            self.uv_output = _uv_output(e)
+            self.uv_output = packages.printed(e)
             return self._back(lock, uv, getattr(e, "reason", None) or str(e))
         except BaseException as e:
             self._back(lock, uv, f"{type(e).__name__}: {e}")
@@ -400,7 +400,8 @@ class Applier:
                                          network=restoring.network(self.root),
                                          ask=self._held_back if self.ask is not None else None)
         except steps.STEP_ERRORS as e:
-            back = job.Result("failed", [str(e)])
+            back = job.Result("failed", [str(e)], printed=[packages.printed(e)])
+        self.uv_output = "\n".join(t for t in (self.uv_output, *back.printed) if t)
         steps_update.discard(self.root, self.id)
         if back.state == "new":
             if self.server_ended:
@@ -467,7 +468,7 @@ class Applier:
             raise Abandoned(f"preparing it did not end within {UNSEEN_S / 3600:.0f} hours")
         if failed:
             e = failed[0]
-            self.uv_output = _uv_output(e)
+            self.uv_output = packages.printed(e)
             known = (*steps.STEP_ERRORS, ValueError, LookupError)
             raise Abandoned(str(e) if isinstance(e, known) else f"{type(e).__name__}: {e}")
 
@@ -1063,23 +1064,13 @@ def read_result(updates: Path) -> Optional[dict]:
 
 def failed_uv_output(updates: Path) -> str:
     """What uv printed when the last update failed (:func:`read_result`), under the line
-    that says how that update ended; "" when it succeeded, when uv was not what failed and
-    when no update is recorded."""
+    that says when and how that update ended; "" when it succeeded, when uv was not what
+    failed and when no update is recorded."""
     last = read_result(updates)
     if not last or last.get("state") == "new" or not isinstance(last.get("output"), str):
         return ""
-    return f"{last.get('note')}\n{last['output']}"
-
-
-def _uv_output(error: Optional[BaseException]) -> str:
-    """What uv printed for *error* (:func:`.packages.refused`) or for the error it was
-    raised from, "" without one."""
-    while error is not None:
-        notes = getattr(error, "__notes__", None)
-        if notes:
-            return "\n".join(notes)
-        error = error.__cause__
-    return ""
+    ended = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(last.get("at") or 0)))
+    return f"{ended} {last.get('note')}\n{last['output']}"
 
 
 def _at_terminal() -> bool:

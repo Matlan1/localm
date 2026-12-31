@@ -112,17 +112,30 @@ def _last(output: str) -> str:
     return " ".join(lines[-3:])[-600:] or "no output"
 
 
-#: Characters of uv's output a refusal carries, from its end.
+#: Characters of uv's output a refusal carries at most: whole lines from its end.
 OUTPUT_CHARS = 20000
 
 
 def refused(message: str, output: str) -> Refused:
     """The :class:`.mover.Refused` of a uv command that printed *output*: it says
-    *message* and uv's last lines, and carries the whole output (its last
-    :data:`OUTPUT_CHARS`) as a note."""
+    *message* and uv's last lines, and carries the whole output as a note. Of an output
+    longer than :data:`OUTPUT_CHARS` the note holds the whole lines of its end."""
     error = Refused(f"{message}: {_last(output)}")
-    error.add_note(output[-OUTPUT_CHARS:])
+    if len(output) > OUTPUT_CHARS:
+        output = output[-OUTPUT_CHARS:].partition("\n")[2]
+    error.add_note(output)
     return error
+
+
+def printed(error: Optional[BaseException]) -> str:
+    """What uv printed for *error* (:func:`refused`) or for the error it was raised from,
+    "" without one."""
+    while error is not None:
+        notes = getattr(error, "__notes__", None)
+        if notes:
+            return "\n".join(notes)
+        error = error.__cause__
+    return ""
 
 
 def changes(output: str) -> tuple:
