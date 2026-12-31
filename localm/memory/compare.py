@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from localm.textlang import foreign_language, telling_words, without_accents
+from localm.textlang import SMALL_WORDS, foreign_language, telling_words, without_accents
 
 from .clauses import _PERSONS
 from .wordings import words_of
@@ -32,7 +32,10 @@ _VERB_ENDS = frozenset(
 #: Before a name in German, where every noun has a capital letter.
 _BEFORE_A_NAME = frozenset("in nach aus bei von namens heißt und mit für gegen".split())
 _NEGATED = re.compile(r"n['\u2019]t\b", re.IGNORECASE)
-_NAME = re.compile(r"(?<![.!?:]\s)(?<=\s)[^\W\d_a-z\u00df-\u00ff][\w-]*")
+_CAPITAL = re.compile(r"(?<![\w'\u2019-])(?!\w['\u2019])[^\W\d_a-z\u00df-\u00ff][\w-]*")
+_SENTENCE_BEGINS = re.compile(r"(?:^|[.!?:]\s)\W*$")
+#: The person themselves, in a fact, and "I".
+_THE_USER = frozenset("i user users nutzer nutzers nutzerin benutzer benutzers benutzerin utilisateur utilisatrice usuario usuaria".split())
 
 
 def _words(text: str) -> list[str]:
@@ -62,23 +65,32 @@ def says_all(stored: str, new: str) -> bool:
 
 
 def _names(text: str) -> set[str]:
-    """The words of *text* with a capital letter that do not begin a sentence, in lower case; in
-    German only those after a word that goes before a name."""
-    german = foreign_language(telling_words(text)) == "de"
-    out = set()
-    for m in _NAME.finditer(text):
-        before = re.findall(r"\w+", text[:m.start()].lower())[-1:]
-        if m.group() != "I" and (not german or before and (before[0] in _BEFORE_A_NAME or before[0] in out)):
-            out.add(m.group().lower().removesuffix("s"))
+    """The names in *text*, in lower case: its words with a capital letter, at the beginning of a
+    sentence only one that is no small word, and in German only one at the beginning or after a
+    word that goes before a name."""
+    german = foreign_language(telling_words(text)) == "de" or "nutzer" in text.lower()
+    out: set[str] = set()
+    for m in _CAPITAL.finditer(text):
+        word, left = m.group().lower(), text[:m.start()]
+        before = re.findall(r"\w+", left.lower())[-1:]
+        if word in _THE_USER:
+            continue
+        if _SENTENCE_BEGINS.search(left):
+            if any(word in small for small in SMALL_WORDS.values()):
+                continue
+        elif german and not (before and (before[0] in _BEFORE_A_NAME or before[0] in out)):
+            continue
+        out.add(word)
     return out
 
 
 def misses_nothing_telling(stored: str, new: str, *, turned: bool = True) -> bool:
-    """True when every number, name and "not" of *new* stands somewhere in *stored*, and, with
-    *turned*, *stored* has no "not" that *new* lacks."""
-    held, asked = _words(stored), _words(new)
+    """True when every number, name and "not" of *new* stands in *stored*, and, with *turned*,
+    the numbers and names in the same order and no "not" in *stored* that *new* lacks."""
+    held, asked, names = _words(stored), _words(new), _names(new)
     nots, own = {w for w in asked if w in _TURNING}, {w for w in held if w in _TURNING}
     if not nots <= own or (turned and nots != own):
         return False
-    names = {w.removesuffix("s") for w in held}
-    return {w for w in asked if not w.isalpha()} <= set(held) and _names(new) <= names
+    telling = [w for w in asked if w in names or not w.isalpha()]
+    rest = iter(held)
+    return all(w in rest for w in telling) if turned else set(telling) <= set(held)

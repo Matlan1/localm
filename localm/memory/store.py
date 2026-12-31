@@ -1979,8 +1979,8 @@ class MemoryStore:
           UPDATE correction (see ``resolve_correction``) archives the PRE-CHANGE
           snapshot under the SAME id as the record it then mutates in place, so
           the id never actually frees up. This case REVERTS the live record's text
-          to the archived snapshot in place (undoing whatever changed it); the text it
-          replaces becomes an earlier wording.
+          to the archived snapshot in place (undoing whatever changed it); a short text
+          it replaces becomes an earlier wording.
 
         When a record has more than one archive entry (forgotten/superseded more
         than once), the MOST RECENT one is applied, so repeated restores step back
@@ -2011,9 +2011,10 @@ class MemoryStore:
                 record = live = snapshot
             else:
                 # SUPERSEDED: revert in place. What it said until now becomes an earlier
-                # wording, or goes to the archive when there is no room for it.
+                # wording; a long text, or one there is no room for, goes to the archive.
                 now = time.time()
-                if live.text != snapshot.text and not wordings.put_on_top(live, snapshot.text, now):
+                if live.text != snapshot.text and (
+                        len(live.text) > SHORT_TEXT_LEN or not wordings.put_on_top(live, snapshot.text, now)):
                     if not self._archive_forgotten([live]):
                         raise MemoryFileInUse
                     live.text = snapshot.text

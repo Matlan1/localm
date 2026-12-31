@@ -974,7 +974,7 @@ async def memory_back(req: MemoryBack, request: Request):
 
 
 @_router.post("/api/memory/{mem_id}/both")
-async def memory_both(mem_id: str, req: MemoryBoth, request: Request = None):
+async def memory_both(mem_id: str, req: MemoryBoth, request: Request):
     """Make the earlier wording ``text`` of a fact a fact of its own, because both are true.
     Learning does not put the two together again."""
     _require_writable()
@@ -1020,7 +1020,7 @@ async def memory_delete(mem_id: str, request: Request = None):
 
 
 @_router.post("/api/memory/corrections/{cid}/accept")
-async def memory_correction_accept(cid: str, req: MemoryAccept | None = None, request: Request = None):
+async def memory_correction_accept(cid: str, request: Request = None, req: MemoryAccept | None = None):
     """Apply a proposed supersession of a trusted fact: replace its text (or delete
     it), archiving the old value to the recoverable .forgotten sidecar. Only this
     route applies one - a synth candidate never auto-overwrites a user fact. A fact that

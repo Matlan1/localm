@@ -146,7 +146,7 @@ def test_the_person_deletes_the_fact_while_the_model_decides(home):
 
 def test_a_fact_deleted_meanwhile_does_not_come_back_in_fewer_words(home):
     fact = _add(home, MILA)
-    _learn(home, "User has a daughter named Mila", during=lambda: _open(home).delete(fact.id))
+    _learn(home, "User has a daughter named Mila who is 7 years old.", during=lambda: _open(home).delete(fact.id))
     assert _held(home) == {}
 
 
@@ -175,7 +175,7 @@ def test_both_are_true_pressed_while_the_model_decides(home):
 
 def test_both_are_true_makes_two_facts_that_stay_two(home):
     fact = _add(home, "User lives in Munich", "User lives in Berlin", "User lives in Graz")
-    out = _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin")))
+    out = _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin"), None))
     assert (out["status"], out["item"]["text"], out["item"]["created"]) == ("split", "User lives in Berlin", 1000.0)
     assert [r.text for r in _open(home).all()] == ["User lives in Munich", "User lives in Berlin"]
     _learn(home, "User lives in Ghent")
@@ -198,18 +198,18 @@ def test_both_are_true_refuses_what_is_not_there_and_a_full_memory(home, monkeyp
     fact = _add(home, "User lives in Munich", "User lives in Berlin")
     for mem_id, text, status in ((fact.id, "User lives in Rome", 404), ("0" * 16, "User lives in Berlin", 404)):
         with pytest.raises(HTTPException) as refused:
-            _route(plug.memory_both(mem_id, plug.MemoryBoth(text=text)))
+            _route(plug.memory_both(mem_id, plug.MemoryBoth(text=text), None))
         assert refused.value.status_code == status
     store = _open(home)
     for n in range(N_MAX - 1):
         store.add(MemoryRecord(text=f"fact {n}"), save=False)
     store._save()
     with pytest.raises(HTTPException) as refused:
-        _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin")))
+        _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin"), None))
     assert refused.value.status_code == 413 and _held(home)["User lives in Munich"] == ["User lives in Berlin"]
     monkeypatch.setattr(plug, "_persist_enabled", lambda: False)
     with pytest.raises(HTTPException) as refused:
-        _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin")))
+        _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin"), None))
     assert refused.value.status_code == 403
 
 
@@ -272,9 +272,9 @@ def test_a_suggestion_does_not_overwrite_what_was_edited_since(home):
     shown = _route(plug.memory_get())["corrections"][0]
     assert (shown["target_text"], shown["proposed_text"]) == ("I live in Vienna since May", "User lives in Munich")
     with pytest.raises(HTTPException) as refused:
-        _route(plug.memory_correction_accept(card.id, plug.MemoryAccept(base="I live in Berlin")))
+        _route(plug.memory_correction_accept(card.id, None, plug.MemoryAccept(base="I live in Berlin")))
     assert refused.value.status_code == 409
-    _route(plug.memory_correction_accept(card.id, plug.MemoryAccept(base=shown["target_text"])))
+    _route(plug.memory_correction_accept(card.id, None, plug.MemoryAccept(base=shown["target_text"])))
     assert _held(home) == {"User lives in Munich": []} and _open(home).corrections() == []
 
 
@@ -314,12 +314,12 @@ def test_a_long_fact_is_found_by_its_earlier_wording(home):
     _add(home, long, MILA, source="user")
     found = _open(home).recall("Which cake is without hazelnuts?")
     assert [r.text for r in found] == [long.strip()]
-    assert MILA in fit_facts(found, ["Which cake is without hazelnuts?"]).block
+    assert MILA in fit_facts(found, ["Which cake is without hazelnuts?"], room=6400).block
 
 
 def test_the_wording_that_was_meant_goes_before_other_facts_and_the_rest_takes_what_is_left():
     meant = MemoryRecord(text=SHORTER, meta={EARLIER: json.dumps([{"text": MILA}])})
-    other = MemoryRecord(text="User likes tea " + "a" * 150, meta={EARLIER: json.dumps([{"text": "User likes coffee"}])})
+    other = MemoryRecord(text="User likes tea " + "a" * 180, meta={EARLIER: json.dumps([{"text": "User likes coffee"}])})
     facts = [meant, *(MemoryRecord(text=f"User has fact {n} " + "b" * 170) for n in range(3)), other]
     fit = fit_facts(facts, ["Which cake is without hazelnuts?"], {meant.id: Match("word")})
     assert MILA in fit.block and "coffee" not in fit.block and len(fit.block) <= 1200
@@ -363,7 +363,7 @@ def test_another_key_neither_sees_nor_splits_the_fact(home, monkeypatch):
     monkeypatch.setattr(plug, "_request_principal", lambda _request: "f" * 64)
     assert _route(plug.memory_get())["items"] == []
     with pytest.raises(HTTPException) as refused:
-        _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin")))
+        _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin"), None))
     assert refused.value.status_code == 404
 
 

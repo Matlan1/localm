@@ -95,6 +95,7 @@ class _Run:
         self.log.append(f"    the person: {act} {text if act not in ('accept', 'reject') else ''}")
         texts = _texts(self.store())
         self.learned = [s for s in self.learned if _stands(s, texts)]
+        self.apart = [pair for pair in self.apart if set(pair) <= {r.text for r in self.store().all()}]
 
     def read(self, sentences: list[str], *, again: bool = False, said_at=None) -> None:
         self.log.append(f"  read{' once more' if again else ''}: {sentences}")

@@ -111,6 +111,7 @@ test("an earlier wording is folded away under its memory", async () => {
   const row = () => p.row("User lives in Munich"), fold = () => row().querySelector('[data-act="earlier"]');
   assert.equal(fold().getAttribute("aria-expanded"), "false");
   assert.doesNotMatch(row().textContent, /Berlin/);
+  fold().focus();
   await p.press("Earlier", row());
   assert.equal(fold().getAttribute("aria-expanded"), "true");
   assert.equal(p.doc.activeElement, fold());

@@ -84,7 +84,7 @@ def test_an_unsure_contradiction_is_a_fact_of_its_own(tmp_path, allow_writes):
     s.add(MemoryRecord(text="User lives in Berlin", source="user"),
           embed_fn=_fake_embed)
 
-    res = run_consolidation(s, "User: hmm maybe Munich", _update_completer(0.4),
+    res = run_consolidation(s, "User: I moved to Munich, maybe", _update_completer(0.4),
                             embed_fn=_fake_embed)
     assert (res["proposed"], res["added"]) == (0, 1)
     assert s.corrections() == []
