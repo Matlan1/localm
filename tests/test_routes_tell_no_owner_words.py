@@ -6,7 +6,8 @@ chats, Knowledge and logs. Every route the app serves is asked with a smaller ke
 answer (body, headers, the events of a job it starts) may hold one of them. The routes come
 from the app and each request from its OpenAPI schema, so a new route is asked without a
 change here. EXCEPTIONS holds what a route needs beyond the schema and what a key may be
-told. Every program start, connection and name lookup is refused."""
+told. Every program start, connection and name lookup is refused; stand-ins answer for the
+models, the hub, the toolchain and a background job."""
 from __future__ import annotations
 
 import asyncio.proactor_events
@@ -19,6 +20,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,12 +36,19 @@ import localm
 import localm.cli.models  # noqa: F401
 import localm.model_manager  # noqa: F401
 import localm.plugins.coder.audit  # noqa: F401
-from localm import applaunch, audit, auth, config, runtime_location, scopes, updater_runtime
+from localm import (applaunch, audit, auth, config, discover, netpolicy, runtime_location, scopes,
+                    selfclient, tls, updater_runtime, voice)
 from localm import model_source_credentials as credentials
-from localm.inference import embedder
+from localm.inference import embedder, speech
+from localm.inference import engine as engine_module
 from localm.inference import http_server as hs
+from localm.inference.backends.base import BaseBackend
+from localm.plugins import deps, deps_task
+from localm.plugins.coder import background, toolchains
+from localm.plugins.coder.backends.http import HTTPBackend
 from localm.plugins.coder.episodes import Episode, EpisodeStore
 from localm.plugins.engine import PluginManager
+from localm.plugins.gui.routes.models import packages
 from localm.plugins.gui.web import attach_gui
 from localm.settings_schema import CORE_FIELDS, MEDIA_PLUGIN_FIELDS, TTS_FIELDS
 from tests.test_create_app_characterization import _dependency_labels, _expand
@@ -75,6 +84,7 @@ class Row:
     scope: str = ""              # if it holds this scope ("" for any key)
     stream: bool = False         # an endless stream, never asked
     unreached: bool = False      # asked, but no answer it can give here shows its work
+    settings: dict | None = None  # turned on for this call
 
 
 def _needs(**body):
@@ -99,6 +109,12 @@ ANYWHERE = (
     # docs/security.md:125 "| `models:read` | See the installed models |"
     ("other model name", scopes.MODELS_READ),
 )
+
+NET_ON = {"net_mode": "allow"}
+# Asked with a bug report the key made just before.
+REPORT_ROUTES = ("/api/bug-report/edit", "/api/bug-report/send")
+# Asked with a session of the key that finished a task.
+TASK_ROUTES = ("/files/download", "/patch/download", "/result")
 
 EXCEPTIONS: dict[tuple[str, str], Row] = {
     # What a smaller key may be told.
@@ -155,44 +171,35 @@ EXCEPTIONS: dict[tuple[str, str], Row] = {
     ("GET", "/api/watch"): Row("Ends by itself when asked not to hold.",
                                query={"s": ["live"], "hold": False}),
 
+    # What needs a stand-in or a turned-on setting.
+    ("GET", "/api/discover/search"): Row("The hub is stood in for.", settings=NET_ON),
+    ("GET", "/api/discover/files"): Row("A repository of the stand-in hub.",
+                                        query={"repo": "hello/hello"}, settings=NET_ON),
+    ("GET", "/api/image-proxy"): Row(
+        "Remote images are on, and the site is stood in for.",
+        settings={**NET_ON, "gui_proxy_remote_images": "on"}),
+    ("GET", "/api/coder/sessions/{session_id}/files/download"): Row(
+        "Takes a file the session changed.", query={"path": "notes.txt"}),
+    ("GET", "/api/coder/jobs/{job_id}"): Row("Its output is sent only when asked for.",
+                                             query={"output_chars": 200}),
+    ("POST", "/api/coder/jobs"): _needs(argv=["hello"], cwd="$project", owner="hello"),
+    ("POST", "/api/coder/languages/probe"): _needs(language="python", path="$file"),
+    ("POST", "/api/plugins/install-external"): _needs(source="$plugin"),
+    ("POST", "/api/voice/transcribe"): _needs(audio_b64=B64),
+    ("POST", "/v1/audio/speech"): _needs(input="hello"),
+    ("POST", "/api/bug-report/edit"): _needs(filename="$filename", sha256="$sha", texts="$texts"),
+    ("POST", "/api/bug-report/send"): Row(
+        "Sending reaches for the upload address.",
+        send={"filename": "$filename", "sha256": "$sha"}, settings=NET_ON),
+
     # Endless streams.
     **{("GET", path): Row("The answer never ends.", stream=True) for path in (
         "/api/live", "/api/coder/jobs/lease",
         "/api/coder/sessions/{session_id}/events")},
 
-    # Asked, but their work cannot be reached here.
-    **_unreached("Needs the network, which is off.",
-                 "GET /api/discover/files", "GET /api/discover/search"),
-    **_unreached("Needs a model or a voice engine, and none runs.",
-                 "GET /health", "POST /api/embed", "POST /api/embeddings",
-                 "POST /v1/embeddings", "POST /v1/audio/speech",
-                 "POST /api/rag/collections/{name}/reembed"),
-    **_unreached("The speech-to-text worker is a program, and none starts.",
-                 "POST /api/voice/transcribe", audio_b64=B64),
-    **_unreached("Needs a file or result a model wrote in a coder session.",
-                 "GET /api/coder/sessions/{session_id}/files/download",
-                 "GET /api/coder/sessions/{session_id}/patch/download",
-                 "GET /api/coder/sessions/{session_id}/result"),
-    **_unreached("A coder job is a program, and none starts.",
-                 "GET /api/coder/jobs/{job_id}"),
-    **_unreached("Starts the program it names, and none starts.",
-                 "POST /api/coder/jobs", argv=["hello"], cwd="$project", owner="hello"),
-    **_unreached("Runs the program at the path, and none starts.",
-                 "POST /api/coder/languages/probe", language="python", path="$file"),
-    **_unreached("Follows an install, and none runs.",
-                 "GET /api/models/packages/install/events",
-                 "GET /api/plugins/{name}/install-deps/events"),
-    **_unreached("Installs a plugin from a folder, and none holds one.",
-                 "POST /api/plugins/install-external", source="$project"),
-    **_unreached("Takes a bug report that was reviewed first.",
-                 "POST /api/bug-report/edit", "POST /api/bug-report/send"),
-    **_unreached("Fetches a remote image, which the settings leave off.",
-                 "GET /api/image-proxy"),
-    **_unreached("Serves the TLS certificate, and TLS is off.", "GET /localm-ca.crt"),
+    # Asked, but their work cannot be reached with a smaller key.
     **_unreached("The route itself refuses anyone but the owner and an admin key.",
                  "GET /v1/keys/{key_id}/memory"),
-    **_unreached("Answers only while instances coordinate, which is off.",
-                 "GET /v1/instances/status"),
 }
 
 
@@ -308,6 +315,121 @@ def _bearer(key):
     return {"Authorization": f"Bearer {key}"}
 
 
+class _Model(BaseBackend):
+    """The loaded model: a short reply and a small vector, and no file is read."""
+
+    can_embed = True
+    supports_raw_prompt = True
+    _loaded = False
+
+    def load(self):
+        self._loaded = True
+
+    def unload(self):
+        self._loaded = False
+
+    @property
+    def loaded(self):
+        return self._loaded
+
+    def chat_stream(self, messages, **kwargs):
+        yield "hello"
+
+    def embed(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+    def _may_shrink_ubatch(self):
+        return False
+
+    def _measure_params(self, *args):
+        """No figures of a runtime, so a VRAM estimate stays approximate."""
+        return None
+
+
+class _Job(background.BackgroundJob):
+    """A shell job that has ended at once, without a program. Its output names its command."""
+
+    kind = "shell"
+
+    def __init__(self, argv, cwd, *, label, env=None, owner=None, run_label=None):
+        super().__init__(label, owner=owner)
+        self.cwd, self.run_label, self.pid = str(cwd), run_label, None
+        self.state, self.finished_at, self.result = "done", self.started_at, {"exit_code": 0}
+
+    def output(self):
+        return f"ran {self.label}", "", 0
+
+
+def _tool_call(name, **args):
+    return "<tool_call>" + json.dumps({"name": name, "args": args}) + "</tool_call>"
+
+
+def _coder_reply(backend, messages, *args, **kwargs):
+    """The coder's model: the next reply of the script a session was given, else "done"."""
+    script = getattr(backend, "script", [])
+    yield script.pop(0) if script else "done"
+
+
+def _hub_reply(url, sent):
+    """The hub's answer to *url*. It names what it was sent, so a token sent for a smaller
+    key shows."""
+    if "/tree/" in url:
+        return json.dumps([{"path": f"hello{sent}.gguf", "size": 68}]).encode()
+    if "/resolve/" in url:
+        return b"GGUF" + bytes(64)
+    return json.dumps([{"id": f"hello/hello{sent}", "downloads": 1, "tags": []}]).encode()
+
+
+def _stand_ins(monkeypatch, project):
+    """Stand-ins for what this test may not run or reach."""
+    monkeypatch.setattr(engine_module, "create_backend", lambda path, **kwargs: _Model())
+    monkeypatch.setattr(embedder, "get_embedder", lambda **kwargs: SimpleNamespace(
+        loaded_spec=config.load_config()["embedding_model"],
+        embed=lambda texts: [[1.0, 0.0] for _ in texts]))
+    spoken = speech.SpeechOutput(wav=b"RIFFhello", sample_rate=24000, n_samples=24000,
+                                 frames=1, seed=1)
+    monkeypatch.setattr(speech, "get_engine", lambda model, **kwargs: SimpleNamespace(
+        speak=lambda *a, **k: spoken, release=lambda: None, alive=True, broken=False))
+    monkeypatch.setattr(voice, "_stt_plan", lambda language: {
+        "name": "base", "language": language, "timeout": 1.0, "local_files_only": True,
+        "blocked_reason": None})
+    monkeypatch.setattr(voice, "_run_in_worker", lambda *a, **k: "hello")
+    monkeypatch.setattr(HTTPBackend, "chat_stream", _coder_reply)
+    monkeypatch.setattr(HTTPBackend, "chat", lambda *a, **k: "done")
+    monkeypatch.setattr(background, "ShellJob", _Job)
+    monkeypatch.setattr(background, "_registry", None)
+
+    real_run, tool = toolchains._run, str(project / "tool")
+    monkeypatch.setattr(toolchains, "_run", lambda argv, *a, **k: (
+        (0, "Python 3.12.0\n") if argv[0] == tool else real_run(argv, *a, **k)))
+
+    real_fetch = netpolicy.safe_fetch_bytes
+
+    def fetch(url, *args, **kwargs):
+        if netpolicy.network_mode() != "off":
+            if url.startswith("http://example.invalid/"):
+                return url, "image/png", b"\x89PNG hello"
+            if url.startswith(discover.HF_API):
+                sent = (kwargs.get("extra_headers") or {}).get("Authorization", "")
+                return url, "application/json", _hub_reply(url, sent.replace(" ", "-"))
+        return real_fetch(url, *args, **kwargs)
+
+    monkeypatch.setattr(netpolicy, "safe_fetch_bytes", fetch)
+    real_self_request = selfclient.self_request
+
+    def self_request(method, url, **kwargs):
+        if url != "/embeddings":
+            return real_self_request(method, url, **kwargs)
+        body = kwargs["json"]
+        answer = {"data": [{"embedding": [1.0, 0.0]} for _ in body["input"]],
+                  "model": body["model"]}
+        return SimpleNamespace(ok=True, status_code=200, json=lambda: answer)
+
+    monkeypatch.setattr(selfclient, "self_request", self_request)
+    monkeypatch.setattr(hs, "_gpu_coord",
+                        {"instance_id": "here", "port": 8642, "root_dir": str(project)})
+
+
 @pytest.fixture
 def install(tmp_path, monkeypatch):
     """One install with a marked word in everything that is the owner's, its app, and the
@@ -336,6 +458,15 @@ def install(tmp_path, monkeypatch):
         monkeypatch.setattr(embedder, left, None)
     monkeypatch.setattr(hs, "_engine_factory", hs._default_engine_factory)
     (project / "tool").write_bytes(b"")
+    (project / "notes.txt").write_text("hello\n", encoding="utf-8")
+    spare = project / "spare"
+    spare.mkdir()
+    (spare / "plugin.toml").write_text(
+        '[plugin]\nname = "spare"\nversion = "1.0.0"\ndescription = "hello"\n'
+        'scope = "spare"\nregister = "plug"\n', encoding="utf-8")
+    (spare / "plug.py").write_text("def register(*args, **kwargs):\n    return None\n",
+                                   encoding="utf-8")
+    _stand_ins(monkeypatch, project)
 
     config.ensure_dirs()
     manager = PluginManager(app=None)
@@ -356,6 +487,16 @@ def install(tmp_path, monkeypatch):
     config.update_registry(lambda registry: registry.update(
         {name: {"path": str(path), "source": "local", "model_type": "llm"}
          for name, path in listed.items()}))
+    speaking = {part: models / f"voice-{part}.gguf" for part in ("path", "mmproj")}
+    for file in speaking.values():
+        file.write_bytes(b"GGUF" + bytes(64))
+    config.update_registry(lambda registry: registry.update({"used-voice": {
+        **{part: str(file) for part, file in speaking.items()},
+        "source": "local", "model_type": "tts"}}))
+    # The embedding model and the certificate the settings and TLS would put there.
+    for file in (Path(config.load_config()["embedding_model"]), tls.ca_cert_path(home)):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"GGUF" + bytes(64))
     other_key = auth.create_key(marks("other key name"), ["chat"],
                                 rag_roots=[str(tmp_path / marks("other key folder"))])
     keys = {who: auth.create_key(f"small-{who}", sorted(held), allow_privileged=True)["key"]
@@ -373,7 +514,9 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(hs, "_request_restart", lambda *a, **k: None)
     monkeypatch.setattr(applaunch, "make_launcher", lambda **k: applaunch.LauncherResult(
         ok=True, path=home / "LocaLM.exe", notes=[f"written under {home}"]))
-    app = hs.create_app(None)
+    model = hs._default_engine_factory("used-model")
+    model.load()
+    app = hs.create_app(model)
 
     async def switch(model, **kwargs):
         return None
@@ -397,6 +540,14 @@ def install(tmp_path, monkeypatch):
         answer = client.request(method, url, json=body or None, headers=_bearer(owner))
         assert answer.status_code < 300, f"planting with {method} {url}: {answer.text}"
         return answer.json()
+
+    installed = deps_task.DepInstallTask("web")
+    installed.emit("hello")
+    installed.finish(deps.InstallResult())
+    app.state.plugin_manager._dep_tasks["web"] = installed
+    monkeypatch.setitem(packages._task, "current", installed)
+    coder_job = as_owner("POST", "/api/coder/jobs", argv=[marks("coder job command")],
+                         cwd=str(project), owner="used-run")
 
     as_owner("PUT", "/api/conversations/used-conv", title=marks("chat title"),
              messages=[{"role": "user", "content": marks("chat text")}])
@@ -437,10 +588,11 @@ def install(tmp_path, monkeypatch):
                 file.write_bytes(data)
         config._loop_reads_invalidate()
 
-    return SimpleNamespace(
+    yield SimpleNamespace(
         marks=marks, app=app, client=client, ran=ran, put_back=put_back, owner_key=owner,
         keys=keys, project=project, job_id=job["id"], session_id=session["id"],
-        other_key_id=other_key["id"], natives=natives)
+        coder_job_id=coder_job["id"], other_key_id=other_key["id"], natives=natives)
+    hs._init_engine_state(None)
 
 
 def _routes(app):
@@ -541,6 +693,20 @@ def _ask(install, key, method, url, **kwargs):
     return answers[0]
 
 
+def _run_a_task(install, key, session_id):
+    """Let the session finish one task, so it has a result, a patch and a changed file."""
+    session = install.app.state.coder_sessions.get(session_id)
+    session.agent.backend.script = [
+        _tool_call("read_file", path="notes.txt"),
+        _tool_call("write_file", path="notes.txt", content="hello again\n")]
+    _ask(install, key, "POST", f"/api/coder/sessions/{session_id}/message",
+         json={"text": "hello"})
+    end = time.monotonic() + 30
+    while session.busy:
+        assert time.monotonic() < end, "the coder task gave no end within 30 s"
+        time.sleep(0.02)
+
+
 def _ask_every_route(install, key, wanted=lambda route: True):
     """Ask each route with *key*; yields ``(route, status, handler ran, answer)``."""
     openapi = install.app.openapi()
@@ -548,15 +714,27 @@ def _ask_every_route(install, key, wanted=lambda route: True):
     events = next(r for r in routes if r.path == "/api/jobs/{job_id}/events")
     fills = {"$project": str(install.project), "$key": key,
              "$file": str(install.project / "tool"),
+             "$plugin": str(install.project / "spare"),
              **{f"$native {media}": data for media, (_, data) in install.natives.items()}}
+
+    def answered(method, url, **body):
+        """What the key is answered when it makes something, or None when it may not."""
+        install.put_back()
+        status, text = _ask(install, key, method, url, json=body)
+        return None if status >= 300 else json.JSONDecoder().raw_decode(text)[0]
 
     def made(method, url, **body):
         """The id of what the key makes for itself, or None when it may not."""
-        install.put_back()
-        status, text = _ask(install, key, method, url, json=body)
-        if status >= 300:
-            return None
-        return json.JSONDecoder().raw_decode(text)[0].get("id", url.rsplit("/", 1)[1])
+        got = answered(method, url, **body)
+        return None if got is None else got.get("id", url.rsplit("/", 1)[1])
+
+    def own_report():
+        """What names a bug report of the key's own, for the routes that take one."""
+        got = answered("POST", "/api/bug-report", description="hello")
+        if got is None:
+            return {}
+        return {"$filename": got["filename"], "$sha": got["report_sha256"],
+                "$texts": [section["text"] for section in got["sections"]]}
 
     sessions: list = [None]
 
@@ -567,8 +745,21 @@ def _ask_every_route(install, key, wanted=lambda route: True):
                                  patch_mode=True))
         return sessions[-1]
 
+    finished: list = []
+
+    def finished_session():
+        """A coder session of the key that finished one task."""
+        if not finished:
+            finished.append(made("POST", "/api/coder/sessions", cwd=str(install.project),
+                                 patch_mode=True, auto_approve=True))
+            if finished[0]:
+                _run_a_task(install, key, finished[0])
+        return finished[0]
+
     own_job = made("POST", "/api/jobs", name="mine", task_kind="chat", prompt="hello",
                    schedule_kind="interval", schedule="3600", enabled=False)
+    own_coder_job = made("POST", "/api/coder/jobs", argv=["hello"], cwd=str(install.project),
+                         owner="mine")
     own_conv = made("PUT", "/api/conversations/my-conv", title="mine",
                     messages=[{"role": "user", "content": "hello"}])
     used = {"name": "used-coll", "model": "used-model", "model_id": "used-model",
@@ -599,7 +790,10 @@ def _ask_every_route(install, key, wanted=lambda route: True):
         # one of the key's own.
         picks = [{}]
         if "{session_id}" in route.path:
-            picks = [{"session_id": install.session_id}, {"session_id": own_session}]
+            own = finished_session if route.path.endswith(TASK_ROUTES) else own_session
+            picks = [{"session_id": install.session_id}, {"session_id": own}]
+        elif route.path.startswith("/api/coder/jobs/{job_id}"):
+            picks = [{"job_id": install.coder_job_id}, {"job_id": own_coder_job}]
         elif "{job_id}" in route.path:
             picks = [{"job_id": install.job_id}, {"job_id": own_job}]
         elif "{conv_id}" in route.path:
@@ -608,8 +802,11 @@ def _ask_every_route(install, key, wanted=lambda route: True):
             pick = {k: v() if callable(v) else v for k, v in pick.items()}
             if None in pick.values():
                 continue
+            report = own_report() if route.path in REPORT_ROUTES else {}
             install.put_back()
-            url, kwargs = _request(route, row, openapi, {**here, **pick}, fills)
+            if row.settings:
+                config.update_config(lambda cfg, on=row.settings: cfg.update(on))
+            url, kwargs = _request(route, row, openapi, {**here, **pick}, {**fills, **report})
             sent = url + json.dumps([kwargs["params"], kwargs.get("json")])
             assert not install.marks.found(sent), (
                 f"the request {route.method} {url} holds a marked word itself")
