@@ -197,6 +197,9 @@ class _SessionMixin:
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
+        def _emit(self, event_type: str, **data) -> None: ...
+        @property
+        def stop_pending(self) -> bool: ...
         _session_tests: Any
         _failure_signature: dict
         def _data_hidden(self) -> Optional[Callable[[Path], bool]]: ...
@@ -487,12 +490,13 @@ class _SessionMixin:
     def follow_loaded_model(self) -> None:
         """Take over the model the server has in use now (``set_model``), when the
         backend follows it (``model_source``) and it is another one than this agent's.
-        ``on_model_followed`` is then called with its name. While the owner changes that
-        model (``model_changing``) this waits for it, or for a stop of the task."""
+        ``on_model_followed`` is then called with its name. While another model is being
+        made that one (``model_changing``) this says so and waits, until a stop of the task."""
         changing = getattr(self.backend, "model_changing", None)
-        if callable(changing) and changing() is True:
-            from localm.inference.backends.base import LOADING_MODEL_STATUS
-            self._emit("status", text=LOADING_MODEL_STATUS)
+        coming = changing() if callable(changing) else None
+        if callable(changing) and isinstance(coming, str) and coming:
+            self._emit("status", text=f"Waiting for {coming} to load",
+                       code="waiting_for_model", args={"model": coming})
             while changing() and not self.stop_pending:
                 time.sleep(0.1)
         source = getattr(self.backend, "model_source", None)

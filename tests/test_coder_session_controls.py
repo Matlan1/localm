@@ -1546,7 +1546,7 @@ def test_while_the_owner_switches_such_a_session_waits_for_the_new_model(tmp_pat
     with TestClient(app) as client:
         session = app.state.coder_sessions.get(_start(client, key, proj))
         backend = session.agent.backend
-        assert backend.model_changing() is True and backend.model_source() == "m"
+        assert backend.model_changing() == "chosen" and backend.model_source() == "m"
         active["name"] = ""
         assert backend.model_source() == "chosen"
 
@@ -1556,7 +1556,7 @@ def test_while_the_owner_switches_such_a_session_waits_for_the_new_model(tmp_pat
         from localm.plugins.coder.backends import http
         monkeypatch.setattr(http.time, "sleep", ended)
         assert _asks_for(session)[0] == "chosen"
-        assert backend.model_changing() is False
+        assert backend.model_changing() is None
         active["name"] = ""
         assert _asks_for(session)[0] == "startup"
 

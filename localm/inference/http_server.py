@@ -220,7 +220,7 @@ _switch_claimed = 0
 # Model names a switch_engine call is making resident right now (making room
 # included), with the number of calls for each. Read by /health.
 _loads_in_flight: dict[str, int] = {}
-# Those of them that a user's own switch makes active (preempt and activate).
+# Those of them that become the active model once they are resident.
 _switches_in_flight: dict[str, int] = {}
 # Per model a switch_engine call is making resident: when the oldest such call
 # started (``time.monotonic()``) and the last status line it reported. Read by
@@ -936,7 +936,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     """
     lease = _SwitchLease(name)
     _loads_in_flight[name] = _loads_in_flight.get(name, 0) + 1
-    if preempt and activate:
+    if activate and not routed:
         _switches_in_flight[name] = _switches_in_flight.get(name, 0) + 1
     _load_started.setdefault(name, time.monotonic())
 
@@ -966,7 +966,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
         raise
     finally:
         _forget_routing_reading()
-        if preempt and activate:
+        if activate and not routed:
             switches = _switches_in_flight.pop(name, 1) - 1
             if switches > 0:
                 _switches_in_flight[name] = switches
@@ -3522,17 +3522,16 @@ def _resolve_unnamed_model_name() -> str | None:
     return _active_model_name or _last_active_model_name or _default_model_name
 
 
-def switch_under_way() -> bool:
-    """Whether a user's own switch of the active model has begun and not ended yet."""
-    return bool(_switches_in_flight)
+def switch_under_way() -> Optional[str]:
+    """The model that is being made the active one right now, or None."""
+    return next(reversed(_switches_in_flight), None) if _switches_in_flight else None
 
 
 def model_to_follow() -> Optional[str]:
     """The model a client that keeps to the server's choice asks for: the active one;
-    while there is none, the one a user's switch is loading; else the one an unnamed
-    request gets. Reads names only."""
-    coming = next(reversed(_switches_in_flight), None) if _switches_in_flight else None
-    return _active_model_name or coming or _resolve_unnamed_model_name()
+    while there is none, the one being made active; else the one an unnamed request
+    gets. Reads names only."""
+    return _active_model_name or switch_under_way() or _resolve_unnamed_model_name()
 
 
 def model_loaded_last() -> Optional[str]:

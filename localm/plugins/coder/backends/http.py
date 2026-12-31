@@ -680,8 +680,9 @@ class HTTPBackend(BaseLLMBackend):
     # Returns the name of the model a localm server has in use; every request asks for
     # that one, and the backend's own model only while it returns nothing.
     model_source: Optional[Callable[[], Optional[str]]] = None
-    # Whether that choice is being changed right now; no request is made meanwhile.
-    model_changing: Optional[Callable[[], bool]] = None
+    # The model that choice is being changed to right now, or None; no request is made
+    # meanwhile.
+    model_changing: Optional[Callable[[], Optional[str]]] = None
     _ANTHROPIC_VERSION = "2023-06-01"
 
     @property

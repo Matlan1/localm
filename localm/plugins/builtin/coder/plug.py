@@ -746,7 +746,7 @@ def _keep_to_loaded_model(backend, model: str, active_model) -> bool:
     """Bind *backend*, of a session whose key may not switch models, to what the server has.
     *model* answered by another LocaLM stays the session's, and nothing is loaded here for
     it. Otherwise every request asks for the model in use (*active_model*, else
-    ``model_to_follow``), once a switch under way has ended, and True is returned."""
+    ``model_to_follow``), never while another one is loading, and True is returned."""
     from localm.inference.http_server import model_to_follow, switch_under_way
     peer = _answered_by_peer(model)
     backend.loads_models = not peer

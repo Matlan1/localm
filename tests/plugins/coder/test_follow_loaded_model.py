@@ -81,8 +81,8 @@ def test_a_step_waits_while_the_model_is_being_changed(tmp_path, monkeypatch):
     from localm.plugins.coder.agent import session
     (tmp_path / "a.txt").write_text("hello\n")
     backend = _Server({"a": 32000, "b": 9000}, [(READ, "a"), ("The file says hello.", "b")])
-    looks = iter([False, True, True, True, False])
-    backend.model_changing = lambda: next(looks, False)
+    looks = iter([None, "b", "b", "b", None])
+    backend.model_changing = lambda: next(looks, None)
     waited: list = []
 
     def sleep(_seconds):
@@ -95,13 +95,14 @@ def test_a_step_waits_while_the_model_is_being_changed(tmp_path, monkeypatch):
     agent.run_task("What does a.txt say?")
     assert waited and set(waited) == {1}
     assert backend.asked[:2] == [("a", 32000), ("b", 9000)]
-    assert any("Loading model" in str(event) for event in said)
+    [status] = [event for event in said if event["type"] == "status"]
+    assert status["code"] == "waiting_for_model" and status["args"] == {"model": "b"}
 
 
 def test_a_stop_ends_the_wait_for_the_model(tmp_path, monkeypatch):
     from localm.plugins.coder.agent import session
     backend = _Server({"a": 32000}, [])
-    backend.model_changing = lambda: True
+    backend.model_changing = lambda: "b"
     agent = _agent(tmp_path, backend)
     monkeypatch.setattr(session.time, "sleep", lambda _seconds: agent.request_stop())
     agent.run_task("Hello.")

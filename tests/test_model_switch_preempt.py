@@ -133,9 +133,11 @@ def test_newer_switch_preempts_in_flight_load():
     assert hs._engine.loaded
 
 
-@pytest.mark.parametrize("how,seen", [({}, True), ({"activate": False}, False), ({"preempt": False}, False)])
-def test_only_a_users_own_switch_counts_as_one_under_way(how, seen):
-    """A client that keeps to the server's choice waits for such a switch, whatever its end."""
+@pytest.mark.parametrize("how,seen", [
+    ({}, "A"), ({"preempt": False}, "A"), ({"activate": False}, None),
+    ({"preempt": False, "routed": True}, None)])
+def test_a_load_that_changes_the_active_model_is_known_while_it_runs(how, seen):
+    """A client that keeps to the server's choice waits for such a load, whatever its end."""
     async def scenario():
         _reset_switch_state()
         gate = threading.Event()
@@ -149,8 +151,8 @@ def test_only_a_users_own_switch_counts_as_one_under_way(how, seen):
         await hs.switch_engine("B", lambda n: failing, **how)
         return during
 
-    assert asyncio.run(scenario()) is seen
-    assert hs.switch_under_way() is False
+    assert asyncio.run(scenario()) == seen
+    assert hs.switch_under_way() is None
 
 
 def test_rapid_switches_coalesce_to_latest():
