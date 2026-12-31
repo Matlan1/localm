@@ -280,7 +280,7 @@ def test_run_nothing_said_at_the_last_moment_starts_no_test(tmp_path):
     root = _with_javascript(_project(tmp_path))
     agent = _agent(root)
     _run(agent, _change())
-    agent.on_event = lambda event: event.get("code") == "tests_with" and setattr(agent, "run_nothing", True)
+    agent.on_event = lambda event: event.get("code") == "tests_with" and agent.set_run_nothing(True)
     agent.run_all_tests_now()
     assert _ran(root) == ONE + ALL_OF_THEM
 
