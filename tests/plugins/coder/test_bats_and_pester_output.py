@@ -60,6 +60,7 @@ PESTER3_FAIL = ("Describing Calc\n [+] adds 318ms\n [-] is wrong 89ms\n   Expect
     ('pwsh -c "Invoke-Pester; exit $LASTEXITCODE"', "pester"),
     ('pwsh -c "& { Invoke-Pester }"', "pester"),
     ('pwsh -c "(Invoke-Pester)"', "pester"),
+    ('timeout 300 pwsh -c "Invoke-Pester"', "pester"),
     ('powershell -NoProfile -Command "& {Import-Module Pester; Invoke-Pester}"', "pester"),
     ('& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c Invoke-Pester', "pester"),
     ("cmd /c pwsh -c Invoke-Pester", "pester"),
@@ -185,7 +186,8 @@ def test_which_files_a_run_takes_in(tmp_path, runner, path, reaches):
 
 @pytest.mark.parametrize("command", [
     'pwsh -c "& { Invoke-Pester }"', 'pwsh -c "Invoke-Pester; exit $LASTEXITCODE"', 'pwsh -c "Invoke-Pester | Out-Host"',
-    "cmd /c pwsh -c Invoke-Pester",
+    "cmd /c pwsh -c Invoke-Pester", 'timeout 300 pwsh -c "Invoke-Pester"', 'env pwsh -c "Invoke-Pester"',
+    'docker run --rm img pwsh -c "Invoke-Pester"',
 ])
 def test_a_wrapped_pester_run_with_failed_tests_is_not_taken_for_a_pass(tmp_path, monkeypatch, command):
     project = _Project(tmp_path, monkeypatch, "Calc.Tests.ps1")
@@ -235,3 +237,42 @@ def test_a_line_like_that_of_bats_replaces_no_name_of_another_tool():
     go = "=== RUN   TestRetry\n    x_test.go:9: retried\nnot ok 3 attempts left\n--- FAIL: TestRetry (0.00s)\nFAIL\nFAIL\tex/r\t0.1s\n"
     assert failing_ids(go) == {"TestRetry", "ex/r"}
     assert shown_tests(go).failed == {"TestRetry"}
+
+
+@pytest.mark.parametrize("command", [
+    'pwsh -c "Invoke-Pester | Out-Host"', 'pwsh -c "Invoke-Pester;"', 'pwsh -c "Invoke-Pester; Write-Host done"',
+    'pwsh -c "Invoke-Pester" && echo ok',
+])
+def test_the_same_command_passing_closes_its_failed_run(tmp_path, monkeypatch, command):
+    project = _Project(tmp_path, monkeypatch, "Calc.Tests.ps1")
+    project.run(PESTER_FAIL.replace("/work", str(tmp_path)), command=command)
+    assert project.tests.reds()
+    project.change()
+    project.run(PESTER_GOOD, command=command)
+    assert not project.tests.reds() and project.proven()
+
+
+@pytest.mark.parametrize("command", [
+    "bats test", "bats -r test", "bats -j 4 test", "bats --jobs 4 test", "bats -F tap test", "bats --print-output-on-failure test",
+])
+def test_a_green_run_of_the_folder_with_all_bats_files_covers_a_changed_script(tmp_path, monkeypatch, command):
+    (tmp_path / "test").mkdir()
+    project = _Project(tmp_path, monkeypatch, "calc.sh", **{"test/a.bats": "old"})
+    project.run("1..1\nok 1 adds\n", command=command)
+    assert project.proven()
+
+
+def test_a_bats_folder_that_leaves_test_files_out_covers_no_changed_script(tmp_path, monkeypatch):
+    (tmp_path / "test" / "deep").mkdir(parents=True)
+    project = _Project(tmp_path, monkeypatch, "calc.sh", **{"test/a.bats": "old", "test/deep/b.bats": "old"})
+    project.run("1..1\nok 1 adds\n", command="bats test")
+    assert not project.proven()
+    project.run("1..2\nok 1 adds\nok 2 more\n", command="bats -r test")
+    assert project.proven()
+
+
+def test_pester_takes_several_files_with_commas(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "A.Tests.ps1", **{"B.Tests.ps1": "old"})
+    (tmp_path / "B.Tests.ps1").write_text("changed too")
+    project.run(PESTER_GOOD, command='pwsh -c "Invoke-Pester -Path A.Tests.ps1,B.Tests.ps1"')
+    assert project.proven()

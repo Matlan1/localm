@@ -432,6 +432,9 @@ _SHOWS_ONLY = re.compile(
 # Options of bats that only change what it prints.
 _BATS_SHOWS = frozenset({"-t", "--tap", "-p", "--pretty", "-T", "--timing", "--print-output-on-failure",
                          "--show-output-of-passing-tests", "--verbose-run"})
+# Options of bats whose next word is how it runs or prints, never which tests; and those that take in the folders below.
+_BATS_SHOWS_VALUE = frozenset({"-j", "--jobs", "-F", "--formatter", "--report-formatter", "-o", "--output"})
+_BATS_RECURSES = frozenset({"-r", "--recursive"})
 # Options that can change the result, not which tests run.
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
@@ -564,10 +567,11 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
         entered += [p for p in _split(given)[0] if re.match(r"[\s(]*(?:cd|pushd)\s", p)]
         words = words[:at] + _WORD.findall(_without_redirect(inner.part))
     before, after = _split_at_runner(words)
-    if call.runner == "pester":          # a path is a target like any other, and -Output only changes what is printed
-        after = [w for at, w in enumerate(after) if w.lower() not in ("-path", "-output") and not (at and after[at - 1].lower() == "-output")]
+    if call.runner == "pester":          # a path is a target like any other, several with commas; -Output only changes what is printed
+        after = [piece for at, w in enumerate(after) if w.lower() not in ("-path", "-output") and not (at and after[at - 1].lower() == "-output")
+                 for piece in w.split(",") if piece]
     elif call.runner == "bats":
-        after = [w for w in after if w not in _BATS_SHOWS]
+        after = [w for at, w in enumerate(after) if w not in _BATS_SHOWS | _BATS_SHOWS_VALUE and not (at and after[at - 1] in _BATS_SHOWS_VALUE)]
     kept, unsure = _place(before)
     programs = [w for w in words[:len(before) + 1] if _name(w) in _STARTS_IT | _RUNNERS or _PYTHON.fullmatch(_name(w))]
     entered += [folder for w in programs if (folder := _own_folder(w))]
@@ -589,6 +593,8 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
         kept += [] if shows else [word.strip("\"'")]
         unsure += [] if same else [word.strip("\"'")]
         skip = 0 if skip or word not in _TAKES_WORD else 1 if shows else 2
+    if call.runner == "bats":
+        unsure = [w for w in unsure if w not in _BATS_RECURSES]
     return kept, unsure
 
 
@@ -799,12 +805,13 @@ _RED_LINE = re.compile(
     r"|(?:FAILED|ERROR) \S+::\S.*|FAILED \((?:failures|errors)=.*\)"
     r"|\s*Tests:?\s+(?:\d+ [a-z]+(?:, | \| )){0,8}[1-9]\d* failed\b.*"
     r"|\S{1,4} fail [1-9]\d*|\s*[1-9]\d* failing|--- FAIL: .*|FAIL(?:\t.*)?"
-    r"|test result: FAILED\..*)\s*$")
+    r"|test result: FAILED\..*"
+    r"|(?:Tests )?Passed: \d+,? Failed: [1-9].*|(?:Container failed|BeforeAll . AfterAll failed): [1-9].*)\s*$")
 _GREEN_LINE = re.compile(
     r"^(?:=*\s*(?:\d+ [a-z]+, ){0,8}[1-9]\d* passed\b.* in [\d.]+s\b.*"
     r"|\s*Tests:?\s+(?:\d+ [a-z]+(?:, | \| )){0,8}[1-9]\d* passed\b.*"
     r"|\S{1,4} pass [1-9]\d*|\s*[1-9]\d* passing\b.*|ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)).*"
-    r"|test result: ok\. [1-9]\d* passed.*)\s*$")
+    r"|test result: ok\. [1-9]\d* passed.*|(?:Tests )?Passed: [1-9]\d*,? Failed: 0\b.*)\s*$")
 _UNITTEST_RAN = re.compile(r"^Ran [1-9]\d* tests? in ")
 _UNITTEST_OK = re.compile(r"^OK(?: \([^)]*\))?\s*$")
 _LINE_MAX = 500

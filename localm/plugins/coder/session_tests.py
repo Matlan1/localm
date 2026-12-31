@@ -25,6 +25,7 @@ from .data_guard import near_path, walk_near
 from . import languages
 from .shown_tests import Shown, shown_tests
 from .testresults import narrows
+from .testcalls import _BATS_RECURSES
 from .testrunners import TEST_IDLE_TIMEOUT_S, tool_of_file
 from localm import textfile
 
@@ -741,6 +742,14 @@ class SessionTests:
             and re.search(r"\.py(?:::(?:(?!\.py::)\S)+)?\s+(?:PASSED|FAILED|[.FEsxX]+(?:\s|$))|\b(?:PASS|FAIL)\b|[\u2713\u2714\u221a\u276f\u00d7]",
                           ln)), base)
 
+    def _holds_all(self, folders: list[Path], runner: str, below: bool) -> bool:
+        """Whether *folders* hold every test file of *runner* (``bats``, ``pester``) in the project, those of a repository
+        inside it left out; with *below* also in their subfolders."""
+        root, kind = self.cwd.resolve(), "shell" if runner == "bats" else "powershell"
+        files = [path for rel in self.now if test_file_kind(rel) == kind and (path := root / rel)
+                 and not any((folder / ".git").exists() for folder in path.parents if root in folder.parents)]
+        return bool(files) and all(any(f in (path.parents if below else (path.parent,)) for f in folders) for path in files)
+
     def _test_files_in(self, text: str, base: Path) -> set[str]:
         """The test files in the project that *text*, printed in *base*, names. Where runners leave the folder out (all
         but ``_BY_FILE``), a name that is no file there stands for all files of that name, or those in its folders."""
@@ -853,6 +862,9 @@ class SessionTests:
             new.own_way = new.own_way or not (named or picks or _CHOOSES.fullmatch(word) or word in new.picked and runner.startswith("cargo"))
             picks = bool(_CHOOSES.fullmatch(word)) and "=" not in word
         new.part, new.picked = new.part or bool(asked), new.picked | asked
+        if new.folders and not (new.files or new.part) and runner in ("bats", "pester") and self._holds_all(
+                new.folders, runner, runner == "pester" or bool(_BATS_RECURSES & set(kept))):
+            new.folders = []                        # these folders hold every test file of the tool: a run of all
         new.place = None if words is None or moved else tuple(sorted(place))
         if call and tool != "run_tests" and _BUILDS_NOTHING.search(call.part) and self._changed_since_built():
             new.part, new.own_way = True, False

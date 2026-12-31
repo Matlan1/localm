@@ -501,8 +501,8 @@ def read_run(command: Union[list, tuple, str], output: str, cwd: Optional[Path] 
     that ended with exit code 0 in the folder *cwd*; ``unsure`` too when an option of
     make takes the meaning from its exit code."""
     from .testcalls import _MAKES, _WORD, _name, _split, all_skipped, started
-    command = started(command)
-    program = judged_by(command)
+    typed, command = command, started(command)
+    program = test_program(command) or judged_by(typed)         # typed: what a starter such as timeout runs stays seen
     if why := _only_lists(program, command, cwd):
         return NONE, why
     state, why = read_tests(program, output)
@@ -647,7 +647,7 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
     from .testcalls import _split, started
     if isinstance(command, str) and not all(map(_ENTERS_ONLY.match, _split(command)[0][:-1])):
         return "", ""
-    program, text = judged_by(started(command)), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    program, text = test_program(started(command)) or judged_by(command), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
     if program == "js" and _NPM_STUB.search(text) and _by_any_tool(text)[0] == UNREAD:
         return NONE, NO_SCRIPT
     if program in (None, "js") and _JS_NO_FILES.search(text) and _by_any_tool(text)[0] in (UNREAD, UNSURE):
