@@ -28,6 +28,7 @@ class _Server:
                 body = json.dumps({"app": "localm", "instance_id": "x", "status": "loaded", "model": "m",
                                    "data": [{"id": "m", "active": True}], "effective_ctx_max": 4096}).encode()
                 self.send_response(status)
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
