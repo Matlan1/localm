@@ -103,6 +103,18 @@ def test_gate_fires_when_the_detector_stops_reading_the_allowlist(tmp_path):
     assert _bench(tmp_path, _load(), api_src=stripped) == 1
 
 
+def test_gate_follows_the_detector_through_the_graph_test(tmp_path):
+    through = GOOD_API.replace("if arch not in MTP_GRAPH_ARCHITECTURES:",
+                               "if not has_mtp_graph(arch, layers):") + '''
+
+def has_mtp_graph(arch, layers):
+    return arch in MTP_GRAPH_ARCHITECTURES
+'''
+    assert _bench(tmp_path, _load(), api_src=through) == 0
+    blind = through.replace("return arch in MTP_GRAPH_ARCHITECTURES", "return True")
+    assert _bench(tmp_path, _load(), api_src=blind) == 1
+
+
 def test_gate_fires_on_an_mtp_context_requested_without_the_detector(tmp_path):
     """A second call site added later is the other way the defect returns."""
     ungated = '''
@@ -169,6 +181,14 @@ struct llama_model_qwen35 : public llama_model_base {
     # The whole point: the class that declares graph_mtp is derived, and the one
     # that only carries the metadata key is not, nor are the ones of LEFT_OUT.
     assert derived == {"qwen35"}
+
+
+def test_an_architecture_that_takes_one_layer_again_is_named(monkeypatch):
+    mod = _load()
+    files = {"src/models/hy-v3.cpp": "GGML_ASSERT(hparams.n_layer_nextn > 0);",
+             "src/models/step35.cpp": "GGML_ASSERT(hparams.n_layer_nextn == 1 && \"one\");"}
+    monkeypatch.setattr(mod, "_fetch", lambda tag, path: files[path])
+    assert mod.single_layer_again("bTEST", {"hy_v3", "step35"}) == ["step35"]
 
 
 def test_refresh_refuses_an_upstream_layout_it_no_longer_understands(monkeypatch):

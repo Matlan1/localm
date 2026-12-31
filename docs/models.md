@@ -38,7 +38,7 @@ Some kinds need more than the model:
 - **Hugging Face models with their own code:** the code runs only with **Allow model-bundled custom code** (Advanced view, `hf_trust_remote_code`) on, which is off by default. With it off, the model uses the support in Transformers, if there is any. LocaLM always uses its own support for `ouro`, `qwen`.
 - **EXL2 and EXL3:** through the ExLlama plugin.
 - **Diffusion language models (GGUF):** `dream`, `llada`, `llada-moe`, `rnd1`.
-- **Faster generation:** speculative decoding by `mtp`, `ngram`, `draft`; multi-token prediction on `bailingmoe3`, `cohere2moe`, `deepseek2`, `deepseek32`, `deepseek4`, `glm-dsa`, `glm4moe`, `glm5-next`, `hy_v3`, `mellum`, `mimo2`, `nemotron_h_moe`, `qwen35`, `qwen35moe`, `qwen3next`, `qwen4exp`, `step35`, `xing4_0`.
+- **Speculative decoding (GGUF), off by default:** by `mtp`, `ngram`, `draft`; multi-token prediction on `bailingmoe3`, `cohere2moe`, `deepseek2`, `deepseek32`, `deepseek4`, `glm-dsa`, `glm4moe`, `glm5-next`, `hy_v3`, `mellum`, `mimo2`, `nemotron_h_moe`, `qwen35`, `qwen35moe`, `qwen3next`, `qwen4exp`, `step35`, `xing4_0`, and from llama.cpp `b13799` on `exaone-moe`.
 - **LoRA adapters (GGUF)** attached to a GGUF model.
 
 ## Embeddings and rerankers
