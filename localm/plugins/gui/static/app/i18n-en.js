@@ -4122,7 +4122,7 @@ export const I18N_EN = {
   "settings.keys.folders.own": "Only these folders",
   "settings.keys.folders.help": "From here this key can add files to Knowledge. General rule: your home folder, the folder LocaLM runs in, and the allowed folders in Settings.",
   "settings.keys.folders.help.short": "General rule or folders of its own.",
-  "settings.keys.folders.adds": "With \"search and add\" it adds files from folders only if some are named here.",
+  "settings.keys.folders.adds": "With \"Knowledge: search and add\" it adds files from folders only if some are named here.",
   "settings.keys.folders.none": "No folder is named.",
   "settings.keys.folders.tag.one": "Knowledge from {count} folder",
   "settings.keys.folders.tag.other": "Knowledge from {count} folders",

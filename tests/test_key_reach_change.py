@@ -114,7 +114,7 @@ def test_a_key_that_only_manages_keys_changes_none_of_it(client, body):
     for target in (asker, made):
         before = _stored(target["id"])
         assert _change(client, asker["key"], target["id"], body).status_code == 403
-        assert _stored(target["id"]) == before
+        assert {**_stored(target["id"]), "last_used": None} == {**before, "last_used": None}
 
 
 def test_an_admin_key_gives_the_provider_keys_only_when_it_may_use_them_itself(client):

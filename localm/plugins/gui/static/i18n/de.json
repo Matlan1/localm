@@ -3962,7 +3962,7 @@
   "settings.keys.folders.own": "Nur diese Ordner",
   "settings.keys.folders.help": "Von hier kann dieser Schlüssel Dateien zum Wissen hinzufügen. Allgemeine Regel: Ihr Benutzerordner, der Ordner, in dem LocaLM läuft, und die erlaubten Ordner in den Einstellungen.",
   "settings.keys.folders.help.short": "Allgemeine Regel oder eigene Ordner.",
-  "settings.keys.folders.adds": "Mit „suchen und hinzufügen“ fügt er Dateien aus Ordnern nur hinzu, wenn hier welche stehen.",
+  "settings.keys.folders.adds": "Mit „Wissen: suchen und hinzufügen“ fügt er Dateien aus Ordnern nur hinzu, wenn hier welche stehen.",
   "settings.keys.folders.none": "Es ist kein Ordner angegeben.",
   "settings.keys.folders.tag.one": "Wissen aus {count} Ordner",
   "settings.keys.folders.tag.other": "Wissen aus {count} Ordnern",

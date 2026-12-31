@@ -4176,7 +4176,7 @@
   "settings.keys.folders.own": "Seulement ces dossiers",
   "settings.keys.folders.help": "D'ici cette clé peut ajouter des fichiers aux connaissances. Règle générale : votre dossier personnel, le dossier où LocaLM s'exécute et les dossiers autorisés dans les paramètres.",
   "settings.keys.folders.help.short": "Règle générale ou dossiers propres.",
-  "settings.keys.folders.adds": "Avec « chercher et ajouter », elle n'ajoute des fichiers de dossiers que s'il y en a ici.",
+  "settings.keys.folders.adds": "Avec « Connaissances : chercher et ajouter », elle n'ajoute des fichiers de dossiers que s'il y en a ici.",
   "settings.keys.folders.none": "Aucun dossier n'est indiqué.",
   "settings.keys.folders.tag.one": "Connaissances de {count} dossier",
   "settings.keys.folders.tag.other": "Connaissances de {count} dossiers",

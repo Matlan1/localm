@@ -253,7 +253,7 @@ test("only these folders with none is not saved", async () => {
 
 test("the folders are there for Knowledge only, and nothing of it for an admin key", async () => {
   const p = await openReach();
-  const shown = () => ["key-folders-block", "key-folders-adds", "key-files-block"].map((id) => !p.el(id).hidden);
+  const shown = () => ["key-folders-block", "key-folders-adds", "key-files-block"].map((id) => !p.el(id).closest("[hidden]"));
   assert.deepEqual(shown(), [true, false, true]);
   p.box("rag").click();
   assert.deepEqual(shown(), [false, false, true]);

@@ -4176,7 +4176,7 @@
   "settings.keys.folders.own": "Solo estas carpetas",
   "settings.keys.folders.help": "Desde aquí esta clave puede añadir archivos al conocimiento. Regla general: tu carpeta personal, la carpeta en la que se ejecuta LocaLM y las carpetas permitidas en Ajustes.",
   "settings.keys.folders.help.short": "Regla general o carpetas propias.",
-  "settings.keys.folders.adds": "Con «buscar y añadir» solo añade archivos de carpetas si aquí figura alguna.",
+  "settings.keys.folders.adds": "Con «Conocimiento: buscar y añadir» solo añade archivos de carpetas si aquí figura alguna.",
   "settings.keys.folders.none": "No se ha indicado ninguna carpeta.",
   "settings.keys.folders.tag.one": "Conocimiento de {count} carpeta",
   "settings.keys.folders.tag.other": "Conocimiento de {count} carpetas",
