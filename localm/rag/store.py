@@ -718,8 +718,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         unreadable, or replaced by a file) is REPORTED and skipped whole, and
         every document underneath it is left alone - not indexed, not flagged,
         not pruned - except a document under a credential folder (``.ssh``,
-        ``.aws``, ...), which is always pruned. The same holds for a root the
-        current ``policy`` refuses.
+        ``.aws``, ...), which is always pruned. A root the current ``policy``
+        refuses is reported too and not walked, so no new file comes in from it; a
+        document underneath it whose own file the policy allows is re-read, every
+        other one is left alone.
 
         *policy* is applied exactly as in ``add_paths``, including to a root that
         was legal when it was added but is outside the owner's allowed folders

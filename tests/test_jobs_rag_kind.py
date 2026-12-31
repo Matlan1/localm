@@ -454,6 +454,11 @@ def test_its_own_folder_inside_an_indexed_one_is_read_again(home, docs, tmp_path
     changed = {Path(c["source"]).name for c in Collection("kb")._chunks if c["text"] == "changed to plums"}
     assert changed == {"a.txt"}
     assert tmp_path.name not in result["output"]
+    assert "1 updated" in result["output"] and "no new file was taken from it" in result["output"]
+    assert "nothing under it was indexed" not in result["output"]
+    (mine / "a.txt").write_text("", encoding="utf-8")
+    emptied = run_job(job, engine=None)
+    assert emptied["status"] == "ok" and "1 skipped (nothing to index)" in emptied["output"], emptied
 
 
 def _jobs_app(home, monkeypatch):

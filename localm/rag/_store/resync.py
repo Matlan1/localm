@@ -45,13 +45,13 @@ class _CollectionResync(_CollectionLeftOut):
     def _resync_targets(self, policy, say, partition=None, kept=None):
         """``(targets, unavailable, blocked, skipped_roots)`` of a re-sync: the
         available roots and the re-indexable document files, the roots that are
-        unavailable or refused, and the roots nothing under which is touched.
+        unavailable or refused, and both of these together, under which nothing is flagged.
         *partition*: a ``_partition_roots`` answer to use instead of probing
         the roots again. *kept*: see ``_resyncable_files``. Reads the loaded
         collection only."""
         available, unavailable, blocked = (partition if partition is not None
                                            else self._partition_roots(policy, say))
-        # Roots we could not judge: nothing under them is indexed or flagged
+        # Roots that are not walked: no new file under them is indexed and none is flagged
         # this run, and only credential-folder documents are pruned.
         skipped_roots = [Path(r["root"]) for r in (unavailable + blocked)]
         targets: list = list(available)

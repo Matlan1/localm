@@ -958,7 +958,7 @@ def _run_rag(job: Job) -> str:
     for kind in ("unavailable_roots", "blocked_roots"):
         result[kind] = [r for r in result[kind] if r["root"] in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
-    looked_at = result["added"] or result["updated"] or result["skipped"]
+    looked_at = any(result[k] for k in ("added", "updated", "skipped", "failed", "not_indexed"))
     if result["roots"] and len(skipped) >= len(result["roots"]) and not looked_at:
         why = "; ".join(f"{name_of(r['root'])}: {said(r['reason'])}" for r in skipped[:5])
         gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
@@ -1019,9 +1019,10 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
         out.append(f"{len(pruned)} document(s) removed from the index "
                    f"(file gone, or under a credential folder):")
         out.extend(f"  pruned: {name_of(p)}" for p in pruned[:10])
-    for r in result["unavailable_roots"] + result["blocked_roots"]:
-        out.append(f"skipped folder {name_of(r['root'])}: {said(r['reason'])} "
-                   f"(nothing under it was indexed or flagged)")
+    for kind, left in (("unavailable_roots", "nothing under it was indexed or flagged"),
+                       ("blocked_roots", "no new file was taken from it")):
+        for r in result[kind]:
+            out.append(f"skipped folder {name_of(r['root'])}: {said(r['reason'])} ({left})")
     not_indexed = told(result.get("not_indexed") or [], lambda i: i["path"])
     failed = told(result["failed"], lambda f: f["path"])
     if not_indexed:
