@@ -356,6 +356,7 @@ class DataFileOwners:
 
     def __init__(self) -> None:
         self._reach: dict = {}
+        self._former: dict = {}
         self._made: dict = {}
 
     def reach(self, sender: str) -> Optional[tuple]:
@@ -372,6 +373,24 @@ class DataFileOwners:
                     os.path.realpath(os.path.expanduser(root)), home_dir()))) for root in grant.rag_roots),
                 (paths.UPLOADS_DIR_NAME,) if scopes.grants(grant.scopes, scopes.CONFIG_WRITE) else ()]))
         return self._reach[sender]
+
+    def reaches_former(self, sender: str, path: str, parts: tuple) -> bool:
+        """Whether *path*, a file at *parts* of a place the data folder had
+        (``models_folder.former_parts``), lies in a folder at such a place that the key *sender*
+        was given for Knowledge, or in the uploads and the key may upload and delete there."""
+        if sender not in self._former:
+            from localm import auth, models_folder
+            from localm.config import home_dir
+            grant = auth.grant_for_key_hash(sender)
+            given = map(os.path.expanduser, grant.rag_roots if grant is not None else ())
+            self._former[sender] = [
+                models_folder.place_text(root) + "/"
+                for folder in given for root in {folder, os.path.realpath(folder)}
+                if models_folder.former_parts(root, home_dir())]
+        from localm.media import paths
+        from localm.models_folder import place_text
+        return (parts[0] == paths.UPLOADS_DIR_NAME and (paths.UPLOADS_DIR_NAME,) in (self.reach(sender) or ())
+                or place_text(path).startswith(tuple(self._former[sender])))
 
     def reaches(self, sender: str, parts: tuple) -> bool:
         """Whether the file at *parts* lies in what ``reach`` names for *sender*."""

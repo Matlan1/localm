@@ -8,15 +8,16 @@ import json
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
-from localm import auth, runtime_location
+from localm import auth, models_folder, runtime_location
 from localm.media import gallery
 from localm.models_folder import DATA_DIRS, set_data_file_owners
-from localm.rag._store import leftout
-from localm.rag._store.confine import LocalmFolders, is_localm_file, is_own_secret
+from localm.rag._store import leftout, places
+from localm.rag._store.confine import LocalmFolders, in_index_dir, is_localm_file, is_own_secret
 from localm.rag._store.leftout import only_for_owner, only_owner_is_told
 from localm.rag.store import Collection, ConfinementError, confine_index_path, indexing_policy
 
@@ -485,3 +486,260 @@ def test_without_a_document_it_is_shown_a_collection_is_not_there(home):
     key = _key(["rag"])
     assert not Collection.is_there_for("theirs", key) and Collection.peek_detail("theirs", sender=key) == {}
     assert not collection.is_shown_to(key) and collection.is_shown_to(None)
+
+
+# --------------------------------------------------------------------------- #
+#  The data folder in another place                                             #
+# --------------------------------------------------------------------------- #
+
+def _move(home, monkeypatch, how="rename"):
+    """LocaLM's data folder in another place, as docs/data.md says; with "copy" the old one stays."""
+    import localm.config as cfg
+    new = home.parent / "moved"
+    shutil.copytree(home, new) if how == "copy" else os.rename(home, new)
+    monkeypatch.setenv("LOCALM_HOME", str(new))
+    monkeypatch.setattr(cfg, "HOME_DIR", new)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", new / "config.json")
+    return new
+
+
+def _as_before(home):
+    """The data folder *home* as a version left it that did not keep where it is."""
+    for name in (models_folder.FILE, models_folder.FILE + ".bak"):
+        (home / name).unlink(missing_ok=True)
+    places._learned.clear()
+
+
+def _kept(home):
+    return json.loads((home / models_folder.FILE).read_text(encoding="utf-8")).get("places")
+
+
+@pytest.mark.parametrize("how", ["rename", "copy"])
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "moved before the update"])
+def test_what_is_localms_own_stays_the_owners_after_the_data_folder_moved(home, monkeypatch, how, kept):
+    key = _key(["rag"])
+    (home / "registry.json").write_text("{}", encoding="utf-8")
+    _add("shared", home)
+    _add("chats", home / "chats")
+    assert _kept(home) == {str(home): ""}
+    if not kept:
+        _as_before(home)
+    new = _move(home, monkeypatch, how)
+    (new / "chats" / "c1.json").write_text("Something about zirconium, and more of it.", encoding="utf-8")
+    assert _found("shared", key) == {"palladium"} and _listed("shared", key) == {"note.txt"}
+    assert _found("shared", None) == {*FILES.values(), "palladium"}
+    told = Collection.peek_detail("shared", sender=key)
+    assert [Path(d["path"]).name for d in told["docs"]] == ["note.txt"] and told["n_docs"] == 1
+    assert not Collection.is_there_for("chats", key) and Collection.is_there_for("shared", key)
+    marks = {Path(d["path"]).name: d.get("only_for_owner") for d in Collection("shared").detail()["docs"]}
+    assert {n for n, why in marks.items() if why is None} == {"note.txt"}
+    assert _kept(new) == {str(home): "", str(new): ""}
+
+
+def test_what_is_read_in_the_old_data_folder_is_localms_own_too(home, monkeypatch):
+    key = _key(["rag"])
+    _add("shared", home)
+    _move(home, monkeypatch, "copy")
+    (home / "chats" / "c2.json").write_text("Something about niobium.", encoding="utf-8")
+    _add("shared", home)
+    _, result = _add("another", home, key)
+    assert result["localm_files_left"] is True
+    for name in ("shared", "another"):
+        assert not Collection(name).open_view(key).query("niobium", k=5)
+        assert _listed(name, key) == {"note.txt"}
+    assert Collection("shared").query("niobium", k=5) and not Collection("another").query("niobium", k=5)
+    assert not [s for s in Collection("shared").documents() if "chunks.jsonl" in s], "its old collections"
+    with pytest.raises(ConfinementError):
+        confine_index_path(home / "chats" / "c2.json", _policy(home.parent, sender=key))
+    with pytest.raises(ConfinementError):
+        confine_index_path(home / "rag", _policy(home.parent, sender=key))
+
+
+def test_a_key_adds_nothing_from_a_place_found_only_now(home, monkeypatch):
+    key = _key(["rag"])
+    _add("shared", home)
+    (home / "registry.json").write_text("{}", encoding="utf-8")
+    _as_before(home)
+    _move(home, monkeypatch, "copy")
+    with pytest.raises(ConfinementError):
+        confine_index_path(home / "chats" / "c1.json", _policy(home.parent, sender=key))
+
+
+def test_a_damaged_list_is_found_again(home, monkeypatch):
+    key = _key(["rag"])
+    _add("shared", home)
+    new = _move(home, monkeypatch)
+    assert _listed("shared", key) == {"note.txt"} and len(_kept(new)) == 2
+    for name in (models_folder.FILE, models_folder.FILE + ".bak"):
+        (new / name).write_text("{", encoding="utf-8")
+    places._learned.clear()
+    assert _listed("shared", key) == {"note.txt"} and _kept(new) == {str(home): "", str(new): ""}
+
+
+def test_a_linked_folder_whose_drive_is_away_stays_closed(home):
+    key = _key(["rag"])
+    drive = home.parent / "drive"
+    os.rename(home / "chats", drive)
+    _link_folder(home / "chats", drive)
+    _add("shared", drive)
+    assert _kept(home)[str(drive)] == "chats"
+    os.rename(drive, home.parent / "away")
+    places._learned.clear()
+    assert _found("shared", key) == set() and not Collection.is_there_for("shared", key)
+
+
+@pytest.mark.parametrize("when", ["read over it", "found later"])
+def test_another_way_to_the_data_folder_that_is_gone_stays_closed(home, when):
+    """A stand-in for the letter of a network drive, which a stored path keeps."""
+    key = _key(["rag"])
+    way = home.parent / "way"
+    _link_folder(way, home)
+    _add("shared", home)
+    folder = Collection("shared").dir
+    for name in ("meta.json", "chunks.jsonl"):
+        text = (folder / name).read_text(encoding="utf-8")
+        (folder / name).write_text(text.replace(json.dumps(str(home))[1:-1], json.dumps(str(way))[1:-1]), encoding="utf-8")
+    if when == "read over it":
+        places.note_ways([str(way / "chats" / "c1.json")])
+    else:
+        assert _listed("shared", key) == {"note.txt"}
+    assert _kept(home)[str(way)] == ""
+    os.rmdir(way) if sys.platform == "win32" else way.unlink()
+    assert _found("shared", key) == {"palladium"} and _listed("shared", key) == {"note.txt"}
+
+
+@pytest.mark.parametrize("what", ["there, the same chat", "gone, another chat", "gone, the same skill"])
+def test_other_documents_stay_open(home, monkeypatch, what):
+    """Also one in a folder that is named like one of LocaLM's."""
+    key = _key(["rag"])
+    papers = home.parent / "papers"
+    rel, text = {"there, the same chat": ("chats/c1.json", "Something about zirconium."),
+                 "gone, another chat": ("chats/c1.json", "A paper about zirconium"),
+                 "gone, the same skill": ("skills/s.md", "Something about ruthenium.")}[what]
+    for name, words in {"note.txt": "Something about palladium.", rel: text}.items():
+        (papers / name).parent.mkdir(parents=True, exist_ok=True)
+        (papers / name).write_text(words, encoding="utf-8")
+    _add("papers", papers)
+    new = _move(home, monkeypatch)
+    if what.startswith("gone"):
+        shutil.rmtree(papers)
+    assert _listed("papers", key) == {"note.txt", Path(rel).name}
+    assert str(papers) not in _kept(new)
+
+
+def test_a_key_keeps_its_own_after_the_data_folder_moved(home, monkeypatch):
+    media, setter, other = _key(["rag", "image"]), _key(["rag", "config:write"]), _key(["rag"])
+    given = _key(["rag"], rag_roots=[str(home / "skills")])
+    _galleries(home, a=media, b=setter)
+    _add("m", home, media)
+    _add("s", home, setter)
+    _add("all", home)
+    _move(home, monkeypatch)
+    assert _found("m", media) == {"palladium", "iridium"}
+    assert _found("s", setter) == {"palladium", "osmium", "rhodium"}
+    assert _found("m", other) == _found("s", other) == _found("m", setter) == {"palladium"}
+    assert _found("all", given) == {"palladium", "ruthenium"}, "what it was given lies at that place"
+
+
+def test_what_a_key_was_given_at_one_place_opens_nothing_at_another(home, monkeypatch):
+    old = _key(["rag"], rag_roots=[str(home / "skills")])
+    _add("before", home / "skills")
+    new = _move(home, monkeypatch, "copy")
+    today = _key(["rag"], rag_roots=[str(new / "skills")])
+    _add("after", new / "skills")
+    assert _found("before", old) == _found("after", today) == {"ruthenium"}
+    assert _found("after", old) == set() and _found("before", today) == set()
+    assert confine_index_path(home / "skills" / "s.md", _policy(home, sender=old, key_roots=[str(home / "skills")]))
+
+
+def test_a_place_is_known_by_its_text(home):
+    models_folder.add_places(home, {"D:\\Old\\Data": "", "E:\\Talks\\": "chats"})
+    for path, rel in {"D:\\Old\\Data\\chats\\C1.json": "chats/C1.json", "d:/old/DATA/Chats/C1.json": "chats/C1.json",
+                      "e:\\talks\\c1.json": "chats/c1.json", "D:\\Old\\Data2\\chats\\c1.json": None,
+                      "D:\\Old\\Data": None}.items():
+        assert models_folder.former_rel(path, home) == rel, path
+        assert LocalmFolders().hold(path) is (rel is not None), path
+    assert is_localm_file("D:/Old/Data/chats/c1.json") and not is_localm_file("D:/Old/Data/my own/c1.json")
+
+
+def test_settings_keys_and_collections_of_a_former_place_are_what_they_were(home):
+    gone = home.parent / "gone"
+    models_folder.add_places(home, {str(gone): ""})
+    assert is_own_secret(gone / "config.json") and is_own_secret(gone / "jobs" / "j.json")
+    assert not is_own_secret(gone / "chats" / "config.json")
+    assert only_for_owner(str(gone / "config.json"), {}, None) == "key"
+    assert in_index_dir(gone / "rag" / "kb" / "chunks.jsonl") and in_index_dir(gone / "rag")
+    assert not in_index_dir(gone / "chats")
+
+
+def test_a_copy_an_update_keeps_is_nobodys_own_at_a_former_place(home):
+    copy = home.parent / "gone" / "updates" / "data-before-1" / "skills"
+    models_folder.add_places(home, {str(home.parent / "gone"): ""})
+    given = _key(["rag"], rag_roots=[str(copy)])
+    assert leftout._own_localm({str(copy / "s.md"): {"by": given}}, given) == set()
+
+
+def test_the_places_do_not_count_as_an_answer_about_the_models_folder(home):
+    assert not models_folder.is_kept(home)
+    models_folder.add_places(home, {str(home): ""})
+    assert _kept(home) and not models_folder.is_kept(home)
+    models_folder.set_always(home, True)
+    assert models_folder.is_kept(home) and _kept(home) == {str(home): ""}
+
+
+def test_a_version_that_does_not_know_the_places_keeps_them(home, monkeypatch):
+    """Its read and write as in 0.3.8: a field it does not know is handed on."""
+    models_folder.add_places(home, {str(home): ""})
+    with monkeypatch.context() as m:
+        m.setattr(models_folder, "_read", lambda h: {
+            k: v for k, v in json.loads((h / models_folder.FILE).read_text(encoding="utf-8")).items()
+            if k not in ("notes", "off_list") or isinstance(v, dict)})
+        models_folder._change(home, lambda d: d.update(shared=False))
+    assert _kept(home) == {str(home): ""}
+
+
+def test_a_data_folder_that_cannot_be_written_closes_all_the_same(home, monkeypatch):
+    key = _key(["rag"])
+    _add("shared", home)
+    _as_before(home)
+    new = _move(home, monkeypatch)
+
+    def refused(*a, **k):
+        raise PermissionError(13, "Permission denied")
+    with monkeypatch.context() as m:
+        m.setattr(models_folder, "_change", refused)
+        assert _listed("shared", key) == {"note.txt"} and _found("shared", key) == {"palladium"}
+    assert not (new / models_folder.FILE).exists()
+
+
+def test_the_server_looks_for_the_places_after_its_start(home, monkeypatch):
+    from localm.plugins.builtin.rag import plug
+    _add("shared", home)
+    _as_before(home)
+    new = _move(home, monkeypatch)
+    started = []
+    host = type("Host", (), {"mount_router": lambda *a: None, "on_startup": lambda self, f: started.append(f)})()
+    monkeypatch.setattr(plug, "_host", None)
+    plug.register(host)
+    assert not (new / models_folder.FILE).exists() and len(started) == 1
+    started[0]()
+    for thread in [t for t in threading.enumerate() if t.name == "rag-places"]:
+        thread.join(30)
+    assert _kept(new) == {str(home): "", str(new): ""}
+
+
+def test_the_documents_are_gone_through_once(home, monkeypatch):
+    _add("shared", home)
+    places._learned.clear()
+    looked = []
+    monkeypatch.setattr(places, "_learn_from", lambda f, h: looked.append(f))
+    for _ in range(3):
+        _listed("shared", _key(["rag"]))
+    assert len(looked) == 1
+
+
+def test_no_bug_report_names_the_places(home, monkeypatch):
+    from localm import bugreport
+    models_folder.add_places(home, {"D:\\zz-old-place": ""})
+    made = bugreport.build_report("it does not start", context=bugreport.collect_diagnostics())
+    assert "zz-old-place" not in json.dumps(made, default=str)

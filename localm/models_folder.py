@@ -5,8 +5,9 @@ localm's own folder is ``<data>/models``. In a shared install it is
 ``<data>/models/localm``: one that was new when its ``models`` was a link or held files,
 or when its data folder held anything that is not localm's. ``models-folder.json`` in
 the data folder keeps that answer, the models taken off the list whose files stay, the
-choice "always do this for this folder", and notes of localm's own files, which tell them
-from others' when ``models`` became a link later.
+choice "always do this for this folder", notes of localm's own files, which tell them
+from others' when ``models`` became a link later, and where the data folder has been
+(:func:`former_rel`).
 
 Stdlib and :mod:`localm.storekit` only at module level: configuration imports it."""
 
@@ -120,6 +121,7 @@ def look_anew() -> None:
     are links lead to."""
     _is_folder.cache_clear()
     _linked_entries.cache_clear()
+    _places_in.cache_clear()
 
 
 def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:
@@ -155,16 +157,101 @@ def data_parts(path, home, top: Optional[os.stat_result] = None) -> tuple:
                 return (name, *Path(inner).parts) if inner else (name,)
         return ()
     first, *rest = Path(rel).parts if rel else ("",)
-    low = first.lower()
+    return (first.lower(), *rest) if is_kept_entry(first) else ()
+
+
+@functools.lru_cache(maxsize=4096)
+def is_kept_entry(name: str) -> bool:
+    """Whether *name* is a top-level entry of a data folder that localm or a plugin keeps there
+    (``data_parts``)."""
+    low = name.lower()
     stem, aside, _when = low.partition(".unreadable-")
-    kept = (is_data_entry(first) or is_data_entry(low) or low in _FILLED_BY_OTHERS
+    return (is_data_entry(name) or is_data_entry(low) or low in _FILLED_BY_OTHERS
             or bool(aside) and is_data_entry(stem))
-    return (low, *rest) if kept else ()
+
+
+def was_data_folder(folder: str) -> bool:
+    """Whether *folder* holds what only a data folder localm has used holds."""
+    return any(os.path.exists(os.path.join(folder, name)) for name in _USED)
+
+
+# ---------------------------------------------------------------- where it has been
+
+# Places that could not be written to the file, by data folder: known while this process runs.
+_unwritten: dict[str, dict] = {}
+
+
+def _of_windows(text: str) -> bool:
+    return os.name == "nt" or bool(re.match(r"[A-Za-z]:[\\/]|\\\\", text))
+
+
+def place_text(path) -> str:
+    """*path* as places are compared: for a Windows path, also on another system, with "/" and
+    in lower case. A folder has no "/" at its end."""
+    text = str(path)
+    return (text.replace("\\", "/").lower() if _of_windows(text) else text).rstrip("/")
+
+
+@functools.lru_cache(maxsize=8)
+def _places_in(home: str, _changed: tuple) -> dict:
+    return {place_text(p): inside for p, inside in ((_read(Path(home)) or {}).get("places") or {}).items()
+            if isinstance(inside, str) and place_text(p)}
+
+
+def places(home) -> dict:
+    """``{place_text: ""}`` of each path the data folder *home* has or had, and
+    ``{place_text: name}`` of each folder that its entry *name* is or was a link to."""
+    try:
+        st = os.stat(os.path.join(home, FILE))
+        changed = st.st_mtime_ns, st.st_size
+    except OSError:
+        changed = ()
+    return {**_places_in(str(home), changed), **_unwritten.get(str(home), {})}
+
+
+def add_places(home, found: dict) -> None:
+    """Keep *found* (``{path: inside}``, see ``places``) for the data folder *home*, those
+    that are not known yet. When they cannot be written they are known while localm runs,
+    which is logged."""
+    known = places(home)
+    new = {str(p): inside for p, inside in found.items() if place_text(p) and place_text(p) not in known}
+    if not new:
+        return
+    try:
+        _change(Path(home), lambda d: d.update(places={**d.get("places", {}), **new}))
+    except OSError as e:
+        _unwritten.setdefault(str(home), {}).update({place_text(p): inside for p, inside in new.items()})
+        logger.info("could not keep where the data folder has been: %s", e.strerror or type(e).__name__)
+
+
+def former_rel(path, home) -> Optional[str]:
+    """Where *path* lies in the data folder *home* by the text of ``places``, with "/", its
+    first part in lower case; None when it lies in none of them. For a path that ``below`` finds
+    in the data folder too."""
+    text, spelled = place_text(path), str(path)
+    for place, inside in places(home).items():
+        if text.startswith(place + "/"):
+            names = (spelled.replace("\\", "/") if _of_windows(spelled) else spelled).split("/")
+            rel = "/".join(names[place.count("/") + 1:])
+            first, slash, rest = (f"{inside}/{rel}" if inside else rel).partition("/")
+            return first.lower() + slash + rest
+    return None
+
+
+def former_parts(path, home) -> tuple:
+    """``data_parts`` of *path* by ``former_rel``."""
+    parts = tuple(p for p in (former_rel(path, home) or "").split("/") if p)
+    return parts if parts and is_kept_entry(parts[0]) else ()
 
 
 def data_folders(home) -> list:
     """The data folder *home*, and each folder that one of its entries is a link to."""
     return [home, *(target for _name, target in _linked_entries(str(home), _changed_at(home)))]
+
+
+def linked_folders(home) -> dict:
+    """``{path: name}`` of each folder that an entry of the data folder *home* is a link to."""
+    return {target: name for name, target in _linked_entries(str(home), _changed_at(home))}
 
 
 def _changed_at(folder) -> int:
@@ -357,7 +444,7 @@ def _read(home: Path) -> Optional[dict]:
         if state != READ_CURRENT or not isinstance(data, dict):
             return None
     return {k: v for k, v in data.items()
-            if k not in ("notes", "off_list") or isinstance(v, dict)}
+            if k not in ("notes", "off_list", "places") or isinstance(v, dict)}
 
 
 def _damaged(path: Path) -> bool:
@@ -371,8 +458,9 @@ def _damaged(path: Path) -> bool:
 
 
 def is_kept(home: Path) -> bool:
-    """Whether anything is kept for *home*, readable or not."""
-    return _read(home) != {}
+    """Whether anything but ``places`` is kept for *home*, readable or not."""
+    kept = _read(home)
+    return kept is None or bool(kept.keys() - {"places"})
 
 
 def _change(home: Path, change: Callable[[dict], object]) -> None:
