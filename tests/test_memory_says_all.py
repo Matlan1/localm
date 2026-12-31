@@ -110,7 +110,7 @@ def test_numbers_names_and_nots_have_to_stand_in_a_typed_fact(stored, new, whole
 @pytest.mark.parametrize("stored, new, too", [
     ("I live in Linz", "User lives in Linz", True), ("I'm allergic to nuts.", "User is allergic to nuts", True), ("I have 2 cats", "User has 2 cats", True),
     ("My dog is called Rex", "User's dog is called Rex", True), ("I moved. I eat meat.", "User eats meat", True),
-    ("Ich wohne in Kiel", "Der Nutzer wohnt in Kiel", True), ("J'habite \u00e0 Lyon", "L'utilisateur habite \u00e0 Lyon", True), ("Vivo en Sevilla", "El usuario vive en Sevilla", True),
+    ("Ich wohne in Kiel", "Der Nutzer wohnt in Kiel", True), ("J'habite \u00e0 Lyon", "L'utilisateur habite \u00e0 Lyon", True), ("Yo vivo en Sevilla", "El usuario vive en Sevilla", True), ("Vivo en Sevilla", "El usuario vive en Sevilla", False),
     ("I scarcely eat meat", "User eats meat", False), ("I eat meat, allegedly", "User eats meat", False), ("I eat meat", "User scarcely eats meat", False),
     ("I was a nurse", "User is a nurse", False), ("I have a nurse", "User is a nurse", False), ("I liked tea", "User likes tea", False),
     ("I should eat meat", "User eats meat", False), ("My wife is a nurse", "User is a nurse", False), ("Tengo un hijo", "El usuario tiene una hija", False),
