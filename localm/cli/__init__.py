@@ -12,10 +12,9 @@ The public surface:
   * the names tests import directly (``run``, ``serve``, ``doctor``, ``add``,
     ``plugin_setup``, ``_handle_command``, ``_ThinkPrinter``, ...), and
   * the names tests monkeypatch on this module (``console``, ``HOME_DIR``,
-    ``find_binary_dir``, ``add_local``, ``load_config``, ``sys``, ``click``,
-    ...). The call sites that consume a monkeypatched name resolve it from
-    this package at call time, so a patch on ``localm.cli.<name>`` reaches the
-    call site.
+    ``find_binary_dir``, ``add_local``, ``sys``, ``click``, ...). The call sites
+    that consume a monkeypatched name resolve it from this package at call time,
+    so a patch on ``localm.cli.<name>`` reaches the call site.
 """
 from .._venvguard import require_venv
 
@@ -54,7 +53,7 @@ import click  # noqa: F401,E402
 
 # Config + model-manager names on the package for test monkeypatch.
 from ..config import (  # noqa: F401
-    HOME_DIR, find_binary_dir, load_config, save_config,
+    HOME_DIR, find_binary_dir, save_config,
 )
 from ..model_manager import (  # noqa: F401
     add_local, get_model_info, list_models, pull_model,

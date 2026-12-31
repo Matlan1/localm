@@ -8,7 +8,8 @@ from typing import Any, Optional
 
 import click
 
-from ..config import (ConfigLockTimeout, HOME_DIR, MODELS_DIR, find_binary_dir, load_config,
+from .. import config as localm_config
+from ..config import (ConfigLockTimeout, HOME_DIR, MODELS_DIR, find_binary_dir,
                       registry_lock_busy, update_config)
 from ..model_manager import (
     list_models, MODEL_TYPES, pull_model, relocate_model,
@@ -241,7 +242,7 @@ def _spec_source_overriding(source):
     *source* (an explicit source takes precedence over the MTP toggle), else
     None."""
     from ..inference.backends.llamacpp._drafting import SPEC_SOURCES
-    value = str(load_config().get("spec_source") or "").strip().lower()
+    value = str(localm_config.load_config().get("spec_source") or "").strip().lower()
     return value if value in SPEC_SOURCES and value != source else None
 
 
@@ -603,7 +604,7 @@ def bench_spec(model, source, draft_model, gen_tokens, rounds, ctx, gpu_layers,
     draft_path = None
     if source == "draft":
         from ..inference.engine import resolve_spec_draft_model
-        cfg = load_config()
+        cfg = localm_config.load_config()
         draft_path = resolve_spec_draft_model(cfg, draft_model)
         draft_name = str(draft_model if draft_model is not None
                          else cfg.get("spec_draft_model") or "").strip()
@@ -1415,7 +1416,7 @@ def rm(models, yes, delete_file):
                 f"server), then try again.")
             sys.exit(1)
 
-    if not yes and load_config().get("confirm_remove", True):
+    if not yes and localm_config.load_config().get("confirm_remove", True):
         plan = plan_removal(names, delete, reg)
         if len(plan) == 1:
             question = (f"Remove '{names[0]}'? {plan[0].text()}." if plan[0].path
@@ -2262,7 +2263,7 @@ def info():
     """Show paths and current configuration."""
     from rich.markup import escape
 
-    cfg = load_config()
+    cfg = localm_config.load_config()
     binary_dir = find_binary_dir()
 
     # HOME_DIR is wherever LOCALM_HOME/config points and a config VALUE is
@@ -2723,7 +2724,7 @@ def gpus_cmd():
 
     for line in missing_cards.lines():
         console.print(f"[yellow]![/yellow]  {escape(line)}")
-    cfg = load_config()
+    cfg = localm_config.load_config()
     # main_gpu_index/gpu_split_indices are schema-validated to an int / list of
     # ints, so `configured`/`split` below are numeric and printed unescaped: an
     # int or a list of ints cannot start a "[...]" span with the letter, #, @ or

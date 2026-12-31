@@ -51,7 +51,7 @@ class TestPlumbing:
         f = tmp_path / "m.gguf"
         f.write_bytes(b"GGUF" + b"\0" * 64)
         cfg = dict(DEFAULT_CONFIG, moe_cache_mib=2048)
-        with patch.object(engine, "load_config", return_value=cfg):
+        with patch("localm.config.load_config", return_value=cfg):
             backend = engine.create_backend(str(f))
         assert backend._MOE_CACHE_BYTES == 2048 * MIB
 

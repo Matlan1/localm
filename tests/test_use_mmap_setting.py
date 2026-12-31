@@ -129,7 +129,7 @@ def test_create_backend_passes_the_setting(stored, expected):
 
     cfg = dict(DEFAULT_CONFIG)
     cfg["use_mmap"] = stored
-    with patch.object(engine_mod, "load_config", return_value=cfg), \
+    with patch("localm.config.load_config", return_value=cfg), \
          patch("localm.inference.backends.gguf.GgufBackend", _FakeBackend):
         engine_mod.create_backend("model.gguf")
     assert captured["use_mmap"] == expected

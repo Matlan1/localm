@@ -26,7 +26,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from localm import card_setup, discover, gpu_choice, scopes, selfcmd
-from localm.config import home_dir
+from localm import config as localm_config
 from localm.debuglog import logger
 from localm.executor import get_plugin_executor
 from localm.inference import http_server as hs
@@ -86,7 +86,7 @@ def after_start(app: FastAPI) -> None:
     """Start ComfyUI's own update when the setup that the restart finished has one. A
     failure is logged."""
     data = card_setup.read()
-    if not data.get("comfy") or data.get("now") or data.get("home") != str(home_dir()):
+    if not data.get("comfy") or data.get("now") or data.get("home") != str(localm_config.home_dir()):
         return
     try:
         card_setup.discard(last=data.get("last"))

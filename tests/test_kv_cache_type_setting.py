@@ -151,7 +151,7 @@ class TestPlumbing:
         f = tmp_path / "m.gguf"
         f.write_bytes(b"GGUF" + b"\0" * 64)
         cfg = dict(DEFAULT_CONFIG, kv_cache_type="q8_0")
-        with patch.object(engine, "load_config", return_value=cfg):
+        with patch("localm.config.load_config", return_value=cfg):
             backend = engine.create_backend(str(f))
         assert backend.kv_cache_type == "q8_0"
 
@@ -475,7 +475,7 @@ class TestSizing:
         f = _gguf(tmp_path / "m.gguf", _shape("llama", 32, 4096, 32, 8))
         for kind in ("q8_0", "f16"):
             cfg = dict(DEFAULT_CONFIG, kv_cache_type=kind)
-            with patch.object(engine, "load_config", return_value=cfg):
+            with patch("localm.config.load_config", return_value=cfg):
                 assert engine.Engine(str(f)).kv_cache_type == kind
 
     def test_estimate_vram_scales_the_header_figure(self):

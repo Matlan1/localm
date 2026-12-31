@@ -29,7 +29,6 @@ from ..config import (
     MODELS_DIR,
     REGISTRY_FILE,
     ensure_dirs,
-    load_config,
     load_registry,
     save_registry,
     update_registry,
@@ -183,7 +182,7 @@ from .pull import (
 
 __all__ = [
     # config re-exports
-    "HOME_DIR", "MODELS_DIR", "REGISTRY_FILE", "ensure_dirs", "load_config",
+    "HOME_DIR", "MODELS_DIR", "REGISTRY_FILE", "ensure_dirs",
     "load_registry", "save_registry", "update_registry",
     # shared
     "console", "PROGRESS_SENTINEL", "_import_status",

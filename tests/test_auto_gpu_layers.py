@@ -601,7 +601,7 @@ class TestVramOverheadConfigResolution:
         from localm.config import load_config as real_load_config
         base = real_load_config()
         monkeypatch.setattr(
-            "localm.inference.engine.load_config",
+            "localm.config.load_config",
             lambda: {**base, "vram_overhead_mb": "bogus"})
         backend = create_backend(str(model))
         from localm.vram import VRAM_OVERHEAD_BYTES

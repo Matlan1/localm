@@ -179,7 +179,7 @@ def test_an_embed_that_has_to_reload_the_model_keeps_and_clears_its_notice():
 
 
 def test_a_chat_that_has_to_reload_the_model_keeps_and_clears_its_notice(monkeypatch):
-    monkeypatch.setattr("localm.inference.engine.load_config", lambda: {
+    monkeypatch.setattr("localm.config.load_config", lambda: {
         "max_tokens": 512, "temperature": 0.7, "top_p": 0.9, "top_k": 40, "repeat_penalty": 1.1})
     backend = _ReloadingBackend(RuntimeError("no memory for it"))
     engine = _bare_engine(backend)
