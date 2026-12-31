@@ -53,6 +53,10 @@ def test_the_pieces_join_to_the_text(text):
     assert "".join(cut_marks(text, [])) == text
 
 
+def test_a_word_is_cut_before_its_name():
+    assert cut_marks("a <think>b</think>", ["<think>", "</think>"]) == ["a <", "think>b</", "think>"]
+
+
 def test_a_tool_result_marks_the_file_and_not_its_own_frame():
     block = ToolResult.success(LINES).to_xml("read_file")
     assert str(block) == f'<tool_result name="read_file" status="ok">\n{LINES}\n</tool_result>'

@@ -213,23 +213,29 @@ def whole_marks(template: Optional[str], encode: Callable[[str], list[int]],
     found = []
     for mark in dict.fromkeys([*_KNOWN_MARKS, *_MARK_RE.findall(template or "")]):
         if len(encode(mark)) == 1:
-            parts = [encode(mark[:1]), encode(mark[1:])]
+            cut = _cut_of(mark)
+            parts = [encode(mark[:cut]), encode(mark[cut:])]
             ids = [*parts[0], *parts[1]]
             if all(parts) and decode(ids) == mark:
                 found.append(mark)
     return tuple(found)
 
 
+def _cut_of(mark: str) -> int:
+    """How many characters of *mark* stand before its name: 2 for ``</think>``."""
+    return max(1, len(mark) - len(mark.lstrip("<[|/")))
+
+
 def cut_marks(text: str, marks: Iterable[str]) -> list[str]:
-    """*text* in pieces that join to it, cut behind the first character of each of
-    *marks* in it."""
+    """*text* in pieces that join to it, cut before the name of each of *marks* in it."""
     words = sorted(marks, key=len, reverse=True)
     if not words:
         return [text]
     pieces, at = [], 0
     for m in re.finditer("|".join(map(re.escape, words)), text):
-        pieces.append(text[at:m.start() + 1])
-        at = m.start() + 1
+        cut = m.start() + _cut_of(m[0])
+        pieces.append(text[at:cut])
+        at = cut
     return [*pieces, text[at:]]
 
 
