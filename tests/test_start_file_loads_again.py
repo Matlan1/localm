@@ -89,6 +89,13 @@ def test_a_start_file_replaced_by_a_listed_model_answers_again(server):
     assert hs._model_file_size("loose") == 10
 
 
+def test_a_restart_is_told_the_file_of_a_start_model_that_was_replaced(server):
+    _client, _registry, loose = server
+    hs._switch_detach_victim("loose", hs._engines["loose"], activate=False)
+    assert json.loads(hs.model_for_restart()) | {"by": ""} == {
+        "model": str(loose), "loaded": False, "ended": False, "by": ""}
+
+
 def test_a_start_file_that_is_gone_is_not_found(server):
     client, _registry, loose = server
     hs._switch_detach_victim("loose", hs._engines["loose"], activate=True)
@@ -123,6 +130,7 @@ def test_an_engine_built_anew_has_the_same_file_name_and_arguments(monkeypatch):
                         lambda path, **kw: seen.append((path, kw)) or FakeEngine("backend"))
     engine = Engine("C:/models/x.gguf", n_ctx=2048, n_gpu_layers=3, device="cpu",
                     mmproj_path="eyes.gguf", display_name="mine")
+    engine._backend_args["vram_margin"] = 512      # as a reload keeps what it learned
     again = engine.anew()
     assert again is not engine and again.display_name == "mine" and again.model_path == engine.model_path
     assert json.dumps(seen[0]) == json.dumps(seen[1]) and seen[1][1]["n_ctx"] == 2048

@@ -7108,7 +7108,7 @@ def model_for_restart(*, failing: bool = False) -> str:
     loaded = bool(name) and not ended
     name = name or _last_active_model_name or _default_model_name or ""
     if name and name not in registry:
-        path = getattr(_engines.get(name), "model_path", None)
+        path = getattr(_engines.get(name) or _start_file_of(name), "model_path", None)
         name = os.path.abspath(path) if path else name
     return json.dumps({"model": name, "loaded": loaded, "ended": ended, "by": _version.AT_START})
 
