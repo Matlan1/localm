@@ -317,6 +317,34 @@ def test_a_key_is_told_of_its_own_file_that_is_gone(home):
     assert "a.png.json" in said and "c1.json" not in said
 
 
+def test_a_key_is_told_of_its_own_new_file_that_could_not_be_read(home):
+    from localm.plugins.builtin.jobs.runner import _format_rag_result
+    media, other = _key(["rag", "image"]), _key(["rag", "image"])
+    _galleries(home, a=media, empty=media, theirs=other)
+    collection, _ = _add("m", home, media)
+    for name in ("empty", "theirs"):
+        (home / "gui_images" / f"{name}.png.json").write_text("", encoding="utf-8")
+    result = collection.resync(policy=_policy(home, sender=media), sender=media)
+    said = _format_rag_result("m", result, [], embedded=False, had_vectors=False)
+    assert "empty.png.json" in said and "theirs" not in said
+
+
+def test_the_terminal_keeps_whose_a_file_is(home):
+    from click.testing import CliRunner
+
+    from localm.cli import main
+    media = _key(["rag", "image"])
+    _galleries(home, a=media)
+    _add("m", home, media)
+    (home / "gui_images" / "a.png.json").write_text("Something about iridium, changed.", encoding="utf-8")
+    set_data_file_owners(None)
+    ran = CliRunner().invoke(main, ["rag", "resync", "m"])
+    assert ran.exit_code == 0 and "1 updated" in ran.output, ran.output
+    (home / "gui_images" / "a.png.json").unlink()
+    _galleries(home)
+    assert _found("m", media) == {"palladium", "iridium"}
+
+
 def test_a_removed_one_is_not_kept_as_a_file_with_credentials(home):
     collection, _ = _add("shared", home)
     path = next(d["path"] for d in collection.detail()["docs"] if d["path"].endswith("c1.json"))

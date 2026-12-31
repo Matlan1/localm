@@ -62,7 +62,7 @@ def owned_parts(path, top: Optional[os.stat_result] = None) -> tuple:
     return () if in_data_copy("/".join(parts)) else parts
 
 
-def _is_senders_own(path, policy: dict) -> bool:
+def is_senders_own(path, policy: dict) -> bool:
     """Whether the localm file *path* (``is_localm_file``) is one of the key of *policy* now:
     in what it may use (``DataFileOwners.reaches``) or made by it."""
     sender, owners = policy.get("sender"), policy.get("owners")
@@ -141,7 +141,7 @@ def indexing_policy(cfg: Optional[dict] = None,
 
     *owner* marks the caller as the owner (``caller_is_operator``), who may name
     a key or password file; for any other caller such a file is refused, and so is one
-    localm wrote for itself, unless it is that of the key *sender* (``_is_senders_own``).
+    localm wrote for itself, unless it is that of the key *sender* (``is_senders_own``).
     """
     from localm.models_folder import data_file_owners
     own = {"sender": sender, "owners": data_file_owners()} if sender else {}
@@ -278,7 +278,7 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
 
     What localm wrote for itself, in its data directory (LOCALM_HOME) or for an update
     (``is_localm_file``), is refused to every caller but the owner, with
-    ``reason='secret_file'``, unless it is the caller's own (``_is_senders_own``).
+    ``reason='secret_file'``, unless it is the caller's own (``is_senders_own``).
 
     With a *policy* (the HTTP API passes ``indexing_policy()``):
       - ``whitelist``: *p* must be within your home folder, the working directory,
@@ -320,7 +320,7 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
             f"Only the owner can index the folder of the collections: {p}",
             path=rp, reason="index_dir")
     if (not by_owner(policy) and not rp.is_dir() and is_localm_file(rp)
-            and not _is_senders_own(rp, policy)):
+            and not is_senders_own(rp, policy)):
         raise ConfinementError(
             f"{rp.name} was not added: only the owner can add files that LocaLM "
             f"keeps for itself.",

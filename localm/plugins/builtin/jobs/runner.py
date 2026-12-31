@@ -899,9 +899,12 @@ def _run_rag(job: Job) -> str:
 
     Privacy: a collection is explicit user data and is written in every session
     mode; this path adds no session trace of its own."""
+    from localm import models_folder
+    from localm.media import gallery
     from localm.rag import Collection, CollectionLockedError, NotThere
     from localm.rag.store import indexing_policy, may_use
 
+    models_folder.set_data_file_owners(gallery.DataFileOwners)
     name = (job.collection or "").strip()
     if not name:
         raise JobError("This rag job has no collection. Remove it and add it again with one.")

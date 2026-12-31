@@ -273,6 +273,9 @@ def rag_group():
     from the terminal. Retrieval is BM25 (always available offline);
     pass --embed, or index from the GUI, to blend in embeddings. PDF parsing is built in (pypdf).
     """
+    from .. import models_folder
+    from ..media import gallery
+    models_folder.set_data_file_owners(gallery.DataFileOwners)
 
 
 
