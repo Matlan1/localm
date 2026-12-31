@@ -898,14 +898,16 @@ def _session_for(url: str, *, search_backend: bool = False,
 
     *search_backend*: see :func:`check_url`. It permits a private address only
     when *url* is on the configured ``net_search_url`` origin. With *ipv4_only*
-    no IPv6 address is dialled."""
+    no IPv6 address is dialled but one under ``64:ff9b::/96``, which leads to an
+    IPv4 server."""
     from localm import netpin
     parsed = urllib.parse.urlparse(url)
     exempt = search_backend and is_search_backend_origin(url, _config())
     host = _canonical_host(parsed.hostname or "")
     ips = _resolve_pinned_all(host, search_backend=True) if exempt else _resolve_pinned_all(host)
     if ipv4_only:
-        ips = [ip for ip in ips if ":" not in ip]
+        ips = [ip for ip in ips
+               if ":" not in ip or ipaddress.ip_address(ip) in _NAT64_WELL_KNOWN_NET]
     if not ips:
         raise UnresolvableHost(
             f"Could not resolve '{parsed.hostname}' to an address; refusing the "
