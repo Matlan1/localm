@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -153,7 +154,8 @@ _GEMS = {"rubocop": "rubocop", "standardrb": "standard"}
 
 def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Optional[list[str]]:
     """What starts the linter *program* of PHP or Ruby in *cwd*: from the packages of the project, a gem the Gemfile does not name
-    from those installed for ruby. None when it is not there, as far as that shows without a start."""
+    from those installed for ruby. None when it is not there, as far as that shows without a start. On Windows RuboCop asks for
+    the line ends of Windows by itself: that rule is left out unless the settings of the project name it."""
     gem = _GEMS.get(program)
     try:
         exe = _exe(cwd, ctx, "ruby" if gem else "php", "")
@@ -163,7 +165,8 @@ def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Opt
     if not gem:
         return [exe, found] if found else None
     named = any(re.search(rf"(?<![\w-]){gem}(?![\w-])", _read(cwd / name)) for name in (*_GEMFILES, "Gemfile.lock", "gems.locked"))
-    return [exe, _START, gem, program] if named else [exe, "-S", program]
+    own = any("Layout/EndOfLine" in _read(cwd / name) for name in (".rubocop.yml", ".standard.yml"))
+    return [*([exe, _START, gem, program] if named else [exe, "-S", program]), *(["--except", "Layout/EndOfLine"] if sys.platform == "win32" and not own else [])]
 
 
 # How the settings of a linter of PHP name the files and folders it looks at.

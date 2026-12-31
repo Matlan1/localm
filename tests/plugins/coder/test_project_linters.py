@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
-from localm.plugins.coder import languages, predone_checks, project_checks
+from localm.plugins.coder import languages, php_ruby, predone_checks, project_checks
 from localm.plugins.coder.agent.persistence import with_both
 from localm.plugins.coder.failure_report import FixRounds
 from localm.plugins.coder.hook_trust import config_key
@@ -258,6 +258,7 @@ def test_a_project_without_its_settings_does_not_start_it(bench, name):
     assert bench.lint(file).state == "unavailable" and not bench.started and not bench.probed
 
 
+_LINE_ENDS = "--except Layout/EndOfLine " if sys.platform == "win32" else ""
 # What is started, behind the program: it only checks, and it downloads nothing.
 _STARTED = {
     "ruff": "ruff check --no-cache --no-fix --no-fix-only --output-format=concise bad.py", "flake8": "python3 -m flake8 --output-file= --format=default --benchmark bad.py",
@@ -277,7 +278,7 @@ _STARTED = {
     "phpstan": "php vendor/bin/phpstan analyse --no-progress --error-format=raw --memory-limit=-1 src/A.php", "psalm": "php vendor/bin/psalm --no-progress --no-cache src/A.php",
     "php-cs-fixer": "php vendor/bin/php-cs-fixer fix --dry-run --path-mode=intersection --using-cache=no src/A.php",
     "phpcs": "php vendor/bin/phpcs -q --no-cache --report=emacs src/A.php", "pint": "php vendor/bin/pint --test src/A.php",
-    "rubocop": "ruby -S rubocop --force-exclusion --cache false --format emacs --format simple lib/a.rb", "standardrb": "ruby -S standardrb --no-fix --force-exclusion --format emacs --format simple lib/a.rb",
+    "rubocop": f"ruby -S rubocop {_LINE_ENDS}--force-exclusion --cache false --format emacs --format simple lib/a.rb", "standardrb": f"ruby -S standardrb {_LINE_ENDS}--no-fix --force-exclusion --format emacs --format simple lib/a.rb",
     "clang-tidy": "clang-tidy --quiet -p BUILD bad.c", "black": "python3 -m black -q - --stdin-filename src/a.py", "prettier": "prettier --stdin-filepath src/a.js",
     "biome format": "biome format --stdin-file-path=src/a.js", "rustfmt": "rustfmt --edition 2015 --emit stdout", "clang-format": "clang-format --assume-filename=src/a.c",
 }
@@ -1470,6 +1471,14 @@ def test_a_linter_of_the_gemfile_starts_with_its_gems(bench, files, start):
     bench.lint(file)
     argv = bench.started[0][0]
     assert [word.replace(str(_GUARD.with_name("bundled.rb")), "START") for word in argv[1:len(start) + 1]] == start
+
+
+@pytest.mark.parametrize("platform, settings, left_out", [("win32", "", True), ("win32", "Layout/EndOfLine:\n  EnforcedStyle: lf\n", False), ("linux", "", False)])
+def test_the_line_ends_of_this_computer_are_no_rule_of_the_project(tmp_path, monkeypatch, platform, settings, left_out):
+    monkeypatch.setattr(php_ruby, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(php_ruby, "_which", lambda name, cwd: f"/bin/{name}")
+    (tmp_path / ".rubocop.yml").write_text(settings)
+    assert php_ruby.linter_start(tmp_path, None, "rubocop") == ["/bin/ruby", "-S", "rubocop", *(["--except", "Layout/EndOfLine"] if left_out else [])]
 
 
 @pytest.mark.parametrize("options", ["--autocorrect", "-A\n", "--format progress --out x.txt", "--auto-correct-all", "--server"])
