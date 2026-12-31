@@ -3859,8 +3859,8 @@ ws     ::= [ \t\n\r]*
             content = "".join([*parts, self._shortened(content[at:])])
         self._add_assistant(content)
 
-    @staticmethod
-    def _shortened(text: str) -> str:
+    def _shortened(self, text: str) -> str:
+        """*text*, of one longer than ``_KEPT_OF_REPEATING_CHARS`` its start and its end."""
         return _excerpt(text, _KEPT_OF_REPEATING_CHARS, True)
 
     # True while a pre-done gate adds its findings to the feedback an earlier

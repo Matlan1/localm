@@ -184,11 +184,12 @@ def test_whole_calls_stand_as_written_in_a_long_reply_that_is_shortened(tmp_path
 
 def test_thinking_ended_by_a_lone_mark_is_not_kept_with_a_long_reply(tmp_path):
     way = " ".join(f"line {n} of it" for n in range(2000))
-    backend = _localm("I think it over. " * 300 + "</think>\n\nI count. " + way + ROUND * 200,
-                      "It adds two numbers.")
+    thought = " ".join(f"thought {n}." for n in range(500))
+    backend = _localm(thought + "</think>\n\nI count. " + way + ROUND * 200, "It adds two numbers.")
     agent, _said, _events = _run(tmp_path, backend)
-    kept = [t for t in _texts(agent, "assistant") if "line 1 of it" in t]
-    assert len(kept) == 1 and kept[0].startswith("I count.") and len(kept[0]) < 8100
+    kept = _texts(agent, "assistant")
+    assert [t[:8] for t in kept] == ["I count.", "It adds "], [(len(t), t[:80]) for t in kept]
+    assert "line 1 of it" in kept[0] and len(kept[0]) < 8100
 
 
 def test_thinking_in_other_marks_is_asked_again_without_thinking(tmp_path):
