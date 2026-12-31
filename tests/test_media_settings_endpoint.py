@@ -51,6 +51,15 @@ def test_media_schema_admin_only_fields_hidden_for_non_owner():
     assert "delete_outputs" in scoped_fields, "an ordinary field stays visible"
 
 
+@pytest.mark.parametrize("kind, args", [
+    (ss.MediaField, ("x", ("x",), "", ss.Widget.TEXT, "X")),
+    (ss.TtsField, ("x", ss.Widget.TEXT, "X")),
+])
+def test_a_field_has_to_state_who_may_change_it(kind, args):
+    with pytest.raises(TypeError, match="admin_only"):
+        kind(*args)
+
+
 def test_media_admin_only_fields_is_the_single_source_of_truth():
     # workdir is admin_only too: the per-plugin value wins over the global
     # comfy_workdir, and with a blank launch_cmd the launcher is auto-discovered

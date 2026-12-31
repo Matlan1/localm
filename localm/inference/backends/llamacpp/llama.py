@@ -1720,6 +1720,15 @@ class PrefillStopped(Exception):
     :meth:`LlamaCpp.stopping_decodes` asked it to."""
 
 
+def _draft_layers_usable(model_path) -> bool:
+    """False when the header of *model_path* declares draft layers the llama.cpp build in use
+    has no MTP graph for (``_api.has_mtp_graph``)."""
+    from pathlib import Path
+    from localm.model_manager.gguf import gguf_nextn_predict_layers
+    arch, layers = gguf_nextn_predict_layers(Path(model_path))
+    return layers < 1 or bool(api.has_mtp_graph(arch, layers))
+
+
 class LlamaCpp:
     """
     In-process GGUF inference backed by the native llama.dll.
@@ -1951,7 +1960,7 @@ class LlamaCpp:
         mp = api.llama_model_default_params()
         mp.n_gpu_layers = n_gpu_layers
         if hasattr(mp, "load_mtp") and self._mtp_enabled:
-            mp.load_mtp = True
+            mp.load_mtp = _draft_layers_usable(model_path)
         # no_host keeps weights held in system RAM out of the GPU backend's
         # pinned host buffer; unset (False) is llama.cpp's default, pinned.
         if no_host:
