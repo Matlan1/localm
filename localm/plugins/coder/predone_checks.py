@@ -30,7 +30,7 @@ from xml.etree import ElementTree
 from localm.config import coder_command_mark, user_command_env
 from localm.jsonreply import loads
 
-from . import languages, run_baseline
+from . import languages, php_ruby, run_baseline
 from .data_guard import near_path
 from .languages.getting import comes_from
 from .own_run import NOT_FETCHED, _fetches, _missing_sdks, sdks_to_download, telling_line
@@ -263,8 +263,7 @@ def _start_of(cwd: Path, linter: languages.Linter) -> Optional[list[str]]:
     if start in ("gradle", "maven"):
         return offline_build(cwd, start)
     if start in ("vendor", "gem"):
-        from .php_ruby import linter_start
-        return linter_start(cwd, context, program)
+        return php_ruby.linter_start(cwd, context, program)
     if start == "python" or start == "ruff" and not find_ruff():
         return [find_any_python(cwd).python or "", "-m", program]
     if start == "node":
@@ -492,7 +491,7 @@ def _run(cwd: Path, linter: languages.Linter, argv: list[str], cancel, may_start
 
 def _why(text: str) -> str:
     """What the output *text* of a linter that named no problem says about itself, in one line."""
-    line = telling_line(text)
+    line = re.sub(r" {2,}", " ", telling_line(text))
     return f"it would have to download something first ({line})" if NOT_FETCHED.search(text) else line
 
 
@@ -876,6 +875,10 @@ def run_lint(cwd: Path, files: list[str],
     for name in linters:
         linter, stopped = _BY_NAME[name], False
         mine = sorted({Path(f).as_posix() for f in (files if only is None else only[name]) if _concerns(cwd, linter, f)})
+        if linter.start == "vendor" and (out := [file for file in mine if php_ruby.left_out(cwd, name, file)]):
+            mine = [file for file in mine if file not in out]
+            why = "the settings of the project leave it out"
+            run.notes.append(Said(f"{name} did not check {', '.join(out)}: {why}", code="lint_skipped", name=name, files=", ".join(out), why=why))
         if not mine or compiled and linter.compiles == "build":
             continue
         if name in watch.barred:

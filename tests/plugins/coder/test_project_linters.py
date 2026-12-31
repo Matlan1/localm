@@ -114,14 +114,14 @@ _CASES = {
                 "src/A.php: Method App\\A::add() should return", "Unexpected item 'parameters \u203a nothing'"),
     "psalm": ({"psalm.xml": "", **_VENDOR}, "src/A.php", (2, "\nERROR: UndefinedVariable - src/A.php:8:24 - Cannot find referenced variable $missing (see https://psalm.dev/024)\n      return $a + $missing;\n\n\n1 errors found\n"),
               (0, "\n       No errors found!\n\nChecks took 0.77 seconds\n"), (1, "Psalm has detected issues in your platform:\n\nPsalm requires a PHP version \">= 8.3.16\". You are running 8.3.6.\n"),
-              "src/A.php: UndefinedVariable Cannot find referenced variable $missing", "it needs a newer PHP than the one that is installed"),
+              "src/A.php: UndefinedVariable Cannot find referenced variable $missing", "Psalm requires a PHP version \">= 8.3.16\""),
     "php-cs-fixer": ({".php-cs-fixer.dist.php": "", **_VENDOR}, "src/A.php", (8, "PHP CS Fixer 3.95.33\n   1) src/A.php\n\nFound 1 of 1 files that can be fixed in 0.006 seconds, 16.00 MB memory used\n"),
                      (0, "PHP CS Fixer 3.95.33\n\nFound 0 of 1 files that can be fixed in 0.000 seconds, 16.00 MB memory used\n"),
                      (4, "Found 0 of 1 files that can be fixed in 0.000 seconds\n\nFiles that were not fixed due to errors reported during linting before fixing:\n   1) ROOT/src/A.php\n"),
                      "src/A.php: has format problems", "Files that were not fixed due to errors"),
     "phpcs": ({"phpcs.xml.dist": "", **_VENDOR}, "src/A.php", (2, "ROOT/src/A.php:4:13: error - Opening brace of a class must be on the line after the definition\n"), (0, ""),
               (3, "ERROR: Ruleset ROOT/phpcs.xml.dist is not valid\n- On line 1, column 10: Premature end\n"), "src/A.php: error - Opening brace of a class", "ERROR: Ruleset ROOT/phpcs.xml.dist is not valid"),
-    "pint": ({"pint.json": "{}", **_VENDOR}, "src/A.php", (1, "\n  \u2a2f\n\n  \u2500\u2500 PSR 12\n    FAIL   ....... 1 file, 1 style issue\n  \u2a2f src/A.php class_definition, spaces_inside_parentheses  \n"),
+    "pint": ({"pint.json": "{}", **_VENDOR}, "src/A.php", (1, "\n  \u2a2f\n\n  \u2500\u2500 PSR 12\n    FAIL   ....... 1 file, 1 style issue\n  \u2a2f src/A.php       class_definition, spaces_inside_parentheses  \n"),
              (0, "\n  .\n\n  \u2500\u2500 PSR 12\n    PASS   ....... 1 file\n"), (1, "\n  !\n\n    FAIL   ....... 1 file, 1 error\n  ! src/A.php Parse error: syntax error, unexpected token\n"),
              "src/A.php: class_definition, spaces_inside_parentheses", "Parse error: syntax error"),
     "rubocop": ({".rubocop.yml": ""}, "lib/a.rb", (1, "ROOT/lib/a.rb:3:5: W: [Correctable] Lint/UselessAssignment: Useless assignment to variable - `x`.\n== lib/a.rb ==\nW:  3:  5: [Correctable] Lint/UselessAssignment: Useless\n\n1 file inspected, 1 offense detected\n"),
@@ -277,7 +277,7 @@ _STARTED = {
     "phpstan": "php vendor/bin/phpstan analyse --no-progress --error-format=raw --memory-limit=-1 src/A.php", "psalm": "php vendor/bin/psalm --no-progress --no-cache src/A.php",
     "php-cs-fixer": "php vendor/bin/php-cs-fixer fix --dry-run --path-mode=intersection --using-cache=no src/A.php",
     "phpcs": "php vendor/bin/phpcs -q --no-cache --report=emacs src/A.php", "pint": "php vendor/bin/pint --test src/A.php",
-    "rubocop": "ruby -S rubocop --force-exclusion --cache false --format emacs --format simple lib/a.rb", "standardrb": "ruby -S standardrb --no-fix --format emacs --format simple lib/a.rb",
+    "rubocop": "ruby -S rubocop --force-exclusion --cache false --format emacs --format simple lib/a.rb", "standardrb": "ruby -S standardrb --no-fix --force-exclusion --format emacs --format simple lib/a.rb",
     "clang-tidy": "clang-tidy --quiet -p BUILD bad.c", "black": "python3 -m black -q - --stdin-filename src/a.py", "prettier": "prettier --stdin-filepath src/a.js",
     "biome format": "biome format --stdin-file-path=src/a.js", "rustfmt": "rustfmt --edition 2015 --emit stdout", "clang-format": "clang-format --assume-filename=src/a.c",
 }
@@ -1493,6 +1493,33 @@ def test_a_file_the_settings_leave_out_is_not_clean(bench, name, text):
     bench.says(0, text)
     run = bench.lint(file)
     assert run.state == "unavailable" and "it looked at 0 of 1 files" in run.notes[0]
+
+
+@pytest.mark.parametrize("name, settings, inside", [
+    ("phpstan", "parameters:\n    level: 5\n    paths:\n        - src/\n        - other/One.php\n    tmpDir: x\n", False), ("phpstan", "parameters:\n  paths: [src, 'other']\n", True),
+    ("phpstan", "parameters:\n  paths:\n    - %currentWorkingDirectory%/other\n", True), ("phpstan", "parameters:\n  level: 5\n", True), ("phpstan", "parameters:\n  paths:\n    - .\n", True),
+    ("phpcs", "<ruleset><file>src</file><file>./app/</file></ruleset>", False), ("phpcs", "<ruleset><file>.</file></ruleset>", True), ("phpcs", "<ruleset/>", True),
+    ("psalm", '<psalm><projectFiles><directory name="src"/><ignoreFiles><directory name="other"/></ignoreFiles></projectFiles></psalm>', False),
+    ("psalm", '<psalm><projectFiles><directory name="src"/><file name="other/A.php"/></projectFiles></psalm>', True),
+    ("pint", '{"exclude": ["other"]}', False), ("pint", '{"notName": ["A.*"]}', False), ("pint", '{"notPath": ["other/A.php"]}', False), ("pint", '{"exclude": ["build"], "preset": "psr12"}', True), ("pint", "{", True)])
+def test_a_file_outside_of_what_the_settings_name_is_left_out(bench, name, settings, inside):
+    _case(bench, name, 1)
+    bench.write({next(iter(_CASES[name][0])): settings, "other/A.php": "x\n"})
+    run = bench.lint("other/A.php")
+    assert bool(bench.started) is inside and (inside or run.notes == [f"{name} did not check other/A.php: the settings of the project leave it out"])
+
+
+def test_the_files_the_settings_name_are_still_checked(bench):
+    _case(bench, "phpcs", 1)
+    bench.write({"phpcs.xml.dist": "<ruleset><file>src</file></ruleset>", "other/A.php": "x\n"})
+    bench.lint("other/A.php", "src/A.php")
+    assert [argv[-1] for argv, *_ in bench.started] == ["src/A.php"]
+
+
+def test_php_cs_fixer_gets_one_file_at_a_time(bench):
+    _case(bench, "php-cs-fixer", 1)
+    bench.write({"src/B.php": "x\n"})
+    assert bench.lint("src/A.php", "src/B.php").state == "clean" and [argv[-1] for argv, *_ in bench.started] == ["src/A.php", "src/B.php"]
 
 
 def test_the_lock_file_is_put_back_after_a_linter(bench):

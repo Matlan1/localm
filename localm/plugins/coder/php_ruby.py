@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from . import languages
 from .data_guard import local_path, walk_near
@@ -163,6 +164,36 @@ def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Opt
         return [exe, found] if found else None
     named = any(re.search(rf"(?<![\w-]){gem}(?![\w-])", _read(cwd / name)) for name in (*_GEMFILES, "Gemfile.lock", "gems.locked"))
     return [exe, _START, gem, program] if named else [exe, "-S", program]
+
+
+# How the settings of a linter of PHP name the files and folders it looks at.
+_LOOKS_AT = {"phpstan": (r"^[ \t]*paths:[ \t]*\[([^\]]*)\]", r"^[ \t]*paths:[ \t]*\n((?:[ \t]*-[^\n]*\n?)+)"), "phpcs": (r"<file>\s*([^<\s][^<]*)",),
+             "psalm": (r"<projectFiles\b[^>]*>((?:(?!<ignoreFiles|</projectFiles>)[\s\S])*)",)}
+
+
+def left_out(cwd: Path, program: str, file: str) -> bool:
+    """Whether the settings of the linter *program* of PHP in *cwd* leave the *file* out: they name what it looks at and not
+    this file, or Pint's settings exclude it."""
+    linter = next(one for one in languages.LINTERS if one.name == program)
+    text = next(filter(None, (_read(cwd / name) for name in linter.files)), "")
+
+    def among(places: Iterable[str]) -> bool:
+        named = [re.sub(r"^(?:%\w+%/|\./)|/+$", "", place.strip(" \t\r'\"")).replace("\\", "/") for place in places]
+        return any(place in ("", ".") or fnmatch(file, place) or fnmatch(file, f"{place}/*") for place in named)
+
+    if program == "pint":
+        try:
+            settings = json.loads(text)
+        except (ValueError, RecursionError):
+            return False
+        lists = {key: [str(one) for one in value] for key, value in settings.items() if isinstance(value, list)} if isinstance(settings, dict) else {}
+        return among(lists.get("exclude", ())) or among(lists.get("notPath", ())) or any(fnmatch(Path(file).name, name) for name in lists.get("notName", ()))
+    found = [held for pattern in _LOOKS_AT.get(program, ()) for held in re.findall(pattern, text, re.M)]
+    if program == "phpstan":
+        found = [re.sub(r"^\s*-", "", part) for held in found for part in re.split(r"[,\n]", held) if part.strip()]
+    elif program == "psalm":
+        found = [place for held in found for place in re.findall(r"\bname=[\"']([^\"']+)", held)]
+    return bool(found) and not among(found)
 
 
 PLANS: dict[str, Callable] = {"pest": php_plan, "phpunit": php_plan, "composer": php_plan, "rspec": ruby_plan, "minitest": ruby_plan}
