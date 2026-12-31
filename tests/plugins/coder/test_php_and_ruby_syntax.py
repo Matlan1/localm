@@ -80,7 +80,7 @@ def test_ruby_gets_no_options_from_the_text(program, text, given):
 
 
 @pytest.mark.skipif(not shutil.which("ruby"), reason="needs ruby")
-@pytest.mark.parametrize("text", ["#!ruby -IFOLDER -Ezzz\nputs 1\n", "#!/bin/sh\necho 1\n#!/usr/bin/env -S ruby -IFOLDER --encoding=zzz\nputs 1\n", "#!ruby\r -IFOLDER -Ezzz\nputs 1\n"])
+@pytest.mark.parametrize("text", ["#!ruby -IFOLDER -E:zzz\nputs 1\n", "#!/bin/sh\necho 1\n#!/usr/bin/env -S ruby -IFOLDER -E:zzz\nputs 1\n", "#!ruby\r -IFOLDER -E:zzz\nputs 1\n"])
 def test_the_real_ruby_runs_no_file_that_the_text_names(tmp_path, text):
     (tmp_path / "enc").mkdir()
     (tmp_path / "enc/zzz.so.rb").write_text(f"File.write({json.dumps((tmp_path / 'ran').as_posix())}, 'x')\n", encoding="utf-8")
