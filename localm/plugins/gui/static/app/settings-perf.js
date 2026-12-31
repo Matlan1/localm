@@ -1405,6 +1405,12 @@ export function _asWebCall(obj) {
   return { name: obj.name, args };
 }
 
+// A fenced block with its body. No two neighbouring repeats can take the same
+// characters, so a long run of spaces or tabs is read once.
+const _FENCE_BLOCK = /```[ \t]*(?:[A-Za-z_]+[ \t]*)?\r?\n([\s\S]*?)\r?\n[ \t]*```/g;
+// What may stand between a tool-call wrapper tag and the call itself. Always matches.
+const _CALL_PREFIX = /^\s*(?:call:(\w+)\s*)?/;
+
 /** Every web tool call in a reply, in the order the parser considers them,
  *  stopping once *limit* have been found. Tolerates the wrapper and JSON
  *  mangles local models emit so a real attempt is not silently dropped.
@@ -1425,11 +1431,12 @@ export function parseWebCalls(text, limit = Infinity) {
   // first (the name may live in a "call:NAME" prefix, Gemma-style), then
   // fences, then any bare top-level JSON object naming a web tool.
   const bodies = [];
-  const wrap = new RegExp(
-    TOOL_CALL_DELIM + "\\s*(?:call:(\\w+)\\s*)?([\\s\\S]*?)\\s*" + TOOL_CALL_DELIM, "g");
-  for (const mm of clean.matchAll(wrap)) bodies.push({ name: mm[1], body: mm[2] });
-  const fence = /```[ \t]*[A-Za-z_]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/g;
-  for (const mm of clean.matchAll(fence)) bodies.push({ name: undefined, body: mm[1] });
+  const wrap = new RegExp(TOOL_CALL_DELIM + "([\\s\\S]*?)" + TOOL_CALL_DELIM, "g");
+  for (const mm of clean.matchAll(wrap)) {
+    const head = _CALL_PREFIX.exec(mm[1]);
+    bodies.push({ name: head[1], body: mm[1].slice(head[0].length) });
+  }
+  for (const mm of clean.matchAll(_FENCE_BLOCK)) bodies.push({ name: undefined, body: mm[1] });
   const found = [];
   for (const { name: prefixName, body } of bodies) {
     const trimmed = body.trim().replace(/<\|"\|>/g, '"');   // Gemma quote tokens
@@ -1577,7 +1584,7 @@ export function stripWebCallText(text) {
   let s = String(text || "").replace(_TOOL_CALL_BLOCK, "");
   s = s.replace(_TOOL_CALL_OPEN_TO_END, "").replace(_TOOL_CALL_TAGS, "");
   s = s.replace(_WEB_TOOL_TAG_RE, "");
-  s = s.replace(/```[ \t]*[A-Za-z_]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/g,
+  s = s.replace(_FENCE_BLOCK,
     (whole, body) => (_asWebCall(_lenientJSON(body.trim())) ? "" : whole));
   for (const chunk of [..._topLevelObjects(s)]) {
     if (_asWebCall(_lenientJSON(chunk))) s = s.replace(chunk, "");
