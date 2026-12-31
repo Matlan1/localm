@@ -1633,6 +1633,29 @@ def set_title_bar_theme(root, dark: bool, windll=None) -> bool:
     return False
 
 
+#: The size the setup window opens with and the smallest it can be given, in pixels of
+#: a display with 96 dots per inch.
+WINDOW_SIZE = (660, 600)
+SMALLEST_SIZE = (580, 520)
+#: In pixels: the space around the pages of the window, how far a text that belongs to
+#: the choice above it stands to the right, and how much narrower than its room a text
+#: wraps.
+WINDOW_PAD = 18
+INDENT = 22
+TEXT_SLACK = 8
+
+
+def window_sizes(points: float, screen: tuple) -> tuple:
+    """((width, height), (smallest width, smallest height)) of the window in pixels on a
+    display with *points* pixels to a point of text ("tk scaling"): as much larger as its
+    text is, never larger than *screen* less a margin for its frame and a taskbar."""
+    scale = max(1.0, points * 72 / 96)
+    room = (screen[0] - 40, screen[1] - 100)
+    size, smallest = (tuple(min(round(n * scale), most) for n, most in zip(wanted, room, strict=True))
+                      for wanted in (WINDOW_SIZE, SMALLEST_SIZE))
+    return size, smallest
+
+
 class Wizard:
     """The setup dialogue: one page per group of questions, then the install.
 
@@ -1678,13 +1701,19 @@ class Wizard:
         self.exit_code = 0
 
         root.title(f"{APP_NAME} Setup")
-        root.geometry("660x600")
-        root.minsize(580, 520)
+        size, smallest = window_sizes(float(root.tk.call("tk", "scaling")),
+                                      (root.winfo_screenwidth(), root.winfo_screenheight()))
+        root.geometry(f"{size[0]}x{size[1]}")
+        root.minsize(*smallest)
         apply_theme(root, ttk, self.palette)
 
         root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.container = ttk.Frame(root, padding=18)
+        self.container = ttk.Frame(root, padding=WINDOW_PAD)
         self.container.pack(fill="both", expand=True)
+        self.texts: list = []
+        empty_box = ttk.Checkbutton(self.container)
+        self.box_width = empty_box.winfo_reqwidth()
+        empty_box.destroy()
 
         # SETUP-Q: backend
         self.backend_var = tk.StringVar(value=self.first_backend)
@@ -1749,6 +1778,8 @@ class Wizard:
         self._build_choice_frame()
         self._build_uninstall_frame()
         self._build_footer()
+        self._fit_texts(size[0])
+        self.container.bind("<Configure>", lambda event: self._fit_texts(event.width))
         if self.repointed:
             self.mode = "install"
             self._show(1)
@@ -1765,12 +1796,26 @@ class Wizard:
         self.pages.append((title, frame))
         return frame
 
+    def _text(self, parent, text="", indent=0, **options):
+        """A label whose text wraps at the width the window gives it, less *indent*."""
+        label = self.ttk.Label(parent, text=text, **options)
+        self.texts.append((label, indent))
+        return label
+
+    def _fit_texts(self, width: int) -> None:
+        """Wrap every text of the pages for a window *width* pixels wide: the labels
+        of _text, and every check box and radio button."""
+        room = width - 2 * WINDOW_PAD - TEXT_SLACK
+        for label, indent in self.texts:
+            label.configure(wraplength=max(1, room - indent))
+        style = self.ttk.Style(self.root)
+        for cls in ("TCheckbutton", "TRadiobutton"):
+            style.configure(cls, wraplength=max(1, room - INDENT - self.box_width))
+
     def _heading(self, parent, text, sub=""):
-        self.ttk.Label(parent, text=text,
-                       font=("Segoe UI", 15, "bold")).pack(anchor="w")
+        self._text(parent, text, font=("Segoe UI", 15, "bold")).pack(anchor="w")
         if sub:
-            self.ttk.Label(parent, text=sub, wraplength=590,
-                           style="Dim.TLabel").pack(anchor="w", pady=(2, 12))
+            self._text(parent, sub, style="Dim.TLabel").pack(anchor="w", pady=(2, 12))
 
     def _build_tooling_page(self):
         ttk = self.ttk
@@ -1778,23 +1823,19 @@ class Wizard:
         self._heading(page, f"Install {APP_NAME}",
                       "Every answer has a sensible default, so you can click "
                       "through this.")
-        ttk.Label(page, text=spec.TOOLING_STORE_TEXT, wraplength=590,
-                  font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Style(self.root).configure("Wrap.TRadiobutton", wraplength=560)
+        self._text(page, spec.TOOLING_STORE_TEXT,
+                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
         portable = ttk.Radiobutton(page, text=spec.TOOLING_PORTABLE_TEXT, value=True,
-                                   variable=self.store_var, command=self._on_store_changed,
-                                   style="Wrap.TRadiobutton")
+                                   variable=self.store_var, command=self._on_store_changed)
         portable.pack(anchor="w", pady=(4, 0))
         shared = ttk.Radiobutton(page, text=spec.tooling_shared_text(), value=False,
-                                 variable=self.store_var, command=self._on_store_changed,
-                                 style="Wrap.TRadiobutton")
+                                 variable=self.store_var, command=self._on_store_changed)
         shared.pack(anchor="w")
         self.get_uv_box = ttk.Checkbutton(
             page, text=f"{spec.UV_MISSING_TEXT} {spec.UV_INSTALL_TEXT}",
             variable=self.get_uv_var)
         self.tooling_controls = (portable, shared, self.get_uv_box)
-        self.tooling_note = ttk.Label(page, text=self.tooling_note_text(),
-                                      wraplength=560, style="Dim.TLabel")
+        self.tooling_note = self._text(page, self.tooling_note_text(), style="Dim.TLabel")
         self.tooling_note.pack(anchor="w", pady=(14, 0), side="bottom")
         self._on_store_changed()
 
@@ -1847,7 +1888,7 @@ class Wizard:
         """Show the uv-install question only while Shared is chosen and there
         is no per-user uv to switch to."""
         if self._shared_needs_install():
-            self.get_uv_box.pack(anchor="w", pady=(8, 0), padx=(22, 0))
+            self.get_uv_box.pack(anchor="w", pady=(8, 0), padx=(INDENT, 0))
         else:
             self.get_uv_box.pack_forget()
 
@@ -1944,22 +1985,26 @@ class Wizard:
                             command=self._on_gpu_toggled).pack(anchor="w", pady=(4, 4))
         ttk.Label(page, text="Which inference runtime should LocaLM use?",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Style(self.root).configure("Wrap.TRadiobutton", wraplength=560)
         texts = dict(backend_choices(self.machine))
         for entry in backend_rows(self.machine):
             if entry.key:
                 ttk.Radiobutton(page, text=texts[entry.key], value=entry.key,
-                                variable=self.backend_var, style="Wrap.TRadiobutton").pack(
+                                variable=self.backend_var).pack(
                     anchor="w", pady=(8 if entry.key == spec.OWN else 0, 0))
             else:
-                ttk.Label(page, text=entry.text, wraplength=590,
-                          style="Dim.TLabel").pack(anchor="w", pady=(6, 0))
+                self._text(page, entry.text, style="Dim.TLabel").pack(anchor="w", pady=(6, 0))
+        self._text(page, "Your build folder (with the last option; blank = skip):",
+                   INDENT).pack(anchor="w", pady=(6, 0), padx=(INDENT, 0))
         row = ttk.Frame(page)
-        ttk.Label(row, text="Your build folder (with the last option; blank = "
-                            "skip):").pack(side="left")
-        ttk.Entry(row, textvariable=self.own_dir_var, width=26).pack(side="left", padx=6)
-        ttk.Button(row, text="Browse...", command=self._browse_build).pack(side="left")
-        row.pack(anchor="w", pady=(6, 0), padx=(22, 0))
+        self._path_and_browse(row, self.own_dir_var, self._browse_build)
+        row.pack(fill="x", pady=(2, 0), padx=(INDENT, 0))
+
+    def _path_and_browse(self, row, variable, command) -> None:
+        """A path field and its Browse button at the end of *row*; the field takes the
+        width that is left, so the button is always whole."""
+        field = self.ttk.Entry(row, textvariable=variable, width=10)
+        self.ttk.Button(row, text="Browse...", command=command).pack(side="right")
+        field.pack(side="left", padx=(0, 6), fill="x", expand=True)
 
     def _on_backend_picked(self, *_event) -> None:
         """The GPU box is ticked for every runtime but cpu."""
@@ -1983,29 +2028,25 @@ class Wizard:
 
         ttk.Label(page, text="Models and data",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Style(self.root).configure("Wrap.TRadiobutton", wraplength=560)
         ttk.Radiobutton(page, text=spec.DATA_PORTABLE_TEXT, value=True,
-                        variable=self.portable_var,
-                        style="Wrap.TRadiobutton").pack(anchor="w")
-        ttk.Label(page, text=str(ROOT / "home"), style="Dim.TLabel",
-                  wraplength=560).pack(anchor="w", padx=(22, 0))
+                        variable=self.portable_var).pack(anchor="w")
+        self._text(page, str(ROOT / "home"), INDENT,
+                   style="Dim.TLabel").pack(anchor="w", padx=(INDENT, 0))
         row = ttk.Frame(page)
         ttk.Radiobutton(row, text="A folder I choose:", value=False,
-                        variable=self.portable_var).pack(side="left")
-        ttk.Entry(row, textvariable=self.path_var, width=30).pack(side="left", padx=6)
-        ttk.Button(row, text="Browse...", command=self._browse).pack(side="left")
-        row.pack(anchor="w", pady=(2, 0))
+                        variable=self.portable_var).pack(side="left", padx=(0, 6))
+        self._path_and_browse(row, self.path_var, self._browse)
+        row.pack(fill="x", pady=(2, 0))
         note = install_manifest().env_data_dir_note()
         if note:
-            ttk.Label(page, text=f"[!] {note}", wraplength=560,
-                      style="Warn.TLabel").pack(anchor="w", pady=(4, 0))
+            self._text(page, f"[!] {note}", style="Warn.TLabel").pack(anchor="w", pady=(4, 0))
         if self.missing_data:
-            ttk.Label(page, text=f"[!] The data folder this install uses, "
-                                 f"{self.missing_data}, is not available right now "
-                                 "(a drive that is not connected, or a network folder "
-                                 "that is offline). Connect it before you continue, "
-                                 "or choose another folder.",
-                      wraplength=560, style="Warn.TLabel").pack(anchor="w", pady=(4, 0))
+            self._text(page, f"[!] The data folder this install uses, "
+                             f"{self.missing_data}, is not available right now "
+                             "(a drive that is not connected, or a network folder "
+                             "that is offline). Connect it before you continue, "
+                             "or choose another folder.",
+                       style="Warn.TLabel").pack(anchor="w", pady=(4, 0))
 
         if (ROOT / ".venv").exists():
             kind = "LocaLM" if venv_is_ours(ROOT) else "Foreign"
@@ -2022,10 +2063,10 @@ class Wizard:
                       "Chat is always installed. Pick anything else you want; "
                       "you can add or remove these later in Settings.")
         if not self.plugin_rows:
-            ttk.Label(page, text="The feature list could not be read, so none "
-                                 "are preselected. Choose them after setup "
-                                 "with:  localm plugin setup",
-                      wraplength=590, style="Warn.TLabel").pack(anchor="w")
+            self._text(page, "The feature list could not be read, so none "
+                             "are preselected. Choose them after setup "
+                             "with:  localm plugin setup",
+                       style="Warn.TLabel").pack(anchor="w")
             return
         for name, desc in self.plugin_rows:
             ttk.Checkbutton(page, text=f"{name} - {desc}",
@@ -2043,14 +2084,13 @@ class Wizard:
                         variable=self.appwin_var,
                         state="disabled" if self.appwin_note else "normal").pack(anchor="w")
         if sys.platform.startswith("linux"):
-            ttk.Label(page, text=self.appwin_note or LINUX_APP_WINDOW_NOTE, style="Dim.TLabel",
-                      wraplength=520).pack(anchor="w", padx=(22, 0))
+            self._text(page, self.appwin_note or LINUX_APP_WINDOW_NOTE, INDENT,
+                       style="Dim.TLabel").pack(anchor="w", padx=(INDENT, 0))
         ttk.Checkbutton(page, text=GLOBAL_COMMAND_TEXT,
                         variable=self.path_cmd_var).pack(anchor="w")
         if sys.platform == "darwin":
-            ttk.Label(page, text="macOS gets no shortcut: start LocaLM with "
-                                 "./localm-launcher.sh or ./localm.sh gui.",
-                      wraplength=520).pack(anchor="w", pady=(14, 0))
+            self._text(page, "macOS gets no shortcut: start LocaLM with "
+                             "./localm-launcher.sh or ./localm.sh gui.").pack(anchor="w", pady=(14, 0))
             return
         ttk.Label(page, text="Desktop shortcut:" if IS_WINDOWS else "Shortcut:",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(14, 0))
@@ -2064,10 +2104,10 @@ class Wizard:
         ttk = self.ttk
         tk = self.tk
         page = self._page("Installing")
-        self.step_label = ttk.Label(page, text="", font=("Segoe UI", 11, "bold"))
-        self.data_label = ttk.Label(page, text="", wraplength=590, style="Dim.TLabel")
+        self.step_label = self._text(page, font=("Segoe UI", 11, "bold"))
+        self.data_label = self._text(page, style="Dim.TLabel")
         self.bar = ttk.Progressbar(page, mode="determinate")
-        self.log = tk.Text(page, height=18, wrap="none", font=("Consolas", 9),
+        self.log = tk.Text(page, height=18, wrap="word", font=("Consolas", 9),
                            **text_options(self.palette))
         self.log_scroll = ttk.Scrollbar(page, command=self.log.yview)
         self.log.configure(yscrollcommand=self.log_scroll.set, state="disabled")
@@ -2094,10 +2134,13 @@ class Wizard:
                                     "downloaded models, generated images",
                         variable=self.purge_var,
                         command=self._refresh_plan).pack(anchor="w", pady=(0, 8))
-        self.plan_text = tk.Text(frame, height=16, wrap="none", font=("Consolas", 9),
+        self.plan_text = tk.Text(frame, height=16, wrap="word", font=("Consolas", 9),
                                  **text_options(self.palette))
-        self.plan_text.pack(fill="both", expand=True)
-        self.plan_text.configure(state="disabled")
+        self.plan_text.tag_configure("line", lmargin2=60)
+        scroll = ttk.Scrollbar(frame, command=self.plan_text.yview)
+        self.plan_text.configure(yscrollcommand=scroll.set, state="disabled")
+        scroll.pack(side="right", fill="y")
+        self.plan_text.pack(side="left", fill="both", expand=True)
 
     def _refresh_plan(self) -> None:
         """Show what uninstall would do with the current choices."""
@@ -2110,19 +2153,21 @@ class Wizard:
             lines = [f"[!] Could not work out what to remove: {e}"]
         self.plan_text.configure(state="normal")
         self.plan_text.delete("1.0", "end")
-        self.plan_text.insert("end", "\n".join(lines) + "\n")
+        self.plan_text.insert("end", "\n".join(lines) + "\n", "line")
         self.plan_text.configure(state="disabled")
 
     def _build_footer(self):
         ttk = self.ttk
         footer = ttk.Frame(self.container)
         footer.pack(fill="x", side="bottom", pady=(12, 0))
-        self.status = ttk.Label(footer, text="", wraplength=480, justify="left")
-        self.status.pack(side="left")
+        self.status = ttk.Label(footer, text="", justify="left")
         self.action = ttk.Button(footer, text="Next", command=self.next_page)
         self.action.pack(side="right")
         self.back = ttk.Button(footer, text="Back", command=self.prev_page)
-        self.back.pack(side="right", padx=(0, 8))
+        self.back.pack(side="right", padx=8)
+        self.status.pack(side="left", fill="x", expand=True)
+        self.status.bind("<Configure>", lambda event: self.status.configure(
+            wraplength=max(1, event.width - TEXT_SLACK)))
 
     # -- navigation ---------------------------------------------------------
 
