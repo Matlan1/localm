@@ -570,6 +570,11 @@ def test_what_is_read_through_another_folder_is_not_said_to_be_left_out(home, do
     key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(mine), str(mine / "deep")])["key"]
     said = run_job(_keyed_job(key), engine=None)["output"]
     assert "2 unchanged" in said and "1 document in it not looked at" in said, said
+    Collection("kb").add_paths([mine / "deep"])
+    import shutil
+    shutil.rmtree(mine / "deep")
+    said = run_job(_keyed_job(key), engine=None)["output"]
+    assert "2 documents in it not looked at" in said and "no longer on disk" not in said, said
 
 
 def test_nothing_is_said_differently_to_the_owner_and_a_key_without_folders(home, docs, tmp_path):
@@ -585,6 +590,57 @@ def test_nothing_is_said_differently_to_the_owner_and_a_key_without_folders(home
     for job in (_rag_job(), _keyed_job(auth.create_key("plain", ["jobs", "rag"])["key"])):
         result = run_job(job, engine=None)
         assert result["status"] == "ok" and "(no new file was taken from it)" in result["output"], result
+
+
+def test_a_run_of_the_owner_ends_as_it_did_when_only_a_file_is_gone(home, docs, tmp_path):
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    single = tmp_path / "single.txt"
+    single.write_text("pears", encoding="utf-8")
+    _collection_with(home, docs)
+    Collection("kb").add_paths([single])
+    _write_config(home, {"rag_indexing_mode": "blacklist", "rag_denied_roots": [str(docs)]})
+    single.unlink()
+    assert run_job(_rag_job(), engine=None)["status"] == "error"
+
+
+def test_an_own_folder_the_walk_of_another_does_not_enter_is_walked(home, docs):
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    mine, inner = docs / "mine", docs / "mine" / "build" / "x"
+    inner.mkdir(parents=True)
+    (mine / "a.txt").write_text("pears", encoding="utf-8")
+    (mine / "deep").mkdir()
+    (mine / "deep" / "film.mp4").write_bytes(b"film")
+    _collection_with(home, docs)
+    (inner / "b.txt").write_text("plums", encoding="utf-8")
+    key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(mine), str(inner), str(mine / "deep")])["key"]
+    said = run_job(_keyed_job(key), engine=None)["output"]
+    assert "b.txt" in _by_name() and "1 added" in said and "1 binary or unsupported format (.mp4)" in said, said
+
+
+def test_a_file_in_an_own_folder_that_cannot_be_walked_is_still_read_again(home, docs, monkeypatch):
+    """A folder on a mapped drive, whose own path names the share: stood in for by a refusal of
+    the folder alone."""
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import store
+    mine = docs / "mine"
+    mine.mkdir()
+    (mine / "a.txt").write_text("pears", encoding="utf-8")
+    _collection_with(home, docs)
+    key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(mine)])["key"]
+    (mine / "a.txt").write_text("plums", encoding="utf-8")
+    real = store.confine_index_path
+
+    def refuse(p, policy=None):
+        if Path(p) == mine.resolve():
+            raise store.ConfinementError("Refusing to index a UNC or device path", path=Path(p), reason="unc")
+        return real(p, policy)
+    monkeypatch.setattr(store, "confine_index_path", refuse)
+    result = run_job(_keyed_job(key), engine=None)
+    assert result["status"] == "ok" and _by_name()["a.txt"] == ("plums", False), result
+    assert "papers/mine: Refusing to index a UNC or device path" in result["output"]
 
 
 def test_what_a_key_is_not_shown_does_not_change_how_its_run_ends(home, docs, tmp_path):

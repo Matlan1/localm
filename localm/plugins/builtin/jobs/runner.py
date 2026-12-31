@@ -966,10 +966,10 @@ def _run_rag(job: Job) -> str:
         result[kind] = [r for r in result[kind] if r["root"] in told or r.get("own") in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
     roots_gone = [r for r in result["unavailable_roots"] if "own" not in r]
-    looked_at = any(result[k] for k in ("added", "updated", "skipped", "failed", "not_indexed")) or any(
-        owner or not only_owner_is_told(p, result["owner_only"], result["shown"])
-        for p in (*result["missing"], *result["restored"]))
-    if result["roots"] and len(roots_gone + result["blocked_roots"]) >= len(result["roots"]) and not looked_at:
+    roots_left = [r for r in skipped if "own" not in r]
+    looked_at = any(result[k] for k in ("added", "updated", "skipped", "failed", "not_indexed")) or bool(key_roots) and any(
+        not only_owner_is_told(p, result["owner_only"], result["shown"]) for p in (*result["missing"], *result["restored"]))
+    if result["roots"] and len(roots_left) >= len(result["roots"]) and not looked_at:
         why = "; ".join(f"{name_of(r['root'])}: {said(r['reason'])}" for r in skipped[:5])
         gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
                 "on the Knowledge page.") if roots_gone else ""
