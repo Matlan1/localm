@@ -2652,6 +2652,8 @@ _CODEQL_BARRIER_NAMES = frozenset({
     "load_registry", "update_registry", "_is_valid_plugin_name", "_check_plugin_name",
     "confined_name", "confined_file",
 })
+# Barriers only as storekit's: another module may name a function of its own the same.
+_CODEQL_STOREKIT_BARRIERS = frozenset({"read_json", "read_json_checked", "read_json_state"})
 
 
 def _codeql_barrier_import_violations(files: list[Path]) -> list[str]:
@@ -2674,10 +2676,15 @@ def _codeql_barrier_import_violations(files: list[Path]) -> list[str]:
                 f"({type(e).__name__}: {e}) - not checked.")
             continue
         relative_names: dict[str, str] = {}   # local name -> imported name
+        storekit_reads: dict[str, str] = {}   # the same, for storekit's read functions
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level > 0:
+                from_storekit = (node.module or "").split(".")[-1] == "storekit"
                 for imp in node.names:
-                    relative_names[imp.asname or imp.name] = imp.name
+                    local = imp.asname or imp.name
+                    relative_names[local] = imp.name
+                    if from_storekit and imp.name in _CODEQL_STOREKIT_BARRIERS:
+                        storekit_reads[local] = imp.name
         if not relative_names:
             continue
         for node in ast.walk(tree):
@@ -2688,9 +2695,12 @@ def _codeql_barrier_import_violations(files: list[Path]) -> list[str]:
             if isinstance(func, ast.Name) and \
                     relative_names.get(func.id) in _CODEQL_BARRIER_NAMES:
                 called = relative_names[func.id]
-            elif isinstance(func, ast.Attribute) and func.attr in _CODEQL_BARRIER_NAMES \
-                    and isinstance(func.value, ast.Name) \
-                    and func.value.id in relative_names:
+            elif isinstance(func, ast.Name) and func.id in storekit_reads:
+                called = storekit_reads[func.id]
+            elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and (
+                    func.attr in _CODEQL_BARRIER_NAMES and func.value.id in relative_names
+                    or func.attr in _CODEQL_STOREKIT_BARRIERS
+                    and relative_names.get(func.value.id) == "storekit"):
                 called = func.attr
             if called:
                 problems.append(

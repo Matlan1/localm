@@ -1531,6 +1531,42 @@ def test_relative_alias_of_plugin_id_check_is_flagged(tmp_path, monkeypatch):
     assert len(problems) == 1 and "_is_valid_plugin_name" in problems[0]
 
 
+@pytest.mark.parametrize("name", ["read_json", "read_json_checked", "read_json_state"])
+def test_relative_import_of_a_storekit_read_is_flagged(tmp_path, monkeypatch, name):
+    """NEGATIVE: a relative import of one of storekit's read functions that is then called."""
+    ch = _load_check_hygiene()
+    monkeypatch.setattr(ch, "REPO", tmp_path)
+    problems = _barrier_problems(
+        ch, tmp_path, "localm/cli/some_command.py",
+        f"from ..storekit import {name} as read\n"
+        "def f(p):\n"
+        "    return read(p, dict)\n")
+    assert len(problems) == 1 and name in problems[0]
+
+
+def test_relative_storekit_module_call_is_flagged(tmp_path, monkeypatch):
+    """NEGATIVE: `from .. import storekit` then `storekit.read_json(...)`."""
+    ch = _load_check_hygiene()
+    monkeypatch.setattr(ch, "REPO", tmp_path)
+    problems = _barrier_problems(
+        ch, tmp_path, "localm/cli/some_command.py",
+        "from .. import storekit\n"
+        "def f(p):\n"
+        "    return storekit.read_json(p, dict)\n")
+    assert len(problems) == 1 and "read_json" in problems[0]
+
+
+def test_another_modules_read_json_is_clean(tmp_path, monkeypatch):
+    ch = _load_check_hygiene()
+    monkeypatch.setattr(ch, "REPO", tmp_path)
+    assert _barrier_problems(
+        ch, tmp_path, "localm/update_mechanism/restoring.py",
+        "from .disk import read_json\n"
+        "from . import disk\n"
+        "def f(p):\n"
+        "    return read_json(p, 10), disk.read_json(p, 10)\n") == []
+
+
 def test_absolute_import_of_a_barrier_accessor_is_clean(tmp_path, monkeypatch):
     ch = _load_check_hygiene()
     monkeypatch.setattr(ch, "REPO", tmp_path)
