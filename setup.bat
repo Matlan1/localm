@@ -51,22 +51,6 @@ goto next_option
 :options_done
 if defined SHOWHELP goto show_help
 if defined BADOPT goto bad_option
-goto options_ok
-:show_help
-echo Usage: setup.bat [options]
-echo Without options it installs LocaLM into this folder and asks as it goes.
-echo   uninstall           remove LocaLM from this folder (also: --uninstall, --rollback)
-echo   --purge-data        with uninstall: also delete the saved data
-echo   --yes, -y           with uninstall: do not ask
-echo   finish-uninstall    remove the folders an uninstall left for later (also: --finish-uninstall)
-echo   --help, -h, /?      show this list
-exit /b 0
-:bad_option
-setlocal EnableDelayedExpansion
-echo setup.bat does not know the option "!BADOPT!", so it changed nothing; "setup.bat --help" lists the options.
-endlocal
-exit /b 1
-:options_ok
 if not "%UNINSTALL%%FINISHONLY%"=="00" set "LOCALM_UNINSTALL=1"
 
 rem ---- an update that is not finished --------------------------------------------
@@ -1707,3 +1691,21 @@ for /f "usebackq delims=" %%r in (`powershell -NoProfile -Command ^
     set "ONEDRIVE_ROOT=%%r"
 )
 exit /b 0
+
+rem ===========================================================================
+rem  :show_help / :bad_option - the answers to the command line. Neither returns.
+rem ===========================================================================
+:show_help
+echo Usage: setup.bat [options]
+echo Without options it installs LocaLM into this folder and asks as it goes.
+echo   uninstall           remove LocaLM from this folder (also: --uninstall, --rollback)
+echo   --purge-data        with uninstall: also delete the saved data
+echo   --yes, -y           with uninstall: do not ask
+echo   finish-uninstall    remove the folders an uninstall left for later (also: --finish-uninstall)
+echo   --help, -h, /?      show this list
+exit /b 0
+:bad_option
+setlocal EnableDelayedExpansion
+echo setup.bat does not know the option "!BADOPT!", so it changed nothing; "setup.bat --help" lists the options.
+endlocal
+exit /b 1

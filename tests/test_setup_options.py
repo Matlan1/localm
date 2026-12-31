@@ -65,9 +65,10 @@ _BAT = pytest.mark.skipif(sys.platform != "win32", reason="runs a batch file")
     (["-h"], 0, "Usage: bash"),
     (["--yes", "--help"], 0, "Usage: bash"),
     (["--no-such-option"], 1, 'does not know the option "--no-such-option", so it changed nothing'),
-], ids=["help", "h", "help among others", "unknown"])
+    (["", "--no-such-option"], 1, 'does not know the option "--no-such-option", so it changed nothing'),
+], ids=["help", "h", "help among others", "unknown", "unknown after an empty one"])
 def test_a_shell_setup_answers_and_changes_nothing(tmp_path, script, args, code, said):
-    if script == "setup-gui.sh" and args[0] == "--yes":
+    if script == "setup-gui.sh" and "--yes" in args:
         args = ["--help"]
     folder = _alone(tmp_path, script)
     before = _files(folder)
@@ -82,7 +83,8 @@ def test_a_shell_setup_answers_and_changes_nothing(tmp_path, script, args, code,
     (["-h"], 0, "Usage: setup"),
     (["/?"], 0, "Usage: setup"),
     (["--no-such-option"], 1, 'does not know the option "--no-such-option", so it changed nothing'),
-], ids=["help", "h", "question mark", "unknown"])
+    (["", "--no-such-option"], 1, 'does not know the option "--no-such-option", so it changed nothing'),
+], ids=["help", "h", "question mark", "unknown", "unknown after an empty one"])
 def test_a_batch_setup_answers_and_changes_nothing(tmp_path, script, args, code, said):
     folder = _alone(tmp_path, script)
     (folder / ".uv").mkdir()

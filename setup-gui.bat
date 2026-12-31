@@ -26,15 +26,18 @@ cd /d "%~dp0"
 set LOCALM_SETUP=1
 
 rem ---- command-line options: --help, -h and /? say what it does, any other changes nothing
-if [%1]==[] goto no_options
-set "BADOPT=%~1"
+set "BADOPT="
 :next_option
-if [%1]==[] goto bad_option
+if [%1]==[] goto options_done
 if /i "%~1"=="--help" goto show_help
 if /i "%~1"=="-h" goto show_help
 if "%~1"=="/?" goto show_help
+if not defined BADOPT set "BADOPT=%~1"
 shift /1
 goto next_option
+:options_done
+if not defined BADOPT goto no_options
+goto bad_option
 :show_help
 echo Usage: setup-gui.bat
 echo Opens the graphical setup, which asks its questions in a window. It takes no options;

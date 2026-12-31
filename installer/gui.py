@@ -59,6 +59,7 @@ if str(_SRC) not in sys.path:
 def _options(args: list[str]) -> int | None:
     """Answer the command line *args* of this window, which takes no options: None without any, 0
     after saying what it is for ``--help`` / ``-h``, 1 after naming an option it does not know."""
+    args = [a for a in args if a]
     if not args:
         return None
     if "--help" in args or "-h" in args:

@@ -23,10 +23,12 @@ for arg in "$@"; do
             exit 0 ;;
     esac
 done
-if [ "$#" -gt 0 ]; then
-    printf 'setup-gui.sh does not know the option "%s", so it changed nothing; "bash setup-gui.sh --help" says what it does.\n' "$1" >&2
-    exit 1
-fi
+for arg in "$@"; do
+    if [ -n "$arg" ]; then
+        printf 'setup-gui.sh does not know the option "%s", so it changed nothing; "bash setup-gui.sh --help" says what it does.\n' "$arg" >&2
+        exit 1
+    fi
+done
 # An update that is not finished may replace this file: it is then started anew. One that
 # could not be undone is still there then; the window need not ask again.
 if [ -e "./.localm-update/job.json" ] && [ -z "${LOCALM_GATE:-}" ]; then

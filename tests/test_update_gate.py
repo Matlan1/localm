@@ -419,18 +419,18 @@ def test_rollback_update_py(inst):
 
 
 @nt_only
-@pytest.mark.parametrize("script,until", [
-    ("setup.bat", "setlocal EnableDelayedExpansion"),
-    ("setup-gui.bat", 'set "LOCALM_SETUP_GUI_HIDDEN="'),
-    ("localm-launcher.bat", 'if exist ".venv\\Scripts\\pythonw.exe"')])
-def test_a_batch_script_undoes_it_first_and_starts_anew(tmp_path, script, until):
+@pytest.mark.parametrize("script,until,args", [
+    ("setup.bat", "setlocal EnableDelayedExpansion", ["--yes"]),
+    ("setup-gui.bat", 'set "LOCALM_SETUP_GUI_HIDDEN="', []),
+    ("localm-launcher.bat", 'if exist ".venv\\Scripts\\pythonw.exe"', ["an arg"])])
+def test_a_batch_script_undoes_it_first_and_starts_anew(tmp_path, script, until, args):
     """The script's own head, up to where its work begins."""
     inst = Install(make_windows_clone(tmp_path, "localm.bat"))
     head = _text(script).split(until)[0] + "echo BEGINS %LOCALM_GATE%.\n"
     (inst.root / script).write_bytes(head.replace("\n", "\r\n").encode())
     inst.old = um.tree(inst.root)
     inst.go(job.STEPS)
-    cmd = ["cmd", "/d", "/c", "call", str(inst.root / script), "an arg"]
+    cmd = ["cmd", "/d", "/c", "call", str(inst.root / script), *args]
     kw = {"env": inst.env(LOCALM_SETUP_GUI_INPLACE="1"), "text": True, "stdin": subprocess.DEVNULL,
           "capture_output": True, "timeout": 120, **HIDDEN}
     done = subprocess.run(cmd, **kw)
@@ -987,7 +987,8 @@ def test_a_batch_script_undoes_it_over_the_network(tmp_path, script, until):
     (inst.root / script).write_bytes(head.replace("\n", "\r\n").encode())
     inst.old = um.tree(inst.root)
     inst.go(job.STEPS)
-    done = _cmd(inst, f'call "{unc}\\{script}" --yes', LOCALM_SETUP_GUI_INPLACE="1")
+    args = "" if script == "setup-gui.bat" else " --yes"  # setup-gui.bat takes no options
+    done = _cmd(inst, f'call "{unc}\\{script}"{args}', LOCALM_SETUP_GUI_INPLACE="1")
     assert inst.is_old(), (done.stdout, done.stderr)
     if script in ("setup.bat", "setup-gui.bat", "localm-launcher.bat"):
         assert "cannot run from a network folder" in done.stdout and "BEGINS" not in done.stdout, done.stdout
