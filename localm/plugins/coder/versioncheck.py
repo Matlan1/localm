@@ -366,11 +366,16 @@ _LINE_SPLICE = re.compile(r"\\[ \t\f\v]*\r?\n")
 _COMMENT = r"""(?P<comment>//[^\n]*|/\*(?:.*?\*/|.*))"""
 # A raw string without its end takes the rest of the text (the group "open").
 _RAW = r"""|(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\((?:.*?\)(?P=mark)"|(?P<open>.*)))"""
+# A number, by whether a quote may part its digits: it does from C++14 and C23 on, before
+# them it begins a character literal.
+_NUMBER = {True: r"""(?P<number>(?<![\w.$])\.?\d(?:[eEpP][+-]|'?[\w.$])*+)""",
+           False: r"""(?P<number>(?<![\w.$])\.?\d(?:[eEpP][+-]|[\w.$])*+)"""}
 _OTHERS = (r"""|(?P<quoted>"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)"""
-           r"""|(?P<number>(?<![\w.])\.?\d(?:[eEpP][+-]|'?[\w.])*)"""
+           r"""|%s"""
            r"""|(?P<angle><[^<>\n]*>)""")
-_PIECE = re.compile(_COMMENT + _RAW + _OTHERS, re.DOTALL)
-_PLAIN_PIECE = re.compile(_COMMENT + _OTHERS, re.DOTALL)
+# The pieces of a text, by whether it is C++ and whether a quote may part a number.
+_PIECES = {(cpp, parted): re.compile(_COMMENT + (_RAW if cpp else "") + _OTHERS % number, re.DOTALL)
+           for cpp in (True, False) for parted, number in _NUMBER.items()}
 # The end of a line after which "<...>" is a file name.
 _BEFORE_A_NAME = re.compile(r"(?:^[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:include(?:_next)?|import|embed)|__has_(?:include(?:_next)?|embed)[ \t]*\()[ \t\f\v]*\Z")
 _DIRECTIVE = re.compile(r"^[ \t\f\v\r]*+(?:#|%:)[ \t\f\v]*+(\w*+)(.*+)$")
@@ -381,9 +386,9 @@ _NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
 # Two backslashes, a host and a share with no quote before them, as a macro's argument or
 # value can hold them; looked for outside string and character literals (_without_literals).
 _BARE_SHARE = re.compile(r'(?<![\\/:\w])(?:\\\\|\\/|/\\)[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
-# A number, whose quotes only part its digits, or a string or character literal; one that is
-# not closed reaches to the end of the line.
-_LITERAL = re.compile(r"""(?P<number>(?<![\w.])\.?\d(?:[eEpP][+-]|'?[\w.])*+)|"(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?""")
+# A number, or a string or character literal; one that is not closed reaches to the end of the
+# line. By whether a quote may part a number (_NUMBER).
+_LITERAL = {parted: re.compile(number + r"""|"(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?""") for parted, number in _NUMBER.items()}
 # An argument or a bare value is taken for a file with an extension or a folder (_file_like).
 _EXTENSION = re.compile(r"\.[A-Za-z][\w+]{0,7}$")
 _NO_FILE_CHARACTER = re.compile(r"""[\s"'<>|?*]""")
@@ -392,13 +397,13 @@ _DEFINE = re.compile(r"([\w$]+)(?:\([^)]*\))?\s*(.*)")
 _INCLUDE_WORDS = ("include", "include_next", "import", "embed")
 
 
-def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
+def _code_lines(text: str, cpp: bool, parted: bool) -> Optional[list[str]]:
     """The logical lines of *text* as a compiler sees them: trigraphs replaced, continued
     lines joined, each comment a space. With *cpp* a raw string is one piece, and None
-    when one has no end."""
+    when one has no end. *parted* as in _NUMBER."""
     text = re.sub(r"\?\?[=/'()!<>-]", lambda m: _TRIGRAPHS[m.group()], text.lstrip("\ufeff"))
     text = _LINE_SPLICE.sub("", text.replace("\r\n", "\n"))
-    pieces = _PIECE if cpp else _PLAIN_PIECE
+    pieces = _PIECES[cpp, parted]
     done: list[str] = []
     line = ""
     at = 0
@@ -432,16 +437,18 @@ def _file_like(text: str) -> bool:
     return any(mark in text[:-1] for mark in "/\\") or bool(_EXTENSION.search(text))
 
 
-def _without_literals(text: str) -> str:
-    """*text*, one line, with a blank in place of each string and character literal."""
-    return _LITERAL.sub(lambda found: found.group("number") or " ", text)
+def _without_literals(text: str, parted: bool) -> str:
+    """*text*, one line, with a blank in place of each string and character literal. *parted* as
+    in _NUMBER."""
+    return _LITERAL[parted].sub(lambda found: found.group("number") or " ", text)
 
 
-def _handed_on(text: str) -> set[str]:
+def _handed_on(text: str, parted: bool) -> set[str]:
     """The file names that *text*, an include line or the value of a macro, can hand
-    to an include: each name quoted or in angle brackets and each argument of a call."""
+    to an include: each name quoted or in angle brackets and each argument of a call. *parted* as
+    in _NUMBER."""
     found = {quoted or angled for quoted, angled in _FILE_NAME.findall(text)}
-    for group in re.findall(r"\(([^()]*)\)", _without_literals(text)):
+    for group in re.findall(r"\(([^()]*)\)", _without_literals(text, parted)):
         found.update(one for one in (part.strip() for part in group.split(",")) if one and not _NO_FILE_CHARACTER.search(one))
     return found
 
@@ -453,14 +460,14 @@ def _compile_macros(flags: list[str]) -> str:
     return "".join(f"#define {one.replace('=', ' ', 1) if '=' in one else one + ' 1'}\n" for one in named)
 
 
-def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[str, tuple[set[str], set[str]]],
+def _included(text: str, cpp: bool, parted: bool = True) -> Optional[tuple[list[str], set[str], dict[str, tuple[set[str], set[str]]],
                                                     Optional[tuple[set[str], set[str]]]]]:
     """``(files, shares, defines, by_macro)``: the files *text* has a compiler open or look for, the
     network shares its directives name, as ``\\\\server\\share``, for each macro it defines the file
     names and the identifiers in its value, and, when an include in *text* is named by a macro, the
     identifiers on such lines and the file-like arguments there (else None). None when the files
-    cannot be told from the text."""
-    lines = _code_lines(text, cpp)
+    cannot be told from the text. *parted* as in _NUMBER."""
+    lines = _code_lines(text, cpp, parted)
     if lines is None:
         return None
     if any("_Pragma" in line for line in lines) and any("dependency" in line for line in lines):
@@ -476,19 +483,19 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[
         word, rest = directive.group(1), directive.group(2).strip()
         here = {share_of(named) for named in _NAMES_SHARE.findall(rest)}
         if word == "define" or word in _INCLUDE_WORDS:
-            here |= {share_of(named) for named in _BARE_SHARE.findall(_without_literals(rest))}
+            here |= {share_of(named) for named in _BARE_SHARE.findall(_without_literals(rest, parted))}
         shares |= here
         if word == "define" and (defined := _DEFINE.match(rest)):
             name, value = defined.group(1), defined.group(2).strip()
             files, idents = defines.setdefault(name, (set(), set()))
-            files.update(_handed_on(value))
+            files.update(_handed_on(value, parted))
             if _file_like(value):
                 files.add(value)
-            idents.update(_IDENTIFIER.findall(_without_literals(value)))
+            idents.update(_IDENTIFIER.findall(_without_literals(value, parted)))
         if word in _INCLUDE_WORDS and rest and not _FILE_NAME.match(rest):
             by_macro = by_macro or (set(), set())
             by_macro[0].update(_IDENTIFIER.findall(rest))
-            by_macro[1].update(_handed_on(rest))
+            by_macro[1].update(_handed_on(rest, parted))
         asked = [rest] if word in _INCLUDE_WORDS else _HAS_FILE.findall(rest)
         if word == "pragma" and "dependency" in rest:
             asked = [rest.split("dependency", 1)[1].strip()]
@@ -504,12 +511,14 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[
 
 
 def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: Path, cpp: bool,
-                    allowed: frozenset = frozenset()) -> Optional[set[str]]:
+                    allowed: frozenset = frozenset(), numbers: tuple[bool, ...] = (True, False)) -> Optional[set[str]]:
     """The network shares a compiler given one of *texts* in *folder* with the include folders
     *includes* would open a path on, as ``\\\\server\\share``: those named in a text or in a file
     it includes from these folders, and those such a file leads to as a link. A share in
-    *allowed* (lower case) is followed and not returned. None when what is opened cannot be told."""
-    pending = [(text, folder) for text in texts]
+    *allowed* (lower case) is followed and not returned. None when what is opened cannot be told.
+    *numbers* are the ways of _NUMBER the standards of the compile read a text in: what any of
+    them opens counts."""
+    pending = [(text, folder, parted) for text in texts for parted in numbers]
     seen: set[str] = set()
     found: set[str] = set()
     defines: dict[str, tuple[set[str], set[str]]] = {}
@@ -517,8 +526,8 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
     arguments: set[str] = set()
     by_macro: set[Path] = set()         # folders of the files with such a line
     while pending:
-        source, here = pending.pop()
-        said = _included(source, cpp)
+        source, here, parted = pending.pop()
+        said = _included(source, cpp, parted)
         if said is None:
             return None
         names, shares, more, macro = said
@@ -558,8 +567,8 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
                 continue
             try:
                 if os.path.isfile(real):
-                    pending.append((Path(real).read_text(encoding="utf-8-sig", errors="replace"),
-                                    Path(real).parent))
+                    text = Path(real).read_text(encoding="utf-8-sig", errors="replace")
+                    pending += [(text, Path(real).parent, parted) for parted in numbers]
             except (OSError, ValueError) as e:
                 # The compiler cannot read it either.
                 logger.debug("version check: %s is not readable (%s)", real, e)
@@ -601,12 +610,13 @@ def _c_family_note(language: str, path: Path, text: str,
     if os.name == "nt":
         # A macro the compile command defines can name a share for an include.
         defined = _compile_macros(extra)
+        numbers = (True,) if language == "cpp" and version[:2] not in ("98", "03", "11") else (True, False)
         def reached(allowed: frozenset) -> Optional[set[str]]:
             return _shares_reached(
                 [text, defined, *([before] if before else [])], path.parent,
                 [Path(flag[len(prefix):]) for flag in extra
                  for prefix in ("-isystem", "-iquote", "-I") if flag.startswith(prefix)],
-                ctx.cwd, language == "cpp", allowed)
+                ctx.cwd, language == "cpp", allowed, numbers)
 
         allowed = allowed_shares(str(path))
         shares, ask = reached(allowed), _INCLUDES.get()

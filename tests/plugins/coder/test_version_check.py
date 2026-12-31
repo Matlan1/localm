@@ -428,7 +428,44 @@ def test_a_share_in_a_character_literal_beside_a_macro_include_is_not_taken_for_
     source = "#define FIRST(a,b) <a>\n" + "".join(
         f"#include FIRST(absent.h,{text})\n" for text in ("L'\\\\h\\s'", "u8' \\\\h\\s'", "1'000' \\\\h\\s'"))
 
-    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True, numbers=(True,)) == set()
+
+
+_BY_NUMBER = "#define SECOND(a,b) <b>\n#include SECOND(%s,%s)\n"
+
+
+@pytest.mark.parametrize("first", ["1'x'", "0x1f' '", "1'x',/**/2"])
+@pytest.mark.parametrize("second", ["\\\\host\\share\\x.h", "near.h"])
+def test_a_quote_behind_a_number_begins_a_literal_before_c23_and_cpp14(tmp_path, first, second):
+    (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    source = (_BY_NUMBER % (first, second)).replace("SECOND(a,b) <b>", "SECOND(a,...) <__VA_ARGS__>")
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, False)
+
+
+def test_a_name_with_a_dollar_sign_is_no_number(tmp_path):
+    source = _BY_NUMBER % ("$1'x'", "\\\\host\\share\\x.h")
+
+    for numbers in ((True,), (False,)):
+        assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True, numbers=numbers)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a share path is one only on Windows")
+@pytest.mark.parametrize("language, version, ways", [
+    ("c", "17", {True, False}), ("cpp", "98", {True, False}), ("cpp", "11", {True, False}), ("cpp", "14", {True}), ("cpp", "20", {True})])
+def test_a_text_is_read_as_the_standards_of_its_check_do(tmp_path, monkeypatch, language, version, ways):
+    name = {"c": "C", "cpp": "CXX"}[language]
+    (tmp_path / "CMakeLists.txt").write_text(f"project(p {name})\nset(CMAKE_{name}_STANDARD {version})\n")
+    ctx = session_context(tmp_path)
+    monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None: "/fake/compiler")
+    seen = set()
+    real = versioncheck._included
+    monkeypatch.setattr(versioncheck, "_included", lambda text, cpp, parted: seen.add(parted) or real(text, cpp, parted))
+    monkeypatch.setattr(versioncheck, "_run", lambda *a, **k: (0, ""))
+
+    versioncheck.version_note(language, tmp_path / "a.c", "int a;\n", ctx)
+
+    assert seen == ways
 
 
 def test_an_unclosed_literal_is_read_once():
