@@ -200,8 +200,9 @@ class _CollectionResync(_CollectionLeftOut):
         """The root *blocked* as a key with folders of its own is told of it: with ``parts``,
         those of *parts* in it, and ``not_looked``, the documents in it that this run left alone."""
         root, read = Path(blocked["root"]), [t for t in targets if t.is_dir() and t not in parts]
+        singly = {str(t) for t in targets}
         return {**blocked, "parts": [str(p) for p in parts if _path_within(p, root)], "not_looked": [
-            d for d in self._meta.get("docs", {}) if not str(d).startswith("upload:") and _path_within(Path(d), root)
+            d for d in self._meta.get("docs", {}) if not str(d).startswith("upload:") and d not in singly and _path_within(Path(d), root)
             and (skipped.gone(Path(d)) or skipped.hold(Path(d)) and not any(_path_within(Path(d), r) for r in read))]}
 
     def _partition_roots(self, policy: Optional[dict], say: ProgressFn):

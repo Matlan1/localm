@@ -641,6 +641,7 @@ def test_a_file_in_an_own_folder_that_cannot_be_walked_is_still_read_again(home,
     result = run_job(_keyed_job(key), engine=None)
     assert result["status"] == "ok" and _by_name()["a.txt"] == ("plums", False), result
     assert "papers/mine: Refusing to index a UNC or device path" in result["output"]
+    assert "1 document in it not looked at" in result["output"], "the one that was read is not counted"
 
 
 def test_what_a_key_is_not_shown_does_not_change_how_its_run_ends(home, docs, tmp_path):
