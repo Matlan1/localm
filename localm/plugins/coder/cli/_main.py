@@ -127,7 +127,7 @@ class _CoderCommand(click.Command):
         given = list(args)          # click consumes args while it reads them
         try:
             return super().parse_args(ctx, args)
-        except click.ClickException:
+        except (click.ClickException, click.exceptions.Exit):       # Exit: --help
             if not ctx.resilient_parsing:           # not while completing a command line
                 typed = _as_typed(self, given)
                 folder, task = typed.get("cwd", ""), typed.get("task", "")
@@ -151,7 +151,7 @@ def _as_typed(command: click.Command, args: list) -> dict[str, str]:
     out, and all of them when it cannot read the line."""
     ctx = click.Context(command, resilient_parsing=True, ignore_unknown_options=True)
     # click reads nothing behind a flag that was given a value, so the value is taken off.
-    flags = {name for param in command.params if isinstance(param, click.Option) and param.is_flag for name in param.opts}
+    flags = {name for param in command.get_params(ctx) if isinstance(param, click.Option) and param.is_flag for name in param.opts}
     args = [arg.partition("=")[0] if arg.partition("=")[0] in flags else arg for arg in args]
     try:
         read = command.make_parser(ctx).parse_args(args=args)[0]
