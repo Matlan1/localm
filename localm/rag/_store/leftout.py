@@ -290,6 +290,8 @@ class KeyRun:
         self.localm_left = False
         # The key that may change only what it added, of whose run this is.
         self.limited_to: Optional[str] = None
+        # Walked folders that are no root of the collection: what they hold is not recorded.
+        self.parts: set = set()
         self._key_paths: Optional[set] = None
         self._names: Optional[Names] = None
 
@@ -311,6 +313,8 @@ class KeyRun:
 
     def folder(self, root: str) -> tuple:
         """The lists of the walked folder *root*: key files met, entries left out."""
+        if root in self.parts:
+            return [], []
         return self.keys.setdefault(root, []), self.unread.setdefault(root, [])
 
     def takes(self, path: Path) -> bool:
