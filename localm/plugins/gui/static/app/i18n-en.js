@@ -4567,7 +4567,7 @@ export const I18N_EN = {
   "settings.bug.expectedPlaceholder": "What did you expect to happen? (optional)",
   "settings.bug.happenedPlaceholder": "What actually happened?",
   "settings.bug.includeLogLabel":
-    "Include this session's debug log, if one exists (scrubbed, never chat content)",
+    "Include this session's debug log and, after a failed update, what the package installer printed (scrubbed, never chat content)",
   "settings.bug.autoRetryLabel": "Automatically retry if rate limited",
   "settings.bug.saveButton": "Save report",
   "settings.bug.sendButton": "Send to maintainer",
