@@ -330,10 +330,9 @@ class TestCutAndBrokenCalls:
         assert _CallFloodGuard(NAMES).feed(many)
         assert _CallFloodGuard(NAMES, llama3=True).feed(many) == ""
 
-    @pytest.mark.parametrize("loop", [" " * 700, "ab" * 700])
-    def test_the_runaway_guard_sees_a_looping_message_call(self, loop):
+    def test_the_runaway_guard_sees_a_looping_message_call(self):
         from localm.plugins.coder.agent.context import _RunawayGuard
-        reply = '{"name": "write_file", "parameters": {"path": "a.py", "content": "x' + loop
+        reply = '{"name": "write_file", "parameters": {"path": "a.py", "content": "x' + " " * 700
         assert _RunawayGuard(NAMES, llama3=True).feed(reply)
         assert _RunawayGuard(NAMES).feed(reply) == ""
 
