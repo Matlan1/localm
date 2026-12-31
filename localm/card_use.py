@@ -63,7 +63,7 @@ def is_chosen(card: object) -> bool:
     numbers = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
     if numbers == [None]:
         return True
-    return any(_same_card(card, identity(n, cfg)) for n in numbers)
+    return any(_same_card(card, identity(n, cfg)) for n in numbers if n is not None)
 
 
 def choice() -> tuple:
