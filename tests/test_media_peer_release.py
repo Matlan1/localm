@@ -225,30 +225,48 @@ def test_free_vram_is_polled_after_a_stop(monkeypatch):
 
 # --- an engine on a graphics card that is not chosen -----------------------------
 
-def _cards_chosen(monkeypatch, *, engine_on, main):
+def _cards_chosen(monkeypatch, *, engine_on, main, ids=None):
+    """The sd.cpp worker restricted to the card *engine_on* (a ``card_use.identity``, None for one that
+    is not restricted) while the card *main* is chosen."""
     monkeypatch.setattr("localm.config.load_config",
-                        lambda *a, **k: {"main_gpu_index": main, "gpu_split_indices": None})
-    monkeypatch.setattr(sd_shared.runner, "card", engine_on)
+                        lambda *a, **k: {"main_gpu_index": main, "gpu_split_indices": None,
+                                         "gpu_choice": {"ids": ids or {}}})
+    monkeypatch.setattr(sd_shared.runner, "lies_on", engine_on)
     monkeypatch.setattr(sd_shared.runner, "is_alive", lambda: True)
 
 
-@pytest.mark.parametrize("engine_on, main, stopped", [
-    (0, 1, []), (1, 1, ["sdcpp"]), (None, 1, ["sdcpp"]), (0, None, ["sdcpp"]),
-], ids=["on another card", "on the chosen card", "card not known", "nothing chosen"])
-def test_an_engine_on_a_card_that_is_not_chosen_is_left_running(monkeypatch, engine_on, main, stopped):
+@pytest.mark.parametrize("engine_on, main, ids, stopped", [
+    (0, 1, None, []),
+    (1, 1, None, ["sdcpp"]),
+    (None, 1, None, ["sdcpp"]),
+    (0, None, None, ["sdcpp"]),
+    ((0, "GPU-a"), 1, {"1": "GPU-a"}, ["sdcpp"]),
+    ((1, "GPU-a"), 1, {"1": "GPU-b"}, []),
+], ids=["on another card", "on the chosen card", "not restricted", "nothing chosen",
+        "the chosen card under a new number", "another card under its old number"])
+def test_an_engine_on_a_card_that_is_not_chosen_is_left_running(monkeypatch, engine_on, main, ids, stopped):
     rt = _Runtimes(monkeypatch, sd_loaded=True)
-    _cards_chosen(monkeypatch, engine_on=engine_on, main=main)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=main, ids=ids)
     assert _release(_Job(), "music", _settings(10), _reading(3)) == stopped
     assert rt.calls == stopped
 
 
-@pytest.mark.parametrize("engine_on, waited", [(0, 0), (1, 1)], ids=["on another card", "on the chosen card"])
-def test_a_chat_load_waits_for_memory_only_from_an_engine_on_a_chosen_card(monkeypatch, engine_on, waited):
+def _stop_if_idle(monkeypatch, rt):
+    def free_if_idle():
+        rt.calls.append("sdcpp")
+        rt.sd_loaded = False
+        return True
+    monkeypatch.setattr(sd_shared, "free_if_idle", free_if_idle)
+
+
+@pytest.mark.parametrize("engine_on, stopped", [(0, []), (1, ["sdcpp"])],
+                         ids=["on another card", "on the chosen card"])
+def test_a_chat_load_stops_and_waits_only_for_an_engine_on_a_chosen_card(monkeypatch, engine_on, stopped):
     from localm.inference import http_server as hs
-    _Runtimes(monkeypatch, sd_loaded=True)
+    rt = _Runtimes(monkeypatch, sd_loaded=True)
     _cards_chosen(monkeypatch, engine_on=engine_on, main=1)
+    _stop_if_idle(monkeypatch, rt)
     monkeypatch.setattr(vram, "_vram_free_reading", lambda: (4 * GB, True, FREE_SCOPE_DEVICE))
-    monkeypatch.setattr(vram, "stop_idle_native_media", lambda: {"native image/video worker": vram.MEDIA_STOPPED})
     waits = []
     monkeypatch.setattr(vram, "wait_for_vram_release", lambda read, **kw: waits.append(kw) or (True, 8 * GB))
 
@@ -256,7 +274,28 @@ def test_a_chat_load_waits_for_memory_only_from_an_engine_on_a_chosen_card(monke
         await hs._switch_free_own_media(asyncio.get_running_loop(), "chat")
 
     asyncio.run(switch())
-    assert len(waits) == waited
+    assert (rt.calls, len(waits)) == (stopped, len(stopped))
+
+
+@pytest.mark.parametrize("engine_on, named", [(0, {}), (1, {"native image/video worker": "busy"})],
+                         ids=["on another card", "on the chosen card"])
+def test_a_busy_engine_counts_for_a_chat_load_only_on_a_chosen_card(monkeypatch, engine_on, named):
+    _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=1)
+    monkeypatch.setattr(sd_shared, "is_busy", lambda: True)
+    monkeypatch.setattr(sd_shared, "free_if_idle", lambda: None)
+
+    assert vram.native_media_runtime_states(on_chosen_cards=True) == named
+    assert vram.stop_idle_native_media(on_chosen_cards=True) == {k: vram.MEDIA_BUSY for k in named}
+
+
+def test_unloading_everything_stops_an_engine_on_any_card(monkeypatch):
+    rt = _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=0, main=1)
+    _stop_if_idle(monkeypatch, rt)
+
+    assert vram.stop_idle_native_media() == {"native image/video worker": vram.MEDIA_STOPPED}
+    assert vram.native_media_runtime_states() == {}
 
 
 # --- loaded_native_media_runtimes (what this instance tells its peers) ------------

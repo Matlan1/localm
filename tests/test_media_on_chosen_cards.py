@@ -579,3 +579,32 @@ def test_the_terminal_and_the_music_page_name_the_card_the_same_way(monkeypatch)
     assert cli.choose_card is discover.media_card
     assert "choose_card=media_card" in inspect.getsource(native._generate)
     assert "choose_card=media_card" in inspect.getsource(native._generate_v1)
+
+
+# --- the card an engine is restricted to --------------------------------------------------------
+
+@pytest.mark.parametrize("env, lies_on", [({CUDA: "GPU-1"}, 1), (None, None)],
+                         ids=["shown that card alone", "not restricted"])
+def test_the_picture_engine_notes_the_card_it_is_restricted_to(cards, pictures, env, lies_on):
+    r, _sent, folder = pictures
+    cards(3, 15, 9, gpu_split_indices=[1])
+    r._start_on(folder, discover.MediaCard(index=1, env=env))
+    assert (r.card, r.lies_on) == (1, lies_on)
+    r.shutdown()
+    assert r.lies_on is None
+
+
+def test_the_older_music_engine_notes_the_card_it_is_restricted_to(cards, old_music):
+    r, _sent, make = old_music
+    cards(3, 15, 9, gpu_split_indices=[2])
+    make("m")
+    assert r.lies_on == 2
+    r.shutdown()
+    assert r.lies_on is None
+
+
+def test_koboldcpp_notes_the_card_it_is_restricted_to(cards, song):
+    cards(3, 15, 9, gpu_split_indices=[2])
+    assert song("cuda")[-1].lies_on == 2
+    assert server.lies_on() == 2
+    assert server._restricted_to(5, None, None) is None and server._restricted_to(None, 1, None) is None

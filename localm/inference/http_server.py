@@ -2211,14 +2211,15 @@ async def _switch_evict_embedder(loop, probe: switch_admission.VramProbe,
 
 
 async def _stop_idle_media_for(loop, name: str) -> tuple[bool, list]:
-    """Stop this process's native media runtimes that no job is using
-    (``localm.vram.stop_idle_native_media``) for chat model *name*, logging
-    each stop at INFO. Returns ``(stopped_any, busy)``, *busy* being the
+    """Stop this process's native media runtimes that no job is using and that
+    may lie on a chosen graphics card (``localm.vram.stop_idle_native_media``)
+    for chat model *name*, logging each stop at INFO. Returns ``(stopped_any, busy)``, *busy* being the
     runtimes left running because a job is using them."""
     from localm import vram as _vram
     from localm.debuglog import logger as _dbg
 
-    outcomes = await loop.run_in_executor(None, _vram.stop_idle_native_media)
+    outcomes = await loop.run_in_executor(
+        None, functools.partial(_vram.stop_idle_native_media, on_chosen_cards=True))
     stopped = False
     busy = []
     for kind, outcome in outcomes.items():
@@ -2233,11 +2234,10 @@ async def _stop_idle_media_for(loop, name: str) -> tuple[bool, list]:
 
 async def _switch_free_own_media(loop, name: str) -> None:
     """Before chat model *name* is sized and loaded: stop every native media
-    runtime this process holds loaded that no job is using
-    (``_stop_idle_media_for``), then wait for the VRAM release when a fresh,
-    device-wide free reading was taken before the stop and one of them may lie on
-    a chosen graphics card. A runtime that is
-    running a job is left running (``_switch_wait_for_busy_media`` handles it
+    runtime this process holds loaded that no job is using and that may lie on
+    a chosen graphics card (``_stop_idle_media_for``), then wait for the VRAM
+    release when a fresh, device-wide free reading was taken before the stop.
+    A runtime that is running a job is left running (``_switch_wait_for_busy_media`` handles it
     when the load does not fit). Never raises for a runtime that cannot be
     stopped; that is logged at WARNING."""
     from localm import vram as _vram
@@ -2247,10 +2247,9 @@ async def _switch_free_own_media(loop, name: str) -> None:
     loaded = await loop.run_in_executor(None, _vram.loaded_native_media_runtimes)
     if not loaded:
         return
-    on_chosen = await loop.run_in_executor(None, _vram.native_media_on_a_chosen_card)
     before, fresh, scope = await loop.run_in_executor(None, _vram._vram_free_reading)
     stopped, _busy = await _stop_idle_media_for(loop, name)
-    if not (on_chosen and stopped and fresh and scope == FREE_SCOPE_DEVICE and before is not None):
+    if not (stopped and fresh and scope == FREE_SCOPE_DEVICE and before is not None):
         return
     released, after = await loop.run_in_executor(
         None, lambda: _vram.wait_for_vram_release(_vram._live_free_vram_bytes,
@@ -2860,7 +2859,7 @@ def _shared_vram_holds() -> SharedVramHolds:
         else:
             holds.append(resident.hold)
     busy = []
-    for name, state in _vram.native_media_runtime_states().items():
+    for name, state in _vram.native_media_runtime_states(on_chosen_cards=True).items():
         (busy if state == "busy" else unknown).append(name)
     return SharedVramHolds(tuple(holds), tuple(unknown), tuple(busy))
 
