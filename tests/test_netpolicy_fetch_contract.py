@@ -1424,3 +1424,23 @@ class TestARedirectsBody:
         assert netpolicy.safe_fetch_bytes(redirecting, stall=True)[2] == b"y"
 
         assert time.monotonic() - began < 3
+
+    @pytest.mark.parametrize("how", [{}, {"stream": True}, {"max_bytes": 10}, {"max_bytes": 5000}])
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_a_single_request_gives_a_redirect_back_without_its_body(self, redirecting, method, how):
+        began = time.monotonic()
+
+        resp = netpolicy.pinned_request(method, redirecting, timeout=10, **how)
+
+        assert time.monotonic() - began < 3
+        assert (resp.status_code, resp.headers["Location"], resp.content) == (302, "/end", b"")
+
+    @pytest.mark.parametrize("how", [{}, {"stream": True}, {"max_bytes": 10}])
+    def test_the_body_of_an_answer_that_is_no_redirect_is_read(self, redirecting, how):
+        assert netpolicy.pinned_request("GET", redirecting.replace("start", "end"), timeout=10, **how).content == b"y"
+
+    def test_a_redirect_is_followed_when_the_caller_asks_for_it(self, redirecting):
+        began = time.monotonic()
+
+        assert netpolicy.pinned_request("GET", redirecting, timeout=10, allow_redirects=True).content == b"y"
+        assert time.monotonic() - began < 3

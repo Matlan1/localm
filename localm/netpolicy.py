@@ -921,7 +921,8 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
 
     *allow_redirects* defaults to False: a 3xx response is returned to the
     caller, never followed. A caller that follows redirects passes True and
-    owns validating each hop.
+    owns validating each hop. The body of a redirect is not read
+    (``netpin.pinned_session``).
 
     The socket is pinned to the pre-validated IP and the original hostname is sent
     as the ``Host`` header. The pinned session is attached to the returned response
@@ -1064,7 +1065,8 @@ class _BodyDecoder:
 def _body_chunks(resp, per_read: bool, limit: int):
     """Yield *resp*'s decoded body.
 
-    With *per_read* and a raw response that has ``read1``, every yielded
+    With *per_read*, a raw response that has ``read1`` and a body not loaded
+    yet (that of a redirect is, as empty), every yielded
     chunk (possibly empty) comes from exactly one network read of at most
     ``_BODY_CHUNK`` bytes, decoded here by ``_BodyDecoder``, so a caller can
     stop between any two reads; urllib3 read errors are raised as the
@@ -1074,7 +1076,8 @@ def _body_chunks(resp, per_read: bool, limit: int):
     ``Accept-Encoding: PER_READ_ACCEPT_ENCODING``. Otherwise this is
     ``iter_content``."""
     raw = getattr(resp, "raw", None)
-    read1 = getattr(raw, "read1", None) if per_read else None
+    loaded = getattr(resp, "_content_consumed", False) is True
+    read1 = getattr(raw, "read1", None) if per_read and not loaded else None
     if read1 is None:
         yield from resp.iter_content(chunk_size=_BODY_CHUNK)
         return
@@ -1158,7 +1161,8 @@ def safe_fetch_bytes(
     With *stall* or *total_timeout*, each hop's response headers have
     ``STALL_WINDOW_S``, or the time left when that is less, from the request
     sent: ``netpin.HeadStalled``, or ``ReadBudgetExceeded`` when the time left
-    ran out.
+    ran out. On Windows a wait for data under way at that moment first ends with
+    the next byte or at its own limit, so the call can take that much longer.
 
     Raises NetworkPolicyError (policy refusal) or requests exceptions.
     """
@@ -1193,9 +1197,6 @@ def safe_fetch_bytes(
         # Pin the socket to the just-validated IP for this hop; each redirect
         # target is independently re-checked and re-pinned.
         with _session_for(current) as session:
-            # requests reads a redirect's whole body to prepare the next request,
-            # which this loop makes itself.
-            session.get_redirect_target = lambda resp: None
             check_cancelled(cancelled)
             with head_limit(head_seconds) as head:
                 try:
