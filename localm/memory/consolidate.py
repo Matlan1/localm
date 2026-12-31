@@ -548,7 +548,8 @@ def _compare(complete: Complete, facts: list[str], text: str) -> tuple:
     obj = _parse_json_object(raw)
     answer = str(obj.get("answer", "")).strip().lower()
     try:
-        number = int(obj.get("number", 1 if len(facts) == 1 else 0))
+        # When one fact was shown, an answer without its number is about that one.
+        number = int(obj.get("number") or 0) or int(len(facts) == 1)
     except (TypeError, ValueError, OverflowError):
         number = 0
     return (answer, number - 1) if answer in ("same", "changed") and 0 < number <= len(facts) else ("new", -1)
@@ -823,9 +824,11 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
     if matched is not None:
         trusted = matched.source in TRUSTED_SOURCES
         if answer == "changed":
-            # Read once more, nobody knows which of the two was said later.
-            below = again and not trusted and (earlier(matched) or says_more(matched.text, text))
-            return "below" if below else "changed", matched
+            # Read once more, nobody knows which of the two was said later: without a history
+            # both stand side by side.
+            if not again or trusted:
+                return "changed", matched
+            return ("below", matched) if earlier(matched) or says_more(matched.text, text) else ("new", None)
         # What the model calls the same is only dropped when it stands there word for word.
         says = says_it_too if trusted else says_the_same
         if any(says(held, text) for held in (matched.text, *(w.text for w in earlier(matched)))):

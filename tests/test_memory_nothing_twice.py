@@ -74,6 +74,12 @@ def test_read_once_more_the_same_in_other_words_leaves_the_top(home):
     assert _held(home) == {"User quit smoking": ["User does not smoke any more"]}
 
 
+def test_read_once_more_a_change_without_a_history_stands_beside_the_fact(home):
+    _add(home, "L'utilisateur a d\u00e9m\u00e9nag\u00e9 \u00e0 Lille")
+    _learn(home, "L'utilisateur habite \u00e0 Lyon", {"number": 1, "answer": "changed"}, again=True)
+    assert _held(home) == {"L'utilisateur a d\u00e9m\u00e9nag\u00e9 \u00e0 Lille": [], "L'utilisateur habite \u00e0 Lyon": []}
+
+
 @pytest.mark.parametrize("stored, new", [
     ("User has a cat named Tom", "User has a dog named Bella"), ("User's wife is a nurse", "User is a nurse"),
     ("User has 2 cats at home", "User has 3 dogs at home"), ("User is learning Rust", "User is learning Go"),
@@ -147,6 +153,13 @@ def test_an_answer_that_names_no_fact_makes_a_new_one(home, reply):
     _add(home, "User lives in Berlin", "User lives with a cat")
     _learn(home, "User lives in Munich", reply)
     assert _held(home) == {"User lives in Berlin": [], "User lives with a cat": [], "User lives in Munich": []}
+
+
+@pytest.mark.parametrize("reply", [{"answer": "same"}, {"number": 0, "answer": "same"}, {"number": None, "answer": "changed"}])
+def test_of_one_fact_shown_the_answer_needs_no_number(home, reply):
+    _add(home, "User quit smoking")
+    _learn(home, "User does not smoke any more", reply)
+    assert _held(home) == {"User does not smoke any more": ["User quit smoking"]}
 
 
 def test_the_nearest_in_meaning_are_shown_too(home):
