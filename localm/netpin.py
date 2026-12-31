@@ -26,8 +26,12 @@ per-request adapter rather than process-wide state, so it is thread-safe.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import socket
+import threading
 import time
-from typing import Sequence, Union
+from typing import Iterator, Optional, Sequence, Union
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -49,6 +53,38 @@ class ReadBudgetExceeded(requests.exceptions.Timeout):
     def __init__(self, seconds: float, url: str = ""):
         super().__init__(f"read did not finish within {seconds:g}s")
         self.seconds = seconds
+        self.url = url
+
+
+class HeadLimit:
+    """The time a response may take from the request sent to its headers read.
+    *passed* turns True when it ran out; the connection is then shut down."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self.passed = False
+
+
+_HEAD_LIMIT: contextvars.ContextVar[Optional[HeadLimit]] = contextvars.ContextVar("netpin_head_limit", default=None)
+
+
+@contextlib.contextmanager
+def head_limit(seconds: Optional[float]) -> Iterator[Optional[HeadLimit]]:
+    """Within the block, each response of a pinned session in this thread has
+    *seconds* to bring its headers. None sets no limit and yields None."""
+    limit = None if seconds is None else HeadLimit(seconds)
+    token = _HEAD_LIMIT.set(limit)
+    try:
+        yield limit
+    finally:
+        _HEAD_LIMIT.reset(token)
+
+
+class HeadStalled(requests.exceptions.Timeout):
+    """The response headers were still arriving after *seconds*."""
+
+    def __init__(self, seconds: float, url: str = ""):
+        super().__init__(f"the server did not finish its response headers within {seconds:g}s")
         self.url = url
 
 
@@ -77,6 +113,27 @@ class _AddressFallbackMixin:
     whichever is smaller, and no further address is tried once it is spent."""
 
     _localm_pinned_ips: tuple[str, ...] = ()
+
+    def getresponse(self):
+        limit, sock = _HEAD_LIMIT.get(), self.sock
+        if limit is None or sock is None:
+            return super().getresponse()
+
+        def end():
+            limit.passed = True
+            try:
+                # The plain socket call: a TLS socket keeps its state for the reader.
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                pass                       # the connection is gone already
+
+        timer = threading.Timer(limit.seconds, end)
+        timer.daemon = True
+        timer.start()
+        try:
+            return super().getresponse()
+        finally:
+            timer.cancel()
 
     def _new_conn(self):
         ips = self._localm_pinned_ips

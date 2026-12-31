@@ -8,6 +8,7 @@ policy check, what is decoded)."""
 
 import ipaddress
 import socket
+import threading
 import time
 import urllib.parse
 
@@ -17,7 +18,7 @@ import requests
 import localm.netpolicy as netpolicy
 from localm.inference import media
 from localm.inference.backends.base import VisionInputError
-from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled
+from localm.netpin import _CONNECT_BUDGET_FACTOR, HeadStalled, ReadBudgetExceeded, ReadStalled
 from localm.netpolicy import NetworkPolicyError, safe_fetch, safe_fetch_bytes
 from tests._net_config import set_config
 
@@ -1323,3 +1324,55 @@ class TestAStalledBody:
             media.decode_image_url("https://example.com/a.png", cancelled=lambda: raw.left < 9_998)
 
         assert raw.left > 9_990
+
+
+class TestSlowResponseHeaders:
+    """A real socket: the status line, then one header byte at a time."""
+
+    @pytest.fixture
+    def trickling(self, monkeypatch):
+        listener = socket.create_server(("127.0.0.1", 0))
+        stop = threading.Event()
+
+        def serve():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+                for _ in range(100):
+                    if stop.wait(0.05):
+                        return
+                    try:
+                        conn.sendall(b"x")
+                    except OSError:
+                        return
+                conn.sendall(b"\r\nContent-Type: image/png\r\nContent-Length: 1\r\nConnection: close\r\n\r\ny")
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        set_config(monkeypatch, lambda: {"net_mode": "allow", "net_allow_private": True})
+        monkeypatch.setattr("socket.getaddrinfo", _addrinfo("127.0.0.1"))
+        monkeypatch.setattr(netpolicy, "STALL_WINDOW_S", 0.5)
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}/a.png"
+        stop.set()
+        listener.close()
+        thread.join(5)
+
+    def test_headers_that_trickle_are_given_up(self, trickling):
+        began = time.monotonic()
+
+        with pytest.raises(HeadStalled):
+            netpolicy.safe_fetch_bytes(trickling, stall=True)
+
+        assert time.monotonic() - began < 3
+
+    def test_headers_that_trickle_past_the_total_time_are_given_up(self, trickling):
+        with pytest.raises(ReadBudgetExceeded):
+            netpolicy.safe_fetch_bytes(trickling, total_timeout=0.4)
+
+    def test_without_a_bound_slow_headers_are_read_to_the_end(self, trickling):
+        assert netpolicy.safe_fetch_bytes(trickling)[2] == b"y"
+
+    def test_an_image_whose_headers_trickle_is_an_error_of_the_request(self, trickling):
+        with pytest.raises(VisionInputError, match="response headers"):
+            media.decode_image_url(trickling)

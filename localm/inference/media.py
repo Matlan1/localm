@@ -160,7 +160,7 @@ def decode_image_url(url: str, budget: ImageBudget | None = None, cancelled=None
     try:
         _final_url, _content_type, raw = safe_fetch_bytes(
             url, max_bytes=_IMAGE_MAX_BYTES, stall=True, cancelled=cancelled)
-    except (ReadStalled, RequestCancelled) as e:
+    except (HeadStalled, ReadStalled, RequestCancelled) as e:
         # An error of this request: a worker answers it and keeps serving.
         from localm.inference.backends.base import VisionInputError
         raise VisionInputError(
