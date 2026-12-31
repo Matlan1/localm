@@ -156,3 +156,78 @@ test("a plugin with packages of its own says their size before anything is downl
   await press("Download");
   assert.ok(calls.includes("/api/plugins/beta/install-deps"), "Download starts the install");
 });
+
+/** The page of a server other devices can reach, seen by somebody with (*packages*) or without the right to install. */
+async function shared({ packages = true, container = false, environment = null, extras = ["fakeextra"] } = {}) {
+  const calls = [];
+  const base = makeFetch(calls);
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts) => {
+    if (url !== "/api/plugins") return base(url, opts);
+    const payload = pluginsPayload();
+    Object.assign(payload.plugins[0], { environment, requires_extras: extras });
+    return { ok: true, status: 200, json: async () => payload, text: async () => "" };
+  } });
+  runScript(win, `setRights({ may: { packages: ${packages} } }); caps.networkBind = true; caps.container = ${container};`);
+  await renderCatalog(win);
+  return { win, calls, button: () => win.document.querySelector('#catalog-table [data-depsfor="beta"]'),
+    asked: () => (win.document.getElementById("modal").style.display === "none" ? "" : win.document.getElementById("modal").textContent),
+    press: async (label) => {
+      [...win.document.querySelectorAll("#modal button")].find((b) => b.textContent === label).click();
+      await new Promise((r) => setTimeout(r, 300));
+      await drain();
+    } };
+}
+
+const installs = (calls) => calls.filter((u) => u.endsWith("/install-deps")).length;
+
+test("while other devices can connect the page asks first, and names the packages and the computer", async () => {
+  const p = await shared();
+  p.button().click();
+  await drain();
+  assert.match(p.asked(), /Install packages for beta\?/);
+  assert.match(p.asked(), /beta needs these Python packages: x>=1\. LocaLM downloads them and installs them on the computer it runs on\./);
+  assert.doesNotMatch(p.asked(), /container/);
+  assert.equal(installs(p.calls), 0, "nothing is sent before the answer");
+  await p.press("Cancel");
+  assert.equal(installs(p.calls), 0, "nor after Cancel");
+  p.button().click();
+  await drain();
+  await p.press("Install");
+  assert.equal(installs(p.calls), 1);
+});
+
+test("a plugin that is turned on asks too before its packages are installed by themselves", async () => {
+  const p = await shared();
+  runScript(p.win, "pluginCatalogAction('enable', 'beta');");
+  await drain(16);
+  assert.match(p.asked(), /Install packages for beta\?/);
+  assert.equal(installs(p.calls), 0);
+  await p.press("Install");
+  assert.equal(installs(p.calls), 1);
+});
+
+test("without the right there is no button, and nothing starts or asks by itself", async () => {
+  const p = await shared({ packages: false });
+  assert.equal(p.button(), null);
+  assert.match(p.win.document.getElementById("catalog-table").textContent, /needs Python packages: x>=1/);
+  runScript(p.win, "pluginCatalogAction('enable', 'beta');");
+  await drain(16);
+  assert.equal(p.asked(), "");
+  assert.equal(installs(p.calls), 0);
+});
+
+test("a download of the plugin's own is one question with its size, and a new container keeps it", async () => {
+  const environment = { download: "4.7 GB", disk: "8.5 GB" };
+  const own = await shared({ environment, extras: [], container: true });
+  own.button().click();
+  await drain();
+  assert.match(own.asked(), /Install packages for beta\?.*4\.7 GB.*8\.5 GB/s);
+  assert.doesNotMatch(own.asked(), /container/);
+  await own.press("Install");
+  assert.equal(installs(own.calls), 1, "asked once");
+
+  const inside = await shared({ container: true });
+  inside.button().click();
+  await drain();
+  assert.match(inside.asked(), /This LocaLM runs in a container\. A new container does not have the packages\./);
+});

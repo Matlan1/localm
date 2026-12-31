@@ -6,8 +6,9 @@ its progress over SSE, so a multi-minute install never blocks the request. The
 task keeps a full line buffer so a viewer that connects late (or reconnects)
 replays the whole log, and it keeps running even if the viewer navigates away.
 
-``host_pip_allowed`` is the security boundary: only the local operator (a
-loopback bind) may trigger a server-side pip. A remote client is refused.
+``may_install_packages`` is the security boundary: anybody with the scope of the
+route while only this computer can reach the server (a loopback bind), else only
+the owner key.
 """
 
 from __future__ import annotations
@@ -81,3 +82,18 @@ def host_pip_allowed(app) -> bool:
     state = getattr(app, "state", None)
     bind_host = getattr(state, "bind_host", None)
     return is_loopback_host(bind_host or "")
+
+
+#: The refusal of a request that ``may_install_packages`` says no to.
+OWNER_KEY_NEEDED = ("While other devices can reach LocaLM, it installs plugin and model packages "
+                    "only for somebody signed in with the owner key.")
+
+
+def may_install_packages(request) -> bool:
+    """Whether *request* may have the packages of a plugin or a model installed on
+    this host: on a loopback bind (``host_pip_allowed``) every request the route's
+    scope lets through, on any other bind only one with a valid owner key (a key
+    with the scope ``admin``) or of a browser session signed in with it. A server
+    without a key has no such request, also with ``--insecure``."""
+    from localm.inference.http_server import caller_is_admin_key
+    return host_pip_allowed(request.app) or caller_is_admin_key(request)

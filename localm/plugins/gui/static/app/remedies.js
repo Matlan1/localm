@@ -349,8 +349,6 @@ export const REMEDIES = {
       "No RAG collections have been indexed yet. Create one with: localm rag add <name> <path>"] },
     { "to": "remedy.turnsUsed", "says": [
       "This task used all {count} turns of its turn limit, so localm ended it. Split it into smaller jobs"] },
-    { "to": "remedy.packagesHere", "says": [
-      "Packages are installed on the machine running localm only, and this server is on a network bind. Run localm install-packages <model> there"] },
     { "to": "remedy.ownBuild", "says": [
       "localm setup-llama --from <build folder> --force"] },
     { "to": "", "says": [
@@ -1441,6 +1439,8 @@ export const REMEDIES = {
       "some weights of {count} models were not searched for hidden data: localm has no check for their format ({any})"] }
   ],
   "answers": [
+    { "to": "remedy.packagesElsewhere", "says": [
+      "While other devices can reach LocaLM, it installs plugin and model packages only for somebody signed in with the owner key."] },
     { "to": "said.notAnswering", "says": [
       "CoderServerError: HTTP 409 error from {any}: '{name}' does not answer now: it is not loaded in this LocaLM, and no other LocaLM answers with it. Nothing was loaded for this request.",
       "'{name}' does not answer now: it is not loaded in this LocaLM, and no other LocaLM answers with it. Nothing was loaded for this request."] },
@@ -1619,12 +1619,10 @@ const _rights = { owner: true, settings: true, models: true, packages: true, web
   chat: true, readSettings: true, readModels: true, readPlugins: true };
 
 /** Take the rights over from the /api/capabilities answer *data*: `may` names them, `core`
- *  what may be read, and packages are installed from the page only while no other device
- *  can reach it. */
+ *  what may be read. */
 export function setRights(data) {
   Object.assign(_rights, data.may || {});
   setReads(data.core || {});
-  _rights.packages = !!_rights.plugins && data.network_bind !== true;
 }
 
 /** Take over what may be read from the `core` of an /api/capabilities or /api/session answer. */

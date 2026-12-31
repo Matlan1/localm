@@ -16,7 +16,7 @@ WHOLE = {f"remedy.{name}" for name in (
     "keyLetters emptyKeyFile downloadBrowser noReportSaved sendReport interruptedList manageHere noGrammar grammarOff isReranker "
     "keylessNetwork musicModels musicVariant otherEngine speechModel convertFirst addPackages projectorKept projectorOfOther "
     "projectorWhich removeOther noProjector nothingToSync goneDocs searchAnew nothingAdded coderNoServer videoModel serverKey "
-    "serverStopped stopJob trustProject noCollections turnsUsed packagesHere ownBuild nothingSynced comfyNoVersion").split()}
+    "serverStopped stopJob trustProject noCollections turnsUsed ownBuild nothingSynced comfyNoVersion").split()}
 WHOLE |= {f"said.{name}" for name in (
     "undone undoneFiles undoneNot resumed comfyWaits comfyLaunch comfyFolder comfyYourself whisperMissing lessonsKept noInstaller "
     "needsFile musicSlow comfyDeps nameTaken orSha shaOther shaMany shaWrong alreadyThere starterChanged janInPlace builtInOnly "

@@ -2449,7 +2449,7 @@ export const pluginCommands = { map: {}, suggest: true };
 // "none" (safe) until the first capabilities load resolves it.
 // `knowledge`: what this key may do with Knowledge: "all", "add" (search, and add, change
 // or remove only its own), "search" or "" (nothing).
-export const caps = { fsAccess: "none", fsSave: false, networkBind: false, modelScan: false, knowledge: "all" };
+export const caps = { fsAccess: "none", fsSave: false, networkBind: false, container: false, modelScan: false, knowledge: "all" };
 
 // Resolves once the FIRST /api/capabilities load has finished, whatever it found.
 // `caps` starts at the SAFE default, so a consumer that reads it before that load
@@ -2563,6 +2563,7 @@ export async function refreshPluginCommands() {
     caps.fsAccess = data.fs_access || "none";
     caps.fsSave = data.fs_save === true;
     caps.networkBind = data.network_bind === true;
+    caps.container = data.container === true;
     caps.modelScan = data.model_scan === true;
     caps.knowledge = data.knowledge ?? "all";
     setRights(data);

@@ -46,7 +46,7 @@ async function page({ may = ALL, own = { state: "not_installed", installed: fals
   };
   await runScript(window, "window.__c = { applyLanguage, setRights, createComfyCard, resumeComfySetup }; pickDirectory = async () => 'D:\\\\c';");
   await window.__c.applyLanguage("de");
-  window.__c.setRights({ may, network_bind: false });
+  window.__c.setRights({ may });
   const log = window.document.getElementById("img-log");
   const jobs = [];
   return { window, sent, log, jobs, installing: () => { own = { ...own, state: "installing" }; },
@@ -133,7 +133,7 @@ test("a person who may change settings but is not the owner gets no button for t
   assert.doesNotMatch(p.card().textContent, /Einstellungen >/);
   await p.show({ reason: "tooSlow", seconds: 30 });
   await p.press("Einstellungen öffnen");
-  p.window.__c.setRights({ may: ALL, network_bind: false });
+  p.window.__c.setRights({ may: ALL });
   await p.show({ reason: "redirect" });
   await p.press("Einstellungen öffnen");
   assert.deepEqual(opened, [["comfy_launch_timeout", ""], ["api_url", "image"]]);

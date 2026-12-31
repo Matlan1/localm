@@ -265,14 +265,18 @@ class TestFsAccessAttribute:
 
     def test_capabilities_says_what_the_caller_may_change(self, fs_app):
         from localm import auth
-        nothing = dict.fromkeys(("owner", "settings", "models", "plugins", "web", "keys"), False)
+        nothing = dict.fromkeys(("owner", "settings", "models", "plugins", "packages", "web", "keys"), False)
         for scopes, may in (([S.CONFIG_READ], {}), ([S.CONFIG_WRITE], {"settings": True}),
                             ([S.MODELS_WRITE], {"models": True}), ([S.PLUGINS_ADMIN], {"plugins": True}),
                             ([S.WEB], {"web": True}), ([S.KEYS_ADMIN], {"keys": True}),
                             ([S.ADMIN], dict.fromkeys(nothing, True))):
             key = auth.create_key("-".join(scopes), scopes, allow_privileged=True)["key"]
             with TestClient(fs_app) as c:
+                fs_app.state.bind_host = "0.0.0.0"
                 assert c.get("/api/capabilities", headers=_hdr(key)).json()["may"] == {**nothing, **may}, scopes
+                fs_app.state.bind_host = "127.0.0.1"
+                here = c.get("/api/capabilities", headers=_hdr(key)).json()["may"]
+                assert here == {**nothing, **may, "packages": may.get("plugins", False)}, scopes
 
     def test_capabilities_open_mode_is_host(self, fs_app):
         with TestClient(fs_app) as c:      # no key configured -> open/loopback owner

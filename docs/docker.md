@@ -113,8 +113,8 @@ Only chat is active at first. Turn on more on the **Plugins** page, or before yo
 docker run --rm -v localm-data:/data ghcr.io/matlan1/localm plugin install rag
 ```
 
-The packages for the microphone (`voice`) are stored in the container and not in the volume. Install them in the running container,
-and again after each update:
+The packages for the microphone (`voice`) are stored in the container and not in the volume. Install them on the **Plugins** page, signed
+in with the owner key, or in the running container, and again after each update:
 
 ```bash
 docker exec localm-gui localm plugin install voice
