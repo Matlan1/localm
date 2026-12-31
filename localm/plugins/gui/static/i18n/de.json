@@ -5624,6 +5624,7 @@
   "said.comfyWaits": "LocaLM wartet auf ComfyUI ({count} s).",
   "said.comfyMoves": "Es wurden andere Grafikkarten gewählt, deshalb startet ComfyUI auf ihnen neu.",
   "said.noRoomForPackages": "Auf der Festplatte des Datenordners müssen {need} frei sein, frei sind {free}. Es wurde nichts heruntergeladen.",
+  "said.notAnswering": "„{name}“ antwortet gerade nicht: Das Modell ist in diesem LocaLM nicht geladen, und kein anderes LocaLM antwortet damit. Für diese Nachricht wurde nichts geladen.",
   "said.cardMissing": "Ihre gewählte Grafikkarte fehlt: {any}. Auf einer anderen Karte wurde nichts gestartet.",
   "said.cardsMissing": "Ihre gewählten Grafikkarten fehlen: {any}. Auf einer anderen Karte wurde nichts gestartet.",
   "said.comfyLaunch": "LocaLM startet ComfyUI: {any}.",

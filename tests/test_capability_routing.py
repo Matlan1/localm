@@ -1041,6 +1041,26 @@ class TestARequestThatLoadsNothing:
         assert "Nothing was loaded" in r.json()["detail"] and "'tooly'" in r.json()["detail"]
         assert "tooly" not in engines and _answering_model(engines) == []
 
+    ROUTES = {
+        "completions": ("/v1/completions", {"prompt": "x"}),
+        "messages": ("/v1/messages", {"max_tokens": 5, "messages": [{"role": "user", "content": "x"}]}),
+        "responses": ("/v1/responses", {"input": "x"}),
+        "ollama chat": ("/api/chat", {"messages": [{"role": "user", "content": "x"}], "stream": False}),
+        "ollama generate": ("/api/generate", {"prompt": "x", "stream": False}),
+        "ollama raw": ("/api/generate", {"prompt": "x", "raw": True, "stream": False}),
+        "ollama load": ("/api/chat", {}),
+    }
+
+    @pytest.mark.parametrize("name", sorted(ROUTES))
+    def test_every_route_that_answers_with_a_chat_model_obeys_it(self, server, name):
+        client, engines = server
+        path, body = self.ROUTES[name]
+        r = client.post(path, json={**body, "model": "tooly", "load_model": False})
+        assert r.status_code == 409 and "Nothing was loaded" in r.text, r.text
+        assert "tooly" not in engines
+        client.post(path, json={**body, "model": "tooly"})
+        assert "tooly" in engines, "without the field this route loads the model"
+
     def test_a_loaded_model_answers(self, server):
         client, engines = server
         assert _ask(client, model="plain", load_model=False).status_code == 200

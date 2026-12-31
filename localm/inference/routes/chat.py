@@ -1132,6 +1132,8 @@ def register(app: FastAPI, ctx) -> None:
         if not req.model and not (_hs._active_model_name or _hs._default_model_name):
             raise HTTPException(400, "Model parameter is required and cannot be empty")
 
+        if req.load_model is False:
+            _hs.require_loaded(_routed_name)
         engine = await _hs.get_engine(req.model, caller=request)
         # Report the model that actually answered, same as the chat route above.
         reported_model = req.model or engine.display_name

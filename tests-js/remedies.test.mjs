@@ -669,3 +669,15 @@ test("the notes of a rename, a removal line and a conversion reason are in the p
   assert.equal(p.pageText("Conversion failed: converting m.gguf needs about 900 MiB free in D:\\m but only 5 MiB is free"),
     p.t("said.convertFailed", { why: p.t("why.convSpace", { file: "m.gguf", need: "900", into: "D:\\m", free: "5" }) }));
 });
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: a coder session says that no LocaLM answers with its model any more`, async () => {
+    const { __p: p } = await page(lang);
+    const text = "'small' does not answer now: it is not loaded in this LocaLM, and no other LocaLM answers with it. Nothing was loaded for this request.";
+    const said = p.t("said.notAnswering", { name: "small" });
+    assert.ok(said.includes("small") && !said.includes("HTTP"));
+    assert.equal(lang === "en" || said !== text, true);
+    assert.equal(p.pageText(text), said);
+    assert.equal(p.pageText(`HTTP 409 error from http://127.0.0.1:8642/v1/chat/completions: ${text}`), said);
+  });
+}

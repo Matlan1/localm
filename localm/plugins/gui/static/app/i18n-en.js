@@ -6053,6 +6053,7 @@ export const I18N_EN = {
   "said.comfyWaits": "LocaLM is waiting for ComfyUI ({count} s).",
   "said.comfyMoves": "Other graphics cards were chosen, so ComfyUI starts again on them.",
   "said.noRoomForPackages": "The disk of the data folder needs {need} of free space and has {free}. Nothing was downloaded.",
+  "said.notAnswering": "“{name}” does not answer now: it is not loaded in this LocaLM, and no other LocaLM answers with it. Nothing was loaded for this message.",
   "said.cardMissing": "Your chosen graphics card is missing: {any}. Nothing was started on another card.",
   "said.cardsMissing": "Your chosen graphics cards are missing: {any}. Nothing was started on another card.",
   "said.comfyLaunch": "LocaLM starts ComfyUI: {any}.",

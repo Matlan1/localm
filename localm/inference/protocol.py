@@ -230,6 +230,8 @@ class CompletionRequest(SamplingFields):
     stream: bool = False
     # True: the reply starts with the prompt.
     echo: bool = False
+    # As on ChatRequest.
+    load_model: Optional[bool] = None
     best_of: Optional[int] = None
     logprobs: Optional[int] = None
     suffix: Optional[str] = None

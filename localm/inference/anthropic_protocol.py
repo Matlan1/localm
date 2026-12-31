@@ -37,7 +37,7 @@ CROSS_ORIGIN_OK_PATHS = frozenset({"/v1/messages", "/v1/messages/count_tokens"})
 
 # localm chat fields a Messages request may carry; they are passed to the chat
 # route unchanged.
-CHAT_EXTRAS = ("cache_prompt", *samplers.NAMES)
+CHAT_EXTRAS = ("cache_prompt", "load_model", *samplers.NAMES)
 
 
 class AnthropicError(Exception):
