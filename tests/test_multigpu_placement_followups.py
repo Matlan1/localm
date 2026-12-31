@@ -661,12 +661,12 @@ class TestAChosenGpuThatWasNeverTold:
 
     REGISTRY = _registry(_torch_readings((20.0, False), (20.0, False), (20.0, False)))
 
-    def _load(self, tmp_path, gpus, status, registry=None, **cfg):
+    def _load(self, tmp_path, gpus, status, registry=None, sized=True, **cfg):
         from localm.inference.backends import gguf
         b, said = _backend(tmp_path), []
         with mock.patch.object(gguf.console, "print", lambda *a, **k: said.append(" ".join(map(str, a)))):
             _load(b, gpus, registry or self.REGISTRY, _config(gpu_split_ratios=None, **cfg),
-                  status=status, last=bool(gpus))
+                  status=status, last=bool(gpus), sized=sized)
         return b, "\n".join(said)
 
     @pytest.mark.parametrize("cfg, status, cards", [
@@ -692,6 +692,11 @@ class TestAChosenGpuThatWasNeverTold:
     def test_nothing_is_said_otherwise(self, tmp_path, gpus, status, cfg):
         b, said = self._load(tmp_path, gpus, status, **{"gpu_split_indices": None, **cfg})
         assert b.untold_cards == [] and "could not match" not in said
+
+    def test_two_ticked_in_another_order_are_said_too(self, tmp_path):
+        b, said = self._load(tmp_path, [], discover.GPU_PROBE_TIMEOUT, sized=False,
+                             gpu_split_indices=[2, 1], main_gpu_index=None)
+        assert b.untold_cards == [2, 1] and "could not match GPU 2, GPU 1 to a graphics card" in said
 
     def test_nothing_is_said_on_a_computer_with_one_card(self, tmp_path):
         one = _registry(_torch_readings((20.0, False)))

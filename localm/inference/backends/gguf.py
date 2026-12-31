@@ -1413,7 +1413,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                      list_gpus, llama_settings, main_gpu_of_its_own,
                                      load_gpu_total as load_gpu_total_of, native_backend_has_gpu,
                                      resolve_auto_split_ratios, resolve_gpu_split, shown_cards,
-                                     single_gpu_index, single_gpu_placement, untold_spread)
+                                     single_gpu_index, single_gpu_placement, untold_spread, SplitPlacement)
 
         def _read_before():
             try:
@@ -1539,7 +1539,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             if main_gpu is None:
                 main_gpu = main_gpu_of_its_own(saved, planned)
 
-        self.untold_cards = (untold_spread(planned, placement, bool(vram_before))
+        # keep_default hands the worker an empty mapping, as a placement that names no device does.
+        self.untold_cards = (untold_spread(planned, SplitPlacement({}, 0) if keep_default else placement,
+                                           bool(vram_before))
                              if gpu_layers != 0 and gpu_devices is None else [])
         if self.untold_cards:
             console.print(f"[yellow]⚠ gpu:[/yellow] LocaLM could not match "

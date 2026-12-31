@@ -368,3 +368,17 @@ test("a load that could not match the chosen card says so, as a warning", async 
   assert.match(toastEl.textContent, /could not match GPU 1 to a graphics card this time/);
   assert.ok(toastEl.className.includes("error"));
 });
+
+test("the warning stays a warning beside an experts-in-RAM load", async () => {
+  const { window } = loadApp();
+  stubLoad(window, {
+    status: "loaded", model: "moe-model", gpu_layers_offloaded: 32, gpu_layers_total: 32,
+    degraded: true, moe_cpu_layers: 8, untold_cards: [1],
+  });
+
+  await selectAndLoad(window, "moe-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.match(toastEl.textContent, /could not match GPU 1/);
+  assert.ok(toastEl.className.includes("error"));
+});
