@@ -8,6 +8,7 @@ validated persistence into config["plugins"][<name>] - generic over widget
 rather than tied to a fixed field list the way the tts/media blocks are.
 """
 
+import json
 import textwrap
 
 import pytest
@@ -650,3 +651,45 @@ def test_an_unknown_key_with_another_value_is_still_refused(env):
     refused = client.patch("/v1/config", headers=owner, json={"from_a_newer_version": 2})
 
     assert refused.status_code == 400, refused.text
+
+
+def _config_file() -> dict:
+    from localm import config
+    return json.loads(config.CONFIG_FILE.read_text(encoding="utf-8"))
+
+
+def test_sending_the_settings_back_changes_nothing_in_the_file(env):
+    from localm.audit import effective_mode
+    from localm.config import update_config
+
+    client, owner = _owner_with_plugin_blocks(env)
+    update_config(lambda c: c.__setitem__("temperature", 0.3))
+    before, coder = _config_file(), effective_mode("coder")
+
+    read = client.get("/v1/config", headers=owner).json()
+    first = client.patch("/v1/config", headers=owner, json=read)
+    again = client.patch("/v1/config", headers=owner, json=first.json())
+
+    assert (first.status_code, again.status_code) == (200, 200), again.text
+    assert _config_file() == before
+    assert effective_mode("coder") == coder
+
+
+def test_one_setting_at_its_default_is_stored_as_a_choice(env):
+    client, owner = _owner_with_plugin_blocks(env)
+    mode = client.get("/v1/config", headers=owner).json()["mode"]
+
+    saved = client.patch("/v1/config", headers=owner, json={"mode": mode})
+
+    assert saved.status_code == 200, saved.text
+    assert _config_file()["mode"] == mode
+
+
+def test_the_settings_of_another_config_version_still_save(env):
+    client, owner = _owner_with_plugin_blocks(env)
+
+    saved = client.patch("/v1/config", headers=owner,
+                         json={"config_version": 0, "max_tokens": 1500})
+
+    assert saved.status_code == 200, saved.text
+    assert _config_file()["max_tokens"] == 1500
