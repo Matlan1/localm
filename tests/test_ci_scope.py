@@ -263,7 +263,7 @@ def test_no_more_than_a_dozen_runs_are_read(cs):
     assert len(asked) == cs._RUNS and _systems(decisions) == {("lint", LINUX)}
 
 
-def _main(cs, monkeypatch, tmp_path, event=EVENT, changed="localm/a.py\0", api=None):
+def _main(cs, monkeypatch, tmp_path, event=EVENT, changed="localm/a.py\0", api=None, tracked=""):
     event_file, out = tmp_path / "event.json", tmp_path / "out"
     event_file.write_text(json.dumps(event), encoding="utf-8")
     for name, value in {"GITHUB_EVENT_PATH": event_file, "GITHUB_OUTPUT": out, "GITHUB_REPOSITORY": "o/r"}.items():
@@ -273,12 +273,23 @@ def _main(cs, monkeypatch, tmp_path, event=EVENT, changed="localm/a.py\0", api=N
     def git(*args):
         if isinstance(changed, Exception):
             raise changed
+        if args == ("ls-files", "-s", "-z"):
+            return tracked
         assert args == ("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD")
         return changed
     monkeypatch.setattr(cs.tests_since, "_git", git)
     monkeypatch.setattr(cs, "still_green", api or (lambda *a: {}))
     status = cs.main(["--github-output"])
     return status, dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()) if out.exists() else {}
+
+
+def test_a_picture_git_tracks_as_a_program_starts_the_python_gate(cs, monkeypatch, tmp_path):
+    picture = ".github/images/a.png"
+    for mode, plan in (("100644", []), ("100755", [LINUX])):
+        (tmp_path / "out").unlink(missing_ok=True)
+        status, out = _main(cs, monkeypatch, tmp_path, changed=f"{picture}\0",
+                            tracked=f"100755 {'a' * 40} 0\tsetup.sh\0{mode} {'b' * 40} 0\t{picture}\0")
+        assert status == 0 and json.loads(out["python_pr_gate_plan"]) == plan
 
 
 def test_the_outputs_name_the_systems_of_every_job_and_the_decisions(cs, monkeypatch, tmp_path):

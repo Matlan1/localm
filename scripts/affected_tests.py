@@ -581,7 +581,6 @@ _TEXT_SCANS: dict[str, str] = {
     "tests/test_discover.py": "reads the text of localm/*.py",
     "tests/test_docs_cli_examples_use_real_flags.py": "reads the text of docs/*, README.md",
     "tests/test_docs_pages.py": "reads the text of docs/*, README.md, localm/*.py",
-    "tests/test_docs_reaudit_enumerations.py": "reads the text of docs/*, localm/inference/routes/*.py, localm/inference/backends/llamacpp/*.py",
     "tests/test_embedding_model_writers_refuse_a_chat_model.py": "reads the text of localm/*.py",
     "tests/test_export_openapi.py": "reads the text of docs/*",
     "tests/test_fault_trace_threads.py": "reads the text of localm/*.py",
