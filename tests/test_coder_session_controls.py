@@ -1533,6 +1533,41 @@ def test_after_an_unload_such_a_session_asks_for_the_last_model_in_use(tmp_path,
         assert _asks_for(session)[0] == "m"
 
 
+def test_while_the_owners_choice_loads_such_a_session_asks_for_it(tmp_path, monkeypatch):
+    from localm.inference import http_server as hs
+    app, proj, _headers = _owner(tmp_path, monkeypatch)
+    active = {"name": "m"}
+    app.state.active_model = lambda: active["name"]
+    monkeypatch.setattr(hs, "_active_model_name", None)
+    monkeypatch.setattr(hs, "_last_active_model_name", None)
+    monkeypatch.setattr(hs, "_default_model_name", "startup")
+    monkeypatch.setattr(hs, "_switch_desired", "chosen")
+    monkeypatch.setattr(hs, "_loads_in_flight", {"chosen": 1})
+    key = _scoped(app)
+    with TestClient(app) as client:
+        session = app.state.coder_sessions.get(_start(client, key, proj))
+        assert _asks_for(session)[0] == "m"
+        active["name"] = ""
+        assert _asks_for(session)[0] == "chosen"
+        hs._loads_in_flight.clear()
+        assert _asks_for(session)[0] == "startup"
+
+
+def test_the_owner_may_move_such_a_session_to_a_peers_model(tmp_path, monkeypatch):
+    from localm.config import save_registry
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    save_registry({"m": {}, "shared": {}})
+    _peer_routed(monkeypatch, "shared")
+    key = _scoped(app)
+    with TestClient(app) as client:
+        session = app.state.coder_sessions.get(_start(client, key, proj))
+        r = client.post(f"/api/coder/sessions/{session.id}/model", headers=owner,
+                        json={"model": "shared"})
+        assert r.status_code == 200 and r.json()["model"] == "shared", r.text
+        assert _asks_for(session)[0] == "shared"
+        assert session.agent.backend.loads_models is False
+
+
 def test_the_owners_session_and_one_on_a_peers_model_keep_their_model(tmp_path, monkeypatch):
     from localm.config import save_registry
     app, proj, owner = _owner(tmp_path, monkeypatch)

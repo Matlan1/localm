@@ -745,13 +745,13 @@ def _needs_engine_switch(model: str, active: str | None) -> bool:
 def _keep_to_loaded_model(backend, model: str, active_model) -> bool:
     """Bind *backend*, of a session whose key may not switch models, to what the server has.
     *model* answered by another LocaLM stays the session's, and nothing is loaded here for
-    it. Otherwise every request asks for the model in use (*active_model*, or the one an
-    unnamed request gets), and True is returned."""
-    from localm.inference.http_server import _resolve_unnamed_model_name
+    it. Otherwise every request asks for the model in use (*active_model*, else
+    ``model_to_follow``), and True is returned."""
+    from localm.inference.http_server import model_to_follow
     peer = _answered_by_peer(model)
     backend.loads_models = not peer
     backend.model_source = None if peer else (
-        lambda: active_model() or _resolve_unnamed_model_name())
+        lambda: active_model() or model_to_follow())
     if not peer:
         backend.model_pinned = False
     return not peer
@@ -1716,9 +1716,10 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
 
-    follows = is_local and restricted and not _answered_by_peer(req.model)
+    keeps_to = is_local and (restricted or session.restricted)
+    follows = keeps_to and not _answered_by_peer(req.model)
     _set_session_model(session, req.model, pinned=req.pin and not follows)
-    if is_local and restricted:
+    if keeps_to:
         _keep_to_loaded_model(session.agent.backend, req.model, active_model)
     return _for_caller(request, session.info(), "cwd")
 

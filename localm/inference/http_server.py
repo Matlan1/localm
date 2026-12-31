@@ -3514,6 +3514,14 @@ def _resolve_unnamed_model_name() -> str | None:
     return _active_model_name or _last_active_model_name or _default_model_name
 
 
+def model_to_follow() -> Optional[str]:
+    """The model a client that keeps to the server's choice asks for: the active one;
+    while there is none, the one an explicit switch is loading; else the one an unnamed
+    request gets. Reads names only."""
+    coming = _switch_desired if _switch_desired in _loads_in_flight else None
+    return _active_model_name or coming or _resolve_unnamed_model_name()
+
+
 def model_loaded_last() -> Optional[str]:
     """The model in use, or the one that was until it was unloaded. None when there is none,
     when its load has not ended or failed, and for one that capability routing chose."""
