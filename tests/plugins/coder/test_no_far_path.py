@@ -296,7 +296,7 @@ def test_ordinary_repositories_and_the_persons_own_settings_keep_git(tmp_path, m
 ])
 def test_the_share_of_the_project_and_of_the_home_folder_stay_open(monkeypatch, root, value, near):
     monkeypatch.setattr("localm.pathsafe.is_mapped_network_drive", lambda raw: raw[:2].upper() == "Z:")
-    monkeypatch.setattr(data_guard, "_first_link_target", lambda path: None)
+    monkeypatch.setattr(data_guard, "_first_link", lambda path: None)
     monkeypatch.setattr(os.path, "expanduser", lambda path: path.replace("~", r"\\corp\home\me"))
     monkeypatch.setattr(os.path, "realpath", lambda path, **k: r"\\nas\team" + "\\" if path == "Z:\\" else path)
     assert (local_path(value, root) is not None) is near
