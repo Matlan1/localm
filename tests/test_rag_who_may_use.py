@@ -411,7 +411,7 @@ def test_a_delete_that_is_ended_in_the_middle_is_finished_with_the_next_look(kb,
         with pytest.raises(KeyboardInterrupt):
             store.delete_collection("kb")
     assert _texts() and kb.names("owner") == [] and not _texts()
-    assert not [p.name for p in rag_dir().iterdir() if p.name.startswith((".deleted-", "kb.keys"))]
+    assert not list(rag_dir().glob(".deleted-*")) and only_keys("kb") is None
     assert kb.ask("owner", "POST", name="kb").status_code == 200 and only_keys("kb") is None
 
 
