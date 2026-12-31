@@ -294,10 +294,12 @@ function fieldCatalogText(field, part, fallback) {
 
 /** Add the explanation of *field* to its row *wrap*, with its short form when the
  *  catalog has one. A select whose options have a sentence of their own in the catalog
- *  (`option.<value>.says`) shows the one of the option picked in *input*. */
+ *  (`option.<value>.says`) shows the one of the option picked in *input*; `field.says` has
+ *  the ones that say something else now, by option. */
 function appendFieldHelp(wrap, field, input) {
   if (!field.help) return;
-  const says = () => fieldCatalogText(field, `option.${input.value}.says`, "");
+  const says = () => (field.says || {})[input.value]
+    || fieldCatalogText(field, `option.${input.value}.says`, "");
   if (field.options && input && says()) {
     const line = el("div", "sub", says());
     shortHelpFor(line, "");
@@ -3229,15 +3231,19 @@ let _ownComfy = null;
 
 /** Show the folders *own* (``own_comfy`` of /v1/media/config) of the person's own ComfyUI
  *  with where its downloaded models are kept, and a Save for that; no box without one.
- *  A box that already shows them is left as it is. */
+ *  Under the choice of LocaLM's folder stands which of them cannot be told about it. A box
+ *  that already shows all this is left as it is, and a choice not saved yet is kept. */
 function renderOwnComfyBox(own) {
   const { place, field } = _ownComfy;
   const shown = JSON.stringify(own || []);
   if (shown === _ownComfy.shown) return;
   _ownComfy.shown = shown;
+  const old = place.firstChild && _settingsControls.find(c => c.field.key === "comfy_downloads");
   place.replaceChildren();
   _settingsControls = _settingsControls.filter(c => c.field.key !== "comfy_downloads");
-  const ctrl = shown !== "[]" && field && buildSettingControl(field);
+  const untold = (own || []).filter((one) => one.can_be_told === false)
+    .map(({ folder }) => t("said.comfyNotTold", { folder })).join(" ");
+  const ctrl = shown !== "[]" && field && buildSettingControl({ ...field, says: { localm: untold } });
   if (!ctrl) return;
   _settingsControls.push(ctrl);
   const box = el("div", "media-comfy-box");
@@ -3257,6 +3263,7 @@ function renderOwnComfyBox(own) {
   actions.appendChild(save);
   box.appendChild(actions);
   place.appendChild(box);
+  if (old && settingControlChanged(old)) ctrl.write(old.read());
 }
 
 /** Bring the box "My own ComfyUI" up to date once LocaLM's own ComfyUI is in use, or no

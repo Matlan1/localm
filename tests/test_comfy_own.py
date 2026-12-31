@@ -345,12 +345,25 @@ def test_the_page_learns_which_own_comfyui_is_used_for_what(client, tmp_path):
         return client.get("/v1/media/config").json()["own_comfy"]
     assert asked() == []
     _save(comfy_workdir=str(shared), plugins={"music": {"comfy": {"workdir": str(music)}}})
-    assert asked() == [{"folder": str(shared), "plugins": ["image", "video"]},
-                       {"folder": str(music), "plugins": ["music"]}]
+    assert asked() == [{"folder": str(shared), "plugins": ["image", "video"], "can_be_told": False},
+                       {"folder": str(music), "plugins": ["music"], "can_be_told": False}]
+    r = client.post("/v1/media/config/music", json={"launch_cmd": "python main.py"})
+    assert [own["can_be_told"] for own in r.json()["own_comfy"]] == [False, True]
+    assert r.json()["own_comfy"] == asked()
     r = client.post("/v1/media/config/music", json={"workdir": ""})
-    assert r.json()["own_comfy"] == [{"folder": str(shared), "plugins": ["image", "music", "video"]}]
+    # One of the three starts it in a way that takes no folder.
+    assert r.json()["own_comfy"] == [
+        {"folder": str(shared), "plugins": ["image", "music", "video"], "can_be_told": False}]
     _managed()
     assert asked() == []
+
+
+def test_a_folder_on_the_network_is_not_looked_into_for_the_page(home, monkeypatch):
+    from localm.media import comfy_client
+    looked = []
+    monkeypatch.setattr(comfy_client, "discover_launch_cmd", lambda folder: looked.append(folder))
+    cfg = _save(comfy_workdir=r"\\192.0.2.7\comfy")
+    assert [own["can_be_told"] for own in comfy_own.own_comfys(cfg)] == [True] and not looked
 
 
 def test_a_key_that_is_not_the_owners_is_not_told_the_folder(client, tmp_path):
@@ -373,9 +386,12 @@ CANNOT = "cannot tell the ComfyUI in"
     ({"comfy_launch_cmd": 'python "main.py'}, os.name == "nt"),
     ({"comfy_launch_cmd": "python main.py",
       "plugins": {"video": {"comfy": {"launch_cmd": "docker start comfyui"}}}}, False),
+    ({"comfy_launch_cmd": "python main.py",
+      "plugins": {"image": {"comfy": {"launch_cmd": "docker start comfyui"}}}}, False),
     ({"comfy_launch_cmd": "docker start comfyui",
       "plugins": {p: {"comfy": {"launch_cmd": "python main.py"}} for p in ("image", "music", "video")}}, True),
-], ids=["python", "docker", "other computer", "no start command", "open quote", "one plugin", "each plugin"])
+], ids=["python", "docker", "other computer", "no start command", "open quote", "last plugin", "first plugin",
+        "each plugin"])
 def test_choosing_localms_folder_says_when_comfyui_cannot_be_told(home, tmp_path, settings, told):
     comfy = _comfy(tmp_path / "c")
     before = _save(comfy_workdir=str(comfy), **settings)

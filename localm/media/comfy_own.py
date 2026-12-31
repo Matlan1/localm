@@ -74,15 +74,17 @@ def own_folders(cfg: dict) -> list[str]:
 
 
 def own_comfys(cfg: dict) -> list[dict]:
-    """``[{"folder", "plugins"}]``: each ComfyUI folder of the person's own that *cfg* names,
-    as it is written there, with the media plugins that use it. Empty while localm's own
-    ComfyUI is in use. Looks at no folder."""
+    """``[{"folder", "plugins", "can_be_told"}]``: each ComfyUI folder of the person's own that
+    *cfg* names, as it is written there, with the media plugins that use it and whether
+    every start of it can be given localm's folder (``_can_be_told``). Empty while localm's
+    own ComfyUI is in use."""
     out: list[dict] = []
-    for plugin, workdir, _command, _url in _starts(cfg):
+    for plugin, workdir, command, url in _starts(cfg):
         same = next((own for own in out if same_path(own["folder"], workdir)), None)
         if same is None:
-            out.append(same := {"folder": workdir, "plugins": []})
+            out.append(same := {"folder": workdir, "plugins": [], "can_be_told": True})
         same["plugins"].append(plugin)
+        same["can_be_told"] = same["can_be_told"] and _can_be_told(workdir, command, url)
     return out
 
 
@@ -275,27 +277,31 @@ def after_save(before: dict, after: dict) -> LinkResult:
     keys = (SETTING, "comfy_workdir", "comfy_target", "plugins")
     out = sync_link(after) if any(before.get(k) != after.get(k) for k in keys) else LinkResult()
     if choice(after) == KEEP and (choice(before) != KEEP or _starts(before) != _starts(after)):
-        folders = dict.fromkeys(folder for _plugin, folder, command, url in _starts(after)
-                                if not _can_be_told(folder, command, url))
-        out.not_told = [f"LocaLM cannot tell the ComfyUI in {folder} about its folder at the start, so it "
-                        "does not find the files. With the link it finds them." for folder in folders]
+        out.not_told = [f"LocaLM cannot tell the ComfyUI in {own['folder']} about its folder at the start, so it "
+                        "does not find the files. With the link it finds them."
+                        for own in own_comfys(after) if not own["can_be_told"]]
     return out
 
 
 def _can_be_told(folder: str, command: str, url: str) -> bool:
     """Whether the ComfyUI in *folder* gets ``localm_model_paths.yaml`` when localm starts it
     with *command* ("": the one found in the folder) at *url*: it runs on this computer and
-    its start hands arguments on, or is a script that ``renew_launcher`` replaces first."""
+    its start hands arguments on, or is a script that ``renew_launcher`` replaces first. A
+    folder on the network is not looked into and counts as one that can."""
     from urllib.parse import urlsplit
 
     from localm.bindhost import is_local_dial_host
     from localm.media.comfy_client import (default_api_url, discover_launch_cmd,
                                            sanitize_comfy_url)
+    from localm.pathsafe import is_unc_or_device_path
     address = sanitize_comfy_url(url) if url else default_api_url()
+    if not is_local_dial_host(urlsplit(address).hostname or ""):
+        return False
+    if is_unc_or_device_path(folder):
+        return True
     command = command or discover_launch_cmd(Path(folder)) or ""
     script = _start_script(command, folder)
-    return is_local_dial_host(urlsplit(address).hostname or "") and (
-        passes_arguments(command, folder) or (isinstance(script, Path) and is_old_launcher(script)))
+    return passes_arguments(command, folder) or (isinstance(script, Path) and is_old_launcher(script))
 
 
 # --------------------------------------------------------------------------- #

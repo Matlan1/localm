@@ -303,7 +303,7 @@ async function ownComfyPage(server) {
   const patches = [];
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const reply = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => "" });
-    if (url === "/v1/config/schema") return reply({ fields: [...SCHEMA.fields, DOWNLOADS] });
+    if (url === "/v1/config/schema") return reply({ fields: [...SCHEMA.fields, { ...DOWNLOADS, default: server.chosen || "comfyui" }] });
     if (url === "/v1/media/config") return reply({ ...MEDIA, own_comfy: server.own });
     if (String(url).startsWith("/v1/media/config/"))
       return reply({ fields: MEDIA.plugins[0].fields, own_comfy: server.own });
@@ -351,6 +351,40 @@ test("where downloads for the own ComfyUI go stands with its folder, one sentenc
     find().dispatchEvent(new win.Event("change", { bubbles: true }));
     assert.match(says(), text);
   }
+});
+
+test("the line under LocaLM's folder says which ComfyUI cannot be told, and stays right", async () => {
+  const other = { folder: "E:\\other", plugins: ["image"], can_be_told: true };
+  const server = { own: [{ ...OWN[0], can_be_told: false }, other] };
+  const { win, find } = await ownComfyPage(server);
+  const says = () => find().closest("[data-field-key]").querySelector(".setting-help").textContent;
+  assert.match(says(), /are in your ComfyUI and stay there/, "the other choices keep their sentence");
+  find().value = "localm";
+  find().dispatchEvent(new win.Event("change", { bubbles: true }));
+  assert.equal(says(), "LocaLM cannot tell the ComfyUI in D:\\comfy about its folder at the start, so it does not "
+    + "find the files. With the link it finds them.");
+
+  // A save elsewhere changes which one that is; the choice not saved yet stays picked.
+  const save = async (own) => {
+    server.own = own;
+    const sub = win.document.querySelector('.media-subsection[data-plugin="image"]');
+    const box = sub.querySelector('[data-key="delete_outputs"]');
+    box.checked = !box.checked;
+    sub.querySelector(".media-save").click();
+    await ticks();
+    assert.equal(find().value, "localm");
+  };
+  await save([{ ...OWN[0], can_be_told: true }, { ...other, can_be_told: false }]);
+  assert.match(says(), /^LocaLM cannot tell the ComfyUI in E:\\other /);
+  assert.doesNotMatch(says(), /D:\\comfy/);
+  await save([{ ...OWN[0], can_be_told: true }, other]);
+  assert.match(says(), /when LocaLM starts it/);
+});
+
+test("the line is right as soon as the page opens with LocaLM's folder chosen", async () => {
+  const { find } = await ownComfyPage({ own: [{ ...OWN[0], can_be_told: false }], chosen: "localm" });
+  assert.match(find().closest("[data-field-key]").querySelector(".setting-help").textContent,
+    /^LocaLM cannot tell the ComfyUI in D:\\comfy /);
 });
 
 test("the setting is not there without an own ComfyUI in use, and comes and goes with it", async () => {
