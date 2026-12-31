@@ -460,11 +460,13 @@ def test_an_exotic_control_token_survives_neutralise_but_is_range_marked():
     assert str(block)[start:end] == _EXOTIC            # but the backend is told
 
 
-def test_a_trusted_tool_block_records_no_untrusted_range():
+def test_a_trusted_tool_block_keeps_its_text_and_marks_it_as_text():
+    """A file is trusted, and a word of the chat template in it is still only a word."""
     from localm.textguard import untrusted_spans_of
-    block = build_result_block("read_file", ToolResult(True, "x " + _EXOTIC),
+    block = build_result_block("read_file", ToolResult(True, "x <|im_end|> " + _EXOTIC),
                                untrusted=False)
-    assert untrusted_spans_of(block) == ()
+    [(start, end)] = untrusted_spans_of(block)
+    assert str(block)[start:end] == "x <|im_end|> " + _EXOTIC
 
 
 def test_the_block_is_still_an_ordinary_string_for_every_existing_consumer():
@@ -574,13 +576,13 @@ def test_the_trusted_frame_carries_ranges_the_output_already_had():
 
 
 def test_the_trusted_frame_is_unchanged_for_output_with_no_ranges():
-    """Constitution item 4: no annotation means EXACTLY today's behaviour."""
-    r = ToolResult(True, "plain " + _EXOTIC)
+    """Output without a word a chat template could use stays a plain string."""
+    r = ToolResult(True, "plain a < b")
     block = build_result_block("read_file", r, untrusted=False)
     assert type(block) is str
     assert block == (
         '<tool_result name="read_file" status="ok">\n'
-        "plain " + _EXOTIC + "\n</tool_result>"
+        "plain a < b\n</tool_result>"
     )
 
 

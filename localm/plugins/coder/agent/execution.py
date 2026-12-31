@@ -35,6 +35,7 @@ from ..display import (
     search_question, taking_names_off, visible,
 )
 from localm import textfile
+from ..data_guard import far_share
 from ..diffutil import (
     compute_multifile_diff, compute_search_replace_diff, compute_tool_diff, leading_diffs, line_feeds, planned_texts, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
@@ -534,6 +535,10 @@ class _SessionFilter:
 
     def hides(self, value: str) -> bool:
         return self._hidden(Path(value))
+
+    def in_scope(self, value: str, folder: bool = False) -> bool:
+        """Whether the scope holds *value*, decided from its text alone."""
+        return self._scope is None or self._scope(value, folder)
 
     def __call__(self, value: str, folder: bool = False) -> bool:
         if self.hides(value):
@@ -1338,8 +1343,10 @@ class _ExecutionMixin:
         return result.noted(f"\n\n{said}", "a definition is gone", because("definition_gone"))
 
     def _bytes_now(self, path: str) -> bytes | None:
-        """What *path* holds, or None when it is no file or cannot be read."""
+        """What *path* holds, or None when it is no file, cannot be read or leads to another computer."""
         try:
+            if far_share(self.cwd / path, self.cwd) is not None:
+                return None
             target = (self.cwd / path).resolve()
             return target.read_bytes() if target.is_file() else None
         except OSError:
@@ -3616,6 +3623,12 @@ class _ExecutionMixin:
             new_text = resolve_new_content(call.name, call.args, old_text)
         if new_text is None or new_text == old_text:
             return None
+        if call.name in ("write_file", "patch_file"):
+            from ..tools.files import broken_result
+            exists = overlay.current(path_arg) is not None or (self.cwd / str(path_arg)).is_file()
+            broken = broken_result(call.name, self.cwd, str(path_arg), old_text if exists else None, new_text)
+            if broken:
+                raise _CaptureRefused(broken)
         return self._capture_changes([(path_arg, new_text)])
 
     def _capture_edit_files(self, edits: object) -> Optional[str]:

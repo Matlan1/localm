@@ -70,7 +70,7 @@ def test_another_key_cannot_add_the_data_a_running_update_keeps(home):
 
 
 def test_another_file_of_the_data_folder_stays_addable(home):
-    note = home / "updates" / "notes.txt"
+    note = home / "my own" / "notes.txt"
     note.parent.mkdir(parents=True)
     note.write_text("x", encoding="utf-8")
 

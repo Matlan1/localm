@@ -217,7 +217,7 @@ def test_rag_job_output_reports_documents_removed_from_the_index():
 
     assert "pruned: /home/u/.ssh/config" in text
     assert "removed from the index" in text
-    assert "nothing under it was indexed or flagged" in text
+    assert "no new file was taken from it" in text
 
 
 def test_a_confined_job_uses_the_pin_of_the_directory_it_runs_in(

@@ -23,10 +23,8 @@ def _may_use(name: str, key: Optional[str]) -> bool:
     from localm.rag.store import Collection
     if key is None:
         return True
-    roots = auth.rag_roots_for_key_hash(key)
-    return (roots is not None and scopes.grants(auth.scopes_for_key_hash(key) or set(), scopes.RAG_SEARCH)
-            and Collection.is_there_for(name, key)
-            and (not roots or bool(Collection.confined_to(name, roots, sender=key))))
+    return (scopes.grants(auth.scopes_for_key_hash(key) or set(), scopes.RAG_SEARCH)
+            and Collection.is_there_for(name, key))
 
 
 def tool_rag_list_collections(cwd: Path, _key: Optional[str] = None) -> ToolResult:

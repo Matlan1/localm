@@ -130,6 +130,52 @@ def test_no_signal_gives_no_language(tmp_path):
     assert detect_languages(tmp_path) == ()
 
 
+def _files(folder, *names):
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("x")
+
+
+def test_a_folder_without_a_build_file_has_the_languages_of_its_source_files(tmp_path):
+    _files(tmp_path, "a.js", "deep/b.py", "c.py", "node_modules/d.go", "part/e.rs", "part/go.mod", "notes.txt")
+    assert [(lang.name, lang.version, lang.source, lang.files) for lang in detect_languages(tmp_path)] == [
+        ("python", "", "2 source files", 2), ("javascript", "", "1 source file", 1)]
+    ctx = resolve_context(tmp_path)
+    assert ctx.context_line().startswith(
+        "Project language: Python; also JavaScript.\n")
+    assert ctx.languages(tmp_path / "deep" / "b.py") == ()
+
+
+@pytest.mark.parametrize("name", ["Makefile", "requirements.txt", "pyproject.toml"])
+def test_a_build_file_alone_says_what_the_language_is(tmp_path, name):
+    _files(tmp_path, "a.rs", "b.rs")
+    (tmp_path / name).write_text("")
+    assert "rust" not in [lang.name for lang in detect_languages(tmp_path)]
+
+
+def test_a_count_that_was_ended_names_no_number(tmp_path, monkeypatch):
+    _files(tmp_path, "a.py", *(f"d{n}/b.py" for n in range(5)))
+    for limit in ("_COUNT_FOLDERS", "_COUNT_LIMIT"):
+        with monkeypatch.context() as m:
+            m.setattr(langdetect, limit, 3)
+            langdetect._cache.clear()
+            [lang] = detect_languages(tmp_path)
+        assert (lang.name, lang.source, lang.files) == ("python", "source files", 0), limit
+
+
+def test_a_large_folder_does_not_hide_the_language_of_another(tmp_path):
+    _files(tmp_path, *(f"a/{n}.py" for n in range(2200)), *(f"z/{n}.js" for n in range(2100)))
+    assert [(lang.name, lang.files) for lang in detect_languages(tmp_path)] == [("python", 2200), ("javascript", 2100)]
+
+
+def test_loose_files_of_a_drive_or_of_the_users_own_folder_are_not_counted(tmp_path, monkeypatch):
+    _files(tmp_path, "a.py")
+    monkeypatch.setattr(langdetect, "_count_sources", lambda root: pytest.fail(f"counted {root}"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert detect_languages(tmp_path) == ()
+    assert langdetect._of_loose_files(Path(tmp_path.anchor)) == ()
+
+
 def test_mixed_project_lists_the_language_with_most_sources_first(tmp_path):
     (tmp_path / "CMakeLists.txt").write_text("project(x LANGUAGES CXX)\n")
     (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.12"\n')

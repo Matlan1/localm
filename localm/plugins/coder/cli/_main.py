@@ -36,6 +36,7 @@ def _safe_echo(message: object = "", **kwargs) -> None:
     click.echo(strip_controls(str(message)), **kwargs)
 
 import localm.plugins.coder.cli as _cli
+from localm.audit import automatic_write_allowed, mode_writes
 from localm.netpolicy import NetworkPolicyError
 from localm.remotegate import OffMachineModelRefused
 from localm.stdio import force_utf8_stdio
@@ -123,7 +124,16 @@ class _CoderCommand(click.Command):
         if args and args[0] == "jobs":
             ctx.meta[_JOBS_ARGS] = list(args[1:])
             return []
-        return super().parse_args(ctx, args)
+        given = list(args)          # click consumes args while it reads them
+        try:
+            return super().parse_args(ctx, args)
+        except click.ClickException:
+            if not ctx.resilient_parsing:           # not while completing a command line
+                typed = _as_typed(self, given)
+                folder, task = typed.get("cwd", ""), typed.get("task", "")
+                _leave_no_history(_may_write(typed.get("mode"), Path(folder) if folder else Path.cwd()),
+                                  "" if task.startswith("-") else task)
+            raise
 
     def invoke(self, ctx):
         rest = ctx.meta.get(_JOBS_ARGS)
@@ -133,6 +143,46 @@ class _CoderCommand(click.Command):
         with jobs.make_context(f"{ctx.info_name} jobs", rest,
                                parent=ctx.parent) as sub:
             return jobs.invoke(sub)
+
+
+def _as_typed(command: click.Command, args: list) -> dict[str, str]:
+    """The options and the task of the command line *args*, by parameter name, as
+    click reads them from a line it refuses; those without a text value are left
+    out, and all of them when it cannot read the line."""
+    ctx = click.Context(command, resilient_parsing=True, ignore_unknown_options=True)
+    # click reads nothing behind a flag that was given a value, so the value is taken off.
+    flags = {name for param in command.params if isinstance(param, click.Option) and param.is_flag for name in param.opts}
+    args = [arg.partition("=")[0] if arg.partition("=")[0] in flags else arg for arg in args]
+    try:
+        read = command.make_parser(ctx).parse_args(args=args)[0]
+    except Exception:  # noqa: BLE001 - the refusal itself is raised by the caller
+        return {}
+    return {name: value for name, value in read.items() if isinstance(value, str)}
+
+
+def _may_write(mode: Optional[str], work_dir: Path) -> bool:
+    """Whether a command that ends before its settings are read may leave
+    traces: by the *mode* given on the command line when it names one, else the
+    one the project config of *work_dir* pins, else the user's own setting. A
+    project config that cannot be read pins none."""
+    modes = tuple(one.value for one in SessionMode)
+    named = (mode or "").strip().lower()
+    if named in modes:
+        return mode_writes(named)
+    try:
+        pinned = str(load_project_config(near_path(work_dir)).get("mode") or "").strip().lower()
+    except Exception:  # noqa: BLE001 - what cannot be read says nothing about which lines to delete
+        pinned = ""
+    if pinned in modes:
+        return mode_writes(pinned)
+    return automatic_write_allowed("coder")
+
+
+def _leave_no_history(may_write: bool, task: str) -> None:
+    """Take the lines that start the coder out of the shell history of a command
+    that may leave no traces."""
+    if not may_write:
+        clear_shell_history_traces(task=task)
 
 
 def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
@@ -380,6 +430,14 @@ def main(
     Background jobs (dev servers, watchers) the coder started:
       localm coder jobs                 list them; jobs --help for stop, keep, log
     """
+    work_dir = project_path(Path(cwd).resolve() if cwd else Path.cwd())
+
+    # Every exit from here on cleans the history, by the session's mode once it
+    # is settled.
+    settled: list = []
+    click.get_current_context().call_on_close(
+        lambda: _leave_no_history(mode_writes(settled[0]) if settled else _may_write(mode, work_dir), task or ""))
+
     # The coder is an optional plugin and ships uninstalled. Running localm coder
     # or localcoder before it is installed and enabled gets a clear refusal.
     from localm.plugins.engine import PluginManager
@@ -390,8 +448,6 @@ def main(
                else "Install it with:  localm plugin install coder")
         click.echo(f"The coder plugin is not active.\n{how}", err=True)
         raise SystemExit(1)
-
-    work_dir = project_path(Path(cwd).resolve() if cwd else Path.cwd())
 
     # Episodic-memory management: list or clear the lessons stored for this
     # project, then exit. Needs no model or server.
@@ -467,10 +523,7 @@ def main(
             work_dir, model, max_turns, max_tokens, temperature, seed, yes,
             interactive_confirm, mode, ci, provider))
     _warn_if_url_leaves_machine(session_mode, provider, url)
-    # Every exit from here on cleans the history.
-    if session_mode == SessionMode.PRIVACY:
-        click.get_current_context().call_on_close(
-            lambda: clear_shell_history_traces(task=task or ""))
+    settled.append(session_mode)
     language_context = _resolve_languages(
         work_dir, languages, toolchains, ci,
         interactive=(not task and not ci and terminal_answers()))

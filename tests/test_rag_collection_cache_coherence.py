@@ -392,8 +392,8 @@ def _two_root_collection(tmp_path):
     return allowed, notes.resolve(), salary.resolve()
 
 
-class TestConfinedQueryServesOnlyWhatItChecked:
-    def test_removed_out_of_root_document_is_not_served_after_a_race(
+class TestAQueryServesOnlyWhatIsThere:
+    def test_a_removed_document_is_not_served_after_a_race(
             self, tmp_path, monkeypatch):
         from fastapi.testclient import TestClient
         allowed = tmp_path / "allowed"
@@ -410,40 +410,5 @@ class TestConfinedQueryServesOnlyWhatItChecked:
             r = client.post("/api/rag/collections/kb/query",
                             json={"query": "payroll figures", "k": 5},
                             headers=hdr)
-        assert "SALARYSECRET" not in r.text, "a removed out-of-root document was served"
+        assert "SALARYSECRET" not in r.text, "a removed document was served"
         assert r.status_code == 200, r.text
-
-    def test_confinement_is_decided_on_the_chunks_that_would_be_served(
-            self, tmp_path, monkeypatch):
-        from fastapi.testclient import TestClient
-        allowed = tmp_path / "allowed"
-        app, hdr = _scoped_app(tmp_path, monkeypatch, rag_roots=[str(allowed)])
-        _, _, salary = _two_root_collection(tmp_path)
-
-        meta_path = store.rag_dir() / "kb" / "meta.json"
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        del meta["docs"][str(salary)]
-        store._storekit_atomic_write(meta_path, json.dumps(meta, indent=2))
-        assert str(salary) in _disk_chunk_sources(store.rag_dir() / "kb")
-
-        with TestClient(app) as client:
-            r = client.post("/api/rag/collections/kb/query",
-                            json={"query": "payroll figures", "k": 5},
-                            headers=hdr)
-        assert "SALARYSECRET" not in r.text, (
-            "chunks from outside the key's roots were served because only "
-            "meta.json was checked")
-        assert r.status_code == 403, r.text
-
-    def test_owner_query_is_not_confined(self, tmp_path, monkeypatch):
-        from fastapi.testclient import TestClient
-        allowed = tmp_path / "allowed"
-        app, _hdr = _scoped_app(tmp_path, monkeypatch, rag_roots=[str(allowed)])
-        _two_root_collection(tmp_path)
-        with TestClient(app) as client:
-            r = client.post("/api/rag/collections/kb/query",
-                            json={"query": "payroll figures", "k": 5},
-                            headers={"Authorization": "Bearer owner-key-xyz"})
-        assert r.status_code == 200, r.text
-        assert "SALARYSECRET" in r.text
-

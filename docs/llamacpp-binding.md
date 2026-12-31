@@ -303,6 +303,7 @@ What happens to the tokens already in the cache depends on the case:
 | Case | What happens |
 |---|---|
 | Normal model | The part shared with an earlier request stays, and only the rest is computed |
+| Model with a sliding window (Gemma, gpt-oss) | The same. llama.cpp before b13791 can lose old tokens of the window. If one is missing, the whole request is computed again |
 | Model with recurrent layers, whose cache cannot drop single tokens | The cache goes back to a saved state inside the shared part (up to three are kept), or starts empty |
 | The request needs a larger context | A larger context is created. The old cache is copied into it if most of it is still useful and system RAM allows |
 

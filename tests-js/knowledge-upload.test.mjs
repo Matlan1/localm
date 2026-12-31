@@ -79,3 +79,31 @@ test("cancelling the device picker sends no upload", async () => {
   assert.equal(calls.filter((c) => c.includes("/upload")).length, 0,
     "no upload when the picker is dismissed");
 });
+
+for (const [press, sent, said] of [["Keep both", "keep", /job/], ["Replace", "replace", /job/],
+                                   ["Cancel", null, /Nothing was uploaded\./]]) {
+  test(`another text under the name is asked about once: ${press}`, async () => {
+    const bodies = [];
+    const answer = (status, data) => ({ ok: status < 400, status, text: async () => "", json: async () => data });
+    const window = setup(async (url, opts = {}) => {
+      if (!String(url).includes("/upload")) return answer(200, { collections: [], fs_access: "none" });
+      bodies.push(JSON.parse(opts.body));
+      return bodies.at(-1).same_name ? answer(200, { job_id: "j1" })
+        : answer(409, { needs_confirm: true, reason: "same_name", names: ["a.txt", "b.txt"], seen: "s1", detail: "no" });
+    });
+    runScript(window, `
+      pickDeviceFiles = () => Promise.resolve([{ name: "a.txt", size: 1 }, { name: "b.txt", size: 1 }]);
+      fileToB64 = () => Promise.resolve("aGVsbG8=");
+      streamJobToLog = async (id, log) => { log.textContent += id === "j1" ? "job" : ""; return { status: "done" }; };
+      kbAddDocs('mycoll');
+    `);
+    const modal = window.document.getElementById("modal");
+    for (let i = 0; i < 20 && modal.style.display === "none"; i++) await tick();
+    assert.match(modal.textContent, /2 files are already there/);
+    assert.match(modal.textContent, /other texts under these names: a\.txt, b\.txt/);
+    [...modal.querySelectorAll("button")].find((b) => b.textContent === press).click();
+    for (let i = 0; i < 20; i++) await tick();
+    assert.deepEqual(bodies.slice(1).map((b) => [b.same_name, b.seen, b.files.length]), sent ? [[sent, "s1", 2]] : []);
+    assert.match(window.document.getElementById("kb-log").textContent, said);
+  });
+}

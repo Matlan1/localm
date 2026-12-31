@@ -82,10 +82,10 @@ def _render_notebook(nb: dict) -> str:
 
 
 def _line_count(text: str) -> int:
-    """Lines in *text* as read_file slices them (``str.splitlines``): a final
+    """Lines in *text* as read_file slices them (``textfile.lines``): a final
     newline ends the last line instead of starting another. An empty text is
     one empty line."""
-    return max(1, len(text.splitlines()))
+    return max(1, len(textfile.lines(text)))
 
 
 def _brackets_balanced(text: str) -> bool:
@@ -597,9 +597,9 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
             return ToolResult.error(
                 f"offset {start} is past the end of {rel} ({total_lines} lines)")
         count = int(limit) if limit else total_lines
-        # splitlines() returns [] for an empty file; the fallback supplies the single
-        # empty line _line_count reports.
-        all_lines = raw.splitlines(keepends=True) or [""]
+        # An empty file has no line; the fallback supplies the single empty line
+        # _line_count reports.
+        all_lines = textfile.lines(raw, keepends=True) or [""]
         sliced = all_lines[start - 1:start - 1 + count]
         end = start + len(sliced) - 1
         text = "".join(sliced)
@@ -2102,6 +2102,26 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
+def _patch_refusal(rel, reason: str, patched: str) -> str:
+    """The error for a patch_file call refused because of *reason* in its result *patched*."""
+    return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
+            f"{reason}. " + _refusal_advice(reason, patched, "patch"))
+
+
+def broken_result(name: str, cwd: Path, path: str, before: Optional[str], after: str) -> Optional[str]:
+    """The error a ``write_file`` or ``patch_file`` call (*name*) answers with when it may not write to *path* or when the
+    text *after* it would leave, *before* (None for a new file) until now, is refused, else None. Writes nothing."""
+    try:
+        p = _confine(cwd, path)
+    except PermissionError as e:
+        return str(e)
+    if name == "patch_file":
+        broken = _broken_by_edit(p, before or "", after)
+        return _patch_refusal(path, broken, after) if broken else None
+    broken = _refusal_reason(p, before, after, whole=True)
+    return _write_refusal(path, before is not None, broken, after) if broken else None
+
+
 def _plan_patch(cwd: Path, path: str, diff: str):
     """``(p, like, original, patched)`` for a ``patch_file`` call, or the
     error it answers with. Writes nothing."""
@@ -2133,8 +2153,7 @@ def _plan_patch(cwd: Path, path: str, diff: str):
         return f"Patch NOT applied - the patch changes nothing in {rel}"
     broken = _broken_by_edit(p, original, patched)
     if broken:
-        return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
-                f"{broken}. " + _refusal_advice(broken, patched, "patch"))
+        return _patch_refusal(rel, broken, patched)
     unfit = textfile.unwritable(like, patched)
     if unfit:
         return f"Patch NOT applied - {rel} is unchanged: it would hold {unfit}."
@@ -2233,6 +2252,25 @@ def _data_note(allowed: _Allowed, base: Path) -> str:
     return note(base) if note is not None else ""
 
 
+def _far_note(allowed: _Allowed, cwd: Path, names: Iterable[str]) -> str:
+    """The line for the links to another computer that a look left out: of *names*, relative to
+    *cwd*, those the session may be told of. Nothing is asked about a link itself that would
+    follow it."""
+    in_scope = getattr(allowed, "in_scope", allowed)
+
+    def scoped(name: str) -> bool:
+        if in_scope is None:
+            return True
+        # A link that stands for a folder may hold files of the scope.
+        link = cwd / name
+        return in_scope(name, _data_guard.far_share(link.parent, cwd) is None and _data_guard.listed_as_folder(link))
+
+    told = {name: _data_guard.far_share(cwd / name, cwd) for name in set(names)
+            if not _in_data(allowed, cwd, (cwd / name).parent) and scoped(name)}
+    return _data_guard.far_note((name for name, share in told.items() if share),
+                                (name for name, share in told.items() if share == ""))
+
+
 def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> ToolResult:
     try:
         p = _confine(cwd, path)
@@ -2243,7 +2281,11 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
     if not p.is_dir():
         return ToolResult.error(f"Not a directory: {p}")
 
-    there = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+    children = list(p.iterdir())
+    gone = [e for e in children if _data_guard.is_far_link(e, cwd)]
+    base = cwd.resolve()
+    far = [e.relative_to(base).as_posix() if e.is_relative_to(base) else e.name for e in gone]
+    there = sorted((e for e in children if e not in gone), key=lambda e: (e.is_file(), e.name.lower()))
     there = [e for e in there if not _in_data(_allowed, cwd, e)]
     entries = [e for e in there if not _outside(_allowed, cwd, e, e.is_dir())]
     lines = []
@@ -2259,7 +2301,7 @@ def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> Tool
     output = f"{rel}/\n" + "\n".join(lines)
     if len(entries) > 200:
         output += f"\n  ... ({len(entries) - 200} more entries)"
-    output += _outside_note(len(there) - len(entries)) + _data_note(_allowed, p)
+    output += _outside_note(len(there) - len(entries)) + _data_note(_allowed, p) + _far_note(_allowed, cwd, far)
     return ToolResult.success(output, summary=f"{rel}/ - {len(entries)} entries")
 
 
@@ -2291,6 +2333,7 @@ def tool_tree(
     limit_hit = False
     cwd_resolved = cwd.resolve()
     escaped: list[str] = []
+    far: list[str] = []
 
     def _inside(entry: Path) -> bool:
         """Whether *entry* resolves to a location still inside the project root.
@@ -2316,10 +2359,13 @@ def tool_tree(
         if depth > max_depth or total >= max_files:
             return
         try:
-            entries = sorted(dirpath.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+            listed = [e for e in dirpath.iterdir() if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
+            # Before anything asks an entry what it is: that follows a link.
+            gone = [e for e in listed if not _in_data(_allowed, cwd, e) and _data_guard.is_far_link(e, cwd)]
+            far.extend(_os_path.relpath(e, cwd_resolved).replace(os.sep, "/") for e in gone)
+            entries = sorted((e for e in listed if e not in gone), key=lambda e: (e.is_file(), e.name.lower()))
         except PermissionError:
             return
-        entries = [e for e in entries if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
         kept = []
         for e in entries:
             if _in_data(_allowed, cwd, e):
@@ -2363,7 +2409,7 @@ def tool_tree(
             f"link outside the project root and were not followed: {shown})"
         )
     return ToolResult.success(
-        "\n".join(lines) + _outside_note(left_out) + _data_note(_allowed, root),
+        "\n".join(lines) + _outside_note(left_out) + _data_note(_allowed, root) + _far_note(_allowed, cwd, far),
         summary=f"tree {rel}/ ({total} files)",
     )
 
@@ -2513,14 +2559,16 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
             or not Path(place).is_relative_to(cwd_resolved)):
         return ToolResult.error(f"'{pattern}' resolves outside the working directory '{cwd_resolved}'. "
                                 "All file operations must stay within the project root.")
-    full_pattern = str(base / pattern) if not Path(pattern).is_absolute() else pattern
+    far: set[str] = set()
+    # A separator at the end of the pattern names no folder of its own.
+    walked = pattern.rstrip("/\\") or pattern
     try:
-        matches = set(_glob.glob(full_pattern, recursive=True))
+        matches = set(_data_guard.near_glob(base, walked, cwd, far))
         # Bare filename patterns match only the top level, so subdirectories are
         # searched as well.
         if not Path(pattern).is_absolute() and "/" not in pattern \
                 and "\\" not in pattern and "**" not in pattern:
-            matches |= set(_glob.glob(str(base / "**" / pattern), recursive=True))
+            matches |= set(_data_guard.near_glob(base, "**/" + walked, cwd, far))
         matches = sorted(matches)
     except Exception as e:
         return ToolResult.error(str(e))
@@ -2529,7 +2577,7 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
     there = [m for m in matches if not _in_data(_allowed, cwd, Path(m))
              and Path(m).resolve().is_relative_to(cwd_resolved)]
     matches = [m for m in there if not _outside(_allowed, cwd, Path(m), _os_path.isdir(m))]
-    note = _outside_note(len(there) - len(matches)) + _data_note(_allowed, base)
+    note = _outside_note(len(there) - len(matches)) + _data_note(_allowed, base) + _far_note(_allowed, cwd, far)
 
     if not matches:
         return ToolResult.success("No files matched." + note, summary="0 matches", outcome=NOTHING)
@@ -2716,7 +2764,9 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     if not base.exists() and not (
             _overlay is not None and list(_overlay.new_files(base, file_glob))):
         return ToolResult.error(f"Path not found: {base}")
-    candidates = sorted(base.glob(file_glob)) if base.is_dir() else [base]
+    far: set[str] = set()
+    candidates = (sorted(Path(m) for m in _data_guard.near_glob(base, file_glob, cwd, far, like_pathlib=True))
+                  if base.is_dir() else [base])
 
     try:
         rx = _compile_model_pattern(pattern, _model_regex_flags(ignore_case=True))
@@ -2863,7 +2913,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
                        "(raise with max_file_bytes=)")
     if reasons:
         skipped_note = ("\n[not searched: " + "; ".join(reasons) + "]")
-    skipped_note += _outside_note(left_out) + _data_note(_allowed, base)
+    skipped_note += _outside_note(left_out) + _data_note(_allowed, base) + _far_note(_allowed, cwd, far)
 
     if not results:
         msg = f"No matches for '{pattern}'"
@@ -2969,8 +3019,9 @@ def tool_search_replace(
     # project root, so matches are filtered back inside cwd before anything on disk
     # is touched.
     cwd_resolved = cwd.resolve()
+    far: set[str] = set()
     candidates = sorted(
-        p for p in cwd.glob(glob)
+        p for p in map(Path, _data_guard.near_glob(cwd, glob, cwd, far, like_pathlib=True))
         if p.is_file() and p.resolve().is_relative_to(cwd_resolved)
     )
     if _overlay is not None:
@@ -3083,7 +3134,7 @@ def tool_search_replace(
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
-    unreadable_note = _outside_note(there - len(candidates)) + _data_note(_allowed, cwd)
+    unreadable_note = _outside_note(there - len(candidates)) + _data_note(_allowed, cwd) + _far_note(_allowed, cwd, far)
     if unreadable:
         shown = ", ".join(unreadable[:20])
         if len(unreadable) > 20:

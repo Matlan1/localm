@@ -5,6 +5,7 @@ import builtins
 import genericpath
 import io
 import os
+from pathlib import Path
 import subprocess
 import threading
 import traceback
@@ -13,11 +14,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from localm import pathsafe
 from localm.audit import SessionMode
-from localm.plugins.coder import data_guard, display, hook_trust
+from localm.plugins.coder import data_guard, display, hook_trust, shell_guard
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.sessions import CoderSession
 from localm.plugins.coder.toolchains import session_context
+from localm.plugins.coder import run_baseline as _run_baseline
+from localm.plugins.coder.schedules import Schedules
+from localm.plugins.coder.tools import files as tool_files
 from localm.plugins.coder.verify import detect_verify_command
 
 from tests.plugins.coder.test_links_to_another_computer import _Quiet, _link, far  # noqa: F401
@@ -372,6 +376,91 @@ def test_an_entry_that_cannot_be_told_does_not_hide_the_folder_it_is_in(tmp_path
     assert "test_a.py" in found
 
 
+_TOOL_CALLS = [
+    ("search_files", {"pattern": "*.py"}), ("search_files", {"pattern": "**/*.py"}), ("list_dir", {"path": "."}),
+    ("list_dir", {"path": "pkg"}), ("list_dir", {"path": "lib/inner"}), ("tree", {"path": "."}), ("tree", {"path": "lib/inner"}),
+    ("grep", {"pattern": "x", "path": "."}), ("grep", {"pattern": "x", "path": "pkg"}), ("grep", {"pattern": "x", "glob": "src/*"}),
+    ("read_file", {"path": "src/a.py"}), ("find_references", {"symbol": "x"}), ("outline_file", {"path": "main.py"}),
+    ("search_replace", {"pattern": "x = 1", "replacement": "x = 2", "glob": "**/*.py"}),
+    ("write_file", {"path": "main.py", "content": "y = 1\n"}), ("edit_file", {"path": "README.md", "old_string": "a", "new_string": "b"}),
+    ("write_file", {"path": "pkg/package.json", "content": "{}"}),
+]
+
+
+def test_the_tools_reach_nothing_behind_a_refused_link(traced):
+    proj, trace = traced
+    agent = _agent(proj)
+    calls = _TOOL_CALLS + [("read_file", {"path": os.path.join(str(proj), "src", "a.py")})]
+
+    for name, args in calls:
+        _run(agent, "look", [_call(name, **args)])
+    repl._handle_command("/doctor", agent)
+    repl._handle_command("/reindex", agent)
+
+    assert not trace.hits, trace.found()
+
+
+@pytest.mark.parametrize("command", ["type src\\a.py", "dir src", "findstr x src\\*.py", "findstr x */a.py",
+                                     "type src\\..\\sub\\plain.py", "git status", "git log -1"])
+def test_the_look_at_a_command_reaches_nothing_behind_a_refused_link(traced, command):
+    proj, trace = traced
+
+    assert shell_guard.is_read_only(command, data_guard.near_path(proj)) is False
+
+    assert not trace.hits, trace.found()
+
+
+def test_a_listing_and_a_search_say_what_they_left_out(traced):
+    proj, _trace = traced
+
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), "pkg").output
+    found = tool_files.tool_search_files(data_guard.near_path(proj), "**/*.py").output
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), "src/a.py")
+
+    assert "main.py" not in found.split("[Left out")[0] and "conftest.py" in found.split("[Left out")[1]
+    assert "package.json" in listed.split("[Left out")[1]
+    assert not refused.ok and "another computer" in refused.output
+
+
+@pytest.mark.parametrize("on_page, file, offered", [
+    (False, "sub/local.py", True), (True, "sub/local.py", True), (True, "a/b/local.py", True), (True, "a/b/local.py", False)])
+def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, monkeypatch, on_page, file, offered):
+    proj, trace = traced
+    away = tmp_path / "elsewhere" / "undo_target.txt"
+    away.write_text("on the other computer\n", encoding="utf-8")
+    target = proj.joinpath(*file.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("before\n", encoding="utf-8")
+    agent = _agent(proj)
+    _run(agent, "write it", [_call("write_file", path=file, content="after\n")])
+    os.remove(target)
+    _link(target, away)
+    trace.hits.clear()
+
+    if on_page:
+        agent.__dict__["page"] = object()
+    if not offered:
+        # The question about links names no computer of this link.
+        monkeypatch.setattr(hook_trust, "link_shares", lambda cwd: set())
+
+    diff = agent.session_diff()
+    stats = agent.changed_file_stats()
+    held = agent._bytes_of_own_files()
+    ran = _run_baseline.run_diff(agent.cwd, {file: "before\n"}, {}, [file])
+    Schedules().not_needed(agent)
+    said = agent.undo()
+
+    assert not ran
+    assert "not compared" in diff and "on the other computer" not in diff
+    assert [(one["path"], one["added"]) for one in stats] == [(file, None)] and not held
+
+    named = data_guard.YES_ON_PAGE if on_page else data_guard.YES_IN_TERMINAL
+    assert "another computer" in said and (named in said) is offered
+    assert ("--trust-hooks" in said) is (offered and not on_page) and ("hooks card" in said) is (offered and on_page)
+    assert not trace.hits, trace.found()
+    assert away.read_text(encoding="utf-8") == "on the other computer\n"
+
+
 def test_the_tracer_sees_a_read_through_a_link(traced):
     proj, trace = traced
 
@@ -379,3 +468,77 @@ def test_the_tracer_sees_a_read_through_a_link(traced):
         handle.read()
 
     assert trace.hits
+
+
+def test_a_far_link_at_the_end_of_a_long_way_is_not_followed(traced):
+    proj, trace = traced
+    _link(proj / "again", proj, is_dir=True)
+    # Two folders down, where the question about links does not look.
+    deep = "again/" * 40 + "deep/er/package.json"
+    trace.hits.clear()
+
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), deep)
+    found = tool_files.tool_search_files(data_guard.near_path(proj), "again/" * 40 + "src/*").output
+
+    assert not refused.ok and "another computer" in refused.output
+    assert "again/again" not in found.split("[Left out")[0]
+    assert not trace.hits, trace.found()
+
+
+@pytest.mark.parametrize("named", [" src/a.py", "\tsrc/a.py", "src/a.py "])
+def test_blanks_around_a_path_open_no_way_behind_a_link(traced, named):
+    proj, trace = traced
+    trace.hits.clear()
+
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), named)
+
+    assert not refused.ok and "another computer" in refused.output
+    assert not trace.hits, trace.found()
+
+
+def test_a_path_through_a_circle_of_links_is_refused(traced):
+    proj, _trace = traced
+    _link(proj / "sub" / "round", proj / "sub" / "round")
+
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), "sub/round/x")
+
+    assert not refused.ok and "more links than are followed" in refused.output
+
+
+def test_a_session_is_not_told_of_a_link_outside_its_scope(traced):
+    proj, _trace = traced
+
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), "pkg", _allowed=lambda name, folder=False: False).output
+
+    assert "Left out" not in listed and "package.json" not in listed
+
+
+def test_the_data_folder_check_looks_behind_no_refused_link(traced):
+    proj, trace = traced
+    hidden = data_guard.HiddenFilter(data_guard.near_path(proj), data_guard.protected_targets())
+    trace.hits.clear()
+
+    assert not any(hidden(Path(name)) for name in ("src", "src/a.py", "pkg/package.json", "node_modules/a"))
+    assert not trace.hits, trace.found()
+
+
+def test_a_session_scoped_behind_a_link_is_told_that_it_was_left_out(traced):
+    proj, _trace = traced
+
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), ".", _allowed=lambda name, folder=False: folder and name == "src")
+
+    assert "another computer: src." in listed.output
+
+    # Any folder may hold files of this scope; a link to a file is judged by its own name.
+    files_only = tool_files.tool_list_dir(data_guard.near_path(proj), "pkg", _allowed=lambda name, folder=False: folder)
+
+    assert "package.json" not in files_only.output
+
+
+def test_a_circle_of_links_is_said_to_be_left_out(traced):
+    proj, _trace = traced
+    _link(proj / "sub" / "round", proj / "sub" / "round")
+
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), "sub").output
+
+    assert "too many links lie on the way: sub/round." in listed

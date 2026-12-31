@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { chat, deleteAllServerConversations, lsSetScoped, retainConversations } from "../app/chat.js";
 import { scanProblemPrefix, setScanMarkSettings, warnOnModelPick } from "../app/models-sidebar.js";
-import { $, authHeaders, confirmDanger, confirmDangerAsync, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
+import { $, authHeaders, chooseAsync, confirmDanger, confirmDangerAsync, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
 import { I18N_EN } from "../app/i18n-en.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -913,12 +913,22 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
     return;
   }
   try {
-    const r = await fetch(
-      `/api/rag/collections/${encodeURIComponent(name)}/upload`, {
-        method: "POST", headers: authHeaders(),
-        body: JSON.stringify({ files: payload, embed, key_files: keyFiles }),
-      });
-    const data = await r.json();
+    let r, data, answer = {};
+    for (;;) {
+      r = await fetch(
+        `/api/rag/collections/${encodeURIComponent(name)}/upload`, {
+          method: "POST", headers: authHeaders(),
+          body: JSON.stringify({ files: payload, embed, key_files: keyFiles, ...answer }),
+        });
+      data = await r.json();
+      if (r.status !== 409 || data.reason !== "same_name") break;
+      const same_name = await askSameName(data.names);
+      if (!same_name) {
+        log.textContent += t("knowledge.sameName.cancelled") + "\n";
+        return false;
+      }
+      answer = { same_name, seen: data.seen };
+    }
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const end = await streamIndexJob(data.job_id, log, name, files);
     toast(end.status === "done" ? t("knowledge.upload.indexed")
@@ -930,6 +940,18 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
     log.textContent += t("knowledge.failedPrefix", { message: e.message }) + "\n";
     toast(t("knowledge.upload.failedMsg", { message: e.message }), true);
   }
+}
+
+/** Ask what becomes of the documents *names* that an upload has another text for:
+ *  "keep", "replace", or null for no upload. */
+function askSameName(names) {
+  const shown = names.slice(0, 5).join(", ")
+    + (names.length > 5 ? `, ${t("knowledge.leftOut.more", { count: names.length - 5 })}` : "");
+  return chooseAsync(tn("knowledge.sameName.title", names.length, { name: names[0] }),
+    tn("knowledge.sameName.body", names.length, { names: shown }), [
+      { key: "keep", label: t("knowledge.sameName.keep") },
+      { key: "replace", label: t("knowledge.sameName.replace"), danger: true },
+    ]);
 }
 
 export async function kbUploadDocs(name) {
@@ -1069,7 +1091,7 @@ async function kbAddLeftOut(name, keys, box, files = [], keyFiles = true) {
 /** Upload the archive of *key* again with its key files: the one of *files*, else the
  *  one the person picks. Returns whether it went in. */
 async function kbAddFromUpload(name, key, files) {
-  const wanted = fileName(key.path);
+  const wanted = key.sent_as || fileName(key.path);
   let file = files.find((f) => f.name.trim() === wanted);
   if (!file) {
     if (!(await confirmDangerAsync(t("knowledge.leftOut.chooseAgain.title", { name: wanted }),
@@ -1085,13 +1107,15 @@ async function kbAddFromUpload(name, key, files) {
   return uploadAndIndexFiles(name, [file], true);
 }
 
-/** One row of the Info window: a file, its folder, *notes* and a button. */
+/** One row of the Info window: a file, its folder, *notes* and a button. A note with the
+ *  class kb-file-note stands on a line of its own under the name. */
 function kbFileRow(path, inside, notes, button, onclick) {
   const row = el("div", "log-entry kb-file");
   const label = el("span", "kb-file-name");
+  const under = (note) => note.classList.contains("kb-file-note");
   label.append(el("b", "", fileName(path) + (inside ? `: ${inside.join(", ")}` : "")),
-    el("span", "", ` ${folderName(path)}`));
-  row.append(iconEl("file", "ic ic-doc log-ic"), label, ...notes);
+    el("span", "", ` ${folderName(path)}`), ...notes.filter(under));
+  row.append(iconEl("file", "ic ic-doc log-ic"), label, ...notes.filter((n) => !under(n)));
   if (!button) return row;
   const b = el("button", "btn-secondary btn-small", button);
   b.setAttribute("aria-label", `${button}: ${fileName(path)}, ${folderName(path)}`);
@@ -1366,9 +1390,9 @@ export async function kbInfoModal(name) {
     if (data.access) paintAccess(body.appendChild(el("div")), name, data.access);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {
-      const kind = d.only_for_owner === "key" ? "keyFile" : "keysInside";
+      const kind = { key: "keyFile", localm: "localmFile" }[d.only_for_owner] || "keysInside";
       const notes = [!d.only_for_owner ? el("span", "t", tn("knowledge.chunksCount", d.chunks))
-        : el("span", "", t(`knowledge.info.${kind}${d.sent_by ? "Sent" : ""}`))];
+        : el("span", "kb-file-note", t(`knowledge.info.${kind}${d.sent_by ? "Sent" : ""}`))];
       if (d.missing) {
         const tag = el("span", "t", t("knowledge.info.fileMissing"));
         tag.style.color = "var(--yellow)";

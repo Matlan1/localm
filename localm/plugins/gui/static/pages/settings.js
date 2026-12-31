@@ -649,58 +649,15 @@ export function buildSettingControl(field) {
       // it is hidden from a caller without host filesystem access - they cannot
       // browse or set server paths; the server still enforces on write.
       if (caps.fsAccess !== "host") return null;
-      const list = el("div", "pathlist");
-      const pickTitle = fieldCatalogText(field, "pickTitle", t("settings.field.pathlistPickTitle"));
       // The list container is the dirty anchor: a removed row's <input> is
       // disconnected (so settingsDirty ignores it), but `list` stays in the DOM,
       // so marking IT keeps the unsaved-changes signal honest across add/remove.
-      const dirty = () => markSettingDirty(list);
-      const addRow = (path = "") => {
-        const row = el("div", "dir-picker-row pathlist-row");
-        const inp = document.createElement("input");
-        inp.type = "text";
-        inp.value = path;
-        inp.placeholder = t("settings.field.pathlistRowPlaceholder");
-        inp.dataset.key = field.key;
-        inp.addEventListener("input", dirty);
-        inp.addEventListener("change", dirty);
-        const browse = el("button", "btn-secondary dir-picker-btn", t("settings.field.browse"));
-        browse.type = "button";
-        browse.onclick = async () => {
-          const picked = await pickDirectory(pickTitle, inp.value.trim());
-          if (picked) { inp.value = picked; dirty(); }
-        };
-        const rm = el("button", "btn-secondary pathlist-rm");
-        rm.type = "button";
-        rm.title = t("settings.field.pathlistRemoveTitle");
-        rm.appendChild(iconEl("trash", "ic"));
-        rm.onclick = () => { row.remove(); dirty(); };
-        row.append(inp, browse, rm);
-        list.appendChild(row);
-        return inp;
-      };
-      const initial = Array.isArray(value) ? value : [];
-      for (const p of initial) addRow(p);
-      const add = el("button", "btn-secondary pathlist-add");
-      add.type = "button";
-      add.appendChild(iconEl("plus", "ic"));
-      add.appendChild(document.createTextNode(t("settings.field.pathlistAddButton")));
-      add.onclick = async () => {
-        // Open the picker straight away (the common case); if the user cancels,
-        // still add an empty row they can type into.
-        const picked = await pickDirectory(pickTitle, "");
-        addRow(picked || "");
-        dirty();
-      };
-      read = () => [...list.querySelectorAll("input")]
-        .map((i) => i.value.trim()).filter(Boolean);
-      const write = (v) => {
-        list.replaceChildren();
-        (Array.isArray(v) ? v : []).forEach((p) => addRow(p));
-        dirty();
-      };
-      wrap.appendChild(list);
-      wrap.appendChild(add);
+      const folders = folderList(fieldCatalogText(field, "pickTitle", t("settings.field.pathlistPickTitle")),
+        () => markSettingDirty(folders.list), field.key);
+      const list = folders.list, write = (v) => { folders.write(v); markSettingDirty(list); };
+      folders.write(value);
+      read = folders.read;
+      wrap.append(list, folders.add);
       appendFieldHelp(wrap, field);
       const listCtrl = { field, node: wrap, read, write, shown: read() };
       _controlByNode.set(list, listCtrl);
@@ -1047,6 +1004,48 @@ export const PRIVILEGED_KEY_SCOPES = new Set([
   "admin", "coder:full", "keys:admin", "plugins:admin", "config:write",
 ]);
 
+/** A list of folders of this computer, a row each with Browse and Remove, and the button
+ *  that adds one: {list, add, read(), write(paths)}. *changed* runs after each change by
+ *  the person; *pickTitle* heads the folder picker, *key* marks the text fields. */
+export function folderList(pickTitle, changed, key) {
+  const list = el("div", "pathlist");
+  const addRow = (path = "") => {
+    const row = el("div", "dir-picker-row pathlist-row");
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.value = path;
+    inp.placeholder = t("settings.field.pathlistRowPlaceholder");
+    if (key) inp.dataset.key = key;
+    inp.addEventListener("input", changed);
+    inp.addEventListener("change", changed);
+    const browse = el("button", "btn-secondary dir-picker-btn", t("settings.field.browse"));
+    browse.type = "button";
+    browse.onclick = async () => {
+      const picked = await pickDirectory(pickTitle, inp.value.trim());
+      if (picked) { inp.value = picked; changed(); }
+    };
+    const rm = el("button", "btn-secondary pathlist-rm");
+    rm.type = "button";
+    rm.title = t("settings.field.pathlistRemoveTitle");
+    rm.appendChild(iconEl("trash", "ic"));
+    rm.onclick = () => { row.remove(); changed(); };
+    row.append(inp, browse, rm);
+    list.appendChild(row);
+  };
+  const add = el("button", "btn-secondary pathlist-add");
+  add.type = "button";
+  add.appendChild(iconEl("plus", "ic"));
+  add.appendChild(document.createTextNode(t("settings.field.pathlistAddButton")));
+  add.onclick = async () => {
+    // A cancelled picker still adds an empty row to type into.
+    addRow(await pickDirectory(pickTitle, "") || "");
+    changed();
+  };
+  return { list, add,
+    read: () => [...list.querySelectorAll("input")].map((i) => i.value.trim()).filter(Boolean),
+    write: (paths) => { list.replaceChildren(); (Array.isArray(paths) ? paths : []).forEach((p) => addRow(p)); } };
+}
+
 // Quick-select preset buttons. Presets + owner-flag come from the /v1/keys envelope
 // (so a keys:admin device that lacks config:read still sees the bundles). Clicking a
 // preset sets the scope checkboxes; the OWNER can also save the current pick as a
@@ -1103,10 +1102,19 @@ export function syncKeyChatLine() {
   if (!ends) return;
   const ticked = tickedKeyScopes();
   $("key-memory-block").hidden = !keyMemoryIsMine || ticked.includes("admin");
+  const admin = ticked.includes("admin"), own = $("key-folders").value === "own";
+  $("key-folders-block").hidden = !keyReachIsMine || admin || !ticked.some((s) => s === "rag" || s.startsWith("rag:"));
+  $("key-folders-list").hidden = !own;
+  $("key-folders-adds").hidden = own || !ticked.includes("rag:add") || ticked.includes("rag");
+  $("key-files-block").hidden = !keyReachIsMine || admin;
   const wider = { coder: ["coder:full"], "rag:add": ["rag"], "rag:search": ["rag:add", "rag"] };
   const holds = (scope) => ["admin", scope, ...(wider[scope] || [])].some((s) => ticked.includes(s));
-  ends.hidden = !changingKey
-    || (changingKey.scopes || []).every((scope) => scope === "chat" || holds(scope));
+  const now = keyReachNow(), had = changingKey && keyReachOf(changingKey);
+  const less = changingKey && !admin && (had.files && !now.files
+    || String(now.folders) !== String(had.folders)
+      && !(had.folders.length && had.folders.every((f) => now.folders.some((n) => liesIn(f, n)))));
+  ends.hidden = !changingKey || (!less && !(had.ownerKeys && !now.ownerKeys)
+    && (changingKey.scopes || []).every((scope) => scope === "chat" || holds(scope)));
   ends.textContent = ends.hidden ? "" : t("settings.keys.changeEnds");
 }
 
@@ -1116,6 +1124,63 @@ let changingKey = null;
 /** Whether the person at this page may choose and delete the memory of a key: the owner
  *  or an admin key, while Memory is on. */
 let keyMemoryIsMine = false;
+
+/** Whether the person at this page may choose which files and folders a key reaches: the
+ *  owner or an admin key. */
+let keyReachIsMine = false;
+
+/** The folder list of the form, made once. */
+let _keyFolders = null;
+function keyFolders() {
+  if (!_keyFolders) {
+    _keyFolders = folderList(t("settings.field.pathlistPickTitle"), syncKeyChatLine);
+    $("key-folders-list").append(_keyFolders.list, _keyFolders.add);
+  }
+  return _keyFolders;
+}
+
+/** Whether *folder* is *other* or lies in it, as the paths are written. */
+function liesIn(folder, other) {
+  const path = (p) => p.replace(/\\/g, "/").replace(/\/*$/, "/");
+  return path(folder).startsWith(path(other));
+}
+
+/** What the key *k* reaches: {folders, files, ownerKeys}; without one, what a new key does. */
+const keyReachOf = (k) => ({ folders: (k && k.rag_roots) || [],
+  files: !!k && (k.fs_access || "none") !== "none", ownerKeys: !!k && !!k.owner_provider_keys });
+
+/** What the form lets the key reach. */
+function keyReachNow() {
+  return { folders: $("key-folders").value === "own" ? keyFolders().read() : [],
+    files: $("key-files").checked, ownerKeys: $("key-owner-keys").checked };
+}
+
+/** Puts *reach* (keyReachOf) into the form; *own* keeps "Only these folders" with none. */
+function showKeyReach(reach, own = reach.folders.length > 0) {
+  keyFolders().write(reach.folders);
+  $("key-folders").value = own ? "own" : "general";
+  $("key-files").checked = reach.files;
+  $("key-owner-keys").checked = reach.ownerKeys;
+}
+
+/** The parts of the request *body* that say what the key reaches, as far as they differ
+ *  from *had* (keyReachOf). False, with a message, when "Only these folders" names none. */
+function addKeyReach(body, had) {
+  const now = keyReachNow();
+  if (!$("key-folders-block").hidden) {
+    if ($("key-folders").value === "own" && !now.folders.length) {
+      toast(t("settings.keys.folders.none"), true);
+      return false;
+    }
+    if (String(now.folders) !== String(had.folders)) {
+      body.rag_roots = now.folders;
+      if (changingKey) body.rag_roots_before = had.folders;
+    }
+  }
+  if (!$("key-files-block").hidden && now.files !== had.files) body.fs_access = now.files ? "host" : "none";
+  if (!$("key-owner-keys").disabled && now.ownerKeys !== had.ownerKeys) body.owner_provider_keys = now.ownerKeys;
+  return true;
+}
 
 function tickedKeyScopes() {
   return [...document.querySelectorAll("#key-scopes .key-scope-cb")]
@@ -1138,6 +1203,8 @@ function keyScopeBox(scope, label, extra) {
 function buildKeyBoxes() {
   const box = $("key-scopes");
   const shown = box.childElementCount ? keyFormNow() : undefined;
+  $("key-folders-list").replaceChildren();
+  _keyFolders = null;
   box.replaceChildren(...KEY_SCOPES.map(([scope, labelKey]) => keyScopeBox(scope, t(labelKey), false)));
   showKeyChange(changingKey, shown);
   for (const id of ["key-scope-note", "key-scope-note-short"]) {
@@ -1155,7 +1222,7 @@ function buildKeyBoxes() {
 /** What the form shows now. */
 function keyFormNow() {
   return { name: $("key-name").value, scopes: tickedKeyScopes(), expiry: $("key-expiry").value,
-    memory: $("key-memory").value };
+    memory: $("key-memory").value, reach: keyReachNow(), own: $("key-folders").value === "own" };
 }
 
 /** Shows the key *k* in the form, to be changed there; null makes it the form for a
@@ -1180,12 +1247,13 @@ export function showKeyChange(k, shown) {
   $("key-name").value = shown ? shown.name : k ? k.name || "" : "";
   $("key-memory").value = (shown || k || {}).memory || "own";
   $("key-memory-forget").hidden = !k;
+  if (shown) showKeyReach(shown.reach, shown.own);
+  else showKeyReach(keyReachOf(k));
   const title = $("key-change-title");
   title.hidden = !k;
   title.textContent = k ? t("settings.keys.changeTitle", { name: k.name || k.id }) : "";
   for (const id of ["key-change-save", "key-change-cancel"]) $(id).hidden = !k;
   $("key-create").hidden = !!k;
-  $("key-owner-block").hidden = !!k;
   showPresetSkipped([]);
   syncKeyChatLine();
 }
@@ -1204,6 +1272,7 @@ async function saveKeyChange() {
   if (Number(expiry) > 0) body.expires_in = Number(expiry);
   else if (expiry === "" && k.expires) body.expires = null;
   if (!$("key-memory-block").hidden && $("key-memory").value !== (k.memory || "own")) body.memory = $("key-memory").value;
+  if (!addKeyReach(body, keyReachOf(k))) return;
   save.disabled = true;
   try {
     const r = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`, {
@@ -1412,13 +1481,19 @@ export async function refreshKeysPanel() {
   // Open mode as GET /api/session last reported it (refreshCsrf).
   applyOwnerGate(isOwner, window.__LOCALM_AUTH_REQUIRED__ === false);
   const fresh = changingKey && keys.find((k) => k.id === changingKey.id);
-  if (changingKey && (!fresh || String(fresh.scopes) !== String(changingKey.scopes))) {
-    showKeyChange(fresh || null, fresh && { ...keyFormNow(), scopes: fresh.scopes || [] });
+  const other = (now) => JSON.stringify(now(fresh)) !== JSON.stringify(now(changingKey));
+  if (changingKey && !fresh) showKeyChange(null);
+  else if (changingKey) {
+    const scopes = other((k) => k.scopes || []) && { scopes: fresh.scopes || [] };
+    const reach = other(keyReachOf) && { reach: keyReachOf(fresh), own: keyReachOf(fresh).folders.length > 0 };
+    if (scopes || reach) showKeyChange(fresh, { ...keyFormNow(), ...scopes, ...reach });
   }
   const ownerKeys = $("key-owner-keys");
   keyMemoryIsMine = isOwner && pluginReadable("memory");
   ownerKeys.disabled = !mayGrantOwnerKeys;
-  if (ownerKeys.disabled) ownerKeys.checked = false;
+  if (ownerKeys.disabled && !changingKey) ownerKeys.checked = false;
+  keyReachIsMine = isOwner;
+  $("key-folders").onchange = $("key-files").onchange = ownerKeys.onchange = syncKeyChatLine;
   buildKeyPresets(presets, isOwner);
   syncKeyChatLine();
 
@@ -1435,6 +1510,12 @@ export async function refreshKeysPanel() {
       t(k.can_chat ? "settings.keys.canChat" : "settings.keys.cannotChat")));
     if (k.owner_provider_keys) {
       row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.ownerKeysTag")));
+    }
+    if ((k.fs_access || "none") !== "none") {
+      row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.files.tag")));
+    }
+    if (k.rag_roots && k.rag_roots.length) {
+      row.appendChild(el("span", "sub key-expiry-tag", tn("settings.keys.folders.tag", k.rag_roots.length)));
     }
     if (k.memory === "owner") {
       row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.memory.tag")));
@@ -1538,7 +1619,7 @@ export async function refreshKeysPanel() {
     const body = { name, scopes };
     const ttl = Number(($("key-expiry") || {}).value || 0);
     if (ttl > 0) body.expires_in = ttl;   // server computes the deadline (its own clock)
-    if (ownerKeys.checked) body.owner_provider_keys = true;
+    if (!addKeyReach(body, keyReachOf(null))) return;
     if (!$("key-memory-block").hidden && $("key-memory").value === "owner") body.memory = "owner";
     let r;
     try {
@@ -1554,7 +1635,7 @@ export async function refreshKeysPanel() {
       return;
     }
     const made = await r.json();
-    ownerKeys.checked = false;            // the next key is asked about anew
+    showKeyReach(keyReachOf(null));       // the next key is asked about anew
     $("key-memory").value = "own";
     // The first key on an open-mode server turns authentication on: the shell
     // token stops working and the reply set an owner session cookie, so switch

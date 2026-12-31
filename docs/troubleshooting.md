@@ -175,7 +175,7 @@ localm key recover
 | 401 `No API key is set and this server is reachable from the network` | Run `localm key generate`. |
 | 403 `Key lacks required scope: ...` | Use a key that has this scope. See [security](security.md). |
 | 403 `Cross-origin request refused` | Add the address of the web page to **CORS origins** under **Settings > Server & network**, then restart LocaLM. |
-| 403 `This key does not have host filesystem access` | Use the owner key, or create one with `--fs-access host`. |
+| 403 `This key does not have host filesystem access` | Use the owner key, or let the key do it: `localm key change KEY_ID --fs-access host`. |
 | 400 `Host not allowed: ...` | Add the name to **Allowed host names** under **Settings > Server & network**, then restart LocaLM. |
 
 If `LOCALM_API_KEY` is set in the environment, it is the owner key and any saved one is ignored.

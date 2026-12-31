@@ -10,7 +10,7 @@ import { chat, clearSignedOutChats, dropSignedOut, connectStore, convUI, ingestS
 import { populateSetupModels, reattachSessions } from "./coder.js";
 import { $, SHELL_TOKEN, authHeaders, confirmDangerAsync, el, instanceCacheTrusted, refreshCsrf, reloadApp, safeStorageGet, sentPreviousShellToken, sentShellToken, setShellToken, toast } from "./helpers.js";
 import { onLanguageReload, setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
-import { keyCannotText, mayDo } from "./remedies.js";
+import { keyCannotText, mayDo, mayRead } from "./remedies.js";
 import { syncLogoStyleFromConfig } from "./logo.js";
 import { reloadKeeping, restoreHandover } from "./handover.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
@@ -56,9 +56,23 @@ function _isSessionLogin(url) {
   catch { return false; }
 }
 
+/** What the server would answer to a read this key has no right to; null for every other
+ *  request, which is sent. */
+function _refusedUnsent(input, init) {
+  const url = _requestUrl(input);
+  const method = (init && init.method) || (input && input.method) || "GET";
+  if (method.toUpperCase() !== "GET" || !_sameOriginUrl(url)
+      || mayRead(new URL(url, location.href).pathname)) return null;
+  const said = { detail: "Not asked: this key has no right to it." };
+  return { ok: false, status: 403, statusText: "Forbidden", headers: new Headers(), url,
+    json: async () => said, text: async () => JSON.stringify(said) };
+}
+
 const _rawFetch = boundedFetch(window.fetch.bind(window));
 window.__localmRawFetch = _rawFetch;
 window.fetch = async function (input, init) {
+  const refused = _refusedUnsent(input, init);
+  if (refused) return refused;
   const res = await _rawFetch(input, init);
   try {
     // A server whose restart could not start yet: the reconnect overlay says so.
@@ -539,7 +553,7 @@ window.hideStartupOverlay = hideStartupOverlay;
 // it is genuinely down. Makes the "server unreachable" verdict actually mean it.
 export async function serverReachable() {
   try {
-    await fetch("/api/models", { cache: "no-store" });
+    await _rawFetch("/api/models", { cache: "no-store" });
     return true;
   } catch {
     return false;
@@ -969,7 +983,8 @@ window.bootAuthProbe = bootAuthProbe;
   if (!authed) { hideStartupOverlay(); return; }   // gate / reconnect overlay takes over
   // Stash the session's CSRF token (derived server-side, in lockstep with the
   // session) before any state-changing request can fire, so the first write never
-  // has to rely on the 403 self-heal. Awaited so it is ready before the app loads.
+  // has to rely on the 403 self-heal, and learn what this key may read. Awaited so
+  // both are ready before the app loads.
   await refreshCsrf();
   // On a phone not yet installed, show the one-time install landing first; the
   // app still loads behind it and is revealed by "Continue". Desktop / installed

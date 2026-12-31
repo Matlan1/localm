@@ -22,7 +22,7 @@ A **Jobs** page appears in the sidebar. Then:
 3. Choose the schedule: every N hours, every day, every week, a number of seconds, or a cron expression.
 4. Press **Add job**.
 
-The list shows each job with its schedule and last run. Per job you can **Run now**, **Disable**, open **Results**, or
+The list shows each job with its text, its schedule and its last run. Per job you can **Run now**, **Disable**, open **Results**, or
 **Delete**. While a job runs, the first button is **Stop**.
 
 A job cannot be edited on the page. Delete it and add it again, or use the [HTTP API](#http-api).
@@ -121,8 +121,8 @@ files, run commands or send data away. Use `--allow-web` only for a job that nee
   is there to answer. That also holds for tools that [went missing from it during a task](coder.md#project-settings). When the settings
   file cannot be read, the job does not start.
 - A coding job needs the [Coder](coder.md) plugin and a running server.
-- `--allow-shell` and `--allow-web` are not on the Jobs page. Use the terminal or the HTTP API. The page says when a job has
-  `--allow-web`. The coding agent sets up its jobs without it.
+- `--allow-shell` and `--allow-web` are not on the Jobs page. Use the terminal or the HTTP API. The page says in each job's row whether
+  it can run programs, which of them the project keeps from it, and when it has `--allow-web`. The coding agent sets up its jobs without it.
 
 A run in which the project's tests fail is marked `tests fail`. One that did not finish, or was refused a step, is marked
 `error`, and its result names the refused steps.
@@ -303,7 +303,8 @@ A create/update body carries:
 
 A job in an answer also has `last_run`, `last_status`, `running` and `when`, its times taken apart (`kind` is `daily`, `weekly`, `monthly`,
 `minutes`, `seconds`, or `other` for a cron expression without a simple sentence). A job the coding agent set up has `by_coder`, `waiting` (empty
-once it was turned on), `session_mode` and `next_run`.
+once it was turned on), `session_mode` and `next_run`. A `coder` job has `may`: `programs`, whether it can run programs now, and `asks`, the
+tools for programs that the project's `always_confirm` keeps from it.
 
 Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with `{"on": true}` or `false`, and `DELETE`. `POST` to its `/programs` lets it run programs; that needs the owner key or `coder:full`.
 
@@ -314,8 +315,7 @@ Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`,
 - A key sees only its own jobs, others answer `404`. The owner key and `admin` keys see all.
 - Setting `allow_shell` or `allow_web`, and editing, running, stopping or deleting a job that has it, needs the owner key or `coder:full`.
 - Without one of those, `cwd` is replaced by the server's project folder. The answer shows the folder that will be used.
-- A key limited to certain [Knowledge folders](rag.md#per-key-folder-scoping) gets `403` for a collection with documents from
-  elsewhere.
+- The re-sync of a key with [Knowledge folders](rag.md#per-key-folder-scoping) of its own reads only files in these folders.
 - If the key that created a job is revoked, expires, or loses `jobs` or the scope of the task, its jobs stop running. A run
   under way ends at its next step, within a few seconds, also when the key loses another scope than `chat`. Jobs of the owner key
   are not affected.

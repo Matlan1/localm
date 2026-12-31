@@ -16,6 +16,7 @@ file-serve route and never appears in a directory listing / history glob.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
@@ -331,12 +332,73 @@ def owner_of(media_kind: str, name: str) -> Optional[str]:
     `stamp_owner`); never writes. Raises GalleryIndexUnreadable when the index
     exists but cannot be read - `require_owner` turns that into a deny (fail
     closed)."""
-    media = name[:-len(".json")] if name.lower().endswith(".json") else name
+    with _LOCK:
+        entries = _read_effective(media_kind) if not _held.tracks(media_kind, _media_of(name)) else {}
+    return _owner_in(media_kind, name, entries)
+
+
+def _media_of(name: str) -> str:
+    return name[:-len(".json")] if name.lower().endswith(".json") else name
+
+
+def _owner_in(media_kind: str, name: str, entries: dict) -> Optional[str]:
+    """``owner_of`` *name* with the owner map *entries*."""
+    media = _media_of(name)
     if _held.tracks(media_kind, media):
         return _held.owner_of(media_kind, media)
-    with _LOCK:
-        entries = _read_effective(media_kind)
     return entries.get(name) or entries.get(media)
+
+
+class DataFileOwners:
+    """Whose the files of the data folder are: the keys are read once, the list of a gallery
+    again only when it was changed. A file is named by its parts below the data folder
+    (``models_folder.data_parts``)."""
+
+    def __init__(self) -> None:
+        self._reach: dict = {}
+        self._made: dict = {}
+
+    def reach(self, sender: str) -> Optional[tuple]:
+        """What the key *sender* (``principal_id``) may use now: the parts of each folder it
+        was given for Knowledge that is an entry of the data folder or lies in one, and
+        ``(uploads,)`` when it may upload and delete there. None for a key that is gone."""
+        if sender not in self._reach:
+            from localm import auth, models_folder, scopes
+            from localm.config import home_dir
+            from localm.media import paths
+            grant = auth.grant_for_key_hash(sender)
+            self._reach[sender] = None if grant is None else tuple(filter(None, [
+                *(tuple(map(os.path.normcase, models_folder.data_parts(
+                    os.path.realpath(os.path.expanduser(root)), home_dir()))) for root in grant.rag_roots),
+                (paths.UPLOADS_DIR_NAME,) if scopes.grants(grant.scopes, scopes.CONFIG_WRITE) else ()]))
+        return self._reach[sender]
+
+    def reaches(self, sender: str, parts: tuple) -> bool:
+        """Whether the file at *parts* lies in what ``reach`` names for *sender*."""
+        parts = tuple(map(os.path.normcase, parts))
+        return any(parts[:len(folder)] == folder
+                   for folder in self.reach(sender) or ())
+
+    def maker(self, parts: tuple) -> Optional[str]:
+        """The key that made the gallery file at *parts*; None for any other file, one without
+        an owner, and a gallery whose owners cannot be read."""
+        from localm.media import paths
+        kind = {paths.IMAGE_DIR_NAME: "image", paths.VIDEO_DIR_NAME: "video",
+                paths.MUSIC_DIR_NAME: "music"}.get(parts[0]) if len(parts) == 2 else None
+        if kind is None:
+            return None
+        try:
+            st = os.stat(_index_path(kind))
+            now = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            now = None
+        if kind not in self._made or self._made[kind][0] != now:
+            try:
+                with _LOCK:
+                    self._made[kind] = now, _read_effective(kind)
+            except GalleryIndexUnreadable:
+                self._made[kind] = now, {}
+        return _owner_in(kind, parts[1], self._made[kind][1])
 
 
 def rename_owner(media_kind: str, old_name: str, new_name: str) -> Optional[str]:

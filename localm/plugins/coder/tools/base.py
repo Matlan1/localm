@@ -142,19 +142,21 @@ class ToolResult:
     def to_xml(self, tool_name: str):
         """The ``<tool_result>`` frame for this result.
 
-        When ``output`` carries untrusted character ranges, the frame is built
-        with ``compose()`` so those ranges survive into the returned text,
-        shifted past the opening tag. Output with no ranges returns the plain
-        string this has always returned.
+        The output is content for the model, in which ``<think>`` or
+        ``<|im_end|>`` is a word like any other (``textguard.as_text``). When it
+        has such ranges, its own or those, the frame is built with ``compose()``
+        so they survive into the returned text, shifted past the opening tag.
+        Output without any returns a plain string.
         """
         status = "ok" if self.ok else "error"
         trunc  = ' truncated="true"' if self.truncated else ""
         head = f'<tool_result name="{tool_name}" status="{status}"{trunc}>\n'
         tail = "\n</tool_result>"
-        from localm.textguard import compose, untrusted_spans_of
-        if untrusted_spans_of(self.output):
-            return compose(head, self.output, tail)
-        return f"{head}{self.output}{tail}"
+        from localm.textguard import as_text, compose, untrusted_spans_of
+        output = as_text(self.output)
+        if untrusted_spans_of(output):
+            return compose(head, output, tail)
+        return f"{head}{output}{tail}"
 
 
 _WRITTEN_BYTE = re.compile(r"\\x([89a-f][0-9a-f])")
@@ -265,13 +267,21 @@ def _confine(cwd: Path, path: str) -> Path:
     callers, so that one case is handled in this function rather than by
     relaxing the primitive for every caller.
 
+    A path that leads through a link of *cwd* to another computer the person did
+    not say yes to is refused before anything resolves it (``data_guard.far_share``).
     Unless a link on the way leads to another computer, *cwd* is taken as a plain
     path, so that every local link is followed.
     """
     if path in (".", ""):
         return cwd.resolve()
-    from ..data_guard import allowed_shares, follow_links
-    full = os.path.join(str(cwd), path)
+    from ..data_guard import allowed_shares, far_share, follow_links
+    # The links are read on the text that is opened below, without the blanks around it.
+    named = path.strip()
+    full = os.path.join(str(cwd), named)
+    share = None if pathsafe.is_unc_or_device_path(named) else far_share(full, cwd)
+    if share is not None:
+        raise PermissionError(f"'{path}' leads to another computer and is not followed." if share
+                              else f"'{path}' goes through more links than are followed.")
     try:
         local = follow_links(full, str(cwd), allowed_shares(full))[1] is None
     except (OSError, ValueError):

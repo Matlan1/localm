@@ -163,6 +163,14 @@ test("Remove says that the file stays out, but not of an upload; a key file some
   assert.deepEqual(win.__said, ["Removed. The file is left out when its folder is read again.", "Removed"]);
 });
 
+test("a file of LocaLM's own says who can search it", async () => {
+  const docs = [{ path: "D:\\localm\\home\\chats\\c1.json", chunks: 1, only_for_owner: "localm" }];
+  const { win, body } = setup({ detail: { ...DETAIL, docs, n_docs: 1 } });
+  await info(win);
+  const rows = [...body.querySelectorAll(".kb-file")].map((r) => r.textContent);
+  assert.match(rows[0], /c1\.json.*a file of LocaLM's own; only you and the key it belongs to find it/);
+});
+
 test("over 20 files fold into a box per folder", async () => {
   const keys = [...Array.from({ length: 19 }, (_, i) => key(`${i}.pem`, "D:\\docs\\ca")),
                 key(".env"), key("id_rsa")];
@@ -286,6 +294,19 @@ test("what was not added stays in the line", async () => {
   button(body, "Choose file").click();
   await settle();
   assert.match(line.textContent, /^1 file .*: b\.zip \(1 inside\)Add it/);
+});
+
+test("an archive kept beside another is asked for under the name of its file", async () => {
+  const keys = [{ path: "upload:b (2).zip", members: ["a.pem"], sent_as: "b.zip" }];
+  const { win, calls, body, button } = setup({ detail: { ...DETAIL, n_roots: 0, left_out: { ...DETAIL.left_out, keys, at: null } } });
+  runScript(win, 'pickDeviceFiles = async () => [{ name: "b.zip", size: 1 }];');
+  await info(win);
+  button(body, "Add").click();
+  await settle();
+  assert.match(body.textContent, /Choose b\.zip again/);
+  button(body, "Choose file").click();
+  await settle();
+  assert.equal(calls[0][0], "upload");
 });
 
 test("the Info window asks for an uploaded archive", async () => {

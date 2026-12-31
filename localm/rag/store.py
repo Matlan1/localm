@@ -718,8 +718,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         unreadable, or replaced by a file) is REPORTED and skipped whole, and
         every document underneath it is left alone - not indexed, not flagged,
         not pruned - except a document under a credential folder (``.ssh``,
-        ``.aws``, ...), which is always pruned. The same holds for a root the
-        current ``policy`` refuses.
+        ``.aws``, ...), which is always pruned. A root the current ``policy``
+        refuses is reported too and not walked, so no new file comes in from it; a
+        document underneath it whose own file the policy allows is re-read, every
+        other one is left alone.
 
         *policy* is applied exactly as in ``add_paths``, including to a root that
         was legal when it was added but is outside the owner's allowed folders
@@ -760,7 +762,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     allow_vector_loss: bool = False,
                     model_name: Optional[str] = None,
                     owner: bool = True, key_files: bool = False,
-                    sender: Optional[str] = None, limited: bool = False) -> dict:
+                    sender: Optional[str] = None, limited: bool = False,
+                    may_replace: Optional[dict] = None) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -790,6 +793,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         ``saved_as``: ``{"name", "saved", "taken"}``, *taken* when the key is shown another
         document of that name.
 
+        *may_replace*: ``{document: content hash}`` (``upload_conflicts``) of the documents
+        whose text may be replaced by another; a file whose name another document has, or
+        one of these that has changed since, goes in under a name with a number, also the
+        second of two files of one name in *uploads*. None: every one may be.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -808,7 +816,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
                     prepared=prepared, owner=owner, key_files=key_files, sender=sender,
-                    limited=limited)
+                    limited=limited, may_replace=may_replace)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,

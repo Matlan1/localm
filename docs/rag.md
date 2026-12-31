@@ -65,6 +65,9 @@ LocaLM does not watch your folders. After files changed, do one of these:
 - In a terminal, run `localm rag resync NAME`.
 - Let a [scheduled job](jobs.md#keeping-an-indexed-folder-current) do it every night.
 
+If you upload a file and the collection holds another text under its name, the page asks first: keep both, replace, or cancel.
+LocaLM keeps only the text of an uploaded file, so replacing deletes the earlier one.
+
 Only new and changed files are read again. If a collection was indexed with the embedding model, use
 `localm rag resync NAME --embed`, or new documents are found by words only. The Knowledge page and scheduled jobs need
 no option: they use the embedding model if one is installed.
@@ -206,8 +209,16 @@ To change this, open **Settings > Plugins > Knowledge (RAG)**:
 
 `localm rag add` in a terminal is not bound by these lists.
 
-LocaLM's own data folder is not excluded. If it lies in a folder you index, saved chats and the logs in it are indexed too, and the logs name your collections. Only the
-owner can index its `rag` folder, which holds the collections.
+LocaLM's own data folder is not excluded for you. If it lies in a folder you index, saved chats and the logs in it are indexed too.
+Only you can add and find what LocaLM keeps there for itself: chats, memory, logs, collections and the rest. A search with any
+other API key leaves them out. Such a key can add and find:
+
+- the pictures, music and videos it made itself,
+- files in `uploads` if it may change settings,
+- files from a folder in there that you gave it with `--rag-root`.
+
+Other files of your own in the data folder are like any others, unless they lie in a folder with the name of one of LocaLM's, such
+as `logs` or `models`.
 
 ### Per-key folder scoping
 
@@ -217,11 +228,10 @@ An API key can be limited to folders of its own:
 localm key create dashboard --scope rag --rag-root /srv/docs/manuals --rag-root /srv/docs/public
 ```
 
-These folders replace the rule above for that key. The key then:
+On the page this is **Folders for Knowledge** under **Settings > Security > Keys & devices**, also for a key that exists.
 
-- can index only from these folders,
-- does not see a collection that holds a document from anywhere else, and gets `403` if it names one,
-- gets the same answer for a scheduled re-sync of such a collection.
+These folders replace the rule above for that key: it can add files only from them, and its re-sync or repair reads only files in
+them. They hide no collection. Who may use one is chosen under [Access to a collection](#access-to-a-collection).
 
 Files the key uploads do not come from a folder, so they are not limited by this. The owner key is never limited.
 

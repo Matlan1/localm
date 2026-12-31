@@ -1605,17 +1605,29 @@ export const REMEDIES = {
 
 /** What this person may do from the page. Until the server has answered, everything. */
 const _rights = { owner: true, settings: true, models: true, packages: true, web: true, keys: true,
-  readSettings: true, readModels: true, readPlugins: true };
+  chat: true, readSettings: true, readModels: true, readPlugins: true };
 
 /** Take the rights over from the /api/capabilities answer *data*: `may` names them, `core`
  *  what may be read, and packages are installed from the page only while no other device
  *  can reach it. */
 export function setRights(data) {
-  const { settings, models, plugins } = data.core || {};
-  Object.assign(_rights, data.may || {}, { readSettings: settings !== false,
-    readModels: models !== false, readPlugins: plugins !== false });
+  Object.assign(_rights, data.may || {});
+  setReads(data.core || {});
   _rights.packages = !!_rights.plugins && data.network_bind !== true;
 }
+
+/** Take over what may be read from the `core` of an /api/capabilities or /api/session answer. */
+export function setReads({ chat, settings, models, plugins }) {
+  Object.assign(_rights, { chat: chat !== false, readSettings: settings !== false,
+    readModels: models !== false, readPlugins: plugins !== false });
+}
+
+// The reads many parts of the page make by themselves, and the rights of which one is enough.
+const READS = { "/api/conversations": ["chat"], "/api/models": ["chat", "readModels"],
+  "/v1/config": ["chat", "readSettings"] };
+
+/** Whether the server would answer a read of *path*; true for a path not in READS. */
+export const mayRead = (path) => !Object.hasOwn(READS, path) || READS[path].some(mayDo);
 
 /** Whether this person has the *right* ("settings", see REMEDIES). */
 export const mayDo = (right) => !!_rights[right];

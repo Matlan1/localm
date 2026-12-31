@@ -15,7 +15,6 @@ from ..collection_lock import (CollectionLockedError, collection_write_lock,
                                lock_path_for)
 from .cache import _files_changing
 from .commit import finish_save, read_current
-from .confine import _path_within
 from .files import _STATS_CACHE_KEY
 from .shown import namer, sendable, shown_names, told_a_key
 from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
@@ -350,83 +349,6 @@ class _CollectionIntrospection:
             others = meta[_STATS_CACHE_KEY].get("others")
             stats = {**stats, **others} if isinstance(others, dict) else None
         return None if stats is None else cls._detail(stats, meta, coll_dir, left_out, sender)
-
-    @staticmethod
-    def _doc_is_host_path(doc_key: str) -> bool:
-        """False for a doc key ``add_uploads`` records (``upload:<filename>``,
-        no host filesystem path behind it); True for a doc key ``add_paths``
-        records (an absolute, resolved host path)."""
-        return not doc_key.startswith("upload:")
-
-    @classmethod
-    def _docs_within_roots(cls, doc_keys, key_roots: list) -> bool:
-        """True when every host-filesystem doc key in *doc_keys* resolves
-        under one of *key_roots* (``_path_within``, both sides resolved).
-        Upload-recorded keys (see ``_doc_is_host_path``) are skipped. An
-        empty *key_roots*, or one whose entries all fail to resolve to a
-        real path, returns True and False respectively."""
-        if not key_roots:
-            return True
-        roots: list[Path] = []
-        for r in key_roots:
-            try:
-                roots.append(Path(r).expanduser().resolve())
-            except (OSError, ValueError):
-                continue
-        if not roots:
-            return False
-        for key in doc_keys:
-            if not cls._doc_is_host_path(key):
-                continue
-            if not any(_path_within(Path(key), r) for r in roots):
-                return False
-        return True
-
-    @classmethod
-    def confined_to(cls, name: str, key_roots: list, base: Optional[Path] = None, *,
-                    sender: Optional[str] = None) -> Optional[bool]:
-        """Whether every host-filesystem document indexed into collection
-        *name*, as far as the key *sender* is shown it, resolves under one of
-        *key_roots*. Reads meta.json only, the
-        same cheap path ``peek_stats``/``peek_detail`` use.
-
-        An empty *key_roots* always returns True. Otherwise: True/False from
-        ``_docs_within_roots`` over the collection's recorded doc keys, or
-        None when meta.json cannot be read or parsed (missing, invalid JSON,
-        or a "docs" field that is not an object). A caller enforcing
-        confinement treats None the same as False."""
-        if not key_roots:
-            return True
-        found = cls._peek_meta(name, base)
-        if found is None:
-            return None
-        _checked_name, _coll_dir, meta = found
-        docs = meta.get("docs", {})
-        if not isinstance(docs, dict):
-            return None
-        return cls._docs_within_roots(
-            docs.keys() - _CollectionLeftOut._hidden_in(meta, sender), key_roots)
-
-    def is_confined_to(self, key_roots: list, sender: Optional[str] = None) -> bool:
-        """Whether every host-filesystem document THIS loaded instance can
-        serve resolves under one of *key_roots*: every key of its docs map and
-        the source of every chunk it holds, so the answer describes exactly
-        what ``query()`` returns from this instance. Without what neither a list shows
-        nor a search finds for the key *sender*.
-
-        An empty *key_roots* returns True. False when this instance's meta.json
-        could not be read or its "docs" field is not an object, the cases
-        ``confined_to`` answers None."""
-        if not key_roots:
-            return True
-        docs = self._meta.get("docs", {})
-        if self._meta_unreadable or not isinstance(docs, dict):
-            return False
-        sources = set(docs)
-        sources.update(str(c["source"]) for c in self._chunks if c.get("source"))
-        if sender is not None:
-            sources -= self.hidden_from(sender) & self._closed_sources(sender)
-        return self._docs_within_roots(sources, key_roots)
 
     @classmethod
     def load_and_maybe_backfill(cls, name: str, base: Optional[Path] = None

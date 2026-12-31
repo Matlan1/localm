@@ -20,6 +20,7 @@ from typing import Callable, Optional
 from localm.audit import mode_writes
 
 from localm import textfile
+from .data_guard import far_share
 from . import schedule_choices, schedule_rights
 from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
@@ -320,6 +321,11 @@ def when_text(when: dict) -> str:
     return _jobs("scheduler").time_text(when)
 
 
+def rights_text(may: dict) -> str:
+    """What a job may do (``rights`` of the Jobs plugin, or :func:`facts`) as a sentence."""
+    return _jobs("rights").rights_text(may)
+
+
 def _paid_by(job) -> Optional[str]:
     """The company whose model reviews *job*'s changes for money, or None."""
     from localm.config import load_config
@@ -346,7 +352,7 @@ def facts(job, stored: bool) -> dict:
     running = store.claim_is_live(job.claim)
     return {
         "id": job.id, "name": job.name, "task": job.prompt, "folder": job.cwd,
-        "scope": job.scope, "programs": job.allow_shell, "when": when(job),
+        "scope": job.scope, **_jobs("rights").rights(job), "when": when(job),
         "needs_programs": needs_programs(job),
         "utc_offset": _jobs("scheduler").utc_offset(),
         "paid": _paid_by(job), "private": not mode_writes(job.session_mode),
@@ -615,7 +621,7 @@ class Schedules:
             if file["exists"] and not file.get("captured"):
                 path = Path(agent.cwd) / file["path"]
                 try:
-                    if path.stat().st_size > _READ_AT_MOST:
+                    if far_share(path, agent.cwd) is not None or path.stat().st_size > _READ_AT_MOST:
                         return []
                     texts[file["path"]] = textfile.read_text(path)
                 except OSError:

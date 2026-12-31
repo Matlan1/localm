@@ -65,7 +65,7 @@ WRITTEN = {
         '}\n',
         [
             'L1-11  namespace shop',
-            '  L3-9  class Cart : public Base',
+            '  L2-9  class Cart : public Base',
             '    L5-5  Cart();',
             '    L6-6  ~Cart();',
             '    L7-7  int total() const',
@@ -744,3 +744,31 @@ def test_what_an_edit_of_fsharp_leaves_behind(tmp_path, files, edit, surely, may
 def test_a_name_fsharp_gives_in_another_form_is_not_gone(before, after, names_gone):
     found, _came = gone("a.fs", "module A\n" + before, "module A\n" + after, lambda: False)
     assert [one.name for one in found] == names_gone
+
+
+@pytest.mark.parametrize("ending, text, lines", [
+    (".cpp", "int a;\ntemplate <class T>\nrequires Big<T>\nstruct S {\n  template <class U>\n  U f(U u) { return u; }\n};\n", {"struct S": (2, 7), "U f(U u)": (5, 6)}),
+    (".rs", "struct S;\nimpl S {\n    #[inline]\n    // why\n    #[must_use]\n    fn f(&self) {}\n    fn g() {}\n}\n", {"fn f(&self)": (3, 6), "fn g()": (7, 7), "struct S;": (1, 1)}),
+    (".ts", "class C {\n  @Input()\n  name() {}\n  other() {}\n}\n@Part({})\nexport class D {\n}\n", {"name()": (2, 3), "other()": (4, 4), "export class D": (6, 8)}),
+    (".js", "@dec\nexport class D {}\n", {"export class D": (1, 2)}),
+    (".fs", "module M\n\n[<EntryPoint>]\nlet main argv = 0\n", {"let main argv": (3, 4)})])
+def test_what_belongs_to_a_declaration_above_it_is_part_of_its_lines(ending, text, lines):
+    found = {entry.text: (entry.start, entry.end) for entry in outline_source(text, ending).entries}
+    assert {name: found.get(name) for name in lines} == lines
+
+
+@pytest.mark.parametrize("ending, one", [(".js", "function f() {}\n"), (".rb", "def f\nend\n"), (".ts", "@A()\nclass C {}\n")])
+def test_where_a_declaration_begins_costs_the_same_in_a_long_file(ending, one):
+    from localm.plugins.coder import outline, uses
+
+    class Counted(bytes):
+        taken = 0
+
+        def __getitem__(self, at):
+            Counted.taken += len(range(*at.indices(len(self)))) if isinstance(at, slice) else 1
+            return super().__getitem__(at)
+    data = one.encode() * 300
+    _key, root, _rows = uses.read_code(data, ending, lambda: False, 10)
+    for child in root.children:
+        outline._begin(child, Counted(data))
+    assert Counted.taken < 10 * len(root.children)

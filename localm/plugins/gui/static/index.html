@@ -1145,6 +1145,24 @@
                   <div class="sub" data-i18n="settings.keys.memory.before">Before LocaLM 0.3.8, things from other people's chats may have got into this memory.</div>
                 </div>
               </div>
+              <div id="key-folders-block" hidden>
+                <label class="key-expiry-row"><span data-i18n="settings.keys.folders.title">Folders for Knowledge</span>
+                  <select id="key-folders" class="key-expiry">
+                    <option value="general" data-i18n="settings.keys.folders.general">General rule</option>
+                    <option value="own" data-i18n="settings.keys.folders.own">Only these folders</option>
+                  </select>
+                </label>
+                <div id="key-folders-list" hidden></div>
+                <div class="sub" data-i18n="settings.keys.folders.help">Only these folders: this key can add files from there only. General rule: the setting "Indexing folder rule" counts for it.</div>
+                <div id="key-folders-adds" hidden>
+                  <div class="sub" data-i18n="settings.keys.folders.adds">With "Knowledge: search and add" it can add files from folders only when folders are entered here.</div>
+                </div>
+              </div>
+              <div id="key-files-block" hidden>
+                <label class="key-owner-keys"><input type="checkbox" id="key-files">
+                  <span data-i18n="settings.keys.files.label">May use the folders on this computer</span></label>
+                <div class="sub" data-i18n="settings.keys.files.help">It can look through all of them, add models from them, and move pictures, music and videos it made there.</div>
+              </div>
               <div id="key-owner-block">
               <label class="key-owner-keys"><input type="checkbox" id="key-owner-keys">
                 <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>

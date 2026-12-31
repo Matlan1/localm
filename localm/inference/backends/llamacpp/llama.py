@@ -43,8 +43,8 @@ from localm.kv_cache import (
     refusal_status,
 )
 from localm.textguard import (
-    content_spans_via_sentinels, map_untrusted_ranges, split_by_trust,
-    untrusted_spans_of,
+    content_spans_via_sentinels, cut_marks, map_untrusted_ranges, split_by_trust,
+    untrusted_spans_of, whole_marks,
 )
 
 from . import _alloc_guard
@@ -411,6 +411,8 @@ class _Tokenizer:
     _separators_untrusted: tuple = ()
     # Whether a text may be tokenised in chunks; False until a load decides.
     _chunkable: bool = False
+    # Words of the chat template that stay one token without special-token parsing.
+    _marks: tuple[str, ...] = ()
 
     def use_context(self, ctx_ptr: Any) -> None:
         """Tokenise against the context *ctx_ptr* from now on."""
@@ -433,6 +435,7 @@ class _Tokenizer:
             pretokenizer_guard.can_split(self._pre_type)
             and bool(self._separators)
             and self._tokens_join_across_cuts(model_ptr))
+        self._marks = self._read_marks(model_ptr)
         hazard = pretokenizer_guard.hazard_note(self._pre_type)
         if hazard is not None:
             from localm.debuglog import logger
@@ -446,6 +449,20 @@ class _Tokenizer:
                     "tokenizer: this model declares tokenizer.ggml.pre=%r, whose "
                     "pre-tokenizer regex %s. Such input will be refused rather "
                     "than tokenised.", self._pre_type, hazard)
+
+    def _read_marks(self, model_ptr) -> tuple[str, ...]:
+        """``textguard.whole_marks`` of this model; none, logged, when they cannot be read."""
+        try:
+            return whole_marks(
+                api.llama_model_chat_template(model_ptr) or "",
+                lambda text: self._encode_segment(text, False, False),
+                lambda ids: b"".join(map(self.token_to_piece_bytes, ids)).decode("utf-8", errors="replace"))
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.warning(
+                "tokenizer: the marks of this model could not be read (%s: %s); one in a "
+                "file or a web page reaches the model as a mark", type(exc).__name__, exc)
+            return ()
 
     def _tokens_join_across_cuts(self, model_ptr) -> bool:
         """True when tokenizing a text in consecutive chunks and joining the
@@ -479,9 +496,9 @@ class _Tokenizer:
         ordinary text and cannot forge a role boundary. Everything else, the
         chat template's own role markers included, keeps ``parse_special=True``.
 
-        SCOPE: this covers the tokens the native tokenizer treats as special,
-        which is how a chat template's role markers are registered. Whether it
-        also covers every non-control added token has not been established here.
+        The native tokenizer keeps a user-defined token (``<think>`` and
+        ``<tool_call>`` in Qwen's models) whole even then. Those the chat template
+        uses (``_marks``) are cut in two there, so they are ordinary text too.
 
         With no ranges this issues the single call it always did, unless the
         model's pre-tokenizer cannot take the text in one piece: then the text is
@@ -516,8 +533,9 @@ class _Tokenizer:
             if not segment:
                 continue
             seps = self._separators_untrusted if is_untrusted else self._separators
-            plan.extend((c, not is_untrusted) for c in pretokenizer_guard.plan_chunks(
-                self._pre_type, segment, seps, chunkable=self._chunkable))
+            for piece in cut_marks(segment, self._marks) if is_untrusted else [segment]:
+                plan.extend((c, not is_untrusted) for c in pretokenizer_guard.plan_chunks(
+                    self._pre_type, piece, seps, chunkable=self._chunkable))
         return plan
 
     def check(self, text: str, untrusted_ranges=()) -> None:
@@ -4104,7 +4122,7 @@ class LlamaCpp:
             if keep > 0:
                 keep_pos = sum(n_pos for _, n_pos in units[:keep])
                 mem = api.llama_get_memory(self._ctx_ptr)
-                if not api.llama_memory_seq_rm(mem, 0, keep_pos, -1):
+                if not self._go_back(mem, 0, keep_pos):
                     keep = 0
             if keep <= 0:
                 keep = 0
@@ -5242,6 +5260,43 @@ class LlamaCpp:
             return False
         return True
 
+    def _go_back(self, mem, seq: int, keep: int) -> bool:
+        """Drop the positions of sequence *seq* from *keep* on. False when the
+        memory cannot, or, with the cache unchanged, when
+        :meth:`_window_reaches` says positions before *keep* are missing; the
+        caller then reads the prompt again."""
+        if not self._window_reaches(mem, seq, keep):
+            return False
+        return bool(api.llama_memory_seq_rm(mem, seq, keep, -1))
+
+    def _window_reaches(self, mem, seq: int, keep: int) -> bool:
+        """Whether the cache of sequence *seq* holds every position a sliding
+        window of the model's size can read when position *keep* is decoded
+        next. llama.cpp before b13791 leaves the positions outside the window
+        out of a copied state and gives their cells to other sequences. True
+        without a sliding window, with recurrent layers (not asked: their first
+        held position is that of the recurrent state), and when the runtime
+        cannot say. A False is logged at INFO. Never raises."""
+        from localm.debuglog import logger
+        model = self._model_ptr
+        try:
+            if model is None or not api.has_window_api():
+                return True
+            window = int(api.llama_model_n_swa(model))
+            if window <= 0 or self._model_has_recurrent_layers() is True:
+                return True
+            held_from = int(api.llama_memory_seq_pos_min(mem, seq))
+        except Exception as exc:
+            logger.info("gguf cache: reading the sliding window raised %s", type(exc).__name__)
+            return True
+        first = max(0, keep - window + 1)
+        if held_from <= first:
+            return True
+        logger.info("gguf cache: sequence %d holds the window's positions from %d on, going "
+                    "back to %d reads from %d; reading the prompt again",
+                    seq, held_from, keep, first)
+        return False
+
     def _cache_can_drop_a_speculative_token(self) -> bool:
         """Whether the main cache can drop one trailing position.
 
@@ -6146,7 +6201,7 @@ class LlamaCpp:
         if prefix == 0:
             api.llama_memory_clear(mem, True)
         elif prefix < len(self._cached_tokens) or not self._cached_tokens:
-            if not (rewind and api.llama_memory_seq_rm(mem, 0, prefix, -1)):
+            if not (rewind and self._go_back(mem, 0, prefix)):
                 # Partial removal unsupported (recurrent state): resume from the
                 # newest state checkpoint inside the shared prefix, else start over.
                 prefix = self._restore_checkpoint(mem, prompt_tokens, prefix)

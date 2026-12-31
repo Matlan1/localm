@@ -47,10 +47,10 @@ def kb(tmp_path, monkeypatch):
             return self.client.request(method, f"/api/rag/collections{at}", json=body or None,
                                        headers={"Authorization": f"Bearer {keys[who]}"})
 
-        def upload(self, who, name, text, coll="kb"):
+        def upload(self, who, name, text, coll="kb", same_name="replace"):
             """The status, or the lines of the job."""
             content = base64.b64encode(text.encode()).decode()
-            r = self.ask(who, "POST", f"/{coll}/upload", embed=False,
+            r = self.ask(who, "POST", f"/{coll}/upload", embed=False, same_name=same_name,
                          files=[{"filename": name, "content_b64": content}])
             if r.status_code != 200:
                 return r.status_code
@@ -396,18 +396,6 @@ def test_a_deleted_collection_stays_deleted_when_the_owner_removes_the_hidden_fi
     assert Collection("vault").roots() != [] and "vault" in kb.names("owner")
     assert kb.ask("adds", "POST", name="vault").status_code == 200 and kb.docs("adds", "vault") == {}
     assert kb.ask("owner", "DELETE", "/vault").status_code == 200 and not (rag_dir() / "vault").exists()
-
-
-def test_hidden_documents_outside_the_folders_of_a_key_do_not_shut_it_out(kb, tmp_path):
-    folder = tmp_path / "private"
-    folder.mkdir()
-    (folder / ".env").write_text("API_TOKEN=standin-panda", encoding="utf-8")
-    Collection("den").create().add_paths([folder / ".env"], key_files=True, named_keys=[str(folder / ".env")])
-    me, roots = kb.hash_of("adds"), [str(tmp_path / "of the key")]
-    Collection("den").create(me)
-    assert Collection.confined_to("den", roots, sender=me) is True and Collection.confined_to("den", roots) is False
-    coll = Collection("den")
-    assert coll.is_confined_to(roots, me) is True and coll.is_confined_to(roots) is False
 
 
 def test_the_list_and_the_details_count_no_hidden_vectors(kb):

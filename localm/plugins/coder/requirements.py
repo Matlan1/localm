@@ -303,7 +303,7 @@ def _dash_finding(cwd: Path, written: list[str], requirement: str,
         except OSError:
             continue
         added = added_line_numbers(old, new)
-        for number, line in enumerate(new.splitlines(), 1):
+        for number, line in enumerate(textfile.lines(new), 1):
             if number in added and any(d in line for d in _DASHES):
                 hits.append(f"{rel}:{number}")
     if not hits:

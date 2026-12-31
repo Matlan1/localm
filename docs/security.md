@@ -128,7 +128,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `image`, `video`, `music` | Generate media |
 | `voice`, `tts` | Speech to text, text to speech |
 | `web` | Search the web and read pages through this computer |
-| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection), unless the key is limited to [folders of its own](rag.md#per-key-folder-scoping). Files whose names say that they hold keys or passwords stay yours: such a key is not shown them and cannot remove or replace them. |
+| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection). A key can be limited to [folders of its own](rag.md#per-key-folder-scoping) to add files from. Files whose names say that they hold keys or passwords stay yours: such a key is not shown them and cannot remove or replace them. |
 | `rag:add` | Search Knowledge, upload documents and make collections. Changes, replaces and removes only what this key added; a file whose name is taken goes in under another name. It adds folders of this computer only when it has [its own](rag.md#per-key-folder-scoping). |
 | `rag:search` | Search Knowledge, nothing else |
 | `memory` | Read and change its own memory, separate from yours |
@@ -161,7 +161,7 @@ A plain `coder` key has these limits:
 
 ### Which files a key can reach
 
-Only a key created with `--fs-access host` can do the following. The owner key and every key with `admin` always can.
+Only a key with `--fs-access host` can do the following. The owner key and every key with `admin` always can.
 
 - browse folders on this computer,
 - add a model from a path here, look for ComfyUI models, or download one into ComfyUI,
@@ -176,8 +176,8 @@ Without it, `models:write` can only download from Hugging Face, CivitAI or a web
 
 Some features read or write files by their own rules:
 
-- **Knowledge** (`rag`) adds files from your home folder, the folder LocaLM was started in, and folders you allowed. The LocaLM data
-  folder is not left out if it lies in one of them. If you set **Indexing folder rule** to **All but denied folders**, every folder is allowed
+- **Knowledge** (`rag`) adds files from your home folder, the folder LocaLM was started in, and folders you allowed. What LocaLM
+  keeps for itself in its data folder, such as chats and logs, only you can add and find. If you set **Indexing folder rule** to **All but denied folders**, every folder is allowed
   except those you denied. `--rag-root` replaces all this with the folders you name for that key. See [Knowledge](rag.md).
 - **Folders such as `~/.ssh`** are always refused for Knowledge. Files that look like keys or passwords can be added and found only
   by the owner, except those a key uploaded itself. If the owner uploaded the same file under the same name before, only the owner
@@ -189,7 +189,7 @@ Some features read or write files by their own rules:
 ### Your Claude and OpenAI keys
 
 Only you can use the Claude and OpenAI keys you saved. To let another key spend them, also one with `admin`, tick **May use my Claude
-and OpenAI keys** when you create it, or add `--allow-owner-provider-keys`. This cannot be changed later.
+and OpenAI keys** for that key, or use `--allow-owner-provider-keys` with `localm key create` or `localm key change`.
 
 - People with their own LocaLM key can save their own Claude or OpenAI key on the Coder page. It is used only for their work, before
   yours, and is deleted when their LocaLM key ends. If that fails, LocaLM says so.
@@ -302,7 +302,11 @@ A project from somebody else can contain things that run programs or steer the a
     push this includes the hooks of a target folder on this computer or on a network drive.
   - A run that nobody watches commits or pushes in such a repository only with `--yes`, or as a scheduled job that may run commands.
 - **Links to another computer.** A project can hold links to a network share, for example a `package.json` that really lies there.
-  LocaLM does not follow them when it reads the project by itself until you say yes.
+  - Until you say yes, LocaLM does not follow them: not when it reads the project by itself, not when it looks whether a command
+    only reads, not for `/undo` and not where it shows what a session changed.
+  - The model's file tools and a file you name with `@` stay inside the project folder, so they read nothing behind such a link
+    whatever you answered. After a no they do not look there, and a search or a listing says which links it left out.
+  - `read_env` without a path is the one exception: after a yes it reads a linked `.env`.
   - One question names them and the share: in a terminal session before the project is read, on the page on a card when the first
     task starts. On the page only the owner is asked.
   - Your answer holds for this session, and as long as it is open also for others on the same folder, or, if you say so, until the
@@ -310,12 +314,13 @@ A project from somebody else can contain things that run programs or steer the a
   - A job and `--ci` ask nothing: they use a yes you kept. A job that the server runs also uses a "this session" answer while
     the session that gave it is open.
   - Once they are read, a `mode` the project pins that keeps less holds for the session from then on.
-  - Not covered: the model's file tools and commands, commands you type such as `/init`, and programs that LocaLM starts in the
-    project, such as a test runner, a linter or git. They follow links whatever you answered.
+  - Not covered: programs that LocaLM starts in the project, a command the coder runs among them, such as a test runner, a
+    linter or git. They follow links whatever you answered.
 - **C and C++ files:** on Windows the coder checks their syntax with the project's compiler.
   - When an include leads to a share you did not say yes to, the same question names the file and the share before the check runs.
   - Where nobody can be asked, also in a sub-agent, the compiler is not started and the note names the share.
-  - An include that a macro names is not looked into.
+  - For an include that a macro names, LocaLM looks into the files the macros name. It reads the text and does not run the
+    preprocessor, so a name that only the preprocessor builds, for example from pieces, is not recognised.
   - On the page, **hooks** lists the answers you kept for such shares and can forget them.
 - **Network paths that the settings or build files of a project name**, for example a build folder on another computer, are not opened
   by LocaLM's own look at the project. If the git settings of a project lead there, LocaLM does not run git in it and says which setting it is. The share the

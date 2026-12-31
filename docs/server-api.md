@@ -1183,7 +1183,7 @@ Scope: `keys:admin`.
 |---|---|
 | `GET /v1/keys` | Lists the keys, never their values |
 | `POST /v1/keys` | Makes a key |
-| `PATCH /v1/keys/{key_id}` | Lets a key chat with `{"chat": true}`, or stops it with `false`. Or changes its `name`, its `scopes` (the whole list; with `scopes_before` only if it still holds just those) and its expiry (`expires_in` seconds, or `"expires": null` for never), or whose `memory` it uses. When it loses a scope other than `chat`, what runs under it ends. Owner or `admin` only. |
+| `PATCH /v1/keys/{key_id}` | Lets a key chat with `{"chat": true}`, or stops it with `false`. Or changes its `name`, its `scopes` (the whole list; with `scopes_before` only if it still holds just those) and its expiry (`expires_in` seconds, or `"expires": null` for never), or whose `memory` it uses, or `fs_access`, `rag_roots` (`[]` for the general rule; with `rag_roots_before` only if it still has just those) and `owner_provider_keys`. When it loses a scope other than `chat` or reaches less than before, what runs under it ends. Owner or `admin` only. |
 | `DELETE /v1/keys/{key_id}` | Removes a key. With `?forget=true` also what its own memory holds. |
 | `GET /v1/keys/{key_id}/memory` | How many `entries` the key's own memory holds. Owner or `admin` only. |
 | `DELETE /v1/keys/{key_id}/memory` | Deletes them for good. Owner or `admin` only. |
@@ -1202,7 +1202,7 @@ The answer has the new key in `key`. It is shown only this once.
 | `name`, `scopes` | The scopes are a list. An unknown one is a `400` that suggests the closest. |
 | `expires_in`, `expires` | Seconds from now, or a Unix time. Without either the key does not expire. |
 | `fs_access` | `host` lets the key browse this computer's files. Default `none`. |
-| `rag_roots` | The only folders the key may use for Knowledge |
+| `rag_roots` | The only folders the key may add files to Knowledge from |
 | `owner_provider_keys` | `true` lets it use your Claude and OpenAI keys, at your cost |
 | `memory` | `own` (default) gives the key a [memory](memory.md) of its own, `owner` lets it use yours. Owner or `admin` only. |
 
@@ -1560,7 +1560,7 @@ create, upload, add, remove and delete, of its own only. These routes exist whil
 | `DELETE /collections/{name}` | Deletes it and its index |
 | `PUT /collections/{name}/access` | Sets who may use it: `who` is `all`, `owner` or `keys`, with the ids of the [keys](#keys-for-programs-and-people) in `keys`. Owner only. The list and the details show it to the owner as `access`. |
 | `POST /collections/{name}/add` | Adds files and folders of this computer. Runs as a job. |
-| `POST /collections/{name}/upload` | Adds files you send. Runs as a job. |
+| `POST /collections/{name}/upload` | Adds files you send. Runs as a job. If a document with another text has the name of one of them, it answers 409 with `reason: "same_name"`, `names` and `seen`, and adds nothing. Send it again with `same_name`: `replace` deletes the earlier text, `keep` saves the new file as `name (2).txt`. With `seen` it asks again if such a document changed meanwhile. |
 | `POST /collections/{name}/query` | Searches it |
 | `POST /collections/{name}/remove-doc` | Removes one document: `{"path"}` |
 | `GET /collections/{name}/gone` | What is no longer on this computer: `folders` (each with its `docs`), `docs`, `drives`, the drives of these paths that are not there, and `unsure`, the folders that did not answer |

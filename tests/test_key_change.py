@@ -100,7 +100,7 @@ def test_the_key_and_its_browser_have_the_new_rights_at_once(client):
     {}, {"nme": "x"}, {"name": 3}, {"name": "  "}, {"scopes": "chat"}, {"scopes": [1]},
     {"name": "\ud800"}, {"scopes": ["\ud800"]}, {"expires_in": 10 ** 400}, {"scopes_before": ["image"]}, {"expires_in": "soon"}, {"expires_in": True}, {"expires_in": -5}, {"expires_in": 0},
     {"expires": 99999999999}, {"expires": None, "expires_in": 60}, {"name": "x", "chat": True},
-    {"scopes": ["chat"], "fs_access": "host"}, {"name": "x", "scopes": ["no:such"]}])
+    {"scopes": ["chat"], "fs_access": "all"}, {"name": "x", "scopes": ["no:such"]}])
 def test_anything_else_is_refused_and_changes_nothing(client, body):
     made = auth.create_key("phone", ["image"])
     before = _stored(made["id"])

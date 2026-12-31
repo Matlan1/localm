@@ -290,6 +290,38 @@ def test_summarize_session_guard_and_sentence():
                              "x") == "Discussed the database migration plan."
 
 
+def test_a_session_log_cut_inside_a_letter_stops_no_summary(home):
+    store = plug._chat_store()
+    sdir = home / "sessions"
+    sdir.mkdir(exist_ok=True)
+
+    def _line(content):
+        return json.dumps({"type": "user", "data": {"content": content}},
+                          ensure_ascii=False).encode("utf-8")
+
+    cut = _line("Küche streichen")
+    cut = cut[:cut.index("ü".encode()) + 1]
+    for name, data, mtime in (("s1", _line("talked about postgres"), 1000),
+                              ("s2", _line("talked about gardening") + b"\n" + cut, 2000),
+                              ("s3", _line("talked about violins"), 3000)):
+        (sdir / f"{name}.jsonl").write_bytes(data)
+        os.utime(sdir / f"{name}.jsonl", (mtime, mtime))
+    said = {"postgres": "Planned a database migration to Postgres 16.",
+            "gardening": "Asked when tomatoes are best sown outdoors.",
+            "violins": "Compared two violin strings for a beginner."}
+    calls = []
+
+    def complete(prompt):
+        calls.append(prompt)
+        return next(text for word, text in said.items() if word in prompt)
+
+    assert plug._store_episodes(store, complete, embed_fn=None) == 3
+    recent = plug._recent_sessions_text()
+    assert all(f"talked about {word}" in recent for word in said), recent
+    assert plug._store_episodes(store, complete, embed_fn=None) == 0
+    assert len(calls) == 3, "a session already summed was read by the model again"
+
+
 def test_store_episodes_dedup_and_guard(home):
     store = plug._chat_store()
     sdir = home / "sessions"
