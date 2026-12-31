@@ -1487,6 +1487,17 @@ def test_a_key_that_may_not_switch_models_starts_on_a_peer_routed_model(
         assert loads == []
 
 
+def test_a_session_on_the_active_model_that_a_peer_answers_with_loads_nothing(
+        tmp_path, monkeypatch):
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    _peer_routed(monkeypatch, "m")
+    key = _scoped(app)
+    with TestClient(app) as client:
+        for headers, loads in ((key, False), (owner, True)):
+            sid = _start(client, headers, proj)
+            assert app.state.coder_sessions.get(sid).agent.backend.loads_models is loads
+
+
 def test_a_key_that_may_not_switch_models_moves_its_session_to_a_peer_routed_model(
         tmp_path, monkeypatch):
     from localm.config import save_registry

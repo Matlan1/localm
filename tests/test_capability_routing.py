@@ -1066,10 +1066,33 @@ class TestARequestThatLoadsNothing:
         assert _ask(client, model="plain", load_model=False).status_code == 200
         assert _answering_model(engines) == ["plain"]
 
-    def test_a_gap_moves_it_to_no_model_that_would_be_loaded(self, server):
+    def test_a_loaded_model_is_not_placed_anew_for_it(self, server, monkeypatch):
+        client, engines = server
+        placed = []
+
+        async def switch(name, *a, **kw):
+            placed.append(name)
+            return {"status": "loaded"}
+        monkeypatch.setattr(hs, "_cards_moved", lambda *a, **kw: True)
+        monkeypatch.setattr(hs, "switch_engine", switch)
+        assert _ask(client, model="plain", load_model=False).status_code == 200
+        assert placed == []
+        _ask(client, model="plain")
+        assert placed == ["plain"]
+
+    def test_an_unknown_name_is_still_a_404_and_localm_the_loaded_model(self, server):
+        client, engines = server
+        assert _ask(client, model="nobody", load_model=False).status_code == 404
+        assert _ask(client, model="localm", load_model=False).status_code == 200
+        r = client.post("/api/chat", json={"model": "localm", "load_model": False})
+        assert r.status_code == 200, r.text
+        assert _answering_model(engines) == ["plain"] and "tooly" not in engines
+
+    @pytest.mark.parametrize("more", [{}, {"route_without_asking": True}])
+    def test_a_gap_moves_it_to_no_model_that_would_be_loaded(self, server, more):
         client, engines = server
         r = _ask(client, model="plain", pin_model=False, load_model=False,
-                 required_capabilities=["tool_use"])
+                 required_capabilities=["tool_use"], **more)
         assert r.status_code == 200, r.text
         assert _answering_model(engines) == ["plain"] and "tooly" not in engines
 

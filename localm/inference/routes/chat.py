@@ -247,6 +247,7 @@ def register(app: FastAPI, ctx) -> None:
         grammar its response_format compiles to."""
         choice = choice or ToolChoice("none")
         client_messages = messages
+        only_loaded = req.load_model is False
         say(LOADING_MODEL_STATUS)
         engine = None
         if route.routed:
@@ -274,7 +275,8 @@ def register(app: FastAPI, ctx) -> None:
                                                   skip_if_latched=True,
                                                   routed=not route.accepted,
                                                   on_status=_say_routed,
-                                                  spare_busy=route.accepted)
+                                                  spare_busy=route.accepted,
+                                                  only_loaded=only_loaded)
                     if route.accepted and not loaded_before:
                         _hs.mark_routing_loaded(_cand)
                 except _hs.LoadSkipped as e:
@@ -317,7 +319,8 @@ def register(app: FastAPI, ctx) -> None:
                           route.resolved, describe_gpu_placement(routed_placement))
 
         if engine is None:
-            engine = await _hs.get_engine(req.model, on_status=say, caller=request)
+            engine = await _hs.get_engine(req.model, on_status=say, caller=request,
+                                          only_loaded=only_loaded)
         # Report the model that actually answered when the request named none
         # or was routed. Both an omitted field (None) and an explicit "" are
         # falsy and fall through to engine.display_name; an explicit "localm"
@@ -771,7 +774,7 @@ def register(app: FastAPI, ctx) -> None:
                 req.required_capabilities, pin_model=req.pin_model,
                 min_context=req.min_context, autoswitch=req.model_autoswitch,
                 resident_only=req.load_model is False))
-        if req.route_without_asking:
+        if req.route_without_asking and req.load_model is not False:
             route = route.accept_suggestion()
             if route.accepted:
                 _fit = route.fits.get(route.resolved or "")
@@ -796,8 +799,6 @@ def register(app: FastAPI, ctx) -> None:
                 _peer, request, "/v1/chat/completions",
                 body=peer_routing.forward_body(_peer, await request.body()),
                 headers=_capability_route_header(route)), req)
-        if req.load_model is False:
-            _hs.require_loaded(route.resolved)
 
         try:
             tools = validate_tools(req.tools)
@@ -1132,9 +1133,8 @@ def register(app: FastAPI, ctx) -> None:
         if not req.model and not (_hs._active_model_name or _hs._default_model_name):
             raise HTTPException(400, "Model parameter is required and cannot be empty")
 
-        if req.load_model is False:
-            _hs.require_loaded(_routed_name)
-        engine = await _hs.get_engine(req.model, caller=request)
+        engine = await _hs.get_engine(req.model, caller=request,
+                                      only_loaded=req.load_model is False)
         # Report the model that actually answered, same as the chat route above.
         reported_model = req.model or engine.display_name
         # Pin synchronously the instant we own the engine; released in the finally

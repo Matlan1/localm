@@ -424,10 +424,8 @@ def register(app: FastAPI, ctx) -> None:
                     409, f"model '{name}' is in use; retry when its requests "
                          "finish, or send \"force\": true to stop them and unload it")
         elif not peer_routed:
-            if not may_load:
-                _hs.require_loaded(resolved)
             try:
-                await _hs.get_engine(resolved)
+                await _hs.get_engine(resolved, only_loaded=not may_load)
             except HTTPException as exc:
                 if exc.status_code == 404:
                     raise P.OllamaError(404, f"model '{name}' not found") from None
