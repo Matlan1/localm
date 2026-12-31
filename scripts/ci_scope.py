@@ -87,7 +87,7 @@ JOBS: dict[str, Job] = {
         labelled=True),
     "lint": Job(
         "Lint (ruff)", "Type check (basedpyright, baseline ratchet)",
-        re.compile(r"localm/.*\.pyi?$|\.github/|scripts/ci_scope\.py|pyproject\.toml|uv\.lock|tests/conftest\.py|tests/_|tests/test_appface_qt_"
+        re.compile(r"localm/.*\.pyi?$|\.github/(?!images/)|scripts/ci_scope\.py|pyproject\.toml|uv\.lock|tests/conftest\.py|tests/_|tests/test_appface_qt_"
                    r"|tests/test_gui_ctrl_c_window\.py"),
         labelled=True),
     "native-decode": Job(
