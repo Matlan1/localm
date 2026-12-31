@@ -87,8 +87,8 @@ def _unreached(why, *routes, **send):
 
 
 TTS = ("tts library", "tts wasm_paths")
-TTS_ROW = Row("Also told by the config routes, while tts_schema_json's docstring says a key "
-              "that is not the owner's must not learn these paths.", told=TTS)
+TTS_ROW = Row("The page loads the voice library and its WASM files from these paths, so a key "
+              "with the tts scope is told them.", told=TTS)
 
 # What a key may be told on any route, if it holds the scope.
 ANYWHERE = (
@@ -102,9 +102,7 @@ EXCEPTIONS: dict[tuple[str, str], Row] = {
         "docs/server-api.md:1185-1187: each key is listed with its name and rag_roots.",
         told=("other key name", "other key folder"), scope=scopes.KEYS_ADMIN),
     ("GET", "/api/tts/config"): TTS_ROW,
-    ("GET", "/v1/config"): TTS_ROW,
-    ("GET", "/v1/config/schema"): TTS_ROW,
-    ("PATCH", "/v1/config"): Row(TTS_ROW.why, told=TTS, send={"language": "en"}),
+    ("PATCH", "/v1/config"): _needs(language="en"),
     ("GET", "/api/coder/sessions/{session_id}/log"): Row(
         "localm/plugins/builtin/coder/plug.py:975-977: paths are whole for a session with "
         "shell rights.", told=("data folder",), scope=scopes.CODER_FULL),
