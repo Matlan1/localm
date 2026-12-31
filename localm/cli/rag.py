@@ -318,7 +318,7 @@ def _who(only_keys, keys: dict) -> str:
         right = scopes.knowledge_right(set(keys[h]["scopes"]))
         less = {scopes.RAG_ADD: "only what it added", scopes.RAG_SEARCH: "but its right is search only"}
         return ("read" if only_keys[h] == "read" else "read and write" + (f", {less[right]}" if right in less else "")
-                ) + ("" if right else ", but it has no right to Knowledge")
+                ) + ("" if right else ", but it has no access to Knowledge")
     return ", ".join(["only you", *(f"key '{keys[h]['name']}' ({may(h)})" for h in only_keys if h in keys)])
 
 

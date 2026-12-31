@@ -3199,7 +3199,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .kb-left { margin: 12px 0; }
 .kb-left .key-scope { padding: 3px 0; }
 .kb-access-keys { margin: 0 0 6px 22px; }
-.kb-access-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; }
+.kb-access-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 32px; font-size: 13px; }
 .kb-access-key .key-scope { flex: 0 1 140px; min-width: 0; overflow-wrap: anywhere; }
 .kb-access-key select {
   padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;

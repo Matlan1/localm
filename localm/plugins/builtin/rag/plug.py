@@ -1227,7 +1227,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
     keys = auth.keys_for(scopes.RAG_SEARCH)
     held = only_keys(name)
     if req.before is not None and req.before != _access(held, keys).get("access"):
-        raise HTTPException(409, f"Nothing was changed for '{name}': who may use it was changed elsewhere meanwhile.")
+        raise HTTPException(409, f"Who may use '{name}' was changed elsewhere meanwhile.")
     if unknown := set(req.keys) - {k["id"] for h, k in keys.items() if k["holds"] or h in (held or ())}:
         raise HTTPException(400, f"No key with Knowledge has this id: {', '.join(sorted(unknown))}")
     only = None if req.who == "all" else {h: req.keys[k["id"]] for h, k in keys.items()

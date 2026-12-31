@@ -793,6 +793,6 @@ def test_the_terminal_says_what_each_key_may(kb):
         assert part in said and part in run("list")[1]
     assert "key 'finds' (read)" in run("access", "kb", "--key", "finds", "read")[1] and only_keys("kb") == {kb.hash_of("finds"): "read"}
     auth.change_key(kb.ids["finds"], scopes=["chat"])
-    assert "key 'finds' (read, but it has no right to Knowledge)" in run("access", "kb")[1]
+    assert "key 'finds' (read, but it has no access to Knowledge)" in run("access", "kb")[1]
     assert run("access", "kb", "--key", "full")[0] == run("access", "kb", "--key", "full", "own")[0] == 2
     assert only_keys("kb") == {kb.hash_of("finds"): "read"}

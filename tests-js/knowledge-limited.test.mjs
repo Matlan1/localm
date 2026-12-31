@@ -213,7 +213,7 @@ test("beside each selected key stands what it may do, and what its own right mak
   assert.deepEqual(p.beside("phone"), ["read and write", ""]);
   assert.deepEqual(p.beside("tablet"), ["read and write", "changes only what was added with it"]);
   assert.deepEqual(p.beside("old kitchen"), ["read and write", 'only reads: its right is "Knowledge: search only"']);
-  assert.deepEqual(p.beside("radio"), ["read", "has no right to Knowledge now"]);
+  assert.deepEqual(p.beside("radio"), ["read", "has no access to Knowledge now"]);
   assert.deepEqual(p.beside("guest"), [null, ""], "no choice before it is selected");
   assert.match(p.body.textContent, /Write means add, replace and remove, as far as the key's own right goes\./);
   assert.equal(p.body.querySelector("select").getAttribute("aria-label"), "phone: access");
