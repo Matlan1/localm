@@ -168,7 +168,7 @@ test("a file of LocaLM's own says who can search it", async () => {
   const { win, body } = setup({ detail: { ...DETAIL, docs, n_docs: 1 } });
   await info(win);
   const rows = [...body.querySelectorAll(".kb-file")].map((r) => r.textContent);
-  assert.match(rows[0], /c1\.json.*a file of LocaLM's own, only you and the key it belongs to can search it/);
+  assert.match(rows[0], /c1\.json.*a file of LocaLM's own; only you and the key it belongs to find it/);
 });
 
 test("over 20 files fold into a box per folder", async () => {
