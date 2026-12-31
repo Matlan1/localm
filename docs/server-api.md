@@ -1171,6 +1171,10 @@ Two further keys, `plugins` and `plugins_enabled`, can be changed here only by t
 Both can be read; of `plugins`, a key that is not the owner's gets only the values that a settings field describes and that
 are neither owner-only nor secret.
 
+No answer holds the value of a plugin's secret setting, the owner's included. The block of a plugin that is not loaded is
+left out, except the picture, music, video and speech blocks. Changing `plugins` merges at every depth: what you do not
+send stays, and `null` removes a plugin's block or one of its values.
+
 The eight keys of the first row are kept in a file of their own. `update_token` and `bugreport_upload_token` are in `config.json`
 with the other settings.
 

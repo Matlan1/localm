@@ -56,6 +56,41 @@ def _keys_at(block: dict, paths: list) -> dict:
     return out
 
 
+def _hide_plugin_secrets(cfg: dict, manager) -> None:
+    """Rewrite ``cfg["plugins"]``, in place, to what an answer may hold of it for
+    any caller: a loaded plugin's block without the values of its SECRET settings,
+    the picture, music, video and speech blocks as they are, and no block of
+    another plugin, whose settings are unknown while it is not loaded.
+
+    *manager* is the app's plugin manager, or None. Mutates the per-request dict
+    from load_config(), never disk.
+    """
+    from localm.settings_schema import MEDIA_PLUGINS, TTS_PLUGIN
+    plugins = cfg.get("plugins")
+    if not isinstance(plugins, dict):
+        return
+    secrets = manager.secret_setting_keys() if manager else {}
+    cfg["plugins"] = {
+        name: {k: v for k, v in block.items() if k not in secrets.get(name, ())}
+        for name, block in plugins.items()
+        if isinstance(block, dict)
+        and (name in secrets or name in MEDIA_PLUGINS or name == TTS_PLUGIN)}
+
+
+def _merge_blocks(stored: dict, sent: dict) -> None:
+    """Merge *sent* into *stored*, in place, at every depth: a key that is not
+    sent stays, a null removes it."""
+    for key, value in sent.items():
+        if value is None:
+            stored.pop(key, None)
+        elif isinstance(value, dict):
+            if not isinstance(stored.get(key), dict):
+                stored[key] = {}
+            _merge_blocks(stored[key], value)
+        else:
+            stored[key] = value
+
+
 def _drop_owner_only_plugin_values(cfg: dict, manager) -> None:
     """Remove from ``cfg["plugins"]``, in place, what a caller that is not the
     owner may not read. A media, text-to-speech or ``add_settings()`` plugin's
@@ -211,6 +246,7 @@ def register(app: FastAPI, ctx) -> None:
             # "plugins" is engine_managed, which gates the WRITE only and is never
             # popped above; the owner-only values in it are removed here.
             _drop_owner_only_plugin_values(cfg, getattr(request.app.state, "plugin_manager", None))
+        _hide_plugin_secrets(cfg, getattr(request.app.state, "plugin_manager", None))
         # Read-only extras for the frontend (skipped by the settings form): the
         # server's session mode now, the mode the GUI chat runs under, and the
         # coder default a new session starts with. A non-owner caller's chat is
@@ -256,6 +292,7 @@ def register(app: FastAPI, ctx) -> None:
         config = load_config()
         if not is_owner:
             _drop_owner_only_plugin_values(config, getattr(request.app.state, "plugin_manager", None))
+        _hide_plugin_secrets(config, getattr(request.app.state, "plugin_manager", None))
         fields = schema_json(values=config, is_owner=is_owner)
         problem = await run_in_threadpool(_start_model_problem, config)
         next(f for f in fields if f["key"] == "start_model")["problem"] = problem
@@ -439,10 +476,17 @@ def register(app: FastAPI, ctx) -> None:
         # It is internally atomic (one in-memory mutation, one atomic file
         # replace under its own lock), so abandoning this await cannot leave a
         # half-written file.
+        def _apply(cfg: dict) -> None:
+            sent = validated.get("plugins")
+            cfg.update({k: v for k, v in validated.items() if k != "plugins"})
+            if sent is not None:
+                if not isinstance(cfg.get("plugins"), dict):
+                    cfg["plugins"] = {}
+                _merge_blocks(cfg["plugins"], sent)
+
         try:
             result = await run_in_threadpool_bounded(
-                update_config, lambda cfg: cfg.update(validated),
-                timeout=_CONFIG_RMW_TIMEOUT_S)
+                update_config, _apply, timeout=_CONFIG_RMW_TIMEOUT_S)
         except ThreadCallTimeout as e:
             raise HTTPException(504, f"Saving the config timed out: {e}") from e
         except ConfigUnreadable as e:
@@ -475,13 +519,15 @@ def register(app: FastAPI, ctx) -> None:
         # update_config() returns the FULL merged config, not just the changed
         # keys, so an admin_only field's value is stripped from a non-owner's
         # response echo - the same boundary get_config applies above.
+        result = dict(result)
         if save_warnings:
-            result = {**result, "warnings": save_warnings}
-        if is_owner:
-            return result
-        for k in admin_only_keys():
-            result.pop(k, None)
-        _drop_owner_only_plugin_values(result, getattr(request.app.state, "plugin_manager", None))
+            result["warnings"] = save_warnings
+        manager = getattr(request.app.state, "plugin_manager", None)
+        if not is_owner:
+            for k in admin_only_keys():
+                result.pop(k, None)
+            _drop_owner_only_plugin_values(result, manager)
+        _hide_plugin_secrets(result, manager)
         return result
 
     # ---------------------------------------------------------------- #

@@ -497,3 +497,86 @@ def test_post_on_an_unreadable_config_without_a_key_is_refused_and_writes_nothin
     assert p.read_bytes() == corrupt
     assert r.status_code in (401, 503), r.text
     assert "config.json" in r.json()["detail"] and "damaged" in r.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
+#  The whole-settings answers hold no secret and PATCH merges plugin blocks    #
+# --------------------------------------------------------------------------- #
+
+def _owner_with_plugin_blocks(env):
+    from localm import auth
+    from localm.config import update_config
+    from localm.inference.http_server import create_app
+
+    _install_real_plugin(env)
+    update_config(lambda c: c.__setitem__("plugins", {
+        "myplug": {"api_key": "sk-secret-1", "greeting": "yo"},
+        "ghost": {"token": "ghost-secret", "count": 1},
+        "image": {"backend": "comfy",
+                  "comfy": {"api_url": "http://127.0.0.1:1", "output_dir": "o"}}}))
+    auth.set_api_key("owner-secret-key-view")
+    return (TestClient(create_app(None)),
+            {"Authorization": "Bearer owner-secret-key-view"})
+
+
+def _stored_blocks():
+    from localm.config import load_config
+    return load_config()["plugins"]
+
+
+def test_reading_the_settings_and_sending_them_back_loses_no_plugin_value(env):
+    client, owner = _owner_with_plugin_blocks(env)
+    before = _stored_blocks()
+    read = client.get("/v1/config", headers=owner).json()
+    read["plugins"]["myplug"]["greeting"] = "new"
+
+    saved = client.patch("/v1/config", headers=owner, json=read)
+
+    assert saved.status_code == 200, saved.text
+    assert _stored_blocks() == {**before,
+                                "myplug": {"api_key": "sk-secret-1", "greeting": "new"}}
+
+
+def test_a_null_removes_a_plugin_setting_or_a_whole_block(env):
+    client, owner = _owner_with_plugin_blocks(env)
+
+    saved = client.patch("/v1/config", headers=owner, json={"plugins": {
+        "myplug": {"greeting": None}, "ghost": None,
+        "image": {"comfy": {"output_dir": None}}}})
+
+    assert saved.status_code == 200, saved.text
+    assert _stored_blocks() == {
+        "myplug": {"api_key": "sk-secret-1"},
+        "image": {"backend": "comfy", "comfy": {"api_url": "http://127.0.0.1:1"}}}
+
+
+def test_no_whole_settings_answer_holds_a_plugin_secret_for_the_owner(env):
+    client, owner = _owner_with_plugin_blocks(env)
+
+    read = client.get("/v1/config", headers=owner)
+    schema = client.get("/v1/config/schema", headers=owner)
+    saved = client.patch("/v1/config", headers=owner, json={"language": "en"})
+
+    for answer in (read, schema, saved):
+        assert answer.status_code == 200, answer.text
+        assert "sk-secret-1" not in answer.text and "ghost-secret" not in answer.text
+    for answer in (read, saved):
+        assert answer.json()["plugins"]["myplug"] == {"greeting": "yo"}
+        assert "ghost" not in answer.json()["plugins"]
+        assert answer.json()["plugins"]["image"]["backend"] == "comfy"
+
+
+def test_localm_info_shows_no_setting_of_a_plugin_it_has_not_loaded(env, monkeypatch):
+    from click.testing import CliRunner
+
+    from localm.cli import main
+
+    monkeypatch.setenv("COLUMNS", "400")
+    _owner_with_plugin_blocks(env)
+
+    result = CliRunner().invoke(main, ["info"])
+
+    assert result.exit_code == 0, result.output
+    shown = "".join(result.output.split())
+    assert "sk-secret-1" not in shown and "ghost-secret" not in shown
+    assert "(settingsnotshown)" in shown and "comfy" in shown
