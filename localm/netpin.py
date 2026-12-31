@@ -279,6 +279,15 @@ class PinnedIPAdapter(HTTPAdapter):
         )
 
 
+def _leave_redirect_body(resp: requests.Response, **_kwargs) -> None:
+    """Response hook: a redirect gets an empty body and its connection is closed,
+    without reading what the server sends after the headers. ``requests`` runs
+    it before it reads the body to prepare the next request."""
+    if resp.is_redirect:
+        resp.close()
+        resp._content, resp._content_consumed = b"", True
+
+
 def pinned_session(pinned_ip: Union[str, Sequence[str]]) -> requests.Session:
     """A ``requests.Session`` whose http(s) traffic is pinned to
     ``pinned_ip``: one address, or a non-empty sequence of pre-validated
@@ -288,6 +297,7 @@ def pinned_session(pinned_ip: Union[str, Sequence[str]]) -> requests.Session:
     The caller owns the session lifetime (use it as a context manager, or close
     it after a streamed body is fully read) and must send the original hostname
     as the ``Host`` header so virtual-host routing survives the IP pin.
+    The body of a redirect is not read: its ``content`` is empty.
 
     ``trust_env`` is disabled: with it on (the ``requests`` default), an
     HTTP_PROXY/HTTPS_PROXY environment variable routes the connection through
@@ -300,6 +310,7 @@ def pinned_session(pinned_ip: Union[str, Sequence[str]]) -> requests.Session:
     """
     session = requests.Session()
     session.trust_env = False
+    session.hooks["response"].append(_leave_redirect_body)
     adapter = PinnedIPAdapter(pinned_ip)
     session.mount("https://", adapter)
     session.mount("http://", adapter)

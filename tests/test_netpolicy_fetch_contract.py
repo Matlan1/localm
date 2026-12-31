@@ -1383,18 +1383,18 @@ class TestSlowResponseHeaders:
 class TestARedirectsBody:
     """A real socket: a redirect whose body comes one byte at a time."""
 
-    @pytest.fixture
-    def redirecting(self, monkeypatch):
+    @pytest.fixture(params=[b"/end"])
+    def redirecting(self, monkeypatch, request):
+        where = request.param
         listener = socket.create_server(("127.0.0.1", 0))
         stop = threading.Event()
 
         def answer(conn):
             with conn:
-                request = conn.recv(65536)
-                if b"/end" in request:
+                if b"/end" in conn.recv(65536):
                     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\ny")
                     return
-                conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: /end\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n")
+                conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: " + where + b"\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n")
                 for _ in range(100):
                     if stop.wait(0.05):
                         return
@@ -1423,4 +1423,29 @@ class TestARedirectsBody:
 
         assert netpolicy.safe_fetch_bytes(redirecting, stall=True)[2] == b"y"
 
+        assert time.monotonic() - began < 3
+
+    @pytest.mark.parametrize("how", [{}, {"stream": True}, {"max_bytes": 10}, {"max_bytes": 5000}])
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_a_single_request_gives_a_redirect_back_without_its_body(self, redirecting, method, how):
+        began = time.monotonic()
+
+        resp = netpolicy.pinned_request(method, redirecting, timeout=10, **how)
+
+        assert time.monotonic() - began < 3
+        assert (resp.status_code, resp.headers["Location"], resp.content) == (302, "/end", b"")
+
+    @pytest.mark.parametrize("how", [{}, {"stream": True}, {"max_bytes": 10}])
+    def test_the_body_of_an_answer_that_is_no_redirect_is_read(self, redirecting, how):
+        assert netpolicy.pinned_request("GET", redirecting.replace("start", "end"), timeout=10, **how).content == b"y"
+
+    @pytest.mark.parametrize("redirecting", [b"/end-of-the-caf\xe9"], indirect=True)
+    def test_an_address_in_an_old_encoding_is_followed_or_given_back(self, redirecting):
+        assert netpolicy.safe_fetch_bytes(redirecting)[2] == b"y"
+        assert netpolicy.pinned_request("GET", redirecting, timeout=10).headers["Location"] == "/end-of-the-caf\xe9"
+
+    def test_a_redirect_is_followed_when_the_caller_asks_for_it(self, redirecting):
+        began = time.monotonic()
+
+        assert netpolicy.pinned_request("GET", redirecting, timeout=10, allow_redirects=True).content == b"y"
         assert time.monotonic() - began < 3
